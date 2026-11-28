@@ -24,9 +24,9 @@ pub struct Pin {
 
 /// The pinned exporter release: version, zip and hash change together, here only.
 pub const PIN: Pin = Pin {
-    version: "0.4.2",
-    zip_url: "https://github.com/cad-lifeboat/fusion-bulk-export/releases/download/v0.4.2/FusionBulkExport-0.4.2.zip",
-    sha256: "6a255612d7dd373e5187cdbadd860ce1dccfd06a67e48373a5ae88aee8c4f53a",
+    version: "0.4.3",
+    zip_url: "https://github.com/cad-lifeboat/fusion-bulk-export/releases/download/v0.4.3/FusionBulkExport-0.4.3.zip",
+    sha256: "06f48cccdf0be90c081c512d15826d836291d957477c7289f2b81d4c122b7487",
 };
 
 /// Where the exporter announces its newest release; only used to say a newer one exists.
