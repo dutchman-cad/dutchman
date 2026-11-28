@@ -3208,7 +3208,15 @@ impl App {
             }
         });
         ui.end_row();
-        let bodies_label = ui.label("Part bodies");
+        let bodies_text = ui.fonts_mut(|fonts| {
+            fonts.layout(
+                "Board part bodies".to_owned(),
+                egui::TextStyle::Body.resolve(ui.style()),
+                ui.visuals().text_color(),
+                LABEL_COLUMN - ui.spacing().indent,
+            )
+        });
+        let bodies_label = ui.label(bodies_text);
         ui.add_enabled_ui(board, |ui| {
             ui.vertical(|ui| {
                 egui::ComboBox::from_id_salt("board_bodies")
