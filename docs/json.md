@@ -2235,3 +2235,8 @@ sketch contains only points or reference axes is refused with "its sketch featur
 resolved non-construction profile curves; this is not supported yet". The decoder must
 supply the actual profile curves. An empty profile table can still use the complete bound
 sketch when its non-construction curves are decoded; no loop or contour is guessed.
+
+The shared settings file uses `dutchman.sync-state/1`: `folders` contains output, optional
+source, auto_update, enabled and optional last_checked. Top-level `paused` and
+`start_at_login` default to false. A link record source path falls back to absolute when
+no shared parent beyond the root exists, including across Windows drives.

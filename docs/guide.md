@@ -1253,3 +1253,15 @@ sketch when its non-construction curves are decoded; no loop or contour is guess
 
 Open a pull request when you're ready; for a bigger change, a short comment on the issue first
 helps avoid duplicate work (it isn't a reservation).
+
+### Keep converted folders up to date
+
+The desktop app's **Keep this folder up to date** switch appears when Dutchman Sync
+is installed beside the app (or available on PATH). It shares folder settings with
+the helper and reflects helper Quit within a second while the app is open.
+Without the helper, use the on-demand changed-source list or the CLI.
+See [Keep designs up to date](keep-up-to-date.md) for the commands and shared settings.
+
+Link records normally name the source relative to the output folder. When the paths
+have no common parent beyond the root, including different Windows drives, they
+keep an absolute source path; moving the folders does not retarget that path.

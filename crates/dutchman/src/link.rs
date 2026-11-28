@@ -393,6 +393,15 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    #[cfg(windows)]
+    #[test]
+    fn source_on_another_drive_stays_absolute() {
+        assert_eq!(
+            source_path(Path::new(r"C:\converted"), Path::new(r"D:\cad\part.f3d")).unwrap(),
+            r"D:\cad\part.f3d"
+        );
+    }
+
     #[test]
     fn a_file_over_the_input_limit_is_not_hashed() {
         let dir = tempfile::tempdir().unwrap();

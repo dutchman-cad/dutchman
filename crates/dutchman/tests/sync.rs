@@ -123,6 +123,10 @@ fn design_without_times(path: &Path) -> Vec<(String, Value)> {
         let name = entry.name().unwrap().to_string();
         let value = match serde_json::from_slice::<Value>(&bytes) {
             Ok(mut value) => {
+                // A resave changes provenance, not geometry or stable IDs.
+                if name == "dutchman.json" {
+                    value["source"].as_object_mut().unwrap().remove("sha256");
+                }
                 strip(&mut value);
                 value
             }
@@ -317,6 +321,9 @@ fn json_events_carry_the_schema_and_the_conversion_report() {
 #[test]
 fn the_record_names_the_search_folders_and_options_a_sync_converts_with() {
     let (dir, input, output) = converted();
+    // Start fresh so the conversion with replay options owns part.sc.
+    std::fs::remove_file(&output).unwrap();
+    std::fs::remove_file(output.with_file_name("part.link.json")).unwrap();
     let projects = dir.path().join("projects");
     std::fs::create_dir_all(projects.join("extra")).unwrap();
     let result = dutchman(&[

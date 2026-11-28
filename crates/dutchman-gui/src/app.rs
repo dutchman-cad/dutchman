@@ -21,10 +21,21 @@ use crate::worker::{self, Message, Pick, Run};
 
 pub use dutchman::present::Progress as Status;
 
-/// Whether the "Keep this folder up to date" switch is shown. It records the choice in the state
-/// file Dutchman Sync reads, so it stays hidden until the helper that reads it ships: a switch
-/// that changes nothing you can see would only mislead.
-const KEEP_UP_TO_DATE_SWITCH: bool = false;
+/// Finds the installed helper beside the app, in the macOS sibling bundle, or on PATH.
+pub fn sync_helper_installed(app: &std::path::Path, search: Option<&std::ffi::OsStr>) -> bool {
+    let name = if cfg!(windows) {
+        "dutchman-sync.exe"
+    } else {
+        "dutchman-sync"
+    };
+    app.parent().is_some_and(|dir| {
+        dir.join(name).is_file()
+            || dir
+                .join("../../../Dutchman Sync.app/Contents/MacOS/DutchmanSync")
+                .is_file()
+    }) || search
+        .is_some_and(|paths| std::env::split_paths(paths).any(|dir| dir.join(name).is_file()))
+}
 
 /// The "Changed since last convert" list of the output folder.
 #[derive(Default)]
@@ -640,9 +651,21 @@ impl App {
                 .then_some(FIT_FRAMES),
             page_scrolls: false,
             sync: SyncList::default(),
-            keep_switch: KEEP_UP_TO_DATE_SWITCH,
+            keep_switch: std::env::current_exe().ok().is_some_and(|app| {
+                sync_helper_installed(&app, std::env::var_os("PATH").as_deref())
+            }),
             sync_state_path: dutchman::sync_state::default_path().ok(),
         }
+    }
+
+    /// Current folder switch value, for headless UI checks.
+    pub fn keep_up_to_date(&self) -> bool {
+        self.sync.keep
+    }
+
+    /// Hides the switch for an installation without the helper.
+    pub fn hide_keep_switch_for_test(&mut self) {
+        self.keep_switch = false;
     }
 
     /// Shows the "Keep this folder up to date" switch, writing to `state_file`.
@@ -2494,7 +2517,7 @@ impl App {
                     ui.add_space(theme::SPACE_2);
                     self.output_panel(ui, ctx);
                     self.sync_panel(ui, ctx);
-                    ui.add_space(theme::SPACE_8);
+                    ui.add_space(theme::SPACE_4);
                     self.report_panel(ui, view);
                 });
         });
@@ -2871,7 +2894,9 @@ impl App {
             },
         );
         framed(ui, &p, p.surface_2, hovering, padding, |ui| {
-            ui.spacing_mut().item_spacing = egui::Vec2::splat(theme::SPACE_2);
+            // Keep acquisition controls compact vertically; they share the left column
+            // with the folder status and report actions at the default desktop size.
+            ui.spacing_mut().item_spacing = egui::vec2(theme::SPACE_2, theme::SPACE_1);
             if self.inputs.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(theme::SPACE_4);
@@ -3537,11 +3562,13 @@ impl App {
             self.sync.folder.clone_from(&self.out_dir);
             self.sync.entries.clear();
             self.sync.wanted = true;
-            self.sync.keep = match (&self.out_dir, &self.sync_state_path) {
-                (Some(dir), Some(path)) => dutchman::sync_state::load(path).enabled(dir),
-                _ => false,
-            };
         }
+        // Schedule a frame even while idle so helper Quit is reflected within a second.
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        self.sync.keep = match (&self.out_dir, &self.sync_state_path) {
+            (Some(dir), Some(path)) => dutchman::sync_state::read_from(path).is_enabled(dir),
+            _ => false,
+        };
         if !self.sync.wanted || self.running() {
             return;
         }
@@ -3728,7 +3755,7 @@ impl App {
         let (Some(dir), Some(path)) = (self.out_dir.clone(), self.sync_state_path.clone()) else {
             return;
         };
-        if let Err(message) = dutchman::sync_state::update(&path, |state| {
+        if let Err(message) = dutchman::sync_state::update_at(&path, |state| {
             state.set_enabled(&dir, keep);
         }) {
             self.notice = Some(message);

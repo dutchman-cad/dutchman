@@ -123,7 +123,7 @@ fn convert_all_writes_a_record_per_design() {
 }
 
 #[test]
-fn converting_again_rewrites_the_same_record() {
+fn converting_again_rewrites_its_own_record_without_numbering() {
     let (_dir, input, output) = setup();
     let record_path = output.with_file_name("part.link.json");
     assert!(convert(&input, &output, &[]).status.success());
@@ -134,12 +134,14 @@ fn converting_again_rewrites_the_same_record() {
         record.as_object_mut().unwrap().remove("converted_at");
         record["source"].as_object_mut().unwrap().remove("read_at");
     }
+    assert_eq!(second["output"]["sha256"], sha256(&output));
+    // Archive timestamps may change even though names and geometry do not.
+    first["output"]["sha256"] = second["output"]["sha256"].clone();
     assert_eq!(first, second);
-    let leftovers: Vec<_> = std::fs::read_dir(output.parent().unwrap())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(leftovers.len(), 2, "{leftovers:?}");
+    assert_eq!(
+        std::fs::read_dir(output.parent().unwrap()).unwrap().count(),
+        2
+    );
 }
 
 #[test]
@@ -169,12 +171,19 @@ fn a_failed_conversion_leaves_an_existing_record_alone() {
 }
 
 #[test]
-fn a_refused_overwrite_writes_no_record() {
+fn the_legacy_no_clobber_flag_still_writes_a_numbered_output() {
     let (_dir, input, output) = setup();
     std::fs::write(&output, b"mine").unwrap();
     let result = convert(&input, &output, &["--no-clobber"]);
-    assert!(!result.status.success());
+    assert!(result.status.success());
+    assert_eq!(std::fs::read(&output).unwrap(), b"mine");
     assert!(!output.with_file_name("part.link.json").exists());
+    let record = read_record(&output.with_file_name("part (2).link.json"));
+    assert_eq!(record["output"]["file"], "part (2).sc");
+    assert_eq!(
+        record["output"]["sha256"],
+        sha256(&output.with_file_name("part (2).sc"))
+    );
 }
 
 /// A design's entries, with the keys that hold times removed: what must not change between two

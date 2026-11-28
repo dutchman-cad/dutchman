@@ -7062,8 +7062,10 @@ fn the_list_looks_again_when_the_output_folder_changes() {
 }
 
 #[test]
-fn the_keep_up_to_date_switch_is_hidden_until_the_helper_ships() {
-    let (harness, _dir) = converted_pair();
+fn the_keep_up_to_date_switch_is_hidden_without_an_installed_helper() {
+    let (mut harness, _dir) = converted_pair();
+    harness.state_mut().hide_keep_switch_for_test();
+    harness.run_steps(2);
     assert!(harness
         .query_by_label("Keep this folder up to date")
         .is_none());
@@ -7100,14 +7102,14 @@ fn the_keep_up_to_date_switch_writes_the_shared_state_file() {
         .click_accesskit();
     harness.run_steps(4);
     let state = dutchman::sync_state::load(&state_file);
-    assert!(state.enabled(&out));
+    assert!(state.is_enabled(&out));
+    assert!(harness.state().keep_up_to_date());
     assert!(state.folder(&out).unwrap().auto_update);
 
-    harness
-        .get_by_label("Keep this folder up to date")
-        .click_accesskit();
+    dutchman::sync_state::update_at(&state_file, dutchman::sync_state::State::disable_all).unwrap();
     harness.run_steps(4);
-    assert!(!dutchman::sync_state::load(&state_file).enabled(&out));
+    assert!(!dutchman::sync_state::load(&state_file).is_enabled(&out));
+    assert!(!harness.state().keep_up_to_date());
 }
 
 #[test]
@@ -7948,4 +7950,65 @@ fn module_update_screenshots() {
         }
     }
     std::fs::write(dir.join("index.md"), index).unwrap();
+}
+
+#[test]
+fn helper_discovery_checks_the_app_folder_and_search_path() {
+    use dutchman_gui::app::sync_helper_installed;
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app/dutchman-gui");
+    std::fs::create_dir_all(app.parent().unwrap()).unwrap();
+    let name = if cfg!(windows) {
+        "dutchman-sync.exe"
+    } else {
+        "dutchman-sync"
+    };
+    assert!(!sync_helper_installed(&app, None));
+    let helper = app.parent().unwrap().join(name);
+    std::fs::write(&helper, b"helper").unwrap();
+    assert!(sync_helper_installed(&app, None));
+    std::fs::remove_file(helper).unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join(name), b"helper").unwrap();
+    let search = std::env::join_paths([bin]).unwrap();
+    assert!(sync_helper_installed(&app, Some(&search)));
+}
+
+#[test]
+fn helper_discovery_finds_the_packaged_macos_sibling() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("Dutchman.app/Contents/MacOS/Dutchman");
+    std::fs::create_dir_all(app.parent().unwrap()).unwrap();
+    let helper = dir
+        .path()
+        .join("Dutchman Sync.app/Contents/MacOS/DutchmanSync");
+    std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
+    std::fs::write(helper, b"helper").unwrap();
+    assert!(dutchman_gui::app::sync_helper_installed(&app, None));
+}
+
+/// The installed helper exposes the folder switch at the default desktop size.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshot; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn installed_sync_switch_screenshot() {
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut h, work) =
+        converted_pair_named(["bracket.f3d", "plate.f3d"], egui::vec2(1280.0, 800.0));
+    h.ctx.set_theme(ThemePreference::Light);
+    h.state_mut()
+        .show_keep_switch_for_test(work.path().join("sync-state.json"));
+    h.run_steps(8);
+    let switch = h.get_by_label("Keep this folder up to date").rect();
+    assert!(switch.bottom() < h.get_by_label("Convert").rect().top());
+    shot(
+        &mut h,
+        &dir,
+        &mut String::new(),
+        "installed-sync-en",
+        "Day",
+        "Installed Dutchman Sync folder switch at 1280x800, English.",
+    );
 }

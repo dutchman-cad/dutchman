@@ -93,7 +93,8 @@ Results, with its progress. A design that fails keeps its previous `.sc` and rec
 card says why; it stays in the list so it can be tried again. A design with a missing source is
 left alone.
 
-The app will also have a **Keep this folder up to date** switch for each output folder, which
+When Dutchman Sync is installed beside the app (including the sibling macOS app bundle)
+or found on PATH, the app shows a **Keep this folder up to date** switch for each output folder, which
 turns Dutchman Sync on and off for it. The choice is saved in `dutchman/sync-state.json` in your
 configuration folder (`%APPDATA%` on Windows, `~/Library/Application Support` on macOS,
 `$XDG_CONFIG_HOME` or `~/.config` on Linux), schema `dutchman.sync-state/1`, which the app and
@@ -105,7 +106,10 @@ Sync share:
               "enabled": true, "last_checked": "2026-11-22T10:00:00Z"}]}
 ```
 
-The switch appears together with Dutchman Sync.
+Without an installed helper the switch is hidden. The app rereads the shared state while
+open, including on focus, and reflects helper Quit within a second. This refresh reads only
+the settings file; source scanning still happens on demand.
+The shared state also preserves `paused` and `start_at_login` (both default to false).
 
 ## Dutchman Sync (coming)
 
@@ -119,3 +123,7 @@ When SolidCraft can link an imported design to its source file
 ([tangency-labs/solidcraft#20799](https://github.com/tangency-labs/solidcraft/issues/20799)),
 the same record will let a plugin inside SolidCraft refresh the design itself. A plugin has
 limits (memory, fuel, no network), which is why the command line route stays.
+
+Source paths in link records are relative when source and output share a parent beyond the
+filesystem root. Otherwise they are absolute, including sources on a different Windows drive.
+Moving such a pair of folders does not retarget an absolute source path.
