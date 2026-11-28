@@ -1043,13 +1043,14 @@ impl SolidCraftWriter {
                         .is_some()
                         .then(|| walk.is_none().then(|| earlier_checkpoints(history)))
                         .flatten();
+                    // A walked checkpoint stays only on a positive match: a replayed body
+                    // without a centre or box, or an extra one, is not proof.
+                    let matched = verify::bodies_match(stored, bodies.as_deref());
                     if !confirmed && unconfirmed_stop(mapping) {
                         continue;
                     }
                     if let Some(active) = &mut walk {
-                        // A walked checkpoint stays only on a positive match: a replayed body
-                        // without a centre or box, or an extra one, is not proof.
-                        if !verify::bodies_match(stored, bodies.as_deref()) || conflict.is_some() {
+                        if !matched || conflict.is_some() {
                             let end = mapping.result.as_ref().ok().and_then(last_row);
                             active.rows.retain(|row| end.is_some_and(|end| *row < end));
                             if active.rows.is_empty() {
