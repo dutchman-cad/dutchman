@@ -1274,3 +1274,11 @@ Dutchman Sync keeps failure reports in `sync-reports` beside its shared
 `sync-state.json` in Dutchman's per-user settings folder. The Sync window's **Why?**
 action opens that report. Reports use a hashed design path and are removed after a
 successful update; no failure report is written beside your design.
+
+## Open a design from SolidCraft
+
+`dutchman from-solidcraft /abs/design.sc` opens the desktop actions for a design:
+update it from its source, revisit the original conversion options, or report a
+problem privately. It starts the desktop app or hands the file to the running app,
+and emits no JSON. See [Send to App](send-to-app.md) for the SolidCraft setup and
+record lookup rules.

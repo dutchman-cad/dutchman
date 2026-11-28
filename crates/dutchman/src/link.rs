@@ -142,7 +142,9 @@ pub fn write_file(path: &Path, record: &Value) -> Result<(), String> {
     let mut text = serde_json::to_string_pretty(record).map_err(|err| err.to_string())?;
     text.push('\n');
     watch::atomic_write(path, text.as_bytes())
-        .map_err(|err| format!("cannot write {}: {err}", path.display()))
+        .map_err(|err| format!("cannot write {}: {err}", path.display()))?;
+    crate::from_solidcraft::remember(path);
+    Ok(())
 }
 
 /// The record of `output`, converted from `input` (as it was, `source`) with `options`.

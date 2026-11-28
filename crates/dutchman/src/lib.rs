@@ -1213,3 +1213,5 @@ mod option_tests {
 #[cfg(test)]
 #[path = "../tests/support/net.rs"]
 mod test_support;
+
+pub mod from_solidcraft;

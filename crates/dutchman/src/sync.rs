@@ -171,7 +171,7 @@ pub fn run(command: &Command) -> Result<bool, String> {
 
 /// The link records under `folder`, in path order. Hidden folders (conversions in progress,
 /// version control) and symbolic links are not followed.
-fn find_records(folder: &Path) -> Vec<PathBuf> {
+pub(crate) fn find_records(folder: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut pending = vec![folder.to_path_buf()];
     while let Some(dir) = pending.pop() {
@@ -198,7 +198,18 @@ fn find_records(folder: &Path) -> Vec<PathBuf> {
 }
 
 fn load(record_path: &Path) -> Result<Design, String> {
-    let bytes = std::fs::read(record_path).map_err(|e| format!("cannot read the record: {e}"))?;
+    use std::io::Read;
+    let file =
+        std::fs::File::open(record_path).map_err(|e| format!("cannot read the record: {e}"))?;
+    let mut bytes = Vec::new();
+    file.take((1 << 20) + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read the record: {e}"))?;
+    if bytes.len() > 1 << 20 {
+        return Err(
+            "The link record is too large. Convert the source again to create a new record.".into(),
+        );
+    }
     let record: Value =
         serde_json::from_slice(&bytes).map_err(|e| format!("the record is not valid JSON: {e}"))?;
     if record
@@ -350,34 +361,37 @@ pub struct Entry {
 pub fn scan(folder: &Path) -> Vec<Entry> {
     find_records(folder)
         .into_iter()
-        .map(|record| match load(&record) {
-            Err(why) => Entry {
+        .map(|record| {
+            read_entry(&record).unwrap_or_else(|why| Entry {
                 output: record.clone(),
                 record,
                 source: PathBuf::new(),
                 program: String::new(),
                 status: ScanStatus::Unreadable(why),
-            },
-            Ok(design) => {
-                let status = match inspect(&design) {
-                    Standing::Onshape => ScanStatus::Onshape,
-                    Standing::Current => ScanStatus::Current,
-                    Standing::Changed(_) => ScanStatus::Changed,
-                    Standing::Missing => ScanStatus::Missing,
-                    Standing::Unreadable(why) => ScanStatus::Unreadable(why),
-                };
-                Entry {
-                    program: dutchman_core::Format::from_path(&design.source)
-                        .map(|format| format.family().to_owned())
-                        .unwrap_or_default(),
-                    output: design.output,
-                    source: design.source,
-                    record,
-                    status,
-                }
-            }
+            })
         })
         .collect()
+}
+
+/// Inspect one record using the same source comparison as a folder scan.
+pub(crate) fn read_entry(record: &Path) -> Result<Entry, String> {
+    let design = load(record)?;
+    let status = match inspect(&design) {
+        Standing::Onshape => ScanStatus::Onshape,
+        Standing::Current => ScanStatus::Current,
+        Standing::Changed(_) => ScanStatus::Changed,
+        Standing::Missing => ScanStatus::Missing,
+        Standing::Unreadable(why) => ScanStatus::Unreadable(why),
+    };
+    Ok(Entry {
+        program: dutchman_core::Format::from_path(&design.source)
+            .map(|format| format.family().to_owned())
+            .unwrap_or_default(),
+        output: design.output,
+        source: design.source,
+        record: record.to_path_buf(),
+        status,
+    })
 }
 
 /// Converts the source of `entry` again and replaces its design and record, with the options the

@@ -187,6 +187,9 @@ struct PrivateAttachment {
 
 /// Dutchman Convert's window.
 pub struct App {
+    sent_report_bundle: Option<tempfile::TempDir>,
+    design_inbox: Option<std::sync::mpsc::Receiver<PathBuf>>,
+    sent_design: Option<crate::send_to_app::Design>,
     consent: crate::report_consent::Consent,
     /// The row whose file the DM step sends privately, and the saved bundle to send instead of
     /// the original, once "Send the whole file privately" was chosen in the review.
@@ -560,6 +563,14 @@ enum Reveal {
 }
 
 impl App {
+    pub fn set_design_inbox(&mut self, inbox: std::sync::mpsc::Receiver<PathBuf>) {
+        self.design_inbox = Some(inbox);
+    }
+
+    pub fn open_sent_design(&mut self, path: PathBuf) {
+        self.sent_design = Some(crate::send_to_app::Design::open(path));
+    }
+
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::install(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
@@ -599,6 +610,9 @@ impl App {
             .is_some_and(|settings| restore_choices(&mut options, settings));
         App {
             updater: crate::update::Updater::new(stored.as_ref().and_then(|v| v.get("update"))),
+            sent_report_bundle: None,
+            design_inbox: None,
+            sent_design: None,
             inputs: Vec::new(),
             share_link: String::new(),
             pending_links: Vec::new(),
@@ -4448,8 +4462,82 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let paths = self
+            .design_inbox
+            .as_ref()
+            .map(|inbox| inbox.try_iter().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for path in paths {
+            if path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(".link.json"))
+            {
+                self.fetch_again(&path, ctx);
+            } else if !path.as_os_str().is_empty() {
+                self.open_sent_design(path);
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        if self.design_inbox.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
         self.fit_window(ctx);
         self.ui(ctx);
+        let action = self.sent_design.as_mut().and_then(|design| design.ui(ctx));
+        if let Some(action) = action {
+            if let Some(design) = self.sent_design.take() {
+                match action {
+                    crate::send_to_app::Action::Close => {}
+                    crate::send_to_app::Action::FetchAgain => {
+                        if let Some(entry) = design.entry {
+                            self.fetch_again(&entry.record, ctx);
+                        }
+                    }
+                    crate::send_to_app::Action::Options => {
+                        if let Some(entry) = design.entry {
+                            match crate::send_to_app::original_options(&entry) {
+                                Ok(options) => {
+                                    self.options = options;
+                                    self.custom = true;
+                                    self.inputs = vec![entry.source];
+                                    self.out_dir = entry.output.parent().map(Path::to_path_buf);
+                                    self.output_expanded = true;
+                                }
+                                Err(why) => self.notice = Some(why),
+                            }
+                        }
+                    }
+                    crate::send_to_app::Action::Report => {
+                        let source = design.entry.as_ref().map(|e| e.source.clone());
+                        let index = self.rows.len();
+                        self.rows.push(Row {
+                            input: source.clone().unwrap_or_else(|| design.path.clone()),
+                            output: Some(design.path.clone()), status: Status::Converted,
+                            progress: None, job: None, size: None,
+                            report: Some(serde_json::json!({"schema": "dutchman.convert/1", "ok": true, "mode": "import", "input": {"path": source.as_ref().unwrap_or(&design.path)}, "output": {"path": design.path}, "losses": []})),
+                        });
+                        self.select_report(index);
+                        match crate::send_to_app::report_bundle(&design.path, source.as_deref()) {
+                            Ok((folder, path)) => {
+                                self.private_send = Some((
+                                    index,
+                                    PrivateAttachment {
+                                        size: std::fs::metadata(&path).ok().map(|m| m.len()),
+                                        path,
+                                        bundle: true,
+                                    },
+                                ));
+                                self.sent_report_bundle = Some(folder);
+                            }
+                            Err(why) => {
+                                self.notice = Some(why);
+                            }
+                        }
+                        self.reveal_report = true;
+                    }
+                }
+            }
+        }
     }
 }
 

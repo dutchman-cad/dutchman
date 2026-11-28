@@ -183,3 +183,7 @@ pub mod update;
 mod diagnose;
 
 mod module_update;
+
+pub mod send_to_app;
+
+pub mod desktop_instance;

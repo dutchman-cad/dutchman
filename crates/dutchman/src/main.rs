@@ -52,6 +52,8 @@ enum OnshapeCommand {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Open a design received from SolidCraft in the desktop app.
+    FromSolidcraft { file: PathBuf },
     /// Write Markdown and CSV summaries from saved per-file reports in an output folder.
     BatchReport { folder: PathBuf },
     /// Scan and plan within budgets without writing a design.
@@ -514,6 +516,28 @@ fn run_cli() -> ExitCode {
         return contents_command(&cli.command, quiet, verbose);
     }
     match cli.command {
+        Command::FromSolidcraft { file } => {
+            let program = dutchman_launcher::find_tool("gui").or_else(|| {
+                let executable = std::env::current_exe().ok()?;
+                let bundled = executable.parent()?.join("../MacOS/Dutchman");
+                (cfg!(target_os = "macos") && bundled.is_file()).then_some(bundled)
+            });
+            let Some(program) = program else {
+                eprintln!("Install the Dutchman desktop app, then try again.");
+                return ExitCode::FAILURE;
+            };
+            match std::process::Command::new(program)
+                .arg("from-solidcraft")
+                .arg(file)
+                .spawn()
+            {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(why) => {
+                    eprintln!("Cannot open Dutchman: {why}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::BatchReport { folder } => match dutchman::batch_report::write_folder(&folder) {
             Ok(count) => {
                 println!("Batch report: {count} files. Written dutchman-batch-report.md and dutchman-batch-report.csv.");
@@ -2111,6 +2135,17 @@ fn onshape_status() -> ExitCode {
 #[cfg(test)]
 mod output_tests {
     use super::*;
+
+    #[test]
+    fn from_solidcraft_parses_one_design_path() {
+        let cli =
+            Cli::try_parse_from(["dutchman", "from-solidcraft", "design with spaces.sc"]).unwrap();
+        assert!(
+            matches!(cli.command, Command::FromSolidcraft { file } if file == Path::new("design with spaces.sc"))
+        );
+        assert!(Cli::try_parse_from(["dutchman", "from-solidcraft"]).is_err());
+        assert!(Cli::try_parse_from(["dutchman", "from-solidcraft", "a.sc", "b.sc"]).is_err());
+    }
 
     #[test]
     fn json_before_the_command_reads_as_the_commands_own_flag() {
