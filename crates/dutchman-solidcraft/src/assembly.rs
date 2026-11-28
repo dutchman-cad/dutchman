@@ -1578,6 +1578,27 @@ impl Builder<'_> {
             self.histories.push(check);
             return Ok(Replay::None);
         }
+        if history.rename_bodies(name, &mut self.bodies) && partial {
+            let names = match self.writer.selected_evaluator(&self.writer.verification) {
+                Ok(cli) => {
+                    let design =
+                        self.writer
+                            .history_design(part, &history, step, Live::History, false)?;
+                    let (outcome, _, names) =
+                        verify::replay_named(cli.as_ref(), self.writer.timeout, &design);
+                    matches!(outcome, verify::Outcome::Matches)
+                        .then_some(names)
+                        .flatten()
+                }
+                Err(_) => None,
+            };
+            if names.is_none() {
+                self.report.push(Severity::Degraded, HISTORY, format!(
+                    "{file}: cleanup body names after assembly renaming could not be verified; editable history kept hidden beside the original"
+                ));
+            }
+            history.replayed_bodies = names;
+        }
         let rest = partial && self.writer.writes_rest_visibly(&history);
         let hidden = (partial && !rest) || unverified_hidden;
         let whole = !hidden && !rest && history::base::whole(&history, part);
@@ -1612,7 +1633,6 @@ impl Builder<'_> {
             crate::output_links::history(rows, &history, self.next_id - 1);
         }
         history.relocate(self.next_id - 1, component, &prefix(name), &mut self.taken);
-        history.rename_bodies(name, &mut self.bodies);
         if rest {
             // The bodies it made are removed before the import, which takes their names.
             history.looks.clear();
@@ -1804,7 +1824,7 @@ fn sketch_owners(model: &Model) -> BTreeMap<String, String> {
     use cadmpeg_ir::features::{FeatureDefinition, FeatureOperation};
 
     let mut owners = BTreeMap::new();
-    if model.ir.check_scope().is_err() {
+    if !model.ir.scope_violations().is_empty() {
         return owners;
     }
     // Ownership does not require expanding geometry or native payloads. Match the
@@ -1856,8 +1876,8 @@ fn sketch_owner_lists_override_feature_owners_and_unresolved_sketches_have_none(
     let listed = "test:model:sketch#listed";
     let feature_only = "test:model:sketch#feature";
     wire["model"]["product_definitions"] = json!([
-        {"id": owner_a, "kind": "part", "bodies": [], "sketches": [listed], "bom_properties": {}, "storage":{"kind":"embedded"}, "tessellations":[], "occurrences":[], "instance_bodies":[], "representations":[]},
-        {"id": owner_b, "kind": "part", "bodies": [], "bom_properties": {}, "sketches": [], "storage":{"kind":"embedded"}, "tessellations":[], "occurrences":[], "instance_bodies":[], "representations":[]}
+        {"id": owner_a, "kind": "part", "bodies": [], "sketches": [listed], "bom_properties": {}, "storage":{"kind":"embedded"}, "occurrences":[], "instance_bodies":[], "representations":[]},
+        {"id": owner_b, "kind": "part", "bodies": [], "bom_properties": {}, "sketches": [], "storage":{"kind":"embedded"}, "occurrences":[], "instance_bodies":[], "representations":[]}
     ]);
     wire["model"]["features"] = json!([
         {"id": "test:model:feature#listed", "ordinal": 0, "product_definition": owner_b, "suppressed": false, "outputs": [], "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": listed}}}}, "dependencies": [], "source_properties": {}, "source_content": []},
@@ -1865,7 +1885,7 @@ fn sketch_owner_lists_override_feature_owners_and_unresolved_sketches_have_none(
         {"id": "test:model:feature#unresolved", "ordinal": 2, "product_definition": owner_b, "suppressed": false, "outputs": [], "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "unresolved"}}}}, "dependencies": [], "source_properties": {}, "source_content": []}
     ]);
     let model = Model {
-        ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
         fidelity: None,
         name: "synthetic".to_owned(),
         source_file: None,

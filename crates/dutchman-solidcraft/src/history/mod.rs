@@ -360,7 +360,7 @@ pub(crate) fn imported_restated(
     if !name_all && model.ir.model.appearance_bindings.is_empty() {
         return Ok(History::default());
     }
-    let wire = serde_json::to_value(&model.ir)
+    let wire = dutchman_core::ir_wire::to_value(&model.ir)
         .map_err(|err| dutchman_core::Error::Encode(format!("cannot map appearances: {err}")))?;
     let mut ctx = Context::new(wire.get("model").unwrap_or(&Value::Null))
         .with_geometry(wire.get("geometry").unwrap_or(&Value::Null));
@@ -595,8 +595,9 @@ impl History {
     }
 
     /// Keeps CADIR's component disambiguation and STEP's numbered default names
-    /// in separate allocation sets, updating features and looks together.
-    pub(crate) fn rename_bodies(&mut self, label: &str, taken: &mut BodyNames) {
+    /// in separate allocation sets, updating features and looks together. Returns whether
+    /// automatic cleanup names need another replay after renaming.
+    pub(crate) fn rename_bodies(&mut self, label: &str, taken: &mut BodyNames) -> bool {
         let names: std::collections::BTreeSet<String> = self
             .features
             .iter()
@@ -656,8 +657,15 @@ impl History {
         }
         if renamed.is_empty() {
             self.preserve_import_names();
-            return;
+            return false;
         }
+        // Automatic names depend on the explicit names already in the replay state.
+        // Renaming an explicit body can change an automatic collision suffix, so those
+        // cleanup operands must be measured again rather than textually renamed.
+        let replay_cleanup = self
+            .replayed_bodies
+            .as_ref()
+            .is_some_and(|bodies| bodies.iter().any(|name| !names.contains(name)));
         let rename = |name: &str| {
             renamed
                 .get(name)
@@ -705,6 +713,7 @@ impl History {
             .map(|(name, base)| (rename(&name), base))
             .collect();
         self.preserve_import_names();
+        replay_cleanup
     }
 }
 
@@ -1443,8 +1452,8 @@ fn map_into(
             "CADIR v11 design-only history is not mapped: the design layer's history was not projected into model history (the design-history entries of the report say why)".to_owned(),
         );
     }
-    let mut document =
-        serde_json::to_value(&model.ir).map_err(|err| format!("cannot read the model: {err}"))?;
+    let mut document = dutchman_core::ir_wire::to_value(&model.ir)
+        .map_err(|err| format!("cannot read the model: {err}"))?;
     check_version(&document)?;
     if let Some(model) = document.get_mut("model") {
         profile::resolve_sketch_features(model, target_version);
@@ -1873,7 +1882,7 @@ pub(crate) fn sketches_where(
     if count == 0 {
         return (kept, 0);
     }
-    if model.ir.check_scope().is_err() || !IR_VERSIONS.contains(&model.ir.ir_version()) {
+    if !model.ir.scope_violations().is_empty() || !IR_VERSIONS.contains(&model.ir.ir_version()) {
         return (kept, count);
     }
     // Reference sketches read only the neutral arenas in `wire::SKETCH_ARENAS`. Keep those
@@ -3028,7 +3037,9 @@ mod tests {
             };
             let whole = SketchWire::new();
             whole
-                .set(Some(serde_json::to_value(&model.ir.model).unwrap()))
+                .set(Some(
+                    dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"].clone(),
+                ))
                 .unwrap();
             let subset = SketchWire::new();
             let (mut a_notes, mut b_notes) = (Report::default(), Report::default());
@@ -3222,6 +3233,24 @@ mod tests {
             history.features[4]["targets"],
             json!(["Part (Second)", "Other"])
         );
+    }
+
+    #[test]
+    fn renamed_prefix_requires_fresh_automatic_cleanup_names() {
+        let mut history = History {
+            features: vec![
+                json!({"type":"extrude", "body_names":["Body 1"]}),
+                json!({"type":"extrude", "operation":"new_body"}),
+            ],
+            replayed_bodies: Some(vec!["Body 1".into(), "Body 1 (2)".into()]),
+            ..History::default()
+        };
+        let mut taken = ["Body 1".to_owned()].into_iter().collect();
+        assert!(history.rename_bodies("Panel", &mut taken));
+        assert_eq!(history.features[0]["body_names"], json!(["Body 1 (Panel)"]));
+        // An entirely explicit prefix can still use the textual rename directly.
+        history.replayed_bodies = Some(vec!["Body 1 (Panel)".into()]);
+        assert!(!history.rename_bodies("Panel", &mut taken));
     }
 
     #[test]
@@ -3725,9 +3754,9 @@ mod tests {
         let mut source = cube();
         source.ir = cadmpeg_ir::examples::unit_cube().unwrap();
         source.fidelity = None;
-        let mut wire = serde_json::to_value(&source.ir).unwrap();
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
         let template = wire["geometry"].clone();
-        for (prefix, label) in [("skin", "Skin"), ("other", "Other")] {
+        for (prefix, label) in [("skin", "Skin"), ("zother", "Other")] {
             let text = serde_json::to_string(&template)
                 .unwrap()
                 .replace("synthetic:cube:", &format!("synthetic:{prefix}:"));
@@ -3744,8 +3773,24 @@ mod tests {
                     .extend(copy[arena].as_array().unwrap().iter().cloned());
             }
         }
-        wire["geometry"]["bodies"][0]["name"] = json!("Solid");
-        source.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+        // The reader holds each arena in id order, which the appended copies are not in.
+        for arena in wire["geometry"].as_object_mut().unwrap().values_mut() {
+            if let Some(rows) = arena.as_array_mut() {
+                rows.sort_by_key(|row| row["id"].as_str().unwrap_or_default().to_owned());
+            }
+        }
+        let first = wire["geometry"]["bodies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|body| {
+                body["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("synthetic:cube:"))
+            })
+            .unwrap();
+        wire["geometry"]["bodies"][first]["name"] = json!("Solid");
+        source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         let model = &wire["model"];
         let mut ctx = Context::new(model).with_geometry(&wire["geometry"]);
         ctx.source = Some(&source);
@@ -3754,7 +3799,7 @@ mod tests {
                 .to_string()
                 .replace("b#1", "synthetic:cube:body#0")
                 .replace("b#2", "synthetic:skin:body#0")
-                .replace("b#3", "synthetic:other:body#0"),
+                .replace("b#3", "synthetic:zother:body#0"),
         )
         .unwrap();
         let stored = json!({"id": "f#1", "ordinal": 0, "name": "Composite1", "suppressed": false, "outputs": outputs, "definition": {"kind": "operation", "value": {"kind": "stored_geometry", "value": {}}}, "dependencies": [], "source_properties": {}, "source_content": []});
@@ -3777,7 +3822,7 @@ mod tests {
         let sheets = stored_outputs(json!(["b#2", "b#3"])).unwrap();
         assert_eq!(
             sheets["_bodies"],
-            json!(["synthetic:skin:body#0", "synthetic:other:body#0"])
+            json!(["synthetic:skin:body#0", "synthetic:zother:body#0"])
         );
         assert_eq!(sheets["body_names"], json!(["Skin", "Other"]));
     }
