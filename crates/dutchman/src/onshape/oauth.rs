@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const NOT_CONFIGURED: &str =
-    "Onshape sign-in is not set up in this build. Use API keys instead: run `dutchman onshape login --api-keys`, or use the API-key fields in the app.";
+    "Sign-in with Onshape is coming soon. Use API keys for now: run `dutchman onshape login --api-keys`.";
 pub const NOT_AVAILABLE: &str = "Onshape sign-in is not available yet. Use API keys instead: run `dutchman onshape login --api-keys`, or use the API-key fields in the app.";
 pub const OOB: &str = "urn:ietf:wg:oauth:2.0:oob";
 fn auth_error(message: &'static str) -> Error {
@@ -571,11 +571,10 @@ mod tests {
     use super::*;
     #[test]
     fn refuses_missing_client_and_supports_oob() {
-        assert!(Authorization::with_client(None, [])
-            .err()
-            .unwrap()
-            .message
-            .contains("API keys"));
+        assert_eq!(
+            Authorization::with_client(None, []).err().unwrap().message,
+            "Sign-in with Onshape is coming soon. Use API keys for now: run `dutchman onshape login --api-keys`."
+        );
         let flow = Authorization::with_client(Some("synthetic-client"), []).unwrap();
         assert!(flow.is_oob());
         assert_eq!(

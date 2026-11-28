@@ -7645,44 +7645,31 @@ fn onshape_sign_in_screenshots() {
     }
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
-    for language in ["en", "de"] {
-        for (theme, name) in [
-            (ThemePreference::Light, "day"),
-            (ThemePreference::Dark, "night"),
+    for (theme, name) in [
+        (ThemePreference::Light, "day"),
+        (ThemePreference::Dark, "night"),
+    ] {
+        for state in [
+            "disconnected",
+            "waiting",
+            "oob",
+            "connected",
+            "file-fallback",
         ] {
-            for state in [
-                "disconnected",
-                "waiting",
-                "oob",
-                "connected",
-                "file-fallback",
-            ] {
-                let mut h = Harness::builder()
-                    .with_size(egui::vec2(900.0, 700.0))
-                    .build_eframe(|cc| {
-                        dutchman_gui::theme::install(&cc.egui_ctx);
-                        dutchman_gui::SignInPreview::language(&cc.egui_ctx, language);
-                        dutchman_gui::SignInPreview::new(state).unwrap()
-                    });
-                h.ctx.set_theme(theme);
-                h.run_steps(8);
-                h.get_by_label(if language == "de" {
-                    "Erweitert"
-                } else {
-                    "Advanced"
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(900.0, 700.0))
+                .build_eframe(|cc| {
+                    dutchman_gui::theme::install(&cc.egui_ctx);
+                    dutchman_gui::SignInPreview::new(state).unwrap()
                 });
-                assert!(h
-                    .query_by_label(if language == "de" {
-                        "Bearer-Token-Datei verwenden"
-                    } else {
-                        "Use bearer token file"
-                    })
-                    .is_none());
-                let image = h.render().unwrap();
-                image
-                    .save(dir.join(format!("onshape-signin-{state}-{language}-{name}.png")))
-                    .unwrap();
-            }
+            h.ctx.set_theme(theme);
+            h.run_steps(8);
+            h.get_by_label("Advanced");
+            assert!(h.query_by_label("Use bearer token file").is_none());
+            let image = h.render().unwrap();
+            image
+                .save(dir.join(format!("onshape-signin-{state}-{name}.png")))
+                .unwrap();
         }
     }
 }

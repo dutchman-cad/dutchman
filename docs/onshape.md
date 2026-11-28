@@ -346,7 +346,7 @@ Use [Sign in with Onshape](#sign-in-with-onshape) for browser sign-in. The steps
 below describe API keys, which remain supported.
 
 For API keys in the Dutchman app, choose **Connect Onshape** and use the API-key fields.
-The recommended **Sign in with Onshape (recommended)** path opens your browser without creating keys. If this build has no registered client id, it is disabled with **Not available in this build**. Choose **Or use API keys** to enter keys. If browser sign-in starts, choose **Cancel** first. Create API keys in Onshape under
+The recommended **Sign in with Onshape (recommended)** path opens your browser without creating keys. If this build has no registered client id, it is disabled with **Sign-in with Onshape is coming soon. Use API keys for now.**. Choose **Or use API keys** to enter keys. If browser sign-in starts, choose **Cancel** first. Create API keys in Onshape under
 My account > Developer > API keys > Create new API key. Name it `dutchman` (any name works) and tick exactly two permissions:
 **Application can read your profile information** (the connection test reads your profile)
 and **Application can read your documents**. Leave write, delete, purchase and share unticked.
