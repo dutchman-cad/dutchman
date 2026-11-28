@@ -2365,6 +2365,7 @@ mod mesh_only_tests {
             source_file: Some("mesh.f3d".to_owned()),
             assembly: None,
             source_step: None,
+            configuration_geometry: Default::default(),
             merge_bodies: false,
         };
         let mut out = Vec::new();

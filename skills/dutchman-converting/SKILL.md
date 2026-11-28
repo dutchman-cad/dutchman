@@ -369,8 +369,11 @@ For anything else, don't try workarounds such as renaming the file. Tell the use
   refusal; do not invite the user to make IGES test files.
 - **SolidWorks assemblies (`.sldasm`)** convert placed parts and sub-assemblies. Keep part
   files beside the assembly, or use `project` / `search` (`--project` / `--search`). Missing
-  and unreadable occurrences are left out and reported. Unavailable referenced configurations
-  fall back to the saved active configuration with a Degraded loss. Suppressed and mirrored
+  and unreadable occurrences are left out and reported. Resolved configuration body memberships
+  select each occurrence’s geometry as separate components. Alternate states omit history with
+  an explanatory note until configuration overrides are supported by the writer. Unavailable referenced configurations
+  fall back to the saved active configuration with a Degraded loss per occurrence, naming
+  the requested configuration and the saved configuration when its identity is known. Suppressed and mirrored
   components follow cadmpeg's loss notes.
 - **Creo**: only the features cadmpeg resolves to a solid are read. When none do, the
   conversion fails with "no geometry could be read"; suggest exporting STEP from Creo and

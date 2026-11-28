@@ -1871,6 +1871,7 @@ fn sketch_owner_lists_override_feature_owners_and_unresolved_sketches_have_none(
         source_file: None,
         assembly: None,
         source_step: None,
+        configuration_geometry: Default::default(),
         merge_bodies: false,
     };
     assert_eq!(

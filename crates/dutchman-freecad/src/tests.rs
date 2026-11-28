@@ -40,6 +40,7 @@ fn model(kind: &str) -> Model {
         name: "Synthetic".to_owned(),
         source_file: None,
         source_step: None,
+        configuration_geometry: Default::default(),
         merge_bodies: false,
         assembly: None,
     };
@@ -86,6 +87,7 @@ fn two_bodies(second: &str) -> Model {
         name: "Synthetic".to_owned(),
         source_file: None,
         source_step: None,
+        configuration_geometry: Default::default(),
         merge_bodies: false,
         assembly: None,
     }
