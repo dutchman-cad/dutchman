@@ -187,6 +187,10 @@ fn rounded_display_number(parameter: &DesignParameter, expr: &str, unit: &str) -
         (ParameterValue::Length(length), "ft") => length.get() / 304.8,
         (ParameterValue::Angle(angle), "deg") => angle.get().to_degrees(),
         (ParameterValue::Angle(angle), "rad") => angle.get(),
+        // A bare number in a unitless parameter is its value; a source that caches a
+        // different value (an internal variable mid-update) leaves the stale expression.
+        (ParameterValue::Real(real), _) => real.get(),
+        (ParameterValue::Integer(integer), _) => *integer as f64,
         _ => return None,
     };
     ((number - expected).abs() > 1e-9 * expected.abs().max(1.0)).then(|| literal(value))?
