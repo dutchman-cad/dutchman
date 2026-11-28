@@ -1514,10 +1514,10 @@ pub(crate) fn bodies_differ(
 }
 
 /// Whether the replay positively matches the bodies the source stores at the same point: the
-/// source stores some, the replay reports as many, every replayed body has a measured centre
-/// and size, and each stored centre has its own replayed body within the stored-body
+/// source stores some, the replay reports as many, every replayed body has a measured center
+/// and size, and each stored center has its own replayed body within the stored-body
 /// tolerance. [`bodies_differ`] reads anything it cannot measure as no difference; this reads
-/// it as no match. It compares centres within tolerances, not shapes.
+/// it as no match. It compares centers within tolerances, not shapes.
 pub(crate) fn bodies_match(stored: Option<&[StoredBody]>, replayed: Option<&[Placed]>) -> bool {
     match (stored, replayed) {
         (Some(stored), Some(replayed)) => {

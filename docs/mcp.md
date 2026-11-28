@@ -310,7 +310,7 @@ reported and left out. A sketch that fails replay is retried without constraints
 the loss reported. If there is no body-building prefix, resolved sketches remain hidden
 beside the imported shape for reference. A measured shape mismatch first keeps the
 features up to the latest earlier point where the source stores its bodies and the shorter
-replay has as many measured bodies with one within the stored-body tolerance of each body centre the source stores there (a centre comparison, not a shape match). Without such a point, it removes unconfirmed
+replay has as many measured bodies with one within the stored-body tolerance of each body center the source stores there (a center comparison, not a shape match). Without such a point, it removes unconfirmed
 body-building features from the written design. The imported final shape remains visible, and the report names
 the failed check and its measured difference. Earlier source imports and independent
 sketches remain available; a successfully replayed body cannot stay merely because

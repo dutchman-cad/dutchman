@@ -439,7 +439,7 @@ It does not establish that the rebuilt body matches the source. Use
 `verification.status` for a single part and `history.parts[].status` for assembly
 parts. A measured mismatch in position, box, volume, or area first keeps the features
 up to the latest earlier point where the source stores its bodies and the shorter replay
-has as many measured bodies with one within the stored-body tolerance of each body centre the source stores there (a centre comparison, not a shape match); the features after it are `blocked`, with a `reason` that names the
+has as many measured bodies with one within the stored-body tolerance of each body center the source stores there (a center comparison, not a shape match); the features after it are `blocked`, with a `reason` that names the
 difference. Without such a point, the mismatch removes the unconfirmed edited
 body from the file and keeps the imported final shape. The
 existing `reason` states the check and measured difference, including absolute

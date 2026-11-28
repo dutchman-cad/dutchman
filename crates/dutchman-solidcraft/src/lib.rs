@@ -938,7 +938,7 @@ impl SolidCraftWriter {
     ) -> Result<Check, Error> {
         // After a measured body difference, the earlier points where the source stores its
         // bodies, latest first, and the difference. A shorter prefix stays only when its
-        // replay positively matches the body centres stored there; anything less falls back
+        // replay positively matches the body centers stored there; anything less falls back
         // to the imported final shape, as it would without these.
         let mut walk: Option<Walk> = None;
         if let Some(why) = why {
@@ -1044,7 +1044,7 @@ impl SolidCraftWriter {
                         .then(|| walk.is_none().then(|| earlier_checkpoints(history)))
                         .flatten();
                     // A walked checkpoint stays only on a positive match: a replayed body
-                    // without a centre or box, or an extra one, is not proof.
+                    // without a center or box, or an extra one, is not proof.
                     let matched = verify::bodies_match(stored, bodies.as_deref());
                     if !confirmed && unconfirmed_stop(mapping) {
                         continue;
@@ -1556,11 +1556,11 @@ impl Walk {
 }
 
 /// The reason a measured difference gives the features after a shorter prefix whose replayed
-/// bodies match the body centres the source stores at its end.
+/// bodies match the body centers the source stores at its end.
 fn keeping_matched(difference: &str) -> String {
     format!(
         "{difference}; the history keeps the features up to the last point where the replayed \
-         bodies match the body centres the source stores"
+         bodies match the body centers the source stores"
     )
 }
 
