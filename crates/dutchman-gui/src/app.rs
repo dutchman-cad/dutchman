@@ -4410,6 +4410,7 @@ impl eframe::App for App {
         if let Some(action) = action {
             if let Some(design) = self.sent_design.take() {
                 match action {
+                    crate::send_to_app::Action::Close => {}
                     crate::send_to_app::Action::Options => {
                         if let Some(entry) = design.entry {
                             match crate::send_to_app::original_options(&entry) {

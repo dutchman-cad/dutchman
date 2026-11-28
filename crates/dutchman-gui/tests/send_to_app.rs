@@ -10,7 +10,7 @@ fn linked(folder: &Path, name: &str) -> PathBuf {
     let output = folder.join(format!("{name}.sc"));
     std::fs::write(&source, b"synthetic source").unwrap();
     std::fs::write(&output, b"synthetic output").unwrap();
-    let record = dutchman::link::record(
+    let mut record = dutchman::link::record(
         &source,
         &output,
         &dutchman::ConvertOptions::default(),
@@ -18,6 +18,16 @@ fn linked(folder: &Path, name: &str) -> PathBuf {
         &dutchman::link::Source::read(&source),
     )
     .unwrap();
+    *record.get_mut("converted_at").unwrap() = serde_json::json!("2026-11-28T18:02:00Z");
+    std::fs::File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1795896120)),
+        )
+        .unwrap();
     dutchman::link::write_file(&dutchman::link::path_for(&output), &record).unwrap();
     output
 }
@@ -27,11 +37,26 @@ fn harness(path: PathBuf) -> Harness<'static, (Design, Option<Action>)> {
         .build_state(
             |ctx, state: &mut (Design, Option<Action>)| {
                 egui::CentralPanel::default().show(ctx, |_| {});
+                if state.1 == Some(Action::Close) {
+                    return;
+                }
                 if let Some(action) = state.0.ui(ctx) {
                     state.1 = Some(action);
                 }
             },
-            (Design::open(path), None),
+            (
+                Design::open_with_time_formatter(path, |value| {
+                    Some(
+                        if value.starts_with('@') {
+                            "Nov 28 14:42"
+                        } else {
+                            "Nov 28 14:02"
+                        }
+                        .to_owned(),
+                    )
+                }),
+                None,
+            ),
         );
     dutchman_gui::theme::install(&h.ctx);
     h
@@ -44,6 +69,7 @@ fn actions_and_no_record_by_label() {
     let mut h = harness(path.clone());
     h.run_steps(8);
     h.get_by_label("Source changed");
+    h.get_by_label("Source saved Nov 28 14:42 · design converted Nov 28 14:02");
     h.get_by_label("Update from source");
     h.get_by_label("Show source");
     h.get_by_label("Convert again with other options").click();
@@ -186,4 +212,43 @@ fn recorded_choices_are_restored() {
         dutchman_gui::send_to_app::original_options(design.entry.as_ref().unwrap()).unwrap();
     assert_eq!(options.preset, dutchman::choices::Preset::Full);
     assert!(options.no_sketches);
+}
+
+#[test]
+fn close_by_title_button_bottom_button_and_escape() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = linked(dir.path(), "Close demo");
+    for method in ["×", "Close", "Escape"] {
+        let mut h = harness(path.clone());
+        h.run_steps(8);
+        h.get_by_label("Converted Nov 28 14:02");
+        if method == "Escape" {
+            h.key_press(egui::Key::Escape);
+        } else {
+            h.get_by_label(method).click();
+        }
+        h.run_steps(3);
+        assert!(h.state().1 == Some(Action::Close), "{method}");
+        assert!(h.query_by_label("From SolidCraft").is_none());
+    }
+}
+
+#[test]
+fn evidence_uses_source_mtime_and_record_time() {
+    let saved = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1234);
+    let format = |value: &str| match value {
+        "@1234" => Some("Nov 28 14:42".into()),
+        "2026-11-28T18:02:00Z" => Some("Nov 28 14:02".into()),
+        _ => panic!("unexpected timestamp {value}"),
+    };
+    assert_eq!(
+        dutchman_gui::send_to_app::evidence_with(true, saved, "2026-11-28T18:02:00Z", format)
+            .unwrap(),
+        "Source saved Nov 28 14:42 · design converted Nov 28 14:02"
+    );
+    assert_eq!(
+        dutchman_gui::send_to_app::evidence_with(false, saved, "2026-11-28T18:02:00Z", format)
+            .unwrap(),
+        "Converted Nov 28 14:02"
+    );
 }

@@ -19,7 +19,10 @@ Choose **SolidCraft design (.sc)** under **Takes** and **Default format**, then 
 choose **Send to App**, and choose Dutchman. This requires SolidCraft's Send to App
 host feature (RFC 0018); older hosts do not offer this menu.
 
-Dutchman shows the design and offers:
+Dutchman opens a centered modal with the app dimmed behind it. Close it with the title-bar ×,
+**Close**, or Escape. **Source changed** shows the source save time and the recorded conversion
+time; **Up to date** shows the conversion time. Dates use local time and a 24-hour clock.
+The **Show source** link reveals the source file. Dutchman offers:
 
 - **Update from source**: checks the source and uses the Sync engine to convert
   changed files with their recorded options. An unchanged file says **Up to date**.
@@ -28,7 +31,7 @@ Dutchman shows the design and offers:
 - **Report a problem**: opens Dutchman's existing report flow. Private files stay
   local until you explicitly choose to share them privately.
 
-The neighbouring `<name>.link.json` identifies the source. SolidCraft sends a fresh
+The neighboring `<name>.link.json` identifies the source. SolidCraft sends a fresh
 copy each time; Dutchman can also match the provenance digests inside that copy
 against records in remembered output folders and folders known to
 [Dutchman Sync](keep-up-to-date.md). New conversions remember their record locations
