@@ -2235,3 +2235,15 @@ sketch contains only points or reference axes is refused with "its sketch featur
 resolved non-construction profile curves; this is not supported yet". The decoder must
 supply the actual profile curves. An empty profile table can still use the complete bound
 sketch when its non-construction curves are decoded; no loop or contour is guessed.
+
+### SolidWorks orientation behavior change
+
+SolidWorks parts and assemblies with no recorded up axis now use the format's Y-up
+convention: SolidCraft output rotates +90 degrees about +X, taking +Y to +Z.
+A recorded source axis takes precedence when available from cadmpeg. Use
+`--keep-axes` (alias `--no-stand-up`), or MCP `no_stand_up: true`, to preserve
+source coordinates; `--stand-up` / MCP `stand_up: true` forces rotation.
+The report uses `up_axis.found: "y"` and `up_axis.origin: "format_convention"`
+for this fallback. This adds an origin value within the existing JSON schema;
+`mode` and `applied` retain their existing meanings. Inventor defaults are unchanged:
+the available fixtures do not establish an up direction.

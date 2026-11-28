@@ -480,6 +480,11 @@ pub fn read_with_progress(
     report.note_part_positions(search.part_positions);
     if matches!(format, Format::FusionArchive | Format::FusionMultiDocument) {
         record_up_axis(&model, input, search, report);
+    } else if matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly) {
+        report.record_up_axis(
+            up_axis::for_format(format, up_axis::from_file(&model)),
+            None,
+        );
     }
     Ok(model)
 }
@@ -695,6 +700,12 @@ pub fn read_bytes(
     let mut model = decode_bytes(format, name, bytes, report, None)?;
     local_components(&mut model, 1, PartPositions::Smart, report);
     report.note_part_positions(PartPositions::Smart);
+    if matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly) {
+        report.record_up_axis(
+            up_axis::for_format(format, up_axis::from_file(&model)),
+            None,
+        );
+    }
     Ok(model)
 }
 

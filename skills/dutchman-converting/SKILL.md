@@ -1331,7 +1331,8 @@ Library planning outcomes used by preflight keep empty output ids with
 
 ### Y-up orientation
 
-A design is stood up by default when its source states Y-up; `--keep-axes` never
+A design is stood up by default when its source states Y-up, or when a SolidWorks
+part or assembly has no recorded axis and uses its Y-up convention; `--keep-axes` never
 rotates. Use `--stand-up` with `convert` or `convert-all` to always rotate a design +90°
 about +X, so its +Y axis becomes SolidCraft's +Z axis. For MCP `convert` and
 `convert_all`, use `stand_up: true` or `no_stand_up: true`; the two options
@@ -1415,3 +1416,15 @@ folder, with relative input path, output path, outcome, and first reason per
 file. Markdown totals beneath the heading keep all four outcome categories,
 including zeros; CSV contains only the header and one row per file. These local
 summaries contain names and paths; review before sharing.
+
+### SolidWorks orientation behavior change
+
+SolidWorks parts and assemblies with no recorded up axis now use the format's Y-up
+convention: SolidCraft output rotates +90 degrees about +X, taking +Y to +Z.
+A recorded source axis takes precedence when available from cadmpeg. Use
+`--keep-axes` (alias `--no-stand-up`), or MCP `no_stand_up: true`, to preserve
+source coordinates; `--stand-up` / MCP `stand_up: true` forces rotation.
+The report uses `up_axis.found: "y"` and `up_axis.origin: "format_convention"`
+for this fallback. This adds an origin value within the existing JSON schema;
+`mode` and `applied` retain their existing meanings. Inventor defaults are unchanged:
+the available fixtures do not establish an up direction.
