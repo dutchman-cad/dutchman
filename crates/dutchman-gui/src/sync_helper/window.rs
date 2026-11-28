@@ -205,9 +205,16 @@ impl Window {
                         .min_row_height(36.0)
                         .striped(true)
                         .show(ui, |ui| {
-                            for heading in ["Design", "Program", "Status", "Action"] {
+                            for heading in ["Design", "Program", "Status"] {
                                 ui.strong(heading);
                             }
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(column_width, 32.0),
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.strong("Action");
+                                },
+                            );
                             ui.end_row();
                             for design in &folder.designs {
                                 ui.label(

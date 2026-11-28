@@ -38,3 +38,4 @@ crates/dutchman-gui/src/fusion_export/mod.rs	1	Fusion export inventory folder Du
 crates/dutchman/src/sync_state.rs	1	the shared sync settings file Dutchman owns (atomic replace of its own file)
 crates/dutchman-gui/src/sync_helper/instance.rs	5	the helper single-instance lock file Dutchman owns
 crates/dutchman-gui/src/sync_helper/login.rs	2	the helper start-at-login entry Dutchman owns
+crates/dutchman-gui/src/sync_helper/engine.rs	2	atomic failure reports and cleanup in Dutchman-owned sync-reports beside shared state, never in the design folder

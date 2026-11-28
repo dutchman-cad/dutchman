@@ -321,6 +321,33 @@ impl Supervisor {
     }
 }
 
+/// Stable per-design names keep equal filenames in different folders separate.
+fn report_path(state_file: &Path, design: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(design.as_os_str().as_encoded_bytes());
+    state_file
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("sync-reports")
+        .join(format!("{digest:x}.json"))
+}
+
+/// Reports live in Dutchman's private state folder and are replaced atomically.
+fn write_report(path: &Path, report: &serde_json::Value) -> Result<(), String> {
+    use std::io::Write;
+    let dir = path.parent().ok_or("cannot find the Sync report folder")?;
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("cannot create the Sync report folder: {e}"))?;
+    let bytes = serde_json::to_vec_pretty(report).map_err(|e| e.to_string())?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    temp.write_all(&bytes)
+        .and_then(|()| temp.as_file().sync_all())
+        .map_err(|e| format!("cannot write the Sync report: {e}"))?;
+    temp.persist(path)
+        .map_err(|e| format!("cannot replace the Sync report: {}", e.error))?;
+    Ok(())
+}
+
 /// Publishes an outcome without overwriting folder controls.
 fn publish(path: &Path, output: &Path, observed: &Observed) -> Result<(), String> {
     let record = std::fs::read(dutchman::link::path_for(&observed.design))
@@ -346,14 +373,17 @@ fn publish(path: &Path, output: &Path, observed: &Observed) -> Result<(), String
         _ => &extension,
     }
     .to_owned();
+    let report_file = report_path(path, &observed.design);
     let report = if let Some(report) = &observed.report {
-        let file = observed.design.with_extension("sync-report.json");
-        // A read-only output must still publish the failure; Why? can open its folder.
-        serde_json::to_vec_pretty(report)
+        // Failure to save the explanation must not hide the failed outcome.
+        write_report(&report_file, report)
             .ok()
-            .and_then(|bytes| std::fs::write(&file, bytes).ok())
-            .map(|()| file)
+            .map(|()| report_file)
     } else {
+        if matches!(observed.status, Status::Updated | Status::Unchanged) {
+            // Delete only our derived path, never a path supplied by the state file.
+            let _ = std::fs::remove_file(&report_file);
+        }
         None
     };
     sync_state::update_at(path, |state| {
@@ -635,12 +665,54 @@ pub mod tests {
         state.add_folder(dir.path().into(), None);
         sync_state::write_to(&file, &state).unwrap();
         let mut event = observed("example.sc", Status::Failed, "Cannot write the design");
-        event.design = dir.path().join("missing-folder/example.sc");
+        std::fs::write(dir.path().join("sync-reports"), b"blocked").unwrap();
         event.report = Some(serde_json::json!({"ok": false}));
         publish(&file, dir.path(), &event).unwrap();
         let state = sync_state::read_from(&file);
         assert_eq!(state.folders[0].designs[0].status, "failed");
         assert!(state.folders[0].designs[0].report.is_none());
+    }
+
+    #[test]
+    fn reports_stay_in_state_folder_and_are_removed_after_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("designs");
+        std::fs::create_dir(&output).unwrap();
+        let file = dir.path().join("config").join(sync_state::FILE_NAME);
+        let mut state = State::default();
+        state.add_folder(output.clone(), None);
+        sync_state::write_to(&file, &state).unwrap();
+        let mut event = observed("example.sc", Status::Failed, "Cannot update");
+        event.design = output.join("example.sc");
+        let neighbor = event.design.with_extension("sync-report.json");
+        std::fs::write(&neighbor, b"user file").unwrap();
+        event.report = Some(serde_json::json!({"ok": false}));
+        publish(&file, &output, &event).unwrap();
+        let report = sync_state::read_from(&file).folders[0].designs[0]
+            .report
+            .clone()
+            .unwrap();
+        assert_eq!(report, report_path(&file, &event.design));
+        assert!(report.starts_with(file.parent().unwrap()));
+        assert_ne!(report, report_path(&file, &output.join("other/example.sc")));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&report).unwrap()).unwrap(),
+            event.report.clone().unwrap()
+        );
+        event.report = Some(serde_json::json!({"ok": false, "retry": true}));
+        publish(&file, &output, &event).unwrap();
+        assert_eq!(
+            std::fs::read_dir(report.parent().unwrap()).unwrap().count(),
+            1
+        );
+        event.status = Status::Updated;
+        event.report = None;
+        publish(&file, &output, &event).unwrap();
+        assert!(!report.exists());
+        assert!(sync_state::read_from(&file).folders[0].designs[0]
+            .report
+            .is_none());
+        assert_eq!(std::fs::read(neighbor).unwrap(), b"user file");
     }
 
     #[test]
