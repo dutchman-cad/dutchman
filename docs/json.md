@@ -2240,3 +2240,12 @@ The shared settings file uses `dutchman.sync-state/1`: `folders` contains output
 source, auto_update, enabled and optional last_checked. Top-level `paused` and
 `start_at_login` default to false. A link record source path falls back to absolute when
 no shared parent beyond the root exists, including across Windows drives.
+
+### Sync helper state
+
+The per-user `sync-state.json` (`dutchman.sync-state/1`) now adds `designs` to
+each folder (defaults to an empty array for older state files). Each entry has
+`design` (output path), `program` (source program or extension), `status`
+(`up_to_date`, `changed`, `updating`, `failed`, `missing`), `percent` (0–100),
+`report` (optional local JSON report path), and `update_requested` (manual update
+request). These local paths and reports are private; they are not anonymous reports.

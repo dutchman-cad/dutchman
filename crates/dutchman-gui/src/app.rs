@@ -3102,6 +3102,8 @@ impl App {
                     self.onshape.toggle(ui.ctx(), &clipboard);
                 }
             });
+            // Match the control-row gap before the drop hint, even with compact card spacing.
+            ui.add_space(theme::SPACE_2 - theme::SPACE_1);
             ui.label(
                 RichText::new(if cfg!(target_os = "macos") {
                     "Drop, or paste files or links (⌘V)"

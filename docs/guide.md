@@ -1265,3 +1265,8 @@ See [Keep designs up to date](keep-up-to-date.md) for the commands and shared se
 Link records normally name the source relative to the output folder. When the paths
 have no common parent beyond the root, including different Windows drives, they
 keep an absolute source path; moving the folders does not retarget that path.
+
+Dutchman Sync keeps failure reports in `sync-reports` beside its shared
+`sync-state.json` in Dutchman's per-user settings folder. The Sync window's **Why?**
+action opens that report. Reports use a hashed design path and are removed after a
+successful update; no failure report is written beside your design.

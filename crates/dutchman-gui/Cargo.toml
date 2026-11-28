@@ -12,6 +12,10 @@ publish = false
 name = "dutchman-gui"
 path = "src/main.rs"
 
+[[bin]]
+name = "dutchman-sync"
+path = "src/bin/dutchman-sync.rs"
+
 [features]
 # Inject memory decisions and report transport for headless UI tests.
 test-support = []
@@ -42,6 +46,19 @@ zip.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
 roxmltree.workspace = true
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
+
+# Dutchman Sync's desktop notifications: D-Bus (the pure Rust zbus) on Linux, the Windows
+# toast API and the macOS notification centre elsewhere (MIT OR Apache-2.0).
+# notify-rust 4.18+ needs Rust 1.89; keep the workspace at 1.88.
+notify-rust = "=4.17.0"
+
+# Dutchman Sync's tray icon. Windows and macOS: tray-icon (MIT OR Apache-2.0). Linux: ksni, a
+# StatusNotifierItem over D-Bus (Unlicense), so no GTK or appindicator library is needed.
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+tray-icon = { version = "0.26", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
 
 [dev-dependencies]
 ron = "0.12"

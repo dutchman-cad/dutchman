@@ -16,6 +16,19 @@ pub const SCHEMA: &str = "dutchman.sync-state/1";
 /// The file's name inside the Dutchman config folder.
 pub const FILE_NAME: &str = "sync-state.json";
 
+/// A design outcome published by the helper for its separate status window.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesignStatus {
+    pub design: PathBuf,
+    pub program: String,
+    /// up_to_date, changed, updating, failed, or missing.
+    pub status: String,
+    pub percent: u8,
+    pub report: Option<PathBuf>,
+    #[serde(default)]
+    pub update_requested: bool,
+}
+
 /// One folder of converted designs that Sync watches.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Folder {
@@ -34,6 +47,8 @@ pub struct Folder {
     /// When Sync last looked at the folder, as RFC 3339 UTC (`2026-11-22T09:30:00Z`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_checked: Option<String>,
+    #[serde(default)]
+    pub designs: Vec<DesignStatus>,
 }
 
 /// What the state file holds.
@@ -90,6 +105,7 @@ impl State {
                 auto_update: true,
                 enabled: true,
                 last_checked: None,
+                designs: Vec::new(),
             });
         }
     }
@@ -287,6 +303,7 @@ mod tests {
                 auto_update: false,
                 enabled: true,
                 last_checked: Some("2026-11-22T09:30:00Z".to_owned()),
+                designs: Vec::new(),
             }],
             paused: true,
             start_at_login: true,
@@ -318,6 +335,33 @@ mod tests {
         // A corrupt file is replaced by the next write.
         write_to(&file, &State::default()).unwrap();
         assert_eq!(read_from(&file), State::default());
+    }
+
+    #[test]
+    fn app_switch_preserves_helper_status_and_manual_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let mut state = State::default();
+        state.add_folder("/out".into(), Some("/cad".into()));
+        state
+            .folder_mut(Path::new("/out"))
+            .unwrap()
+            .designs
+            .push(DesignStatus {
+                design: "/out/part.sc".into(),
+                program: "Fusion".into(),
+                status: "failed".into(),
+                percent: 40,
+                report: Some("/private/sync-reports/report.json".into()),
+                update_requested: true,
+            });
+        write_to(&path, &state).unwrap();
+        update_at(&path, |state| state.set_enabled(Path::new("/out"), false)).unwrap();
+        let loaded = read_from(&path);
+        let folder = loaded.folder(Path::new("/out")).unwrap();
+        assert!(!folder.enabled);
+        assert_eq!(folder.designs, state.folders.first().unwrap().designs);
+        assert_eq!(folder.source, Some("/cad".into()));
     }
 
     #[test]
