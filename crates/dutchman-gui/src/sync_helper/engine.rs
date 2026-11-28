@@ -331,7 +331,10 @@ fn report_path(state_file: &Path, design: &Path) -> PathBuf {
         .join("sync-reports")
         .join(format!(
             "{}.json",
-            digest.iter().map(|b| format!("{b:02x}")).collect::<String>()
+            digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
         ))
 }
 
