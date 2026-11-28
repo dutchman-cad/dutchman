@@ -3285,11 +3285,20 @@ fn gui_stop_terminates_the_isolated_converter_and_its_children_promptly() {
 /// Finishing a run makes room for reporting; both summary actions restore every setting.
 #[test]
 fn output_settings_collapse_after_conversion_and_reopen() {
-    for size in [[1280.0, 800.0], [1600.0, 1000.0]] {
+    for (size, font_scale) in [
+        ([1280.0, 800.0], 1.0),
+        ([1280.0, 800.0], 1.2),
+        ([1600.0, 1000.0], 1.0),
+    ] {
         let work = tempfile::tempdir().unwrap();
         let mut h = Harness::builder()
             .with_size(egui::vec2(size[0], size[1]))
             .build_eframe(|cc| test_app(cc));
+        h.ctx.style_mut(|style| {
+            for font in style.text_styles.values_mut() {
+                font.size *= font_scale;
+            }
+        });
         h.state_mut()
             .add_inputs([fixture("generated_unit_cube.f3d")]);
         let out = work.path().join("converted");
@@ -3300,16 +3309,21 @@ fn output_settings_collapse_after_conversion_and_reopen() {
         convert(&mut h);
         assert!(h.query_by_label("Output format").is_none());
         let footer = h.get_by_label("Convert").rect().top();
+        let clip = h.state().left_scroll_clip_for_test();
+        assert!(clip.top() >= 80.0 && clip.bottom() <= footer);
         for label in [
             dutchman_gui::report_panel::QUESTION,
             "Join our Discord",
             dutchman::present::SEND_JOIN_BUTTON,
             dutchman::present::SEND_JOIN_NOTE,
         ] {
+            h.get_by_label(label).scroll_to_me();
+            h.run_steps(8);
             let rect = h.get_by_label(label).rect();
+            let clip = h.state().left_scroll_clip_for_test();
             assert!(
-                rect.top() >= 80.0 && rect.bottom() < footer,
-                "{size:?}: {label}: {rect:?}, footer {footer}"
+                rect.intersects(clip) && rect.intersect(clip).bottom() <= footer,
+                "{size:?}: {label}: {rect:?}, clip {clip:?}, footer {footer}"
             );
         }
         if size[1] == 1000.0 {

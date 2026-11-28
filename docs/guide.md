@@ -1260,6 +1260,8 @@ The desktop app's **Keep this folder up to date** switch appears when Dutchman S
 is installed beside the app (or available on PATH). It shares folder settings with
 the helper and reflects helper Quit within a second while the app is open.
 Without the helper, use the on-demand changed-source list or the CLI.
+On desktop windows, the changed-source list and report actions scroll with the
+left column, keeping them above the conversion footer even with larger fonts.
 See [Keep designs up to date](keep-up-to-date.md) for the commands and shared settings.
 
 Link records normally name the source relative to the output folder. When the paths

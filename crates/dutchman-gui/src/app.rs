@@ -259,6 +259,7 @@ pub struct App {
     fit_frames: Option<u8>,
     /// Whether the main screen's page needed to scroll in the last frame.
     page_scrolls: bool,
+    left_scroll_clip: egui::Rect,
     sync: SyncList,
     /// Whether the "Keep this folder up to date" switch is shown.
     keep_switch: bool,
@@ -650,12 +651,18 @@ impl App {
                 .is_some_and(|storage| storage.get_string("window").is_none())
                 .then_some(FIT_FRAMES),
             page_scrolls: false,
+            left_scroll_clip: egui::Rect::NOTHING,
             sync: SyncList::default(),
             keep_switch: std::env::current_exe().ok().is_some_and(|app| {
                 sync_helper_installed(&app, std::env::var_os("PATH").as_deref())
             }),
             sync_state_path: dutchman::sync_state::default_path().ok(),
         }
+    }
+
+    /// Visible bounds of the desktop choices column, for layout checks.
+    pub fn left_scroll_clip_for_test(&self) -> egui::Rect {
+        self.left_scroll_clip
     }
 
     /// Current folder switch value, for headless UI checks.
@@ -2508,8 +2515,12 @@ impl App {
         // One scroll area for the whole left column: Designs, Output folder, then the report
         // panel, each at its natural height, so no card is squeezed or clipped.
         ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+            // A child UI's max_rect is a layout hint, not a clipping boundary. Keep
+            // taller font metrics and expanded panels inside the space above the footer.
+            ui.set_clip_rect(ui.clip_rect().intersect(left));
             ScrollArea::vertical()
                 .id_salt("main-left")
+                .max_height(left.height())
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -2518,6 +2529,7 @@ impl App {
                     self.output_panel(ui, ctx);
                     self.sync_panel(ui, ctx);
                     ui.add_space(theme::SPACE_4);
+                    self.left_scroll_clip = ui.clip_rect();
                     self.report_panel(ui, view);
                 });
         });
