@@ -425,7 +425,7 @@ fn tools() -> Value {
             "inputSchema": {"type": "object", "properties": compare_properties, "required": ["input"], "additionalProperties": false}},
         {
             "name": "onshape_fetch", "title": "Fetch your Onshape document",
-            "description": "Fetch your own Onshape document with local API keys or an OAuth bearer token into a private offline bundle. Uses Onshape's API and your call allowance. Never sends data to Dutchman. Returns dutchman.onshape-fetch/1.",
+            "description": "Fetch your own Onshape document with saved browser sign-in, local API keys, or an external bearer token into an offline bundle. Uses Onshape's API. Document data goes directly from Onshape to this computer; browser sign-in exchanges codes and tokens through Dutchman's relay. Returns dutchman.onshape-fetch/1.",
             "inputSchema": {"type": "object", "properties": {
                 "document_url": {"type": "string"}, "out": {"type": "string", "description": "Bundle file path. An existing file is replaced only after a successful fetch."},
                 "version": {"type": "string", "description": "Immutable Onshape version ID overriding the URL."},

@@ -315,8 +315,8 @@ output is replaced only after a successful fetch.
 
 ### Before you fetch
 
-- **You need Onshape API keys.** Fetching reads the document through the Onshape API with your
-  own keys. Converting a `.onshape-bundle` you already have needs no keys. Make them in Onshape
+- **Connect an Onshape account.** Use browser sign-in when configured, or API keys.
+  Fetching reads the document through the Onshape API with your account. Converting a `.onshape-bundle` you already have needs no keys. Make them in Onshape
   under My account > Developer > API keys
   ([Onshape help: My Account - Developer](https://cad.onshape.com/help/Content/Plans/my_account_developer.htm));
   [Connect your Onshape account](#connect-your-onshape-account) lists the two permissions to tick.
@@ -342,7 +342,11 @@ output is replaced only after a successful fetch.
 
 ### Connect your Onshape account
 
-In the Dutchman app, choose **Connect Onshape**. Create API keys in Onshape under
+Use [Sign in with Onshape](#sign-in-with-onshape) for browser sign-in. The steps
+below describe API keys, which remain supported.
+
+For API keys in the Dutchman app, choose **Connect Onshape** and use the API-key fields.
+If browser sign-in starts, choose **Cancel** first. Create API keys in Onshape under
 My account > Developer > API keys > Create new API key. Name it `dutchman` (any name works) and tick exactly two permissions:
 **Application can read your profile information** (the connection test reads your profile)
 and **Application can read your documents**. Leave write, delete, purchase and share unticked.
@@ -374,7 +378,7 @@ and direct HTTPS links to supported CAD files; see [pasting files and links](des
 From the command line:
 
 ```sh
-dutchman onshape login     # asks for both keys (the secret is not shown), tests them, saves them
+dutchman onshape login --api-keys # asks for both keys (the secret is not shown), tests them, saves them
 dutchman onshape status    # connected as <your name>, or not connected; never shows keys
 dutchman onshape logout    # forgets the saved keys
 ```
@@ -396,7 +400,7 @@ prints, logs, caches, or bundles credentials.
 
 ### OAuth bearer tokens
 
-API keys remain the default. To fetch with an OAuth token instead, supply a local file:
+For externally managed bearer tokens, supply a local file:
 
 ```sh
 dutchman onshape fetch <document-url> --bearer-token-file /private/path/token --json
@@ -422,8 +426,7 @@ Dutchman sends `Authorization: Bearer <token>` directly to Onshape. A token cann
 with API keys: remove both `ONSHAPE_ACCESS_KEY` and `ONSHAPE_SECRET_KEY`, and run
 `dutchman onshape logout` to forget saved keys before using a token. Mixing them returns
 `onshape/auth` before any request. To return to API-key authentication, remove the token
-file option and token environment variable. Login, status, and logout still manage API keys;
-bearer tokens are never saved there.
+file option and token environment variable. Externally supplied bearer tokens are not saved by these commands.
 
 MCP's `onshape_fetch` accepts `bearer_token_file` (a local path) and reads the same token
 environment variable from the server process. In the desktop app, choose **Connect Onshape**
@@ -586,9 +589,37 @@ include no server error bodies.
 ### Privacy
 
 Fetch only documents you own. This command does not search, scrape, or enumerate
-public documents. Its requests go directly to `cad.onshape.com`; nothing is sent to
-Dutchman or uploaded to us. Keys are used in memory for signing and are never
+public documents. Its requests go directly to `cad.onshape.com`; document data is not sent to
+Dutchman. Browser sign-in exchanges codes and tokens through the [token relay](#sign-in-with-onshape). Keys are used in memory for signing and are never
 printed, logged, or added to a bundle. Known credential/account fields and responses
 echoing either key are refused. Raw document metadata containing owners or account
 information is not cached or bundled. Bundles and caches contain private design
 names, identifiers, and geometry; review them before sharing.
+
+### Sign in with Onshape
+
+Run `dutchman onshape login` or choose **Connect Onshape** to approve read access
+in your browser. Finish within two minutes; the app offers Cancel, and the CLI
+can be canceled with Ctrl+C. Dutchman uses the first free loopback port from
+53682 through 53685. If none is available, paste the authorization code displayed
+by Onshape into Dutchman. `dutchman onshape login --api-keys` keeps the existing
+API-key setup available.
+
+Sign-in requires a registered client id in the build (or
+`DUTCHMAN_ONSHAPE_CLIENT_ID` in the environment) and a configured token relay.
+Until these are ready, Dutchman explains how to use API keys instead. The relay
+receives only authorization codes and tokens in transit, never designs or document
+data. Document downloads still go directly from Onshape to your computer.
+`DUTCHMAN_ONSHAPE_AUTH_RELAY` overrides the relay base URL for local mock testing;
+the default is `https://auth.dutchmancad.xyz/onshape`. A mock origin such as
+`http://127.0.0.1:12345` uses `/onshape/token` and `/onshape/refresh`.
+
+Tokens stay in the system credential store, with an owner-only file fallback and
+a warning when it is unavailable. Dutchman tracks expiry, refreshes through the
+relay, and retries an unauthorized request once. If refresh fails, reconnect.
+`dutchman onshape status` shows the connected account without tokens;
+`dutchman onshape logout` and **Disconnect** remove saved sign-in tokens.
+
+Explicit API keys in the environment take precedence over saved browser sign-in.
+Saved browser sign-in takes precedence over saved API keys. Using
+`login --api-keys` switches back to saved API keys; logout removes both saved kinds.

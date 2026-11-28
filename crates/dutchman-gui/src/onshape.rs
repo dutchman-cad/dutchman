@@ -8,11 +8,33 @@ use crate::theme;
 const KEYS_URL: &str = "https://dev-portal.onshape.com/keys";
 
 enum Message {
+    OAuth(Result<bool, String>),
     Stored(Result<(bool, bool), String>),
     Profile(Result<String, String>),
+    BackgroundProfile(u64, Result<String, String>),
     Tested(Result<String, String>),
     Saved(Result<String, String>),
     Forgotten(Result<(), String>),
+}
+
+fn connection_profile() -> Result<String, String> {
+    dutchman::onshape::status(
+        &dutchman::onshape::Store::system(),
+        &mut dutchman::onshape::NetworkClient::default(),
+    )
+    .map_err(|e| e.message.to_owned())
+    .and_then(|connection| match connection {
+        dutchman::onshape::Connection::Connected { user, .. } => Ok(user),
+        dutchman::onshape::Connection::Unchecked { error, .. } => Err(error.message.to_owned()),
+        dutchman::onshape::Connection::NotConnected => Ok("connected".into()),
+    })
+}
+
+fn checked_profile(sender: &Sender<Message>) {
+    let _ = sender.send(Message::Profile(connection_profile()));
+}
+fn oauth_profile(sender: &Sender<Message>, generation: u64) {
+    let _ = sender.send(Message::BackgroundProfile(generation, connection_profile()));
 }
 
 pub(crate) struct Panel {
@@ -30,14 +52,27 @@ pub(crate) struct Panel {
     pub(crate) saved: bool,
     outcome: Option<(bool, String)>,
     busy: bool,
+    generation: u64,
+    oauth_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    oauth_oob: Option<dutchman::onshape::oauth::Authorization>,
+    oauth_code: String,
+    oauth_url: String,
+    browser: fn(&str) -> dutchman::onshape::Result<()>,
     sender: Sender<Message>,
     receiver: Receiver<Message>,
 }
 
 impl Panel {
     pub(crate) fn new(ctx: &egui::Context) -> Self {
+        let mut panel = Self::blank();
+        // Local lookup only: launching the app never contacts Onshape.
+        panel.refresh_auth(ctx);
+        panel
+    }
+
+    fn blank() -> Self {
         let (sender, receiver) = channel();
-        let mut panel = Self {
+        Self {
             open: false,
             connected: false,
             bearer: false,
@@ -52,12 +87,19 @@ impl Panel {
             saved: false,
             outcome: None,
             busy: false,
+            generation: 0,
+            oauth_cancel: None,
+            oauth_oob: None,
+            oauth_code: String::new(),
+            oauth_url: String::new(),
+            browser: if cfg!(test) {
+                |_| Ok(())
+            } else {
+                dutchman::onshape::oauth::open_browser
+            },
             sender,
             receiver,
-        };
-        // Local lookup only: launching the app never contacts Onshape.
-        panel.refresh_auth(ctx);
-        panel
+        }
     }
 
     pub(crate) fn connected(&self) -> bool {
@@ -66,23 +108,27 @@ impl Panel {
 
     pub(crate) fn toggle(&mut self, ctx: &egui::Context, clipboard: &str) {
         self.open = !self.open;
+        if !self.open {
+            if let Some(cancel) = &self.oauth_cancel {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            self.oauth_oob = None;
+            self.oauth_code.clear();
+        }
         self.focus_link = self.open && self.connected;
         if self.focus_link {
             crate::paste::prefill_onshape(&mut self.link, clipboard);
         }
-        if self.open && self.connected && !self.bearer && self.user.is_none() && !self.busy {
-            self.spawn(ctx, |sender| {
-                let result = dutchman::onshape::Store::system()
-                    .load()
-                    .and_then(|keys| {
-                        dutchman::onshape::session_user(
-                            &mut dutchman::onshape::NetworkClient::default(),
-                            &keys,
-                        )
-                    })
-                    .map_err(|why| why.message.to_owned());
-                let _ = sender.send(Message::Profile(result));
-            });
+        if self.open
+            && !self.connected
+            && !self.busy
+            && self.oauth_cancel.is_none()
+            && self.oauth_oob.is_none()
+        {
+            self.begin_oauth(ctx);
+        }
+        if self.open && self.connected && self.user.is_none() && !self.busy {
+            self.spawn(ctx, checked_profile);
         }
     }
 
@@ -98,6 +144,45 @@ impl Panel {
         self.open = true;
     }
 
+    fn begin_oauth(&mut self, ctx: &egui::Context) {
+        self.generation = self.generation.saturating_add(1);
+        let generation = self.generation;
+        match dutchman::onshape::oauth::Authorization::start() {
+            Err(e) => self.outcome = Some((false, e.message.into())),
+            Ok(flow) => {
+                self.oauth_url = flow.url.clone();
+                let _ = (self.browser)(&flow.url);
+                if flow.is_oob() {
+                    self.oauth_oob = Some(flow);
+                } else {
+                    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    self.oauth_cancel = Some(cancel.clone());
+                    let repaint = ctx.clone();
+                    let redirect_uri = flow.redirect_uri.clone();
+                    self.spawn(ctx, move |sender| {
+                        let code = flow.wait(&cancel, std::time::Duration::from_secs(120));
+                        drop(flow);
+                        let result = code
+                            .and_then(|code| {
+                                dutchman::onshape::oauth::Tokens::exchange(&code, &redirect_uri)
+                            })
+                            .and_then(|tokens| {
+                                dutchman::onshape::oauth::check_canceled(&cancel)?;
+                                dutchman::onshape::oauth::TokenStore::system().save(tokens)
+                            })
+                            .map_err(|e| e.message.to_owned());
+                        let connected = result.is_ok();
+                        let _ = sender.send(Message::OAuth(result));
+                        repaint.request_repaint();
+                        if connected {
+                            oauth_profile(sender, generation);
+                        }
+                    });
+                }
+            }
+        }
+    }
+
     fn spawn(&mut self, ctx: &egui::Context, work: impl FnOnce(&Sender<Message>) + Send + 'static) {
         self.busy = true;
         self.outcome = None;
@@ -110,6 +195,9 @@ impl Panel {
     }
 
     fn refresh_auth(&mut self, ctx: &egui::Context) {
+        self.generation = self.generation.saturating_add(1);
+        self.oauth_oob = None;
+        self.oauth_code.clear();
         let token_file = self.bearer_token_file.clone();
         self.connected = false;
         self.bearer = false;
@@ -141,6 +229,9 @@ impl Panel {
                 return;
             }
         };
+        self.generation = self.generation.saturating_add(1);
+        self.oauth_oob = None;
+        self.oauth_code.clear();
         self.spawn(ctx, move |sender| {
             let result = dutchman::onshape::session_user(
                 &mut dutchman::onshape::NetworkClient::default(),
@@ -149,6 +240,7 @@ impl Panel {
             .and_then(|user| {
                 if save {
                     dutchman::onshape::Store::system().save(&keys)?;
+                    dutchman::onshape::oauth::TokenStore::system().forget()?;
                 }
                 Ok(user)
             })
@@ -164,8 +256,46 @@ impl Panel {
     pub(crate) fn poll(&mut self) -> Option<String> {
         let mut link = None;
         while let Ok(message) = self.receiver.try_recv() {
-            self.busy = false;
+            if !matches!(&message, Message::BackgroundProfile(..)) {
+                self.busy = false;
+            }
             match message {
+                Message::BackgroundProfile(generation, result)
+                    if generation == self.generation && self.connected =>
+                {
+                    match result {
+                        Ok(user) => self.user = Some(user),
+                        Err(why) if self.outcome.is_none() => self.outcome = Some((false, why)),
+                        Err(_) => {}
+                    }
+                }
+                Message::BackgroundProfile(..) => {}
+                Message::OAuth(result) => {
+                    self.oauth_cancel = None;
+                    match result {
+                        Ok(fallback) => {
+                            self.connected = true;
+                            self.bearer = true;
+                            self.user = None;
+                            self.changing_keys = false;
+                            self.access.clear();
+                            self.secret.clear();
+                            self.outcome = fallback
+                                .then(|| (true, dutchman::onshape::oauth::FALLBACK_WARNING.into()));
+                            self.saved = true;
+                            self.focus_link = true;
+                            if self.continue_link {
+                                self.continue_link = false;
+                                if !fallback {
+                                    link = Some(std::mem::take(&mut self.link));
+                                    self.open = false;
+                                }
+                            }
+                        }
+                        Err(why) => self.outcome = Some((false, why)),
+                    }
+                }
+
                 Message::Stored(Ok((connected, bearer))) => {
                     self.connected = connected;
                     self.bearer = bearer;
@@ -201,6 +331,8 @@ impl Panel {
                 }
                 Message::Forgotten(Ok(())) => {
                     self.connected = false;
+                    self.bearer = false;
+                    self.bearer_token_file = None;
                     self.changing_keys = false;
                     self.user = None;
                     self.access.clear();
@@ -235,6 +367,80 @@ impl Panel {
             .resizable(false)
             .default_width(480.0)
             .show(ctx, |ui| {
+                if !self.connected
+                    && self.oauth_cancel.is_none()
+                    && self.oauth_oob.is_none()
+                    && ui
+                        .add_enabled(!self.busy, egui::Button::new("Connect Onshape"))
+                        .clicked()
+                {
+                    self.begin_oauth(ctx);
+                }
+                if self.oauth_cancel.is_some() || self.oauth_oob.is_some() {
+                    ui.hyperlink_to("Open Onshape sign-in", &self.oauth_url);
+                }
+                if let Some(cancel) = &self.oauth_cancel {
+                    ui.label("Finish signing in in your browser…");
+                    if ui.button("Cancel").clicked() {
+                        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                if self.oauth_oob.is_some() {
+                    ui.label("Paste the authorization code from Onshape:");
+                    ui.add(egui::TextEdit::singleline(&mut self.oauth_code).password(true));
+                    if ui.button("Finish signing in").clicked() {
+                        if let Some(flow) = self.oauth_oob.take() {
+                            let code = std::mem::take(&mut self.oauth_code);
+                            let generation = self.generation;
+                            let repaint = ctx.clone();
+                            self.spawn(ctx, move |sender| {
+                                let result = flow
+                                    .pasted_code(&code)
+                                    .and_then(|code| {
+                                        dutchman::onshape::oauth::Tokens::exchange(
+                                            &code,
+                                            &flow.redirect_uri,
+                                        )
+                                    })
+                                    .and_then(|tokens| {
+                                        dutchman::onshape::oauth::TokenStore::system().save(tokens)
+                                    })
+                                    .map_err(|e| e.message.to_owned());
+                                let connected = result.is_ok();
+                                let _ = sender.send(Message::OAuth(result));
+                                repaint.request_repaint();
+                                if connected {
+                                    oauth_profile(sender, generation);
+                                }
+                            });
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.oauth_oob = None;
+                        self.oauth_code.clear();
+                    }
+                }
+                if self.connected && self.bearer {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!(
+                            "Onshape: {}",
+                            self.user.as_deref().unwrap_or("connected")
+                        ));
+                        ui.label("·");
+                        if ui
+                            .add_enabled(!self.busy, egui::Button::new("Disconnect"))
+                            .clicked()
+                        {
+                            self.spawn(ctx, |sender| {
+                                let result = dutchman::onshape::oauth::TokenStore::system()
+                                    .forget()
+                                    .and_then(|()| dutchman::onshape::Store::system().forget())
+                                    .map_err(|e| e.message.to_owned());
+                                let _ = sender.send(Message::Forgotten(result));
+                            });
+                        }
+                    });
+                }
                 if ui
                     .add_enabled(!self.busy, egui::Button::new("Use bearer token file"))
                     .clicked()
@@ -274,8 +480,9 @@ impl Panel {
                             .clicked()
                         {
                             self.spawn(ctx, |sender| {
-                                let result = dutchman::onshape::Store::system()
+                                let result = dutchman::onshape::oauth::TokenStore::system()
                                     .forget()
+                                    .and_then(|()| dutchman::onshape::Store::system().forget())
                                     .map_err(|why| why.message.to_owned());
                                 let _ = sender.send(Message::Forgotten(result));
                             });
@@ -306,6 +513,13 @@ impl Panel {
                     ui.label(RichText::new(text).color(if *good { p.tide } else { p.danger }));
                 }
             });
+        if !open {
+            if let Some(cancel) = &self.oauth_cancel {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            self.oauth_oob = None;
+            self.oauth_code.clear();
+        }
         self.open = open && link.is_none() && self.open;
         link
     }
@@ -776,5 +990,42 @@ mod tests {
         panel.poll();
         assert!(!panel.connected());
         assert!(panel.user.is_none());
+    }
+}
+
+#[cfg(test)]
+mod oauth_state_tests {
+    use super::*;
+    #[test]
+    fn stale_account_lookup_cannot_replace_a_new_connection_or_clear_busy() {
+        let mut panel = Panel::blank();
+        panel.generation = 2;
+        panel.connected = true;
+        panel.busy = true;
+        panel.user = Some("Current account".into());
+        assert!(panel
+            .sender
+            .send(Message::BackgroundProfile(1, Ok("Earlier account".into())))
+            .is_ok());
+        let _ = panel.poll();
+        assert!(panel.busy);
+        assert_eq!(panel.user.as_deref(), Some("Current account"));
+        assert!(panel
+            .sender
+            .send(Message::BackgroundProfile(2, Ok("Updated account".into())))
+            .is_ok());
+        let _ = panel.poll();
+        assert!(panel.busy);
+        assert_eq!(panel.user.as_deref(), Some("Updated account"));
+        panel.connected = false;
+        assert!(panel
+            .sender
+            .send(Message::BackgroundProfile(
+                2,
+                Err("Earlier request failed".into())
+            ))
+            .is_ok());
+        let _ = panel.poll();
+        assert!(panel.outcome.is_none());
     }
 }

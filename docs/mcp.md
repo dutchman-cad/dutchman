@@ -1278,8 +1278,10 @@ containment and closed-form line/conic intersections, never area or finite sampl
 `version` (optional immutable Onshape version ID), `bearer_token_file` (optional private
 local OAuth token file path), and `max_calls` (optional hard ceiling on real HTTP calls, which also allows the fetch; cached replies cost none). The tool never prompts. Omit `max_calls` and it first lists the document and estimates the calls the fetch needs; at 50 or fewer it fetches (the limit grows with the document up to 2000), and above 50 it stops before fetching with error `onshape/approval` and `estimated_calls` in the result. Onshape's Free plan allows 2,500 calls a year, so the calling agent should ask its user, then call again with `max_calls` set. It advertises input and output JSON schemas and returns
 `dutchman.onshape-fetch/1` in text and structured content, with `isError` on failure.
-API keys remain the default and come from the server's local environment or saved
-connection. Alternatively, use `bearer_token_file` or the server process environment's
+The tool uses browser sign-in saved by `dutchman onshape login` or Connect Onshape,
+with automatic refresh through the token relay. Reconnect when refresh fails.
+API keys remain supported through the server environment or `login --api-keys`.
+For externally managed tokens, use `bearer_token_file` or the server process environment's
 `DUTCHMAN_ONSHAPE_BEARER_TOKEN`; the file takes precedence. The token file contains only
 the token and must be private (mode 600 on Unix), regular, UTF-8, and at most 16 KiB.
 Unix checks ownership and permissions on the same open handle used to read the token,
@@ -1291,8 +1293,10 @@ credentials return `onshape/auth` with zero calls. HTTP 401/403 explains that th
 expired or lacks access: obtain a fresh token with read access, replace it, and retry.
 Tokens and remote error bodies stay out of both text and structured reports.
 Selecting a token file alongside API-key environment variables reports the authentication
-conflict before reading the file on every platform. This tool uses Onshape's network API and your own
-allowance and writes a private bundle/cache. Nothing is sent to Dutchman.
+conflict before reading the file on every platform. This tool uses Onshape's network API
+and writes a private bundle/cache. Document data goes directly from Onshape
+to this computer. Browser sign-in sends codes and tokens through Dutchman's relay,
+which never receives designs; see [connecting Onshape](onshape.md#sign-in-with-onshape).
 
 Part Studios include features, stored sketch placements, input topology, optional
 variables/configuration, and final STEP; same-document assembly references are
