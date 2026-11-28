@@ -788,6 +788,9 @@ struct Context<'a> {
     generated_bodies: Vec<((String, String), String)>,
     /// Trial names that must be discarded unless the complete source body check passes.
     confirming_consumed_bodies: bool,
+    /// Blend edge groups the source says select no edge, every member being a lost edge
+    /// reference: (CADIR feature id, zero-based group index).
+    lost_blend_groups: BTreeSet<(String, usize)>,
     default_bodies: BTreeMap<String, String>,
     /// Region of each explicitly named imported shape.
     imported_regions: BTreeMap<String, String>,
@@ -861,6 +864,7 @@ impl<'a> Context<'a> {
             unnamed_bodies: false,
             generated_bodies: Vec::new(),
             confirming_consumed_bodies: false,
+            lost_blend_groups: BTreeSet::new(),
             default_bodies: BTreeMap::new(),
             imported_regions: BTreeMap::new(),
             unwritten_bodies: BTreeSet::new(),
@@ -1372,6 +1376,21 @@ fn discard_reference_sketches(mapping: &mut Mapping) {
 /// The reason cadmpeg gave when the design's timeline was in the file but its feature history
 /// did not decode, in plain words; `None` when the decoder reported no such failure, so the
 /// design really has no timeline.
+/// The blend edge groups cadmpeg reports as selecting no edge: "Fillet <feature id> group <N>
+/// selects no edge: every member is a lost edge reference", with N the group's zero-based index.
+fn lost_blend_groups(source_losses: &[dutchman_core::Loss]) -> BTreeSet<(String, usize)> {
+    source_losses
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some("f3d/feature.edge-group-members-lost"))
+        .filter_map(|loss| {
+            let rest = loss.detail.split_once(' ')?.1;
+            let (feature, rest) = rest.rsplit_once(" group ")?;
+            let (index, _) = rest.split_once(' ')?;
+            Some((feature.to_owned(), index.parse().ok()?))
+        })
+        .collect()
+}
+
 fn undecoded_history(source_losses: &[dutchman_core::Loss]) -> Option<String> {
     let loss = source_losses.iter().find(|loss| {
         loss.code.as_deref().is_some_and(|code| {
@@ -1458,6 +1477,7 @@ fn map_into(
     ctx.design = document.get("design").unwrap_or(&Value::Null);
     ctx.target_version = target_version;
     ctx.confirming_consumed_bodies = confirming_consumed_bodies;
+    ctx.lost_blend_groups = lost_blend_groups(source_losses);
     ctx.params = param_names;
     let modern_spatial = target_version >= crate::SolidCraftVersion::V0_44_0;
     let is_sketch = |feature: &Value| {
