@@ -482,6 +482,7 @@ type Fetcher = std::sync::Arc<dyn Fn(&str, Option<&str>) -> Result<Response, Str
 pub struct Updater {
     pub report_ids: Vec<String>,
     electronics: crate::module_update::Updater,
+    fusion: crate::fusion_export::installer::Installer,
     install: Install,
     job: Job,
     closing: bool,
@@ -522,6 +523,7 @@ impl Updater {
         let mut updater = Self {
             report_ids: Vec::new(),
             electronics: Default::default(),
+            fusion: Default::default(),
             install,
             job: Job::new(),
             closing: false,
@@ -795,6 +797,7 @@ impl Updater {
                 // Keep their automatic IDs from shifting the header checkbox IDs, so an
                 // accessibility click queued before a result still reaches its checkbox.
                 ui.push_id("electronics-settings", |ui| self.electronics.ui(ui));
+                ui.push_id("fusion-settings", |ui| self.fusion.settings_ui(ui));
                 let heading = ui.heading("Header buttons");
                 heading.ctx.accesskit_node_builder(heading.id, |node| {
                     node.set_role(egui::accesskit::Role::Heading);
@@ -804,6 +807,9 @@ impl Updater {
                 ui.checkbox(&mut self.show_discord, "Show the Discord button");
             });
         self.settings = settings;
+        if !settings {
+            self.fusion.halt();
+        }
         let mut open = self.open;
         if self.click != Click::None && self.open {
             let click = self.click.clone();

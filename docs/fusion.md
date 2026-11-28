@@ -90,8 +90,8 @@ It runs only in Fusion, so the entry appears on Windows and macOS.
    Fusion's process still alive shows "Fusion is busy" and keeps waiting (Fusion can take
    minutes over one large design); a stale file with the process gone means Fusion closed.
 2. If it is not found, choose **Install the Fusion exporter**. Dutchman downloads one pinned
-   release (Fusion Bulk Export 0.4.1, which records each design's up axis in the export
-   manifest), checks its SHA-256 before writing anything, and puts it in Fusion's Add-Ins folder
+   release (Fusion Bulk Export 0.4.2, which includes the add-in store manifest id and records
+   each design's up axis in the export manifest), checks its SHA-256 before writing anything, and puts it in Fusion's Add-Ins folder
    (macOS: `~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/AddIns`; Windows:
    `%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns`). An older `FusionBulkExport` folder is
    never deleted: it is renamed to `FusionBulkExport.previous-<version>` (the two newest of those
@@ -100,6 +100,8 @@ It runs only in Fusion, so the entry appears on Windows and macOS.
    copy, is not touched; Dutchman says so and offers to install the release and keep your folder
    beside it. It never installs while the exporter is exporting, and never puts an older version
    over a newer one.
+   Settings > Updates also shows the installed exporter version and offers **Update to v0.4.2**
+   when the installed version is older than Dutchman's pin. Restart the add-in after updating.
 3. Switch it on once in Fusion. No program can do this for you: press Shift+S (Utilities,
    Add-Ins, Scripts and Add-Ins), find FusionBulkExport, tick **Run on Startup**, then switch
    **Run** on. Dutchman keeps waiting and updates when the add-in starts. Fusion keeps the

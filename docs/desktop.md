@@ -670,3 +670,15 @@ scene rows do not select placements; older decoders can omit the arena.
 
 Settings shows **Electronics module** with the program path, or “not found” and the
 search order: beside Dutchman, the per-user modules folder, then PATH. This text is read-only.
+
+### Fusion exporter updates
+
+On Windows and macOS, Settings > Updates shows **Fusion exporter: vX.Y.Z installed**.
+When Dutchman's tested pin is newer, **Update to v0.4.2** uses the same checksum-verified
+installer as Export from Fusion. An active export prevents replacement; failures appear
+in Settings. After updating, restart the add-in in Fusion. This installs Dutchman's
+pinned release, rather than an untested newer release.
+
+Convert remains available after a batch so you can repeat a run, including replacing
+outputs as described under Project inputs. On macOS, Show in folder uses `open -R` to
+select the output in Finder without sending AppleScript Automation commands.

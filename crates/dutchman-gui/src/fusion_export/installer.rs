@@ -179,6 +179,57 @@ impl Installer {
         });
     }
 
+    /// Settings uses the same verified installer and busy-export guard as the export window.
+    pub fn settings_ui(&mut self, ui: &mut egui::Ui) {
+        if !cfg!(any(target_os = "macos", windows)) && !self.frozen {
+            return;
+        }
+        self.start(ui.ctx());
+        self.drain();
+        ui.label(match &self.installed {
+            Some(version) => format!("Fusion exporter: v{version} installed"),
+            None => "Fusion exporter: not installed".into(),
+        });
+        if let Install::Running(step) = &self.install {
+            ui.spinner();
+            ui.label(match step {
+                Step::Downloading => "Downloading the Fusion exporter…",
+                Step::Checking => "Checking the download…",
+                Step::Installing => "Installing the Fusion exporter…",
+            });
+            return;
+        }
+        match &self.install {
+            Install::Failed(why) => {
+                ui.label(why);
+            }
+            Install::Done(version) => {
+                ui.label(format!(
+                    "Updated to v{version}. Restart the add-in in Fusion."
+                ));
+            }
+            _ => {}
+        }
+        if self.update_available()
+            && ui
+                .button(format!("Update to v{}", install::PIN.version))
+                .clicked()
+        {
+            self.start_install(
+                ui.ctx(),
+                agent::cad_export_dir(),
+                agent::pid_alive_system,
+                install::Mode::Install,
+            );
+        }
+    }
+
+    fn update_available(&self) -> bool {
+        self.installed
+            .as_deref()
+            .is_some_and(|have| install::is_newer(install::PIN.version, have))
+    }
+
     /// The content while no exporter is there to take a job. `offered` is whether this
     /// computer can run Fusion at all; `presence` is what the agent folder says.
     pub fn ui(
@@ -511,7 +562,12 @@ mod tests {
 
     #[test]
     fn an_installed_but_not_started_exporter_gets_the_switch_on_steps() {
-        let mut h = harness(state(true, Presence::Absent, Some("0.4.1"), Install::Idle));
+        let mut h = harness(state(
+            true,
+            Presence::Absent,
+            Some(install::PIN.version),
+            Install::Idle,
+        ));
         h.run_steps(4);
         h.get_by_label("The Fusion exporter is installed, but not switched on");
         h.get_by_label_contains("Shift+S");
@@ -520,12 +576,32 @@ mod tests {
 
     #[test]
     fn a_newer_release_is_only_mentioned() {
-        let mut s = state(true, Presence::Absent, Some("0.4.1"), Install::Idle);
-        s.installer.set_latest("0.4.2");
+        let mut s = state(
+            true,
+            Presence::Absent,
+            Some(install::PIN.version),
+            Install::Idle,
+        );
+        s.installer.set_latest("99.0.0");
         let mut h = harness(s);
         h.run_steps(4);
-        h.get_by_label_contains("A newer Fusion exporter is available (0.4.2)");
+        h.get_by_label_contains("A newer Fusion exporter is available (99.0.0)");
         assert!(h.query_by_label("Install the Fusion exporter").is_none());
+    }
+
+    #[test]
+    fn settings_shows_installed_version_and_update_action() {
+        let mut installer = Installer::new();
+        installer.preview(Some("0.4.1"), Install::Idle);
+        let mut h = Harness::builder().build_state(
+            |ctx, installer: &mut Installer| {
+                egui::CentralPanel::default().show(ctx, |ui| installer.settings_ui(ui));
+            },
+            installer,
+        );
+        h.run_steps(4);
+        h.get_by_label("Fusion exporter: v0.4.1 installed");
+        h.get_by_label(&format!("Update to v{}", install::PIN.version));
     }
 
     /// A one-answer-per-connection server answering every request with `reply`.
@@ -648,5 +724,25 @@ mod tests {
             0,
             "nothing was installed"
         );
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn settings_offers_only_upgrades_to_the_pin() {
+        let mut installer = Installer::new();
+        for (version, offered) in [
+            (None, false),
+            (Some("0.4.1"), true),
+            (Some(install::PIN.version), false),
+            (Some("99.0.0"), false),
+            (Some("development"), false),
+        ] {
+            installer.preview(version, Install::Idle);
+            assert_eq!(installer.update_available(), offered, "{version:?}");
+        }
     }
 }
