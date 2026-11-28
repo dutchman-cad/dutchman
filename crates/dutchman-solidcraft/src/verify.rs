@@ -1073,7 +1073,7 @@ fn newest_cli(
 /// Replays `history` and compares it with `original` (the same design with its original
 /// geometry live), whose model has `solids` solid bodies. When SolidCraft opens the original
 /// unsoundly (solids without a volume, bodies inside out), there is nothing sound to compare
-/// with, and a replay that runs is kept unverified, saying why.
+/// with. When source solids exist, reject replacement and preserve the source geometry.
 #[cfg(all(test, unix))]
 pub(crate) fn compare(
     cli: &(impl SolidCraftEvaluator + ?Sized),
@@ -1189,9 +1189,17 @@ fn compare_measurements(
     let expected = match expected {
         Ok(Evaluation::Done(eval)) => eval,
         Ok(Evaluation::Failed(why)) | Err(why) => {
-            return Outcome::Unverified(format!("cannot evaluate the original geometry: {why}"))
+            return unavailable_source(
+                bodies,
+                format!("cannot evaluate the original geometry: {why}"),
+            )
         }
     };
+    if expected.bodies.is_empty() && bodies.solids == 0 && bodies.sheets == 0 {
+        return Outcome::Unverified(
+            "no source solid or sheet is available for comparison; keeping the rebuild".to_owned(),
+        );
+    }
     let (expected, replayed) = match regions::normalize(expected, replayed, bodies) {
         Ok(pair) => pair,
         Err(outcome) => return outcome,
@@ -1201,15 +1209,29 @@ fn compare_measurements(
     }
     let unsound = volume_problems(&expected.volumes(), bodies);
     if !unsound.is_empty() {
-        return Outcome::Unverified(format!(
-            "the original geometry cannot be compared with: {}",
-            unsound.join("; ")
-        ));
+        return unavailable_source(
+            bodies,
+            format!(
+                "the original geometry cannot be compared with: {}",
+                unsound.join("; ")
+            ),
+        );
     }
     if complete {
         match_complete_bodies(&replayed.bodies, &expected.bodies)
     } else {
         match_bodies(&replayed.bodies, &expected.bodies)
+    }
+}
+
+/// A successful replay is not evidence that it can replace an unmeasurable source.
+fn unavailable_source(bodies: Expected, why: String) -> Outcome {
+    if bodies.solids > 0 {
+        Outcome::Differs(format!("{why}; keeping the original geometry"))
+    } else {
+        Outcome::Unverified(format!(
+            "{why}; no source solid is available for comparison"
+        ))
     }
 }
 
@@ -3731,27 +3753,53 @@ mod cli_tests {
     }
 
     #[test]
-    fn an_original_that_opens_unsoundly_leaves_a_replayed_history_unverified() {
+    fn an_original_that_opens_unsoundly_keeps_the_source_geometry() {
         // The original opens as an empty shell; the history replays to a solid.
         let shell = by_design(&eval(0.0, "null"), &eval(1000.0, "null"));
         assert_eq!(
             run(&shell, DEFAULT_TIMEOUT),
-            Outcome::Unverified(
+            Outcome::Differs(
                 "the original geometry cannot be compared with: SolidCraft gives 0 of its 1 \
-                 solids a volume; the others open as empty shells"
+                 solids a volume; the others open as empty shells; keeping the original geometry"
                     .to_owned()
             )
         );
         let inside_out = by_design(&eval(-65.4, "null"), &eval(1000.0, "null"));
         assert!(matches!(
             run(&inside_out, DEFAULT_TIMEOUT),
-            Outcome::Unverified(_)
+            Outcome::Differs(_)
         ));
         // A history that does not replay still differs.
         let failing = by_design(&eval(0.0, "null"), &eval(0.0, "\"profile not closed\""));
         assert!(matches!(
             run(&failing, DEFAULT_TIMEOUT),
             Outcome::Differs(_)
+        ));
+    }
+
+    #[test]
+    fn no_source_solid_keeps_the_rebuild_explicitly_unverified() {
+        assert!(matches!(
+            super::unavailable_source(Expected::default(), "no measurement".to_owned()),
+            Outcome::Unverified(why) if why.contains("no source solid is available")
+        ));
+    }
+
+    #[test]
+    fn an_absent_source_body_keeps_a_successful_rebuild_unverified() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let script = by_design("echo '{\"bodies\":[]}'", &eval(125.0, "null"));
+        let cli = fake_cli(dir.path(), &script);
+        assert!(matches!(
+            compare(
+                &cli,
+                DEFAULT_TIMEOUT,
+                b"history",
+                b"original",
+                Expected::default()
+            ),
+            Outcome::Unverified(why) if why == "no source solid or sheet is available for comparison; keeping the rebuild"
         ));
     }
 
@@ -3830,12 +3878,9 @@ mod cli_tests {
     }
 
     #[test]
-    fn an_original_solidcraft_cannot_read_leaves_it_unverified() {
+    fn an_original_solidcraft_cannot_read_keeps_the_source_geometry() {
         let script = by_design("exit 3", &eval(1000.0, "null"));
-        assert!(matches!(
-            run(&script, DEFAULT_TIMEOUT),
-            Outcome::Unverified(_)
-        ));
+        assert!(matches!(run(&script, DEFAULT_TIMEOUT), Outcome::Differs(_)));
     }
 
     #[test]
