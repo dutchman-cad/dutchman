@@ -1229,9 +1229,13 @@ in a private `.onshape-bundle`; it does not convert CAD. Inputs are `document_ur
 optional `out`, `version` (immutable version ID), `bearer_token_file` (local path), and `max_calls`. Read
 `dutchman.onshape-fetch/1`: `ok`, `calls`, `output`, `microversion`, `cache_hits`,
 and failure `error.code`/`message`. The tool has input and output schemas.
-Keys must already be in the local environment (`ONSHAPE_ACCESS_KEY` and
+Browser sign-in saved by `dutchman onshape login` or Connect Onshape is used
+automatically, with refresh through the relay. Ask the user to reconnect if refresh
+fails. If sign-in is not configured in the build or relay, point them to API keys
+with `dutchman onshape login --api-keys`. Never ask for codes or tokens in chat.
+For API keys, credentials must already be in the local environment (`ONSHAPE_ACCESS_KEY` and
 `ONSHAPE_SECRET_KEY`) or the mode-600 `~/.config/dutchman/onshape.json`; never ask
-for them in chat or pass them as tool arguments. For OAuth, the user can provide a private
+for them in chat or pass them as tool arguments. For externally managed OAuth tokens, the user can provide a private
 UTF-8 token file (mode 600 on Unix, at most 16 KiB) through CLI `--bearer-token-file PATH`
 or MCP `bearer_token_file`, or set `DUTCHMAN_ONSHAPE_BEARER_TOKEN` in the CLI/server/app
 environment. The file takes precedence. Never ask for a token in chat or put its value in
