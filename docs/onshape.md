@@ -346,7 +346,7 @@ Use [Sign in with Onshape](#sign-in-with-onshape) for browser sign-in. The steps
 below describe API keys, which remain supported.
 
 For API keys in the Dutchman app, choose **Connect Onshape** and use the API-key fields.
-If browser sign-in starts, choose **Cancel** first. Create API keys in Onshape under
+The recommended **Sign in with Onshape (recommended)** path opens your browser without creating keys. If this build has no registered client id, it is disabled with **Not available in this build**. Choose **Or use API keys** to enter keys. If browser sign-in starts, choose **Cancel** first. Create API keys in Onshape under
 My account > Developer > API keys > Create new API key. Name it `dutchman` (any name works) and tick exactly two permissions:
 **Application can read your profile information** (the connection test reads your profile)
 and **Application can read your documents**. Leave write, delete, purchase and share unticked.
@@ -430,7 +430,7 @@ file option and token environment variable. Externally supplied bearer tokens ar
 
 MCP's `onshape_fetch` accepts `bearer_token_file` (a local path) and reads the same token
 environment variable from the server process. In the desktop app, choose **Connect Onshape**
-then **Use bearer token file**, or launch the app with the token environment variable set.
+then expand **Advanced** (collapsed by default) and choose **Use bearer token file**, or launch the app with the token environment variable set.
 The selected file applies to desktop fetches and is read again for each fetch; **Clear token
 file** removes the selection. It is not saved across app restarts.
 Switching from API-key editing to a bearer token clears abandoned key inputs and

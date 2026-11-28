@@ -22,6 +22,14 @@ pub fn check_canceled(cancel: &AtomicBool) -> Result<()> {
     }
 }
 
+/// Whether browser sign-in has a registered client id, without starting authorization.
+pub fn configured() -> bool {
+    std::env::var("DUTCHMAN_ONSHAPE_CLIENT_ID")
+        .ok()
+        .or_else(|| option_env!("DUTCHMAN_ONSHAPE_CLIENT_ID").map(str::to_owned))
+        .is_some_and(|id| !id.trim().is_empty())
+}
+
 pub struct Authorization {
     listener: Option<TcpListener>,
     state: String,

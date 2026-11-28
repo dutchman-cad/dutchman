@@ -1651,7 +1651,7 @@ fn solidcraft_and_onshape_panels_keep_their_own_state() {
             h.get_by_label(status).click_accesskit();
             h.run_steps(8);
             h.get_by_label_contains("SolidCraft not found. Install SolidCraft");
-            assert!(h.query_by_label("Your Onshape API keys").is_none());
+            assert!(h.query_by_label("Or use API keys").is_none());
             h.get_by_label(status).click_accesskit();
             h.run_steps(8);
             assert!(h.query_by_label("SolidCraft version").is_none());
@@ -1664,9 +1664,9 @@ fn solidcraft_and_onshape_panels_keep_their_own_state() {
             .click_accesskit();
             h.run_steps(8);
             if connected {
-                h.get_by_label("Connected to Onshape as Test designer");
+                h.get_by_label("Onshape: Test designer");
             } else {
-                h.get_by_label("Your Onshape API keys");
+                h.get_by_label("Or use API keys");
             }
             assert!(h.query_by_label("SolidCraft version").is_none());
             h.get_by_label(status).click();
@@ -4951,17 +4951,16 @@ mod paste_inputs {
         h.run_steps(4);
         h.get_by_label("Onshape connected ✓").click_accesskit();
         h.run_steps(4);
-        assert!(h
-            .query_by_label("Connected to Onshape as Test designer")
-            .is_some());
+        assert!(h.query_by_label("Onshape: Test designer").is_some());
         assert!(h.query_by_label("Access key").is_none());
         assert!(h.query_by_label("Secret key").is_none());
-        assert!(h.query_by_label("Use bearer token file").is_some());
+        assert!(h.query_by_label("Advanced").is_some());
+        assert!(h.query_by_label("Use bearer token file").is_none());
         assert!(h.query_by_label("Change keys").is_some());
         assert!(h.query_by_label("Disconnect").is_some());
         h.get_by_label("Change keys").click_accesskit();
         h.run_steps(4);
-        assert!(h.query_by_label("Your Onshape API keys").is_some());
+        assert!(h.query_by_label("Or use API keys").is_some());
     }
 
     /// The startup estimate reports free memory from a background thread. Its line appearing in
@@ -5097,7 +5096,7 @@ mod paste_inputs {
         assert!(h.state().running());
         assert_eq!(h.state().rows().len(), 1);
         assert_eq!(h.state().rows()[0].status, Status::Converting);
-        assert!(h.query_by_label("Your Onshape API keys").is_none());
+        assert!(h.query_by_label("Or use API keys").is_none());
         wait_for_conversion(&mut h);
         assert_eq!(h.state().rows().len(), 1);
         assert!(h.state().rows()[0]
@@ -5662,7 +5661,7 @@ mod paste_inputs {
         let field = h.get_by_label("Paste your Onshape Part Studio link");
         assert_eq!(field.accesskit_node().value().as_deref(), Some(LINK));
         assert!(field.accesskit_node().is_focused());
-        assert!(h.query_by_label("Your Onshape API keys").is_none());
+        assert!(h.query_by_label("Or use API keys").is_none());
         assert!(h.state().rows().is_empty());
     }
 
@@ -5676,14 +5675,14 @@ mod paste_inputs {
             .set_link_transport_for_test(Arc::new(MockNetwork::default()), fetch);
         paste(&mut h, LINK);
         h.run_steps(3);
-        assert!(h.query_by_label("Your Onshape API keys").is_some());
+        assert!(h.query_by_label("Or use API keys").is_some());
         assert!(h.state().rows().is_empty());
         h.state_mut().preview_onshape_saved("Test designer");
         h.step();
         assert_eq!(h.state().rows().len(), 1);
         assert!(h.state().running());
         h.run_steps(2);
-        assert!(h.query_by_label("Your Onshape API keys").is_none());
+        assert!(h.query_by_label("Or use API keys").is_none());
         assert!(h.query_by_label("Onshape connected ✓").is_some());
         wait_for_conversion(&mut h);
         assert_bundle_survives_exit(h, output.path());
@@ -5708,9 +5707,7 @@ mod paste_inputs {
             .click_accesskit();
         h.step();
         h.run_steps(2);
-        assert!(h
-            .query_by_label("Connected to Onshape as Test designer")
-            .is_none());
+        assert!(h.query_by_label("Onshape: Test designer").is_none());
         assert_eq!(h.state().rows().len(), 1);
         wait_for_conversion(&mut h);
         assert_bundle_survives_exit(h, output.path());
@@ -5736,7 +5733,7 @@ mod paste_inputs {
         });
         h.step();
         h.run_steps(3);
-        assert!(h.query_by_label("Your Onshape API keys").is_none());
+        assert!(h.query_by_label("Or use API keys").is_none());
         assert!(h
             .query_by_label_contains("generated_unit_cube.f3d")
             .is_some());
@@ -7648,47 +7645,44 @@ fn onshape_sign_in_screenshots() {
     }
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
-    for (theme, name) in [
-        (ThemePreference::Light, "day"),
-        (ThemePreference::Dark, "night"),
-    ] {
-        for state in [
-            "disconnected",
-            "waiting",
-            "oob",
-            "connected",
-            "file-fallback",
+    for language in ["en", "de"] {
+        for (theme, name) in [
+            (ThemePreference::Light, "day"),
+            (ThemePreference::Dark, "night"),
         ] {
-            let mut h = Harness::builder()
-                .with_size(egui::vec2(900.0, 700.0))
-                .build_eframe(|cc| {
-                    dutchman_gui::theme::install(&cc.egui_ctx);
-                    dutchman_gui::SignInPreview::new(state).unwrap()
+            for state in [
+                "disconnected",
+                "waiting",
+                "oob",
+                "connected",
+                "file-fallback",
+            ] {
+                let mut h = Harness::builder()
+                    .with_size(egui::vec2(900.0, 700.0))
+                    .build_eframe(|cc| {
+                        dutchman_gui::theme::install(&cc.egui_ctx);
+                        dutchman_gui::SignInPreview::language(&cc.egui_ctx, language);
+                        dutchman_gui::SignInPreview::new(state).unwrap()
+                    });
+                h.ctx.set_theme(theme);
+                h.run_steps(8);
+                h.get_by_label(if language == "de" {
+                    "Erweitert"
+                } else {
+                    "Advanced"
                 });
-            h.ctx.set_theme(theme);
-            h.run_steps(8);
-            match state {
-                "waiting" => {
-                    h.get_by_label("Cancel");
-                }
-                "oob" => {
-                    h.get_by_label("Paste the authorization code from Onshape:");
-                }
-                "connected" | "file-fallback" => {
-                    h.get_by_label("Disconnect");
-                    assert!(h
-                        .query_by_label("Using an OAuth bearer token for fetching.")
-                        .is_none());
-                }
-                _ => {
-                    h.get_by_label("Save");
-                    h.get_by_label("Onshape sign-in is not set up in this build. Use API keys instead: run `dutchman onshape login --api-keys`, or use the API-key fields above.");
-                }
+                assert!(h
+                    .query_by_label(if language == "de" {
+                        "Bearer-Token-Datei verwenden"
+                    } else {
+                        "Use bearer token file"
+                    })
+                    .is_none());
+                let image = h.render().unwrap();
+                image
+                    .save(dir.join(format!("onshape-signin-{state}-{language}-{name}.png")))
+                    .unwrap();
             }
-            let image = h.render().unwrap();
-            image
-                .save(dir.join(format!("onshape-signin-{state}-{name}.png")))
-                .unwrap();
         }
     }
 }
