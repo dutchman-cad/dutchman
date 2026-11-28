@@ -21,12 +21,14 @@ Usage: dutchman-gui [OPTIONS]
 Options:
   -h, --help     Print help and exit
   -V, --version  Print version and exit
+  --fetch-again <record>  Refresh an Onshape source through the fetch approval flow
 
 Run without options to open the window, then add designs or folders to convert.";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Startup {
     Window,
+    FetchAgain(std::path::PathBuf),
     Help,
     Version,
 }
@@ -34,8 +36,16 @@ enum Startup {
 /// Parses arguments after the program name without starting graphics or reading the environment.
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Startup, String> {
     let mut startup = Startup::Window;
-    for arg in args {
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--fetch-again") => {
+                startup = Startup::FetchAgain(
+                    args.next()
+                        .map(std::path::PathBuf::from)
+                        .ok_or("Choose a link record to fetch again.")?,
+                );
+            }
             Some("--help" | "-h") => startup = Startup::Help,
             Some("--version" | "-V") if startup != Startup::Help => startup = Startup::Version,
             Some("--version" | "-V") => {}
@@ -59,6 +69,7 @@ fn main() -> ExitCode {
     if let Some(code) = dutchman::worker::run_if_worker() {
         return code;
     }
+    let mut fetch_again = None;
     match parse_args(std::env::args_os().skip(1)) {
         Ok(Startup::Help) => {
             println!("{HELP}");
@@ -73,6 +84,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         Ok(Startup::Window) => {}
+        Ok(Startup::FetchAgain(record)) => fetch_again = Some(record),
     }
     let (ready, receiver) = channel();
     let watchdog = match std::thread::Builder::new()
@@ -98,7 +110,11 @@ fn main() -> ExitCode {
         Box::new(move |cc| {
             // eframe creates the window and renderer before calling the app creator.
             let _ = initialized.send(());
-            Ok(Box::new(dutchman_gui::App::new(cc)))
+            let mut app = dutchman_gui::App::new(cc);
+            if let Some(record) = &fetch_again {
+                app.fetch_again(record, &cc.egui_ctx);
+            }
+            Ok(Box::new(app))
         }),
     );
     // An early error (or a normal close) also cancels the startup deadline.

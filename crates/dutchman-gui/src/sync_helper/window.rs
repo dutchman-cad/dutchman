@@ -46,6 +46,14 @@ pub fn start(state_file: &Path, source: PathBuf, output: PathBuf) -> Result<(), 
     })
 }
 
+fn started(ctx: &egui::Context, notifier: &dyn super::engine::Notifier, source: &str) {
+    notifier.notify(
+        "Dutchman Sync",
+        &format!("Dutchman Sync is keeping {source} up to date"),
+    );
+    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+}
+
 /// Relative age of an engine timestamp, without depending on the machine's time zone.
 fn relative(timestamp: Option<&str>) -> String {
     let Some(timestamp) = timestamp else {
@@ -226,6 +234,7 @@ impl Window {
                                 );
                                 ui.label(&design.program);
                                 let (word, color) = match design.status.as_str() {
+                                    "onshape" => (dutchman::sync::ONSHAPE_STATUS, theme::palette(ui).tide),
                                     "changed" => {
                                         ("Source changed", theme::palette(ui).lantern_text)
                                     }
@@ -253,6 +262,13 @@ impl Window {
                                     egui::vec2(column_width, 32.0),
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
+                                        if design.status == "onshape" && ui.button(t("Fetch again")).clicked() {
+                                            let launched = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| {
+                                                let app = exe.with_file_name(if cfg!(windows) { "dutchman-gui.exe" } else { "dutchman-gui" });
+                                                std::process::Command::new(app).arg("--fetch-again").arg(dutchman::link::path_for(&design.design)).spawn().map(|_| ()).map_err(|e| format!("Could not open Dutchman: {e}. Open the app and fetch the Onshape link again."))
+                                            });
+                                            if let Err(why) = launched { self.error = Some(why); }
+                                        }
                                         if design.status == "changed"
                                             && ui.button(t("Update")).clicked()
                                         {
@@ -358,7 +374,9 @@ impl eframe::App for Window {
                     match check(&self.source, &self.output)
                         .and_then(|(source, output)| start(&self.state_file, source, output))
                     {
-                        Ok(()) => self.adding = false,
+                        Ok(()) => {
+                            started(ctx, &super::notify::Desktop, &self.source);
+                        }
                         Err(why) => self.error = Some(why),
                     }
                 }
@@ -433,6 +451,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn start_closes_the_picker_and_announces_the_folder() {
+        struct Notes(std::sync::Mutex<Vec<String>>);
+        impl super::super::engine::Notifier for Notes {
+            fn notify(&self, _title: &str, body: &str) {
+                self.0.lock().unwrap().push(body.to_owned());
+            }
+        }
+        let notes = Notes(Default::default());
+        let ctx = egui::Context::default();
+        let output = ctx.run(Default::default(), |ctx| started(ctx, &notes, "/demo/CAD"));
+        assert_eq!(
+            *notes.0.lock().unwrap(),
+            ["Dutchman Sync is keeping /demo/CAD up to date"]
+        );
+        assert!(output.viewport_output.values().any(|viewport| viewport
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, egui::ViewportCommand::Close))));
+    }
+
+    #[test]
     fn start_needs_two_distinct_folders_and_the_source_must_exist() {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("cad");
@@ -481,6 +520,7 @@ mod tests {
             ("Housing", "updating"),
             ("Pin", "failed"),
             ("Cover", "missing"),
+            ("Cloud", "onshape"),
         ] {
             folder.designs.push(dutchman::sync_state::DesignStatus {
                 design: PathBuf::from(format!("/demo/Converted/{name}.sc")),
@@ -514,6 +554,8 @@ mod tests {
             "Updating… 40%",
             "Update failed",
             "Source missing",
+            dutchman::sync::ONSHAPE_STATUS,
+            "Fetch again",
             "Why?",
             "Last checked: Never",
         ] {

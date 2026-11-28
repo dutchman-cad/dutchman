@@ -101,31 +101,56 @@ impl Engine for RealEngine {
         let Some(source) = folder.source.as_ref().filter(|source| source.is_dir()) else {
             return;
         };
-        // Existing designs are kept (--no-clobber): only sources with no design are converted.
-        let mut child = match std::process::Command::new(&self.settings.program)
-            .args(["convert-all", "--no-clobber", "--out-dir"])
-            .arg(&folder.output)
-            .arg(source)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            Ok(child) => child,
-            Err(e) => {
-                events(Event::Broken(format!("cannot start the converter: {e}")));
+        // Select before conversion: legacy no-clobber may reuse owned outputs.
+        // With Auto-update off, even the startup pass must leave sources alone.
+        if !folder.auto_update {
+            return;
+        }
+        let plan = dutchman::batch::plan(std::slice::from_ref(source), &folder.output);
+        for job in plan.jobs {
+            if stop.load(Ordering::Relaxed) {
                 return;
             }
-        };
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) | Err(_) => return,
-                Ok(None) if stop.load(Ordering::Relaxed) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+            if dutchman::sync::is_onshape(&job.input) {
+                continue;
+            }
+            // An unreadable output is also kept; only a definite absence is safe.
+            if !matches!(job.output.try_exists(), Ok(false)) {
+                continue;
+            }
+            if let Some(parent) = job.output.parent() {
+                if let Err(e) = std::fs::create_dir_all(parent) {
+                    events(Event::Broken(format!(
+                        "cannot create the output folder: {e}"
+                    )));
                     return;
                 }
-                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            }
+            let mut child = match std::process::Command::new(&self.settings.program)
+                .arg("convert")
+                .arg(&job.input)
+                .arg(&job.output)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                Ok(child) => child,
+                Err(e) => {
+                    events(Event::Broken(format!("cannot start the converter: {e}")));
+                    return;
+                }
+            };
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) | Err(_) => break,
+                    Ok(None) if stop.load(Ordering::Relaxed) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return;
+                    }
+                    Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                }
             }
         }
     }
@@ -170,7 +195,7 @@ pub fn describe(observed: &Observed) -> Option<(String, String)> {
             "Source changed".to_owned(),
             format!("The source of {name} changed. Auto-update is off, so it was not converted."),
         )),
-        Status::Unchanged | Status::SourceMissing => None,
+        Status::Unchanged | Status::SourceMissing | Status::Onshape => None,
     }
 }
 
@@ -397,6 +422,7 @@ fn publish(path: &Path, output: &Path, observed: &Observed) -> Result<(), String
             let status = match observed.status {
                 Status::Updated | Status::Unchanged => "up_to_date",
                 Status::Changed => "changed",
+                Status::Onshape => "onshape",
                 Status::Failed => "failed",
                 Status::SourceMissing => "missing",
             };
@@ -448,6 +474,90 @@ fn record_checked(
 pub mod tests {
     use super::*;
     use std::sync::mpsc::{channel, Sender};
+
+    #[test]
+    fn startup_never_converts_an_onshape_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("cad");
+        let output = dir.path().join("out");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&output).unwrap();
+        std::fs::write(
+            source.join("snapshot.onshape-bundle"),
+            b"synthetic placeholder",
+        )
+        .unwrap();
+        let folder = Folder {
+            source: Some(source),
+            output: output.clone(),
+            auto_update: true,
+            enabled: true,
+            last_checked: None,
+            designs: Vec::new(),
+        };
+        let engine = RealEngine {
+            settings: WatchSettings::new(dir.path().join("must-not-run")),
+        };
+        engine.prepare(&folder, &AtomicBool::new(false), &mut |_| {
+            panic!("startup tried to launch the converter")
+        });
+        assert_eq!(std::fs::read_dir(output).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn real_engine_restart_preserves_existing_designs_and_selects_new_sources() {
+        let Some(program) = std::env::var_os("DUTCHMAN_SYNC_TEST_PROGRAM") else {
+            // The batched lane runner supplies the real CLI.
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("cad");
+        let output = dir.path().join("out");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&output).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dutchman-core/tests/fixtures");
+        let input = source.join("existing.f3d");
+        std::fs::copy(fixture.join("generated_unit_cube.f3d"), &input).unwrap();
+        let mut folder = Folder {
+            source: Some(source.clone()),
+            output: output.clone(),
+            auto_update: true,
+            enabled: true,
+            last_checked: None,
+            designs: Vec::new(),
+        };
+        let engine = RealEngine {
+            settings: WatchSettings::new(PathBuf::from(program)),
+        };
+        let stop = AtomicBool::new(false);
+        let mut events = |_| {};
+        engine.prepare(&folder, &stop, &mut events);
+        let design = output.join("existing.sc");
+        let before = std::fs::read(&design).unwrap();
+        let record = std::fs::read(output.join("existing.link.json")).unwrap();
+        std::fs::write(&input, b"changed source").unwrap();
+        std::fs::copy(
+            fixture.join("generated_unit_cube.f3d"),
+            source.join("new.f3d"),
+        )
+        .unwrap();
+        folder.auto_update = false;
+        engine.prepare(&folder, &stop, &mut events);
+        assert_eq!(std::fs::read(&design).unwrap(), before);
+        assert_eq!(
+            std::fs::read(output.join("existing.link.json")).unwrap(),
+            record
+        );
+        assert!(!output.join("new.sc").exists());
+        folder.auto_update = true;
+        engine.prepare(&folder, &stop, &mut events);
+        assert!(output.join("new.sc").is_file());
+        assert_eq!(std::fs::read(&design).unwrap(), before);
+        assert_eq!(
+            std::fs::read(output.join("existing.link.json")).unwrap(),
+            record
+        );
+    }
 
     /// What a fake engine was asked.
     #[derive(Debug, PartialEq, Eq)]
