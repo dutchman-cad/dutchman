@@ -1513,6 +1513,25 @@ pub(crate) fn bodies_differ(
     None
 }
 
+/// Whether the replay positively matches the bodies the source stores at the same point: the
+/// source stores some, the replay reports as many, every replayed body has a measured centre
+/// and size, and each stored centre has its own replayed body within the stored-body
+/// tolerance. [`bodies_differ`] reads anything it cannot measure as no difference; this reads
+/// it as no match. It compares centres within tolerances, not shapes.
+pub(crate) fn bodies_match(stored: Option<&[StoredBody]>, replayed: Option<&[Placed]>) -> bool {
+    match (stored, replayed) {
+        (Some(stored), Some(replayed)) => {
+            !stored.is_empty()
+                && stored.len() == replayed.len()
+                && replayed
+                    .iter()
+                    .all(|body| body.center.is_some() && body.size.is_some())
+                && bodies_differ(Some(stored), Some(replayed)).is_none()
+        }
+        _ => false,
+    }
+}
+
 /// What is wrong with a design's body `volumes` in SolidCraft, for a design with
 /// `bodies.solids` solid bodies (0: not counted): bodies inside out, and solids without a volume.
 ///
@@ -2754,6 +2773,17 @@ mod tests {
             size: None,
         };
         assert_eq!(bodies_differ(Some(&one), Some(&[unknown])), None);
+        // Unmeasured or extra bodies are no difference, but they are no match either.
+        let there = Placed {
+            center: Some([0.0, 12.2, 1.5]),
+            size: Some(30.0),
+        };
+        assert!(bodies_match(Some(&one), Some(&[there])));
+        assert!(!bodies_match(Some(&one), Some(&[unknown])));
+        assert!(!bodies_match(Some(&one), Some(&[there, there])));
+        assert!(!bodies_match(Some(&one), Some(&[piece])));
+        assert!(!bodies_match(Some(&one), None));
+        assert!(!bodies_match(Some(&[]), Some(&[])));
     }
 
     #[test]

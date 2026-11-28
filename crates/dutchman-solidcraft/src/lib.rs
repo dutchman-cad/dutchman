@@ -938,7 +938,7 @@ impl SolidCraftWriter {
     ) -> Result<Check, Error> {
         // After a measured body difference, the earlier points where the source stores its
         // bodies, latest first, and the difference. A shorter prefix stays only when its
-        // replay holds the bodies the source stores there; anything less proven falls back
+        // replay positively matches the body centres stored there; anything less falls back
         // to the imported final shape, as it would without these.
         let mut walk: Option<(Vec<usize>, String)> = None;
         if let Some(why) = why {
@@ -1041,7 +1041,9 @@ impl SolidCraftWriter {
                         continue;
                     }
                     if let Some((rows, reason)) = &mut walk {
-                        if !confirmed || conflict.is_some() {
+                        // A walked checkpoint stays only on a positive match: a replayed body
+                        // without a centre or box, or an extra one, is not proof.
+                        if !verify::bodies_match(stored, bodies.as_deref()) || conflict.is_some() {
                             let end = mapping.result.as_ref().ok().and_then(last_row);
                             rows.retain(|row| end.is_some_and(|end| *row < end));
                             if rows.is_empty() {
@@ -1516,12 +1518,12 @@ fn through_last(history: &history::History, after: &[u64]) -> Option<history::Hi
     Some(prefix)
 }
 
-/// The reason a measured difference gives the features after a shorter prefix that holds the
-/// bodies the source stores at its end.
+/// The reason a measured difference gives the features after a shorter prefix whose replayed
+/// bodies match the body centres the source stores at its end.
 fn keeping_matched(difference: &str) -> String {
     format!(
-        "{difference}; the history keeps the features up to the last point where the replay \
-         holds the bodies the source stores"
+        "{difference}; the history keeps the features up to the last point where the replayed \
+         bodies match the body centres the source stores"
     )
 }
 

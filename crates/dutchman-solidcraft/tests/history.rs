@@ -2424,7 +2424,7 @@ fn a_body_difference_keeps_the_last_earlier_prefix_whose_stored_bodies_match() {
             .reason
             .as_deref()
             .is_some_and(|reason| reason.starts_with("replay differs (")
-                && reason.contains("the last point where the replay holds")),
+                && reason.contains("the last point where the replayed bodies match")),
         "{later:?}"
     );
 }
@@ -2466,9 +2466,90 @@ fn a_whole_history_difference_keeps_an_earlier_prefix_whose_stored_bodies_match(
         later
             .reason
             .as_deref()
-            .is_some_and(|reason| reason.contains("the last point where the replay holds")),
+            .is_some_and(|reason| reason.contains("the last point where the replayed bodies match")),
         "{later:?}"
     );
+}
+
+/// The recorded evaluator, except for a prefix replay that has walked back past the later
+/// extrusion: that one reports a body without a box, or fails.
+#[derive(Debug)]
+struct WalkedReplay {
+    fails: bool,
+    inner: RecordedEvaluator,
+}
+
+impl dutchman_solidcraft::SolidCraftEvaluator for WalkedReplay {
+    fn evaluate(
+        &self,
+        design: &[u8],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let walked = label == "prefix"
+            && !document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|feature| feature["name"] == "Later extrusion");
+        if !walked {
+            return self.inner.evaluate(design, timeout, label);
+        }
+        if self.fails {
+            return Err("synthetic replay failure".to_owned());
+        }
+        Ok(json!({
+            "bodies": [{"volume_mm3": 1000.0, "area_mm2": 600.0}],
+            "timeline": [{"name": "Original geometry", "error": Value::Null, "warning": ""}],
+            "total": {"faces": 6}
+        }))
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.inner.run(design, commands, timeout, label)
+    }
+}
+
+#[test]
+fn a_walked_prefix_the_replay_cannot_measure_or_replay_uses_the_final_import() {
+    for fails in [false, true] {
+        let mut model = partial_history_model();
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        feature_row(&mut wire, "f3d:model:feature#2")["ordinal"] = json!(5);
+        feature_row(&mut wire, "f3d:model:feature#4")["source_properties"] = json!({
+            "body_centers": "1:5,5,5", "body_centers_exact": "1"
+        });
+        feature_row(&mut wire, "f3d:model:feature#5")["source_properties"] = json!({
+            "body_centers": "1:5,5,12", "body_centers_exact": "1"
+        });
+        model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+        let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(WalkedReplay {
+            fails,
+            inner: RecordedEvaluator::default(),
+        }));
+        let (document, report) = convert(&model, &writer);
+        let outcome = report.outcome().unwrap();
+        assert_eq!(outcome.mode, Mode::Import, "fails {fails}: {report:?}");
+        assert!(
+            !matches!(outcome.check, dutchman_core::Check::Verified),
+            "fails {fails}: {:?}",
+            outcome.check
+        );
+        assert!(document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|feature| matches!(feature["type"].as_str(), Some("sketch" | "import"))));
+    }
 }
 
 #[test]
