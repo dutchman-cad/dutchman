@@ -595,8 +595,9 @@ impl History {
     }
 
     /// Keeps CADIR's component disambiguation and STEP's numbered default names
-    /// in separate allocation sets, updating features and looks together.
-    pub(crate) fn rename_bodies(&mut self, label: &str, taken: &mut BodyNames) {
+    /// in separate allocation sets, updating features and looks together. Returns whether
+    /// automatic cleanup names need another replay after renaming.
+    pub(crate) fn rename_bodies(&mut self, label: &str, taken: &mut BodyNames) -> bool {
         let names: std::collections::BTreeSet<String> = self
             .features
             .iter()
@@ -656,8 +657,15 @@ impl History {
         }
         if renamed.is_empty() {
             self.preserve_import_names();
-            return;
+            return false;
         }
+        // Automatic names depend on the explicit names already in the replay state.
+        // Renaming an explicit body can change an automatic collision suffix, so those
+        // cleanup operands must be measured again rather than textually renamed.
+        let replay_cleanup = self
+            .replayed_bodies
+            .as_ref()
+            .is_some_and(|bodies| bodies.iter().any(|name| !names.contains(name)));
         let rename = |name: &str| {
             renamed
                 .get(name)
@@ -705,6 +713,7 @@ impl History {
             .map(|(name, base)| (rename(&name), base))
             .collect();
         self.preserve_import_names();
+        replay_cleanup
     }
 }
 
@@ -3224,6 +3233,24 @@ mod tests {
             history.features[4]["targets"],
             json!(["Part (Second)", "Other"])
         );
+    }
+
+    #[test]
+    fn renamed_prefix_requires_fresh_automatic_cleanup_names() {
+        let mut history = History {
+            features: vec![
+                json!({"type":"extrude", "body_names":["Body 1"]}),
+                json!({"type":"extrude", "operation":"new_body"}),
+            ],
+            replayed_bodies: Some(vec!["Body 1".into(), "Body 1 (2)".into()]),
+            ..History::default()
+        };
+        let mut taken = ["Body 1".to_owned()].into_iter().collect();
+        assert!(history.rename_bodies("Panel", &mut taken));
+        assert_eq!(history.features[0]["body_names"], json!(["Body 1 (Panel)"]));
+        // An entirely explicit prefix can still use the textual rename directly.
+        history.replayed_bodies = Some(vec!["Body 1 (Panel)".into()]);
+        assert!(!history.rename_bodies("Panel", &mut taken));
     }
 
     #[test]

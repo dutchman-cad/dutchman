@@ -1578,6 +1578,27 @@ impl Builder<'_> {
             self.histories.push(check);
             return Ok(Replay::None);
         }
+        if history.rename_bodies(name, &mut self.bodies) && partial {
+            let names = match self.writer.selected_evaluator(&self.writer.verification) {
+                Ok(cli) => {
+                    let design =
+                        self.writer
+                            .history_design(part, &history, step, Live::History, false)?;
+                    let (outcome, _, names) =
+                        verify::replay_named(cli.as_ref(), self.writer.timeout, &design);
+                    matches!(outcome, verify::Outcome::Matches)
+                        .then_some(names)
+                        .flatten()
+                }
+                Err(_) => None,
+            };
+            if names.is_none() {
+                self.report.push(Severity::Degraded, HISTORY, format!(
+                    "{file}: cleanup body names after assembly renaming could not be verified; editable history kept hidden beside the original"
+                ));
+            }
+            history.replayed_bodies = names;
+        }
         let rest = partial && self.writer.writes_rest_visibly(&history);
         let hidden = (partial && !rest) || unverified_hidden;
         let whole = !hidden && !rest && history::base::whole(&history, part);
@@ -1612,7 +1633,6 @@ impl Builder<'_> {
             crate::output_links::history(rows, &history, self.next_id - 1);
         }
         history.relocate(self.next_id - 1, component, &prefix(name), &mut self.taken);
-        history.rename_bodies(name, &mut self.bodies);
         if rest {
             // The bodies it made are removed before the import, which takes their names.
             history.looks.clear();

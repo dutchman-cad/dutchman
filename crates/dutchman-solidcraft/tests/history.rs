@@ -15601,6 +15601,89 @@ impl dutchman_solidcraft::SolidCraftEvaluator for NamingEvaluator {
     }
 }
 
+/// A synthetic replay with an extra output named after the feature's first body.
+#[derive(Debug)]
+struct AutomaticSuffixEvaluator {
+    refuse_renamed: bool,
+}
+
+impl dutchman_solidcraft::SolidCraftEvaluator for AutomaticSuffixEvaluator {
+    fn evaluate(
+        &self,
+        design: &[u8],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let base = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "extrude")
+            .and_then(|f| f["body_names"][0].as_str())
+            .unwrap_or("unit cube");
+        if self.refuse_renamed && label == "prefix" && base.contains("Second") {
+            return Err("synthetic renamed-prefix refusal".to_owned());
+        }
+        let mut result = dutchman_solidcraft::SolidCraftEvaluator::evaluate(
+            &RecordedEvaluator::default(),
+            design,
+            timeout,
+            label,
+        )?;
+        for body in result["bodies"].as_array_mut().unwrap() {
+            body["name"] = json!(format!("{base} (2)"));
+        }
+        Ok(result)
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        dutchman_solidcraft::SolidCraftEvaluator::run(
+            &RecordedEvaluator::default(),
+            design,
+            commands,
+            timeout,
+            label,
+        )
+    }
+}
+
+#[test]
+fn assembly_cleanup_uses_automatic_names_from_the_renamed_prefix() {
+    for refuse_renamed in [false, true] {
+        let mut model = assembly_of_histories();
+        model.assembly.as_mut().unwrap().parts[1].ir = partial_history_model().ir;
+        let writer =
+            SolidCraftWriter::new().evaluator(std::sync::Arc::new(AutomaticSuffixEvaluator {
+                refuse_renamed,
+            }));
+        let (document, report) = convert(&model, &writer);
+        let features = document["features"].as_array().unwrap();
+        let removal = features.iter().find(|f| f["type"] == "remove");
+        if refuse_renamed {
+            assert!(removal.is_none());
+            assert!(document.to_string().contains("Editable history"));
+            assert!(report.losses().iter().any(|loss| loss
+                .detail
+                .contains("cleanup body names after assembly renaming could not be verified")));
+        } else {
+            assert_eq!(
+                removal.unwrap()["bodies"],
+                json!(["unit cube (Second) (2)"])
+            );
+            assert!(!document.to_string().contains("Editable history"));
+        }
+    }
+}
+
 fn naming_writer(name: Option<&'static str>) -> SolidCraftWriter {
     SolidCraftWriter::new().evaluator(std::sync::Arc::new(NamingEvaluator { name }))
 }
