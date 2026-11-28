@@ -529,6 +529,10 @@ fn scan_reports_source_changes_without_updating_design() {
     assert_eq!(std::fs::read(&output).unwrap(), original);
     std::fs::remove_file(&input).unwrap();
     assert_eq!(scan(&folder)[0].status, ScanStatus::Missing);
-    std::fs::write(output.with_file_name("part.link.json"), b"unreadable record").unwrap();
+    std::fs::write(
+        output.with_file_name("part.link.json"),
+        b"unreadable record",
+    )
+    .unwrap();
     assert!(matches!(scan(&folder)[0].status, ScanStatus::Unreadable(_)));
 }
