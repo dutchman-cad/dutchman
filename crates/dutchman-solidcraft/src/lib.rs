@@ -940,7 +940,7 @@ impl SolidCraftWriter {
         // bodies, latest first, and the difference. A shorter prefix stays only when its
         // replay positively matches the body centres stored there; anything less falls back
         // to the imported final shape, as it would without these.
-        let mut walk: Option<(Vec<usize>, String)> = None;
+        let mut walk: Option<Walk> = None;
         if let Some(why) = why {
             let error = why
                 .strip_prefix("replay differs (")
@@ -960,10 +960,14 @@ impl SolidCraftWriter {
                 if rows.is_empty() {
                     Self::stop_geometry_difference(mapping, why);
                 } else {
-                    let reason = keeping_matched(&why);
+                    let keep = keeping_matched(&why);
                     let row = rows.remove(0);
-                    history::shorten(mapping, row.saturating_add(1), reason.clone());
-                    walk = Some((rows, reason));
+                    history::shorten(mapping, row.saturating_add(1), keep.clone());
+                    walk = Some(Walk {
+                        rows,
+                        keep,
+                        plain: why,
+                    });
                 }
             } else if !identified && !unconfirmed_stop(mapping) {
                 if let Ok(history) = &mut mapping.result {
@@ -989,11 +993,13 @@ impl SolidCraftWriter {
                 Err(why) => (None, Some(why.to_string())),
             };
             let remaining = self.timeout.checked_sub(started.elapsed());
+            // A walk leaves the fallback a third of the time to replay in.
+            let short = walk.is_some() && remaining.is_none_or(|left| left < self.timeout / 3);
             let unverifiable =
-                self.memory_refusal().is_some() || cli.is_none() || remaining.is_none();
+                self.memory_refusal().is_some() || cli.is_none() || remaining.is_none() || short;
             if unverifiable {
-                if let Some((_, reason)) = walk.take() {
-                    Self::stop_geometry_difference(mapping, reason);
+                if let Some(walk) = walk.take() {
+                    walk.abandon(mapping);
                     continue;
                 }
             }
@@ -1010,8 +1016,8 @@ impl SolidCraftWriter {
             };
             let design = self.history_design(model, history, step, Live::History, false)?;
             if let Some(why) = self.memory_refusal() {
-                if let Some((_, reason)) = walk.take() {
-                    Self::stop_geometry_difference(mapping, reason);
+                if let Some(walk) = walk.take() {
+                    walk.abandon(mapping);
                     continue;
                 }
                 return Ok(Check::Partial(format!("{summary}; {why}")));
@@ -1040,19 +1046,23 @@ impl SolidCraftWriter {
                     if !confirmed && unconfirmed_stop(mapping) {
                         continue;
                     }
-                    if let Some((rows, reason)) = &mut walk {
+                    if let Some(active) = &mut walk {
                         // A walked checkpoint stays only on a positive match: a replayed body
                         // without a centre or box, or an extra one, is not proof.
                         if !verify::bodies_match(stored, bodies.as_deref()) || conflict.is_some() {
                             let end = mapping.result.as_ref().ok().and_then(last_row);
-                            rows.retain(|row| end.is_some_and(|end| *row < end));
-                            if rows.is_empty() {
-                                let reason = std::mem::take(reason);
-                                walk = None;
-                                Self::stop_geometry_difference(mapping, reason);
+                            active.rows.retain(|row| end.is_some_and(|end| *row < end));
+                            if active.rows.is_empty() {
+                                if let Some(walk) = walk.take() {
+                                    walk.abandon(mapping);
+                                }
                             } else {
-                                let row = rows.remove(0);
-                                history::shorten(mapping, row.saturating_add(1), reason.clone());
+                                let row = active.rows.remove(0);
+                                history::shorten(
+                                    mapping,
+                                    row.saturating_add(1),
+                                    active.keep.clone(),
+                                );
                             }
                             continue;
                         }
@@ -1070,10 +1080,11 @@ impl SolidCraftWriter {
                                 format!("replay differs ({why})"),
                             );
                         } else {
-                            let reason = keeping_matched(&format!("replay differs ({why})"));
+                            let plain = format!("replay differs ({why})");
+                            let keep = keeping_matched(&plain);
                             let row = rows.remove(0);
-                            history::shorten(mapping, row.saturating_add(1), reason.clone());
-                            walk = Some((rows, reason));
+                            history::shorten(mapping, row.saturating_add(1), keep.clone());
+                            walk = Some(Walk { rows, keep, plain });
                         }
                         continue;
                     }
@@ -1099,8 +1110,8 @@ impl SolidCraftWriter {
                     return Ok(Check::Partial(format!("{summary}; retained features replay in SolidCraft; the full history is not verified")));
                 }
                 verify::Outcome::Unverified(why) => {
-                    if let Some((_, reason)) = walk.take() {
-                        Self::stop_geometry_difference(mapping, reason);
+                    if let Some(walk) = walk.take() {
+                        walk.abandon(mapping);
                         continue;
                     }
                     return Ok(Check::Partial(format!(
@@ -1108,8 +1119,8 @@ impl SolidCraftWriter {
                     )));
                 }
                 verify::Outcome::Differs(why) => {
-                    if let Some((_, reason)) = walk.take() {
-                        Self::stop_geometry_difference(mapping, reason);
+                    if let Some(walk) = walk.take() {
+                        walk.abandon(mapping);
                         continue;
                     }
                     if !self.stop_replay(mapping, &why) {
@@ -1518,6 +1529,31 @@ fn through_last(history: &history::History, after: &[u64]) -> Option<history::Hi
     Some(prefix)
 }
 
+/// Earlier checkpoints a walk tries at most, each one replay: enough for the recent states,
+/// bounded so the fallback keeps its time.
+const MAX_WALK: usize = 8;
+
+/// A walk back from a measured body difference: the checkpoints left to try, latest first, the
+/// reason a kept prefix gives the features after it, and the plain difference.
+struct Walk {
+    rows: Vec<usize>,
+    keep: String,
+    plain: String,
+}
+
+impl Walk {
+    /// Gives up the walk: the imported final shape, as without it. Features the walk already
+    /// stopped lose the claim that an earlier point matched.
+    fn abandon(self, mapping: &mut history::Mapping) {
+        for feature in &mut mapping.features {
+            if feature.reason.as_deref() == Some(self.keep.as_str()) {
+                feature.reason = Some(self.plain.clone());
+            }
+        }
+        SolidCraftWriter::stop_geometry_difference(mapping, self.plain);
+    }
+}
+
 /// The reason a measured difference gives the features after a shorter prefix whose replayed
 /// bodies match the body centres the source stores at its end.
 fn keeping_matched(difference: &str) -> String {
@@ -1556,6 +1592,7 @@ fn earlier_checkpoints(history: &history::History) -> Vec<usize> {
         .collect();
     rows.sort_unstable_by(|a, b| b.cmp(a));
     rows.dedup();
+    rows.truncate(MAX_WALK);
     rows
 }
 
