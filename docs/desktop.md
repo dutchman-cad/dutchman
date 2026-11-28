@@ -673,3 +673,12 @@ search order: beside Dutchman, the per-user modules folder, then PATH. This text
 
 SolidCraft can open a converted design's actions directly in Dutchman:
 [Set up Send to App](send-to-app.md).
+
+
+When Dutchman Sync is installed, **Keep this folder up to date** starts the helper
+when switched on, including when it was stopped. Switching off saves the folder
+setting. Quitting Sync turns the switch off within a second.
+Sync's first-run source/output picker closes after **Start** and shows a notification.
+Open its status window from the tray or launcher. At startup, Auto-update off leaves
+sources alone; Auto-update on prepares only sources without an output.
+See [Keep a converted design up to date](keep-up-to-date.md).

@@ -59,6 +59,8 @@ enum Event {
     SourceMissing,
     /// The source changed and the design was not converted again (auto-update is off).
     Changed,
+    /// Onshape sources are refreshed only by an explicit fetch.
+    Onshape,
 }
 
 impl Event {
@@ -70,6 +72,7 @@ impl Event {
             Event::Failed => ("failed", "failed"),
             Event::SourceMissing => ("source_missing", "source missing"),
             Event::Changed => ("changed", "changed"),
+            Event::Onshape => ("onshape", "Onshape source"),
         }
     }
 }
@@ -248,6 +251,7 @@ fn load(record_path: &Path) -> Result<Design, String> {
 
 /// How a design's source stands against its record.
 enum Standing {
+    Onshape,
     /// The source has the recorded bytes.
     Current,
     /// The source differs; what it is now.
@@ -259,6 +263,9 @@ enum Standing {
 
 /// Compares a design's source with its record, converting nothing.
 fn inspect(design: &Design) -> Standing {
+    if is_onshape(&design.source) {
+        return Standing::Onshape;
+    }
     let meta = match std::fs::metadata(&design.source) {
         Ok(meta) if meta.is_file() => meta,
         Ok(_) => return Standing::Missing,
@@ -300,6 +307,7 @@ fn check_record(
         Err(why) => return Outcome::new(Event::Failed, why),
     };
     match inspect(&design) {
+        Standing::Onshape => Outcome::new(Event::Onshape, ONSHAPE_STATUS),
         Standing::Current => Outcome::new(Event::Unchanged, ""),
         Standing::Missing => missing(&design),
         Standing::Unreadable(why) => Outcome::new(Event::Failed, why),
@@ -326,6 +334,8 @@ pub enum ScanStatus {
     Current,
     /// The source changed since the design was converted.
     Changed,
+    /// Onshape sources are refreshed only by an explicit fetch.
+    Onshape,
     /// The source file is not there.
     Missing,
     /// The record or the source could not be read, and why.
@@ -367,6 +377,7 @@ pub fn scan(folder: &Path) -> Vec<Entry> {
 pub(crate) fn read_entry(record: &Path) -> Result<Entry, String> {
     let design = load(record)?;
     let status = match inspect(&design) {
+        Standing::Onshape => ScanStatus::Onshape,
         Standing::Current => ScanStatus::Current,
         Standing::Changed(_) => ScanStatus::Changed,
         Standing::Missing => ScanStatus::Missing,
@@ -394,6 +405,9 @@ pub fn update(
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Result<Value, (String, Option<Value>)> {
     let design = load(&entry.record).map_err(|why| (why, None))?;
+    if is_onshape(&design.source) {
+        return Err((ONSHAPE_STATUS.to_owned(), None));
+    }
     let meta = std::fs::metadata(&design.source)
         .ok()
         .filter(std::fs::Metadata::is_file)
@@ -697,6 +711,17 @@ fn watch_folder(
                     continue;
                 }
             };
+            if is_onshape(&design.source) {
+                if state.broken.as_ref() != Some(&record_stamp) {
+                    state.broken = Some(record_stamp);
+                    sink.event(
+                        &record,
+                        Instant::now(),
+                        &Outcome::new(Event::Onshape, ONSHAPE_STATUS),
+                    )?;
+                }
+                continue;
+            }
             state.broken = None;
             let Some(current) = stamp(&design.source) else {
                 state.source = None;
@@ -800,6 +825,8 @@ pub enum Status {
     SourceMissing,
     /// The source changed and the design was left alone, as auto-update is off.
     Changed,
+    /// Onshape sources are refreshed only by an explicit fetch.
+    Onshape,
 }
 
 /// One design's outcome, from [`watch`].
@@ -890,6 +917,7 @@ impl Sink for Forward<'_> {
                 Event::Failed => Status::Failed,
                 Event::SourceMissing => Status::SourceMissing,
                 Event::Changed => Status::Changed,
+                Event::Onshape => Status::Onshape,
             },
             message: outcome.message.clone(),
             report: outcome.report.clone(),
@@ -943,6 +971,25 @@ fn progress_percent(stage: dutchman_core::Stage) -> u8 {
         Stage::SolidCraft => 95,
         Stage::Write => 80,
     }
+}
+
+/// Status shared by Sync surfaces; checking never spends Onshape API calls.
+pub const ONSHAPE_STATUS: &str = "Onshape source: refresh it by fetching again";
+
+/// Whether a local snapshot comes from Onshape.
+pub fn is_onshape(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("onshape-bundle"))
+}
+
+/// The saved fetch link, without opening or decoding the native snapshot.
+pub fn fetch_link(record: &Path) -> Option<String> {
+    let design = load(record).ok()?;
+    design
+        .record
+        .pointer("/source/url")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
 }
 
 #[cfg(test)]

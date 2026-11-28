@@ -534,7 +534,7 @@ pub(crate) fn fetch_with_budget(
     let out = folder.join(format!("{element}.onshape-bundle"));
     let report = dutchman::onshape::run_with_progress(
         &dutchman::onshape::FetchOptions {
-            document_url: link,
+            document_url: link.clone(),
             out: Some(out.clone()),
             version: None,
             bearer_token_file,
@@ -554,7 +554,11 @@ pub(crate) fn fetch_with_budget(
             .get("title")
             .and_then(serde_json::Value::as_str)
             .and_then(|title| dutchman::onshape::retitle(&out, title).ok());
-        Ok(titled.unwrap_or(out))
+        let path = titled.unwrap_or(out);
+        std::fs::write(path.with_extension("onshape-source-url"), link).map_err(|e| {
+            format!("Could not save the source link: {e}. Fetch the link again to retry.")
+        })?;
+        Ok(path)
     } else {
         Err(failure_message(&report))
     }

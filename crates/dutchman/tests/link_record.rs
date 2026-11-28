@@ -138,10 +138,11 @@ fn converting_again_rewrites_its_own_record_without_numbering() {
     // Archive timestamps may change even though names and geometry do not.
     first["output"]["sha256"] = second["output"]["sha256"].clone();
     assert_eq!(first, second);
-    assert_eq!(
-        std::fs::read_dir(output.parent().unwrap()).unwrap().count(),
-        2
-    );
+    let files: Vec<_> = std::fs::read_dir(output.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(files.len(), 2, "unexpected output files: {files:?}");
 }
 
 #[test]
@@ -256,4 +257,23 @@ fn converting_the_same_source_twice_keeps_every_name_and_id() {
         assert!(!designs[0].is_empty(), "{fixture_name}");
         assert_eq!(designs[0], designs[1], "{fixture_name} ({preset})");
     }
+}
+
+#[test]
+fn onshape_conversion_preserves_the_saved_fetch_url() {
+    let (dir, _, output) = setup();
+    let input = dir.path().join("in/snapshot.onshape-bundle");
+    std::fs::copy(fixture("onshape-revolve.onshape-bundle"), &input).unwrap();
+    let url = "https://cad.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa/w/bbbbbbbbbbbbbbbbbbbbbbbb/e/cccccccccccccccccccccccc";
+    std::fs::write(input.with_extension("onshape-source-url"), url).unwrap();
+    let result = convert(&input, &output, &[]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    assert_eq!(
+        read_record(&dutchman::link::path_for(&output))["source"]["url"],
+        url
+    );
 }

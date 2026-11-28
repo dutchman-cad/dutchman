@@ -23,18 +23,51 @@ pub use dutchman::present::Progress as Status;
 
 /// Finds the installed helper beside the app, in the macOS sibling bundle, or on PATH.
 pub fn sync_helper_installed(app: &std::path::Path, search: Option<&std::ffi::OsStr>) -> bool {
+    sync_helper_program(app, search).is_some()
+}
+
+/// Resolves the same installed program used by the switch and activation.
+pub fn sync_helper_program(app: &Path, search: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     let name = if cfg!(windows) {
         "dutchman-sync.exe"
     } else {
         "dutchman-sync"
     };
-    app.parent().is_some_and(|dir| {
-        dir.join(name).is_file()
-            || dir
-                .join("../../../Dutchman Sync.app/Contents/MacOS/DutchmanSync")
-                .is_file()
-    }) || search
-        .is_some_and(|paths| std::env::split_paths(paths).any(|dir| dir.join(name).is_file()))
+    let mut candidates = Vec::new();
+    if let Some(dir) = app.parent() {
+        candidates.push(dir.join(name));
+        candidates.push(dir.join("../../../Dutchman Sync.app/Contents/MacOS/DutchmanSync"));
+    }
+    if let Some(paths) = search {
+        candidates.extend(std::env::split_paths(paths).map(|dir| dir.join(name)));
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+/// Launches through the helper's single-instance entry point.
+fn activate_sync(
+    app: &Path,
+    search: Option<&std::ffi::OsStr>,
+    spawn: impl FnOnce(&Path, &[&str]) -> Result<(), String>,
+) -> Result<(), String> {
+    let program =
+        sync_helper_program(app, search).ok_or("the installed helper could not be found")?;
+    spawn(&program, &["--background"])
+}
+
+fn launch_sync() -> Result<(), String> {
+    let app = std::env::current_exe().map_err(|e| e.to_string())?;
+    activate_sync(
+        &app,
+        std::env::var_os("PATH").as_deref(),
+        |program, args| {
+            std::process::Command::new(program)
+                .args(args)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        },
+    )
 }
 
 /// The "Changed since last convert" list of the output folder.
@@ -266,6 +299,7 @@ pub struct App {
     sync: SyncList,
     /// Whether the "Keep this folder up to date" switch is shown.
     keep_switch: bool,
+    sync_launch: fn() -> Result<(), String>,
     /// The state file that switch writes.
     sync_state_path: Option<PathBuf>,
 }
@@ -671,6 +705,7 @@ impl App {
                 sync_helper_installed(&app, std::env::var_os("PATH").as_deref())
             }),
             sync_state_path: dutchman::sync_state::default_path().ok(),
+            sync_launch: launch_sync,
         }
     }
 
@@ -693,6 +728,7 @@ impl App {
     #[cfg(feature = "test-support")]
     pub fn show_keep_switch_for_test(&mut self, state_file: PathBuf) {
         self.keep_switch = true;
+        self.sync_launch = || Ok(());
         self.sync_state_path = Some(state_file);
         self.sync.folder = None;
     }
@@ -915,6 +951,23 @@ impl App {
             self.intake.queue.push_back(source);
         }
         self.next_link(ctx);
+    }
+
+    /// Refreshes a saved Onshape source through the normal estimate and approval flow.
+    pub fn fetch_again(&mut self, record: &Path, ctx: &egui::Context) {
+        if self.out_dir.is_none() {
+            if let Some(folder) = record.parent() {
+                self.set_out_dir(folder.to_path_buf());
+            }
+        }
+        if let Some(link) = dutchman::sync::fetch_link(record) {
+            self.queue_link(crate::paste::Source::Onshape(link), ctx);
+        } else {
+            self.onshape.open = true;
+            self.notice = Some(
+                "Paste the original Onshape link to fetch this older snapshot again.".to_owned(),
+            );
+        }
     }
 
     fn next_link(&mut self, ctx: &egui::Context) {
@@ -3668,6 +3721,7 @@ impl App {
         let running = self.running();
         let mut refresh = false;
         let mut reconvert = false;
+        let mut fetch = None;
         let mut keep = self.sync.keep;
         card(ui, &p, |ui| {
             let summary = match (changed, others) {
@@ -3725,6 +3779,7 @@ impl App {
                     .show(ui, |ui| {
                         for entry in listed {
                             let (word, colour) = match &entry.status {
+                                Standing::Onshape => (dutchman::sync::ONSHAPE_STATUS, p.tide),
                                 Standing::Changed => ("Source changed", p.lantern_text),
                                 Standing::Missing => ("Source missing", p.danger),
                                 _ => ("Cannot check", p.danger),
@@ -3750,6 +3805,13 @@ impl App {
                                     }
                                 },
                                 |ui| {
+                                    if entry.status == Standing::Onshape
+                                        && ui
+                                            .add_enabled(!running, egui::Button::new("Fetch again"))
+                                            .clicked()
+                                    {
+                                        fetch = Some(entry.record.clone());
+                                    }
                                     ui.label(RichText::new(word).color(colour))
                                         .on_hover_text(&hover);
                                 },
@@ -3769,6 +3831,9 @@ impl App {
         if refresh {
             self.sync.wanted = true;
         }
+        if let Some(record) = fetch {
+            self.fetch_again(&record, ctx);
+        }
         if reconvert {
             self.reconvert_changed(ctx);
         }
@@ -3787,6 +3852,13 @@ impl App {
             state.set_enabled(&dir, keep);
         }) {
             self.notice = Some(message);
+            return;
+        }
+        if keep {
+            let result = (self.sync_launch)();
+            if let Err(message) = result {
+                self.notice = Some(format!("Cannot start Dutchman Sync: {message}"));
+            }
         }
     }
 
@@ -4396,7 +4468,12 @@ impl eframe::App for App {
             .map(|inbox| inbox.try_iter().collect::<Vec<_>>())
             .unwrap_or_default();
         for path in paths {
-            if !path.as_os_str().is_empty() {
+            if path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(".link.json"))
+            {
+                self.fetch_again(&path, ctx);
+            } else if !path.as_os_str().is_empty() {
                 self.open_sent_design(path);
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -4411,6 +4488,11 @@ impl eframe::App for App {
             if let Some(design) = self.sent_design.take() {
                 match action {
                     crate::send_to_app::Action::Close => {}
+                    crate::send_to_app::Action::FetchAgain => {
+                        if let Some(entry) = design.entry {
+                            self.fetch_again(&entry.record, ctx);
+                        }
+                    }
                     crate::send_to_app::Action::Options => {
                         if let Some(entry) = design.entry {
                             match crate::send_to_app::original_options(&entry) {
@@ -6912,3 +6994,28 @@ mod tests {
 #[cfg(all(test, feature = "test-support"))]
 #[path = "report_flow_tests.rs"]
 mod report_flow_tests;
+
+#[cfg(test)]
+mod sync_activation_tests {
+    use super::*;
+
+    #[test]
+    fn stopped_helper_uses_discovered_program_and_background_entry_point() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = if cfg!(windows) {
+            "dutchman-sync.exe"
+        } else {
+            "dutchman-sync"
+        };
+        let helper = dir.path().join(name);
+        std::fs::write(&helper, []).unwrap();
+        let app = dir.path().join("dutchman-gui");
+        assert!(sync_helper_installed(&app, None));
+        activate_sync(&app, None, |program, args| {
+            assert_eq!(program, helper);
+            assert_eq!(args, ["--background"]);
+            Ok(())
+        })
+        .unwrap();
+    }
+}

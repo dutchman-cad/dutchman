@@ -22,6 +22,7 @@ Usage: dutchman-gui [OPTIONS]
 Options:
   -h, --help     Print help and exit
   -V, --version  Print version and exit
+  --fetch-again <record>  Refresh an Onshape source through the fetch approval flow
 
 Run without options to open the window, then add designs or folders to convert.
 Use from-solidcraft to open the source actions for a design sent by SolidCraft.";
@@ -30,6 +31,7 @@ Use from-solidcraft to open the source actions for a design sent by SolidCraft."
 enum Startup {
     Window,
     Design(std::path::PathBuf),
+    FetchAgain(std::path::PathBuf),
     Help,
     Version,
 }
@@ -47,8 +49,16 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Startup, Strin
     }
     let args = first.into_iter().chain(args);
     let mut startup = Startup::Window;
-    for arg in args {
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--fetch-again") => {
+                startup = Startup::FetchAgain(
+                    args.next()
+                        .map(std::path::PathBuf::from)
+                        .ok_or("Choose a link record to fetch again.")?,
+                );
+            }
             Some("--help" | "-h") => startup = Startup::Help,
             Some("--version" | "-V") if startup != Startup::Help => startup = Startup::Version,
             Some("--version" | "-V") => {}
@@ -73,6 +83,7 @@ fn main() -> ExitCode {
         return code;
     }
     let mut design = None;
+    let mut fetch_again = None;
     match parse_args(std::env::args_os().skip(1)) {
         Ok(Startup::Help) => {
             println!("{HELP}");
@@ -94,12 +105,22 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         },
+        Ok(Startup::FetchAgain(record)) => match std::path::absolute(record) {
+            Ok(record) => fetch_again = Some(record),
+            Err(why) => {
+                eprintln!("Cannot locate the link record: {why}. Use its full path and try again.");
+                return ExitCode::FAILURE;
+            }
+        },
     }
     let (sent, incoming) = channel();
     let guard = if let Some(dir) = dutchman::sync_state::config_dir() {
         match dutchman_gui::desktop_instance::launch(
             &dir,
-            design.as_deref().unwrap_or(std::path::Path::new("")),
+            design
+                .as_deref()
+                .or(fetch_again.as_deref())
+                .unwrap_or(std::path::Path::new("")),
         ) {
             Ok(dutchman_gui::desktop_instance::Launch::Running) => return ExitCode::SUCCESS,
             Ok(dutchman_gui::desktop_instance::Launch::First(guard)) => {
@@ -146,6 +167,9 @@ fn main() -> ExitCode {
             if let Some(path) = design {
                 app.open_sent_design(path);
             }
+            if let Some(record) = &fetch_again {
+                app.fetch_again(record, &cc.egui_ctx);
+            }
             Ok(Box::new(app))
         }),
     );
@@ -178,6 +202,11 @@ mod tests {
             Ok(Startup::Design("design with spaces.sc".into()))
         );
         assert!(parse_args([OsString::from("from-solidcraft")]).is_err());
+        assert_eq!(
+            parse_args(["--fetch-again", "design.link.json"].map(OsString::from)),
+            Ok(Startup::FetchAgain("design.link.json".into()))
+        );
+        assert!(parse_args([OsString::from("--fetch-again")]).is_err());
         for arg in ["--version", "-V"] {
             assert_eq!(parse_args([OsString::from(arg)]), Ok(Startup::Version));
         }

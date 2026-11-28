@@ -95,7 +95,7 @@ left alone.
 
 When Dutchman Sync is installed beside the app (including the sibling macOS app bundle)
 or found on PATH, the app shows a **Keep this folder up to date** switch for each output folder, which
-turns Dutchman Sync on and off for it. The choice is saved in `dutchman/sync-state.json` in your
+turns Dutchman Sync on and off for it. Turning it on launches the installed helper if needed; an existing helper receives the launch through its single-instance routing. Turning it off only saves the folder setting. The choice is saved in `dutchman/sync-state.json` in your
 configuration folder (`%APPDATA%` on Windows, `~/Library/Application Support` on macOS,
 `$XDG_CONFIG_HOME` or `~/.config` on Linux), schema `dutchman.sync-state/1`, which the app and
 Sync share:
@@ -124,7 +124,7 @@ The first time you start it, one small window opens: **Choose a folder of CAD fi
 converted**. Choose the source folder (where your CAD files are) and the output folder (where
 the SolidCraft designs go) and click **Start**. Sync converts the files that have no design yet,
 then keeps every design up to date. After that Sync lives in the system tray (the menu bar on
-macOS) and the window closes.
+macOS) and the picker closes. A notification says “Dutchman Sync is keeping <folder> up to date”. Open the status window from the tray or launcher.
 
 The tray menu has:
 
@@ -191,6 +191,9 @@ Moving such a pair of folders does not retarget an absolute source path.
 Open Dutchman Sync again, or click its tray icon, to see the watched folders.
 Each folder offers Auto-update, Pause/Resume and Last checked. Turn Auto-update off
 when you want to review source changes before clicking Update or Update all changed.
+On startup, Auto-update off leaves all sources alone. With Auto-update on, the startup
+pass converts only sources whose planned output does not exist; existing designs are
+left to the normal change checks.
 Rows show the design name, source file type, and a colored status with text:
 Up to date, Source changed, Updating, Update failed, or Source missing.
 Why? opens the conversion report, or the output folder when no report was produced.
@@ -199,3 +202,17 @@ conversion stage events.
 
 To check one open SolidCraft design or revisit its conversion options, use
 [Send to App](send-to-app.md).
+
+## Onshape sources
+
+In 0.5.0, Sync keeps local files up to date. Onshape snapshots show
+“Onshape source: refresh it by fetching again”. Choose **Fetch again** in the
+status window or the app’s changed list to use the existing Onshape fetch flow:
+it estimates calls first and asks for approval above the threshold. Each check
+uses calls against your yearly allowance, so Sync never checks or fetches Onshape
+automatically, including at startup and with Auto-update on.
+
+Fetches save their source link beside the bundle and in subsequent link records.
+For older snapshots without a saved link, Fetch again opens the Onshape panel;
+paste the original link there. Keep the source-link file with its bundle until conversion.
+Automatic refresh follows once Dutchman’s Onshape app sign-in is public.

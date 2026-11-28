@@ -14,6 +14,7 @@ pub struct Design {
 pub enum Action {
     Close,
     Options,
+    FetchAgain,
     Report,
 }
 impl Design {
@@ -37,6 +38,7 @@ impl Design {
         let message = match entry.as_ref().map(|e| &e.status) {
             Some(dutchman::sync::ScanStatus::Current) => "Up to date",
             Some(dutchman::sync::ScanStatus::Changed) => "Source changed",
+            Some(dutchman::sync::ScanStatus::Onshape) => dutchman::sync::ONSHAPE_STATUS,
             Some(_) => "Source unavailable. Check its location and try again.",
             None => "This design wasn't made by Dutchman, or its link record is missing.",
         }
@@ -121,11 +123,14 @@ impl Design {
                 });
                 ui.add_space(12.0);
                 let current = self.message == "Up to date";
+                let onshape = entry.status == dutchman::sync::ScanStatus::Onshape;
                 if ui
                     .add_enabled(
                         self.update.is_none() && !current,
                         egui::Button::new(
-                            egui::RichText::new(if current {
+                            egui::RichText::new(if onshape {
+                                "Fetch again"
+                            } else if current {
                                 "Up to date"
                             } else {
                                 "Update from source"
@@ -137,34 +142,41 @@ impl Design {
                     )
                     .clicked()
                 {
-                    let path = self.path.clone();
-                    let (send, receive) = std::sync::mpsc::channel();
-                    self.update = Some(receive);
-                    self.message = "Checking source…".into();
-                    std::thread::spawn(move || {
-                        let design = Self::open(path);
-                        let message = match design.entry {
-                            Some(entry)
-                                if matches!(entry.status, dutchman::sync::ScanStatus::Current) =>
-                            {
-                                "Up to date".to_owned()
-                            }
-                            Some(entry) => {
-                                let context = dutchman::sync::Context {
-                                    program: std::env::current_exe().ok(),
-                                    limits: dutchman::worker::Limits::default(),
-                                    no_verify: false,
-                                    solidcraft: None,
-                                };
-                                match dutchman::sync::update(&entry, &context, None, &|_| {}) {
-                                    Ok(_) => "Up to date".into(),
-                                    Err((why, _)) => why,
+                    if onshape {
+                        action = Some(Action::FetchAgain);
+                    } else {
+                        let path = self.path.clone();
+                        let (send, receive) = std::sync::mpsc::channel();
+                        self.update = Some(receive);
+                        self.message = "Checking source…".into();
+                        std::thread::spawn(move || {
+                            let design = Self::open(path);
+                            let message = match design.entry {
+                                Some(entry)
+                                    if matches!(
+                                        entry.status,
+                                        dutchman::sync::ScanStatus::Current
+                                    ) =>
+                                {
+                                    "Up to date".to_owned()
                                 }
-                            }
-                            None => design.message,
-                        };
-                        let _ = send.send(message);
-                    });
+                                Some(entry) => {
+                                    let context = dutchman::sync::Context {
+                                        program: std::env::current_exe().ok(),
+                                        limits: dutchman::worker::Limits::default(),
+                                        no_verify: false,
+                                        solidcraft: None,
+                                    };
+                                    match dutchman::sync::update(&entry, &context, None, &|_| {}) {
+                                        Ok(_) => "Up to date".into(),
+                                        Err((why, _)) => why,
+                                    }
+                                }
+                                None => design.message,
+                            };
+                            let _ = send.send(message);
+                        });
+                    }
                 }
                 if ui.button("Convert again with other options").clicked() {
                     action = Some(Action::Options);

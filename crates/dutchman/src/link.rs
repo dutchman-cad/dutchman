@@ -175,6 +175,9 @@ pub fn record(
         "schema": SCHEMA,
         "source": {
             "path": source_path(&folder, input)?,
+            "url": if crate::sync::is_onshape(input) {
+                fetch_url(input)
+            } else { None },
             "sha256": source.sha256,
             "size": source.size,
             "modified": source.modified.map(rfc3339),
@@ -387,6 +390,18 @@ pub(crate) fn rfc3339(time: SystemTime) -> String {
         rest % 3_600 / 60,
         rest % 60
     )
+}
+
+fn fetch_url(input: &Path) -> Option<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(input.with_extension("onshape-source-url")).ok()?;
+    let mut url = String::new();
+    file.take(8193).read_to_string(&mut url).ok()?;
+    if url.len() > 8192 {
+        return None;
+    }
+    crate::onshape::DocumentUrl::parse(&url, None).ok()?;
+    Some(url)
 }
 
 #[cfg(test)]

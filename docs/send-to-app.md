@@ -42,3 +42,7 @@ and says â€œThis design wasn't made by Dutchman, or its link record is missingâ€
 The command line accepts the same handoff: `dutchman from-solidcraft file.sc`.
 It starts the desktop app and prints no JSON. The desktop launcher accepts
 `from-solidcraft file.sc` directly; a running desktop app receives the file.
+
+Onshape sources show **Fetch again** instead of **Update from source**. This opens
+the Onshape fetch flow, which estimates calls and asks for approval above the
+threshold. Sync never fetches these sources automatically.

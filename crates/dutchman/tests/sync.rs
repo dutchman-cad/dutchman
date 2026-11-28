@@ -548,3 +548,45 @@ fn an_oversized_record_returns_an_actionable_message() {
         matches!(&entries[0].status, dutchman::sync::ScanStatus::Unreadable(why) if why.contains("Convert the source again"))
     );
 }
+
+#[test]
+fn onshape_is_skipped_even_when_the_snapshot_is_missing() {
+    let (dir, _, output) = converted();
+    let record = dutchman::link::path_for(&output);
+    let mut value = read_record(&record);
+    value["source"]["path"] = serde_json::json!("missing.onshape-bundle");
+    value["source"]["url"] = serde_json::json!("https://cad.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa/w/bbbbbbbbbbbbbbbbbbbbbbbb/e/cccccccccccccccccccccccc");
+    std::fs::write(&record, serde_json::to_vec(&value).unwrap()).unwrap();
+    let before = std::fs::read(&output).unwrap();
+    let entries = dutchman::sync::scan(&dir.path().join("out"));
+    assert_eq!(entries[0].status, dutchman::sync::ScanStatus::Onshape);
+    let once = sync(&dir, &["--json"]);
+    assert!(once.status.success());
+    assert_eq!(
+        serde_json::from_str::<Value>(text(&once).trim()).unwrap()["event"],
+        "onshape"
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .args([
+            "sync",
+            "--watch",
+            "--json",
+            "--interval",
+            "1",
+            "--settle",
+            "0",
+        ])
+        .arg(dir.path().join("out"))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let lines = lines_of(&mut child);
+    let first: Value =
+        serde_json::from_str(&lines.recv_timeout(Duration::from_secs(30)).unwrap()).unwrap();
+    assert_eq!(first["event"], "onshape");
+    assert!(lines.recv_timeout(Duration::from_secs(2)).is_err());
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(std::fs::read(&output).unwrap(), before);
+    assert_eq!(read_record(&record), value);
+}

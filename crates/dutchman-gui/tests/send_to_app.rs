@@ -252,3 +252,23 @@ fn evidence_uses_source_mtime_and_record_time() {
         "Converted Nov 28 14:02"
     );
 }
+
+#[test]
+fn onshape_uses_explicit_fetch_instead_of_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = linked(dir.path(), "Synthetic bracket");
+    let record = dutchman::link::path_for(&path);
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    value["source"]["path"] = serde_json::json!("missing.onshape-bundle");
+    std::fs::write(&record, serde_json::to_vec(&value).unwrap()).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let mut h = harness(path.clone());
+    h.run_steps(8);
+    h.get_by_label(dutchman::sync::ONSHAPE_STATUS);
+    assert!(h.query_by_label("Update from source").is_none());
+    h.get_by_label("Fetch again").click();
+    h.step();
+    assert!(h.state().1 == Some(Action::FetchAgain));
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
