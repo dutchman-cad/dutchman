@@ -46,6 +46,14 @@ pub fn start(state_file: &Path, source: PathBuf, output: PathBuf) -> Result<(), 
     })
 }
 
+fn started(ctx: &egui::Context, notifier: &dyn super::engine::Notifier, source: &str) {
+    notifier.notify(
+        "Dutchman Sync",
+        &format!("Dutchman Sync is keeping {source} up to date"),
+    );
+    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+}
+
 /// Relative age of an engine timestamp, without depending on the machine's time zone.
 fn relative(timestamp: Option<&str>) -> String {
     let Some(timestamp) = timestamp else {
@@ -358,7 +366,9 @@ impl eframe::App for Window {
                     match check(&self.source, &self.output)
                         .and_then(|(source, output)| start(&self.state_file, source, output))
                     {
-                        Ok(()) => self.adding = false,
+                        Ok(()) => {
+                            started(ctx, &super::notify::Desktop, &self.source);
+                        }
                         Err(why) => self.error = Some(why),
                     }
                 }
@@ -431,6 +441,27 @@ pub fn run() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_closes_the_picker_and_announces_the_folder() {
+        struct Notes(std::sync::Mutex<Vec<String>>);
+        impl super::super::engine::Notifier for Notes {
+            fn notify(&self, _title: &str, body: &str) {
+                self.0.lock().unwrap().push(body.to_owned());
+            }
+        }
+        let notes = Notes(Default::default());
+        let ctx = egui::Context::default();
+        let output = ctx.run(Default::default(), |ctx| started(ctx, &notes, "/demo/CAD"));
+        assert_eq!(
+            *notes.0.lock().unwrap(),
+            ["Dutchman Sync is keeping /demo/CAD up to date"]
+        );
+        assert!(output.viewport_output.values().any(|viewport| viewport
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, egui::ViewportCommand::Close))));
+    }
 
     #[test]
     fn start_needs_two_distinct_folders_and_the_source_must_exist() {
