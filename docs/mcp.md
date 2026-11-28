@@ -519,7 +519,7 @@ and what Dutchman converts. Inputs without geometry support or a codec in this b
 return a failure describing the reader's current capability. Creo and NX `.prt` inputs
 are distinguished by contents. CATIA, Creo, NX, Creo View, Rhino, ACIS and STEP use the geometry
 path. Each conversion report's `input` also carries `words`, `program` and `extension`.
-Status words are `reads geometry`, `opens, no geometry yet`, `recognised, not read yet`,
+Status words are `reads geometry`, `opens, no geometry yet`, `recognized, not read yet`,
 or `open it in SolidCraft directly` for IGES (`.igs`, `.iges`). IGES is recognized and
 refused before decoding by `inspect`, `convert` and `convert_all`, with `error.message`:
 `Dutchman doesn't convert IGES yet: open it in SolidCraft directly (File > Import).`
@@ -638,8 +638,8 @@ map to sketch-profile coils when targeting SolidCraft 0.25 patch 1 or newer. Old
 the helix with `needs SolidCraft 0.25 patch 1 or newer` and the target version, preserving the
 original geometry. The CLI equivalent is `--solidcraft-version x.y.z` on `convert`,
 `convert-all`, and `watch` (default: found CLI version, even with `--no-verify`, else
-the newest release known at build time, currently 0.50). The rolling 14-day window
-is currently 0.40–0.50; older targets down to 0.18.2 get simplified features.
+the newest release known at build time, currently 0.51). The rolling 14-day window
+is currently 0.42–0.51; older targets down to 0.18.2 get simplified features.
 Pitch/height/turn laws, handedness, axis, reversed travel, and Boolean operation carry across. Feature parameter
 bindings are retained when available, otherwise dimensions use resolved values. Conical
 and spiral sweeps report the missing SolidCraft cone-angle/radial-growth option.
@@ -730,7 +730,7 @@ The formats report includes each reader's status and cadmpeg's published headlin
 | `import_only` | boolean | Leave feature history out; keep geometry and the preset's reference sketches. |
 | `verify` | boolean | Check a converted history in SolidCraft. Default `true`; skipped, and the history marked unverified, when no `solidcraft-cli` is found. |
 | `solidcraft` | string | Path of `solidcraft-cli` for the check. Default: `$SOLIDCRAFT_CLI`, else `solidcraft-cli` on `PATH`, else the one inside an installed SolidCraft app (macOS `SolidCraft*.app`, newest first; Windows `Program Files\SolidCraft`). |
-| `solidcraft_version` | string | Target release as x.y.z, at least 0.18.2. Default: the found CLI's version capped at newest known, else the newest known at build time (currently 0.50), including when `verify` is false. |
+| `solidcraft_version` | string | Target release as x.y.z, at least 0.18.2. Default: the found CLI's version capped at newest known, else the newest known at build time (currently 0.51), including when `verify` is false. |
 | `verify_timeout` | integer, at least 1 | Seconds each SolidCraft check may run before the history is written unverified. Default 120. |
 | `stand_up` | boolean | Always rotate so +Y becomes SolidCraft's +Z axis (+90° about +X). By default a design is stood up only when its source states that it is Y-up. |
 | `no_stand_up` | boolean | Keep the file's axes and never rotate (the CLI's `--keep-axes`). |
@@ -1059,7 +1059,7 @@ fields require no network check. See [JSON reports](json.md).
 SolidCraft version presentation uses minors: `solidcraft.target` and
 `solidcraft.known_newest` now contain `x.y` strings (for example, `"0.50"`), changing their
 previous `x.y.z` representation. `solidcraft.found` keeps the full CLI release (for example,
-`"0.44.0"`). Status comparisons use minors, so all 0.50 patches are current; 0.51 is newer
+`"0.44.0"`). Status comparisons use minors, so all 0.51 patches are current; 0.52 is newer
 and 0.17 is too old. Patch-sensitive writer gates and the internal 0.18.2 verification
 floor remain unchanged. Explicit `solidcraft_version` inputs still accept `x.y.z` for
 precise gate control.
@@ -1113,7 +1113,7 @@ CLI locally for detailed errors. Paths supplied as arguments stay on the local m
 | `make_report` | `input`, `out` | Write the checked small file and anonymous facts to a local ZIP; send nothing. |
 
 All except `make_report` accept `time_limit` (whole seconds or, for example, `30s` or `5m`) and a positive
-`memory_limit_mb`. The two part-trial tools also accept `neighbours: true`. They return
+`memory_limit_mb`. The two part-trial tools also accept `neighbors: true`; the older spelling `neighbours` is still accepted. They return
 `dutchman.part-trial/1`: `converted` records the trial outcome; `ok` says the tool ran.
 The other tools use the existing diagnose, narrow, same-failure and made-report schemas,
 with local `paths` omitted. No tool submits a report. The local report ZIP has the fixed
@@ -1214,6 +1214,10 @@ A cut refused by the fragment limits returns a normal unavailable-bundle result,
 with a plain explanation and summary or private-send options; it is not a tool error.
 
 ## Assembly placements
+
+Conversion tools accept `copper`: `"outer"` (default) reads a circuit board's top and bottom copper;
+`"all"` also reads each inner copper layer, when the installed electronics module supports it (else the outer layers
+are read and the report says so).
 
 Conversion tools accept `part_positions`: `"smart"` (default), `"last-shown"`, or
 `"first-placed"`. Smart accepts current poses only when touching joints close (or there are

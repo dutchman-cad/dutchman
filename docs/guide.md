@@ -219,7 +219,7 @@ A design stores its geometry compressed, so a large assembly stays small: SolidC
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. The supported SolidCraft window is currently 0.40–0.50.
+converted history. The supported SolidCraft window is currently 0.42–0.51.
 
 ## Your first conversion
 
@@ -457,6 +457,9 @@ profiles and sweep paths select the whole chain. Constraints that cannot apply t
 are left out with an Info message; the solved geometry remains exact. A loft through such a
 chain is not mapped yet (more edges in a section would change the lofted surface).
 
+Fusion Remove features leave out a stored body only when no later active feature produces
+that body again. This preserves solids re-created under the same body identity.
+
 Fusion Split Body keeps editable history when its tool is a resolved datum plane or
 input faces whose boundaries prove they lie on one plane. The faces' plane extends through
 the target body. Curved or noncoplanar tools, incomplete input selections, and final-body
@@ -532,7 +535,9 @@ Which SolidCraft a design is written for, and how Dutchman finds the installed o
 - [The desktop app](desktop.md): presets, estimates, the SolidCraft version, and updates.
 - [The command line](command-line.md): options, `inspect`, `contents`, whole folders, watching a folder.
 - [Choosing what to keep](presets.md): Fast, Standard, Full, and the memory and time estimate.
-- [Formats](formats.md): what converts from each program.
+- [Formats](formats.md): what converts from each program. The included electronics module reads
+  Altium `.PcbDoc` / `.PrjPcb` and KiCad 9 and 10 `.kicad_pcb` boards (file version
+  20241229 or later). Open older KiCad boards in KiCad 9 or 10 and save first.
 - [Feature history](history.md): what maps onto SolidCraft, and what stops a history.
 - [Troubleshooting](troubleshooting.md): common problems and diagnostic logs.
 
@@ -913,9 +918,9 @@ top-bar **Report a problem** opens the same panel.
 Partial history says **Partly converted**; geometry-only or flattened results say
 **Converted, no history**, in amber. Full history keeps **Converted** in green unless
 degraded content needs review.
-With one result and compact output controls, the panel sits directly below **Output folder**;
+With one result and compact output controls, the panel sits directly below the steps;
 several results or expanded choices keep it pinned and visible.
-After a conversion, **Output folder** folds into a summary. Click its folder path or
+After a conversion, Step 2, **Choose where to save them**, folds into a summary. Click its folder path or
 **Change…** to reopen all output settings. **Clear** removes the designs and results and
 restores the expanded settings.
 

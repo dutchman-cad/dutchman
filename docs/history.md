@@ -36,8 +36,10 @@ history, with no flattened-history warning.
     cylindrical faces, each written as a point inside the face, with the heal setting kept. A
     delete-face selection cadmpeg leaves native is reported as such and stops the history there;
   - body translations and axis-angle rotations on SolidCraft 0.45 or newer, including
-    explicit pivots, when selected bodies have proven earlier names. Copies and
-    unresolved body selections or motion retain the original final geometry;
+    explicit pivots, when selected bodies have proven earlier names. A move that makes one
+    copy of one body keeps the original and names the copy, so later features can use it.
+    Several copies and unresolved body selections or motion retain the original final
+    geometry;
   - move face, as SolidCraft's offset face: planar faces cadmpeg resolves in the feature's own
     input topology and moves along their normal, each written as a point inside the face with
     the signed distance. For SolidCraft 0.45 or newer, the selection also names the unique
@@ -454,7 +456,10 @@ profile cadmpeg does not resolve, in a sketch whose curves divide its one profil
 regions, is not mapped yet").
 
 Patterns can repeat earlier features or named bodies in one or two linear directions,
-around an axis, or at fixed spacing along curves of an earlier planar sketch. Explicit
+around an axis, or at fixed spacing along curves of an earlier planar sketch. A body seed
+may also be a body cadmpeg names by the feature that made it, or the one body of the
+pattern's own input state; a seed in an input state that holds several bodies stops the
+history there. Explicit
 linear offsets and circular angles map when their intervals are equal; two linear composite
 stages map to a rectangular grid. Composite feature patterns containing resolved mirrors
 map to an ordered chain: each stage repeats the preceding stage's entire instance set.
@@ -558,7 +563,7 @@ When a partial history is checked against the source's stored bodies, each kept 
 sit where the source has it: within the larger of 1 mm and 2% of its box diagonal when the
 source's position is approximate, or 0.5 mm and 1% when it is exact.
 
-Dutchman targets SolidCraft 0.50 by default with the writer capabilities available in 0.49 and
+Dutchman targets SolidCraft 0.51 by default with the writer capabilities available in 0.50 and
 keeps design format 23, as for earlier targets. SolidCraft 0.50 opens every earlier
 design format. Saving in SolidCraft 0.50 upgrades a design to format 69 (drawing format 8);
 SolidCraft 0.49 warns about a design saved in 0.50, opens what it can read and keeps the rest.
@@ -629,3 +634,10 @@ the result. If a named failure cannot be removed, conversion stops without writi
 evaluator error or nonzero exit without named failed features means verification is
 unavailable: the design is still written, marked unverified, with the reason. Verification
 turned off remains unchecked.
+
+SolidCraft 0.51 compatibility: 0.51.0 saves design format 72 and drawing format 11;
+0.51.2 saves design format 74 and drawing format 11. Both open earlier designs, so
+Dutchman keeps writing format 23. The zip default and new app ID
+(`io.tangencylabs.solidcraft`) need no writer change. The 0.51.2 release restores
+coil sections across or beside the axis that 0.51.1 refused; Dutchman keeps its
+existing profile-plane move (#1121) and all writer checks. No refusal is removed.

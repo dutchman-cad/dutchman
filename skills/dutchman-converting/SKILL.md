@@ -353,9 +353,14 @@ invitation; JSON and MCP reports never include it.
 
 Directory conversion keeps the highest numbered `.prt.N` revision per part, reports older
 saves as skipped, and uses the part's base output name without replacing an existing file.
-After a refused conversion (except IGES) or a history that did not fully map, the invitation
-links to test-file recipes at <https://dutchmancad.xyz/fixtures/> and offers private help:
+After a refused conversion (except IGES and circuit boards) or a history that did not fully
+map, the invitation links to test-file recipes at <https://dutchmancad.xyz/fixtures/> and offers private help:
 send the file and its STEP export to Dutchy in Discord.
+
+Every Dutchman download since 0.4.0 includes `dutchman-electronics` beside the program.
+It reads Altium `.PcbDoc` / `.PrjPcb` and KiCad 9 and 10 `.kicad_pcb` boards (file
+version 20241229 or later). Open older KiCad boards in KiCad 9 or 10 and save first.
+Settings can update the module into the per-user modules folder.
 
 What the installed build converts is what its `formats` says; check it rather than this
 list when unsure.
@@ -505,9 +510,9 @@ A bend without its mapped attached plate remains blocked.
 - `solidcraft_version: "0.25.1"` (CLI `--solidcraft-version 0.25.1` on `convert`,
   `convert-all`, or `watch`) chooses the target release. It must be x.y.z and at least
   0.18.2. The default is the found CLI's version capped at newest known, else the newest known at build time
-  (currently 0.50), even with CLI `--no-verify` or MCP `verify: false`.
+  (currently 0.51), even with CLI `--no-verify` or MCP `verify: false`.
   Dutchman targets the current SolidCraft with a rolling 14-day window (currently
-  0.40–0.50); older targets get simplified features with a named reason.
+  0.42–0.51); older targets get simplified features with a named reason.
 - `preset: "fast"` when the user wants only the shape. `history: false` (also
   `import_only: true`) removes history while keeping the preset's reference sketches and
   joints. Leave `verify` at its default.
@@ -1015,8 +1020,8 @@ the ZIP directory is allocated; entry budgets count every declared entry.
 Use MCP `diagnose_narrow(input, out)` to rank, isolate and bisect with checkpoints. Results
 include a numbered recipe for Fusion, Inventor, SolidWorks and FreeCAD and any exact shipped
 known-failure advice. Prefer a workaround when one is reported. For individual trials use
-`convert_part(input, part, neighbours?)` and `stop_at_feature(input, part, feature,
-neighbours?)`; output geometry is discarded. Trial feature 0 keeps stored shape only.
+`convert_part(input, part, neighbors?)` and `stop_at_feature(input, part, feature,
+neighbors?)`; output geometry is discarded. Trial feature 0 keeps stored shape only.
 `diagnose(input, out)` ranks without narrowing. These tools accept `time_limit` and
 `memory_limit_mb`; their responses exclude names, paths and geometry.
 

@@ -245,7 +245,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
  "x11rb",
 ]
 
@@ -734,6 +734,7 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 [[package]]
 name = "cadmpeg-asm"
 version = "0.6.12"
+source = "git+https://github.com/ocpistol-bec/cadmpeg?rev=5381fe7e4f91c9f7d219f1d937e9697715ebbce7#5381fe7e4f91c9f7d219f1d937e9697715ebbce7"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-derive",
@@ -745,6 +746,7 @@ dependencies = [
 [[package]]
 name = "cadmpeg-codec-catia"
 version = "0.6.12"
+source = "git+https://github.com/ocpistol-bec/cadmpeg?rev=5381fe7e4f91c9f7d219f1d937e9697715ebbce7#5381fe7e4f91c9f7d219f1d937e9697715ebbce7"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-ir",
@@ -757,6 +759,7 @@ dependencies = [
 [[package]]
 name = "cadmpeg-codec-creo"
 version = "0.6.12"
+source = "git+https://github.com/ocpistol-bec/cadmpeg?rev=5381fe7e4f91c9f7d219f1d937e9697715ebbce7#5381fe7e4f91c9f7d219f1d937e9697715ebbce7"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-ir",
@@ -767,6 +770,7 @@ dependencies = [
 [[package]]
 name = "cadmpeg-codec-f3d"
 version = "0.6.12"
+source = "git+https://github.com/ocpistol-bec/cadmpeg?rev=5381fe7e4f91c9f7d219f1d937e9697715ebbce7#5381fe7e4f91c9f7d219f1d937e9697715ebbce7"
 dependencies = [
  "cadmpeg-asm",
  "cadmpeg-container",
@@ -787,6 +791,7 @@ dependencies = [
 [[package]]
 name = "cadmpeg-codec-freecad"
 version = "0.6.12"
+source = "git+https://github.com/ocpistol-bec/cadmpeg?rev=5381fe7e4f91c9f7d219f1d937e9697715ebbce7#5381fe7e4f91c9f7d219f1d937e9697715ebbce7"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
@@ -801,6 +806,7 @@ dependencies = [
 [[package]]
 name = "cadmpeg-codec-iges"
 version = "0.6.12"
+source = "git+https://github.com/ocpistol-bec/cadmpeg?rev=5381fe7e4f91c9f7d219f1d937e9697715ebbce7#5381fe7e4f91c9f7d219f1d937e9697715ebbce7"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-ir",
@@ -814,6 +820,7 @@ dependencies = [
 [[package]]
 name = "cadmpeg-codec-inventor"
 version = "0.6.12"
+source = "git+https://github.com/ocpistol-bec/cadmpeg?rev=5381fe7e4f91c9f7d219f1d937e9697715ebbce7#5381fe7e4f91c9f7d219f1d937e9697715ebbce7"
 dependencies = [
  "cadmpeg-asm",
  "cadmpeg-container",
@@ -828,6 +835,7 @@ dependencies = [
 [[package]]
 name = "cadmpeg-codec-nx"
 version = "0.6.12"
+source = "git+https://github.com/ocpistol-bec/cadmpeg?rev=5381fe7e4f91c9f7d219f1d937e9697715ebbce7#5381fe7e4f91c9f7d219f1d937e9697715ebbce7"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
@@ -843,6 +851,7 @@ dependencies = [
 [[package]]
 name = "cadmpeg-codec-pvz"
 version = "0.6.12"
+source = "git+https://github.com/ocpistol-bec/cadmpeg?rev=5381fe7e4f91c9f7d219f1d937e9697715ebbce7#5381fe7e4f91c9f7d219f1d937e9697715ebbce7"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
@@ -854,6 +863,7 @@ dependencies = [
 [[package]]
 name = "cadmpeg-codec-rhino"
 version = "0.6.12"
+source = "git+https://github.com/ocpistol-bec/cadmpeg?rev=5381fe7e4f91c9f7d219f1d937e9697715ebbce7#5381fe7e4f91c9f7d219f1d937e9697715ebbce7"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
@@ -871,6 +881,7 @@ dependencies = [
 [[package]]
 name = "cadmpeg-codec-sat"
 version = "0.6.12"
+source = "git+https://github.com/ocpistol-bec/cadmpeg?rev=5381fe7e4f91c9f7d219f1d937e9697715ebbce7#5381fe7e4f91c9f7d219f1d937e9697715ebbce7"
 dependencies = [
  "cadmpeg-asm",
  "cadmpeg-core",
@@ -880,6 +891,7 @@ dependencies = [
 [[package]]
 name = "cadmpeg-codec-sldprt"
 version = "0.6.12"
+source = "git+https://github.com/ocpistol-bec/cadmpeg?rev=5381fe7e4f91c9f7d219f1d937e9697715ebbce7#5381fe7e4f91c9f7d219f1d937e9697715ebbce7"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
@@ -897,6 +909,7 @@ dependencies = [
 [[package]]
 name = "cadmpeg-codec-step"
 version = "0.6.12"
+source = "git+https://github.com/ocpistol-bec/cadmpeg?rev=5381fe7e4f91c9f7d219f1d937e9697715ebbce7#5381fe7e4f91c9f7d219f1d937e9697715ebbce7"
 dependencies = [
  "base64 0.23.1",
  "cadmpeg-container",
@@ -911,6 +924,7 @@ dependencies = [
 [[package]]
 name = "cadmpeg-container"
 version = "0.6.12"
+source = "git+https://github.com/ocpistol-bec/cadmpeg?rev=5381fe7e4f91c9f7d219f1d937e9697715ebbce7#5381fe7e4f91c9f7d219f1d937e9697715ebbce7"
 dependencies = [
  "cadmpeg-core",
  "crc32fast",
@@ -921,6 +935,7 @@ dependencies = [
 [[package]]
 name = "cadmpeg-core"
 version = "0.6.12"
+source = "git+https://github.com/ocpistol-bec/cadmpeg?rev=5381fe7e4f91c9f7d219f1d937e9697715ebbce7#5381fe7e4f91c9f7d219f1d937e9697715ebbce7"
 dependencies = [
  "cadmpeg-derive",
  "flate2",
@@ -935,10 +950,12 @@ dependencies = [
 [[package]]
 name = "cadmpeg-derive"
 version = "0.6.12"
+source = "git+https://github.com/ocpistol-bec/cadmpeg?rev=5381fe7e4f91c9f7d219f1d937e9697715ebbce7#5381fe7e4f91c9f7d219f1d937e9697715ebbce7"
 
 [[package]]
 name = "cadmpeg-ir"
 version = "0.6.12"
+source = "git+https://github.com/ocpistol-bec/cadmpeg?rev=5381fe7e4f91c9f7d219f1d937e9697715ebbce7#5381fe7e4f91c9f7d219f1d937e9697715ebbce7"
 dependencies = [
  "base64 0.23.1",
  "cadmpeg-core",
@@ -954,6 +971,7 @@ dependencies = [
 [[package]]
 name = "cadmpeg-measure"
 version = "0.6.12"
+source = "git+https://github.com/ocpistol-bec/cadmpeg?rev=5381fe7e4f91c9f7d219f1d937e9697715ebbce7#5381fe7e4f91c9f7d219f1d937e9697715ebbce7"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-ir",
@@ -964,6 +982,7 @@ dependencies = [
 [[package]]
 name = "cadmpeg-parasolid"
 version = "0.6.12"
+source = "git+https://github.com/ocpistol-bec/cadmpeg?rev=5381fe7e4f91c9f7d219f1d937e9697715ebbce7#5381fe7e4f91c9f7d219f1d937e9697715ebbce7"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-ir",
@@ -973,6 +992,7 @@ dependencies = [
 [[package]]
 name = "cadmpeg-protein"
 version = "0.6.12"
+source = "git+https://github.com/ocpistol-bec/cadmpeg?rev=5381fe7e4f91c9f7d219f1d937e9697715ebbce7#5381fe7e4f91c9f7d219f1d937e9697715ebbce7"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
@@ -986,6 +1006,7 @@ dependencies = [
 [[package]]
 name = "cadmpeg-registry"
 version = "0.6.12"
+source = "git+https://github.com/ocpistol-bec/cadmpeg?rev=5381fe7e4f91c9f7d219f1d937e9697715ebbce7#5381fe7e4f91c9f7d219f1d937e9697715ebbce7"
 dependencies = [
  "cadmpeg-codec-catia",
  "cadmpeg-codec-creo",
@@ -1709,6 +1730,7 @@ dependencies = [
  "flate2",
  "icu_normalizer",
  "roxmltree 0.21.2",
+ "semver",
  "serde",
  "serde_json",
  "sysinfo",
@@ -1743,10 +1765,12 @@ dependencies = [
  "arboard",
  "dutchman",
  "dutchman-core",
+ "dutchman-launcher",
  "dutchman-solidcraft",
  "eframe",
  "egui_extras",
  "egui_kittest",
+ "flate2",
  "image",
  "percent-encoding",
  "pollster 1.0.3",
@@ -1766,6 +1790,10 @@ dependencies = [
 [[package]]
 name = "dutchman-launcher"
 version = "0.4.0"
+dependencies = [
+ "semver",
+ "serde_json",
+]
 
 [[package]]
 name = "dutchman-pilot"
@@ -2139,7 +2167,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4458,7 +4486,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4471,7 +4499,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4925,7 +4953,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -5055,7 +5083,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5354,7 +5382,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -6191,7 +6219,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7121,7 +7149,7 @@ dependencies = [
  "memchr",
  "nix 0.31.3",
  "typed-path",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
  "zeroize",
 ]
 
