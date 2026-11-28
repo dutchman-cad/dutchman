@@ -111,6 +111,9 @@ impl Engine for RealEngine {
             if stop.load(Ordering::Relaxed) {
                 return;
             }
+            if dutchman::sync::is_onshape(&job.input) {
+                continue;
+            }
             // An unreadable output is also kept; only a definite absence is safe.
             if !matches!(job.output.try_exists(), Ok(false)) {
                 continue;
@@ -192,7 +195,7 @@ pub fn describe(observed: &Observed) -> Option<(String, String)> {
             "Source changed".to_owned(),
             format!("The source of {name} changed. Auto-update is off, so it was not converted."),
         )),
-        Status::Unchanged | Status::SourceMissing => None,
+        Status::Unchanged | Status::SourceMissing | Status::Onshape => None,
     }
 }
 
@@ -419,6 +422,7 @@ fn publish(path: &Path, output: &Path, observed: &Observed) -> Result<(), String
             let status = match observed.status {
                 Status::Updated | Status::Unchanged => "up_to_date",
                 Status::Changed => "changed",
+                Status::Onshape => "onshape",
                 Status::Failed => "failed",
                 Status::SourceMissing => "missing",
             };
@@ -470,6 +474,35 @@ fn record_checked(
 pub mod tests {
     use super::*;
     use std::sync::mpsc::{channel, Sender};
+
+    #[test]
+    fn startup_never_converts_an_onshape_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("cad");
+        let output = dir.path().join("out");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&output).unwrap();
+        std::fs::write(
+            source.join("snapshot.onshape-bundle"),
+            b"synthetic placeholder",
+        )
+        .unwrap();
+        let folder = Folder {
+            source: Some(source),
+            output: output.clone(),
+            auto_update: true,
+            enabled: true,
+            last_checked: None,
+            designs: Vec::new(),
+        };
+        let engine = RealEngine {
+            settings: WatchSettings::new(dir.path().join("must-not-run")),
+        };
+        engine.prepare(&folder, &AtomicBool::new(false), &mut |_| {
+            panic!("startup tried to launch the converter")
+        });
+        assert_eq!(std::fs::read_dir(output).unwrap().count(), 0);
+    }
 
     #[test]
     fn real_engine_restart_preserves_existing_designs_and_selects_new_sources() {

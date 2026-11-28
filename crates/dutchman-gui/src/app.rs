@@ -939,6 +939,23 @@ impl App {
         self.next_link(ctx);
     }
 
+    /// Refreshes a saved Onshape source through the normal estimate and approval flow.
+    pub fn fetch_again(&mut self, record: &Path, ctx: &egui::Context) {
+        if self.out_dir.is_none() {
+            if let Some(folder) = record.parent() {
+                self.set_out_dir(folder.to_path_buf());
+            }
+        }
+        if let Some(link) = dutchman::sync::fetch_link(record) {
+            self.queue_link(crate::paste::Source::Onshape(link), ctx);
+        } else {
+            self.onshape.open = true;
+            self.notice = Some(
+                "Paste the original Onshape link to fetch this older snapshot again.".to_owned(),
+            );
+        }
+    }
+
     fn next_link(&mut self, ctx: &egui::Context) {
         if self.running()
             || self.intake.prompt.is_some()
@@ -3690,6 +3707,7 @@ impl App {
         let running = self.running();
         let mut refresh = false;
         let mut reconvert = false;
+        let mut fetch = None;
         let mut keep = self.sync.keep;
         card(ui, &p, |ui| {
             let summary = match (changed, others) {
@@ -3747,6 +3765,7 @@ impl App {
                     .show(ui, |ui| {
                         for entry in listed {
                             let (word, colour) = match &entry.status {
+                                Standing::Onshape => (dutchman::sync::ONSHAPE_STATUS, p.tide),
                                 Standing::Changed => ("Source changed", p.lantern_text),
                                 Standing::Missing => ("Source missing", p.danger),
                                 _ => ("Cannot check", p.danger),
@@ -3772,6 +3791,13 @@ impl App {
                                     }
                                 },
                                 |ui| {
+                                    if entry.status == Standing::Onshape
+                                        && ui
+                                            .add_enabled(!running, egui::Button::new("Fetch again"))
+                                            .clicked()
+                                    {
+                                        fetch = Some(entry.record.clone());
+                                    }
                                     ui.label(RichText::new(word).color(colour))
                                         .on_hover_text(&hover);
                                 },
@@ -3790,6 +3816,9 @@ impl App {
         });
         if refresh {
             self.sync.wanted = true;
+        }
+        if let Some(record) = fetch {
+            self.fetch_again(&record, ctx);
         }
         if reconvert {
             self.reconvert_changed(ctx);

@@ -333,7 +333,18 @@ pub fn run_with_progress(
             options.yes,
             progress,
         );
-        finish(result, setup.retitle)
+        let report = finish(result, setup.retitle)?;
+        std::fs::write(
+            report.output.with_extension("onshape-source-url"),
+            &options.document_url,
+        )
+        .map_err(|_| {
+            Error::new(
+                ErrorKind::Io,
+                "Could not save the source link. Fetch again to retry.",
+            )
+        })?;
+        Ok(report)
     });
     crate::json::onshape_fetch(&result)
 }

@@ -199,3 +199,17 @@ Up to date, Source changed, Updating, Update failed, or Source missing.
 Why? opens the conversion report, or the output folder when no report was produced.
 Add folder opens the existing folder picker. Controls use English. Percentages reflect
 conversion stage events.
+
+## Onshape sources
+
+In 0.5.0, Sync keeps local files up to date. Onshape snapshots show
+“Onshape source: refresh it by fetching again”. Choose **Fetch again** in the
+status window or the app’s changed list to use the existing Onshape fetch flow:
+it estimates calls first and asks for approval above the threshold. Each check
+uses calls against your yearly allowance, so Sync never checks or fetches Onshape
+automatically, including at startup and with Auto-update on.
+
+Fetches save their source link beside the bundle and in subsequent link records.
+For older snapshots without a saved link, Fetch again opens the Onshape panel;
+paste the original link there. Keep the source-link file with its bundle until conversion.
+Automatic refresh follows once Dutchman’s Onshape app sign-in is public.

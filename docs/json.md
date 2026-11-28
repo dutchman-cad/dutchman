@@ -2246,6 +2246,13 @@ no shared parent beyond the root exists, including across Windows drives.
 The per-user `sync-state.json` (`dutchman.sync-state/1`) now adds `designs` to
 each folder (defaults to an empty array for older state files). Each entry has
 `design` (output path), `program` (source program or extension), `status`
-(`up_to_date`, `changed`, `updating`, `failed`, `missing`), `percent` (0–100),
+(`up_to_date`, `changed`, `updating`, `failed`, `missing`, `onshape`), `percent` (0–100),
 `report` (optional local JSON report path), and `update_requested` (manual update
 request). These local paths and reports are private; they are not anonymous reports.
+
+Onshape Sync sources in 0.5.0 report `onshape` in `dutchman.sync-event/1` and
+helper design status. The event message and desktop status read
+“Onshape source: refresh it by fetching again”.
+They are never fetched or converted by Sync. Link records gain nullable
+`source.url`, the original Onshape fetch URL when saved metadata is available.
+It contains no credentials; fetching again uses the normal estimate and approval flow.

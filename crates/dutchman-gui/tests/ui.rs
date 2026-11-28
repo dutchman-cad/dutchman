@@ -3271,7 +3271,7 @@ fn gui_stop_terminates_the_isolated_converter_and_its_children_promptly() {
         .add_inputs([fixture("generated_unit_cube.f3d")]);
     h.state_mut().set_out_dir(dir.path().join("converted"));
     h.state_mut().set_verify(false);
-    let ctx = h.ctx.clone();
+    let ctx = egui::Context::default();
     h.state_mut().start_isolated_for_test(program, &ctx);
     let started = Instant::now();
     while !pids.is_file() && started.elapsed() < Duration::from_secs(10) {
@@ -5153,6 +5153,47 @@ mod paste_inputs {
             .starts_with(output.path()));
         assert!(h.state().rows()[0].report.is_some());
         assert_bundle_survives_exit(h, output.path());
+    }
+
+    #[test]
+    fn fetch_again_uses_the_mock_fetch_flow() {
+        let output = tempfile::tempdir().unwrap();
+        let record = output.path().join("snapshot.link.json");
+        std::fs::write(
+            &record,
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "dutchman.link/1",
+                "source": {"path": "missing.onshape-bundle", "url": LINK},
+                "output": {"file": "snapshot.sc"}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut h = window(true);
+        h.state_mut().set_verify(false);
+        h.state_mut()
+            .set_link_transport_for_test(Arc::new(MockNetwork::default()), fetch);
+        h.state_mut().set_estimate_for_test(big_estimate);
+        h.state_mut().set_out_dir(output.path().to_path_buf());
+        let started = Instant::now();
+        while h.query_by_label("Fetch again").is_none() {
+            assert!(started.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(20));
+            h.step();
+        }
+        h.get_by_label(dutchman::sync::ONSHAPE_STATUS);
+        h.get_by_label("Fetch again").click_accesskit();
+        let started = Instant::now();
+        while h.query_by_label("Continue").is_none() {
+            assert!(started.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(20));
+            h.step();
+        }
+        assert!(h.state().rows().is_empty());
+        h.get_by_label("Continue").click_accesskit();
+        wait_for_conversion(&mut h);
+        assert_eq!(h.state().rows().len(), 1);
+        assert!(h.state().rows()[0].report.is_some());
     }
 
     fn failing_fetch(
