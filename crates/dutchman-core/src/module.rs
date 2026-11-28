@@ -71,6 +71,7 @@ pub struct Info {
     pub interface: u64,
     /// Every extension the module reads, lowercase, without the dot.
     pub extensions: Vec<String>,
+    pub read_options: Option<Value>,
 }
 
 /// The message for a board file when the module is not installed.
@@ -201,6 +202,7 @@ fn ask_info(program: &Path, limits: &Limits) -> Result<Info, String> {
         version,
         interface,
         extensions,
+        read_options: value.get("read_options").cloned(),
     })
 }
 
@@ -221,6 +223,56 @@ pub fn reads_extension(ext: &str) -> bool {
         Err(_) => BOARD_LIKE_EXTENSIONS
             .iter()
             .any(|e| e.eq_ignore_ascii_case(ext)),
+    }
+}
+
+/// Read a known option's advertised values; older modules accept the original options.
+fn read_option_accepts(options: Option<&Value>, name: &str, value: &str) -> bool {
+    match options {
+        None => matches!(
+            (name, value),
+            ("bodies", "standard" | "file")
+                | ("copper", "outer" | "all")
+                | ("accept_overlay", "laminate")
+        ),
+        Some(options) => options
+            .get(name)
+            .and_then(|v| v.get("values"))
+            .and_then(Value::as_array)
+            .is_some_and(|values| values.iter().any(|v| v.as_str() == Some(value))),
+    }
+}
+
+/// Which component bodies the electronics module should use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BoardBodies {
+    /// Realistic standard packages, preserving real STEP models.
+    #[default]
+    Standard,
+    /// Keep the bodies drawn in the board file.
+    File,
+}
+impl BoardBodies {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::File => "file",
+        }
+    }
+}
+impl std::fmt::Display for BoardBodies {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+impl std::str::FromStr for BoardBodies {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "standard" => Ok(Self::Standard),
+            "file" => Ok(Self::File),
+            _ => Err("board bodies must be standard or file".to_owned()),
+        }
     }
 }
 
@@ -262,13 +314,18 @@ impl std::str::FromStr for CopperLayers {
 }
 
 /// Reads `input` with the installed electronics module.
-pub fn read(input: &Path, copper: CopperLayers, report: &mut Report) -> Result<Model, Error> {
+pub fn read(
+    input: &Path,
+    copper: CopperLayers,
+    bodies: BoardBodies,
+    report: &mut Report,
+) -> Result<Model, Error> {
     let program = select(dutchman_launcher::module_candidates(ELECTRONICS), report).ok_or(
         Error::NotSupportedYet {
             format: Format::ModuleBoard,
         },
     )?;
-    read_with(&program, input, copper, &Limits::default(), report)
+    read_with(&program, input, copper, bodies, &Limits::default(), report)
 }
 
 /// Reads `input` with the module `program`: checks its interface and that it reads this file,
@@ -277,6 +334,7 @@ pub fn read_with(
     program: &Path,
     input: &Path,
     copper: CopperLayers,
+    bodies: BoardBodies,
     limits: &Limits,
     report: &mut Report,
 ) -> Result<Model, Error> {
@@ -327,9 +385,12 @@ pub fn read_with(
             source,
         })?;
     let out = scratch.path();
+    let supports =
+        |option: &str, value: &str| read_option_accepts(info.read_options.as_ref(), option, value);
+    let supports_bodies = supports("bodies", bodies.name());
     // `--copper all` (when asked for) first, then one `--accept-overlay <kind>` for each kind
     // the module only sends when told. An older module rejects an option it does not know.
-    let read_args = |copper_all: bool, accept: bool| -> Vec<&OsStr> {
+    let read_args = |copper_all: bool, accept: bool, body: bool| -> Vec<&OsStr> {
         let mut args: Vec<&OsStr> = vec![
             "read".as_ref(),
             input.as_os_str(),
@@ -337,6 +398,9 @@ pub fn read_with(
             out.as_os_str(),
             "--json".as_ref(),
         ];
+        if body {
+            args.extend([OsStr::new("--bodies"), OsStr::new(bodies.name())]);
+        }
         if copper_all {
             args.push(OsStr::new("--copper"));
             args.push(OsStr::new("all"));
@@ -349,11 +413,23 @@ pub fn read_with(
         }
         args
     };
-    let want_copper = copper == CopperLayers::All;
-    let mut run = run(program, &read_args(want_copper, true), limits.timeout)
-        .map_err(|err| Error::Module(cannot_start(program, &err)))?;
+    let want_copper = copper == CopperLayers::All && supports("copper", "all");
+    let mut run = run(
+        program,
+        &read_args(
+            want_copper,
+            supports("accept_overlay", "laminate"),
+            supports_bodies,
+        ),
+        limits.timeout,
+    )
+    .map_err(|err| Error::Module(cannot_start(program, &err)))?;
     // Which options an older module turned down: the one extra read leaves out only those.
-    let (mut copper_unsupported, mut accept_unsupported) = (false, false);
+    let (mut copper_unsupported, mut accept_unsupported) = (
+        copper == CopperLayers::All && !want_copper,
+        !supports("accept_overlay", "laminate"),
+    );
+    let mut bodies_unsupported = !supports_bodies;
     if !run.timed_out && !run.status.is_some_and(|s| s.success()) {
         let said = format!("{}{}", lossy(&run.stderr), lossy(&run.stdout)).to_ascii_lowercase();
         let rejected = said.contains("unexpected argument")
@@ -362,20 +438,32 @@ pub fn read_with(
             || said.contains("unknown argument");
         let names_copper = said.contains("--copper");
         let names_accept = said.contains("--accept-overlay");
-        if rejected || names_copper || names_accept {
+        let names_bodies = said.contains("--bodies");
+        if rejected || names_copper || names_accept || names_bodies {
+            bodies_unsupported =
+                !supports_bodies || names_bodies || (rejected && !names_copper && !names_accept);
             // `--copper` came before `--accept-overlay` in modules, so one that does not know
             // `--copper` does not know `--accept-overlay` either. An error that names only
             // `--accept-overlay` keeps `--copper`; one that names neither leaves both out.
-            accept_unsupported = true;
-            copper_unsupported = want_copper && (names_copper || !names_accept);
+            accept_unsupported = !names_bodies;
+            copper_unsupported = want_copper && (names_copper || (!names_accept && !names_bodies));
             run = self::run(
                 program,
-                &read_args(want_copper && !copper_unsupported, false),
+                &read_args(
+                    want_copper && !copper_unsupported,
+                    !accept_unsupported && supports("accept_overlay", "laminate"),
+                    !bodies_unsupported,
+                ),
                 limits.timeout,
             )
             .map_err(|err| Error::Module(cannot_start(program, &err)))?;
         }
     }
+    report.board_bodies = if bodies_unsupported {
+        None
+    } else {
+        Some(bodies.name().to_owned())
+    };
     let stderr = lossy(&run.stderr);
     let fail = |report: &mut Report, message: String| {
         if !stderr.trim().is_empty() {
@@ -452,6 +540,9 @@ pub fn read_with(
             )
         }
     };
+    if bodies_unsupported {
+        report.push_at(Stage::Decode, Severity::Degraded, "electronics module", "The electronics module does not support the selected part bodies mode; its own default was used. Install a newer electronics module to choose part bodies.".to_owned());
+    }
     if accept_unsupported {
         report.push_at(
             Stage::Decode,
@@ -680,9 +771,76 @@ cat "$out/manifest.json""#
             &program,
             &board(dir.path()),
             CopperLayers::Outer,
+            BoardBodies::Standard,
             limits,
             &mut Report::default(),
         )
+    }
+
+    #[test]
+    fn info_preserves_optional_read_options() {
+        let _scripts = scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake(dir.path(), 1, "exit 0");
+        assert!(info(&program, &Limits::default())
+            .unwrap()
+            .read_options
+            .is_none());
+        let script = std::fs::read_to_string(&program).unwrap();
+        let published = r#"{"bodies": {"values": ["standard","file"], "default": "standard"}, "copper": {"values": ["outer","all"], "default": "outer"}, "accept_overlay": {"values": ["laminate"]}}"#;
+        let script = script.replace(
+            "\"interface\":1",
+            &format!("\"read_options\":{published},\"interface\":1"),
+        );
+        std::fs::write(&program, script).unwrap();
+        let parsed = info(&program, &Limits::default()).unwrap();
+        assert!(read_option_accepts(
+            parsed.read_options.as_ref(),
+            "bodies",
+            "standard"
+        ));
+        assert_eq!(
+            parsed.read_options,
+            Some(serde_json::from_str(published).unwrap())
+        );
+        assert!(read_option_accepts(
+            parsed.read_options.as_ref(),
+            "copper",
+            "all"
+        ));
+        assert!(read_option_accepts(
+            parsed.read_options.as_ref(),
+            "accept_overlay",
+            "laminate"
+        ));
+    }
+
+    #[test]
+    fn advertised_read_options_and_legacy_defaults() {
+        assert!(read_option_accepts(None, "bodies", "standard"));
+        assert!(read_option_accepts(None, "bodies", "file"));
+        let options = serde_json::json!({"bodies":{"values":["file"],"default":"file"},"mask":{"values":["flat"]}});
+        assert!(read_option_accepts(Some(&options), "bodies", "file"));
+        assert!(!read_option_accepts(Some(&options), "bodies", "standard"));
+        assert!(!read_option_accepts(Some(&options), "copper", "all"));
+    }
+
+    #[test]
+    fn file_bodies_are_explicit_and_reported() {
+        let _scripts = scripts();
+        let (report, calls) = read_bodies(&copper_echo(), CopperLayers::Outer, BoardBodies::File);
+        assert!(calls[0].contains("--bodies file"));
+        assert_eq!(report.board_bodies.as_deref(), Some("file"));
+    }
+
+    #[test]
+    fn rejected_bodies_keeps_other_options() {
+        let _scripts = scripts();
+        let (report, calls) = read_copper(&rejecting("--bodies"), CopperLayers::All);
+        assert!(calls[0].contains("--bodies standard"));
+        assert!(!calls[2].contains("--bodies"));
+        assert!(calls[2].contains("--copper all"));
+        assert!(report.board_bodies.is_none());
     }
 
     #[test]
@@ -745,6 +903,10 @@ cat "$out/manifest.json""#
     /// Reads with the module `read` script and returns the report and each command line the
     /// module was run with. The package itself is not what these tests are about.
     fn read_copper(read: &str, copper: CopperLayers) -> (Report, Vec<String>) {
+        read_bodies(read, copper, BoardBodies::Standard)
+    }
+
+    fn read_bodies(read: &str, copper: CopperLayers, bodies: BoardBodies) -> (Report, Vec<String>) {
         let dir = tempfile::tempdir().unwrap();
         let program = fake(dir.path(), 1, read);
         let mut report = Report::default();
@@ -752,6 +914,7 @@ cat "$out/manifest.json""#
             &program,
             &board(dir.path()),
             copper,
+            bodies,
             &Limits::default(),
             &mut report,
         )
@@ -796,7 +959,7 @@ cat "$out/manifest.json""#
         let (report, all) = read_copper(&copper_echo(), CopperLayers::All);
         assert_eq!(all.len(), 1, "{all:?}");
         assert!(
-            all[0].ends_with("--json --copper all --accept-overlay laminate"),
+            all[0].ends_with("--json --bodies standard --copper all --accept-overlay laminate"),
             "{all:?}"
         );
         assert!(note(&report, "does not support").is_none());
@@ -844,6 +1007,7 @@ cat "$out/manifest.json""#
             &program,
             &board(dir.path()),
             CopperLayers::Outer,
+            BoardBodies::Standard,
             &Limits::default(),
             &mut Report::default(),
         )
@@ -902,6 +1066,7 @@ cat "$out/manifest.json""#
             &program,
             &board(dir.path()),
             CopperLayers::Outer,
+            BoardBodies::Standard,
             &Limits::default(),
             &mut Report::default(),
         )
@@ -927,6 +1092,7 @@ cat "$out/manifest.json""#
             &program,
             &board(dir.path()),
             CopperLayers::Outer,
+            BoardBodies::Standard,
             &Limits::default(),
             &mut Report::default(),
         )
@@ -1054,6 +1220,7 @@ mod selection_tests {
             &selected,
             &dir.path().join("board.PcbDoc"),
             CopperLayers::Outer,
+            BoardBodies::Standard,
             &Limits::default(),
             &mut report,
         )
@@ -1080,6 +1247,7 @@ mod selection_tests {
             &selected,
             &bundled_dir.path().join("board.PcbDoc"),
             CopperLayers::Outer,
+            BoardBodies::Standard,
             &Limits::default(),
             &mut report,
         )

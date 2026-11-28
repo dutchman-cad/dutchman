@@ -670,3 +670,7 @@ scene rows do not select placements; older decoders can omit the arena.
 
 Settings shows **Electronics module** with the program path, or “not found” and the
 search order: beside Dutchman, the per-user modules folder, then PATH. This text is read-only.
+
+On macOS, the replaced file goes to the Trash without asking for Finder access.
+If moving it to the Trash fails, or `DUTCHMAN_NO_TRASH` is set, it stays beside
+the new file as `name.replaced-<time>.sc`.

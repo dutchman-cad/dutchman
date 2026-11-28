@@ -523,7 +523,9 @@ edges differently across SolidCraft releases while preserving the faces and shap
 Face counts merge adjacent pieces of one surface and periodic seams. Bodies with
 free-form or mesh surfaces skip merged totals, since equivalent pieces can have different
 surface records. Available analytic surface-kind counts (`analytic_faces`) must still
-match for planes, cylinders, cones and spheres; mesh bodies skip that check too. A mismatch
+match for planes, cylinders, cones and spheres. For sources with free-form faces,
+explicit analytic counts are minimums, allowing source B-splines to replay as analytic
+surfaces. Mesh bodies skip that check too. A mismatch
 retains the imported final shape, even when volume and area pass. Raw kernel counts remain
 informational.
 
@@ -1255,3 +1257,5 @@ sketch when its non-construction curves are decoded; no loop or contour is guess
 
 Open a pull request when you're ready; for a bigger change, a short comment on the issue first
 helps avoid duplicate work (it isn't a reservation).
+
+Circuit boards offer **Board part bodies** under **Advanced › Circuit boards**: **Standard (realistic part bodies)** (default) replaces plain boxes with realistic packages; **From file** keeps the bodies as drawn. Both keep real STEP models and fill missing bodies with standard packages. The CLI equivalent is `--board-bodies standard|file`.

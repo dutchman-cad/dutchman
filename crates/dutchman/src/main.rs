@@ -1282,6 +1282,7 @@ fn run_cli() -> ExitCode {
                 project,
                 also: search,
                 copper: Default::default(),
+                board_bodies: Default::default(),
             },
             json,
             verbose,
@@ -1896,6 +1897,7 @@ fn contents_command(command: &Command, quiet: bool, verbose: bool) -> ExitCode {
         project: project.clone(),
         also: search.clone(),
         copper: Default::default(),
+        board_bodies: Default::default(),
     };
     contents(input, &search, *json, quiet, verbose)
 }

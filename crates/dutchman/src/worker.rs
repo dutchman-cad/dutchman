@@ -398,6 +398,7 @@ impl ConvertOptions {
         }
         args.push("--part-positions".into());
         args.push(self.effective_part_positions().name().into());
+        args.extend(["--board-bodies".into(), self.board_bodies.name().into()]);
         if self.copper != dutchman_core::CopperLayers::Outer {
             args.push("--copper".into());
             args.push(self.copper.name().into());

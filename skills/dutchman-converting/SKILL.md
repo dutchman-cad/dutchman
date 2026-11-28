@@ -374,8 +374,11 @@ For anything else, don't try workarounds such as renaming the file. Tell the use
   refusal; do not invite the user to make IGES test files.
 - **SolidWorks assemblies (`.sldasm`)** convert placed parts and sub-assemblies. Keep part
   files beside the assembly, or use `project` / `search` (`--project` / `--search`). Missing
-  and unreadable occurrences are left out and reported. Unavailable referenced configurations
-  fall back to the saved active configuration with a Degraded loss. Suppressed and mirrored
+  and unreadable occurrences are left out and reported. Resolved configuration body memberships
+  select each occurrence’s geometry as separate components. Alternate states omit history with
+  an explanatory note until configuration overrides are supported by the writer. Unavailable referenced configurations
+  fall back to the saved active configuration with a Degraded loss per occurrence, naming
+  the requested configuration and the saved configuration when its identity is known. Suppressed and mirrored
   components follow cadmpeg's loss notes.
 - **Creo**: only the features cadmpeg resolves to a solid are read. When none do, the
   conversion fails with "no geometry could be read"; suggest exporting STEP from Creo and
@@ -657,7 +660,9 @@ edges differently across SolidCraft releases while preserving the faces and shap
 Face counts merge adjacent pieces of one surface and periodic seams. Bodies with
 free-form or mesh surfaces skip merged totals, since equivalent pieces can have different
 surface records. Available analytic surface-kind counts (`analytic_faces`) must still
-match for planes, cylinders, cones and spheres; mesh bodies skip that check too. A mismatch
+match for planes, cylinders, cones and spheres. For sources with free-form faces,
+explicit analytic counts are minimums, allowing source B-splines to replay as analytic
+surfaces. Mesh bodies skip that check too. A mismatch
 retains the imported final shape, even when volume and area pass. Raw kernel counts remain
 informational.
 
@@ -1420,3 +1425,5 @@ folder, with relative input path, output path, outcome, and first reason per
 file. Markdown totals beneath the heading keep all four outcome categories,
 including zeros; CSV contains only the header and one row per file. These local
 summaries contain names and paths; review before sharing.
+
+For circuit boards, `--board-bodies standard|file` (MCP `board_bodies`) selects realistic standard packages (default) or drawn bodies. Real STEP models stay in either mode, and missing bodies get standard packages. The app offers Board part bodies under Advanced › Circuit boards. Check the report for a fallback note with older modules.
