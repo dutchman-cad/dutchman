@@ -305,6 +305,14 @@ the rolling `candidates` pre-release with the archives, their SHA-256 files and
 `candidates.json`. `dutchman investigate` compares a user's design against them and the
 nightly. Remove an entry once its fix is released; an empty list publishes an empty release.
 
+## SolidCraft Workshop listing
+
+`solidcraft-workshop.json` at the repository root is what the SolidCraft Workshop reads to list the
+plugin. Its `version` must equal the workspace version and `min_app_version` the plugin manifest's
+`min_host_version`; a unit test checks both, and that the package is `dutchman-plugin-<version>.zip`,
+the release's plugin file. The Workshop reads the file from the default branch and the package from
+the release tagged `v<version>`, so a version bump changes the listing file in the same pull request.
+
 ## Container image
 
 The Linux archive builds run in Debian bookworm so their glibc requirements fit the
@@ -370,3 +378,27 @@ Use hashes of the exact diagnostic report ids, including their existing prefix.
 The app reads this through its normal release check and compares locally.
 Release builds send reports to the service address in `crates/dutchman/src/report_send.rs`.
 `DUTCHMAN_REPORT_ENDPOINT` at build time replaces it, for example for a staging service.
+
+## Bundled electronics module
+
+`packaging/electronics.lock` pins the module version, asset URL and SHA-256 for each target,
+including macOS universal. Before merging a version update, run
+`scripts/update-electronics-lock.sh 0.1.0` on a machine with network access and review the
+checksums fetched from the module release's `.sha256` files. PLACEHOLDER values fail packaging;
+all must be filled before merge. The module archives must include their license files.
+
+Set `DUTCHMAN_ELECTRONICS_DIR` to an already-fetched folder containing the target’s
+`dutchman-electronics` (`.exe` on Windows) and `THIRD-PARTY/` to package it without a download.
+Tests use synthetic programs and notices through this override. When it is unset,
+the shared archive, AppImage, MSI and disk image packagers fetch and verify the module before
+including it beside Dutchman's programs. The app includes it in both MacOS and Helpers before
+ad hoc deep signing. Notices go in THIRD-PARTY/dutchman-electronics (in the app's Resources
+or the AppImage's license folder). The container images inherit the module and notices from
+the Linux archives. Final release promotion reuses the candidate archives unchanged.
+`packaging/arch/update.sh` reads the same lock when updating PKGBUILD and .SRCINFO; run it
+after filling the lock and before publishing the Arch package.
+
+The candidate smoke check converts the synthetic `electronics-smoke.kicad_pcb` fixture with
+the packaged Dutchman command and asserts a nonempty SolidCraft output. Intel macOS is
+cross-compiled; the universal app's command is checked on the Apple silicon runner.
+Release workflow changes need a green dry run from the branch before merge.
