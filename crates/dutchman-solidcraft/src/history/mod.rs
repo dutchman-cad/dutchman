@@ -1066,7 +1066,9 @@ impl<'a> Context<'a> {
         for parameter in &model.ir.model.parameters {
             if parameter.name == name {
                 return match parameter.value.as_ref() {
-                    Some(cadmpeg_ir::ParameterValue::Length(length)) => Some(length.get()),
+                    Some(cadmpeg_ir::features::parameters::ParameterValue::Length(
+                        length,
+                    )) => Some(length.get()),
                     _ => None,
                 };
             }
@@ -2986,6 +2988,15 @@ fn map_feature(
         Some("base_feature") if base::holds_none(definition) => Ok(Mapped::Nothing),
         Some("base_feature") => base::map(feature, definition, ctx).map(Mapped::Feature),
         Some("insert_bodies") => base::insert(feature, definition, ctx).map(Mapped::Feature),
+        // A flat-pattern record describes the flattened sheet; it changes no solid.
+        Some("native")
+            if matches!(
+                definition.get("kind").and_then(Value::as_str),
+                Some("FlatPattern" | "FlatPatternDefinition")
+            ) =>
+        {
+            Ok(Mapped::Nothing)
+        }
         _ => Err(format!("{} is not mapped yet", kind(feature))),
     }
 }
