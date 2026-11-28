@@ -93,6 +93,9 @@ pub struct Model {
     /// closed solid per area, and its plating one per plated hole: each is one thing to the
     /// person, so SolidCraft holds each as one body of several pieces, not a body per piece.
     pub merge_bodies: bool,
+    /// Resolved configuration geometry retained before selecting the saved state.
+    pub configuration_geometry:
+        std::collections::BTreeMap<String, std::sync::Arc<cadmpeg_ir::CadIr>>,
 }
 
 impl Model {

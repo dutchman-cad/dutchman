@@ -680,7 +680,7 @@ impl ConvertOptions {
 }
 
 /// Sends a file a conversion replaces to the trash or recycle bin with the system's own tool
-/// (`gio trash`, Finder, the Recycle Bin through PowerShell); where there is none, or it fails,
+/// (`gio trash`, NSFileManager on macOS, the Recycle Bin through PowerShell); if it fails,
 /// keeps the file beside the new one as `name.replaced-<time>.sc`. Set `DUTCHMAN_NO_TRASH` to
 /// always keep it beside. The file is never deleted.
 fn retire_to_trash(path: &Path) -> std::io::Result<()> {
@@ -690,18 +690,26 @@ fn retire_to_trash(path: &Path) -> std::io::Result<()> {
     dutchman_core::safe_output::keep_as_replaced(path)
 }
 
-/// Whether the system's trash took `path`. The path travels in an environment variable, so no
-/// quoting can change what is moved.
+/// Uses Foundation directly: no Apple Events or Finder Automation permission.
+#[cfg(target_os = "macos")]
+fn move_to_trash(path: &Path) -> bool {
+    use objc2_foundation::{NSFileManager, NSURL};
+    let Ok(path) = std::path::absolute(path) else {
+        return false;
+    };
+    let Some(url) = NSURL::from_file_path(path) else {
+        return false;
+    };
+    NSFileManager::defaultManager()
+        .trashItemAtURL_resultingItemURL_error(&url, None)
+        .is_ok()
+}
+
+/// Paths are passed as arguments or environment data, never interpolated into scripts.
+#[cfg(not(target_os = "macos"))]
 fn move_to_trash(path: &Path) -> bool {
     use std::process::{Command, Stdio};
-    let mut command = if cfg!(target_os = "macos") {
-        let mut command = Command::new("osascript");
-        command.args([
-            "-e",
-            "tell application \"Finder\" to delete (POSIX file (system attribute \"DUTCHMAN_TRASH_PATH\") as alias)",
-        ]);
-        command
-    } else if cfg!(windows) {
+    let mut command = if cfg!(windows) {
         let mut command = Command::new("powershell");
         command.args([
             "-NoProfile",
@@ -1206,3 +1214,15 @@ mod option_tests {
 #[cfg(test)]
 #[path = "../tests/support/net.rs"]
 mod test_support;
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_retirement_tests {
+    #[test]
+    fn missing_file_falls_back_without_creating_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing ' \" design.sc");
+        assert!(!super::move_to_trash(&path));
+        assert!(super::retire_to_trash(&path).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+}
