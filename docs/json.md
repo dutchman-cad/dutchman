@@ -2235,3 +2235,5 @@ sketch contains only points or reference axes is refused with "its sketch featur
 resolved non-construction profile curves; this is not supported yet". The decoder must
 supply the actual profile curves. An empty profile table can still use the complete bound
 sketch when its non-construction curves are decoded; no loop or contour is guessed.
+
+`board_bodies`, when present, names the electronics module bodies mode used (`"standard"` or `"file"`). It is omitted for non-board conversions and when the module rejects the selected mode; a report note explains that the module default was used.

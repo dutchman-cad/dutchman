@@ -1457,3 +1457,5 @@ sketch contains only points or reference axes is refused with "its sketch featur
 resolved non-construction profile curves; this is not supported yet". The decoder must
 supply the actual profile curves. An empty profile table can still use the complete bound
 sketch when its non-construction curves are decoded; no loop or contour is guessed.
+
+Conversion tools accept `board_bodies`: `"standard"` (default) uses realistic standard packages in place of plain boxes; `"file"` keeps bodies as drawn. Real STEP models are always preserved; missing bodies get standard packages in either mode.

@@ -4393,3 +4393,12 @@ fn converting_the_same_file_again_replaces_its_own_design() {
         .count();
     assert_eq!(kept, 2, "each replaced design is kept beside the new one");
 }
+
+#[test]
+fn board_bodies_flag_is_documented() {
+    let output = dutchman(&["convert", "--help"]);
+    assert!(output.status.success());
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(help.contains("--board-bodies <MODE>"), "{help}");
+    assert!(help.contains("standard"), "{help}");
+}

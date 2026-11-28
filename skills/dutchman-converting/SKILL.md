@@ -1415,3 +1415,5 @@ folder, with relative input path, output path, outcome, and first reason per
 file. Markdown totals beneath the heading keep all four outcome categories,
 including zeros; CSV contains only the header and one row per file. These local
 summaries contain names and paths; review before sharing.
+
+For circuit boards, `--board-bodies standard|file` (MCP `board_bodies`) selects realistic standard packages (default) or drawn bodies. Real STEP models stay in either mode, and missing bodies get standard packages. The app offers Part bodies under Advanced › Circuit boards. Check the report for a fallback note with older modules.

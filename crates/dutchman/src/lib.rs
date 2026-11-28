@@ -252,6 +252,9 @@ pub struct ConvertOptions {
     /// (inner copper layers too, when the electronics module supports `--copper all`).
     #[arg(long, value_name = "LAYERS", default_value_t = dutchman_core::CopperLayers::Outer)]
     pub copper: dutchman_core::CopperLayers,
+    /// Circuit board part bodies: standard realistic packages or bodies from the file.
+    #[arg(long, value_name = "MODE", default_value_t = dutchman_core::BoardBodies::Standard)]
+    pub board_bodies: dutchman_core::BoardBodies,
     /// Convert only this part of the design (set by `convert --part`).
     #[arg(skip)]
     pub part: Option<dutchman_core::PartSelection>,
@@ -287,6 +290,7 @@ impl Default for ConvertOptions {
             project: None,
             search: Vec::new(),
             copper: dutchman_core::CopperLayers::Outer,
+            board_bodies: Default::default(),
             part: None,
         }
     }
@@ -377,6 +381,7 @@ impl ConvertOptions {
             project: self.project.clone(),
             also: self.search.clone(),
             copper: self.copper,
+            board_bodies: self.board_bodies,
         }
     }
 

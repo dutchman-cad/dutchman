@@ -355,6 +355,11 @@ fn restore_choices(options: &mut ConvertOptions, settings: &Value) -> bool {
                 dutchman_core::PartPositions::Smart
             }
         });
+    options.board_bodies = settings
+        .get("board_bodies")
+        .and_then(|v| v.as_str())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_default();
     options.copper = settings
         .get("copper")
         .and_then(Value::as_str)
@@ -452,6 +457,7 @@ fn saved_choices(options: &ConvertOptions, custom: bool) -> Value {
         "no_verify": options.no_verify,
         "part_positions": options.effective_part_positions().name(),
         "copper": options.copper.name(),
+        "board_bodies": options.board_bodies.name(),
         "up_axis": orientation_of(options).name(),
     })
 }
@@ -3200,6 +3206,32 @@ impl App {
                     dutchman_core::CopperLayers::Outer
                 };
             }
+        });
+        ui.end_row();
+        let bodies_label = ui.label("Part bodies");
+        ui.add_enabled_ui(board, |ui| {
+            ui.vertical(|ui| {
+                egui::ComboBox::from_id_salt("board_bodies")
+                    .selected_text(match self.options.board_bodies {
+                        dutchman_core::BoardBodies::Standard => "Standard (realistic part bodies)",
+                        dutchman_core::BoardBodies::File => "From file",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.options.board_bodies,
+                            dutchman_core::BoardBodies::Standard,
+                            "Standard (realistic part bodies)",
+                        );
+                        ui.selectable_value(
+                            &mut self.options.board_bodies,
+                            dutchman_core::BoardBodies::File,
+                            "From file",
+                        );
+                    })
+                    .response
+                    .labelled_by(bodies_label.id);
+                ui.small("Real STEP models are always kept; missing bodies get standard packages.");
+            });
         });
         ui.end_row();
         // Where an assembly's part files are searched for: an input setting, so it is here.
