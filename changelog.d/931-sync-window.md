@@ -1,2 +1,3 @@
 ### Desktop app
-- See design status and control automatic or manual updates in the Dutchman Sync window, in English or German.
+- See designs in folder tables with colored status badges and manual update controls in Dutchman Sync.
+- Follow conversion stage progress in the resizable Sync window.

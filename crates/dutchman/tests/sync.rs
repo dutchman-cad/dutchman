@@ -454,8 +454,12 @@ fn manual_request_updates_a_changed_design_with_auto_update_off() {
         requested: bool,
         design: std::path::PathBuf,
         events: mpsc::Sender<Status>,
+        progress: mpsc::Sender<u8>,
     }
     impl Observer for Manual {
+        fn updating(&mut self, _design: &Path, percent: u8) {
+            let _ = self.progress.send(percent);
+        }
         fn auto_update(&self) -> bool {
             false
         }
@@ -478,6 +482,7 @@ fn manual_request_updates_a_changed_design_with_auto_update_off() {
     let (tx, rx) = mpsc::channel();
     let folder = dir.path().join("out");
     let design = output.clone();
+    let (progress_tx, progress_rx) = mpsc::channel();
     let thread = std::thread::spawn(move || {
         let mut settings = WatchSettings::new(env!("CARGO_BIN_EXE_dutchman").into());
         settings.interval = Duration::from_millis(20);
@@ -491,6 +496,7 @@ fn manual_request_updates_a_changed_design_with_auto_update_off() {
                 requested: false,
                 design,
                 events: tx,
+                progress: progress_tx,
             },
         )
     });
@@ -500,5 +506,8 @@ fn manual_request_updates_a_changed_design_with_auto_update_off() {
     thread.join().unwrap().unwrap();
     assert_eq!(changed.unwrap(), Status::Changed);
     assert_eq!(updated.unwrap(), Status::Updated);
+    assert!(progress_rx
+        .try_iter()
+        .any(|percent| percent > 0 && percent < 100));
     assert_source_mark(&output, &input);
 }

@@ -183,5 +183,3 @@ pub mod update;
 mod diagnose;
 
 mod module_update;
-
-pub mod i18n;

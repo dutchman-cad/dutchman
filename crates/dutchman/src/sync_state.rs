@@ -88,7 +88,7 @@ impl Default for State {
 impl State {
     /// The folder whose output is `output`.
     pub fn folder_mut(&mut self, output: &Path) -> Option<&mut Folder> {
-        self.folders.iter_mut().find(|f| f.output == output)
+        self.folders.iter_mut().find(|f| same(&f.output, output))
     }
 
     /// Adds the folder, or turns it on (keeping its other settings) when it is already there.
@@ -146,18 +146,53 @@ pub fn config_dir() -> Option<PathBuf> {
 
 /// The state file's path.
 pub fn path() -> Option<PathBuf> {
-    config_dir().map(|dir| dir.join(FILE_NAME))
+    std::env::var_os("DUTCHMAN_SYNC_STATE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| config_dir().map(|dir| dir.join(FILE_NAME)))
 }
 
 /// Reads the state at `path`. A missing, unreadable or corrupt file, or one with another
 /// schema's major version, is the empty state.
 pub fn read_from(path: &Path) -> State {
-    let Ok(bytes) = std::fs::read(path) else {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(path) else {
         return State::default();
     };
-    match serde_json::from_slice::<State>(&bytes) {
-        Ok(state) if state.schema.starts_with("dutchman.sync-state/1") => state,
-        _ => State::default(),
+    // Bound settings read from disk, including when the file grows during reading.
+    let mut bytes = Vec::new();
+    if file
+        .take(4 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() > 4 * 1024 * 1024
+    {
+        return State::default();
+    }
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return State::default();
+    };
+    if value.get("schema").and_then(serde_json::Value::as_str) != Some(SCHEMA) {
+        return State::default();
+    }
+    // Preserve the app's tolerance: one unreadable folder does not hide all others.
+    let folders = value
+        .get_mut("folders")
+        .and_then(serde_json::Value::as_array_mut)
+        .map(|items| {
+            std::mem::take(items)
+                .into_iter()
+                .filter_map(|item| serde_json::from_value::<Folder>(item).ok())
+                .filter(|folder| !folder.output.as_os_str().is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    match serde_json::from_value::<State>(value) {
+        Ok(mut state) => {
+            state.folders = folders;
+            state
+        }
+        Err(_) => State::default(),
     }
 }
 
@@ -204,6 +239,54 @@ pub fn update(change: impl FnOnce(&mut State)) -> Result<(), String> {
     update_at(&path, change)
 }
 
+impl Folder {
+    /// A folder switched on with automatic conversion.
+    pub fn new(output: PathBuf) -> Self {
+        Self {
+            output,
+            auto_update: true,
+            enabled: true,
+            ..Self::default()
+        }
+    }
+    /// Records the current check time.
+    pub fn checked_now(&mut self) {
+        self.last_checked = Some(crate::link::rfc3339(std::time::SystemTime::now()));
+    }
+}
+
+impl State {
+    /// Finds a folder by output path.
+    pub fn folder(&self, output: &Path) -> Option<&Folder> {
+        self.folders.iter().find(|f| same(&f.output, output))
+    }
+    /// Whether the app's folder switch is on.
+    pub fn is_enabled(&self, output: &Path) -> bool {
+        self.folder(output).is_some_and(|f| f.enabled)
+    }
+    /// Changes a folder switch, retaining helper settings.
+    pub fn set_enabled(&mut self, output: &Path, enabled: bool) {
+        self.add_folder(output.to_path_buf(), None);
+        if let Some(folder) = self.folder_mut(output) {
+            folder.enabled = enabled;
+        }
+    }
+}
+
+fn same(a: &Path, b: &Path) -> bool {
+    let clean = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    clean(a).components().eq(clean(b).components())
+}
+
+/// App-compatible explicit state path.
+pub fn default_path() -> Result<PathBuf, String> {
+    path().ok_or_else(|| "cannot find the per-user config folder".to_owned())
+}
+/// Reads an explicit state file.
+pub fn load(path: &Path) -> State {
+    read_from(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,14 +303,7 @@ mod tests {
                 auto_update: false,
                 enabled: true,
                 last_checked: Some("2026-11-22T09:30:00Z".to_owned()),
-                designs: vec![DesignStatus {
-                    design: "/out/bracket.sc".into(),
-                    program: "Fusion".into(),
-                    status: "changed".into(),
-                    percent: 40,
-                    report: Some("/out/report.json".into()),
-                    update_requested: true,
-                }],
+                designs: Vec::new(),
             }],
             paused: true,
             start_at_login: true,
@@ -289,5 +365,51 @@ mod tests {
         let folder = state.enabled().next().unwrap();
         assert!(!folder.auto_update);
         assert_eq!(folder.source.as_deref(), Some(Path::new("/s")));
+    }
+}
+
+#[cfg(test)]
+mod app_tests {
+    use super::*;
+
+    #[test]
+    fn oversized_and_future_schema_settings_are_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        std::fs::write(&path, vec![b' '; 1_048_577]).unwrap();
+        assert_eq!(read_from(&path), State::default());
+        std::fs::write(
+            &path,
+            br#"{"schema":"dutchman.sync-state/10","paused":true}"#,
+        )
+        .unwrap();
+        assert_eq!(read_from(&path), State::default());
+        std::fs::write(&path, br#"{"schema":"dutchman.sync-state/1","paused":true,"folders":[{"output":5},{"output":"/ok","enabled":true}]}"#).unwrap();
+        let state = read_from(&path);
+        assert!(state.paused);
+        assert!(state.is_enabled(Path::new("/ok")));
+        assert_eq!(state.folders.len(), 1);
+    }
+
+    #[test]
+    fn app_switch_preserves_helper_settings_and_observes_quit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let output = dir.path().join("out");
+        update_at(&path, |state| {
+            state.paused = true;
+            state.start_at_login = true;
+            state.add_folder(output.clone(), Some(dir.path().join("source")));
+            state.folder_mut(&output).unwrap().auto_update = false;
+        })
+        .unwrap();
+        update_at(&path, |state| state.set_enabled(&output, false)).unwrap();
+        update_at(&path, |state| state.set_enabled(&output, true)).unwrap();
+        let state = read_from(&path);
+        assert!(state.paused && state.start_at_login && state.is_enabled(&output));
+        assert!(!state.folder(&output).unwrap().auto_update);
+        assert!(state.folder(&output).unwrap().source.is_some());
+        update_at(&path, State::disable_all).unwrap();
+        assert!(!read_from(&path).is_enabled(&output));
     }
 }

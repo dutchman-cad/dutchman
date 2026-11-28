@@ -12,7 +12,7 @@ use crate::theme;
 pub const TITLE: &str = "Dutchman Sync";
 /// The heading.
 pub const HEADING: &str = "Choose a folder of CAD files to keep converted";
-const SIZE: [f32; 2] = [960.0, 640.0];
+const SIZE: [f32; 2] = [720.0, 520.0];
 
 /// Why a choice of folders cannot start.
 pub fn check(source: &str, output: &str) -> Result<(PathBuf, PathBuf), String> {
@@ -47,9 +47,9 @@ pub fn start(state_file: &Path, source: PathBuf, output: PathBuf) -> Result<(), 
 }
 
 /// Relative age of an engine timestamp, without depending on the machine's time zone.
-fn relative(timestamp: Option<&str>, language: crate::i18n::Language) -> String {
+fn relative(timestamp: Option<&str>) -> String {
     let Some(timestamp) = timestamp else {
-        return language.text("Never").to_owned();
+        return "Never".to_owned();
     };
     let numbers: Vec<u64> = timestamp
         .split(|c: char| !c.is_ascii_digit())
@@ -87,11 +87,7 @@ fn relative(timestamp: Option<&str>, language: crate::i18n::Language) -> String 
     } else {
         (age / 86400, "d")
     };
-    if language == crate::i18n::Language::German {
-        format!("vor {n} {unit}")
-    } else {
-        format!("{n}{unit} ago")
-    }
+    format!("{n}{unit} ago")
 }
 
 struct Window {
@@ -101,17 +97,16 @@ struct Window {
     output: String,
     error: Option<String>,
     adding: bool,
-    language: crate::i18n::Language,
 }
 
 impl Window {
     fn new(cc: &eframe::CreationContext<'_>, state_file: PathBuf) -> Self {
         theme::install(&cc.egui_ctx);
+        egui_extras::install_image_loaders(&cc.egui_ctx);
         let state = sync_state::read_from(&state_file);
         let adding = state.folders.is_empty();
         Self {
             adding,
-            language: crate::i18n::Language::default(),
             state_file,
             state,
             source: String::new(),
@@ -121,106 +116,170 @@ impl Window {
     }
 
     fn status(&mut self, ui: &mut egui::Ui) {
-        let language = self.language;
-        let t = |s| language.text(s);
+        let t = |s| s;
         ui.horizontal(|ui| {
-            ui.heading(TITLE);
-            ui.selectable_value(
-                &mut self.language,
-                crate::i18n::Language::English,
-                "English",
-            );
-            ui.selectable_value(&mut self.language, crate::i18n::Language::German, "Deutsch");
-            if ui.button(t("Add folder")).clicked() {
-                self.adding = true;
-            }
+            let mark = if ui.visuals().dark_mode {
+                egui::include_image!("../../assets/dutchman-mark-night.svg")
+            } else {
+                egui::include_image!("../../assets/dutchman-mark.svg")
+            };
+            ui.add(egui::Image::new(mark).fit_to_exact_size(egui::vec2(40.0, 40.0)));
+            ui.label(egui::RichText::new(TITLE).text_style(theme::title()));
+            ui.weak(dutchman::BUILD_VERSION);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let p = theme::palette(ui);
+                if theme::header_button_with(
+                    ui,
+                    egui::Button::new(egui::RichText::new("Add folder").color(p.on_spectre))
+                        .fill(p.spectre),
+                )
+                .clicked()
+                {
+                    self.adding = true;
+                }
+            });
         });
+        ui.add_space(theme::SPACE_4);
         let mut edits = Vec::new();
         for folder in &self.state.folders {
-            ui.separator();
-            ui.heading(
-                folder
-                    .source
-                    .as_ref()
-                    .unwrap_or(&folder.output)
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy(),
-            );
-            ui.horizontal(|ui| {
-                let mut auto = folder.auto_update;
-                if ui.checkbox(&mut auto, t("Auto-update")).changed() {
-                    edits.push((folder.output.clone(), Some(auto), None));
-                }
-                if ui
-                    .button(t(if folder.enabled { "Pause" } else { "Resume" }))
-                    .clicked()
-                {
-                    edits.push((folder.output.clone(), None, Some(!folder.enabled)));
-                }
-                ui.label(format!(
-                    "{}: {}",
-                    t("Last checked"),
-                    relative(folder.last_checked.as_deref(), language)
-                ));
-            });
-            let mut requests = Vec::new();
-            if ui.button(t("Update all changed")).clicked() {
-                requests.extend(
-                    folder
-                        .designs
-                        .iter()
-                        .filter(|d| d.status == "changed")
-                        .map(|d| d.design.clone()),
-                );
-            }
-            for design in &folder.designs {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        design
-                            .design
-                            .file_stem()
+            let p = *theme::palette(ui);
+            egui::Frame::new()
+                .fill(p.surface_2)
+                .stroke(egui::Stroke::new(1.0_f32, p.hairline))
+                .corner_radius(theme::RADIUS_LG)
+                .inner_margin(16.0)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.heading(
+                        folder
+                            .source
+                            .as_ref()
+                            .unwrap_or(&folder.output)
+                            .file_name()
                             .unwrap_or_default()
                             .to_string_lossy(),
                     );
-                    ui.label(&design.program);
-                    let (word, color) = match design.status.as_str() {
-                        "changed" => ("Source changed", theme::palette(ui).lantern_text),
-                        "updating" => ("Updating…", theme::palette(ui).tide),
-                        "failed" => ("Update failed", theme::palette(ui).danger),
-                        "missing" => ("Source missing", theme::palette(ui).lantern_text),
-                        "up_to_date" => ("Up to date", theme::palette(ui).spectre),
-                        _ => ("Not checked yet", theme::palette(ui).tide),
-                    };
-                    ui.colored_label(color, t(word));
-                    if design.status == "updating" {
-                        ui.label(format!("{}%", design.percent.min(100)));
+                    ui.weak(
+                        folder
+                            .source
+                            .as_ref()
+                            .unwrap_or(&folder.output)
+                            .display()
+                            .to_string(),
+                    );
+                    ui.horizontal(|ui| {
+                        let mut auto = folder.auto_update;
+                        if ui.checkbox(&mut auto, t("Auto-update")).changed() {
+                            edits.push((folder.output.clone(), Some(auto), None));
+                        }
+                        if ui
+                            .button(t(if folder.enabled { "Pause" } else { "Resume" }))
+                            .clicked()
+                        {
+                            edits.push((folder.output.clone(), None, Some(!folder.enabled)));
+                        }
+                        ui.label(format!(
+                            "{}: {}",
+                            t("Last checked"),
+                            relative(folder.last_checked.as_deref())
+                        ));
+                    });
+                    let mut requests = Vec::new();
+                    if ui.button(t("Update all changed")).clicked() {
+                        requests.extend(
+                            folder
+                                .designs
+                                .iter()
+                                .filter(|d| d.status == "changed")
+                                .map(|d| d.design.clone()),
+                        );
                     }
-                    if design.status == "changed" && ui.button(t("Update")).clicked() {
-                        requests.push(design.design.clone());
+                    if folder.designs.is_empty() {
+                        ui.weak("No designs in this folder yet.");
                     }
-                    if design.status == "failed" && ui.button(t("Why?")).clicked() {
-                        if let Err(why) = crate::platform::open(
-                            design.report.as_deref().unwrap_or(&folder.output),
-                        ) {
+                    let column_width = ((ui.available_width() - 24.0) / 4.0).max(80.0);
+                    egui::Grid::new((&folder.output, "designs"))
+                        .num_columns(4)
+                        .min_col_width(column_width)
+                        .max_col_width(column_width)
+                        .min_row_height(36.0)
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for heading in ["Design", "Program", "Status", "Action"] {
+                                ui.strong(heading);
+                            }
+                            ui.end_row();
+                            for design in &folder.designs {
+                                ui.label(
+                                    design
+                                        .design
+                                        .file_stem()
+                                        .unwrap_or_default()
+                                        .to_string_lossy(),
+                                );
+                                ui.label(&design.program);
+                                let (word, color) = match design.status.as_str() {
+                                    "changed" => {
+                                        ("Source changed", theme::palette(ui).lantern_text)
+                                    }
+                                    "updating" => ("Updating…", theme::palette(ui).tide),
+                                    "failed" => ("Update failed", theme::palette(ui).danger),
+                                    "missing" => {
+                                        ("Source missing", theme::palette(ui).lantern_text)
+                                    }
+                                    "up_to_date" => ("Up to date", theme::palette(ui).spectre),
+                                    _ => ("Not checked yet", theme::palette(ui).tide),
+                                };
+                                let text = if design.status == "updating" {
+                                    format!("{word} {}%", design.percent.min(100))
+                                } else {
+                                    word.to_owned()
+                                };
+                                egui::Frame::new()
+                                    .fill(color.gamma_multiply(0.12))
+                                    .corner_radius(12)
+                                    .inner_margin(egui::Margin::symmetric(8, 4))
+                                    .show(ui, |ui| {
+                                        ui.colored_label(color, text);
+                                    });
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(column_width, 32.0),
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if design.status == "changed"
+                                            && ui.button(t("Update")).clicked()
+                                        {
+                                            requests.push(design.design.clone());
+                                        }
+                                        if design.status == "failed"
+                                            && ui.button(t("Why?")).clicked()
+                                        {
+                                            if let Err(why) = crate::platform::open(
+                                                design.report.as_deref().unwrap_or(&folder.output),
+                                            ) {
+                                                self.error = Some(why);
+                                            }
+                                        }
+                                    },
+                                );
+                                ui.end_row();
+                            }
+                        });
+                    if !requests.is_empty() {
+                        if let Err(why) = sync_state::update_at(&self.state_file, |state| {
+                            if let Some(f) = state.folder_mut(&folder.output) {
+                                for d in &mut f.designs {
+                                    if requests.contains(&d.design) {
+                                        d.update_requested = true;
+                                    }
+                                }
+                            }
+                        }) {
                             self.error = Some(why);
                         }
                     }
                 });
-            }
-            if !requests.is_empty() {
-                if let Err(why) = sync_state::update_at(&self.state_file, |state| {
-                    if let Some(f) = state.folder_mut(&folder.output) {
-                        for d in &mut f.designs {
-                            if requests.contains(&d.design) {
-                                d.update_requested = true;
-                            }
-                        }
-                    }
-                }) {
-                    self.error = Some(why);
-                }
-            }
+            ui.add_space(theme::SPACE_4);
         }
         for (output, auto, enabled) in edits {
             if let Err(why) = sync_state::update_at(&self.state_file, |state| {
@@ -271,7 +330,7 @@ impl eframe::App for Window {
                 }
                 return;
             }
-            if !self.state.folders.is_empty() && ui.button(self.language.text("Back")).clicked() {
+            if !self.state.folders.is_empty() && ui.button("Back").clicked() {
                 self.adding = false;
             }
             ui.add_space(theme::SPACE_2);
@@ -439,9 +498,13 @@ mod tests {
             .build_eframe(move |cc| Window::new(cc, path));
         harness.run_steps(3);
         for label in [
+            "Design",
+            "Program",
+            "Status",
+            "Action",
             "Up to date",
             "Source changed",
-            "Updating…",
+            "Updating… 40%",
             "Update failed",
             "Source missing",
             "Why?",
@@ -449,6 +512,8 @@ mod tests {
         ] {
             assert!(harness.query_by_label(label).is_some(), "{label}");
         }
+        assert!(harness.query_by_label("Deutsch").is_none());
+        assert!(harness.query_by_label("English").is_none());
         harness.get_by_label("Auto-update").click();
         harness.run_steps(2);
         assert!(!sync_state::read_from(&file).folders[0].auto_update);
@@ -461,19 +526,15 @@ mod tests {
         harness.get_by_label("Update all changed").click();
         harness.run_steps(2);
         assert!(sync_state::read_from(&file).folders[0].designs[1].update_requested);
-        harness.get_by_label("Deutsch").click();
+        sync_state::update_at(&file, |state| {
+            state.folders.first_mut().unwrap().designs.clear()
+        })
+        .unwrap();
         harness.run_steps(2);
-        for label in [
-            "Aktuell",
-            "Quelle geändert",
-            "Aktualisierung…",
-            "Aktualisierung fehlgeschlagen",
-            "Quelle fehlt",
-            "Warum?",
-        ] {
-            assert!(harness.query_by_label(label).is_some(), "{label}");
-        }
-        harness.get_by_label("Ordner hinzufügen").click();
+        assert!(harness
+            .query_by_label("No designs in this folder yet.")
+            .is_some());
+        harness.get_by_label("Add folder").click();
         harness.run_steps(2);
         assert!(harness.query_by_label(HEADING).is_some());
     }
@@ -483,10 +544,7 @@ mod tests {
     fn sync_window_screenshots() {
         let out = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
         std::fs::create_dir_all(&out).unwrap();
-        for (language, code) in [
-            (crate::i18n::Language::English, "en"),
-            (crate::i18n::Language::German, "de"),
-        ] {
+        for (german, code) in [(false, "en"), (true, "de")] {
             for (theme, name) in [
                 (egui::ThemePreference::Light, "light"),
                 (egui::ThemePreference::Dark, "dark"),
@@ -495,17 +553,26 @@ mod tests {
                 let file = dir.path().join(sync_state::FILE_NAME);
                 status_fixture(&file);
                 let mut harness = egui_kittest::Harness::builder()
-                    .with_size(egui::vec2(1280.0, 800.0))
+                    .with_size(egui::vec2(720.0, 520.0))
                     .build_eframe(move |cc| {
                         let mut window = Window::new(cc, file);
-                        window.language = language;
+                        if german {
+                            for folder in &mut window.state.folders {
+                                if let Some(design) = folder.designs.first_mut() {
+                                    design.design = "/demo/Converted/Befestigungswinkel.sc".into();
+                                }
+                            }
+                            sync_state::write_to(&window.state_file, &window.state).unwrap();
+                        }
                         window
                     });
                 harness.ctx.set_theme(theme);
                 harness.run_steps(8);
-                harness
-                    .render()
-                    .unwrap()
+                let rendered = harness.render().unwrap();
+                let mut canvas =
+                    image::RgbaImage::from_pixel(1280, 800, image::Rgba([100, 110, 115, 255]));
+                image::imageops::overlay(&mut canvas, &rendered, 280, 140);
+                canvas
                     .save(out.join(format!("sync-{code}-{name}.png")))
                     .unwrap();
             }

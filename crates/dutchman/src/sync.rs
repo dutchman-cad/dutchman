@@ -153,7 +153,7 @@ pub fn run(command: &Command) -> Result<bool, String> {
     let mut ok = true;
     for record in records {
         let started = Instant::now();
-        let outcome = check_record(&record, &context, None, true);
+        let outcome = check_record(&record, &context, None, true, &|_| {});
         ok &= outcome.event != Event::Failed;
         emit(command, &folder, &record, started, &outcome)?;
     }
@@ -235,6 +235,7 @@ fn check_record(
     context: &Context,
     stop: Option<&AtomicBool>,
     convert: bool,
+    progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Outcome {
     let design = match load(record_path) {
         Ok(design) => design,
@@ -275,7 +276,7 @@ fn check_record(
         return Outcome::new(Event::Changed, "");
     }
     let source = link::Source::with_metadata(digest, &meta);
-    match reconvert(&design, &source, context, stop) {
+    match reconvert(&design, &source, context, stop, progress) {
         Ok(report) => Outcome {
             event: Event::Updated,
             message: String::new(),
@@ -304,6 +305,7 @@ fn reconvert(
     source: &link::Source,
     context: &Context,
     stop: Option<&AtomicBool>,
+    progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Result<Value, (String, Option<Value>)> {
     let fail = |message: String| (message, None);
     let mut options = link::options_from_record(&design.record, &design.folder).map_err(fail)?;
@@ -332,10 +334,15 @@ fn reconvert(
     job.output.clone_from(&staged);
     job.replace = false;
     let report = match options.part {
-        Some(part) => convert_part(context, &job, &options, part),
-        None => {
-            batch::convert_isolated_job(&context.program, &job, &options, &context.limits, stop)
-        }
+        Some(part) => convert_part(context, &job, &options, part, progress),
+        None => batch::convert_isolated_job_with_progress(
+            &context.program,
+            &job,
+            &options,
+            &context.limits,
+            stop,
+            progress,
+        ),
     };
     if report.get("ok").and_then(Value::as_bool) != Some(true) {
         let message = report
@@ -371,6 +378,7 @@ fn convert_part(
     job: &batch::Job,
     options: &ConvertOptions,
     part: dutchman_core::PartSelection,
+    progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Value {
     let failure = |message: &str| {
         crate::json::failure(
@@ -392,7 +400,33 @@ fn convert_part(
     }
     command.arg(&job.input).arg(&job.output);
     command.stdin(std::process::Stdio::null());
-    match command.output() {
+    command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let result = command.spawn().and_then(|mut child| {
+        let stderr = child.stderr.take();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                use std::io::{BufRead, Read};
+                if let Some(mut stderr) = stderr {
+                    // Bound progress records, then drain any remaining diagnostics.
+                    for line in std::io::BufReader::new((&mut stderr).take(4 * 1024 * 1024))
+                        .lines()
+                        .map_while(Result::ok)
+                    {
+                        if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                            if let Some(event) = crate::json::parse_progress(&value) {
+                                progress(event);
+                            }
+                        }
+                    }
+                    let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+                }
+            });
+            child.wait_with_output()
+        })
+    });
+    match result {
         Ok(output) => serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
             failure(&format!(
                 "the conversion printed no report: {}",
@@ -473,7 +507,7 @@ trait Sink {
     }
     /// One design's outcome.
     fn event(&mut self, record: &Path, started: Instant, outcome: &Outcome) -> Result<(), String>;
-    /// Conversion is starting; intermediate progress is not currently available.
+    /// Conversion stage progress, forwarded from the isolated converter.
     fn updating(&mut self, _design: &Path, _percent: u8) {}
     /// Whether this design has an explicit manual update request.
     fn requested(&self, _design: &Path) -> bool {
@@ -580,11 +614,29 @@ fn watch_folder(
             }
             let started = Instant::now();
             if converting
-                && check_record(&record, context, Some(stop), false).event == Event::Changed
+                && check_record(&record, context, Some(stop), false, &|_| {}).event
+                    == Event::Changed
             {
                 sink.updating(&design.output, 0);
             }
-            let outcome = check_record(&record, context, Some(stop), converting);
+            let outcome = std::thread::scope(|scope| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let record = &record;
+                let worker = scope.spawn(move || {
+                    check_record(record, context, Some(stop), converting, &|event| {
+                        let _ = tx.send(event);
+                    })
+                });
+                for event in rx {
+                    sink.updating(&design.output, progress_percent(event.stage));
+                }
+                worker.join().unwrap_or_else(|_| {
+                    Outcome::new(
+                        Event::Failed,
+                        "The conversion worker stopped. Try updating again.",
+                    )
+                })
+            });
             state.held = outcome.event == Event::Changed;
             // Remember the source as it was before converting: a save during the conversion
             // makes it differ, and so settles and converts again.
@@ -640,7 +692,7 @@ pub trait Observer {
     }
     /// A design's outcome. An unchanged design is reported once, then only when it changes.
     fn event(&mut self, observed: Observed);
-    /// Conversion is starting; intermediate progress is not currently available.
+    /// Conversion stage progress, forwarded from the isolated converter.
     fn updating(&mut self, _design: &Path, _percent: u8) {}
     /// Whether this design has an explicit manual update request.
     fn requested(&self, _design: &Path) -> bool {
@@ -747,4 +799,35 @@ pub fn watch(
         interval: settings.interval.max(Duration::from_millis(100)),
     };
     watch_folder(&timing, &folder, &context, stop, &mut Forward(observer)).map(|_| ())
+}
+
+/// Stage boundaries from the same events used by desktop result cards.
+fn progress_percent(stage: dutchman_core::Stage) -> u8 {
+    use dutchman_core::Stage;
+    match stage {
+        Stage::Input => 0,
+        Stage::Decode => 10,
+        Stage::Map => 60,
+        Stage::Project => 40,
+        Stage::SolidCraft => 95,
+        Stage::Write => 80,
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    #[test]
+    fn conversion_stages_report_intermediate_progress() {
+        use dutchman_core::Stage;
+        let values = [
+            Stage::Input,
+            Stage::Decode,
+            Stage::Project,
+            Stage::Map,
+            Stage::Write,
+            Stage::SolidCraft,
+        ]
+        .map(super::progress_percent);
+        assert_eq!(values, [0, 10, 40, 60, 80, 95]);
+    }
 }

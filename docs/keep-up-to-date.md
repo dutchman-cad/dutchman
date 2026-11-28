@@ -104,6 +104,11 @@ The tray menu has:
 Clicking the icon (on Windows and Linux) opens the window. On a Linux desktop that shows no tray
 icons (GNOME without an AppIndicator extension), Sync still runs; start it again to open its window.
 
+The resizable Sync window groups designs into folder cards with aligned Design, Program, Status
+and Action columns. Status badges include text as well as color. Updating percentages reflect
+conversion stage events, rather than elapsed time. Empty folders show a message. Like the main
+app, controls currently use English; there is no separate Sync language setting.
+
 - **Notifications.** A desktop notification appears when a design is updated, when an update
   fails (the previous design is kept), and, for a folder with auto-update off, when a source
   changed.
