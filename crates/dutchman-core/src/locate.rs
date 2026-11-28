@@ -42,6 +42,7 @@ pub struct PartSearch {
     pub also: Vec<PathBuf>,
     /// Which copper layers a circuit board is read with (the electronics module's `--copper`).
     pub copper: crate::module::CopperLayers,
+    pub board_bodies: crate::module::BoardBodies,
 }
 
 impl PartSearch {
@@ -53,6 +54,7 @@ impl PartSearch {
             project: Some(project.into()),
             also: Vec::new(),
             copper: Default::default(),
+            board_bodies: Default::default(),
         }
     }
 }
@@ -989,6 +991,7 @@ pub(crate) mod tests {
             project: None,
             also: vec![dir.path().join("Library")],
             copper: Default::default(),
+            board_bodies: Default::default(),
         });
         let screw = finder.locate(r"C:\Lib\Screw.ipt", &arm(&dir)).unwrap();
         assert!(

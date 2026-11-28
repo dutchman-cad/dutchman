@@ -1282,6 +1282,7 @@ fn run_cli() -> ExitCode {
                 project,
                 also: search,
                 copper: Default::default(),
+                board_bodies: Default::default(),
             },
             json,
             verbose,
@@ -1896,6 +1897,7 @@ fn contents_command(command: &Command, quiet: bool, verbose: bool) -> ExitCode {
         project: project.clone(),
         also: search.clone(),
         copper: Default::default(),
+        board_bodies: Default::default(),
     };
     contents(input, &search, *json, quiet, verbose)
 }
@@ -2199,7 +2201,7 @@ mod output_tests {
             if command != "convert" {
                 args.extend(["--out-dir", "out"]);
             }
-            for version in ["0.18.2", "0.25.1", "0.50.0"] {
+            for version in ["0.18.2", "0.25.1", "0.50.0", "0.51.2"] {
                 let mut valid = args.clone();
                 valid.extend(["--solidcraft-version", version, "--no-verify"]);
                 let cli = Cli::try_parse_from(valid).unwrap();
