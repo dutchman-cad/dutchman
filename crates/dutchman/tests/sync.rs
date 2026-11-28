@@ -536,3 +536,15 @@ fn scan_reports_source_changes_without_updating_design() {
     .unwrap();
     assert!(matches!(scan(&folder)[0].status, ScanStatus::Unreadable(_)));
 }
+
+#[test]
+fn an_oversized_record_returns_an_actionable_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = dir.path().join("synthetic.link.json");
+    std::fs::write(&record, vec![b' '; (1 << 20) + 1]).unwrap();
+    let entries = dutchman::sync::scan(dir.path());
+    assert_eq!(entries.len(), 1);
+    assert!(
+        matches!(&entries[0].status, dutchman::sync::ScanStatus::Unreadable(why) if why.contains("Convert the source again"))
+    );
+}

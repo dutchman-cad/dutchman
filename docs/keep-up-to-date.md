@@ -196,3 +196,6 @@ Up to date, Source changed, Updating, Update failed, or Source missing.
 Why? opens the conversion report, or the output folder when no report was produced.
 Add folder opens the existing folder picker. Controls use English. Percentages reflect
 conversion stage events.
+
+To check one open SolidCraft design or revisit its conversion options, use
+[Send to App](send-to-app.md).

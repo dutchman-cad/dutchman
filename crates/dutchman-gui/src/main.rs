@@ -17,22 +17,35 @@ const GRAPHICS_HELP: &str =
 const HELP: &str = "Convert native CAD designs into SolidCraft designs in a desktop window.
 
 Usage: dutchman-gui [OPTIONS]
+       dutchman-gui from-solidcraft <file.sc>
 
 Options:
   -h, --help     Print help and exit
   -V, --version  Print version and exit
 
-Run without options to open the window, then add designs or folders to convert.";
+Run without options to open the window, then add designs or folders to convert.
+Use from-solidcraft to open the source actions for a design sent by SolidCraft.";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Startup {
     Window,
+    Design(std::path::PathBuf),
     Help,
     Version,
 }
 
 /// Parses arguments after the program name without starting graphics or reading the environment.
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Startup, String> {
+    let mut args = args.into_iter();
+    let first = args.next();
+    if first.as_deref() == Some(std::ffi::OsStr::new("from-solidcraft")) {
+        let file = args.next().ok_or("Choose a design file to open.")?;
+        if args.next().is_some() {
+            return Err("Choose one design file at a time.".into());
+        }
+        return Ok(Startup::Design(file.into()));
+    }
+    let args = first.into_iter().chain(args);
     let mut startup = Startup::Window;
     for arg in args {
         match arg.to_str() {
@@ -59,6 +72,7 @@ fn main() -> ExitCode {
     if let Some(code) = dutchman::worker::run_if_worker() {
         return code;
     }
+    let mut design = None;
     match parse_args(std::env::args_os().skip(1)) {
         Ok(Startup::Help) => {
             println!("{HELP}");
@@ -73,7 +87,36 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         Ok(Startup::Window) => {}
+        Ok(Startup::Design(path)) => match std::path::absolute(path) {
+            Ok(path) => design = Some(path),
+            Err(why) => {
+                eprintln!("Cannot locate the design: {why}. Use its full path and try again.");
+                return ExitCode::FAILURE;
+            }
+        },
     }
+    let (sent, incoming) = channel();
+    let guard = if let Some(dir) = dutchman::sync_state::config_dir() {
+        match dutchman_gui::desktop_instance::launch(
+            &dir,
+            design.as_deref().unwrap_or(std::path::Path::new("")),
+        ) {
+            Ok(dutchman_gui::desktop_instance::Launch::Running) => return ExitCode::SUCCESS,
+            Ok(dutchman_gui::desktop_instance::Launch::First(guard)) => {
+                if let Err(why) = guard.serve(sent) {
+                    eprintln!("Cannot listen for designs: {why}");
+                    return ExitCode::FAILURE;
+                }
+                Some(guard)
+            }
+            Err(why) => {
+                eprintln!("Cannot open Dutchman: {why}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
     let (ready, receiver) = channel();
     let watchdog = match std::thread::Builder::new()
         .name("graphics-startup".to_owned())
@@ -98,12 +141,18 @@ fn main() -> ExitCode {
         Box::new(move |cc| {
             // eframe creates the window and renderer before calling the app creator.
             let _ = initialized.send(());
-            Ok(Box::new(dutchman_gui::App::new(cc)))
+            let mut app = dutchman_gui::App::new(cc);
+            app.set_design_inbox(incoming);
+            if let Some(path) = design {
+                app.open_sent_design(path);
+            }
+            Ok(Box::new(app))
         }),
     );
     // An early error (or a normal close) also cancels the startup deadline.
     drop(ready);
     let _ = watchdog.join();
+    drop(guard);
     finish(result)
 }
 
@@ -124,6 +173,11 @@ mod tests {
     #[test]
     fn startup_arguments_choose_text_or_a_window() {
         assert_eq!(parse_args([]), Ok(Startup::Window));
+        assert_eq!(
+            parse_args(["from-solidcraft", "design with spaces.sc"].map(OsString::from)),
+            Ok(Startup::Design("design with spaces.sc".into()))
+        );
+        assert!(parse_args([OsString::from("from-solidcraft")]).is_err());
         for arg in ["--version", "-V"] {
             assert_eq!(parse_args([OsString::from(arg)]), Ok(Startup::Version));
         }

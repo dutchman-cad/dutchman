@@ -670,3 +670,6 @@ scene rows do not select placements; older decoders can omit the arena.
 
 Settings shows **Electronics module** with the program path, or “not found” and the
 search order: beside Dutchman, the per-user modules folder, then PATH. This text is read-only.
+
+SolidCraft can open a converted design's actions directly in Dutchman:
+[Set up Send to App](send-to-app.md).

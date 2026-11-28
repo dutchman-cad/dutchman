@@ -37,14 +37,25 @@ pub struct Guard {
 impl Guard {
     /// Listens for later launches in a thread of its own; each sends `()` on `show`.
     pub fn serve(&self, show: Sender<()>) -> std::io::Result<()> {
+        self.serve_with(show, |stream| greeted(stream).then_some(()))
+    }
+
+    /// Share the lock/listener lifecycle with another bounded desktop protocol.
+    pub fn serve_with<T: Send + 'static>(
+        &self,
+        messages: Sender<T>,
+        parse: fn(TcpStream) -> Option<T>,
+    ) -> std::io::Result<()> {
         let listener = self.listener.try_clone()?;
         std::thread::Builder::new()
-            .name("sync-instance".to_owned())
+            .name("desktop-instance".to_owned())
             .spawn(move || {
                 for stream in listener.incoming() {
                     let Ok(stream) = stream else { continue };
-                    if greeted(stream) && show.send(()).is_err() {
-                        break;
+                    if let Some(message) = parse(stream) {
+                        if messages.send(message).is_err() {
+                            break;
+                        }
                     }
                 }
             })
@@ -79,18 +90,21 @@ fn greeted(mut stream: TcpStream) -> bool {
 }
 
 /// Asks the copy listening on `port` to show its window. Whether it answered.
-fn ask(port: u16) -> bool {
+fn ask(port: u16, request: &str) -> bool {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, PATIENCE) else {
         return false;
     };
     let _ = stream.set_read_timeout(Some(PATIENCE));
     let _ = stream.set_write_timeout(Some(PATIENCE));
-    if writeln!(stream, "{HELLO}").is_err() {
+    if writeln!(stream, "{request}").is_err() {
         return false;
     }
     let mut reply = String::new();
-    BufReader::new(&stream).read_line(&mut reply).is_ok() && reply.trim_end() == REPLY
+    BufReader::new((&stream).take(128))
+        .read_line(&mut reply)
+        .is_ok()
+        && reply.trim_end() == REPLY
 }
 
 /// The port a lock file names, once it is filled in.
@@ -115,8 +129,13 @@ fn locked_port(lock: &Path) -> Option<u16> {
 
 /// Takes the lock in `dir`, or tells the copy that holds it to show its window.
 pub fn launch(dir: &Path) -> std::io::Result<Launch> {
+    launch_request(dir, LOCK_NAME, HELLO)
+}
+
+/// Take a named lock or deliver a bounded request to its owner.
+pub fn launch_request(dir: &Path, name: &str, request: &str) -> std::io::Result<Launch> {
     std::fs::create_dir_all(dir)?;
-    let lock = dir.join(LOCK_NAME);
+    let lock = dir.join(name);
     for _ in 0..4 {
         match std::fs::OpenOptions::new()
             .write(true)
@@ -140,7 +159,7 @@ pub fn launch(dir: &Path) -> std::io::Result<Launch> {
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 let seen = std::fs::read_to_string(&lock).ok();
-                if locked_port(&lock).is_some_and(ask) {
+                if locked_port(&lock).is_some_and(|port| ask(port, request)) {
                     return Ok(Launch::Running);
                 }
                 // Nobody answers: the copy that took the lock is gone. Remove its file, but
@@ -154,7 +173,7 @@ pub fn launch(dir: &Path) -> std::io::Result<Launch> {
         }
     }
     Err(std::io::Error::other(
-        "another Dutchman Sync holds the lock but does not answer",
+        "Another Dutchman instance is not answering. Close it and try again.",
     ))
 }
 
