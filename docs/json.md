@@ -961,8 +961,10 @@ malformed or overflowing counts remain absent and the corresponding check is
 
 `analytic_faces` compares the merged `face_types` counts for `plane`, `cylinder`, `cone` and `sphere`, recording source and
 written count objects and `pass`, `fail` or `not_checked`. Absent kinds in an available
-map count as zero; absent maps or a mesh body are `not_checked`. Thus a body with
-free-form faces still cannot lose cylindrical hole faces silently. A mismatch rejects
+map count as zero; absent maps or a mesh body are `not_checked`. When the source has free-form (`other`) faces, its explicit analytic counts are
+minimums: replay may recognize B-spline surfaces as analytic, but may not lose
+explicit analytic source faces. Otherwise the counts must match exactly. Thus a
+body with free-form faces still cannot lose explicit cylindrical hole faces silently. A mismatch rejects
 the final replay and retains the imported final shape, even when volume and area pass.
 Available counts retain `source` and `written`
 integers. Failures retain compared evidence. Continuous measurements also
