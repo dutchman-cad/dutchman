@@ -515,3 +515,20 @@ fn manual_request_updates_a_changed_design_with_auto_update_off() {
         .any(|percent| percent > 0 && percent < 100));
     assert_source_mark(&output, &input);
 }
+
+#[test]
+fn scan_reports_source_changes_without_updating_design() {
+    use dutchman::sync::{scan, ScanStatus};
+
+    let (dir, input, output) = converted();
+    let folder = dir.path().join("out");
+    let original = std::fs::read(&output).unwrap();
+    assert_eq!(scan(&folder)[0].status, ScanStatus::Current);
+    std::fs::write(&input, b"changed synthetic source").unwrap();
+    assert_eq!(scan(&folder)[0].status, ScanStatus::Changed);
+    assert_eq!(std::fs::read(&output).unwrap(), original);
+    std::fs::remove_file(&input).unwrap();
+    assert_eq!(scan(&folder)[0].status, ScanStatus::Missing);
+    std::fs::write(output.with_file_name("part.link.json"), b"unreadable record").unwrap();
+    assert!(matches!(scan(&folder)[0].status, ScanStatus::Unreadable(_)));
+}

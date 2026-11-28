@@ -310,7 +310,7 @@ fn check_record(
 
 /// How a design found by [`scan`] stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Status {
+pub enum ScanStatus {
     /// The source has the recorded bytes.
     Current,
     /// The source changed since the design was converted.
@@ -332,7 +332,7 @@ pub struct Entry {
     pub source: PathBuf,
     /// The program the source comes from (Fusion, Inventor, ...); empty when not known.
     pub program: String,
-    pub status: Status,
+    pub status: ScanStatus,
 }
 
 /// Looks at every design with a link record under `folder`, in path order, and says how it
@@ -346,14 +346,14 @@ pub fn scan(folder: &Path) -> Vec<Entry> {
                 record,
                 source: PathBuf::new(),
                 program: String::new(),
-                status: Status::Unreadable(why),
+                status: ScanStatus::Unreadable(why),
             },
             Ok(design) => {
                 let status = match inspect(&design) {
-                    Standing::Current => Status::Current,
-                    Standing::Changed(_) => Status::Changed,
-                    Standing::Missing => Status::Missing,
-                    Standing::Unreadable(why) => Status::Unreadable(why),
+                    Standing::Current => ScanStatus::Current,
+                    Standing::Changed(_) => ScanStatus::Changed,
+                    Standing::Missing => ScanStatus::Missing,
+                    Standing::Unreadable(why) => ScanStatus::Unreadable(why),
                 };
                 Entry {
                     program: dutchman_core::Format::from_path(&design.source)

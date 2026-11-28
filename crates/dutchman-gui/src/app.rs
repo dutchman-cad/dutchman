@@ -3590,7 +3590,7 @@ impl App {
             .sync
             .entries
             .iter()
-            .filter(|entry| entry.status == dutchman::sync::Status::Changed)
+            .filter(|entry| entry.status == dutchman::sync::ScanStatus::Changed)
             .cloned()
             .collect();
         if changed.is_empty() {
@@ -3620,12 +3620,12 @@ impl App {
     /// "Changed since last convert": the designs of the output folder whose source is not what
     /// it was, looked at only when asked, and "Keep this folder up to date".
     fn sync_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        use dutchman::sync::Status as Standing;
+        use dutchman::sync::ScanStatus as Standing;
         if self.sync.entries.is_empty() {
             return;
         }
         let p = *theme::palette(ui);
-        ui.add_space(theme::SPACE_4);
+        ui.add_space(theme::SPACE_2);
         section_label(ui, &p, "Changed since last convert");
         let changed = self
             .sync
