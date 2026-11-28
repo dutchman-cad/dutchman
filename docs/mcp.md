@@ -308,8 +308,10 @@ this from full verified history. The reason says whether retained features repla
 remain unverified. Later sketches with unresolved planes or external geometry are
 reported and left out. A sketch that fails replay is retried without constraints, with
 the loss reported. If there is no body-building prefix, resolved sketches remain hidden
-beside the imported shape for reference. A measured shape mismatch removes
-unconfirmed body-building features from the written design. The imported final shape remains visible, and the report names
+beside the imported shape for reference. A measured shape mismatch first keeps the
+features up to the latest earlier point where the source stores its bodies and the shorter
+replay holds exactly those bodies. Without such a point, it removes unconfirmed
+body-building features from the written design. The imported final shape remains visible, and the report names
 the failed check and its measured difference. Earlier source imports and independent
 sketches remain available; a successfully replayed body cannot stay merely because
 its features run without errors. SolidCraft's numerical eval includes hidden bodies

@@ -936,6 +936,11 @@ impl SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<Check, Error> {
+        // After a measured body difference, the earlier points where the source stores its
+        // bodies, latest first, and the difference. A shorter prefix stays only when its
+        // replay holds the bodies the source stores there; anything less proven falls back
+        // to the imported final shape, as it would without these.
+        let mut walk: Option<(Vec<usize>, String)> = None;
         if let Some(why) = why {
             let error = why
                 .strip_prefix("replay differs (")
@@ -947,7 +952,19 @@ impl SolidCraftWriter {
             let measured = why.starts_with("replay differs (")
                 && !error.starts_with("the pattern instance set could not be verified:");
             if !identified && measured {
-                Self::stop_geometry_difference(mapping, why);
+                let mut rows = mapping
+                    .result
+                    .as_ref()
+                    .map(earlier_checkpoints)
+                    .unwrap_or_default();
+                if rows.is_empty() {
+                    Self::stop_geometry_difference(mapping, why);
+                } else {
+                    let reason = keeping_matched(&why);
+                    let row = rows.remove(0);
+                    history::shorten(mapping, row.saturating_add(1), reason.clone());
+                    walk = Some((rows, reason));
+                }
             } else if !identified && !unconfirmed_stop(mapping) {
                 if let Ok(history) = &mut mapping.result {
                     history.stop = Some(why);
@@ -967,26 +984,36 @@ impl SolidCraftWriter {
         for _ in 0..64 {
             let Ok(history) = &mapping.result else { break };
             let summary = partial_summary(history);
+            let (cli, no_cli) = match &cli {
+                Ok(cli) => (Some(cli), None),
+                Err(why) => (None, Some(why.to_string())),
+            };
+            let remaining = self.timeout.checked_sub(started.elapsed());
+            let unverifiable =
+                self.memory_refusal().is_some() || cli.is_none() || remaining.is_none();
+            if unverifiable {
+                if let Some((_, reason)) = walk.take() {
+                    Self::stop_geometry_difference(mapping, reason);
+                    continue;
+                }
+            }
             if let Some(why) = self.memory_refusal() {
                 return Ok(Check::Partial(format!(
                     "{summary}; prefix unverified: {why}"
                 )));
             }
-            let cli = match &cli {
-                Ok(cli) => cli,
-                Err(why) => {
-                    return Ok(Check::Partial(format!(
-                        "{summary}; prefix unverified: {why}"
-                    )))
-                }
-            };
-            let Some(remaining) = self.timeout.checked_sub(started.elapsed()) else {
+            let (Some(cli), Some(remaining)) = (cli, remaining) else {
+                let why = no_cli.unwrap_or_else(|| "replay timed out".to_owned());
                 return Ok(Check::Partial(format!(
-                    "{summary}; prefix unverified: replay timed out"
+                    "{summary}; prefix unverified: {why}"
                 )));
             };
             let design = self.history_design(model, history, step, Live::History, false)?;
             if let Some(why) = self.memory_refusal() {
+                if let Some((_, reason)) = walk.take() {
+                    Self::stop_geometry_difference(mapping, reason);
+                    continue;
+                }
                 return Ok(Check::Partial(format!("{summary}; {why}")));
             }
             let (outcome, bodies, names) = verify::replay_named(cli.as_ref(), remaining, &design);
@@ -1006,17 +1033,46 @@ impl SolidCraftWriter {
                     } else {
                         None
                     };
+                    let earlier = differs
+                        .is_some()
+                        .then(|| walk.is_none().then(|| earlier_checkpoints(history)))
+                        .flatten();
                     if !confirmed && unconfirmed_stop(mapping) {
                         continue;
                     }
-                    if let Some(why) = differs {
+                    if let Some((rows, reason)) = &mut walk {
+                        if !confirmed || conflict.is_some() {
+                            let end = mapping.result.as_ref().ok().and_then(last_row);
+                            rows.retain(|row| end.is_some_and(|end| *row < end));
+                            if rows.is_empty() {
+                                let reason = std::mem::take(reason);
+                                walk = None;
+                                Self::stop_geometry_difference(mapping, reason);
+                            } else {
+                                let row = rows.remove(0);
+                                history::shorten(mapping, row.saturating_add(1), reason.clone());
+                            }
+                            continue;
+                        }
+                    } else if let Some(why) = differs {
                         report.push_coded(
                             Severity::Degraded,
                             model.name.as_str(),
                             "history/body-mismatch",
                             &why,
                         );
-                        Self::stop_geometry_difference(mapping, format!("replay differs ({why})"));
+                        let mut rows = earlier.unwrap_or_default();
+                        if rows.is_empty() {
+                            Self::stop_geometry_difference(
+                                mapping,
+                                format!("replay differs ({why})"),
+                            );
+                        } else {
+                            let reason = keeping_matched(&format!("replay differs ({why})"));
+                            let row = rows.remove(0);
+                            history::shorten(mapping, row.saturating_add(1), reason.clone());
+                            walk = Some((rows, reason));
+                        }
                         continue;
                     }
                     if let Some(why) = conflict {
@@ -1041,11 +1097,19 @@ impl SolidCraftWriter {
                     return Ok(Check::Partial(format!("{summary}; retained features replay in SolidCraft; the full history is not verified")));
                 }
                 verify::Outcome::Unverified(why) => {
+                    if let Some((_, reason)) = walk.take() {
+                        Self::stop_geometry_difference(mapping, reason);
+                        continue;
+                    }
                     return Ok(Check::Partial(format!(
                         "{summary}; prefix unverified: {why}"
-                    )))
+                    )));
                 }
                 verify::Outcome::Differs(why) => {
+                    if let Some((_, reason)) = walk.take() {
+                        Self::stop_geometry_difference(mapping, reason);
+                        continue;
+                    }
                     if !self.stop_replay(mapping, &why) {
                         mapping.result = Err(format!("cannot replay retained history: {why}"));
                         break;
@@ -1450,6 +1514,47 @@ fn through_last(history: &history::History, after: &[u64]) -> Option<history::Hi
     let mut prefix = history.clone();
     prefix.features.truncate(last.saturating_add(1));
     Some(prefix)
+}
+
+/// The reason a measured difference gives the features after a shorter prefix that holds the
+/// bodies the source stores at its end.
+fn keeping_matched(difference: &str) -> String {
+    format!(
+        "{difference}; the history keeps the features up to the last point where the replay \
+         holds the bodies the source stores"
+    )
+}
+
+/// The source row of `history`'s last feature that is not a sketch.
+fn last_row(history: &history::History) -> Option<usize> {
+    history
+        .features
+        .iter()
+        .rev()
+        .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
+        .find_map(|feature| history.sources.get(&feature.get("id")?.as_u64()?).copied())
+}
+
+/// The source rows before `history`'s end where the source stores the bodies its state holds,
+/// latest first: the points a shorter prefix can be checked at.
+fn earlier_checkpoints(history: &history::History) -> Vec<usize> {
+    let Some(end) = last_row(history) else {
+        return Vec::new();
+    };
+    let mut rows: Vec<usize> = history
+        .features
+        .iter()
+        .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
+        .filter_map(|feature| {
+            let id = feature.get("id")?.as_u64()?;
+            history.stored_bodies.contains_key(&id).then_some(())?;
+            history.sources.get(&id).copied()
+        })
+        .filter(|row| *row < end)
+        .collect();
+    rows.sort_unstable_by(|a, b| b.cmp(a));
+    rows.dedup();
+    rows
 }
 
 /// Cuts the history before its first feature whose whole-sketch profile nothing confirmed.

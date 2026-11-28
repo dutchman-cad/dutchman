@@ -2381,6 +2381,119 @@ fn a_retained_prefix_with_a_measured_source_state_difference_uses_the_final_impo
     );
 }
 
+#[test]
+fn a_body_difference_keeps_the_last_earlier_prefix_whose_stored_bodies_match() {
+    let mut model = partial_history_model();
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    // The later extrusion moves before the blocker, so the prefix holds two body edits.
+    feature_row(&mut wire, "f3d:model:feature#2")["ordinal"] = json!(5);
+    feature_row(&mut wire, "f3d:model:feature#4")["source_properties"] = json!({
+        "body_centers": "1:5,5,5", "body_centers_exact": "1"
+    });
+    feature_row(&mut wire, "f3d:model:feature#5")["source_properties"] = json!({
+        "body_centers": "1:5,5,12", "body_centers_exact": "1"
+    });
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    let writer =
+        SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator::default()));
+    let (document, report) = convert(&model, &writer);
+    let outcome = report.outcome().unwrap();
+    assert_eq!(outcome.mode, Mode::PartialHistory, "{report:?}");
+    let extrudes = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|feature| feature["type"] == "extrude")
+        .count();
+    assert_eq!(extrudes, 1, "{document}");
+    assert!(
+        report.losses().iter().any(|loss| {
+            loss.code.as_deref() == Some("history/body-mismatch") && loss.detail.contains("7.0 mm")
+        }),
+        "{report:?}"
+    );
+    let later = outcome
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some("Later extrusion"))
+        .unwrap();
+    assert_eq!(later.status, dutchman_core::FeatureStatus::Blocked);
+    assert!(
+        later
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with("replay differs (")
+                && reason.contains("the last point where the replay holds")),
+        "{later:?}"
+    );
+}
+
+#[test]
+fn a_whole_history_difference_keeps_an_earlier_prefix_whose_stored_bodies_match() {
+    let mut model = partial_history_model();
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    // Without the blocker the whole history maps, and its replay differs from the source.
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|feature| feature["id"] != "f3d:model:feature#2");
+    feature_row(&mut wire, "f3d:model:feature#4")["source_properties"] = json!({
+        "body_centers": "1:5,5,5", "body_centers_exact": "1"
+    });
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator {
+        different_history: true,
+        ..RecordedEvaluator::default()
+    }));
+    let (document, report) = convert(&model, &writer);
+    let outcome = report.outcome().unwrap();
+    assert_eq!(outcome.mode, Mode::PartialHistory, "{report:?}");
+    let extrudes = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|feature| feature["type"] == "extrude")
+        .count();
+    assert_eq!(extrudes, 1, "{document}");
+    let later = outcome
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some("Later extrusion"))
+        .unwrap();
+    assert_eq!(later.status, dutchman_core::FeatureStatus::Blocked);
+    assert!(
+        later
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("the last point where the replay holds")),
+        "{later:?}"
+    );
+}
+
+#[test]
+fn a_body_difference_with_no_earlier_matching_state_uses_the_final_import() {
+    let mut model = partial_history_model();
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    feature_row(&mut wire, "f3d:model:feature#2")["ordinal"] = json!(5);
+    // The earlier state is stored too, but the replay does not hold it either.
+    feature_row(&mut wire, "f3d:model:feature#4")["source_properties"] = json!({
+        "body_centers": "1:5,5,20", "body_centers_exact": "1"
+    });
+    feature_row(&mut wire, "f3d:model:feature#5")["source_properties"] = json!({
+        "body_centers": "1:5,5,12", "body_centers_exact": "1"
+    });
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    let writer =
+        SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator::default()));
+    let (document, report) = convert(&model, &writer);
+    assert_eq!(report.outcome().unwrap().mode, Mode::Import, "{report:?}");
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|feature| matches!(feature["type"].as_str(), Some("sketch" | "import"))));
+}
+
 /// The design's container with parameter `name`'s expression changed, every other entry kept.
 fn with_param(bytes: &[u8], name: &str, expr: &str) -> Vec<u8> {
     let mut archive = ZipArchive::new(Cursor::new(bytes.to_vec())).unwrap();

@@ -890,9 +890,12 @@ Every successful SolidCraft result also gets an advisory body comparison against
 source's stored geometry, using the same joint setting and assembly pose as the
 conversion. Partial-history outputs skip this comparison because eval
 includes intentionally hidden editable bodies; the normal history verification still
-runs. A measured replay difference removes the unconfirmed edited body and uses
-the imported final shape. The report names the failed position, box, volume, or area
-check and its measured difference. Source imports before the unconfirmed edit and
+runs. A measured replay difference first looks back, from the latest point, for an earlier
+point where the source stores its bodies and the shorter replay holds exactly those bodies.
+The features up to that point stay editable and the rest is the imported final shape.
+Without such a point, the difference removes the unconfirmed edited body and uses the
+imported final shape. The report names the failed position, box, volume, or area check and
+its measured difference. Source imports before the unconfirmed edit and
 independent sketches remain available. Where supported, SolidCraft writes private
 whole-design snapshot pairs for flagged comparisons under `diagnose/preview/`. Their PNGs and staged designs carry
 geometry. Review them locally; they are excluded from anonymous tool results.

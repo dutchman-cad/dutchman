@@ -437,8 +437,11 @@ names the unresolved plane reference; resolved skipped planes count as `not_need
 A feature's `mapped` status means its neutral operation has a target representation.
 It does not establish that the rebuilt body matches the source. Use
 `verification.status` for a single part and `history.parts[].status` for assembly
-parts. A measured mismatch in position, box, volume, or area removes the
-unconfirmed edited body from the file and keeps the imported final shape. The
+parts. A measured mismatch in position, box, volume, or area first keeps the features
+up to the latest earlier point where the source stores its bodies and the shorter replay
+holds exactly those bodies; the features after it are `blocked` with a `reason` that starts
+with the difference. Without such a point, the mismatch removes the unconfirmed edited
+body from the file and keeps the imported final shape. The
 existing `reason` states the check and measured difference, including absolute
 volume and area differences. Source imports before the unconfirmed edit and
 independent sketches may remain. Numerical `eval` also includes legitimate hidden
