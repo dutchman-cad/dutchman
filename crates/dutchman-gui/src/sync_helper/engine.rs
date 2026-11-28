@@ -329,7 +329,10 @@ fn report_path(state_file: &Path, design: &Path) -> PathBuf {
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join("sync-reports")
-        .join(format!("{digest:x}.json"))
+        .join(format!(
+            "{}.json",
+            digest.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        ))
 }
 
 /// Reports live in Dutchman's private state folder and are replaced atomically.
