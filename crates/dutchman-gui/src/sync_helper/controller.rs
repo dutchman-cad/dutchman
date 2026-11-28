@@ -132,6 +132,7 @@ mod tests {
             auto_update: true,
             enabled,
             last_checked: None,
+            designs: Vec::new(),
         }
     }
 

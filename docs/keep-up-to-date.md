@@ -143,3 +143,14 @@ When SolidCraft can link an imported design to its source file
 ([tangency-labs/solidcraft#20799](https://github.com/tangency-labs/solidcraft/issues/20799)),
 the same record will let a plugin inside SolidCraft refresh the design itself. A plugin has
 limits (memory, fuel, no network), which is why the command line route stays.
+
+## Sync status window
+
+Open Dutchman Sync again, or click its tray icon, to see the watched folders.
+Each folder offers Auto-update, Pause/Resume and Last checked. Turn Auto-update off
+when you want to review source changes before clicking Update or Update all changed.
+Rows show the design name, source file type, and a colored status with text:
+Up to date, Source changed, Updating, Update failed, or Source missing.
+Why? opens the conversion report, or the output folder when no report was produced.
+Add folder opens the existing folder picker. Choose English or Deutsch in the window.
+The conversion currently reports only its start (0%) and completion, not intermediate percentages.

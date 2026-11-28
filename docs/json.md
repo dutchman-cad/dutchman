@@ -2235,3 +2235,12 @@ sketch contains only points or reference axes is refused with "its sketch featur
 resolved non-construction profile curves; this is not supported yet". The decoder must
 supply the actual profile curves. An empty profile table can still use the complete bound
 sketch when its non-construction curves are decoded; no loop or contour is guessed.
+
+### Sync helper state
+
+The per-user `sync-state.json` (`dutchman.sync-state/1`) now adds `designs` to
+each folder (defaults to an empty array for older state files). Each entry has
+`design` (output path), `program` (source program or extension), `status`
+(`up_to_date`, `changed`, `updating`, `failed`, `missing`), `percent` (0–100),
+`report` (optional local JSON report path), and `update_requested` (manual update
+request). These local paths and reports are private; they are not anonymous reports.

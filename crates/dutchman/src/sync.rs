@@ -473,6 +473,12 @@ trait Sink {
     }
     /// One design's outcome.
     fn event(&mut self, record: &Path, started: Instant, outcome: &Outcome) -> Result<(), String>;
+    /// Conversion is starting; intermediate progress is not currently available.
+    fn updating(&mut self, _design: &Path, _percent: u8) {}
+    /// Whether this design has an explicit manual update request.
+    fn requested(&self, _design: &Path) -> bool {
+        false
+    }
     /// A scan of the folder ended.
     fn scanned(&mut self) {}
 }
@@ -537,7 +543,7 @@ fn watch_folder(
                 continue;
             };
             state.missing = false;
-            let converting = sink.auto_update();
+            let converting = sink.auto_update() || sink.requested(&design.output);
             if state.handled.as_ref() == Some(&(current.clone(), record_stamp.clone()))
                 && !(state.held && converting)
             {
@@ -573,6 +579,11 @@ fn watch_folder(
                 continue;
             }
             let started = Instant::now();
+            if converting
+                && check_record(&record, context, Some(stop), false).event == Event::Changed
+            {
+                sink.updating(&design.output, 0);
+            }
             let outcome = check_record(&record, context, Some(stop), converting);
             state.held = outcome.event == Event::Changed;
             // Remember the source as it was before converting: a save during the conversion
@@ -629,6 +640,12 @@ pub trait Observer {
     }
     /// A design's outcome. An unchanged design is reported once, then only when it changes.
     fn event(&mut self, observed: Observed);
+    /// Conversion is starting; intermediate progress is not currently available.
+    fn updating(&mut self, _design: &Path, _percent: u8) {}
+    /// Whether this design has an explicit manual update request.
+    fn requested(&self, _design: &Path) -> bool {
+        false
+    }
     /// A scan of the folder ended.
     fn scanned(&mut self) {}
 }
@@ -673,6 +690,12 @@ struct Forward<'a>(&'a mut dyn Observer);
 impl Sink for Forward<'_> {
     fn auto_update(&self) -> bool {
         self.0.auto_update()
+    }
+    fn updating(&mut self, design: &Path, percent: u8) {
+        self.0.updating(design, percent);
+    }
+    fn requested(&self, design: &Path) -> bool {
+        self.0.requested(design)
     }
     fn event(&mut self, record: &Path, _started: Instant, outcome: &Outcome) -> Result<(), String> {
         let design = load(record).map_or_else(|_| record.to_path_buf(), |design| design.output);

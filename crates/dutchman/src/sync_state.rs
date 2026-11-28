@@ -16,6 +16,19 @@ pub const SCHEMA: &str = "dutchman.sync-state/1";
 /// The file's name inside the Dutchman config folder.
 pub const FILE_NAME: &str = "sync-state.json";
 
+/// A design outcome published by the helper for its separate status window.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesignStatus {
+    pub design: PathBuf,
+    pub program: String,
+    /// up_to_date, changed, updating, failed, or missing.
+    pub status: String,
+    pub percent: u8,
+    pub report: Option<PathBuf>,
+    #[serde(default)]
+    pub update_requested: bool,
+}
+
 /// One folder of converted designs that Sync watches.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Folder {
@@ -34,6 +47,8 @@ pub struct Folder {
     /// When Sync last looked at the folder, as RFC 3339 UTC (`2026-11-22T09:30:00Z`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_checked: Option<String>,
+    #[serde(default)]
+    pub designs: Vec<DesignStatus>,
 }
 
 /// What the state file holds.
@@ -90,6 +105,7 @@ impl State {
                 auto_update: true,
                 enabled: true,
                 last_checked: None,
+                designs: Vec::new(),
             });
         }
     }
@@ -204,6 +220,14 @@ mod tests {
                 auto_update: false,
                 enabled: true,
                 last_checked: Some("2026-11-22T09:30:00Z".to_owned()),
+                designs: vec![DesignStatus {
+                    design: "/out/bracket.sc".into(),
+                    program: "Fusion".into(),
+                    status: "changed".into(),
+                    percent: 40,
+                    report: Some("/out/report.json".into()),
+                    update_requested: true,
+                }],
             }],
             paused: true,
             start_at_login: true,

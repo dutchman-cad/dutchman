@@ -1,10 +1,4 @@
-//! The one small window: *Choose a folder of CAD files to keep converted*. The source folder,
-//! the output folder, **Start**, and the Start at login checkbox. Starting writes the folder
-//! into the shared state, where the running tray program picks it up, and closes the window.
-//!
-//! The window is a program of its own (`dutchman-sync --window`) started by the tray, so a
-//! window that is closed or crashes never takes the sync down with it. The window with a status
-//! row for every design is a later change.
+//! Folder picker and live Sync status window. Runs separately from the tray helper.
 
 use std::path::{Path, PathBuf};
 
@@ -18,7 +12,7 @@ use crate::theme;
 pub const TITLE: &str = "Dutchman Sync";
 /// The heading.
 pub const HEADING: &str = "Choose a folder of CAD files to keep converted";
-const SIZE: [f32; 2] = [560.0, 380.0];
+const SIZE: [f32; 2] = [960.0, 640.0];
 
 /// Why a choice of folders cannot start.
 pub fn check(source: &str, output: &str) -> Result<(PathBuf, PathBuf), String> {
@@ -46,10 +40,58 @@ pub fn check(source: &str, output: &str) -> Result<(PathBuf, PathBuf), String> {
 pub fn start(state_file: &Path, source: PathBuf, output: PathBuf) -> Result<(), String> {
     std::fs::create_dir_all(&output)
         .map_err(|e| format!("Cannot create {}: {e}", output.display()))?;
-    let mut state = sync_state::read_from(state_file);
-    state.add_folder(output, Some(source));
-    state.paused = false;
-    sync_state::write_to(state_file, &state)
+    sync_state::update_at(state_file, |state| {
+        state.add_folder(output, Some(source));
+        state.paused = false;
+    })
+}
+
+/// Relative age of an engine timestamp, without depending on the machine's time zone.
+fn relative(timestamp: Option<&str>, language: crate::i18n::Language) -> String {
+    let Some(timestamp) = timestamp else {
+        return language.text("Never").to_owned();
+    };
+    let numbers: Vec<u64> = timestamp
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    let [year, month, day, hour, minute, second] = numbers.as_slice() else {
+        return timestamp.to_owned();
+    };
+    if !(1970..=9999).contains(year) || !(1..=12).contains(month) || !(1..=31).contains(day) {
+        return timestamp.to_owned();
+    }
+    let leap = |y: u64| y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
+    let mut days: u64 = (1970..*year).map(|y| if leap(y) { 366 } else { 365 }).sum();
+    for m in 1..*month {
+        days += match m {
+            2 if leap(*year) => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+    }
+    let then =
+        (days + day - 1) * 86400 + hour.min(&23) * 3600 + minute.min(&59) * 60 + second.min(&59);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let age = now.saturating_sub(then);
+    let (n, unit) = if age < 60 {
+        (age, "s")
+    } else if age < 3600 {
+        (age / 60, "min")
+    } else if age < 86400 {
+        (age / 3600, "h")
+    } else {
+        (age / 86400, "d")
+    };
+    if language == crate::i18n::Language::German {
+        format!("vor {n} {unit}")
+    } else {
+        format!("{n}{unit} ago")
+    }
 }
 
 struct Window {
@@ -58,18 +100,141 @@ struct Window {
     source: String,
     output: String,
     error: Option<String>,
+    adding: bool,
+    language: crate::i18n::Language,
 }
 
 impl Window {
     fn new(cc: &eframe::CreationContext<'_>, state_file: PathBuf) -> Self {
         theme::install(&cc.egui_ctx);
         let state = sync_state::read_from(&state_file);
+        let adding = state.folders.is_empty();
         Self {
+            adding,
+            language: crate::i18n::Language::default(),
             state_file,
             state,
             source: String::new(),
             output: String::new(),
             error: None,
+        }
+    }
+
+    fn status(&mut self, ui: &mut egui::Ui) {
+        let language = self.language;
+        let t = |s| language.text(s);
+        ui.horizontal(|ui| {
+            ui.heading(TITLE);
+            ui.selectable_value(
+                &mut self.language,
+                crate::i18n::Language::English,
+                "English",
+            );
+            ui.selectable_value(&mut self.language, crate::i18n::Language::German, "Deutsch");
+            if ui.button(t("Add folder")).clicked() {
+                self.adding = true;
+            }
+        });
+        let mut edits = Vec::new();
+        for folder in &self.state.folders {
+            ui.separator();
+            ui.heading(
+                folder
+                    .source
+                    .as_ref()
+                    .unwrap_or(&folder.output)
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy(),
+            );
+            ui.horizontal(|ui| {
+                let mut auto = folder.auto_update;
+                if ui.checkbox(&mut auto, t("Auto-update")).changed() {
+                    edits.push((folder.output.clone(), Some(auto), None));
+                }
+                if ui
+                    .button(t(if folder.enabled { "Pause" } else { "Resume" }))
+                    .clicked()
+                {
+                    edits.push((folder.output.clone(), None, Some(!folder.enabled)));
+                }
+                ui.label(format!(
+                    "{}: {}",
+                    t("Last checked"),
+                    relative(folder.last_checked.as_deref(), language)
+                ));
+            });
+            let mut requests = Vec::new();
+            if ui.button(t("Update all changed")).clicked() {
+                requests.extend(
+                    folder
+                        .designs
+                        .iter()
+                        .filter(|d| d.status == "changed")
+                        .map(|d| d.design.clone()),
+                );
+            }
+            for design in &folder.designs {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        design
+                            .design
+                            .file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy(),
+                    );
+                    ui.label(&design.program);
+                    let (word, color) = match design.status.as_str() {
+                        "changed" => ("Source changed", theme::palette(ui).lantern_text),
+                        "updating" => ("Updating…", theme::palette(ui).tide),
+                        "failed" => ("Update failed", theme::palette(ui).danger),
+                        "missing" => ("Source missing", theme::palette(ui).lantern_text),
+                        "up_to_date" => ("Up to date", theme::palette(ui).spectre),
+                        _ => ("Not checked yet", theme::palette(ui).tide),
+                    };
+                    ui.colored_label(color, t(word));
+                    if design.status == "updating" {
+                        ui.label(format!("{}%", design.percent.min(100)));
+                    }
+                    if design.status == "changed" && ui.button(t("Update")).clicked() {
+                        requests.push(design.design.clone());
+                    }
+                    if design.status == "failed" && ui.button(t("Why?")).clicked() {
+                        if let Err(why) = crate::platform::open(
+                            design.report.as_deref().unwrap_or(&folder.output),
+                        ) {
+                            self.error = Some(why);
+                        }
+                    }
+                });
+            }
+            if !requests.is_empty() {
+                if let Err(why) = sync_state::update_at(&self.state_file, |state| {
+                    if let Some(f) = state.folder_mut(&folder.output) {
+                        for d in &mut f.designs {
+                            if requests.contains(&d.design) {
+                                d.update_requested = true;
+                            }
+                        }
+                    }
+                }) {
+                    self.error = Some(why);
+                }
+            }
+        }
+        for (output, auto, enabled) in edits {
+            if let Err(why) = sync_state::update_at(&self.state_file, |state| {
+                if let Some(f) = state.folder_mut(&output) {
+                    if let Some(auto) = auto {
+                        f.auto_update = auto;
+                    }
+                    if let Some(enabled) = enabled {
+                        f.enabled = enabled;
+                    }
+                }
+            }) {
+                self.error = Some(why);
+            }
         }
     }
 
@@ -96,7 +261,19 @@ impl Window {
 
 impl eframe::App for Window {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.state = sync_state::read_from(&self.state_file);
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
         egui::CentralPanel::default().show(ctx, |ui| {
+            if !self.adding {
+                egui::ScrollArea::vertical().show(ui, |ui| self.status(ui));
+                if let Some(error) = &self.error {
+                    ui.colored_label(theme::palette(ui).danger, error);
+                }
+                return;
+            }
+            if !self.state.folders.is_empty() && ui.button(self.language.text("Back")).clicked() {
+                self.adding = false;
+            }
             ui.add_space(theme::SPACE_2);
             ui.label(egui::RichText::new(HEADING).text_style(theme::title()));
             ui.add_space(theme::SPACE_4);
@@ -115,7 +292,7 @@ impl eframe::App for Window {
                     match check(&self.source, &self.output)
                         .and_then(|(source, output)| start(&self.state_file, source, output))
                     {
-                        Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                        Ok(()) => self.adding = false,
                         Err(why) => self.error = Some(why),
                     }
                 }
@@ -129,7 +306,9 @@ impl eframe::App for Window {
                 match login::set(login_on) {
                     Ok(()) => {
                         self.state.start_at_login = login_on;
-                        let _ = sync_state::update(|state| state.start_at_login = login_on);
+                        let _ = sync_state::update_at(&self.state_file, |state| {
+                            state.start_at_login = login_on
+                        });
                         self.error = None;
                     }
                     Err(why) => self.error = Some(why),
@@ -225,57 +404,109 @@ mod tests {
         assert!(folder.auto_update && !state.paused);
     }
 
-    /// The window with two folders listed and Start at login on, Day and Night, at its own size.
-    /// Needs a GPU renderer; set DUTCHMAN_GUI_SCREENSHOTS.
+    #[allow(clippy::unwrap_used)]
+    fn status_fixture(file: &Path) {
+        let mut state = State::default();
+        state.add_folder("/demo/Converted".into(), Some("/demo/CAD".into()));
+        let folder = state.folders.first_mut().unwrap();
+        for (name, status) in [
+            ("Bracket", "up_to_date"),
+            ("Plate", "changed"),
+            ("Housing", "updating"),
+            ("Pin", "failed"),
+            ("Cover", "missing"),
+        ] {
+            folder.designs.push(dutchman::sync_state::DesignStatus {
+                design: PathBuf::from(format!("/demo/Converted/{name}.sc")),
+                program: "Fusion".into(),
+                status: status.into(),
+                percent: 40,
+                ..Default::default()
+            });
+        }
+        sync_state::write_to(file, &state).unwrap();
+    }
+
     #[test]
-    #[ignore = "renders GPU screenshots of the Sync window; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn status_rows_and_controls() {
+        use egui_kittest::kittest::Queryable;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(sync_state::FILE_NAME);
+        status_fixture(&file);
+        let path = file.clone();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(move |cc| Window::new(cc, path));
+        harness.run_steps(3);
+        for label in [
+            "Up to date",
+            "Source changed",
+            "Updating…",
+            "Update failed",
+            "Source missing",
+            "Why?",
+            "Last checked: Never",
+        ] {
+            assert!(harness.query_by_label(label).is_some(), "{label}");
+        }
+        harness.get_by_label("Auto-update").click();
+        harness.run_steps(2);
+        assert!(!sync_state::read_from(&file).folders[0].auto_update);
+        harness.get_by_label("Pause").click();
+        harness.run_steps(2);
+        assert!(!sync_state::read_from(&file).folders[0].enabled);
+        harness.get_by_label("Update").click();
+        harness.run_steps(2);
+        assert!(sync_state::read_from(&file).folders[0].designs[1].update_requested);
+        harness.get_by_label("Update all changed").click();
+        harness.run_steps(2);
+        assert!(sync_state::read_from(&file).folders[0].designs[1].update_requested);
+        harness.get_by_label("Deutsch").click();
+        harness.run_steps(2);
+        for label in [
+            "Aktuell",
+            "Quelle geändert",
+            "Aktualisierung…",
+            "Aktualisierung fehlgeschlagen",
+            "Quelle fehlt",
+            "Warum?",
+        ] {
+            assert!(harness.query_by_label(label).is_some(), "{label}");
+        }
+        harness.get_by_label("Ordner hinzufügen").click();
+        harness.run_steps(2);
+        assert!(harness.query_by_label(HEADING).is_some());
+    }
+
+    #[test]
+    #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
     fn sync_window_screenshots() {
         let out = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
         std::fs::create_dir_all(&out).unwrap();
-        // The app has no German text yet, so the German set is a test-only simulation: long
-        // German folder names under the English labels.
-        for (language, converted, cad, second_converted, second_cad) in [
-            (
-                "en",
-                "/Users/demo/Documents/Converted",
-                "/Users/demo/Documents/CAD",
-                "/Users/demo/Projects/Converted",
-                "/Users/demo/Projects/CAD",
-            ),
-            (
-                "de-DE",
-                "/Users/demo/Dokumente/Konvertierte-Konstruktionszeichnungen-Fertigungsabteilung",
-                "/Users/demo/Dokumente/Konstruktionsdaten-Maschinenbau-Fertigungsabteilung",
-                "/Users/demo/Projekte/Außenhülle-Befestigungswinkel-Konvertiert",
-                "/Users/demo/Projekte/Außenhülle-Befestigungswinkel",
-            ),
+        for (language, code) in [
+            (crate::i18n::Language::English, "en"),
+            (crate::i18n::Language::German, "de"),
         ] {
-            let dir = tempfile::tempdir().unwrap();
-            let file = dir.path().join(sync_state::FILE_NAME);
-            let mut state = State::default();
-            state.add_folder(PathBuf::from(converted), Some(PathBuf::from(cad)));
-            state.add_folder(
-                PathBuf::from(second_converted),
-                Some(PathBuf::from(second_cad)),
-            );
-            state.folders[1].enabled = false;
-            state.start_at_login = true;
-            sync_state::write_to(&file, &state).unwrap();
             for (theme, name) in [
-                (egui::ThemePreference::Light, "day"),
-                (egui::ThemePreference::Dark, "night"),
+                (egui::ThemePreference::Light, "light"),
+                (egui::ThemePreference::Dark, "dark"),
             ] {
-                let state_file = file.clone();
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join(sync_state::FILE_NAME);
+                status_fixture(&file);
                 let mut harness = egui_kittest::Harness::builder()
-                    // Taller than the opening window so the folder list shows, and still landscape.
-                    .with_size(egui::vec2(720.0, 560.0))
-                    .build_eframe(move |cc| Window::new(cc, state_file));
+                    .with_size(egui::vec2(1280.0, 800.0))
+                    .build_eframe(move |cc| {
+                        let mut window = Window::new(cc, file);
+                        window.language = language;
+                        window
+                    });
                 harness.ctx.set_theme(theme);
                 harness.run_steps(8);
-                let image = harness.render().unwrap();
-                assert!(image.height() <= image.width());
-                image
-                    .save(out.join(format!("sync-window-{language}-{name}.png")))
+                harness
+                    .render()
+                    .unwrap()
+                    .save(out.join(format!("sync-{code}-{name}.png")))
                     .unwrap();
             }
         }

@@ -53,11 +53,40 @@ pub struct RealEngine {
 struct Forward<'a> {
     auto_update: &'a AtomicBool,
     events: &'a mut dyn FnMut(Event),
+    folder: &'a Path,
 }
 
 impl Observer for Forward<'_> {
     fn auto_update(&self) -> bool {
         self.auto_update.load(Ordering::Relaxed)
+    }
+    fn updating(&mut self, design: &Path, percent: u8) {
+        let _ = sync_state::update(|state| {
+            if let Some(folder) = state.folder_mut(self.folder) {
+                if let Some(d) = folder.designs.iter_mut().find(|d| d.design == design) {
+                    d.status = "updating".to_owned();
+                    d.percent = percent;
+                } else {
+                    folder.designs.push(dutchman::sync_state::DesignStatus {
+                        design: design.to_path_buf(),
+                        status: "updating".to_owned(),
+                        percent,
+                        ..Default::default()
+                    });
+                }
+            }
+        });
+    }
+    fn requested(&self, design: &Path) -> bool {
+        sync_state::read()
+            .folders
+            .iter()
+            .find(|f| f.output == self.folder)
+            .is_some_and(|f| {
+                f.designs
+                    .iter()
+                    .any(|d| d.design == design && d.update_requested)
+            })
     }
     fn event(&mut self, observed: Observed) {
         (self.events)(Event::Design(observed));
@@ -111,6 +140,7 @@ impl Engine for RealEngine {
         let mut observer = Forward {
             auto_update,
             events,
+            folder,
         };
         if let Err(why) = dutchman::sync::watch(folder, &self.settings, stop, &mut observer) {
             (observer.events)(Event::Broken(why));
@@ -257,6 +287,9 @@ impl Supervisor {
                     if let Some((title, body)) = describe(&observed) {
                         notifier.notify(&title, &body);
                     }
+                    if let Some(path) = &state_path {
+                        let _ = publish(path, &folder.output, &observed);
+                    }
                     record_checked(&state_path, &folder.output, &checked, true);
                 }
                 Event::Scanned => record_checked(&state_path, &folder.output, &checked, false),
@@ -286,6 +319,70 @@ impl Supervisor {
             let _ = running.join.join();
         }
     }
+}
+
+/// Publishes an outcome without overwriting folder controls.
+fn publish(path: &Path, output: &Path, observed: &Observed) -> Result<(), String> {
+    let record = std::fs::read(dutchman::link::path_for(&observed.design))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let source = record
+        .as_ref()
+        .and_then(|r| r.pointer("/source/path"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let extension = Path::new(source)
+        .extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or("CAD")
+        .to_ascii_lowercase();
+    let program = match extension.as_str() {
+        "f3d" | "f3z" => "Fusion",
+        "sldprt" | "sldasm" => "SolidWorks",
+        "par" | "psm" | "asm" => "Solid Edge",
+        "fcstd" => "FreeCAD",
+        "ipt" | "iam" => "Inventor",
+        "onshape-bundle" => "Onshape",
+        _ => &extension,
+    }
+    .to_owned();
+    let report = if let Some(report) = &observed.report {
+        let file = observed.design.with_extension("sync-report.json");
+        // A read-only output must still publish the failure; Why? can open its folder.
+        serde_json::to_vec_pretty(report)
+            .ok()
+            .and_then(|bytes| std::fs::write(&file, bytes).ok())
+            .map(|()| file)
+    } else {
+        None
+    };
+    sync_state::update_at(path, |state| {
+        if let Some(folder) = state.folder_mut(output) {
+            let status = match observed.status {
+                Status::Updated | Status::Unchanged => "up_to_date",
+                Status::Changed => "changed",
+                Status::Failed => "failed",
+                Status::SourceMissing => "missing",
+            };
+            let entry = dutchman::sync_state::DesignStatus {
+                design: observed.design.clone(),
+                program,
+                status: status.to_owned(),
+                percent: 100,
+                report,
+                update_requested: false,
+            };
+            if let Some(old) = folder
+                .designs
+                .iter_mut()
+                .find(|d| d.design == observed.design)
+            {
+                *old = entry;
+            } else {
+                folder.designs.push(entry);
+            }
+        }
+    })
 }
 
 /// How often "last checked" is written when nothing else happened: the state file is shared,
@@ -386,6 +483,7 @@ pub mod tests {
                 auto_update: *auto_update,
                 enabled: *enabled,
                 last_checked: None,
+                designs: Vec::new(),
             });
         }
         state
@@ -509,6 +607,40 @@ pub mod tests {
         let checked = after.folders.first().unwrap().last_checked.clone().unwrap();
         assert!(checked.ends_with('Z') && checked.len() == 20, "{checked}");
         assert!(after.folders.first().unwrap().enabled);
+    }
+
+    #[test]
+    fn publishing_preserves_controls_and_replaces_outcomes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(sync_state::FILE_NAME);
+        let mut state = State::default();
+        state.add_folder(dir.path().into(), None);
+        state.folders[0].auto_update = false;
+        sync_state::write_to(&file, &state).unwrap();
+        let mut event = observed("example.sc", Status::Changed, "");
+        publish(&file, dir.path(), &event).unwrap();
+        event.status = Status::SourceMissing;
+        publish(&file, dir.path(), &event).unwrap();
+        let state = sync_state::read_from(&file);
+        assert!(!state.folders[0].auto_update);
+        assert_eq!(state.folders[0].designs.len(), 1);
+        assert_eq!(state.folders[0].designs[0].status, "missing");
+    }
+
+    #[test]
+    fn a_report_write_failure_does_not_hide_the_failed_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(sync_state::FILE_NAME);
+        let mut state = State::default();
+        state.add_folder(dir.path().into(), None);
+        sync_state::write_to(&file, &state).unwrap();
+        let mut event = observed("example.sc", Status::Failed, "Cannot write the design");
+        event.design = dir.path().join("missing-folder/example.sc");
+        event.report = Some(serde_json::json!({"ok": false}));
+        publish(&file, dir.path(), &event).unwrap();
+        let state = sync_state::read_from(&file);
+        assert_eq!(state.folders[0].designs[0].status, "failed");
+        assert!(state.folders[0].designs[0].report.is_none());
     }
 
     #[test]

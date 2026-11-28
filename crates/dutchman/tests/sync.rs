@@ -442,3 +442,63 @@ fn watching_converts_a_saved_source_once_it_settles() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+#[test]
+fn manual_request_updates_a_changed_design_with_auto_update_off() {
+    use dutchman::sync::{Observed, Observer, Status, WatchSettings};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    struct Manual {
+        requested: bool,
+        design: std::path::PathBuf,
+        events: mpsc::Sender<Status>,
+    }
+    impl Observer for Manual {
+        fn auto_update(&self) -> bool {
+            false
+        }
+        fn requested(&self, design: &Path) -> bool {
+            self.requested && design == self.design
+        }
+        fn event(&mut self, event: Observed) {
+            if event.status == Status::Changed {
+                self.requested = true;
+            }
+            let _ = self.events.send(event.status);
+        }
+    }
+    let (dir, input, output) = converted();
+    let saved = dir.path().join("saved.f3d");
+    resave(&input, &saved);
+    std::fs::rename(&saved, &input).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    let (tx, rx) = mpsc::channel();
+    let folder = dir.path().join("out");
+    let design = output.clone();
+    let thread = std::thread::spawn(move || {
+        let mut settings = WatchSettings::new(env!("CARGO_BIN_EXE_dutchman").into());
+        settings.interval = Duration::from_millis(20);
+        settings.settle = Duration::ZERO;
+        settings.no_verify = true;
+        dutchman::sync::watch(
+            &folder,
+            &settings,
+            &flag,
+            &mut Manual {
+                requested: false,
+                design,
+                events: tx,
+            },
+        )
+    });
+    let changed = rx.recv_timeout(Duration::from_secs(60));
+    let updated = rx.recv_timeout(Duration::from_secs(120));
+    stop.store(true, Ordering::Relaxed);
+    thread.join().unwrap().unwrap();
+    assert_eq!(changed.unwrap(), Status::Changed);
+    assert_eq!(updated.unwrap(), Status::Updated);
+    assert_source_mark(&output, &input);
+}

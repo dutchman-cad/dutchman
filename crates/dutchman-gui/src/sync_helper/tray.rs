@@ -17,6 +17,7 @@ use super::icon;
 pub const PAUSE: &str = "Pause";
 pub const RESUME: &str = "Resume";
 pub const ADD_FOLDER: &str = "Add folder\u{2026}";
+pub const OPEN_SYNC: &str = "Open Sync";
 pub const OPEN_APP: &str = "Open Dutchman";
 pub const QUIT: &str = "Quit Dutchman Sync";
 pub const TOOLTIP: &str = "Dutchman Sync";
@@ -82,6 +83,7 @@ mod backend {
         open: MenuItem,
         quit: MenuItem,
         // Kept alive: the icon disappears when it is dropped.
+        sync: MenuItem,
         _tray: TrayIcon,
     }
 
@@ -102,7 +104,8 @@ mod backend {
             let quit = MenuItem::new(QUIT, true, None);
             let menu = Menu::new();
             let separator = PredefinedMenuItem::separator();
-            let all: [&dyn IsMenuItem; 5] = [&pause, &add, &open, &separator, &quit];
+            let sync = MenuItem::new(OPEN_SYNC, true, None);
+            let all: [&dyn IsMenuItem; 6] = [&pause, &add, &sync, &open, &separator, &quit];
             menu.append_items(&all).map_err(|e| e.to_string())?;
             let tray = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
@@ -115,6 +118,7 @@ mod backend {
                 add,
                 open,
                 quit,
+                sync,
                 _tray: tray,
             })
         }
@@ -154,7 +158,7 @@ mod backend {
                     let Some(items) = &self.items else { return };
                     let msg = if event.id == *items.pause.id() {
                         Msg::TogglePause
-                    } else if event.id == *items.add.id() {
+                    } else if event.id == *items.add.id() || event.id == *items.sync.id() {
                         Msg::ShowWindow
                     } else if event.id == *items.open.id() {
                         Msg::OpenApp
@@ -278,6 +282,7 @@ mod backend {
         fn menu(&self) -> Vec<MenuItem<Self>> {
             vec![
                 self.item(pause_label(self.paused), Msg::TogglePause),
+                self.item(OPEN_SYNC, Msg::ShowWindow),
                 self.item(ADD_FOLDER, Msg::ShowWindow),
                 self.item(OPEN_APP, Msg::OpenApp),
                 MenuItem::Separator,
