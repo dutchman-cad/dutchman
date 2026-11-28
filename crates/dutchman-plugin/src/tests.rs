@@ -451,6 +451,12 @@ fn manifest() -> Value {
     serde_json::from_str(include_str!("../plugin.json")).unwrap()
 }
 
+// SolidCraft uses this manifest version in the import dialog's about line.
+#[test]
+fn dialog_manifest_version_matches_the_built_crate() {
+    assert_eq!(manifest()["version"], env!("CARGO_PKG_VERSION"));
+}
+
 #[test]
 fn manifest_registers_one_importer_for_every_format_dutchman_reads() {
     let manifest = manifest();

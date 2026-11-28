@@ -146,3 +146,8 @@ plugin asks whether to keep these settings (it keeps them by default).
   use the plugin.
 
 For how the plugin is built and tested, see [the plugin notes](plugin.md).
+
+The dialog's about line uses the plugin manifest version. Packaging stamps that
+version from the workspace's Cargo version by default (or the explicit release
+version passed to `scripts/package-plugin.sh`); source tests also check that the
+checked-in manifest matches the plugin crate version.
