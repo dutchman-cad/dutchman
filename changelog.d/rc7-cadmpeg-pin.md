@@ -1,5 +1,5 @@
 ### cadmpeg
 
-- Update the Fusion reader to the cadmpeg fork stack named dutchman-pin-2026-11-28b plus CAM record decoding for the rc.7 candidate.
+- Update the Fusion reader to the cadmpeg fork stack named dutchman-pin-2026-11-28c with CAM record decoding and restored native hinge profiles.
 - Keep fixture-score reports working with a cadmpeg fork pin.
-- Some Fusion assemblies retain fewer editable history features with this candidate reader.
+- Some Fusion assemblies lose editable history or are refused by this candidate reader.

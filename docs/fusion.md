@@ -5,8 +5,8 @@ cadmpeg's most complete native reader. This page says what Dutchman makes of wha
 gives and which upstream gaps remain. Improvements land in cadmpeg and reach Dutchman when the
 pin is bumped.
 
-State at the cadmpeg commit pinned in `Cargo.toml` (`d0bb18b4`, `lh-try-cam`):
-stack `dutchman-pin-2026-11-28b` plus CAM #1731.
+State at the cadmpeg commit pinned in `Cargo.toml` (`4cba456e2a`, `dutchman-pin-2026-11-28c`):
+tagged fork stack including CAM #1731.
 More thread and hole forms, healed Delete Face operations, shell wall selections, loft
 sections and rails, circular pipes, and pattern placements decode for history mapping.
 More extrude profiles and face ends, fillet edge selections, body moves, and component

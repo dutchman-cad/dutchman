@@ -150,7 +150,7 @@ SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test 
 
 The workspace `Cargo.toml` pins every cadmpeg crate it names directly (`cadmpeg-codec-f3d`,
 `cadmpeg-core`, `cadmpeg-ir` and `cadmpeg-registry`) to one cadmpeg Git revision.
-The rc.7 candidate temporarily uses the fork at
+The tagged pin candidate temporarily uses the fork at
 `https://github.com/raykholo/cadmpeg`; see [the release pin policy](docs/releasing.md).
 To try a change in a cadmpeg checkout without pushing it, patch that source to your checkout.
 The `[patch]` header must match the Git URL in `Cargo.toml`: replace the upstream URL
