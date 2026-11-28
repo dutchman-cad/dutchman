@@ -3657,7 +3657,7 @@ fn converted_tool_library(kinds: &[&str]) -> (dutchman_gui::app::Row, PathBuf, S
     let source = work.path().join("Shop tools.json");
     std::fs::write(&source, synthetic_tool_library(kinds)).unwrap();
     let made = work.path().join("Shop tools.camtools");
-    let summary = dutchman::batch::plan(&[source.clone()], work.path()).description;
+    let summary = dutchman::batch::plan(std::slice::from_ref(&source), work.path()).description;
     let mut report = dutchman::tool_library::convert(&source, &made, true);
     let docs = PathBuf::from("/Users/demo/Documents");
     let input = docs.join("Shop tools.json");
@@ -7388,4 +7388,237 @@ fn inner_copper_screenshots() {
         }
     }
     std::fs::write(dir.join("inner-copper.md"), index).unwrap();
+}
+
+#[test]
+fn settings_names_the_electronics_module() {
+    let mut h = screenshot_harness(ThemePreference::Light);
+    h.get_by_label("Settings").click_accesskit();
+    h.run_steps(4);
+    h.get_by_label("Check for update");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while h.query_all_by_label_contains("Electronics module:").count() == 0
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(10));
+        h.run_steps(4);
+    }
+    assert_eq!(
+        h.query_all_by_label_contains("Electronics module:").count(),
+        1
+    );
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn electronics_settings_screenshots() {
+    if std::env::var_os("DUTCHMAN_MODULE_SHOTS_CHILD").is_none() {
+        let demo = PathBuf::from("/tmp/demo");
+        let app = demo.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let child = app.join("settings-ui");
+        std::fs::copy(std::env::current_exe().unwrap(), &child).unwrap();
+        for state in ["missing", "bundled", "user-newer"] {
+            let modules = demo.join("data/dutchman/modules");
+            std::fs::create_dir_all(&modules).unwrap();
+            let module = modules.join("dutchman-electronics");
+            let bundled = app.join("dutchman-electronics");
+            let _ = std::fs::remove_file(&module);
+            let _ = std::fs::remove_file(&bundled);
+            if state != "missing" {
+                // Both copies exist: bundled wins ties, then the newer user copy wins.
+                for (path, version) in [
+                    (&bundled, "1.0.0"),
+                    (
+                        &module,
+                        if state == "user-newer" {
+                            "2.0.0"
+                        } else {
+                            "1.0.0"
+                        },
+                    ),
+                ] {
+                    std::fs::write(
+                        path,
+                        format!("#!/bin/sh\nprintf '%s\\n' '{{\"name\":\"electronics\",\"version\":\"{version}\",\"interface\":1}}'\n"),
+                    )
+                    .unwrap();
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+                            .unwrap();
+                    }
+                }
+            }
+            let status = std::process::Command::new(&child)
+                .args(["--ignored", "--exact", "electronics_settings_screenshots"])
+                .env("DUTCHMAN_MODULE_SHOTS_CHILD", state)
+                .env("HOME", &demo)
+                .env("XDG_DATA_HOME", demo.join("data"))
+                .env("XDG_CONFIG_HOME", demo.join("config"))
+                .env("XDG_STATE_HOME", demo.join("state"))
+                .env("PATH", "/tmp/demo/bin")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let _ = std::fs::remove_file(&module);
+        }
+        return;
+    }
+    let state = std::env::var("DUTCHMAN_MODULE_SHOTS_CHILD").unwrap();
+    let expected = match state.as_str() {
+        "bundled" => Some(PathBuf::from("/tmp/demo/app/dutchman-electronics")),
+        "user-newer" => Some(PathBuf::from(
+            "/tmp/demo/data/dutchman/modules/dutchman-electronics",
+        )),
+        "missing" => None,
+        _ => panic!("unknown screenshot state"),
+    };
+    assert_eq!(dutchman_core::module::find(), expected);
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    for (theme, name) in [
+        (ThemePreference::Light, "day"),
+        (ThemePreference::Dark, "night"),
+    ] {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| test_app(cc));
+        h.ctx.set_theme(theme);
+        h.get_by_label("Settings").click_accesskit();
+        h.run();
+        let text = if state == "found" {
+            "Electronics module: v0.1.0 (your modules folder)"
+        } else {
+            "Electronics module: not found"
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while h.query_by_label(text).is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+            h.run_steps(4);
+        }
+        h.get_by_label(text);
+        shot(
+            &mut h,
+            &dir,
+            &mut String::new(),
+            &format!("electronics-{state}"),
+            name,
+            "Electronics module location in Settings.",
+        );
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn settings_names_the_electronics_module_controls() {
+    let mut h = harness();
+    h.state_mut().updater.preview_module(0);
+    h.run_steps(8);
+    h.get_by_label("Electronics module: v0.1.0 (included)");
+    assert_eq!(
+        egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label("Check for update")).role(),
+        egui::accesskit::Role::Button
+    );
+    h.state_mut().updater.preview_module(1);
+    h.run_steps(8);
+    h.get_by_label("Update electronics module");
+    for heading in ["Updates", "Header buttons"] {
+        assert_eq!(
+            egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label(heading)).role(),
+            egui::accesskit::Role::Heading
+        );
+    }
+    let labels = [
+        "Updates",
+        "Check for updates automatically",
+        "Check now",
+        "Update checks are off for source builds or when DUTCHMAN_UPDATE_CHECK=0.",
+        "Electronics module: v0.1.0 (included)",
+        "Check for update",
+        "Version 0.2.0 is available.",
+        "Update electronics module",
+        "Header buttons",
+        "Show the Donate button",
+        "Show the Discord button",
+    ];
+    for pair in labels.windows(2) {
+        assert!(
+            h.get_by_label(pair[0]).rect().bottom() <= h.get_by_label(pair[1]).rect().top(),
+            "{} before {}",
+            pair[0],
+            pair[1]
+        );
+    }
+    h.state_mut().updater.preview_module(2);
+    h.run_steps(8);
+    h.get_by_label("Updated to v0.2.0.");
+    assert!(h.query_by_label("Update electronics module").is_none());
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders module update screenshots"]
+fn module_update_screenshots() {
+    let demo = PathBuf::from("/tmp/demo");
+    if std::env::var_os("DUTCHMAN_MODULE_SHOTS_CHILD").is_none() {
+        std::fs::create_dir_all(&demo).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "module_update_screenshots"])
+            .env("DUTCHMAN_MODULE_SHOTS_CHILD", "1")
+            .env("HOME", &demo)
+            .env("XDG_DATA_HOME", demo.join("data"))
+            .env("XDG_STATE_HOME", demo.join("state"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut index = String::new();
+    for set in ["en", "de"] {
+        for (theme, name) in [
+            (ThemePreference::Light, "day"),
+            (ThemePreference::Dark, "night"),
+        ] {
+            for (state, label) in [(0, "included"), (1, "available"), (2, "updated")] {
+                let mut h = Harness::builder()
+                    .with_size(egui::vec2(1280.0, 800.0))
+                    .build_eframe(|cc| test_app(cc));
+                h.ctx.set_theme(theme);
+                let work = tempfile::tempdir().unwrap();
+                let input = work.path().join(if set == "de" {
+                    "Gehäuse-Rückwand für das Mehrzweck-Fräsgerät, Fassung 2.ipt"
+                } else {
+                    "bracket.ipt"
+                });
+                std::fs::copy(fixture("synthetic_cube.ipt"), &input).unwrap();
+                h.state_mut().add_inputs([input]);
+                h.state_mut().set_checker_for_test(true);
+                h.state_mut().preview_solidcraft(Some("0.50.0"));
+                h.state_mut().set_out_dir(demo.join("out"));
+                h.state_mut().updater.preview_module(state);
+                h.run_steps(8);
+                h.get_by_label("Updates");
+                h.get_by_label("Header buttons");
+                h.get_by_label(match state {
+                    1 => "Version 0.2.0 is available.",
+                    2 => "Updated to v0.2.0.",
+                    _ => "Electronics module is up to date.",
+                });
+                shot(
+                    &mut h,
+                    &dir,
+                    &mut index,
+                    &format!("module-{label}-{set}"),
+                    name,
+                    "Electronics module Settings.",
+                );
+            }
+        }
+    }
+    std::fs::write(dir.join("index.md"), index).unwrap();
 }
