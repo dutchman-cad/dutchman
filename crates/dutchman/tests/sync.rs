@@ -96,8 +96,8 @@ fn resave(from: &Path, to: &Path) {
     writer.finish().unwrap();
 }
 
-/// A design's entries, with the keys that hold times removed (the shape of the determinism check
-/// in `link_record.rs`).
+/// Compare design entries while allowing timestamps and the resaved source's fingerprint
+/// to change. Geometry, names, IDs and the rest of the embedded mark must stay the same.
 fn design_without_times(path: &Path) -> Vec<(String, Value)> {
     fn strip(value: &mut Value) {
         match value {
@@ -123,6 +123,9 @@ fn design_without_times(path: &Path) -> Vec<(String, Value)> {
         let name = entry.name().unwrap().to_string();
         let value = match serde_json::from_slice::<Value>(&bytes) {
             Ok(mut value) => {
+                if name == "dutchman.json" {
+                    value["source"].as_object_mut().unwrap().remove("sha256");
+                }
                 strip(&mut value);
                 value
             }
@@ -132,6 +135,13 @@ fn design_without_times(path: &Path) -> Vec<(String, Value)> {
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     entries
+}
+
+fn assert_source_mark(output: &Path, input: &Path) {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(output).unwrap()).unwrap();
+    let entry = archive.by_name("dutchman.json").unwrap();
+    let mark: Value = serde_json::from_reader(entry).unwrap();
+    assert_eq!(mark["source"]["sha256"], sha256(input));
 }
 
 fn folder_listing(dir: &Path) -> Vec<String> {
@@ -181,6 +191,7 @@ fn a_changed_source_replaces_the_design_and_keeps_every_name_and_id() {
         "{}",
         text(&result)
     );
+    assert_source_mark(&output, &input);
     assert_eq!(design_without_times(&output), before);
 
     let record = read_record(&record_path);
@@ -413,6 +424,7 @@ fn watching_converts_a_saved_source_once_it_settles() {
     let second = next(120);
     assert_eq!(second["event"], "updated", "{second}");
     assert_eq!(second["path"], "part.sc");
+    assert_source_mark(&output, &input);
     assert_eq!(design_without_times(&output), before);
     assert_eq!(
         read_record(&output.with_file_name("part.link.json"))["source"]["sha256"],

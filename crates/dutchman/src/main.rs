@@ -606,7 +606,21 @@ fn run_cli() -> ExitCode {
                         .pointer("/error/message")
                         .and_then(Value::as_str)
                         .unwrap_or("Onshape fetch could not finish; check the document and retry.");
-                    if calls == 0 {
+                    if report.pointer("/error/code").and_then(Value::as_str)
+                        == Some("onshape/budget")
+                    {
+                        let estimate = report
+                            .get("estimated_calls")
+                            .and_then(Value::as_u64)
+                            .and_then(|calls| u32::try_from(calls).ok());
+                        eprintln!(
+                            "{}",
+                            dutchman::onshape::budget_stop_text(
+                                u32::try_from(calls).unwrap_or(u32::MAX),
+                                estimate
+                            )
+                        );
+                    } else if calls == 0 {
                         eprintln!("{message}");
                     } else {
                         eprintln!("{message} ({calls} API calls)");
@@ -1099,6 +1113,7 @@ fn run_cli() -> ExitCode {
                         options.output_extension()
                     })
             });
+            let requested = output.clone();
             if derived
                 && (input == output
                     || std::fs::canonicalize(&input)
@@ -1109,7 +1124,13 @@ fn run_cli() -> ExitCode {
                 eprintln!("dutchman: default output {} is the input file; choose another output with -o PATH", output.display());
                 return ExitCode::from(2);
             }
-            let output = dutchman::resolve_output(&output, options.replace);
+            let (output, replaces) = dutchman::mark::place(&input, &output, options.replace);
+            if !json && output != requested {
+                eprintln!(
+                    "dutchman: {}",
+                    dutchman::mark::numbered_note(&requested, &output)
+                );
+            }
             if !json {
                 if let Some(status) =
                     json::status_line(&serde_json::json!({"input": json::input(&input)}))
@@ -1124,6 +1145,7 @@ fn run_cli() -> ExitCode {
                 &input,
                 &output,
                 &options,
+                options.replace || replaces,
                 log.as_deref(),
                 anon.as_ref(),
                 Output {
@@ -1269,6 +1291,7 @@ fn run_cli() -> ExitCode {
                 part_positions: dutchman_core::PartPositions::Smart,
                 project,
                 also: search,
+                copper: Default::default(),
             },
             json,
             verbose,
@@ -1686,6 +1709,7 @@ fn convert(
     input: &Path,
     output: &Path,
     options: &ConvertOptions,
+    replace: bool,
     log: Option<&Path>,
     anon: Option<&anon::Request>,
     printing: Output,
@@ -1716,7 +1740,7 @@ fn convert(
         input,
         output,
         options,
-        options.replace,
+        replace,
         &options.part_search(),
         &|event| progress.report(input, event),
     );
@@ -1881,6 +1905,7 @@ fn contents_command(command: &Command, quiet: bool, verbose: bool) -> ExitCode {
         part_positions: dutchman_core::PartPositions::Smart,
         project: project.clone(),
         also: search.clone(),
+        copper: Default::default(),
     };
     contents(input, &search, *json, quiet, verbose)
 }

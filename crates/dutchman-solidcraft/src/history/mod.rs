@@ -775,6 +775,10 @@ struct Context<'a> {
     topological_replay_required: bool,
     /// The source bodies the history makes under their own names: (CADIR body id, name).
     named_bodies: Vec<(String, String)>,
+    /// Ids in `named_bodies` that name, as a second id, a body another id already names: a
+    /// captured history body registered beside the final body it becomes. An alias shares
+    /// its body's name without making that name ambiguous.
+    body_aliases: std::collections::BTreeSet<String>,
     /// Whether an earlier feature made a body the history could not name. Then the one
     /// named body is not necessarily the only body, so a single-body input state cannot be
     /// taken for it.
@@ -853,6 +857,7 @@ impl<'a> Context<'a> {
             pattern_replay_required: false,
             topological_replay_required: false,
             named_bodies: Vec::new(),
+            body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
             generated_bodies: Vec::new(),
             confirming_consumed_bodies: false,
@@ -923,6 +928,15 @@ impl<'a> Context<'a> {
             rows
         });
         rows.get(id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether a body name other than `id`'s own names another body: ids that only alias
+    /// one body under its name do not.
+    fn body_name_shared(&self, id: &str, name: &str) -> bool {
+        !self.body_aliases.contains(id)
+            && self.named_bodies.iter().any(|(other, known)| {
+                other != id && known == name && !self.body_aliases.contains(other)
+            })
     }
 
     /// Whether a body the history makes already has this name.
@@ -2605,7 +2619,7 @@ fn map_feature(
         Some("sphere") => primitive::sphere(feature, definition, ctx).map(Mapped::Feature),
         Some("torus") => primitive::torus(feature, definition, ctx).map(Mapped::Feature),
         Some("coil") => primitive::coil(feature, definition, ctx).map(Mapped::Feature),
-        Some("helical_sweep") => helix::map(feature, definition, ctx, report).map(Mapped::Feature),
+        Some("helical_sweep") => helix::map(feature, definition, ctx, report, preceding).map(Mapped::Feature),
         Some("primitive") => primitive::placed(feature, definition, ctx).map(Mapped::Feature),
         Some("block") => primitive::block(feature, definition, ctx).map(Mapped::Feature),
         Some("shell") => shell::map(feature, definition, ctx).map(Mapped::Feature),
@@ -2736,15 +2750,20 @@ fn kind(feature: &Value) -> String {
 /// The message for an input selection of a form that is not mapped, naming that form:
 /// `noun` is `face`, `edge` or `body`, `kind` the CADIR selection kind that was found.
 pub(crate) fn unsupported_selection(noun: &str, kind: Option<&str>) -> String {
+    let nouns = if noun == "body" {
+        "bodies".to_owned()
+    } else {
+        format!("{noun}s")
+    };
     match kind {
         Some("historical") => {
             format!("a {noun} from an earlier history state is not supported yet")
         }
         Some("historical_set") => {
-            format!("{noun}s from an earlier history state are not supported yet")
+            format!("{nouns} from an earlier history state are not supported yet")
         }
         Some("historical_partial") => format!(
-            "a {noun} selection from an earlier history state with some {noun}s unresolved is \
+            "a {noun} selection from an earlier history state with some {nouns} unresolved is \
              not supported yet"
         ),
         Some("native" | "native_set") => format!(
@@ -3055,6 +3074,12 @@ mod tests {
         assert!(
             unsupported_selection("body", Some("local")).contains("local to an earlier feature")
         );
+        assert_eq!(
+            unsupported_selection("body", Some("historical_set")),
+            "bodies from an earlier history state are not supported yet"
+        );
+        assert!(unsupported_selection("edge", Some("historical_partial"))
+            .contains("with some edges unresolved"));
         assert!(unsupported_selection("edge", Some("weird")).contains("of kind weird"));
         assert!(unsupported_selection("edge", None).contains("with no kind"));
     }
