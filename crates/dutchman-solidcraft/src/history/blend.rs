@@ -265,9 +265,16 @@ pub(super) fn map(
         .get("id")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let mut lost = 0usize;
     for (index, group) in groups.iter().enumerate() {
-        // A group whose every member is a lost edge reference selects nothing in the source.
-        if ctx.lost_blend_groups.contains(&(id.to_owned(), index)) {
+        // A group whose every member is a lost edge reference selects nothing in the source,
+        // unless cadmpeg still states a selection for it; then that selection stands.
+        let undecided = matches!(
+            group.pointer("/edges/kind").and_then(Value::as_str),
+            Some("unresolved" | "native")
+        );
+        if undecided && ctx.lost_blend_groups.contains(&(id.to_owned(), index)) {
+            lost += 1;
             continue;
         }
         let Some(group) = without_taken(group, &mut taken) else {
@@ -287,7 +294,13 @@ pub(super) fn map(
         }
         ctx.blends.push(pending);
     }
-    main.ok_or_else(|| "its edge groups are missing".to_owned())
+    main.ok_or_else(|| {
+        if lost > 0 && lost == groups.len() {
+            "every edge group of it selects no edge in the source (each member is a lost edge reference)".to_owned()
+        } else {
+            "its edge groups are missing".to_owned()
+        }
+    })
 }
 
 /// `group` without the historical edges an earlier group of the same size already takes, or
@@ -2783,9 +2796,64 @@ mod tests {
         let (main, extra) = map(&[("f", 1)]).unwrap();
         assert_eq!(main["radius"], "3 mm");
         assert_eq!(extra, 0);
-        // The note names one group of one feature only.
+        // The note names one group of one feature only, and a noted group that still states
+        // its edges is blended as stated.
         assert!(map(&[("f", 0)]).is_err());
         assert!(map(&[("other", 1)]).is_err());
+
+        // A lost group first: the next group is the first blend, not one trimmed by another.
+        let first = json!({"kind": "fillet", "value": {"groups": [lost, kept]}});
+        let feature = json!({"id": "f", "name": "Fillet", "definition": {"kind": "operation", "value": first}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": [], "ordinal": 0});
+        let mut ctx = Context::testing(&model);
+        ctx.lost_blend_groups = [("f".to_owned(), 0)].into_iter().collect();
+        let main = super::map(
+            &feature,
+            super::super::operation(&feature),
+            &mut ctx,
+            &mut dutchman_core::Report::default(),
+        )
+        .unwrap();
+        assert_eq!(main["radius"], "3 mm");
+        let pending: Vec<_> = ctx.blends.iter().map(|p| (p.extra, p.trimmed)).collect();
+        assert_eq!(pending, [(None, false)]);
+
+        // Every group lost: refused, saying why.
+        let only = json!({"kind": "fillet", "value": {"groups": [lost]}});
+        let feature = json!({"id": "f", "name": "Fillet", "definition": {"kind": "operation", "value": only}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": [], "ordinal": 0});
+        let mut ctx = Context::testing(&model);
+        ctx.lost_blend_groups = [("f".to_owned(), 0)].into_iter().collect();
+        let err = super::map(
+            &feature,
+            super::super::operation(&feature),
+            &mut ctx,
+            &mut dutchman_core::Report::default(),
+        )
+        .unwrap_err();
+        assert!(err.contains("selects no edge in the source"), "{err}");
+    }
+
+    #[test]
+    fn a_noted_group_that_still_states_its_edges_is_blended() {
+        let sample = |edge: &str, start: [f64; 3], end: [f64; 3]| {
+            let p = |c: [f64; 3]| json!({"x": c[0], "y": c[1], "z": c[2]});
+            let mid = [(start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0, 0.0];
+            json!({"edge": edge, "start": p(start), "end": p(end), "interior": p(mid), "tangent": p([end[0] - start[0], end[1] - start[1], 0.0]), "faces": []})
+        };
+        let model = json!({"feature_input_topologies": [{"id": "st", "input_of": "f", "edges": ["a"], "edge_geometry": [sample("a", [0.0; 3], [10.0, 0.0, 0.0])], "bodies": [], "faces": [], "vertices": []}]});
+        let stated = json!({"edges": {"kind": "historical", "value": {"state": "st", "edges": ["a"], "native": "n"}},
+            "radius": {"kind": "constant", "radius": 3.0}});
+        let definition = json!({"kind": "fillet", "value": {"groups": [stated]}});
+        let feature = json!({"id": "f", "name": "Fillet", "definition": {"kind": "operation", "value": definition}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": [], "ordinal": 0});
+        let mut ctx = Context::testing(&model);
+        ctx.lost_blend_groups = [("f".to_owned(), 0)].into_iter().collect();
+        let main = super::map(
+            &feature,
+            super::super::operation(&feature),
+            &mut ctx,
+            &mut dutchman_core::Report::default(),
+        )
+        .unwrap();
+        assert_eq!(main["edges"], json!([[5.0, 0.0, 0.0]]));
     }
 
     #[test]
@@ -2799,11 +2867,16 @@ mod tests {
         };
         let groups = super::super::lost_blend_groups(&[
             loss("Fillet f3d:model:feature#52:Fillet1:4400 group 1 selects no edge: every member is a lost edge reference"),
+            loss("Chamfer f3d:model:feature#60:Chamfer2:510 group 0 selects no edge: every member is a lost edge reference"),
             loss("Fillet broken"),
+            loss("Fillet f3d:model:feature#1 group"),
         ]);
         assert_eq!(
             groups.into_iter().collect::<Vec<_>>(),
-            [("f3d:model:feature#52:Fillet1:4400".to_owned(), 1)]
+            [
+                ("f3d:model:feature#52:Fillet1:4400".to_owned(), 1),
+                ("f3d:model:feature#60:Chamfer2:510".to_owned(), 0)
+            ]
         );
     }
 

@@ -1373,9 +1373,6 @@ fn discard_reference_sketches(mapping: &mut Mapping) {
         .count();
 }
 
-/// The reason cadmpeg gave when the design's timeline was in the file but its feature history
-/// did not decode, in plain words; `None` when the decoder reported no such failure, so the
-/// design really has no timeline.
 /// The blend edge groups cadmpeg reports as selecting no edge: "Fillet <feature id> group <N>
 /// selects no edge: every member is a lost edge reference", with N the group's zero-based index.
 fn lost_blend_groups(source_losses: &[dutchman_core::Loss]) -> BTreeSet<(String, usize)> {
@@ -1391,6 +1388,9 @@ fn lost_blend_groups(source_losses: &[dutchman_core::Loss]) -> BTreeSet<(String,
         .collect()
 }
 
+/// The reason cadmpeg gave when the design's timeline was in the file but its feature history
+/// did not decode, in plain words; `None` when the decoder reported no such failure, so the
+/// design really has no timeline.
 fn undecoded_history(source_losses: &[dutchman_core::Loss]) -> Option<String> {
     let loss = source_losses.iter().find(|loss| {
         loss.code.as_deref().is_some_and(|code| {
