@@ -9,7 +9,7 @@ const KEYS_URL: &str = "https://dev-portal.onshape.com/keys";
 
 enum Message {
     OAuth(Result<bool, String>),
-    Stored(Result<(bool, bool), String>),
+    Stored(Result<(bool, bool, bool), String>),
     Profile(Result<String, String>),
     BackgroundProfile(u64, Result<String, String>),
     Tested(Result<String, String>),
@@ -41,6 +41,7 @@ pub(crate) struct Panel {
     pub(crate) open: bool,
     connected: bool,
     bearer: bool,
+    external_bearer: bool,
     pub(crate) bearer_token_file: Option<std::path::PathBuf>,
     user: Option<String>,
     changing_keys: bool,
@@ -76,6 +77,7 @@ impl Panel {
             open: false,
             connected: false,
             bearer: false,
+            external_bearer: false,
             bearer_token_file: None,
             user: None,
             changing_keys: false,
@@ -201,13 +203,21 @@ impl Panel {
         let token_file = self.bearer_token_file.clone();
         self.connected = false;
         self.bearer = false;
+        self.external_bearer = false;
         self.user = None;
         self.spawn(ctx, move |sender| {
             let result = dutchman::onshape::FetchAuth::find(
                 &dutchman::onshape::Store::system(),
                 token_file.as_deref(),
             )
-            .map(|found| (found.is_some(), found.is_some_and(|auth| auth.is_bearer())))
+            .map(|found| {
+                let external = matches!(&found, Some(dutchman::onshape::FetchAuth::Bearer(_)));
+                (
+                    found.is_some(),
+                    found.is_some_and(|auth| auth.is_bearer()),
+                    external,
+                )
+            })
             .map_err(|why| why.message.to_owned());
             let _ = sender.send(Message::Stored(result));
         });
@@ -276,6 +286,7 @@ impl Panel {
                         Ok(fallback) => {
                             self.connected = true;
                             self.bearer = true;
+                            self.external_bearer = false;
                             self.user = None;
                             self.changing_keys = false;
                             self.access.clear();
@@ -296,9 +307,10 @@ impl Panel {
                     }
                 }
 
-                Message::Stored(Ok((connected, bearer))) => {
+                Message::Stored(Ok((connected, bearer, external_bearer))) => {
                     self.connected = connected;
                     self.bearer = bearer;
+                    self.external_bearer = external_bearer;
                     self.user = None;
                     if bearer {
                         self.changing_keys = false;
@@ -332,6 +344,7 @@ impl Panel {
                 Message::Forgotten(Ok(())) => {
                     self.connected = false;
                     self.bearer = false;
+                    self.external_bearer = false;
                     self.bearer_token_file = None;
                     self.changing_keys = false;
                     self.user = None;
@@ -461,7 +474,7 @@ impl Panel {
                     self.bearer_token_file = None;
                     self.refresh_auth(ctx);
                 }
-                if self.bearer {
+                if self.external_bearer {
                     ui.label("Using an OAuth bearer token for fetching.");
                 }
                 if self.connected && !self.bearer {
@@ -510,6 +523,10 @@ impl Panel {
                 }
                 if let Some((good, text)) = &self.outcome {
                     let p = theme::palette(ui);
+                    let text = text.replace(
+                        "or use the API-key fields in the app.",
+                        "or use the API-key fields above.",
+                    );
                     ui.label(RichText::new(text).color(if *good { p.tide } else { p.danger }));
                 }
             });
@@ -847,7 +864,7 @@ mod tests {
         panel.keep_link("kept-link".into());
         panel
             .sender
-            .send(Message::Stored(Ok((true, true))))
+            .send(Message::Stored(Ok((true, true, true))))
             .unwrap();
         assert_eq!(panel.poll().as_deref(), Some("kept-link"));
         assert!(panel.connected());
@@ -872,7 +889,7 @@ mod tests {
         panel.secret = "synthetic-abandoned-secret".into();
         panel
             .sender
-            .send(Message::Stored(Ok((true, true))))
+            .send(Message::Stored(Ok((true, true, true))))
             .unwrap();
         assert!(panel.poll().is_none());
         assert!(panel.open);
@@ -899,7 +916,7 @@ mod tests {
         panel.bearer_token_file = Some(std::path::PathBuf::from("synthetic-token-file"));
         panel
             .sender
-            .send(Message::Stored(Ok((true, true))))
+            .send(Message::Stored(Ok((true, true, true))))
             .unwrap();
         panel.poll();
         assert!(panel.connected());
@@ -997,6 +1014,28 @@ mod tests {
 mod oauth_state_tests {
     use super::*;
     #[test]
+    fn browser_sign_in_clears_external_bearer_wording() {
+        let mut panel = Panel::blank();
+        panel
+            .sender
+            .send(Message::Stored(Ok((true, true, true))))
+            .unwrap();
+        panel.poll();
+        assert!(panel.external_bearer);
+        panel.sender.send(Message::OAuth(Ok(false))).unwrap();
+        panel.poll();
+        assert!(panel.bearer);
+        assert!(!panel.external_bearer);
+        panel
+            .sender
+            .send(Message::Stored(Ok((true, true, false))))
+            .unwrap();
+        panel.poll();
+        assert!(panel.bearer);
+        assert!(!panel.external_bearer);
+    }
+
+    #[test]
     fn stale_account_lookup_cannot_replace_a_new_connection_or_clear_busy() {
         let mut panel = Panel::blank();
         panel.generation = 2;
@@ -1027,5 +1066,57 @@ mod oauth_state_tests {
             .is_ok());
         let _ = panel.poll();
         assert!(panel.outcome.is_none());
+    }
+}
+
+/// Isolated account-panel preview: no credential lookup, browser, or worker threads.
+#[cfg(feature = "test-support")]
+pub struct SignInPreview(Panel);
+
+#[cfg(feature = "test-support")]
+impl SignInPreview {
+    pub fn new(state: &str) -> Result<Self, String> {
+        use dutchman::onshape::oauth::{Authorization, FALLBACK_WARNING};
+        let mut panel = Panel::blank();
+        panel.browser = |_| Ok(());
+        panel.open = true;
+        match state {
+            "disconnected" => {
+                panel.outcome = Authorization::with_client(None, [])
+                    .err()
+                    .map(|why| (false, why.message.into()));
+            }
+            "waiting" => {
+                panel.busy = true;
+                panel.oauth_cancel = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                    false,
+                )));
+                panel.oauth_url = "https://oauth.onshape.com/oauth/authorize".into();
+            }
+            "oob" => {
+                let flow = Authorization::with_client(Some("synthetic-client"), [])
+                    .map_err(|why| why.message.to_owned())?;
+                panel.oauth_url = flow.url.clone();
+                panel.oauth_oob = Some(flow);
+            }
+            "connected" | "file-fallback" => {
+                panel.connected = true;
+                panel.bearer = true;
+                panel.user = Some("Example User".into());
+                if state == "file-fallback" {
+                    panel.outcome = Some((true, FALLBACK_WARNING.into()));
+                }
+            }
+            _ => return Err("Unknown sign-in preview state".into()),
+        }
+        Ok(Self(panel))
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl eframe::App for SignInPreview {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        egui::CentralPanel::default().show(ctx, |_| {});
+        self.0.window(ctx, 24.0, true);
     }
 }

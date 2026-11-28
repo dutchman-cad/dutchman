@@ -7622,3 +7622,73 @@ fn module_update_screenshots() {
     }
     std::fs::write(dir.join("index.md"), index).unwrap();
 }
+
+/// Account setup alone, without creating an App or consulting the credential store.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn onshape_sign_in_screenshots() {
+    if std::env::var_os("DUTCHMAN_ONSHAPE_SHOTS_CHILD").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "onshape_sign_in_screenshots"])
+            .env("DUTCHMAN_ONSHAPE_SHOTS_CHILD", "1")
+            .env("HOME", home.path())
+            .env("LOCALAPPDATA", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join("config"))
+            .env("XDG_CACHE_HOME", home.path().join("cache"))
+            .env("XDG_DATA_HOME", home.path().join("data"))
+            .env("XDG_STATE_HOME", home.path().join("state"))
+            .env("DUTCHMAN_ONSHAPE_CLIENT_ID", "")
+            .env_remove("DUTCHMAN_ONSHAPE_AUTH_RELAY")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    for (theme, name) in [
+        (ThemePreference::Light, "day"),
+        (ThemePreference::Dark, "night"),
+    ] {
+        for state in [
+            "disconnected",
+            "waiting",
+            "oob",
+            "connected",
+            "file-fallback",
+        ] {
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(900.0, 700.0))
+                .build_eframe(|cc| {
+                    dutchman_gui::theme::install(&cc.egui_ctx);
+                    dutchman_gui::SignInPreview::new(state).unwrap()
+                });
+            h.ctx.set_theme(theme);
+            h.run_steps(8);
+            match state {
+                "waiting" => {
+                    h.get_by_label("Cancel");
+                }
+                "oob" => {
+                    h.get_by_label("Paste the authorization code from Onshape:");
+                }
+                "connected" | "file-fallback" => {
+                    h.get_by_label("Disconnect");
+                    assert!(h
+                        .query_by_label("Using an OAuth bearer token for fetching.")
+                        .is_none());
+                }
+                _ => {
+                    h.get_by_label("Save");
+                    h.get_by_label("Onshape sign-in is not set up in this build. Use API keys instead: run `dutchman onshape login --api-keys`, or use the API-key fields above.");
+                }
+            }
+            let image = h.render().unwrap();
+            image
+                .save(dir.join(format!("onshape-signin-{state}-{name}.png")))
+                .unwrap();
+        }
+    }
+}

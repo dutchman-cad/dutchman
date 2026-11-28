@@ -182,3 +182,6 @@ pub mod update;
 mod diagnose;
 
 mod module_update;
+
+#[cfg(feature = "test-support")]
+pub use onshape::SignInPreview;
