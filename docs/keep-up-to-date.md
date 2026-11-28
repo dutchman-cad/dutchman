@@ -6,7 +6,7 @@ with **Insert Design** is replaced by a new version of the same design, as long 
 component, body and feature names and ids stay the same. Dutchman gives the same names and ids
 every time it converts the same source, so a refresh keeps everything attached.
 
-There are three routes. Today the command line and Dutchman Sync work; the app's list and switch are coming.
+There are three routes: the command line, the desktop app, and Dutchman Sync.
 
 ## How it works
 
@@ -71,11 +71,45 @@ only changes.
 
 The checks in SolidCraft run as in a normal conversion; pass `--no-verify` to skip them.
 
-## The Dutchman app (coming)
+## The Dutchman app (works today)
 
-The app will list the designs in a chosen output folder that changed since they were converted,
-with **Re-convert changed**, and will have a **Keep this folder up to date** switch for each
-output folder.
+Choose an output folder that holds converted designs and the app lists, under **Changed since
+last convert**, each design whose source is not what it was:
+
+| Word | Meaning |
+| --- | --- |
+| Source changed | The source file has other bytes than when the design was converted. |
+| Source missing | The source file is not where the link record says. |
+
+Each line gives the design, the program its source comes from, and the word. When every source
+matches, the list says so. The app looks only when the output folder changes, when a run ends,
+and when you press **Refresh**; it never watches in the background. It reads each changed
+source's bytes to be sure, so a file that was only saved again with the same contents is not
+listed.
+
+**Re-convert changed** converts each design that has a changed source again, one after another,
+with the options its link record holds, and replaces the `.sc` in place. Each has a card in the
+Results, with its progress. A design that fails keeps its previous `.sc` and record, and its
+card says why; it stays in the list so it can be tried again. A design with a missing source is
+left alone.
+
+When Dutchman Sync is installed beside the app (including the sibling macOS app bundle)
+or found on PATH, the app shows a **Keep this folder up to date** switch for each output folder, which
+turns Dutchman Sync on and off for it. The choice is saved in `dutchman/sync-state.json` in your
+configuration folder (`%APPDATA%` on Windows, `~/Library/Application Support` on macOS,
+`$XDG_CONFIG_HOME` or `~/.config` on Linux), schema `dutchman.sync-state/1`, which the app and
+Sync share:
+
+```json
+{"schema": "dutchman.sync-state/1",
+ "folders": [{"output": "/home/ada/out", "source": "/home/ada/cad", "auto_update": true,
+              "enabled": true, "last_checked": "2026-11-22T10:00:00Z"}]}
+```
+
+Without an installed helper the switch is hidden. The app rereads the shared state while
+open, including on focus, and reflects helper Quit within a second. This refresh reads only
+the settings file; source scanning still happens on demand.
+The shared state also preserves `paused` and `start_at_login` (both default to false).
 
 ## Dutchman Sync
 
@@ -113,7 +147,7 @@ app, controls currently use English; there is no separate Sync language setting.
   fails (the previous design is kept), and, for a folder with auto-update off, when a source
   changed.
 - **Auto-update off.** For a folder whose `auto_update` is off, Sync only detects a changed
-  source and tells you; it converts nothing until the setting is turned on.
+  source and tells you; use Update or Update all changed to convert manually.
 - **Start at login.** The window has a **Start Dutchman Sync when I log in** checkbox, off by
   default. Turning it on adds a value to the per-user Run key (Windows), a LaunchAgent in
   `~/Library/LaunchAgents` (macOS), or a file in `~/.config/autostart` (Linux); turning it off
@@ -138,9 +172,8 @@ per-user config folder (`%APPDATA%` on Windows, `~/Library/Application Support` 
 ```
 
 A missing or unreadable file reads as no folders. Sync reads the file about once a second, so a
-folder turned on or off elsewhere takes effect at once. The window that lists every design with
-its status (up to date, source changed, updating, failed, source missing) and an **Update**
-button is still to come.
+folder turned on or off elsewhere takes effect at once. The status window lists every design
+and offers **Update** and **Update all changed**.
 
 ## The SolidCraft plugin (once SolidCraft linked imports exist)
 
@@ -148,6 +181,10 @@ When SolidCraft can link an imported design to its source file
 ([tangency-labs/solidcraft#20799](https://github.com/tangency-labs/solidcraft/issues/20799)),
 the same record will let a plugin inside SolidCraft refresh the design itself. A plugin has
 limits (memory, fuel, no network), which is why the command line route stays.
+
+Source paths in link records are relative when source and output share a parent beyond the
+filesystem root. Otherwise they are absolute, including sources on a different Windows drive.
+Moving such a pair of folders does not retarget an absolute source path.
 
 ## Sync status window
 
@@ -157,5 +194,5 @@ when you want to review source changes before clicking Update or Update all chan
 Rows show the design name, source file type, and a colored status with text:
 Up to date, Source changed, Updating, Update failed, or Source missing.
 Why? opens the conversion report, or the output folder when no report was produced.
-Add folder opens the existing folder picker. Choose English or Deutsch in the window.
-The conversion currently reports only its start (0%) and completion, not intermediate percentages.
+Add folder opens the existing folder picker. Controls use English. Percentages reflect
+conversion stage events.

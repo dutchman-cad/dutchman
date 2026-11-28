@@ -338,6 +338,33 @@ mod tests {
     }
 
     #[test]
+    fn app_switch_preserves_helper_status_and_manual_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let mut state = State::default();
+        state.add_folder("/out".into(), Some("/cad".into()));
+        state
+            .folder_mut(Path::new("/out"))
+            .unwrap()
+            .designs
+            .push(DesignStatus {
+                design: "/out/part.sc".into(),
+                program: "Fusion".into(),
+                status: "failed".into(),
+                percent: 40,
+                report: Some("/private/sync-reports/report.json".into()),
+                update_requested: true,
+            });
+        write_to(&path, &state).unwrap();
+        update_at(&path, |state| state.set_enabled(Path::new("/out"), false)).unwrap();
+        let loaded = read_from(&path);
+        let folder = loaded.folder(Path::new("/out")).unwrap();
+        assert!(!folder.enabled);
+        assert_eq!(folder.designs, state.folders.first().unwrap().designs);
+        assert_eq!(folder.source, Some("/cad".into()));
+    }
+
+    #[test]
     fn absent_fields_take_their_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(FILE_NAME);

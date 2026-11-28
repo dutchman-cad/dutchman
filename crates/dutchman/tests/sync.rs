@@ -123,6 +123,7 @@ fn design_without_times(path: &Path) -> Vec<(String, Value)> {
         let name = entry.name().unwrap().to_string();
         let value = match serde_json::from_slice::<Value>(&bytes) {
             Ok(mut value) => {
+                // A resave changes provenance, not geometry or stable IDs.
                 if name == "dutchman.json" {
                     value["source"].as_object_mut().unwrap().remove("sha256");
                 }
@@ -328,6 +329,9 @@ fn json_events_carry_the_schema_and_the_conversion_report() {
 #[test]
 fn the_record_names_the_search_folders_and_options_a_sync_converts_with() {
     let (dir, input, output) = converted();
+    // Start fresh so the conversion with replay options owns part.sc.
+    std::fs::remove_file(&output).unwrap();
+    std::fs::remove_file(output.with_file_name("part.link.json")).unwrap();
     let projects = dir.path().join("projects");
     std::fs::create_dir_all(projects.join("extra")).unwrap();
     let result = dutchman(&[
@@ -510,4 +514,25 @@ fn manual_request_updates_a_changed_design_with_auto_update_off() {
         .try_iter()
         .any(|percent| percent > 0 && percent < 100));
     assert_source_mark(&output, &input);
+}
+
+#[test]
+fn scan_reports_source_changes_without_updating_design() {
+    use dutchman::sync::{scan, ScanStatus};
+
+    let (dir, input, output) = converted();
+    let folder = dir.path().join("out");
+    let original = std::fs::read(&output).unwrap();
+    assert_eq!(scan(&folder)[0].status, ScanStatus::Current);
+    std::fs::write(&input, b"changed synthetic source").unwrap();
+    assert_eq!(scan(&folder)[0].status, ScanStatus::Changed);
+    assert_eq!(std::fs::read(&output).unwrap(), original);
+    std::fs::remove_file(&input).unwrap();
+    assert_eq!(scan(&folder)[0].status, ScanStatus::Missing);
+    std::fs::write(
+        output.with_file_name("part.link.json"),
+        b"unreadable record",
+    )
+    .unwrap();
+    assert!(matches!(scan(&folder)[0].status, ScanStatus::Unreadable(_)));
 }
