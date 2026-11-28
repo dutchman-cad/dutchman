@@ -482,6 +482,11 @@ when SolidCraft confirms it: the full history matches the original, or, in a par
 replay holds the bodies the source stores at that point. Otherwise the history stops before it,
 saying its profile is the whole of a sketch with several profiles.
 
+A helical sweep whose profile sketch is on a plane across the coil's axis is rewritten on a plane
+through the axis, because SolidCraft 0.51 needs that. The loss `history/coil-profile-moved` has level
+`Info`, names the helical sweep in `subject`, and says the sketch's dimensions were not kept. A profile
+already on a plane through the axis keeps its sketch and gets no such loss.
+
 An unresolved `sketch_selection` may retain a candidate built from selected neutral curve ids or
 its carrier sketch only after the same source body comparison confirms it. The loss
 `history/profile-region-inferred` has level `Degraded`, names the consuming feature in `subject`,
@@ -1069,7 +1074,7 @@ that a particular file will convert or that every feature will map.
 `--quiet` suppresses only the text volunteer invitation after a conversion run; JSON
 reports contain neither that invitation nor status prose outside the report.
 The invitation appears once for programs with `ok: false`, `verification.status: "flattened"` or `"partial"`,
-or `history.mapped < history.total`, except IGES, and offers test-file recipes at
+or `history.mapped < history.total`, except IGES and circuit boards, and offers test-file recipes at
 <https://dutchmancad.xyz/fixtures/> and private help in Discord.
 
 ## `dutchman.inspect/1`
@@ -1914,7 +1919,8 @@ including retries and failures). Success adds `output` (local bundle path),
 cached document names and version resolutions). Failure adds `error: {code, message}` with a
 stable `onshape/` code: `url`, `auth`, `budget`, `yearly-limit`, `throttle`,
 `transport`, `response`, `io`, `limit`, `privacy`, `not-supported`, `export`, or
-`changed`. `changed` reports “the document changed while fetching; try again, or
+`changed`. A `budget` stop and an `approval` stop add `estimated_calls`, the calls the whole
+fetch is expected to need, when it is known. `changed` reports “the document changed while fetching; try again, or
 use a version link” after the workspace changes during both allowed captures.
 No supplied URL, key, bearer token, authorization header, or remote error body is echoed.
 Authentication options add no report fields or schema version. CLI `--bearer-token-file`
