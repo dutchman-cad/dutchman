@@ -334,9 +334,9 @@ pub fn run_with_progress(
             progress,
         );
         let report = finish(result, setup.retitle)?;
-        std::fs::write(
-            report.output.with_extension("onshape-source-url"),
-            &options.document_url,
+        dutchman_core::safe_output::write_own(
+            &report.output.with_extension("onshape-source-url"),
+            options.document_url.as_bytes(),
         )
         .map_err(|_| {
             Error::new(
