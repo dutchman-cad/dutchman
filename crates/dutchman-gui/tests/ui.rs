@@ -8748,3 +8748,31 @@ mod sync_folder_tests {
         });
     }
 }
+
+#[cfg(feature = "test-support")]
+#[test]
+fn settings_checks_off_never_claims_current() {
+    use egui_kittest::kittest::NodeT;
+    for (environment, reason) in [(false, "source build"), (true, "DUTCHMAN_UPDATE_CHECK=0")] {
+        let mut h = harness();
+        h.state_mut().updater.preview_current();
+        h.state_mut().updater.preview_checks_off(environment);
+        h.state_mut().updater.preview_module(0);
+        h.run_steps(8);
+        h.get_by_label(&format!(
+            "Dutchman {}. Update checks are off ({reason}).",
+            env!("CARGO_PKG_VERSION")
+        ));
+        assert!(h
+            .query_by_label(&format!(
+                "Dutchman {} is up to date.",
+                env!("CARGO_PKG_VERSION")
+            ))
+            .is_none());
+        assert!(h.get_by_label("Check now").accesskit_node().is_disabled());
+        assert!(h
+            .get_by_label("Check for updates automatically")
+            .accesskit_node()
+            .is_disabled());
+    }
+}
