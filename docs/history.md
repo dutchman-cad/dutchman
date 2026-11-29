@@ -644,3 +644,8 @@ existing profile-plane move (#1121) and all writer checks. No refusal is removed
 
 SolidCraft 0.52.0 saves design format 75 and drawing format 12. It opens earlier
 designs; Dutchman keeps its format 23 representation and existing writer checks.
+
+Selected loops containing splines support even-odd nesting, including multiple holes,
+spline outer boundaries, mixed curves and islands. Dutchman uses nesting-only Bézier
+subdivision with a control-hull chord-error bound. Boundaries closer than the combined
+error bounds remain ambiguous; the exact editable sketch geometry is preserved.
