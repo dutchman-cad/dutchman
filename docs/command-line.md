@@ -624,3 +624,7 @@ counts. The output folder's most recent report for each input wins. The desktop
 app offers the same export through **Batch report** under **2. Choose where to save them**.
 Summaries contain names, paths, and reasons; keep them local unless you choose
 to share them. See [the report contract](json.md#whole-folder-summaries).
+
+On macOS, the replaced file goes to the Trash without asking for Finder access.
+If moving it to the Trash fails, or `DUTCHMAN_NO_TRASH` is set, it stays beside
+the new file as `name.replaced-<time>.sc`.

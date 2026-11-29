@@ -629,6 +629,21 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
             .is_none_or(|counts| counts.unplaced_count() == 0)),
     );
     out.insert("input".to_owned(), input);
+    if let Some(summary) = &report.board_summary {
+        out.insert("board_summary".to_owned(), json!(summary));
+    }
+    if let Some(mode) = &report.board_mask {
+        out.insert("board_mask".to_owned(), json!(mode));
+    }
+    if let Some(name) = &report.board_variant {
+        out.insert("board_variant".to_owned(), json!(name));
+    }
+    if !report.board_variants.is_empty() {
+        out.insert("board_variants".to_owned(), json!(report.board_variants));
+    }
+    if let Some(mode) = &report.board_bodies {
+        out.insert("board_bodies".to_owned(), json!(mode));
+    }
     if let Some(version) = report.source_version() {
         out.insert("source_version".to_owned(), json!(version));
     }
@@ -1337,6 +1352,8 @@ pub fn progress(input: &Path, event: dutchman_core::ProgressEvent) -> Value {
         "schema": "dutchman.progress/1", "input": self::input(input),
         "stage": event.stage.id(), "elapsed_ms": event.elapsed_ms,
         "designs_read": event.designs_read, "designs_total": event.designs_total,
+        "job": event.job.as_ref().map(|j| json!({"done": j.done, "total": j.total, "work_done": j.work_done, "work_total": j.work_total})),
+        "assembly": event.assembly.as_ref().map(|a| json!({"name": a.name, "done": a.done, "total": a.total})),
         "heartbeat": event.heartbeat,
         "running": event.running.as_ref().map(|s| json!({"kind": s.kind.id(), "name": s.name, "elapsed_ms": s.elapsed_ms, "usual_ms": s.usual_ms, "limit_ms": s.limit_ms, "consequence": s.consequence,
             "feature": s.feature.as_ref().map(|f| json!({"index": f.index, "total": f.total, "name": f.name, "measured": f.measured}))})),
@@ -1354,6 +1371,21 @@ pub(crate) fn parse_progress(value: &Value) -> Option<dutchman_core::ProgressEve
         elapsed_ms: value.get("elapsed_ms")?.as_u64()?,
         designs_read: value.get("designs_read")?.as_u64()?,
         designs_total: value.get("designs_total")?.as_u64(),
+        job: value.get("job").and_then(|j| {
+            Some(Box::new(dutchman_core::WorkProgress {
+                done: j.get("done")?.as_u64()?,
+                total: j.get("total")?.as_u64()?,
+                work_done: j.get("work_done")?.as_u64()?,
+                work_total: j.get("work_total")?.as_u64()?,
+            }))
+        }),
+        assembly: value.get("assembly").and_then(|a| {
+            Some(dutchman_core::AssemblyProgress {
+                name: a.get("name")?.as_str()?.to_owned(),
+                done: a.get("done")?.as_u64()?,
+                total: a.get("total")?.as_u64()?,
+            })
+        }),
         heartbeat: value.get("heartbeat")?.as_bool()?,
         running: value
             .get("running")
@@ -2794,5 +2826,40 @@ mod plain_note_tests {
         ] {
             assert!(unverified_history(&report, false).is_none(), "{report}");
         }
+    }
+}
+
+#[cfg(test)]
+mod hierarchy_progress_tests {
+    use super::*;
+    #[test]
+    fn worker_progress_preserves_hierarchy_and_accepts_older_workers() {
+        let event = dutchman_core::ProgressEvent {
+            stage: dutchman_core::Stage::Map,
+            elapsed_ms: 100,
+            designs_read: 3,
+            designs_total: Some(3),
+            job: Some(Box::new(dutchman_core::WorkProgress {
+                done: 1,
+                total: 3,
+                work_done: 10,
+                work_total: 31,
+            })),
+            assembly: Some(dutchman_core::AssemblyProgress {
+                name: "Box".into(),
+                done: 1,
+                total: 3,
+            }),
+            heartbeat: false,
+            running: None,
+        };
+        let mut value = progress(Path::new("Box.f3d"), event.clone());
+        assert_eq!(parse_progress(&value), Some(event));
+        let object = value.as_object_mut().unwrap();
+        object.remove("job");
+        object.remove("assembly");
+        let old = parse_progress(&value).unwrap();
+        assert!(old.job.is_none());
+        assert!(old.assembly.is_none());
     }
 }

@@ -450,10 +450,15 @@ fn run_cli() -> ExitCode {
         .find(|(_, arg)| *arg != "--verbose" && *arg != "--quiet" && *arg != "--yes")
     {
         let name = arg.to_str().unwrap_or("");
+        if name == "sync" && !dutchman::features::Settings::load().sync {
+            eprintln!("dutchman: Sync is not enabled in this build.");
+            return ExitCode::FAILURE;
+        }
         let builtin = Cli::command()
             .get_subcommands()
             .any(|cmd| cmd.get_name() == name)
-            || matches!(name, "pilot" | "help");
+            || matches!(name, "pilot" | "help")
+            || name == "sync" && dutchman::features::Settings::load().sync;
         if name == "pilot" || !builtin && !name.starts_with('-') {
             if let Some(path) =
                 dutchman_launcher::find_tool(if name == "printers" { "print" } else { name })
@@ -471,6 +476,11 @@ fn run_cli() -> ExitCode {
     }
     // Name the command `dutchman` in every usage line, also where argv[0] is `dutchman.exe`.
     let mut command = Cli::command().bin_name("dutchman");
+    if dutchman::features::Settings::load().sync {
+        command = command.subcommand(<dutchman::sync::Command as clap::Args>::augment_args(
+            clap::Command::new("sync").about("Update linked designs whose sources changed."),
+        ));
+    }
     if args.len() == 1
         || args
             .iter()
@@ -499,6 +509,20 @@ fn run_cli() -> ExitCode {
         .external_subcommand_value_parser(None::<clap::builder::ValueParser>)
         .allow_external_subcommands(false);
     let matches = command.get_matches_from(&args);
+    if let Some(("sync", matches)) = matches.subcommand() {
+        let settings = match dutchman::sync::Command::from_arg_matches(matches) {
+            Ok(settings) => settings,
+            Err(error) => error.exit(),
+        };
+        return match dutchman::sync::run(&settings) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(why) => {
+                eprintln!("dutchman: {why}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let cli = match Cli::from_arg_matches(&matches) {
         Ok(cli) => cli,
         Err(err) => err.exit(),
@@ -1282,6 +1306,9 @@ fn run_cli() -> ExitCode {
                 project,
                 also: search,
                 copper: Default::default(),
+                board_bodies: Default::default(),
+                board_mask: Default::default(),
+                board_variant: None,
             },
             json,
             verbose,
@@ -1896,6 +1923,9 @@ fn contents_command(command: &Command, quiet: bool, verbose: bool) -> ExitCode {
         project: project.clone(),
         also: search.clone(),
         copper: Default::default(),
+        board_bodies: Default::default(),
+        board_mask: Default::default(),
+        board_variant: None,
     };
     contents(input, &search, *json, quiet, verbose)
 }

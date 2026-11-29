@@ -4822,6 +4822,8 @@ fn running_step_screenshots() {
                         elapsed_ms: (seconds + 30) * 1000,
                         designs_read: 261,
                         designs_total: Some(264),
+                        job: None,
+                        assembly: None,
                         heartbeat: true,
                         running: Some(dutchman_core::RunningStep {
                             kind: dutchman_core::StepKind::CheckingHistory,
@@ -4898,6 +4900,8 @@ fn folder_run_keeps_the_oldest_file_visible_below_the_counts() {
                         elapsed_ms: if index == 1261 { 151_000 } else { 30_000 },
                         designs_read: 261,
                         designs_total: Some(264),
+                        job: None,
+                        assembly: None,
                         heartbeat: true,
                         running: Some(dutchman_core::RunningStep {
                             kind: dutchman_core::StepKind::CheckingHistory,
@@ -5867,6 +5871,13 @@ fn a_running_card_shows_the_feature_and_the_measured_note() {
                         elapsed_ms: 42_000,
                         designs_read: 1,
                         designs_total: Some(1),
+                        job: Some(Box::new(dutchman_core::WorkProgress {
+                            done: 0,
+                            total: 1,
+                            work_done: 29,
+                            work_total: 37,
+                        })),
+                        assembly: None,
                         heartbeat: true,
                         running: Some(dutchman_core::RunningStep {
                             kind: dutchman_core::StepKind::Preparing,
@@ -5897,6 +5908,15 @@ fn a_running_card_shows_the_feature_and_the_measured_note() {
             let progress = harness.get_by_role(egui::accesskit::Role::ProgressIndicator);
             assert_eq!(progress.accesskit_node().numeric_value(), Some(78.0));
             let track = progress.rect();
+            assert!(
+                harness
+                    .get_by_label("Building history for Bracket: 12 s")
+                    .rect()
+                    .top()
+                    >= track.bottom()
+            );
+            assert!(harness.query_by_label_contains("Job:").is_none());
+            assert!(harness.query_by_label_contains("Assembly:").is_none());
             assert!(track.top() >= feature.bottom());
             assert!((track.left() - feature.left()).abs() < 1.0);
             // The results card has 436 points of inner width at this window size.
@@ -6117,6 +6137,8 @@ fn report_flow_case_screenshots() {
                         elapsed_ms: 179_000,
                         designs_read: 0,
                         designs_total: None,
+                        job: None,
+                        assembly: None,
                         heartbeat: true,
                         running: None,
                     }),
@@ -7643,4 +7665,443 @@ fn module_update_screenshots() {
         }
     }
     std::fs::write(dir.join("index.md"), index).unwrap();
+}
+
+#[test]
+fn part_bodies_control() {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_eframe(|cc| test_app(cc));
+    let work = tempfile::tempdir().unwrap();
+    let board = work.path().join("synthetic.PcbDoc");
+    std::fs::copy(fixture("synthetic_cube.ipt"), &board).unwrap();
+    h.state_mut().add_inputs([board]);
+    h.run_steps(12);
+    h.get_by_label("Advanced").click_accesskit();
+    h.run_steps(8);
+    h.get_by_label("Part bodies").scroll_to_me();
+    h.run_steps(4);
+    assert!(
+        h.get_by_label("Real STEP models are always kept; missing bodies get standard packages.")
+            .rect()
+            .right()
+            < 680.0
+    );
+    h.get_by_label("Part bodies").click_accesskit();
+    h.run_steps(4);
+    h.get_by_label("From file").click();
+    h.run_steps(4);
+    assert_eq!(
+        egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label("Part bodies"))
+            .value()
+            .as_deref(),
+        Some("From file")
+    );
+}
+
+#[test]
+#[ignore = "renders GPU screenshot"]
+fn board_bodies_screenshot() {
+    let dir = PathBuf::from(std::env::var("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    // Like module_update_screenshots, exercise German content: the UI has no translations.
+    for set in ["en", "de"] {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| test_app(cc));
+        let work = tempfile::tempdir().unwrap();
+        let folder = work.path().join(if set == "de" {
+            "Leiterplatten für das Mehrzweck-Fräsgerät, Fassung 2"
+        } else {
+            "Circuit boards"
+        });
+        std::fs::create_dir_all(&folder).unwrap();
+        let board = folder.join(if set == "de" {
+            "Steuerplatine für das Mehrzweck-Fräsgerät, Fassung 2.PcbDoc"
+        } else {
+            "synthetic.PcbDoc"
+        });
+        std::fs::copy(fixture("synthetic_cube.ipt"), &board).unwrap();
+        h.state_mut().add_inputs([board]);
+        h.run_steps(12);
+        h.get_by_label("Advanced").click_accesskit();
+        h.run_steps(8);
+        h.get_by_label("Part bodies").scroll_to_me();
+        h.run_steps(4);
+        h.render()
+            .unwrap()
+            .save(dir.join(format!("board-bodies-{set}.png")))
+            .unwrap();
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn board_mask_controls_by_label() {
+    let mut h = harness();
+    h.state_mut().offer_board_mask_for_test(true);
+    let work = tempfile::tempdir().unwrap();
+    let board = work.path().join("synthetic.PcbDoc");
+    std::fs::copy(fixture("synthetic_cube.ipt"), &board).unwrap();
+    h.state_mut().add_inputs([board]);
+    h.run_steps(12);
+    h.get_by_label("Advanced").click_accesskit();
+    h.run_steps(8);
+    h.get_by_label("Solder mask").scroll_to_me();
+    h.run_steps(4);
+    h.get_by_label("Solder mask").click_accesskit();
+    h.run_steps(3);
+    h.get_by_label("Flat sheet").click();
+    h.run_steps(3);
+    assert_eq!(
+        egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label("Solder mask"))
+            .value()
+            .as_deref(),
+        Some("Flat sheet")
+    );
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots"]
+fn board_mask_variants_screenshots() {
+    if std::env::var_os("DUTCHMAN_BOARD_SHOTS_CHILD").is_none() {
+        // Isolate settings and paths just as the other screenshot child processes do.
+        let demo = PathBuf::from("/tmp/demo/board-mask");
+        std::fs::create_dir_all(&demo).unwrap();
+        let cli = demo.join("solidcraft-cli");
+        #[cfg(unix)]
+        {
+            let _ = std::fs::remove_file(&cli);
+            std::os::unix::fs::symlink(
+                std::env::var_os("SOLIDCRAFT_CLI")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| {
+                        PathBuf::from(std::env::var_os("HOME").unwrap())
+                            .join(".local/bin/solidcraft-cli")
+                    }),
+                &cli,
+            )
+            .unwrap();
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "board_mask_variants_screenshots"])
+            .env("DUTCHMAN_BOARD_SHOTS_CHILD", "1")
+            .env("HOME", &demo)
+            .env("LOCALAPPDATA", &demo)
+            .env("XDG_CONFIG_HOME", demo.join("config"))
+            .env("XDG_CACHE_HOME", demo.join("cache"))
+            .env("XDG_DATA_HOME", demo.join("data"))
+            .env("XDG_STATE_HOME", demo.join("state"))
+            .env("SOLIDCRAFT_CLI", &cli)
+            .current_dir(&demo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = PathBuf::from(std::env::var("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    for set in ["en", "de"] {
+        for (theme, mode) in [
+            (ThemePreference::Light, "day"),
+            (ThemePreference::Dark, "night"),
+        ] {
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(1280.0, 800.0))
+                .build_eframe(|cc| test_app(cc));
+            h.ctx.set_theme(theme);
+            h.state_mut().offer_board_mask_for_test(true);
+            let work = PathBuf::from("/tmp/demo/board-mask/Designs");
+            std::fs::create_dir_all(&work).unwrap();
+            let board = work.join(if set == "de" {
+                "Steuerplatine.PcbDoc"
+            } else {
+                "Control board.PcbDoc"
+            });
+            std::fs::copy(fixture("synthetic_cube.ipt"), &board).unwrap();
+            h.state_mut().add_inputs([board.clone()]);
+            h.run_steps(12);
+            h.get_by_label("Advanced").click_accesskit();
+            h.run_steps(8);
+            h.get_by_label("Solder mask").scroll_to_me();
+            h.run_steps(4);
+            h.render()
+                .unwrap()
+                .save(dir.join(format!("mask-{set}-{mode}.png")))
+                .unwrap();
+            h.state_mut().preview_result_for_test(dutchman_gui::app::Row {
+                input: board.clone(), output: Some(work.join(board.file_stem().unwrap()).with_extension("solidcraft")), status: Status::Converted, progress: None, job: None, size: None,
+                report: Some(serde_json::json!({"ok":true,"input":{"format":"module_board"},"board_summary":"Board, copper, solder mask, silkscreen and 84 parts.","board_variants":if set=="de" {vec!["Standard","Ohne Anzeige"]} else {vec!["Standard","Without display"]}})),
+            });
+            h.run_steps(12);
+            h.get_by_label("Convert a variant…").scroll_to_me();
+            h.run_steps(4);
+            h.render()
+                .unwrap()
+                .save(dir.join(format!("variants-{set}-{mode}.png")))
+                .unwrap();
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn board_mask_is_hidden_without_capability() {
+    let mut h = harness();
+    h.state_mut().offer_board_mask_for_test(false);
+    h.get_by_label("Advanced").click_accesskit();
+    h.run_steps(8);
+    assert!(h.query_by_label("Solder mask").is_none());
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn board_mask_and_variant_controls_by_label() {
+    let mut h = harness();
+    h.state_mut().offer_board_mask_for_test(false);
+    h.state_mut()
+        .preview_result_for_test(dutchman_gui::app::Row {
+            input: PathBuf::from("/tmp/synthetic.PcbDoc"),
+            output: None,
+            status: Status::Converted,
+            progress: None,
+            report: Some(
+                serde_json::json!({"ok":true,"board_variants":["Assembly A","Assembly B"]}),
+            ),
+            job: None,
+            size: None,
+        });
+    h.run_steps(12);
+    h.get_by_label("Convert a variant…").scroll_to_me();
+    h.run_steps(4);
+    assert!(h
+        .query_by_label("This board has variants: Assembly A, Assembly B.")
+        .is_some());
+    h.get_by_label("Convert a variant…").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Assembly A").is_some());
+    assert!(h.query_by_label("Assembly B").is_some());
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn board_result_by_label() {
+    for (format, word, summary, step) in [
+        (
+            "module_board",
+            "Converted",
+            "Board, copper and 2 parts.",
+            false,
+        ),
+        (
+            "inventor",
+            "Converted, no history",
+            "Geometry without history.",
+            true,
+        ),
+    ] {
+        let mut h = harness();
+        h.state_mut().preview_result_for_test(dutchman_gui::app::Row {
+            input: PathBuf::from("/tmp/demo/design.PcbDoc"),
+            output: Some(PathBuf::from("/tmp/demo/design.solidcraft")),
+            status: Status::Converted, progress: None, job: None, size: None,
+            report: Some(serde_json::json!({"ok":true,"mode":"import","input":{"format":format},"board_summary":"Board, copper and 2 parts."})),
+        });
+        h.run_steps(12);
+        h.get_by_label(word);
+        h.get_by_label(summary);
+        assert_eq!(h.query_by_label("Add matching STEP").is_some(), step);
+        if !step {
+            assert!(h
+                .query_by_label_contains("Geometry without history")
+                .is_none());
+        }
+        h.get_by_label("Open in SolidCraft");
+        h.get_by_label("Show in folder");
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn nested_assembly_progress_card() {
+    if std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").is_some()
+        && std::env::var_os("DUTCHMAN_PROGRESS_SHOT_CHILD").is_none()
+    {
+        let shots = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+        std::fs::create_dir_all(&shots).unwrap();
+        let shots = std::fs::canonicalize(shots).unwrap();
+        let demo = PathBuf::from("/tmp/demo");
+        std::fs::create_dir_all(&demo).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "nested_assembly_progress_card"])
+            .env("DUTCHMAN_PROGRESS_SHOT_CHILD", "1")
+            .env("DUTCHMAN_GUI_SCREENSHOTS", shots)
+            .env("HOME", &demo)
+            .env("SOLIDCRAFT_CLI", demo.join("solidcraft-cli"))
+            .env("XDG_CONFIG_HOME", demo.join("config"))
+            .env("XDG_CACHE_HOME", demo.join("cache"))
+            .env("XDG_DATA_HOME", demo.join("data"))
+            .env("XDG_STATE_HOME", demo.join("state"))
+            .current_dir(&demo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    for language in ["en", "de"] {
+        use dutchman_core::Writer as _;
+        let events = std::sync::Mutex::new(Vec::new());
+        let callback = |event: dutchman_core::ProgressEvent| {
+            if event.running.as_ref().is_some_and(|s| {
+                s.kind == dutchman_core::StepKind::Preparing && s.feature.is_none()
+            }) {
+                // Let each real part's first feature pass the production progress rate limit.
+                std::thread::sleep(Duration::from_millis(260));
+            }
+            events.lock().unwrap().push(event);
+        };
+        let progress = dutchman_core::Progress::new(&callback);
+        let mut leaf = dutchman_core::read_with_progress(
+            dutchman_core::Format::FreeCadDocument,
+            &fixture("design_history.FCStd"),
+            &dutchman_core::PartSearch::default(),
+            &mut dutchman_core::Report::default(),
+            Some(&progress),
+        )
+        .unwrap();
+        leaf.name = if language == "de" {
+            "Rahmen-Links"
+        } else {
+            "Frame-Left"
+        }
+        .into();
+        let make_assembly = |parts: Vec<dutchman_core::Model>| dutchman_core::Assembly {
+            placements: parts
+                .iter()
+                .enumerate()
+                .map(|(part, _)| dutchman_core::Placement {
+                    part,
+                    transform: dutchman_core::placement::IDENTITY,
+                    name: None,
+                    hidden: false,
+                    unproven: false,
+                })
+                .collect(),
+            parts,
+            own_part: None,
+            definitions: Vec::new(),
+            identities: Vec::new(),
+            joints: Vec::new(),
+            left_out: Vec::new(),
+            held: Vec::new(),
+            joint_notes: Vec::new(),
+            stored_placements: Vec::new(),
+        };
+        let mut right = leaf.clone();
+        right.name = if language == "de" {
+            "Rahmen-Rechts"
+        } else {
+            "Frame-Right"
+        }
+        .into();
+        let mut frame = leaf.clone();
+        frame.name = "Frame".into();
+        frame.assembly = Some(make_assembly(vec![leaf.clone(), right]));
+        let mut root = leaf.clone();
+        root.name = "Printer".into();
+        root.assembly = Some(make_assembly(vec![leaf, frame]));
+        progress.stage(dutchman_core::Stage::Map);
+        dutchman_solidcraft::SolidCraftWriter::new()
+            .verification(dutchman_solidcraft::Verification::Off)
+            .threads(1)
+            .write_with_progress(
+                &root,
+                &mut Vec::new(),
+                &mut dutchman_core::Report::default(),
+                Some(&progress),
+            )
+            .unwrap();
+        let snapshot = events
+            .into_inner()
+            .unwrap()
+            .into_iter()
+            .filter(|event| {
+                event.assembly.as_ref().is_some_and(|a| a.name == "Frame")
+                    && event
+                        .running
+                        .as_ref()
+                        .and_then(|s| s.feature.as_ref())
+                        .is_some_and(|f| f.index > 0)
+            })
+            .max_by_key(|event| event.job.as_ref().map_or(0, |j| j.done))
+            .unwrap();
+        for (theme, mode) in [
+            (ThemePreference::Light, "day"),
+            (ThemePreference::Dark, "night"),
+        ] {
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(1280.0, 800.0))
+                .build_eframe(|cc| test_app(cc));
+            h.ctx.set_theme(theme);
+            h.state_mut()
+                .set_solidcraft_cli(Some(PathBuf::from("/tmp/demo/solidcraft-cli")));
+            h.state_mut().preview_solidcraft(Some("0.51.0"));
+            h.state_mut().set_checker_for_test(true);
+            h.state_mut()
+                .preview_running_for_test(dutchman_gui::app::Row {
+                    input: PathBuf::from("/tmp/demo/Printer.FCStd"),
+                    output: None,
+                    status: Status::Converting,
+                    report: None,
+                    job: None,
+                    size: None,
+                    progress: Some(snapshot.clone()),
+                });
+            h.run_steps(8);
+            h.state_mut()
+                .set_project_summary_for_test("2 assemblies, 3 parts, 0 STEP files");
+            h.run_steps(2);
+            assert!(h.query_by_label("Checks with solidcraft-cli.").is_some());
+            assert!(h.query_by_label_contains("/home/").is_none());
+            assert!(
+                h.query_all_by_role(egui::accesskit::Role::ProgressIndicator)
+                    .count()
+                    >= 3
+            );
+            assert!(h.query_by_label("1 of 1 designs read").is_none());
+            assert!(h.query_by_label("0 of 1 done").is_some());
+            let assembly = snapshot.assembly.as_ref().unwrap();
+            assert!(h
+                .query_by_label(&format!(
+                    "Assembly: {}, {} of {} parts",
+                    assembly.name, assembly.done, assembly.total
+                ))
+                .is_some());
+            let tracks: Vec<_> = h
+                .query_all_by_role(egui::accesskit::Role::ProgressIndicator)
+                .map(|node| node.rect())
+                .collect();
+            assert_eq!(tracks.len(), 3);
+            assert!(tracks[0].bottom() <= tracks[1].top());
+            assert!(tracks[1].bottom() <= tracks[2].top());
+            let job = snapshot.job.as_ref().unwrap();
+            h.get_by_label(&format!(
+                "Job: file 1 of 1 · design {} of {}",
+                job.done, job.total
+            ));
+            let step = snapshot.running.as_ref().unwrap();
+            let line = dutchman_core::progress_words::running_without_name(step);
+            assert!(line.starts_with("Building history:"));
+            assert!(h.query_by_label(&snapshot.running_line()).is_none());
+            assert!(h.get_by_label(&line).rect().top() >= tracks[2].bottom());
+            if let Some(dir) = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS") {
+                std::fs::create_dir_all(&dir).unwrap();
+                h.render()
+                    .unwrap()
+                    .save(PathBuf::from(dir).join(format!("progress-{language}-{mode}.png")))
+                    .unwrap();
+            }
+        }
+    }
 }

@@ -225,6 +225,9 @@ fn option_properties() -> Map<String, Value> {
         "sketches": {"type": "boolean", "default": true, "description": "Keep reference sketches when the preset allows it. Sketches needed by retained history stay."},
         "joints": {"type": "boolean", "default": true, "description": "Keep assembly joints when the preset allows it; false keeps the selected placements before joint solving."},
         "part_positions": {"type": "string", "enum": ["smart", "last-shown", "first-placed"], "default": "smart", "description": "Part positions: Smart, As last shown in the original program, or As first placed."},
+        "board_mask": {"type": "string", "enum": ["conformal", "flat"], "default": "conformal"},
+        "board_variant": {"type": "string", "description": "Named board variant"},
+        "board_bodies": {"type": "string", "enum": ["standard", "file"], "default": "standard", "description": "Circuit board part bodies: realistic standard packages or bodies as drawn in the file. Real STEP models are preserved."},
         "copper": {"type": "string", "enum": ["outer", "all"], "default": "outer", "description": "Circuit boards: copper layers to read. Outer is the top and bottom faces; all adds each inner copper layer (needs an electronics module that supports it, else the outer layers are read and the report says so)."},
         "stored_placements": {"type": "boolean", "default": false, "description": "Place parts where they were first placed, ignoring later moves"},
         "no_memory_check": {"type": "boolean", "default": false, "description": "Run and check history even when estimated peak memory exceeds available memory; also disables Standard's history budget and history-check skipping."},
@@ -643,7 +646,7 @@ fn count(arguments: &Arguments, key: &str) -> Result<Option<NonZeroUsize>, Strin
     }
 }
 
-const OPTIONS: [&str; 22] = [
+const OPTIONS: [&str; 25] = [
     "diagnostics",
     "diagnostics_default",
     "threads",
@@ -654,6 +657,9 @@ const OPTIONS: [&str; 22] = [
     "stored_placements",
     "part_positions",
     "copper",
+    "board_bodies",
+    "board_mask",
+    "board_variant",
     "no_memory_check",
     "to",
     "import_only",
@@ -667,6 +673,15 @@ const OPTIONS: [&str; 22] = [
     "project",
     "search",
 ];
+
+/// The `board_bodies` argument: `standard` (default) or `file`.
+fn board_bodies(arguments: &Arguments) -> Result<dutchman_core::BoardBodies, String> {
+    match arguments.get("board_bodies") {
+        None | Some(Value::Null) => Ok(Default::default()),
+        Some(Value::String(value)) => value.parse(),
+        Some(_) => Err("board_bodies must be standard or file".to_owned()),
+    }
+}
 
 /// The `copper` argument: `outer` (default) or `all`.
 fn copper_layers(arguments: &Arguments) -> Result<dutchman_core::CopperLayers, String> {
@@ -700,6 +715,20 @@ fn part_search(arguments: &Arguments) -> Result<PartSearch, String> {
         project,
         also,
         copper: copper_layers(arguments)?,
+        board_bodies: board_bodies(arguments)?,
+        board_mask: match arguments.get("board_mask") {
+            None => Default::default(),
+            Some(Value::String(value)) => value.parse()?,
+            Some(_) => return Err("board_mask must be conformal or flat".to_owned()),
+        },
+        board_variant: arguments
+            .get("board_variant")
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or("board_variant must be a name")
+            })
+            .transpose()?,
     })
 }
 
@@ -786,6 +815,7 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         no_memory_check: flag(arguments, "no_memory_check", false)?,
         no_verify: !flag(arguments, "verify", true)?,
         write_replay: false,
+        no_link_record: false,
         replace: flag(arguments, "overwrite", false)?,
         no_clobber: false,
         solidcraft,
@@ -797,6 +827,9 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         project: search.project,
         search: search.also,
         copper: search.copper,
+        board_bodies: search.board_bodies,
+        board_mask: search.board_mask,
+        board_variant: search.board_variant.clone(),
         part: None,
     })
 }
@@ -1069,6 +1102,16 @@ mod tests {
                 mode.name()
             );
         }
+        for mode in ["standard", "file"] {
+            let parsed = options(json!({"board_bodies": mode}).as_object().unwrap()).unwrap();
+            assert_eq!(parsed.board_bodies.name(), mode);
+            assert_eq!(parsed.part_search().board_bodies.name(), mode);
+            assert!(parsed
+                .to_args()
+                .windows(2)
+                .any(|p| p[0] == "--board-bodies" && p[1] == mode));
+        }
+        assert!(options(json!({"board_bodies": "box"}).as_object().unwrap()).is_err());
         let all = options(json!({"copper": "all"}).as_object().unwrap()).unwrap();
         assert_eq!(all.copper, dutchman_core::CopperLayers::All);
         assert_eq!(all.part_search().copper, dutchman_core::CopperLayers::All);
@@ -1634,5 +1677,26 @@ mod bundle_tools_tests {
         );
         assert!(response.is_some());
         assert!(!format!("{response:?}").contains("design-name"));
+    }
+}
+
+#[cfg(test)]
+mod board_mask_variant_tests {
+    use super::*;
+    #[test]
+    fn worker_args_include_board_choices() {
+        let opts = options(
+            serde_json::json!({"board_mask":"flat","board_variant":"Assembly A"})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap();
+        let args = opts.to_args();
+        assert!(args
+            .windows(2)
+            .any(|p| p[0] == "--board-mask" && p[1] == "flat"));
+        assert!(args
+            .windows(2)
+            .any(|p| p[0] == "--board-variant" && p[1] == "Assembly A"));
     }
 }

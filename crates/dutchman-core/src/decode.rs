@@ -331,6 +331,7 @@ pub(crate) fn onshape_step(
             .map(|name| name.to_string_lossy().into_owned()),
         assembly: None,
         source_step: None,
+        configuration_geometry: Default::default(),
         merge_bodies: false,
     })
 }
@@ -574,6 +575,11 @@ fn decode_unguarded(
         planning.check_time()?;
     }
     drop_removed_bodies(&mut ir, report);
+    let configuration_geometry = if format == Format::SolidWorksPart {
+        retain_configuration_geometry(&ir)
+    } else {
+        Default::default()
+    };
     drop_inactive_configuration_bodies(&mut ir, report);
     crate::design_history::project(&mut ir, report);
 
@@ -588,6 +594,7 @@ fn decode_unguarded(
         source_step: (format == Format::Step)
             .then(|| String::from_utf8(bytes.to_vec()).ok())
             .flatten(),
+        configuration_geometry,
         merge_bodies: false,
     };
     if let Some(sink) = progress.and_then(|p| p.members.as_ref()) {
@@ -856,6 +863,7 @@ pub fn repro_members(
                         source_file: Some(member.id().into()),
                         assembly: None,
                         source_step: None,
+                        configuration_geometry: Default::default(),
                         merge_bodies: false,
                     })
                 }
@@ -1084,6 +1092,46 @@ fn drop_removed_bodies(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) {
     }
 }
 
+/// Capture only memberships that CADIR resolves; unknown membership is never guessed.
+pub(crate) fn retain_configuration_geometry(
+    ir: &cadmpeg_ir::CadIr,
+) -> std::collections::BTreeMap<String, std::sync::Arc<cadmpeg_ir::CadIr>> {
+    let mut source = None;
+    ir.model
+        .configurations
+        .iter()
+        .filter_map(|configuration| {
+            let name = configuration.name.as_ref()?;
+            configuration.bodies.as_ref()?;
+            if ir
+                .model
+                .configurations
+                .iter()
+                .filter(|other| other.name.as_ref() == Some(name))
+                .count()
+                != 1
+            {
+                return None;
+            }
+            Some((
+                name.clone(),
+                std::sync::Arc::clone(source.get_or_insert_with(|| {
+                    let mut snapshot = ir.clone();
+                    snapshot.model.tessellations = Vec::new();
+                    snapshot.model.appearance_bindings.retain(|binding| {
+                        !matches!(
+                            binding.target.entity,
+                            cadmpeg_ir::appearance::AppearanceTarget::Tessellation(_)
+                                | cadmpeg_ir::appearance::AppearanceTarget::TriangleGroup { .. }
+                        )
+                    });
+                    std::sync::Arc::new(snapshot)
+                })),
+            ))
+        })
+        .collect()
+}
+
 /// Leaves out bodies known only to inactive configurations. Only one active configuration
 /// with resolved bodies can say which to keep; a body no configuration lists stays because
 /// unknown membership does not mean absence from the saved configuration.
@@ -1136,7 +1184,7 @@ fn drop_inactive_configuration_bodies(ir: &mut cadmpeg_ir::CadIr, report: &mut R
     }
 }
 
-fn geometry_only(ir: &mut cadmpeg_ir::CadIr) {
+pub(crate) fn geometry_only(ir: &mut cadmpeg_ir::CadIr) {
     ir.design = Default::default();
     ir.process = Default::default();
     let mut source = std::mem::take(&mut ir.model);
@@ -1926,6 +1974,24 @@ mod tests {
             );
         }
         ir
+    }
+
+    #[test]
+    fn resolved_configuration_geometry_survives_active_filtering() {
+        let mut ir = configuration_bodies();
+        let retained = retain_configuration_geometry(&ir);
+        drop_inactive_configuration_bodies(&mut ir, &mut Report::default());
+        assert_eq!(ir.geometry.bodies.len(), 1);
+        assert_eq!(
+            retained["Short"].geometry.bodies[0].id.as_str(),
+            "test:model:body#A"
+        );
+        assert_eq!(
+            retained["Tall"].geometry.bodies[1].id.as_str(),
+            "test:model:body#B"
+        );
+        ir.model.configurations[1].bodies = None;
+        assert!(!retain_configuration_geometry(&ir).contains_key("Tall"));
     }
 
     #[test]

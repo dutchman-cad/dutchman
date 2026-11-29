@@ -195,8 +195,29 @@ fn body_check(want: &Measured, got: &Measured, source: &Value, written: &Value) 
         Some(Value::Object(counts))
     };
     let analytic_check = match analytic(source).zip(analytic(written)) {
-        Some((a, b)) => json!({"status": if a == b {"pass"} else {"fail"},
-            "source":a, "written":b}),
+        Some((a, b)) => {
+            // A source B-spline may describe an analytic surface. Recognition on
+            // replay can increase analytic counts, but must not erase explicitly
+            // analytic source faces (in particular small cylindrical holes).
+            let source_freeform = source
+                .pointer("/face_types/other")
+                .and_then(Value::as_u64)
+                .is_some_and(|n| n > 0);
+            let matches = if source_freeform {
+                ["plane", "cylinder", "cone", "sphere"]
+                    .into_iter()
+                    .all(|kind| {
+                        a.get(kind)
+                            .and_then(Value::as_u64)
+                            .zip(b.get(kind).and_then(Value::as_u64))
+                            .is_some_and(|(source, written)| written >= source)
+                    })
+            } else {
+                a == b
+            };
+            json!({"status": if matches {"pass"} else {"fail"},
+                "source":a, "written":b})
+        }
         None => skipped("Source or replay analytic surface-kind counts are unavailable"),
     };
     checks.insert("analytic_faces".to_owned(), analytic_check);
@@ -727,6 +748,7 @@ mod tests {
             name: "Cube".to_owned(),
             source_file: None,
             source_step: None,
+            configuration_geometry: Default::default(),
             merge_bodies: false,
             assembly: None,
         }
@@ -1080,6 +1102,25 @@ mod tests {
         assert_eq!(status(&geometry, "merged_faces"), "not_checked");
         assert_eq!(status(&geometry, "analytic_faces"), "not_checked");
         assert!(!failed(&geometry));
+    }
+
+    #[test]
+    fn source_splines_can_replay_as_analytic_faces() {
+        for kind in ["plane", "cylinder"] {
+            let mut source = cube();
+            source["bodies"][0]["face_types"] = json!({"plane":2,"other":4});
+            let mut written = source.clone();
+            written["bodies"][0]["face_types"] = json!({"plane":2, kind:4});
+            if kind == "plane" {
+                written["bodies"][0]["face_types"] = json!({"plane":6});
+            }
+            let geometry = measurements(&parse(&source).unwrap(), &parse(&written).unwrap());
+            assert_eq!(status(&geometry, "analytic_faces"), "pass");
+            assert!(!failed(&geometry));
+            // Recognition is directional: an analytic source still requires equality.
+            let geometry = measurements(&parse(&written).unwrap(), &parse(&source).unwrap());
+            assert_eq!(status(&geometry, "analytic_faces"), "fail");
+        }
     }
 
     #[test]

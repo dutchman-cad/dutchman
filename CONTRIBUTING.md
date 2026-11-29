@@ -251,7 +251,8 @@ artifact has lost its executable bit, so `chmod +x` the programs.
 3. Update the docs it affects: [docs/guide.md](docs/guide.md) for commands and messages,
    [docs/mcp.md](docs/mcp.md) for the MCP tools, [docs/json.md](docs/json.md) for report
    fields, the format pages, and [skills/](skills/) when a tool or message the skill
-   describes changes.
+   describes changes. Desktop app text that is in the catalogs changes there; see
+   [docs/translations.md](docs/translations.md).
 4. Add a [changelog.d/](changelog.d/) fragment for the change; do not edit `CHANGELOG.md`.
    Run `python3 scripts/changelog.py check` and `python3 scripts/changelog.py preview`.
 5. Open the pull request against `main` and make sure CI passes.
@@ -279,6 +280,12 @@ A few things reviewers ask about most:
 - **Land what works.** If your change needs an unmerged cadmpeg change, keep it as a draft until
   cadmpeg merges it and Dutchman's pin includes it, then switch everything on in one pull
   request. No commented-out code, ignored tests, or docs announcing what the build can't do yet.
+- **Big features land in small pieces on `main`.** Don't keep a feature on a long-lived branch: it
+  drifts from `main` and gets harder to merge each day. Land it as a series of small pull requests
+  behind a setting that is off by default and absent from the docs and the app's visible settings
+  until the feature is finished. The pull request that turns it on is the one that meets the
+  feature's "Done means" list, and it adds the docs and changelog fragment. A branch with unmerged
+  work older than 7 days is a problem to act on: land a piece of it, or close it.
 - **Measure numbers that drive decisions**, such as the memory and time estimates in
   `crates/dutchman/src/choices.rs`, and put the measurements in the pull request.
 - **Changelog fragments are for users:** one to three short bullets on what they get. Detail

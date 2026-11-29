@@ -166,6 +166,17 @@ show the same information, with a determinate bar when the design total is known
 attempts can repeat and do not establish a unique design completion count. MCP and web conversions return only their final reports; no
 progress stream is available.
 
+Resolved assembly progress adds nullable `job` (design and weighted work counts) and
+`assembly` (local name and part counts) objects to `dutchman.progress/1`. Keep names
+private, like the existing running-part name. Unknown fields from older workers
+remain absent or null; do not infer completion from designs read.
+Desktop cards show separate job, current assembly, and current feature bars when
+the plan is known. The label separates input files (the footer's unit) from planned
+designs: "Job: file 1 of 1 · design 2 of 5", even with one input file.
+Under the Part bar the step omits the repeated part name, e.g. "Building history: 0 s";
+single-part cards and CLI steps keep their named wording. The job bar weights planned source features, falling back to one
+unit per design; CLI text puts job and assembly counts before the running step.
+
 Sketch point-to-line dimensions and parallel-line spacing retain their parameter expressions;
 point-on-curve coincidences also carry across. For a size edit, check the editable body's
 bbox or volume separately from the final imported shape. Cosmetic metric thread annotations
@@ -374,8 +385,11 @@ For anything else, don't try workarounds such as renaming the file. Tell the use
   refusal; do not invite the user to make IGES test files.
 - **SolidWorks assemblies (`.sldasm`)** convert placed parts and sub-assemblies. Keep part
   files beside the assembly, or use `project` / `search` (`--project` / `--search`). Missing
-  and unreadable occurrences are left out and reported. Unavailable referenced configurations
-  fall back to the saved active configuration with a Degraded loss. Suppressed and mirrored
+  and unreadable occurrences are left out and reported. Resolved configuration body memberships
+  select each occurrence’s geometry as separate components. Alternate states omit history with
+  an explanatory note until configuration overrides are supported by the writer. Unavailable referenced configurations
+  fall back to the saved active configuration with a Degraded loss per occurrence, naming
+  the requested configuration and the saved configuration when its identity is known. Suppressed and mirrored
   components follow cadmpeg's loss notes.
 - **Creo**: only the features cadmpeg resolves to a solid are read. When none do, the
   conversion fails with "no geometry could be read"; suggest exporting STEP from Creo and
@@ -657,7 +671,9 @@ edges differently across SolidCraft releases while preserving the faces and shap
 Face counts merge adjacent pieces of one surface and periodic seams. Bodies with
 free-form or mesh surfaces skip merged totals, since equivalent pieces can have different
 surface records. Available analytic surface-kind counts (`analytic_faces`) must still
-match for planes, cylinders, cones and spheres; mesh bodies skip that check too. A mismatch
+match for planes, cylinders, cones and spheres. For sources with free-form faces,
+explicit analytic counts are minimums, allowing source B-splines to replay as analytic
+surfaces. Mesh bodies skip that check too. A mismatch
 retains the imported final shape, even when volume and area pass. Raw kernel counts remain
 informational.
 
@@ -1336,7 +1352,8 @@ Library planning outcomes used by preflight keep empty output ids with
 
 ### Y-up orientation
 
-A design is stood up by default when its source states Y-up; `--keep-axes` never
+A design is stood up by default when its source states Y-up, or when a SolidWorks
+part or assembly has no recorded axis and uses its Y-up convention; `--keep-axes` never
 rotates. Use `--stand-up` with `convert` or `convert-all` to always rotate a design +90°
 about +X, so its +Y axis becomes SolidCraft's +Z axis. For MCP `convert` and
 `convert_all`, use `stand_up: true` or `no_stand_up: true`; the two options
@@ -1420,3 +1437,22 @@ folder, with relative input path, output path, outcome, and first reason per
 file. Markdown totals beneath the heading keep all four outcome categories,
 including zeros; CSV contains only the header and one row per file. These local
 summaries contain names and paths; review before sharing.
+
+For circuit boards, `--board-bodies standard|file` (MCP `board_bodies`) selects realistic standard packages (default) or drawn bodies. Real STEP models stay in either mode, and missing bodies get standard packages. The app offers Part bodies under Advanced › Circuit boards. Check the report for a fallback note with older modules.
+
+Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`) selects a solder mask that follows copper (default), or a flat sheet. Advanced › Circuit boards offers Solder mask when the module advertises it. Older modules use their default if the option is rejected.
+
+After conversion, available variants appear on the result card. Choose Convert a variant… to convert one, or pass `--board-variant NAME` (MCP `board_variant`). The module must advertise variant support or list the selected name in its manifest. Reports add optional `board_mask` and `board_variant` strings naming the modes used, and `board_variants`, an array of available names.
+
+Circuit board results say **Converted** in green and describe the layers and part count listed by the electronics module. They do not offer **Add matching STEP** or a feature-history warning.
+### SolidWorks orientation behavior change
+
+SolidWorks parts and assemblies with no recorded up axis now use the format's Y-up
+convention: SolidCraft output rotates +90 degrees about +X, taking +Y to +Z.
+A recorded source axis takes precedence when available from cadmpeg. Use
+`--keep-axes` (alias `--no-stand-up`), or MCP `no_stand_up: true`, to preserve
+source coordinates; `--stand-up` / MCP `stand_up: true` forces rotation.
+The report uses `up_axis.found: "y"` and `up_axis.origin: "format_convention"`
+for this fallback. This adds an origin value within the existing JSON schema;
+`mode` and `applied` retain their existing meanings. Inventor defaults are unchanged:
+the available fixtures do not establish an up direction.

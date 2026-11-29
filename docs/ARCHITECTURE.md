@@ -456,8 +456,17 @@ may differ in volume by both their areas times that chord, and never less than 1
 volume is allowed; areas must agree within 1e-3. A mismatch retains the editable
 timeline, then a Remove of its bodies and the original final shape as one Import
 (`partial_history`, verification `partial`). A replay error that identifies a feature shortens the prefix before that
-feature; a final volume or area difference alone cannot identify a bad step, so the
-mapped timeline stays available for correction. Retained features are replayed
+feature. When a retained prefix fails its body comparison and source checkpoints exist,
+replay checkpoints in order with the stored-body comparison's tolerances. A checkpoint
+passes only on a positive match: every replayed body has a measured center and box, and each
+stored center has its own replayed body within tolerance (extra replayed bodies are allowed,
+as the source's list can leave bodies out). Keep the verified prefix and stop before the first
+differing feature, with “body differs from the source after this feature”. Missing
+checkpoints, an unverified replay or a replayed body without a center or box stop
+conservatively, with `history/checkpoint-unverified`.
+The shortened prefix still passes the final-shape guard: matching stored centers alone
+cannot prove that the correct sketch region was chosen. Without checkpoints, retain
+the existing geometry-difference fallback. Retained features are replayed
 separately from the original, without claiming that the unfinished result matches the
 source. If no editable prefix remains, the design falls back to the import with
 reference sketches. When no CLI is found (`--solidcraft PATH`, else `$SOLIDCRAFT_CLI`,
@@ -703,3 +712,14 @@ verification reference. Writers consume neutral references without reading REST 
 against SolidCraft's `craft:plugin` importer interface (no WASI). Its single ABI adapter
 streams host file capabilities into `dutchman_core::source`, then uses the normal SolidCraft
 writer. See [plugin architecture, contract and sandbox constraints](plugin.md).
+
+## Internal Sync rollout
+
+Sync is being landed in small slices. The single rollout reader is
+`dutchman::features::Settings::load()`: `sync` is false unless
+`DUTCHMAN_FEATURE_SYNC=1`. Keep this internal setting out of visible settings
+and help until acceptance. With it off, conversion neither snapshots sources
+for Sync nor writes link records or adds link report fields. With it on, the
+shared conversion path records source identity before conversion; isolated
+workers suppress their own records so the parent records the original input.
+See `SYNC-LANDING.md` for the sequence and acceptance requirements.

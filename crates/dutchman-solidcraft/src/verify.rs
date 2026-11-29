@@ -451,6 +451,8 @@ pub enum VersionGate {
     BlendListedEdges,
     /// Extrude From and To Object on a flat face at a slant to the sketch.
     SlantedFaceExtent,
+    /// To Object on a whole cylindrical terminal face.
+    CylindricalTerminalFace,
     /// Removals of whole bodies (`remove`).
     RemoveBody,
     /// Earlier body snapshots used by editable history.
@@ -484,6 +486,7 @@ impl VersionGate {
             Self::HoleThreadDepth => SolidCraftVersion::V0_40_0,
             Self::HoleThreadClass => SolidCraftVersion::V0_43_0,
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
+            Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
             Self::RemoveBody => SolidCraftVersion::V0_40_0,
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
@@ -562,6 +565,7 @@ pub struct SolidCraftVersion([u64; 3]);
 
 impl SolidCraftVersion {
     /// First release with inch Unified (UNC, UNF) thread designations.
+    pub const V0_51_2: Self = Self([0, 51, 2]);
     pub const V0_50_0: Self = Self([0, 50, 0]);
 
     /// Release used to prove profiles from resolved sketch features.
@@ -1511,6 +1515,25 @@ pub(crate) fn bodies_differ(
         free.remove(nearest.0);
     }
     None
+}
+
+/// Whether the replay positively matches the bodies the source stores at the same point: the
+/// source stores some, every replayed body has a measured center and size, and each stored
+/// center has its own replayed body within the stored-body tolerance. As in [`bodies_differ`],
+/// more replayed bodies than the source lists are no difference (its list can leave bodies
+/// out). Unlike it, a replayed body it cannot measure is no match. It compares centers within
+/// tolerances, not shapes.
+pub(crate) fn bodies_match(stored: Option<&[StoredBody]>, replayed: Option<&[Placed]>) -> bool {
+    match (stored, replayed) {
+        (Some(stored), Some(replayed)) => {
+            !stored.is_empty()
+                && replayed
+                    .iter()
+                    .all(|body| body.center.is_some() && body.size.is_some())
+                && bodies_differ(Some(stored), Some(replayed)).is_none()
+        }
+        _ => false,
+    }
 }
 
 /// What is wrong with a design's body `volumes` in SolidCraft, for a design with
@@ -2754,6 +2777,18 @@ mod tests {
             size: None,
         };
         assert_eq!(bodies_differ(Some(&one), Some(&[unknown])), None);
+        // Unmeasured or extra bodies are no difference, but they are no match either.
+        let there = Placed {
+            center: Some([0.0, 12.2, 1.5]),
+            size: Some(30.0),
+        };
+        assert!(bodies_match(Some(&one), Some(&[there])));
+        assert!(!bodies_match(Some(&one), Some(&[unknown])));
+        // Extra replayed bodies are allowed, as the source's list can leave bodies out.
+        assert!(bodies_match(Some(&one), Some(&[there, there])));
+        assert!(!bodies_match(Some(&one), Some(&[piece])));
+        assert!(!bodies_match(Some(&one), None));
+        assert!(!bodies_match(Some(&[]), Some(&[])));
     }
 
     #[test]

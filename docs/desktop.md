@@ -682,3 +682,8 @@ pinned release, rather than an untested newer release.
 Convert remains available after a batch so you can repeat a run, including replacing
 outputs as described under Project inputs. On macOS, Show in folder uses `open -R` to
 select the output in Finder without sending AppleScript Automation commands.
+On macOS, the replaced file goes to the Trash without asking for Finder access.
+If moving it to the Trash fails, or `DUTCHMAN_NO_TRASH` is set, it stays beside
+the new file as `name.replaced-<time>.sc`.
+
+Circuit board results say **Converted** in green and describe the layers and part count listed by the electronics module. They do not offer **Add matching STEP** or a feature-history warning.

@@ -1704,6 +1704,7 @@ dependencies = [
  "httpdate",
  "keyring",
  "log",
+ "objc2-foundation 0.3.2",
  "ring",
  "rpassword",
  "rustix 1.1.6",
