@@ -5052,7 +5052,8 @@ mod paste_inputs {
             },
         });
         h.step();
-        paste(&mut h, &LINK.replace("cad.onshape.com", "acme.onshape.com"));
+        // The window's saved keys are for cad.onshape.com, so a link on that host enables Open.
+        paste(&mut h, LINK);
         h.run_steps(3);
         assert!(!h.get_by_label("Open").accesskit_node().is_disabled());
     }

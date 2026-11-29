@@ -189,7 +189,7 @@ impl DocumentUrl {
 
     pub fn parse(input: &str, version: Option<&str>) -> Result<Self> {
         let fail = || {
-            Error::new(ErrorKind::Url, "Use an Onshape document link: https://cad.onshape.com/documents/… or your company's https://<company>.onshape.com/documents/…, with /w/<workspace>/e/<element> or /v/<version>/e/<element>.")
+            Error::new(ErrorKind::Url, "This isn't an Onshape document link.\nUse https://cad.onshape.com/documents/… or your company's https://<company>.onshape.com/documents/…, with /w/<workspace>/e/<element> or /v/<version>/e/<element>.")
         };
         let url = url::Url::parse(input).map_err(|_| fail())?;
         // URL parsing normalizes explicit :443 away, so inspect the authority too.
