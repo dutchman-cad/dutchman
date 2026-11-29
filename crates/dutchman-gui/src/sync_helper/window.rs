@@ -344,6 +344,7 @@ impl Window {
 impl eframe::App for Window {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.state = sync_state::read_from(&self.state_file);
+        theme::apply_shared(ctx, &self.state);
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
         egui::CentralPanel::default().show(ctx, |ui| {
             if !self.adding {
@@ -601,6 +602,15 @@ mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 let file = dir.path().join(sync_state::FILE_NAME);
                 status_fixture(&file);
+                sync_state::update_at(&file, |state| {
+                    state.theme = if theme == egui::ThemePreference::Light {
+                        "light"
+                    } else {
+                        "dark"
+                    }
+                    .into();
+                })
+                .unwrap();
                 let mut harness = egui_kittest::Harness::builder()
                     .with_size(egui::vec2(720.0, 520.0))
                     .build_eframe(move |cc| {
@@ -615,7 +625,6 @@ mod tests {
                         }
                         window
                     });
-                harness.ctx.set_theme(theme);
                 harness.run_steps(8);
                 let rendered = harness.render().unwrap();
                 let mut canvas =

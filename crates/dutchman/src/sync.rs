@@ -630,8 +630,6 @@ struct Seen {
     broken: Option<Option<Stamp>>,
     /// Whether the source is reported missing.
     missing: bool,
-    /// Whether a line has been written for this design.
-    announced: bool,
     /// Whether the source changed and was left alone because auto-update was off.
     held: bool,
 }
@@ -798,10 +796,9 @@ fn watch_folder(
             // makes it differ, and so settles and converts again.
             state.handled = Some((current, stamp(&record)));
             ok &= outcome.event != Event::Failed;
-            if outcome.event != Event::Unchanged || !state.announced {
-                sink.event(&record, started, &outcome)?;
-            }
-            state.announced = true;
+            // The handled stamp suppresses repeats. Publish every newly checked state,
+            // including a repaired source matching its last successful conversion.
+            sink.event(&record, started, &outcome)?;
         }
         sink.scanned();
         first_scan = false;

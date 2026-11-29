@@ -142,7 +142,13 @@ fn converting_again_rewrites_its_own_record_without_numbering() {
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
-    assert_eq!(files.len(), 2, "unexpected output files: {files:?}");
+    // Headless systems may keep the replaced design beside the output when no trash
+    // service is available. That safety copy is not a numbered conversion output.
+    let outputs: Vec<_> = files
+        .iter()
+        .filter(|name| !name.to_string_lossy().starts_with("part.replaced-"))
+        .collect();
+    assert_eq!(outputs.len(), 2, "unexpected output files: {files:?}");
 }
 
 #[test]

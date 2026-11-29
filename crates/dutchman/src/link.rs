@@ -193,17 +193,14 @@ pub fn record(
 
 /// The options that change what is written, and the folders part files are searched in (named
 /// like the source: relative to `folder`, else absolute), so a later run can convert the same way.
-fn options_json(options: &ConvertOptions, report: &Value, folder: &Path) -> Result<Value, String> {
+fn options_json(options: &ConvertOptions, _report: &Value, folder: &Path) -> Result<Value, String> {
     let choices = options.choices();
-    let target = options.solidcraft_version.map_or_else(
-        || {
-            report
-                .pointer("/solidcraft/target")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        },
-        |version| Some(version.to_string()),
-    );
+    let target = options
+        .solidcraft_version
+        .unwrap_or_else(|| {
+            dutchman_solidcraft::SolidCraftVersion::detected(&options.verification())
+        })
+        .to_string();
     let project = options
         .project
         .as_deref()
@@ -273,10 +270,15 @@ pub fn options_from_record(record: &Value, folder: &Path) -> Result<ConvertOptio
         None => {}
     }
     if let Some(version) = text("solidcraft_version") {
-        options.solidcraft_version =
-            Some(version.parse().map_err(|err| {
-                format!("bad SolidCraft version {version:?} in the record: {err}")
-            })?);
+        options.solidcraft_version = Some(
+            if version.split('.').count() == 2 {
+                format!("{version}.0")
+            } else {
+                version.to_owned()
+            }
+            .parse()
+            .map_err(|err| format!("bad SolidCraft version {version:?} in the record: {err}"))?,
+        );
     }
     let folder_path = |name: &str| {
         let path = Path::new(name);

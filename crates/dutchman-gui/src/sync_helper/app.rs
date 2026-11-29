@@ -94,6 +94,7 @@ impl Shell for TrayShell {
     }
 
     fn finished(&mut self) {
+        close_window(&mut self.window);
         self.control.exit();
     }
 }
@@ -149,4 +150,23 @@ pub fn run_tray(background: bool) -> Result<(), String> {
     });
     drop(guard);
     result
+}
+
+fn close_window(window: &mut Option<Child>) {
+    if let Some(mut child) = window.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    #[test]
+    fn quitting_reaps_the_window_child() {
+        let child = Command::new("sleep").arg("60").spawn().unwrap();
+        let mut window = Some(child);
+        close_window(&mut window);
+        assert!(window.is_none());
+    }
 }
