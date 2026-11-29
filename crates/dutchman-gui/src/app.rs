@@ -555,7 +555,7 @@ impl App {
             downloads: Vec::new(),
             download_root: None,
             doctor: None,
-            onshape: crate::onshape::Panel::new(&cc.egui_ctx),
+            onshape: crate::onshape::Panel::new(&cc.egui_ctx).restore_settings(stored.as_ref()),
             fusion_export: crate::fusion_export::Panel::new(),
             intake: crate::paste::Inbox::new(),
             output_picker: Box::new(|sender, ctx| worker::pick(Pick::Output, sender, ctx)),
@@ -861,7 +861,6 @@ impl App {
         if self.running()
             || self.intake.prompt.is_some()
             || self.intake.approval.is_some()
-            || self.intake.step_prompt.is_some()
             || self.intake.choosing_output.is_some()
             || self.updater.blocks_conversions()
         {
@@ -877,19 +876,13 @@ impl App {
     }
 
     fn open_source(&mut self, source: crate::paste::Source, ctx: &egui::Context) {
+        self.intake.assembly_step = self.onshape.assembly_step;
         if self.out_dir.is_none() {
             // Local inputs already supply their normal default. Online inputs have no
             // source folder, so use the existing output picker before starting work.
             self.intake.choosing_output = Some(source);
             (self.output_picker)(self.sender.clone(), ctx.clone());
             return;
-        }
-        if let crate::paste::Source::Onshape(link) = &source {
-            if !self.intake.step_confirmed && !self.intake.continuing {
-                self.intake.assembly_step = false;
-                self.intake.step_prompt = Some(link.clone());
-                return;
-            }
         }
         let (name, caption) = match &source {
             crate::paste::Source::Onshape(link) => {
@@ -1000,7 +993,6 @@ impl App {
                 }
                 Message::Finished(result) => {
                     self.intake.active = false;
-                    self.intake.step_confirmed = false;
                     let row = self.intake.row.take();
                     match result {
                         Ok((path, folder)) => {
@@ -1042,53 +1034,6 @@ impl App {
             }
         }
         self.next_link(ctx);
-    }
-
-    /// Choose the optional assembly attachment before spending fetch calls.
-    fn assembly_step_window(&mut self, ctx: &egui::Context) {
-        let Some(link) = self.intake.step_prompt.clone() else {
-            return;
-        };
-        let mut go = false;
-        let mut cancel = false;
-        egui::Window::new(crate::i18n::text(
-            self.onshape_locale,
-            crate::i18n::Text::OnshapeFetchTitle,
-        ))
-        .collapsible(false)
-        .resizable(false)
-        .show(ctx, |ui| {
-            ui.checkbox(
-                &mut self.intake.assembly_step,
-                crate::i18n::text(self.onshape_locale, crate::i18n::Text::OnshapeAssemblyStep),
-            )
-            .on_hover_text(crate::i18n::text(
-                self.onshape_locale,
-                crate::i18n::Text::OnshapeAssemblyStepHelp,
-            ));
-            ui.horizontal(|ui| {
-                go = ui
-                    .button(crate::i18n::text(
-                        self.onshape_locale,
-                        crate::i18n::Text::OnshapeFetch,
-                    ))
-                    .clicked();
-                cancel = ui
-                    .button(crate::i18n::text(
-                        self.onshape_locale,
-                        crate::i18n::Text::OnshapeFetchCancel,
-                    ))
-                    .clicked();
-            });
-        });
-        if cancel {
-            self.intake.step_prompt = None;
-        }
-        if go {
-            self.intake.step_prompt = None;
-            self.intake.step_confirmed = true;
-            self.open_source(crate::paste::Source::Onshape(link), ctx);
-        }
     }
 
     /// Asks before a fetch spends a share of the account's yearly Onshape API calls.
@@ -2464,7 +2409,6 @@ impl App {
             self.convert_export_folder(folder, ctx);
         }
         self.download_window(ctx);
-        self.assembly_step_window(ctx);
         self.approval_window(ctx);
         let can_restart =
             !self.running() && (!self.updater.windows_package() || self.diagnosis.is_none());
@@ -4297,6 +4241,10 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         let mut settings = saved_choices(&self.options, self.custom);
         if let Some(object) = settings.as_object_mut() {
+            object.insert(
+                "onshape_assembly_step".into(),
+                serde_json::json!(self.onshape.assembly_step),
+            );
             object.insert("report_ids".into(), serde_json::json!(self.consent.ids));
             object.insert("update".into(), self.updater.saved());
             object.insert("report_policy".into(), self.report_policy.saved());
@@ -6995,6 +6943,62 @@ mod tests {
     }
 
     #[test]
+    fn onshape_assembly_preference_persists_and_reaches_fetch_options() {
+        use egui_kittest::kittest::Queryable;
+        #[derive(Default)]
+        struct Storage(std::collections::HashMap<String, String>);
+        impl eframe::Storage for Storage {
+            fn get_string(&self, key: &str) -> Option<String> {
+                self.0.get(key).cloned()
+            }
+            fn set_string(&mut self, key: &str, value: String) {
+                self.0.insert(key.into(), value);
+            }
+            fn flush(&mut self) {}
+        }
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| {
+                let mut app = App::new(cc);
+                app.preview_onshape(Some("Test designer"));
+                app.onshape.open = true;
+                app.set_output_picker_for_test(|_, _| {});
+                app
+            });
+        h.run_steps(8);
+        assert!(!h.state().onshape.assembly_step);
+        h.get_by_label(crate::i18n::text(
+            crate::i18n::Locale::En,
+            crate::i18n::Text::OnshapeAssemblyStep,
+        ))
+        .click_accesskit();
+        h.run_steps(3);
+        assert!(h.state().onshape.assembly_step);
+        let mut storage = Storage::default();
+        eframe::App::save(h.state_mut(), &mut storage);
+        let stored: Value =
+            serde_json::from_str(&eframe::Storage::get_string(&storage, SETTINGS_KEY).unwrap())
+                .unwrap();
+        let restored = crate::onshape::Panel::new(&h.ctx).restore_settings(Some(&stored));
+        assert!(restored.assembly_step);
+        h.state_mut().onshape = restored;
+        let link = "https://cad.onshape.com/documents/111111111111111111111111/v/222222222222222222222222/e/333333333333333333333333";
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .open_source(crate::paste::Source::Onshape(link.into()), &ctx);
+        let options = crate::onshape::step_fetch_options(
+            link.into(),
+            std::path::Path::new("/tmp/demo"),
+            None,
+            None,
+            h.state().intake.assembly_step,
+        )
+        .unwrap();
+        assert!(options.assembly_step);
+        assert!(h.state().intake.choosing_output.is_some());
+    }
+
+    #[test]
     fn onshape_step_screenshots() {
         use egui_kittest::kittest::Queryable;
         use std::io::Write;
@@ -7040,20 +7044,27 @@ mod tests {
                 locale,
                 crate::i18n::Text::OnshapeSaveStep,
             ));
-            h.render()
-                .unwrap()
-                .save(dir.join(format!("onshape-save-step-{tag}.png")))
-                .unwrap();
+            if std::env::var_os("DUTCHMAN_GUI_OPTION_ONLY").is_none() {
+                h.render()
+                    .unwrap()
+                    .save(dir.join(format!("onshape-save-step-{tag}.png")))
+                    .unwrap();
+            }
             assert!(h.query_by_label("Add matching STEP").is_none());
             assert!(h.query_by_label("→ ").is_none());
-            h.get_by_label(REPORT_THIS_FILE).click_accesskit();
-            h.run_steps(8);
-            assert!(h.query_by_label(present::SEND_STEP_TITLE).is_none());
-            h.render()
-                .unwrap()
-                .save(dir.join(format!("onshape-captured-step-{tag}.png")))
-                .unwrap();
-            h.state_mut().intake.step_prompt = Some("synthetic assembly link".into());
+            if std::env::var_os("DUTCHMAN_GUI_OPTION_ONLY").is_none() {
+                h.get_by_label(REPORT_THIS_FILE).click_accesskit();
+                h.run_steps(8);
+                assert!(h.query_by_label(present::SEND_STEP_TITLE).is_none());
+                h.render()
+                    .unwrap()
+                    .save(dir.join(format!("onshape-captured-step-{tag}.png")))
+                    .unwrap();
+            }
+            h.state_mut().preview_onshape(Some("Test designer"));
+            h.state_mut().onshape.open = true;
+            h.state_mut().onshape.locale = locale;
+            h.state_mut().onshape.link = "https://cad.onshape.com/documents/111111111111111111111111/v/222222222222222222222222/e/333333333333333333333333".into();
             h.run_steps(8);
             h.get_by_label(crate::i18n::text(
                 locale,

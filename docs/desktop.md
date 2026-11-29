@@ -683,9 +683,11 @@ Onshape result cards also offer **Save STEP** beside **Show bundle**. This saves
 STEP already captured in the bundle without contacting Onshape. The dialog starts
 beside the bundle and confirms replacement; sketch-only Part Studios have no STEP.
 
-Before fetching an Onshape link, the app offers **Also fetch an assembly STEP
-(uses 2 to 22 more API calls, depending on how long Onshape takes)**, initially off. It applies to assembly links only; its tooltip
-explains extra polling. This STEP stays beside the bundle and is not converted.
+In **Connect Onshape**, below the link field, select **Also fetch an assembly STEP for assembly
+links (uses 2 to 22 more API calls, depending on how long Onshape takes)**, initially off and
+remembered in GUI settings. **Open** starts fetching immediately. The option applies only when
+the fetched document is an assembly; its tooltip explains extra polling. This STEP stays beside
+the bundle and is not converted.
 
 Fetched Onshape sources already stay beside the converted output in this version:
 the GUI also keeps their captured STEP beside the bundle. Existing STEP files are

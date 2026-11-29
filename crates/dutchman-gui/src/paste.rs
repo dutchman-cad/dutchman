@@ -338,8 +338,6 @@ impl dutchman::onshape::FetchProgress for Calls {
 
 pub(crate) struct Inbox {
     pub(crate) assembly_step: bool,
-    pub(crate) step_prompt: Option<String>,
-    pub(crate) step_confirmed: bool,
     pub(crate) sender: std::sync::mpsc::Sender<Message>,
     pub(crate) receiver: std::sync::mpsc::Receiver<Message>,
     pub(crate) transport: std::sync::Arc<dyn Transport>,
@@ -387,8 +385,6 @@ impl Inbox {
             estimate: crate::onshape::estimate_calls,
             approval: None,
             assembly_step: false,
-            step_prompt: None,
-            step_confirmed: false,
             resumable: None,
             stop_remaining: None,
             last_onshape: None,

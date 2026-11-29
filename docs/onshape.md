@@ -603,8 +603,11 @@ disabled with a plain explanation: sketch-only Part Studios have no solid shape;
 assemblies need the optional STEP fetch.
 By default an assembly bundle has no single captured assembly STEP attachment.
 
-For an assembly link, enable **Also fetch an assembly STEP (uses 2 to 22 more API calls, depending on how long Onshape takes)**
-before fetching to capture its placed parts in a single STEP. The option starts off.
+In **Connect Onshape**, enable **Also fetch an assembly STEP for assembly links (uses 2 to 22
+more API calls, depending on how long Onshape takes)** to capture an assembly’s placed parts in
+a single STEP. The checkbox starts off and is remembered in GUI settings. **Open** starts
+fetching immediately; the option only applies when the fetched document is an assembly.
+
 Submission, polling and download consume the yearly allowance; slow translations need
 additional polls. The STEP is kept beside the bundle, remains available through
 **Save STEP**, and is not converted. An optional STEP failure does not prevent bundle

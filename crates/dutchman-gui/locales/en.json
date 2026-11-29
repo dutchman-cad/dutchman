@@ -84,9 +84,6 @@
   "report_consent.discord_updates": "Get updates on Discord",
   "onshape.save_step": "Save STEP",
   "onshape.no_step": "No STEP file was captured. Sketch-only Part Studios have no solid shape. For assemblies, select the assembly STEP option before fetching.",
-  "onshape.assembly_step": "Also fetch an assembly STEP (uses 2 to 22 more API calls, depending on how long Onshape takes)",
-  "onshape.assembly_step_help": "For assembly links only. Submission and download use two calls; up to 20 status polls bring the total to 22. Bundle conversion continues if the STEP cannot be fetched.",
-  "onshape.fetch_title": "Fetch from Onshape",
-  "onshape.fetch": "Fetch",
-  "onshape.fetch_cancel": "Cancel"
+  "onshape.assembly_step": "Also fetch an assembly STEP for assembly links (uses 2 to 22 more API calls, depending on how long Onshape takes)",
+  "onshape.assembly_step_help": "For assembly links only. Submission and download use two calls; up to 20 status polls bring the total to 22. Bundle conversion continues if the STEP cannot be fetched."
 }

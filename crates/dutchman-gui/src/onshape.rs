@@ -17,6 +17,8 @@ enum Message {
 
 pub(crate) struct Panel {
     pub(crate) open: bool,
+    pub(crate) assembly_step: bool,
+    pub(crate) locale: crate::i18n::Locale,
     connected: bool,
     bearer: bool,
     pub(crate) bearer_token_file: Option<std::path::PathBuf>,
@@ -35,10 +37,20 @@ pub(crate) struct Panel {
 }
 
 impl Panel {
+    pub(crate) fn restore_settings(mut self, settings: Option<&serde_json::Value>) -> Self {
+        self.assembly_step = settings
+            .and_then(|value| value.get("onshape_assembly_step"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        self
+    }
+
     pub(crate) fn new(ctx: &egui::Context) -> Self {
         let (sender, receiver) = channel();
         let mut panel = Self {
             open: false,
+            assembly_step: false,
+            locale: crate::i18n::Locale::default(),
             connected: false,
             bearer: false,
             bearer_token_file: None,
@@ -294,6 +306,8 @@ impl Panel {
                         "Paste your Onshape Part Studio link",
                         focus,
                         can_open && !self.busy,
+                        &mut self.assembly_step,
+                        self.locale,
                     ) {
                         link = Some(std::mem::take(&mut self.link));
                     }
@@ -377,6 +391,8 @@ pub(crate) fn link_ui(
     label: &str,
     focus: bool,
     enabled: bool,
+    assembly_step: &mut bool,
+    locale: crate::i18n::Locale,
 ) -> bool {
     let label = ui.label(label);
     let field = ui
@@ -389,6 +405,14 @@ pub(crate) fn link_ui(
     if focus {
         field.request_focus();
     }
+    ui.checkbox(
+        assembly_step,
+        crate::i18n::text(locale, crate::i18n::Text::OnshapeAssemblyStep),
+    )
+    .on_hover_text(crate::i18n::text(
+        locale,
+        crate::i18n::Text::OnshapeAssemblyStepHelp,
+    ));
     ui.add_enabled(enabled && looks_like_link(link), egui::Button::new("Open"))
         .clicked()
         || (enabled
@@ -532,6 +556,28 @@ pub(crate) fn fetch_with_budget(
     fetch_with_step(link, folder, bearer_token_file, max_calls, progress, false)
 }
 
+pub(crate) fn step_fetch_options(
+    link: String,
+    folder: &std::path::Path,
+    bearer_token_file: Option<std::path::PathBuf>,
+    max_calls: Option<u32>,
+    assembly_step: bool,
+) -> Result<dutchman::onshape::FetchOptions, String> {
+    let element = dutchman::onshape::DocumentUrl::parse(&link, None)
+        .map_err(|why| why.message.to_owned())?
+        .element;
+    Ok(dutchman::onshape::FetchOptions {
+        assembly_step,
+        document_url: link,
+        out: Some(folder.join(format!("{element}.onshape-bundle"))),
+        version: None,
+        bearer_token_file,
+        max_calls,
+        yes: true,
+        json: false,
+    })
+}
+
 pub(crate) fn fetch_with_step(
     link: String,
     folder: &std::path::Path,
@@ -540,25 +586,12 @@ pub(crate) fn fetch_with_step(
     progress: &mut dyn dutchman::onshape::FetchProgress,
     assembly_step: bool,
 ) -> Result<std::path::PathBuf, String> {
-    let element = dutchman::onshape::DocumentUrl::parse(&link, None)
+    let options = step_fetch_options(link, folder, bearer_token_file, max_calls, assembly_step)?;
+    let element = dutchman::onshape::DocumentUrl::parse(&options.document_url, None)
         .map_err(|why| why.message.to_owned())?
         .element;
     let out = folder.join(format!("{element}.onshape-bundle"));
-    let report = dutchman::onshape::run_with_progress(
-        &dutchman::onshape::FetchOptions {
-            assembly_step,
-            document_url: link,
-            out: Some(out.clone()),
-            version: None,
-            bearer_token_file,
-            max_calls,
-            // The app asks before this point whenever the estimate is above 50 calls; the
-            // fetch estimates again from the cached listing, so its limit fits the document.
-            yes: true,
-            json: false,
-        },
-        Some(progress),
-    );
+    let report = dutchman::onshape::run_with_progress(&options, Some(progress));
     if report.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
         if let Some(note) = report
             .get("assembly_step_note")
