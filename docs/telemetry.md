@@ -95,5 +95,5 @@ Proposed Discord announcement: “We’re proposing daily conversion statistics 
 ## Decisions
 
 - **On after OK.** Sharing starts once the user clicks OK on the first-start notice, matching SolidCraft; Settings offers an equally clear off choice.
-- **Release.** It ships in the next release, built behind the release-build gate in small pull requests.
+- **Release.** 0.5.0, built behind the release-build gate in small pull requests.
 - **Public page.** Not yet: only the private dashboard and the weekly maintainer report.
