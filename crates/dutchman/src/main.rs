@@ -519,8 +519,11 @@ fn run_cli() -> ExitCode {
         Command::FromSolidcraft { file } => {
             let program = dutchman_launcher::find_tool("gui").or_else(|| {
                 let executable = std::env::current_exe().ok()?;
-                let bundled = executable.parent()?.join("../MacOS/Dutchman");
-                (cfg!(target_os = "macos") && bundled.is_file()).then_some(bundled)
+                if !cfg!(target_os = "macos") {
+                    return None;
+                }
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                dutchman::macos_desktop(&executable, home.as_deref())
             });
             let Some(program) = program else {
                 eprintln!("Install the Dutchman desktop app, then try again.");

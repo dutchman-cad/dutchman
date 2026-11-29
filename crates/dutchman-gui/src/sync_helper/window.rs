@@ -126,6 +126,19 @@ impl Window {
         }
     }
 
+    fn refresh(&mut self, ctx: &egui::Context) {
+        let state = sync_state::read_from(&self.state_file);
+        if state != self.state {
+            self.state = state;
+            ctx.request_repaint();
+        }
+        if std::fs::remove_file(self.state_file.with_extension("show")).is_ok() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.request_repaint();
+        }
+    }
+
     fn status(&mut self, ui: &mut egui::Ui) {
         let t = |s| s;
         ui.horizontal(|ui| {
@@ -346,9 +359,9 @@ impl Window {
 
 impl eframe::App for Window {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.state = sync_state::read_from(&self.state_file);
+        self.refresh(ctx);
         theme::apply_shared(ctx, &self.state);
-        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
         egui::CentralPanel::default().show(ctx, |ui| {
             if !self.adding {
                 egui::ScrollArea::vertical().show(ui, |ui| self.status(ui));
@@ -379,7 +392,11 @@ impl eframe::App for Window {
                         .and_then(|(source, output)| start(&self.state_file, source, output))
                     {
                         Ok(()) => {
-                            started(ctx, &super::notify::Desktop, &self.source);
+                            started(
+                                ctx,
+                                &super::notify::Relay(self.state_file.clone()),
+                                &self.source,
+                            );
                         }
                         Err(why) => self.error = Some(why),
                     }
@@ -645,5 +662,54 @@ mod tests {
                     .unwrap();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+
+    #[test]
+    fn state_change_repaints_and_show_restores_and_focuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sync-state.json");
+        let mut window = Window {
+            state_file: file.clone(),
+            state: State::default(),
+            source: String::new(),
+            output: String::new(),
+            error: None,
+            adding: false,
+        };
+        let ctx = egui::Context::default();
+        let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = requests.clone();
+        ctx.set_request_repaint_callback(move |_| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        sync_state::update_at(&file, |state| state.paused = true).unwrap();
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            window.refresh(ctx);
+        });
+        assert!(window.state.paused);
+        assert!(requests.load(std::sync::atomic::Ordering::SeqCst) > 0);
+        assert_eq!(
+            output
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .unwrap()
+                .repaint_delay,
+            std::time::Duration::ZERO
+        );
+        std::fs::write(file.with_extension("show"), b"show").unwrap();
+        let output = ctx.run(egui::RawInput::default(), |ctx| window.refresh(ctx));
+        let commands = &output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .unwrap()
+            .commands;
+        assert!(commands.contains(&egui::ViewportCommand::Focus));
+        assert!(commands.contains(&egui::ViewportCommand::Minimized(false)));
+        assert!(!file.with_extension("show").exists());
     }
 }

@@ -1215,3 +1215,51 @@ mod option_tests {
 mod test_support;
 
 pub mod from_solidcraft;
+
+/// Locate the macOS desktop executable in its bundle or standard install folders.
+pub fn macos_desktop(
+    exe: &std::path::Path,
+    home: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    let bundled = exe
+        .ancestors()
+        .find(|path| path.extension().is_some_and(|ext| ext == "app"))
+        .map(|app| app.join("Contents/MacOS/Dutchman"));
+    let user =
+        home.map(|home| home.join("Applications/Dutchman Convert.app/Contents/MacOS/Dutchman"));
+    [
+        bundled,
+        user,
+        Some(std::path::PathBuf::from(
+            "/Applications/Dutchman Convert.app/Contents/MacOS/Dutchman",
+        )),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|path| path.is_file())
+}
+
+#[cfg(test)]
+mod macos_desktop_tests {
+    #[test]
+    fn finds_user_install_and_prefers_running_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir
+            .path()
+            .join("Applications/Dutchman Convert.app/Contents/MacOS/Dutchman");
+        std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+        std::fs::write(&user, b"synthetic").unwrap();
+        assert_eq!(
+            super::macos_desktop(&dir.path().join("bin/dutchman"), Some(dir.path())),
+            Some(user)
+        );
+        let bundle = dir.path().join("Elsewhere.app/Contents");
+        std::fs::create_dir_all(bundle.join("MacOS")).unwrap();
+        let app = bundle.join("MacOS/Dutchman");
+        std::fs::write(&app, b"synthetic").unwrap();
+        assert_eq!(
+            super::macos_desktop(&bundle.join("Helpers/dutchman"), Some(dir.path())),
+            Some(app)
+        );
+    }
+}
