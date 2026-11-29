@@ -271,10 +271,11 @@ to match bit for bit first.
 
 ## Stable and nightly
 
-The post-0.4.0 pin candidate pins `raykholo/cadmpeg` at `4cba456e2a4e808814998dd87ee4156cdb953ecf`
-at tag `dutchman-pin-2026-11-28c`: cadmpeg main `96301a7dfa` plus Fusion-history
+The post-0.4.0 pin candidate pins `raykholo/cadmpeg` at `eeccf299efd5e8ae1c8919c5f73a5ec4d973af2a`
+at tag `dutchman-pin-2026-11-29b`: cadmpeg main `e5cdbd9c1a` plus Fusion-history
 PRs #2034, #1458, #2063, #2171, #2144, #2160, #2200, #2172, #2450,
-#1731, #2206, #2516 and #2296. Move back to cadmpeg
+#2206 (thread units and faces), #2516, #2296 and #2545.
+The #2144 settlement fix is `88d3e9c3c4`; #2206 includes `1ae1fc94f4`. Move back to cadmpeg
 main as those PRs merge. This tagged fork stack is an exception to the stable-release policy below.
 
 A stable release depends on cadmpeg at one commit of its `main` branch, taken from cadmpeg's

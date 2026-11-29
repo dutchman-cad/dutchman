@@ -59,7 +59,7 @@ pub(super) fn map(
         {
             let pitch_units = if inch { "mm or TPI" } else { "mm" };
             return Err(format!(
-                "its thread designation {source:?} specifies diameter {major} mm and pitch {lead} mm, but its numbers give diameter {diameter} mm and pitch {pitch} {pitch_units}; CADIR thread lengths must be in millimetres; check the source thread table and decoder unit conversion"
+                "its thread designation {source:?} specifies diameter {major} mm and pitch {lead} mm, but its numbers give diameter {diameter} mm and pitch {pitch} {pitch_units}; CADIR thread lengths must be in millimeters; check the source thread table and decoder unit conversion"
             ));
         }
         if inch || unified {
@@ -572,7 +572,7 @@ mod tests {
         let reason = unified_result_for("0.50.0", "1/2-28 UNEF", 0.5, 28.0).unwrap_err();
         assert!(reason.contains("diameter 12.7 mm"), "{reason}");
         assert!(
-            reason.contains("CADIR thread lengths must be in millimetres"),
+            reason.contains("CADIR thread lengths must be in millimeters"),
             "{reason}"
         );
         let out = unified_result_for("0.50.0", "1/2-28 UNEF", 12.7, 25.4 / 28.0).unwrap();

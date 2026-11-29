@@ -6,7 +6,7 @@ decoding land in cadmpeg and reach Dutchman when the pin is bumped. This page sa
 Dutchman makes of what that codec gives, and which upstream gaps keep SolidWorks history from
 replaying. It drives what is asked of cadmpeg next.
 
-State at the cadmpeg commit pinned in `Cargo.toml` (`4cba456e2a`, fork stack dutchman-pin-2026-11-28c).
+State at the cadmpeg commit pinned in `Cargo.toml` (`eeccf299ef`, fork stack dutchman-pin-2026-11-29b).
 Assembly decoding completes the document root after projecting the component tree,
 so assemblies retain one root definition and project conversion can group their referenced parts.
 

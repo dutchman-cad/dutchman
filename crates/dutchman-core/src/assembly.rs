@@ -3845,7 +3845,6 @@ fn typed_part(
     // The design records of the rows kept: every other record of the design stays with the
     // design it came from, rather than being copied into each of its components.
     ir.design = crate::ir_retain::design(&source.design, &kept);
-    ir.process = source.process.clone();
     ir.geometry = crate::ir_retain::geometry(&source.geometry, &kept);
     ir.model = crate::ir_retain::model(&source.model, &kept)?;
     for feature in &mut ir.model.features {

@@ -652,9 +652,9 @@ targets keep the original final geometry with a named version refusal.
 [Feature history and the SolidCraft check](history.md)
 
 Cosmetic thread conflicts name the designation's nominal diameter and pitch alongside the
-secondary numeric values. CADIR thread lengths must be in millimetres; unlabeled inch
+secondary numeric values. CADIR thread lengths must be in millimeters; unlabeled inch
 values require evidence from the designation. The native decoder converts proven fractional,
-numbered, and matching decimal inch sizes to millimetres; decimal nominal sizes with unproven units report
+numbered, and matching decimal inch sizes to millimeters; decimal nominal sizes with unproven units report
 `feature.thread-nominal-unit-unresolved`. ISO metric table designations tolerate decimal rounding and
 floating-point unit-conversion noise. UNC/UNF values in millimeters or TPI are checked, and a Unified thread is written for
 SolidCraft 0.50 and newer; earlier targets report it. See

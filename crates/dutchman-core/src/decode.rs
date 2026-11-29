@@ -553,7 +553,6 @@ fn decode_unguarded(
         return Err(Error::Decode(no_geometry_message(format)));
     }
     report.extend_from_cadmpeg(&decode_report.losses);
-    crate::cam_note::record(&ir, report);
     if format == Format::FreeCadDocument {
         crate::source_errors::record(&ir, report);
     }
@@ -1147,7 +1146,6 @@ fn drop_inactive_configuration_bodies(ir: &mut cadmpeg_ir::CadIr, report: &mut R
 
 fn geometry_only(ir: &mut cadmpeg_ir::CadIr) {
     ir.design = Default::default();
-    ir.process = Default::default();
     let mut source = std::mem::take(&mut ir.model);
     macro_rules! keep {
         ($($arena:ident),+ $(,)?) => {

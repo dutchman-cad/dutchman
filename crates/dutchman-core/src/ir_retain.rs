@@ -81,10 +81,8 @@ design_arenas!(
     parameters,
     spreadsheets,
     sheet_metal_rules,
-    programs,
     configurations,
     arrangements,
-    publications,
     evaluations,
 );
 
