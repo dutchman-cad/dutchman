@@ -953,7 +953,7 @@ impl Mapper<'_, '_> {
     /// Compare the named parameter with the dimension measured from the solved sketch.
     fn parameter_mismatch(&self, constraint: &Value, definition: &Value) -> Option<String> {
         // Angles already check solved directions in radians in angle/angle_to_axis.
-        // Keep that check separate from this millimetre length comparison.
+        // Keep that check separate from this millimeter length comparison.
         if matches!(
             constraint.get("type").and_then(Value::as_str),
             Some("angle" | "line_angle")
