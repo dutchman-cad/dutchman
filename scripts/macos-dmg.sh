@@ -50,7 +50,7 @@ mkdir -p "$sync_app/Contents/MacOS" "$sync_app/Contents/Helpers" "$sync_app/Cont
 lipo -create -output "$sync_app/Contents/MacOS/DutchmanSync" "$arm/dutchman-sync" "$intel/dutchman-sync"
 lipo -create -output "$sync_app/Contents/Helpers/dutchman" "$arm/dutchman" "$intel/dutchman"
 lipo -info "$sync_app/Contents/MacOS/DutchmanSync"
-cp "$root/crates/dutchman-gui/assets/Dutchman.icns" "$sync_app/Contents/Resources/Dutchman.icns"
+cp "$root/crates/dutchman-gui/assets/DutchmanSync.icns" "$sync_app/Contents/Resources/Dutchman.icns"
 cp "$root/LICENSE" "$root/NOTICE" "$sync_app/Contents/Resources/"
 cp "$root"/crates/dutchman-gui/assets/fonts/*.txt "$root"/licences/*.txt "$sync_app/Contents/Resources/licences/"
 cat > "$sync_app/Contents/Info.plist" <<PLIST

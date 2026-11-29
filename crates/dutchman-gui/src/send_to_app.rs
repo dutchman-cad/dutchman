@@ -43,6 +43,14 @@ impl Design {
             None => "This design wasn't made by Dutchman, or its link record is missing.",
         }
         .to_owned();
+        let message = if let Some(entry) = entry
+            .as_ref()
+            .filter(|e| matches!(e.status, dutchman::sync::ScanStatus::Missing))
+        {
+            format!("Source unavailable. Looked for {} relative to {}, then the stored original path and registered Sync output folders. Restore the source or convert it again.", entry.source.display(), entry.record.display())
+        } else {
+            message
+        };
         let evidence = entry.as_ref().and_then(|entry| evidence(entry, &format));
         Self {
             evidence,

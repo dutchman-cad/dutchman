@@ -1289,3 +1289,7 @@ status updates do not reset it. Quitting Sync
 also closes its folder window. The app refreshes its changed designs list when
 Sync publishes a new state; repairing a source clears the previous failure on
 the next check.
+
+Dutchman Sync gives each source its own converted design, including parts used by an assembly.
+Its badged icon distinguishes it from Convert. Copied designs with their link records can
+find their source at its original location; keep that source available when updating.

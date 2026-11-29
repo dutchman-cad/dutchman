@@ -262,6 +262,12 @@ fn onshape_uses_explicit_fetch_instead_of_update() {
         serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
     value["source"]["path"] = serde_json::json!("missing.onshape-bundle");
     std::fs::write(&record, serde_json::to_vec(&value).unwrap()).unwrap();
+    let entries = dutchman::sync::scan(dir.path());
+    assert_eq!(
+        entries[0].status,
+        dutchman::sync::ScanStatus::Onshape,
+        "{entries:?}"
+    );
     let before = std::fs::read(&path).unwrap();
     let mut h = harness(path.clone());
     h.run_steps(8);

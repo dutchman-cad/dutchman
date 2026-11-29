@@ -2260,3 +2260,7 @@ It contains no credentials; fetching again uses the normal estimate and approval
 Sync's shared state includes `theme` (`light`, `dark`, or `system`; absent means
 System). Link records accept a SolidCraft minor (`X.Y`, meaning `X.Y.0`) as well
 as a full release; newly written records retain the full target release.
+
+Link records may include `source.original_path`, the absolute source location at conversion.
+When a record is copied, Sync tries its relative source first, this original location next,
+then matching records in registered output folders.

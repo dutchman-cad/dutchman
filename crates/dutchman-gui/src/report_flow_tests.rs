@@ -53,6 +53,8 @@ fn harness_at(cases: &[usize], dark: bool, width: f32) -> Harness<'static, App> 
         .with_size(egui::vec2(width, 800.0))
         .build_eframe(move |cc| {
             let mut app = App::new(cc);
+            // Keep the selected test theme independent of the user's shared settings.
+            app.sync_state_path = None;
             app.rows = cases.into_iter().map(row).collect();
             app.inputs = app.rows.iter().map(|row| row.input.clone()).collect();
             app.size_inputs = Some(app.inputs.clone());

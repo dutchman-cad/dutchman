@@ -269,7 +269,7 @@ fn records_are_found_in_subfolders() {
     for name in ["part.sc", "part.link.json"] {
         std::fs::copy(dir.path().join("out").join(name), nested.join(name)).unwrap();
     }
-    // The copy's source is named relative to its own folder, so it is missing there.
+    // The copy resolves its missing relative source through the stored original path.
     let result = sync(&dir, &["--json"]);
     let events: Vec<Value> = text(&result)
         .lines()
@@ -289,7 +289,7 @@ fn records_are_found_in_subfolders() {
     assert_eq!(
         seen,
         [
-            ("more/deeper/part.sc".to_owned(), "source_missing"),
+            ("more/deeper/part.sc".to_owned(), "unchanged"),
             ("part.sc".to_owned(), "unchanged"),
         ]
     );
