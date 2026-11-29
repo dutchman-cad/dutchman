@@ -582,6 +582,9 @@ impl App {
     }
 
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        cc.egui_ctx.request_repaint();
+        cc.egui_ctx
+            .request_repaint_after(std::time::Duration::from_millis(100));
         theme::install(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let (sender, messages) = channel();
@@ -741,6 +744,12 @@ impl App {
     /// Hides the switch for an installation without the helper.
     pub fn hide_keep_switch_for_test(&mut self) {
         self.keep_switch = false;
+    }
+
+    /// Keeps UI tests independent of shared settings saved by other windows.
+    #[doc(hidden)]
+    pub fn ignore_shared_settings_for_test(&mut self) {
+        self.sync_state_path = None;
     }
 
     /// Shows the "Keep this folder up to date" switch, writing to `state_file`.

@@ -613,13 +613,20 @@ pub struct Plan {
 /// neither a known file nor a readable folder; and how many files in the folders searched
 /// were skipped as unknown formats or older numbered saves.
 pub fn plan(inputs: &[PathBuf], out_dir: &Path) -> Plan {
-    plan_with_limit(inputs, out_dir, |_| true, MAX_FILES)
+    plan_with_limit(inputs, out_dir, |_| true, MAX_FILES, true)
 }
 
 /// Builds a service's conversion list, excluding paths before descending into folders.
 /// Unlike one batch, a service may process more than `MAX_FILES` over its lifetime.
 pub fn plan_filtered(inputs: &[PathBuf], out_dir: &Path, include: fn(&Path) -> bool) -> Plan {
-    plan_with_limit(inputs, out_dir, include, usize::MAX)
+    plan_with_limit(inputs, out_dir, include, usize::MAX, true)
+}
+
+/// Plans every Sync source, including parts also placed by an assembly.
+pub fn plan_sync(inputs: &[PathBuf], out_dir: &Path) -> Plan {
+    let mut plan = plan_with_limit(inputs, out_dir, |_| true, MAX_FILES, false);
+    prepare(&mut plan.jobs, &ConvertOptions::default());
+    plan
 }
 
 fn plan_with_limit(
@@ -627,6 +634,7 @@ fn plan_with_limit(
     out_dir: &Path,
     include: fn(&Path) -> bool,
     max_files: usize,
+    roots_only: bool,
 ) -> Plan {
     let mut jobs = Vec::new();
     let mut problems = Vec::new();
@@ -764,7 +772,11 @@ fn plan_with_limit(
         }
     }
     let mut description = summary(&jobs);
-    for note in project_roots(&mut jobs) {
+    for note in if roots_only {
+        project_roots(&mut jobs)
+    } else {
+        Vec::new()
+    } {
         description.push_str("; ");
         description.push_str(&note);
     }

@@ -175,6 +175,7 @@ pub fn record(
         "schema": SCHEMA,
         "source": {
             "path": source_path(&folder, input)?,
+            "original_path": std::path::absolute(input).map_err(|e| e.to_string())?,
             "url": if crate::sync::is_onshape(input) {
                 fetch_url(input)
             } else { None },

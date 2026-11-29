@@ -241,6 +241,56 @@ fn load(record_path: &Path) -> Result<Design, String> {
     } else {
         folder.join(source)
     };
+    let mut candidates = vec![source.clone()];
+    if let Some(original) = record
+        .pointer("/source/original_path")
+        .and_then(Value::as_str)
+    {
+        let original = PathBuf::from(original);
+        if original.is_absolute() {
+            candidates.push(original);
+        }
+    }
+    let folders = crate::sync_state::read()
+        .folders
+        .into_iter()
+        .map(|f| f.output)
+        .chain(crate::from_solidcraft::remembered_folders());
+    for output in folders {
+        if let Ok(relative) = record_path.strip_prefix(&folder) {
+            let other_record = output.join(relative);
+            if other_record != record_path {
+                if let Ok(bytes) = std::fs::File::open(&other_record).and_then(|file| {
+                    let mut bytes = Vec::new();
+                    file.take((1 << 20) + 1).read_to_end(&mut bytes)?;
+                    Ok(bytes)
+                }) {
+                    if bytes.len() > 1 << 20 {
+                        continue;
+                    }
+                    if let Ok(other) = serde_json::from_slice::<Value>(&bytes) {
+                        if other.get("source") == record.get("source") {
+                            if let Some(path) =
+                                other.pointer("/source/path").and_then(Value::as_str)
+                            {
+                                candidates.push(output.join(path));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let source = if is_onshape(&source) {
+        // A missing Onshape snapshot still requires an explicit fetch.
+        source
+    } else {
+        candidates
+            .iter()
+            .find(|p| p.is_file())
+            .cloned()
+            .unwrap_or(source)
+    };
     Ok(Design {
         output: folder.join(file),
         folder,
@@ -411,7 +461,7 @@ pub fn update(
     let meta = std::fs::metadata(&design.source)
         .ok()
         .filter(std::fs::Metadata::is_file)
-        .ok_or_else(|| (format!("{} not found", design.source.display()), None))?;
+        .ok_or_else(|| (format!("Source unavailable. Looked for {}. Restore the source there or convert it again to create a new link record.", design.source.display()), None))?;
     let digest = watch::hash(&design.source).map_err(|e| {
         (
             format!("cannot read {}: {e}", design.source.display()),
@@ -425,7 +475,7 @@ pub fn update(
 fn missing(design: &Design) -> Outcome {
     Outcome::new(
         Event::SourceMissing,
-        format!("{} not found", design.source.display()),
+        format!("Source unavailable. Looked for {}. Restore the source there or convert it again to create a new link record.", design.source.display()),
     )
 }
 
@@ -609,6 +659,7 @@ fn emit(
 struct Stamp {
     size: u64,
     modified: SystemTime,
+    digest: Option<String>,
 }
 
 fn stamp(path: &Path) -> Option<Stamp> {
@@ -616,6 +667,10 @@ fn stamp(path: &Path) -> Option<Stamp> {
     Some(Stamp {
         size: meta.len(),
         modified: meta.modified().ok()?,
+        digest: path
+            .file_name()
+            .filter(|n| meta.len() <= 1 << 20 && n.to_string_lossy().ends_with(".link.json"))
+            .and_then(|_| watch::hash(path).ok()),
     })
 }
 
@@ -905,7 +960,13 @@ impl Sink for Forward<'_> {
         self.0.requested(design)
     }
     fn event(&mut self, record: &Path, _started: Instant, outcome: &Outcome) -> Result<(), String> {
-        let design = load(record).map_or_else(|_| record.to_path_buf(), |design| design.output);
+        let design = match load(record) {
+            Ok(design) => design.output,
+            Err(_) => {
+                eprintln!("Dutchman Sync: {}", outcome.message);
+                return Ok(());
+            }
+        };
         self.0.event(Observed {
             design,
             status: match outcome.event {
@@ -1004,5 +1065,56 @@ mod progress_tests {
         ]
         .map(super::progress_percent);
         assert_eq!(values, [0, 10, 40, 60, 80, 95]);
+    }
+}
+
+#[cfg(test)]
+mod windows_acceptance_tests {
+    use super::*;
+
+    #[test]
+    fn copied_record_uses_original_source_and_detects_record_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("part.sldprt");
+        std::fs::write(&source, b"synthetic").unwrap();
+        let record = dir.path().join("copy.link.json");
+        let value = serde_json::json!({
+            "schema": link::SCHEMA,
+            "source": {"path": "missing/part.sldprt", "original_path": source},
+            "output": {"file": "copy.sc"}
+        });
+        std::fs::write(&record, value.to_string()).unwrap();
+        assert_eq!(load(&record).unwrap().source, source);
+        let before = stamp(&record);
+        let mut changed = value;
+        changed["output"]["file"] = serde_json::json!("next.sc");
+        std::fs::write(&record, changed.to_string()).unwrap();
+        assert!(before != stamp(&record));
+    }
+
+    #[test]
+    fn malformed_records_are_not_designs() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join("x.link.json");
+        std::fs::write(&record, b"{}").unwrap();
+        assert!(read_entry(&record).is_err());
+    }
+
+    #[test]
+    fn sync_keeps_each_source_in_a_mixed_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["fusion.f3d", "part.sldprt", "assembly.sldasm", "free.FCStd"] {
+            std::fs::write(dir.path().join(name), b"synthetic").unwrap();
+        }
+        let plan = batch::plan_sync(&[dir.path().to_path_buf()], &dir.path().join("out"));
+        assert_eq!(plan.jobs.len(), 4);
+        assert_eq!(
+            plan.jobs
+                .iter()
+                .map(|j| &j.output)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            4
+        );
     }
 }

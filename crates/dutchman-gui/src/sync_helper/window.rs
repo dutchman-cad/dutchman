@@ -109,6 +109,9 @@ struct Window {
 
 impl Window {
     fn new(cc: &eframe::CreationContext<'_>, state_file: PathBuf) -> Self {
+        cc.egui_ctx.request_repaint();
+        cc.egui_ctx
+            .request_repaint_after(std::time::Duration::from_millis(100));
         theme::install(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let state = sync_state::read_from(&state_file);
@@ -431,11 +434,18 @@ impl eframe::App for Window {
 /// Opens the window and returns when it is closed.
 pub fn run() -> Result<(), String> {
     let state_file = sync_state::path().ok_or("cannot find the per-user config folder")?;
-    let viewport = egui::ViewportBuilder::default()
+    let mut viewport = egui::ViewportBuilder::default()
         .with_title(TITLE)
         .with_app_id("dutchman-sync")
         .with_inner_size(SIZE)
         .with_min_inner_size([480.0, 300.0]);
+    if let Some(rgba) = super::icon::mark_rgba(64) {
+        viewport = viewport.with_icon(egui::IconData {
+            rgba,
+            width: 64,
+            height: 64,
+        });
+    }
     eframe::run_native(
         TITLE,
         eframe::NativeOptions {

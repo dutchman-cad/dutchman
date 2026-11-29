@@ -33,6 +33,7 @@ fn test_app(cc: &eframe::CreationContext<'_>) -> App {
     });
     dutchman_gui::set_diagnostics_folder(folder.clone());
     let mut app = App::new(cc);
+    app.ignore_shared_settings_for_test();
     // Windows and macOS offer "Export from Fusion…"; the layout tests see it on Linux too.
     app.offer_everywhere_for_tests();
     app
@@ -52,9 +53,11 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn harness() -> Harness<'static, App> {
-    Harness::builder()
+    let h = Harness::builder()
         .with_size(egui::vec2(760.0, 680.0))
-        .build_eframe(|cc| test_app(cc))
+        .build_eframe(|cc| test_app(cc));
+    h.ctx.set_theme(ThemePreference::Dark);
+    h
 }
 
 /// Presses Convert and runs the window until the run is over.
