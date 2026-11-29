@@ -647,6 +647,11 @@ impl Updater {
         }
     }
     pub fn tick(&mut self, ctx: &egui::Context) {
+        self.electronics.poll();
+        // The module is checked with the app's automatic check, once per start.
+        if self.allowed && self.automatic && !self.job.holds_release() {
+            self.electronics.automatic(ctx);
+        }
         // A download in progress has installed nothing, so it never keeps the window open.
         if self.job.blocks_close() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -691,11 +696,10 @@ impl Updater {
                             self.release = Some(release);
                         }
                         self.status = if self.release.is_some() {
-                            "An update is available."
+                            "An update is available.".into()
                         } else {
-                            "Dutchman is up to date."
-                        }
-                        .into();
+                            format!("Dutchman {} is up to date.", env!("CARGO_PKG_VERSION"))
+                        };
                         if fresh && self.release.is_some() {
                             self.open = true;
                         }
@@ -745,11 +749,30 @@ impl Updater {
                 self.press(ui.ctx());
             }
         }
-        if crate::theme::header_button(ui, "Settings").clicked() {
+        let waiting = self.electronics.update_waiting();
+        let settings = crate::theme::header_button(ui, "Settings");
+        if waiting {
+            // A small dot on the pill's corner says a module update is waiting.
+            let r = settings.rect;
+            let center = egui::pos2(r.right() - 8.0, r.top() + 8.0);
+            let painter = ui.painter();
+            painter.circle_filled(center, 6.5, ui.visuals().panel_fill);
+            painter.circle_filled(center, 5.0, ui.visuals().hyperlink_color);
+            settings.ctx.accesskit_node_builder(settings.id, |node| {
+                node.set_label("Settings, update available");
+            });
+        }
+        if settings.clicked() {
             self.settings = true;
         }
     }
     /// `top` is the bottom edge of the header, so the update window opens below its controls.
+    #[cfg(feature = "test-support")]
+    pub fn preview_current(&mut self) {
+        self.allowed = false;
+        self.status = format!("Dutchman {} is up to date.", env!("CARGO_PKG_VERSION"));
+    }
+
     #[cfg(feature = "test-support")]
     pub fn preview_module(&mut self, state: u8) {
         self.electronics.preview(state);
@@ -788,13 +811,23 @@ impl Updater {
                         "Update checks are off for source builds or when DUTCHMAN_UPDATE_CHECK=0.",
                     );
                 }
-                if !self.status.is_empty() {
+                ui.scope(|ui| {
+                    ui.set_min_height(ui.text_style_height(&egui::TextStyle::Body));
                     ui.label(&self.status);
-                }
-                // Background results add/remove module controls (including its spinner).
-                // Keep their automatic IDs from shifting the header checkbox IDs, so an
-                // accessibility click queued before a result still reaches its checkbox.
+                });
+                ui.add_space(12.0);
+                let heading = ui.label(
+                    egui::RichText::new("Electronics module")
+                        .text_style(egui::TextStyle::Heading)
+                        .size(15.0),
+                );
+                heading.ctx.accesskit_node_builder(heading.id, |node| {
+                    node.set_role(egui::accesskit::Role::Heading);
+                    node.set_label("Electronics module");
+                });
+                // Background module results must not shift header checkbox IDs.
                 ui.push_id("electronics-settings", |ui| self.electronics.ui(ui));
+                ui.add_space(12.0);
                 let heading = ui.heading("Header buttons");
                 heading.ctx.accesskit_node_builder(heading.id, |node| {
                     node.set_role(egui::accesskit::Role::Heading);
