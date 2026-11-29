@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [features]
 # Inject memory decisions and report transport for headless UI tests.
-test-support = []
+test-support = ["dutchman/test-support"]
 default = ["freecad"]
 # FreeCAD documents (.FCStd); see dutchman-core's feature of the same name.
 freecad = ["dutchman/freecad"]
@@ -44,6 +44,7 @@ roxmltree.workspace = true
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
 
 [dev-dependencies]
+dutchman = { workspace = true, features = ["test-support"] }
 ron = "0.12"
 egui_kittest = { version = "0.33", features = ["eframe", "wgpu"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

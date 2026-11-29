@@ -5,9 +5,10 @@
 //! only the sources that changed, with the options the record holds. The new design replaces the
 //! old one atomically; a conversion that fails leaves the old design and record as they were.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use clap::Args;
 use serde_json::Value;
@@ -47,6 +48,7 @@ enum Event {
     Failed,
     SourceMissing,
     /// The source changed and the design was not converted again (auto-update is off).
+    Changed,
     /// Onshape sources are refreshed only by an explicit fetch.
     Onshape,
 }
@@ -59,6 +61,7 @@ impl Event {
             Event::Updated => ("updated", "updated"),
             Event::Failed => ("failed", "failed"),
             Event::SourceMissing => ("source_missing", "source missing"),
+            Event::Changed => ("changed", "changed"),
             Event::Onshape => ("onshape", "Onshape source"),
         }
     }
@@ -130,7 +133,7 @@ pub fn run(command: &Command) -> Result<bool, String> {
     let mut ok = true;
     for record in records {
         let started = Instant::now();
-        let outcome = check_record(&record, &context, None, &|_| {});
+        let outcome = check_record(&record, &context, None, true, &|_| {});
         ok &= outcome.event != Event::Failed;
         emit(command, &folder, &record, started, &outcome)?;
     }
@@ -268,6 +271,7 @@ fn check_record(
     record_path: &Path,
     context: &Context,
     stop: Option<&AtomicBool>,
+    convert: bool,
     progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Outcome {
     let design = match load(record_path) {
@@ -279,6 +283,7 @@ fn check_record(
         Standing::Current => Outcome::new(Event::Unchanged, ""),
         Standing::Missing => missing(&design),
         Standing::Unreadable(why) => Outcome::new(Event::Failed, why),
+        Standing::Changed(_) if !convert => Outcome::new(Event::Changed, ""),
         Standing::Changed(source) => match reconvert(&design, &source, context, stop, progress) {
             Ok(report) => Outcome {
                 event: Event::Updated,
@@ -627,4 +632,361 @@ fn one_line(text: &str) -> String {
             }
         })
         .collect()
+}
+
+/// What a source (or record) looked like when last seen.
+#[derive(Clone, PartialEq, Eq)]
+struct Stamp {
+    size: u64,
+    modified: SystemTime,
+}
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok().filter(|meta| meta.is_file())?;
+    Some(Stamp {
+        size: meta.len(),
+        modified: meta.modified().ok()?,
+    })
+}
+
+/// What the watch knows of one record.
+#[derive(Default)]
+struct Seen {
+    /// The source as last observed, and since when it has been unchanged.
+    source: Option<(Stamp, Instant)>,
+    /// The source and record as they were when last checked.
+    handled: Option<(Stamp, Option<Stamp>)>,
+    /// The record as it was when it was last reported unreadable.
+    broken: Option<Option<Stamp>>,
+    /// Whether the source is reported missing.
+    missing: bool,
+    /// Whether the source changed and was left alone because auto-update was off.
+    held: bool,
+}
+
+/// How often the watch scans and how long a source must rest before it counts as saved.
+struct Timing {
+    settle: Duration,
+    interval: Duration,
+}
+
+/// What the watch loop tells its caller, and asks of it.
+trait Sink {
+    /// Whether a changed source is converted again; read at every check, so it can change
+    /// while the watch runs. When it is off, a change is only reported (`Event::Changed`) and
+    /// converted once this turns on.
+    fn auto_update(&self) -> bool {
+        true
+    }
+    /// One design's outcome.
+    fn event(&mut self, record: &Path, started: Instant, outcome: &Outcome) -> Result<(), String>;
+    /// Conversion stage progress, forwarded from the isolated converter.
+    fn updating(&mut self, _design: &Path, _percent: u8) {}
+    /// Whether this design has an explicit manual update request.
+    fn requested(&self, _design: &Path) -> bool {
+        false
+    }
+    /// A scan of the folder ended.
+    fn scanned(&mut self) {}
+}
+
+fn watch_folder(
+    timing: &Timing,
+    folder: &Path,
+    context: &Context,
+    stop: &AtomicBool,
+    sink: &mut dyn Sink,
+) -> Result<bool, String> {
+    let settle = timing.settle;
+    let interval = timing.interval;
+    let mut states: BTreeMap<PathBuf, Seen> = BTreeMap::new();
+    let mut next_scan = Instant::now();
+    let mut first_scan = true;
+    let mut ok = true;
+    while !stop.load(Ordering::Relaxed) {
+        if Instant::now() < next_scan {
+            std::thread::sleep(Duration::from_millis(25));
+            continue;
+        }
+        let records = find_records(folder);
+        states.retain(|path, _| records.contains(path));
+        for record in records {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let state = states.entry(record.clone()).or_default();
+            let record_stamp = stamp(&record);
+            let design = match load(&record) {
+                Ok(design) => design,
+                Err(why) => {
+                    if state.broken.as_ref() != Some(&record_stamp) {
+                        state.broken = Some(record_stamp);
+                        sink.event(&record, Instant::now(), &Outcome::new(Event::Failed, why))?;
+                        ok = false;
+                    }
+                    continue;
+                }
+            };
+            if is_onshape(&design.source) {
+                if state.broken.as_ref() != Some(&record_stamp) {
+                    state.broken = Some(record_stamp);
+                    sink.event(
+                        &record,
+                        Instant::now(),
+                        &Outcome::new(Event::Onshape, ONSHAPE_STATUS),
+                    )?;
+                }
+                continue;
+            }
+            state.broken = None;
+            let Some(current) = stamp(&design.source) else {
+                state.source = None;
+                state.handled = None;
+                if !state.missing {
+                    state.missing = true;
+                    sink.event(&record, Instant::now(), &missing(&design))?;
+                }
+                continue;
+            };
+            state.missing = false;
+            let converting = sink.auto_update() || sink.requested(&design.output);
+            if state.handled.as_ref() == Some(&(current.clone(), record_stamp.clone()))
+                && !(state.held && converting)
+            {
+                continue;
+            }
+            let observation = state.source.get_or_insert_with(|| {
+                // Copies can keep their source's modification time, so a watch waits a whole
+                // settle period from first seeing a file; at startup a file's own age counts.
+                let since = if first_scan {
+                    let age = SystemTime::now()
+                        .duration_since(current.modified)
+                        .unwrap_or_default();
+                    Instant::now()
+                        .checked_sub(age.min(settle))
+                        .unwrap_or_else(Instant::now)
+                } else {
+                    Instant::now()
+                };
+                (current.clone(), since)
+            });
+            if observation.0 != current {
+                *observation = (current.clone(), Instant::now());
+                state.handled = None;
+                state.held = false;
+            }
+            let age = SystemTime::now()
+                .duration_since(current.modified)
+                .unwrap_or_default();
+            if current.modified > SystemTime::now()
+                || observation.1.elapsed() < settle
+                || age < settle
+            {
+                continue;
+            }
+            let started = Instant::now();
+            if converting
+                && check_record(&record, context, Some(stop), false, &|_| {}).event
+                    == Event::Changed
+            {
+                sink.updating(&design.output, 0);
+            }
+            let outcome = std::thread::scope(|scope| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let record = &record;
+                let worker = scope.spawn(move || {
+                    check_record(record, context, Some(stop), converting, &|event| {
+                        let _ = tx.send(event);
+                    })
+                });
+                let mut percent = 0;
+                for event in rx {
+                    percent = percent.max(progress_percent(event.stage));
+                    sink.updating(&design.output, percent);
+                }
+                worker.join().unwrap_or_else(|_| {
+                    Outcome::new(
+                        Event::Failed,
+                        "The conversion worker stopped. Try updating again.",
+                    )
+                })
+            });
+            state.held = outcome.event == Event::Changed;
+            // Remember the source as it was before converting: a save during the conversion
+            // makes it differ, and so settles and converts again.
+            state.handled = Some((current, stamp(&record)));
+            ok &= outcome.event != Event::Failed;
+            // The handled stamp suppresses repeats. Publish every newly checked state,
+            // including a repaired source matching its last successful conversion.
+            sink.event(&record, started, &outcome)?;
+        }
+        sink.scanned();
+        first_scan = false;
+        next_scan = Instant::now()
+            .checked_add(interval)
+            .ok_or("polling interval is too large; choose fewer seconds")?;
+    }
+    Ok(ok)
+}
+
+/// How a design stands, as [`watch`] reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// The design matches its source.
+    Unchanged,
+    /// The source changed and the design was converted again.
+    Updated,
+    /// The design could not be updated; the previous design is kept.
+    Failed,
+    /// The source file is gone.
+    SourceMissing,
+    /// The source changed and the design was left alone, as auto-update is off.
+    Changed,
+    /// Onshape sources are refreshed only by an explicit fetch.
+    Onshape,
+}
+
+/// One design's outcome, from [`watch`].
+#[derive(Clone, Debug)]
+pub struct Observed {
+    /// The design (`.sc`) the link record belongs to; the record path when it cannot be read.
+    pub design: PathBuf,
+    pub status: Status,
+    /// Why, for a failure or a missing source; empty otherwise.
+    pub message: String,
+    /// The conversion's report, when one was made.
+    pub report: Option<Value>,
+}
+
+/// What [`watch`] asks of its caller, and tells it.
+pub trait Observer {
+    /// Whether a changed source is converted again. Read at every check, so it can change
+    /// while the watch runs: off reports `Status::Changed` and leaves the design as it is.
+    fn auto_update(&self) -> bool {
+        true
+    }
+    /// A design's outcome. An unchanged design is reported once, then only when it changes.
+    fn event(&mut self, observed: Observed);
+    /// Conversion stage progress, forwarded from the isolated converter.
+    fn updating(&mut self, _design: &Path, _percent: u8) {}
+    /// Whether this design has an explicit manual update request.
+    fn requested(&self, _design: &Path) -> bool {
+        false
+    }
+    /// A scan of the folder ended.
+    fn scanned(&mut self) {}
+}
+
+/// Settings for [`watch`], for a program other than the command line.
+#[derive(Clone, Debug)]
+pub struct WatchSettings {
+    /// The program that converts in a child process: `dutchman` itself, or a program that
+    /// calls `dutchman::worker::run_if_worker` first.
+    pub program: PathBuf,
+    /// Time between scans.
+    pub interval: Duration,
+    /// How long a source's size and modification time must stay unchanged.
+    pub settle: Duration,
+    /// Time allowed per conversion.
+    pub timeout: Duration,
+    /// Megabytes allowed per conversion (0: unlimited).
+    pub max_memory_mb: u64,
+    /// Write history without checking it in SolidCraft.
+    pub no_verify: bool,
+    /// The SolidCraft CLI that checks a written history.
+    pub solidcraft: Option<PathBuf>,
+}
+
+impl WatchSettings {
+    /// The command line's defaults, converting with `program`.
+    pub fn new(program: PathBuf) -> Self {
+        Self {
+            program,
+            interval: Duration::from_secs(5),
+            settle: Duration::from_secs(10),
+            timeout: worker::DEFAULT_TIMEOUT,
+            max_memory_mb: worker::DEFAULT_MAX_MEMORY_MB,
+            no_verify: false,
+            solidcraft: None,
+        }
+    }
+}
+
+struct Forward<'a>(&'a mut dyn Observer);
+
+impl Sink for Forward<'_> {
+    fn auto_update(&self) -> bool {
+        self.0.auto_update()
+    }
+    fn updating(&mut self, design: &Path, percent: u8) {
+        self.0.updating(design, percent);
+    }
+    fn requested(&self, design: &Path) -> bool {
+        self.0.requested(design)
+    }
+    fn event(&mut self, record: &Path, _started: Instant, outcome: &Outcome) -> Result<(), String> {
+        let design = load(record).map_or_else(|_| record.to_path_buf(), |design| design.output);
+        self.0.event(Observed {
+            design,
+            status: match outcome.event {
+                Event::Unchanged => Status::Unchanged,
+                Event::Updated => Status::Updated,
+                Event::Failed => Status::Failed,
+                Event::SourceMissing => Status::SourceMissing,
+                Event::Changed => Status::Changed,
+                Event::Onshape => Status::Onshape,
+            },
+            message: outcome.message.clone(),
+            report: outcome.report.clone(),
+        });
+        Ok(())
+    }
+    fn scanned(&mut self) {
+        self.0.scanned();
+    }
+}
+
+/// Watches `folder` as `dutchman sync --watch` does, until `stop` is set, reporting to
+/// `observer` instead of printing. `Err` when the folder is not one or the interval cannot
+/// be waited.
+pub fn watch(
+    folder: &Path,
+    settings: &WatchSettings,
+    stop: &AtomicBool,
+    observer: &mut dyn Observer,
+) -> Result<(), String> {
+    ensure_enabled()?;
+    let folder = std::path::absolute(folder).map_err(|e| e.to_string())?;
+    if !folder.is_dir() {
+        return Err(format!("{} is not a folder", folder.display()));
+    }
+    let context = Context {
+        program: Some(settings.program.clone()),
+        limits: worker::Limits {
+            timeout: settings.timeout.max(Duration::from_secs(1)),
+            max_memory: (settings.max_memory_mb > 0)
+                .then_some(settings.max_memory_mb.saturating_mul(1 << 20)),
+            design: Some(worker::DEFAULT_DESIGN_LIMIT),
+        },
+        no_verify: settings.no_verify,
+        solidcraft: settings.solidcraft.clone(),
+    };
+    let timing = Timing {
+        settle: settings.settle,
+        interval: settings.interval.max(Duration::from_millis(100)),
+    };
+    watch_folder(&timing, &folder, &context, stop, &mut Forward(observer)).map(|_| ())
+}
+
+/// Stage boundaries from the same events used by desktop result cards.
+fn progress_percent(stage: dutchman_core::Stage) -> u8 {
+    use dutchman_core::Stage;
+    match stage {
+        Stage::Input => 0,
+        Stage::Decode => 10,
+        Stage::Map => 60,
+        Stage::Project => 40,
+        Stage::SolidCraft => 95,
+        Stage::Write => 80,
+    }
 }

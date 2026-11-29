@@ -500,3 +500,99 @@ fn minor_only_target_is_accepted() {
         "0.51.0"
     );
 }
+
+#[test]
+fn polling_engine_acceptance() {
+    if std::env::var_os("SYNC_ENGINE_CHILD").is_none() {
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "polling_engine_acceptance", "--nocapture"])
+            .env("SYNC_ENGINE_CHILD", "1")
+            .env("DUTCHMAN_FEATURE_SYNC", "1")
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    }
+    use dutchman::sync::{Observed, Observer, Status, WatchSettings};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    let (dir, input, output) = converted();
+    let original = std::fs::read(&input).unwrap();
+    let stop = AtomicBool::new(false);
+    struct Probe<'a> {
+        input: PathBuf,
+        original: Vec<u8>,
+        stop: &'a AtomicBool,
+        statuses: Vec<Status>,
+        progress: Vec<u8>,
+        changed_during_conversion: bool,
+        started: Instant,
+        saved: Option<Instant>,
+    }
+    impl Observer for Probe<'_> {
+        fn event(&mut self, event: Observed) {
+            if event.status == Status::Failed {
+                assert!(self.saved.unwrap().elapsed() >= Duration::from_millis(200));
+            }
+            self.statuses.push(event.status);
+            match self.statuses.as_slice() {
+                [Status::Unchanged] => {
+                    self.saved = Some(Instant::now());
+                    std::fs::write(&self.input, b"synthetic unreadable source").unwrap()
+                }
+                [Status::Unchanged, Status::Failed] => {
+                    std::fs::write(&self.input, &self.original).unwrap()
+                }
+                [Status::Unchanged, Status::Failed, Status::Unchanged] => {
+                    let temp = self.input.with_extension("tmp");
+                    resave(&self.input, &temp);
+                    std::fs::rename(temp, &self.input).unwrap();
+                }
+                [Status::Unchanged, Status::Failed, Status::Unchanged, Status::Updated] => {}
+                [Status::Unchanged, Status::Failed, Status::Unchanged, Status::Updated, Status::Updated] => {
+                    self.stop.store(true, Ordering::Relaxed)
+                }
+                _ => panic!(
+                    "unexpected outcomes: {:?}: {}",
+                    self.statuses, event.message
+                ),
+            }
+        }
+        fn updating(&mut self, _design: &Path, percent: u8) {
+            if percent == 0 {
+                self.progress.clear();
+            }
+            assert!(self.progress.last().is_none_or(|last| *last <= percent));
+            self.progress.push(percent);
+            if percent >= 80 && !self.changed_during_conversion {
+                self.changed_during_conversion = true;
+                std::fs::write(&self.input, &self.original).unwrap();
+            }
+        }
+        fn scanned(&mut self) {
+            assert!(
+                self.started.elapsed() < Duration::from_secs(60),
+                "engine did not recover: {:?}",
+                self.statuses
+            );
+        }
+    }
+    let mut probe = Probe {
+        input,
+        original,
+        stop: &stop,
+        statuses: vec![],
+        progress: vec![],
+        changed_during_conversion: false,
+        started: Instant::now(),
+        saved: None,
+    };
+    let mut settings = WatchSettings::new(env!("CARGO_BIN_EXE_dutchman").into());
+    settings.interval = Duration::from_millis(100);
+    settings.settle = Duration::from_millis(200);
+    settings.no_verify = true;
+    dutchman::sync::watch(output.parent().unwrap(), &settings, &stop, &mut probe).unwrap();
+    assert!(probe.changed_during_conversion);
+    assert_eq!(probe.statuses.len(), 5);
+    drop(dir);
+}
