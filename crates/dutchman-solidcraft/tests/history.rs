@@ -5571,9 +5571,30 @@ fn a_native_pick_of_the_one_region_gets_the_sketch_copy_without_its_dividers() {
     };
     assert_eq!(divider(sketches[0]), false);
     assert_eq!(divider(sketches[1]), true);
+    assert_eq!(
+        sketches[0]["sketch"]["points"],
+        sketches[1]["sketch"]["points"]
+    );
+    assert_eq!(
+        sketches[0]["sketch"]["constraints"],
+        sketches[1]["sketch"]["constraints"]
+    );
     let extrudes: Vec<_> = features.iter().filter(|f| f["type"] == "extrude").collect();
     assert_eq!(extrudes[0]["sketch"], sketches[1]["id"]);
+    // The other consumer's trimmed region stays on the shared sketch.
+    assert_eq!(extrudes[1]["sketch"], sketches[0]["id"]);
     assert_eq!(extrudes[0]["profiles"]["type"], "whole_boundaries");
+}
+
+#[test]
+fn solidcraft_replays_a_native_pick_of_the_one_region_beside_a_trimmed_region() {
+    let Some(cli) = solidcraft() else { return };
+    let profile = json!({"kind": "sketch_selection", "value": {"sketch": SKETCH,
+        "selections": ["synthetic:native:selection#one"]}});
+    let got = volumes(&cli, &written(&whole_and_trimmed_history_with(profile)).0);
+    assert_eq!(got.len(), 1);
+    let want = 170.0 - 2.0 * std::f64::consts::PI;
+    assert!((got[0] - want).abs() / want < 1e-3, "{got:?} vs {want}");
 }
 
 #[test]

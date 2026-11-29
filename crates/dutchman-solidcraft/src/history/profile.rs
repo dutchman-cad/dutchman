@@ -278,7 +278,8 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
 
 /// A whole source region may span subdivisions needed by another feature's trimmed picks:
 /// lines across it, or unused curves (a notch drawn from its edge, say) that touch or enter
-/// it. Give that explicit whole-loop consumer a copy with its unused curves construction,
+/// it. Give that whole-loop consumer, or a native pick read as the loops' one region, a copy
+/// with its unused curves construction,
 /// while the shared sketch retains every trimmed boundary. Geometry, constraints, and curve ids
 /// are copied unchanged; SolidCraft still has to match the selected boundaries uniquely.
 pub(super) fn whole_region_sketch(
@@ -289,8 +290,9 @@ pub(super) fn whole_region_sketch(
 ) -> Option<u64> {
     let reference = planar(super::operation(feature).get("profile")?);
     match reference.get("kind")?.as_str()? {
-        // A native pick that single_region resolves names the one region the loops bound,
-        // with curves that cross them read as construction: the copy must agree.
+        // A native pick of a several-loop sketch is read as the one region its loops bound,
+        // with curves that cross them taken as construction: its copy must agree. (A one-loop
+        // pick maps as `all` or is refused, and then needs no copy.)
         "sketch_profiles" | "sketch_selection" => {}
         "sketch_regions"
             if reference
