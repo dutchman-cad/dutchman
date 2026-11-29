@@ -760,6 +760,8 @@ fn plan_with_limit(
                     also: Vec::new(),
                     copper: Default::default(),
                     board_bodies: Default::default(),
+                    board_mask: Default::default(),
+                    board_variant: None,
                 },
             });
         }

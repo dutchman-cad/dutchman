@@ -2239,3 +2239,11 @@ supply the actual profile curves. An empty profile table can still use the compl
 sketch when its non-construction curves are decoded; no loop or contour is guessed.
 
 `board_bodies`, when present, names the electronics module bodies mode used (`"standard"` or `"file"`). It is omitted for non-board conversions and when the module rejects the selected mode; a report note explains that the module default was used.
+
+Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`) selects a solder mask that follows copper (default), or a flat sheet. Advanced › Circuit boards offers Solder mask when the module advertises it. Older modules use their default if the option is rejected.
+
+After conversion, available variants appear on the result card. Choose Convert a variant… to convert one, or pass `--board-variant NAME` (MCP `board_variant`). The module must advertise variant support or list the selected name in its manifest. Reports add optional `board_mask` and `board_variant` strings naming the modes used, and `board_variants`, an array of available names.
+
+`board_mask` is omitted when the module did not accept mask selection.
+`board_variant` is omitted for the base design. `board_variants` is omitted when
+the available list is empty.

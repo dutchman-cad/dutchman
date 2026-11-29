@@ -123,6 +123,7 @@ struct PrivateAttachment {
 
 /// Dutchman Convert's window.
 pub struct App {
+    board_mask_capability: Option<bool>,
     consent: crate::report_consent::Consent,
     /// The row whose file the DM step sends privately, and the saved bundle to send instead of
     /// the original, once "Send the whole file privately" was chosen in the review.
@@ -355,6 +356,11 @@ fn restore_choices(options: &mut ConvertOptions, settings: &Value) -> bool {
                 dutchman_core::PartPositions::Smart
             }
         });
+    options.board_mask = settings
+        .get("board_mask")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_default();
     options.board_bodies = settings
         .get("board_bodies")
         .and_then(|v| v.as_str())
@@ -458,6 +464,7 @@ fn saved_choices(options: &ConvertOptions, custom: bool) -> Value {
         "part_positions": options.effective_part_positions().name(),
         "copper": options.copper.name(),
         "board_bodies": options.board_bodies.name(),
+        "board_mask": options.board_mask.name(),
         "up_axis": orientation_of(options).name(),
     })
 }
@@ -533,6 +540,7 @@ impl App {
             .as_ref()
             .is_some_and(|settings| restore_choices(&mut options, settings));
         App {
+            board_mask_capability: None,
             updater: crate::update::Updater::new(stored.as_ref().and_then(|v| v.get("update"))),
             inputs: Vec::new(),
             share_link: String::new(),
@@ -1174,6 +1182,12 @@ impl App {
         } else {
             Err(dutchman_solidcraft::NoCli::NotFound("Not found".into()))
         };
+    }
+
+    /// Supplies the module mask capability for synthetic UI review.
+    #[cfg(feature = "test-support")]
+    pub fn offer_board_mask_for_test(&mut self, supported: bool) {
+        self.board_mask_capability = Some(supported);
     }
 
     /// Supplies a synthetic result without decoding a design for UI review.
@@ -3208,6 +3222,34 @@ impl App {
             }
         });
         ui.end_row();
+        if self
+            .board_mask_capability
+            .unwrap_or_else(board_mask_supported)
+        {
+            let label = ui.label("Solder mask");
+            ui.add_enabled_ui(board, |ui| {
+                egui::ComboBox::from_id_salt("board_mask")
+                    .selected_text(match self.options.board_mask {
+                        dutchman_core::BoardMask::Conformal => "Conformal (follows the copper)",
+                        dutchman_core::BoardMask::Flat => "Flat sheet",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.options.board_mask,
+                            dutchman_core::BoardMask::Conformal,
+                            "Conformal (follows the copper)",
+                        );
+                        ui.selectable_value(
+                            &mut self.options.board_mask,
+                            dutchman_core::BoardMask::Flat,
+                            "Flat sheet",
+                        );
+                    })
+                    .response
+                    .labelled_by(label.id);
+            });
+            ui.end_row();
+        }
         let bodies_text = ui.fonts_mut(|fonts| {
             fonts.layout(
                 "Board part bodies".to_owned(),
@@ -3672,6 +3714,24 @@ impl App {
                         .get(&index)
                         .map(|path| (path.as_path(), log_ready));
                     let chosen = row_ui(ui, &p, index, row, file, self.has_app, running, log);
+                    if let Some(report) = &row.report {
+                        if let Some(variants) =
+                            report.get("board_variants").and_then(Value::as_array)
+                        {
+                            let names: Vec<_> = variants.iter().filter_map(Value::as_str).collect();
+                            if !names.is_empty() && !running {
+                                ui.label(format!("This board has variants: {}.", names.join(", ")));
+                                ui.menu_button("Convert a variant…", |ui| {
+                                    for name in names {
+                                        if ui.button(name).clicked() {
+                                            action = Some(Action::Variant(index, name.to_owned()));
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    }
                     if self.intake.row == Some(index) {
                         ui.label(&self.intake.caption);
                         if let Some((bytes, Some(size))) = self.intake.progress {
@@ -3741,6 +3801,32 @@ impl App {
     /// Does what a button on a result card or in the report panel asked for.
     fn act(&mut self, action: Action, ctx: &egui::Context) -> Result<(), String> {
         match action {
+            Action::Variant(index, name) => {
+                if self.running() || self.updater.blocks_conversions() {
+                    return Ok(());
+                }
+                let job_index = index
+                    .checked_sub(self.offset)
+                    .ok_or("The board is no longer available.")?;
+                let mut job = self
+                    .rows
+                    .get(index)
+                    .and_then(|row| row.job.clone())
+                    .ok_or("Add the board again to convert a variant.")?;
+                job.search.board_variant = Some(name.clone());
+                let job = self.retry_job(job);
+                let mut options = self.options.clone();
+                options.board_variant = Some(name);
+                self.pending = Some(PendingRun {
+                    options,
+                    kind: RunKind::Retry {
+                        job: Box::new(job),
+                        index: job_index,
+                    },
+                });
+                self.start_checked(ctx);
+                Ok(())
+            }
             Action::Open(path) => {
                 let chosen = self.options.solidcraft.clone();
                 let how = platform::open_in_solidcraft(&path, chosen.as_deref())?;
@@ -4129,6 +4215,7 @@ impl eframe::App for App {
 }
 
 enum Action {
+    Variant(usize, String),
     /// Show this message.
     Notice(String),
     Diagnose(usize),
@@ -4943,6 +5030,16 @@ fn preset_help(response: &egui::Response, description: &str) {
     response.ctx.accesskit_node_builder(response.id, |node| {
         node.set_description(description);
     });
+}
+
+fn board_mask_supported() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        dutchman_core::module::find()
+            .and_then(|p| dutchman_core::module::info(&p, &Default::default()).ok())
+            .and_then(|info| info.read_options)
+            .is_some_and(|v| v.get("mask").is_some())
+    })
 }
 
 #[cfg(test)]

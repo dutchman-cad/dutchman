@@ -1283,6 +1283,8 @@ fn run_cli() -> ExitCode {
                 also: search,
                 copper: Default::default(),
                 board_bodies: Default::default(),
+                board_mask: Default::default(),
+                board_variant: None,
             },
             json,
             verbose,
@@ -1898,6 +1900,8 @@ fn contents_command(command: &Command, quiet: bool, verbose: bool) -> ExitCode {
         also: search.clone(),
         copper: Default::default(),
         board_bodies: Default::default(),
+        board_mask: Default::default(),
+        board_variant: None,
     };
     contents(input, &search, *json, quiet, verbose)
 }
