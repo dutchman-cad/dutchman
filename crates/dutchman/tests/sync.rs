@@ -448,3 +448,55 @@ fn one_failed_source_does_not_prevent_other_updates() {
     assert_eq!(std::fs::read(output).unwrap(), previous);
     assert_source_mark(&other_output, &other);
 }
+
+#[test]
+fn default_and_explicit_targets_survive_sync() {
+    for version in [None, Some("0.44.1")] {
+        let (dir, input, output) = converted();
+        let record_path = dutchman::link::path_for(&output);
+        std::fs::remove_file(&output).unwrap();
+        std::fs::remove_file(&record_path).unwrap();
+        let mut args = vec!["convert", "--no-verify"];
+        if let Some(version) = version {
+            args.extend(["--solidcraft-version", version]);
+        }
+        args.extend([input.to_str().unwrap(), output.to_str().unwrap()]);
+        assert!(dutchman(&args).status.success());
+        let target = read_record(&record_path)["options"]["solidcraft_version"].clone();
+        let expected = version.map(str::to_owned).unwrap_or_else(|| {
+            dutchman_solidcraft::SolidCraftVersion::detected(
+                &dutchman::ConvertOptions::default().verification(),
+            )
+            .to_string()
+        });
+        assert_eq!(target, expected);
+        resave(&fixture("generated_unit_cube.f3d"), &input);
+        let result = sync(&dir, &[]);
+        assert!(result.status.success(), "{}", text(&result));
+        assert!(text(&result).contains("updated"), "{}", text(&result));
+        assert_eq!(
+            read_record(&record_path)["options"]["solidcraft_version"],
+            target
+        );
+        assert_source_mark(&output, &input);
+    }
+}
+
+#[test]
+fn minor_only_target_is_accepted() {
+    let (dir, input, output) = converted();
+    let record_path = dutchman::link::path_for(&output);
+    let mut record = read_record(&record_path);
+    record["options"]["solidcraft_version"] = "0.51".into();
+    let options = dutchman::link::options_from_record(&record, output.parent().unwrap()).unwrap();
+    assert_eq!(options.solidcraft_version.unwrap().to_string(), "0.51.0");
+    std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+    resave(&fixture("generated_unit_cube.f3d"), &input);
+    let result = sync(&dir, &[]);
+    assert!(result.status.success(), "{}", text(&result));
+    assert!(text(&result).contains("updated"), "{}", text(&result));
+    assert_eq!(
+        read_record(&record_path)["options"]["solidcraft_version"],
+        "0.51.0"
+    );
+}
