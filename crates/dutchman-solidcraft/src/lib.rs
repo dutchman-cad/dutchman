@@ -1915,9 +1915,17 @@ impl Writer for SolidCraftWriter {
                 &model.name,
                 final_evaluator.as_ref(),
             );
-            return out
+            let result = out
                 .write_all(&bytes)
                 .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
+            if let Some(p) = progress {
+                // Keep the root design outstanding through final checks and output writing.
+                if result.is_ok() {
+                    p.finish_work((model.ir.model.features.len() as u64).max(1));
+                }
+                p.end_assembly();
+            }
+            return result;
         }
         if parameters_only(model) {
             let (params, _) = history::params::map(model, report);

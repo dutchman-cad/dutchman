@@ -220,6 +220,8 @@ fn report_panel_release_screenshots() {
                     elapsed_ms: 179_000,
                     designs_read: 0,
                     designs_total: None,
+                    job: None,
+                    assembly: None,
                     heartbeat: true,
                     running: None,
                 });

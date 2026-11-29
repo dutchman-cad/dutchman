@@ -56,6 +56,8 @@ fn running_file_line(rows: &[Row]) -> Option<String> {
         elapsed_ms: 0,
         designs_read: 0,
         designs_total: None,
+        job: None,
+        assembly: None,
         heartbeat: false,
         running: None,
     };
@@ -4366,10 +4368,12 @@ fn row_ui(
     if row.status == Status::Converting {
         if let Some(event) = &row.progress {
             ui.horizontal_wrapped(|ui| {
-                ui.label(dutchman_core::progress_words::counts(
-                    event.designs_read,
-                    event.designs_total,
-                ));
+                if event.assembly.is_none() {
+                    ui.label(dutchman_core::progress_words::counts(
+                        event.designs_read,
+                        event.designs_total,
+                    ));
+                }
                 ui.label(
                     RichText::new(dutchman_core::progress_words::total_elapsed(
                         event.elapsed_ms,
@@ -4378,9 +4382,45 @@ fn row_ui(
                     .color(p.tide),
                 );
             });
-            ui.label(event.running_line());
+            ui.scope(|ui| {
+                ui.visuals_mut().extreme_bg_color = p.surface_2;
+                if let Some(job) = event.job.as_ref().filter(|_| event.assembly.is_some()) {
+                    ui.label(format!("Job: {} of {} designs", job.done, job.total));
+                    ui.add(
+                        egui::ProgressBar::new(if job.work_total == 0 {
+                            1.0
+                        } else {
+                            job.work_done as f32 / job.work_total as f32
+                        })
+                        .desired_width(ui.available_width()),
+                    );
+                }
+                if let Some(a) = &event.assembly {
+                    ui.label(format!(
+                        "Assembly: {}, {} of {} parts",
+                        a.name, a.done, a.total
+                    ));
+                    ui.add(
+                        egui::ProgressBar::new(if a.total == 0 {
+                            1.0
+                        } else {
+                            a.done as f32 / a.total as f32
+                        })
+                        .desired_width(ui.available_width()),
+                    );
+                }
+            });
             if let Some(feature) = event.feature_line() {
-                ui.label(feature);
+                if event.assembly.is_some() {
+                    let name = event
+                        .running
+                        .as_ref()
+                        .and_then(|s| s.name.as_deref())
+                        .unwrap_or("Part");
+                    ui.label(format!("Part: {name}, {feature}"));
+                } else {
+                    ui.label(feature);
+                }
             }
             if let Some(note) = event.measured_note() {
                 ui.label(RichText::new(note).small().color(p.tide));
@@ -4408,6 +4448,7 @@ fn row_ui(
             } else {
                 ui.add(egui::Spinner::new().size(14.0).color(p.lantern));
             }
+            ui.label(event.running_line());
         } else {
             ui.add(egui::Spinner::new().size(14.0).color(p.lantern));
         }
@@ -6574,6 +6615,8 @@ mod tests {
                 elapsed_ms,
                 designs_read: 261,
                 designs_total: Some(264),
+                job: None,
+                assembly: None,
                 heartbeat: true,
                 running: Some(dutchman_core::RunningStep {
                     kind: dutchman_core::StepKind::CheckingHistory,
@@ -6623,6 +6666,8 @@ mod tests {
                 elapsed_ms: 61_000,
                 designs_read: 2,
                 designs_total: total,
+                job: None,
+                assembly: None,
                 heartbeat: true,
                 running: None,
             };

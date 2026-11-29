@@ -166,6 +166,14 @@ show the same information, with a determinate bar when the design total is known
 attempts can repeat and do not establish a unique design completion count. MCP and web conversions return only their final reports; no
 progress stream is available.
 
+Resolved assembly progress adds nullable `job` (design and weighted work counts) and
+`assembly` (local name and part counts) objects to `dutchman.progress/1`. Keep names
+private, like the existing running-part name. Unknown fields from older workers
+remain absent or null; do not infer completion from designs read.
+Desktop cards show separate job, current assembly, and current feature bars when
+the plan is known. The job bar weights planned source features, falling back to one
+unit per design; CLI text puts job and assembly counts before the running step.
+
 Sketch point-to-line dimensions and parallel-line spacing retain their parameter expressions;
 point-on-curve coincidences also carry across. For a size edit, check the editable body's
 bbox or volume separately from the final imported shape. Cosmetic metric thread annotations

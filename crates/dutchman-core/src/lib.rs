@@ -1439,3 +1439,5 @@ mod missing_links_tests {
         }
     }
 }
+
+pub use progress::{AssemblyProgress, WorkProgress};

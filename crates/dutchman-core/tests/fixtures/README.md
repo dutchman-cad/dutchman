@@ -302,3 +302,8 @@ These tests add no fixture files.
 | `fusion_tool_library_cc0.json`, `fusion_tool_library_cc0.tools` | One Fusion tool library of 11 tools (mills, drill, tap, thread mill, and four turning tools, millimetres and inches), as a `.json` export and as a `.tools` archive. | Made from scratch in Autodesk Fusion for Dutchman's tests, 2026-11-22; no tool copied from Autodesk's sample libraries; CC0 1.0. |
 
 `electronics-smoke.kicad_pcb` is a synthetic rectangular board in the KiCad 9 format, written for the packaging smoke check (CI and releases), with generic dimensions and no third-party design data.
+
+Progress hierarchy tests compose copies of `synthetic_cube.ipt` in memory into a
+nested assembly. The desktop progress screenshot test similarly composes the
+existing `design_history.FCStd` model and captures an actual mapping event; no
+additional native fixture is stored. English and German names are synthetic.

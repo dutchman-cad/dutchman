@@ -239,6 +239,16 @@ entities. `designs_total` is an integer when known, otherwise `null`. `heartbeat
 timer updates and false for stage or count changes. A geometry-only retry does not count the
 same document twice. Counts describe reading only, not the percentage of total conversion time.
 
+Progress events additionally carry nullable `job` and `assembly` objects. `job` has
+`done` and `total` design counts and `work_done` and `work_total` planned work units.
+Work uses source feature counts when available, otherwise one unit per design.
+`assembly` has a private local `name` and `done` and `total` part-definition counts
+for the current assembly. Placements of the same definition do not add work.
+Older workers can omit both fields; readers treat them as unknown.
+
+Batch path plans have no decoded feature estimates, so each planned root design
+contributes one unit (reported in millionths for fractional assembly work).
+
 `running` is an additive, nullable object. Older workers may omit it; consumers should
 fall back to `stage`. It describes the longest-running current step across part workers.
 A nested check replaces preparation on that worker until it finishes. Its fields are:

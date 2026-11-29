@@ -615,6 +615,10 @@ without looking for or launching an installed SolidCraft CLI.
 
 ### Progress during conversion
 
+Assembly conversion progress shows the planned job, the current assembly's parts,
+and the current part's feature timeline. The job bar weights source features when
+available, with one unit for a design without a feature count.
+
 [Progress during conversion](command-line.md#progress-during-conversion)
 
 ### Convert a whole folder: convert-all

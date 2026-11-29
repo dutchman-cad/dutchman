@@ -13,7 +13,17 @@ pub fn total_elapsed(ms: u64) -> String {
 }
 
 pub fn summary(event: &ProgressEvent) -> String {
-    let mut text = event.running_line();
+    let mut text = String::new();
+    if let Some(job) = &event.job {
+        text.push_str(&format!("Job: {} of {} designs; ", job.done, job.total));
+    }
+    if let Some(a) = &event.assembly {
+        text.push_str(&format!(
+            "Assembly: {}, {} of {} parts; ",
+            a.name, a.done, a.total
+        ));
+    }
+    text.push_str(&event.running_line());
     if let Some(feature) = event.feature_line() {
         text.push_str(&format!("; {feature}"));
         if event.measured_note().is_some() {
@@ -189,6 +199,8 @@ mod tests {
             elapsed_ms: 61_000,
             designs_read: 261,
             designs_total: Some(264),
+            job: None,
+            assembly: None,
             heartbeat: true,
             running: Some(RunningStep {
                 kind: StepKind::Checking,
@@ -217,6 +229,8 @@ mod tests {
             elapsed_ms: 12_000,
             designs_read: 1,
             designs_total: Some(1),
+            job: None,
+            assembly: None,
             heartbeat: false,
             running: Some(RunningStep {
                 kind: StepKind::Preparing,
