@@ -414,6 +414,7 @@ impl ConvertOptions {
             (self.no_joints, "--no-joints"),
             (self.no_memory_check, "--no-memory-check"),
             (self.write_replay, "--write-replay"),
+            (self.no_link_record, "--no-link-record"),
         ] {
             if enabled {
                 args.push(flag.into());
@@ -554,6 +555,7 @@ fn convert_isolated_inner(
         ..limits.clone()
     };
     let limits = &set_limits;
+    let source = crate::link::snapshot(&job.input, options);
     #[cfg(debug_assertions)]
     let test_limits;
     #[cfg(debug_assertions)]
@@ -606,6 +608,13 @@ fn convert_isolated_inner(
     if !left_out.is_empty() {
         mark_left_out(&mut report, &job.input, &left_out, limits);
     }
+    crate::link::write_for_report(
+        &job.input,
+        &job.output,
+        options,
+        source.as_ref(),
+        &mut report,
+    );
     drop(copies);
     report
 }
@@ -788,6 +797,8 @@ fn convert_once(
 ) -> (Value, Option<Option<String>>) {
     let mut options = options.clone();
     options.replace = job.replace;
+    // The parent records the original source, rather than a private worker copy.
+    options.no_link_record = true;
     let mut command = Command::new(program);
     #[cfg(unix)]
     if shutdown.is_some() {

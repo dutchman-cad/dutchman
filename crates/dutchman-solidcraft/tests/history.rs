@@ -10833,6 +10833,36 @@ fn changed_extrude(change: impl FnOnce(&mut Value)) -> Model {
 }
 
 #[test]
+fn coplanar_construction_datums_preserve_reversed_extrude_placement() {
+    let base = changed_extrude(|definition| {
+        definition["direction"] = json!({"kind": "reversed_profile_normal"});
+    });
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (expected, _) = convert(&base, &writer);
+    for normal in [-1.0, 1.0] {
+        let mut model = base.clone();
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        wire["model"]["features"].as_array_mut().unwrap().insert(
+            1,
+            json!({
+                "id": "f3d:model:feature#3", "ordinal": 1, "name": "Construction plane",
+                "suppressed": false, "dependencies": [], "outputs": [],
+                "source_properties": {}, "source_content": [],
+                "definition": {"kind": "operation", "value": {"kind": "datum_plane", "value": {
+                    "frame": {"origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                        "normal": {"x": 0.0, "y": 0.0, "z": normal},
+                        "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}
+                }}}
+            }),
+        );
+        wire["model"]["features"][2]["ordinal"] = json!(2);
+        model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+        let (actual, _) = convert(&model, &writer);
+        assert_eq!(actual["features"], expected["features"]);
+    }
+}
+
+#[test]
 fn one_sided_extrude_draft_keeps_its_sign_in_both_directions() {
     for direction in ["profile_normal", "reversed_profile_normal"] {
         for degrees in [-10.0_f64, 10.0] {
@@ -16488,7 +16518,7 @@ fn a_partial_component_is_hidden_through_repeated_subassemblies() {
 }
 
 #[test]
-fn a_later_sketch_that_fails_replay_does_not_discard_the_valid_body_prefix() {
+fn a_later_sketch_with_a_mismatching_parameter_keeps_its_measured_dimension() {
     let Some(cli) = solidcraft() else { return };
     for (bound, blocked) in [(true, true), (false, true), (false, false)] {
         let mut model = partial_history_model();
@@ -16518,25 +16548,24 @@ fn a_later_sketch_that_fails_replay_does_not_discard_the_valid_body_prefix() {
             &model,
             &SolidCraftWriter::new().verification(Verification::With(cli.clone())),
         );
-        assert_partial(&document, &report, 2);
-        assert_eq!(document["features"][1]["type"], "extrude");
-        assert_eq!(document["features"][2]["sketch"]["constraints"], json!([]));
-        if bound {
-            assert!(
-                report
-                    .losses()
-                    .iter()
-                    .any(|loss| loss.subject.contains("Top sketch")
-                        && loss.detail.contains("not carried after replay failed")),
-                "{report:?}"
-            );
-        } else {
-            let line = history_line(&report);
-            if blocked {
-                assert!(line.contains("native is not mapped yet"), "{line}");
-            }
-            assert!(line.contains("not carried after replay failed"), "{line}");
+        if blocked {
+            assert_partial(&document, &report, 2);
         }
+        assert_eq!(document["features"][1]["type"], "extrude");
+        let constraints = document["features"][2]["sketch"]["constraints"]
+            .as_array()
+            .unwrap();
+        assert_eq!(constraints.len(), 1);
+        assert_eq!(constraints[0]["value"], 10.0);
+        assert!(constraints[0].get("param").is_none());
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.severity == Severity::Info
+                && loss.detail.contains("bad_dimension")
+                && loss
+                    .detail
+                    .contains("disagrees with the solved sketch dimension")));
     }
 }
 
@@ -16634,7 +16663,7 @@ fn spreadsheet_function_expressions_evaluate_in_solidcraft() {
         .unwrap();
     side["expression"] =
         json!("min(max(20 mm, abs(-30 mm)), sqrt(400) * 1 mm) * sin(30) + 0 * pi * 1 mm");
-    side.as_object_mut().unwrap().remove("value");
+    side["value"] = json!({"kind":"length", "value":10.0});
     model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
     let bytes = written(&model).0;
     let initial = volumes(&cli, &bytes);

@@ -21,10 +21,12 @@ pub mod diagnostics;
 pub mod doctor;
 pub mod drawings;
 pub mod dxf;
+pub mod features;
 pub mod formats;
 pub mod investigate;
 pub mod issue;
 pub mod json;
+pub mod link;
 pub mod mark;
 pub mod mcp;
 pub mod onshape;
@@ -38,6 +40,8 @@ pub mod saved_report;
 pub(crate) mod schedule;
 pub mod share_links;
 pub mod stop;
+pub mod sync;
+pub mod sync_state;
 pub mod tool_library;
 pub mod watch;
 pub mod worker;
@@ -214,6 +218,9 @@ pub struct ConvertOptions {
     /// rebuilds its history step by step, for `solidcraft-cli run`.
     #[arg(long)]
     pub write_replay: bool,
+    /// Internal worker opt-out for experimental Sync records.
+    #[arg(long, hide = true)]
+    pub no_link_record: bool,
     /// Check FreeCAD macro output by running FreeCAD headlessly.
     #[arg(long, conflicts_with = "no_verify")]
     pub verify: bool,
@@ -286,6 +293,7 @@ impl Default for ConvertOptions {
             solidcraft_version: None,
             no_verify: false,
             write_replay: false,
+            no_link_record: false,
             verify: false,
             freecad_timeout: 300,
             replace: false,
@@ -836,6 +844,7 @@ fn convert_prepared(
     progress: &dutchman_core::Progress<'_>,
     writer: PreparedWriter,
 ) -> Value {
+    let source = link::snapshot(input, options);
     dutchman_core::safe_output::set_retire(retire_to_trash);
     let converted = match options.part {
         Some(part) => dutchman_core::convert_part_with_progress(
@@ -856,6 +865,7 @@ fn convert_prepared(
         fields.insert("solidcraft".to_owned(), solidcraft);
     }
     json::conversion_choices(&mut report, input, options);
+    link::write_for_report(input, output, options, source.as_ref(), &mut report);
     drawings::attach(input, options, &mut report);
     report
 }

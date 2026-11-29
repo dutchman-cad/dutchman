@@ -1,0 +1,13 @@
+{
+  "diagnose.title": "Diagnose this file",
+  "diagnose.works_locally": "Works locally. Keep the original and local-key.json private.",
+  "diagnose.resumes_from_checkpoint": "A stopped run resumes from its checkpoint when you choose Diagnose this file again.",
+  "diagnose.starting": "Starting or resuming the local diagnosis…",
+  "diagnose.choose_small_file": "Choose your small rebuilt file",
+  "diagnose.resume": "Resume diagnosis",
+  "diagnose.check_small_file": "Check my small file",
+  "diagnose.make_report": "Make the report",
+  "diagnose.report_ready": "The ZIP contains the small file's geometry. Review it before choosing where to send it. Nothing was sent.",
+  "diagnose.open_folder": "Open diagnosis folder",
+  "diagnose.close": "Close"
+}

@@ -444,6 +444,10 @@ Dutchman can find`, and the rest of the assembly still converts.
 The first part of a subject such as `f3d/material.not-transferred` is a stable code from
 cadmpeg; in `--json` it is the `code` field, which scripts can match on.
 
+Sketch length dimensions keep a named parameter only when its value in millimeters agrees
+with the solved sketch. A disagreement keeps the measured literal and adds an informational
+note naming the parameter and both values.
+
 Sketch dimensions keep parameter expressions when their operands map, including
 point-to-line distances and parallel-line spacing. A loss saying a historical thread face
 has no input surface geometry means the thread annotation could not be placed safely;
@@ -614,6 +618,14 @@ Contents reports what maps for the newest SolidCraft release known to this build
 without looking for or launching an installed SolidCraft CLI.
 
 ### Progress during conversion
+
+Assembly conversion progress shows the planned job, the current assembly's parts,
+and the current part's feature timeline. The job label separates input files from
+planned designs: "Job: file 1 of 1 · design 2 of 5", including the file count for a
+single input. Under the Part bar, the step reads "Building history: 0 s" without
+repeating the part name. Single-part cards retain their existing step wording.
+The job bar weights source features when
+available, with one unit for a design without a feature count.
 
 [Progress during conversion](command-line.md#progress-during-conversion)
 
