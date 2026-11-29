@@ -26,6 +26,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum ErrorKind {
     Url,
     Auth,
+    HostMismatch,
     Budget,
     Approval,
     YearlyLimit,
@@ -45,6 +46,7 @@ impl ErrorKind {
         match self {
             Self::Url => "onshape/url",
             Self::Auth => "onshape/auth",
+            Self::HostMismatch => "onshape/host-mismatch",
             Self::Budget => "onshape/budget",
             Self::Approval => "onshape/approval",
             Self::YearlyLimit => "onshape/yearly-limit",
@@ -64,7 +66,7 @@ impl ErrorKind {
 #[derive(Debug)]
 pub struct Error {
     pub kind: ErrorKind,
-    pub message: &'static str,
+    pub message: String,
     /// The system's own reason, when there is one (an I/O error's text; std's io errors carry no paths).
     pub detail: Option<String>,
     pub calls: u32,
@@ -75,7 +77,7 @@ impl Error {
     pub(crate) fn new(kind: ErrorKind, message: &'static str) -> Self {
         Self {
             kind,
-            message,
+            message: message.into(),
             detail: None,
             calls: 0,
             estimate: None,
@@ -118,21 +120,87 @@ fn id(value: &str) -> Result<String> {
     Ok(value.into())
 }
 
+pub const DEFAULT_HOST: &str = "cad.onshape.com";
+pub const HOST_HELP: &str = "Use cad.onshape.com or your company's <company>.onshape.com address, optionally as an https URL.";
+
+pub fn validate_host(input: &str) -> Result<String> {
+    let fail = || Error::new(ErrorKind::Url, HOST_HELP);
+    let input = input.trim();
+    let text = if input.contains("://") {
+        input.to_owned()
+    } else {
+        format!("https://{input}")
+    };
+    let url = url::Url::parse(&text).map_err(|_| fail())?;
+    let authority = text
+        .split_once("://")
+        .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""))
+        .unwrap_or("");
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let label = host.strip_suffix(".onshape.com").unwrap_or("");
+    let accepted = (1..=63).contains(&label.len())
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !label.starts_with('-')
+        && !label.ends_with('-');
+    if !accepted
+        || url.scheme() != "https"
+        || authority.contains([':', '@'])
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(fail());
+    }
+    Ok(host)
+}
+
+pub fn check_key_host(keys_host: &str, link_host: &str) -> Result<()> {
+    if keys_host != link_host {
+        let mut error = Error::new(ErrorKind::HostMismatch, "");
+        error.message = format!("These API keys are for {keys_host}; this link is on {link_host}. Create API keys on {link_host} (My account > Developer) and connect with them.");
+        return Err(error);
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct DocumentUrl {
+    pub host: String,
     pub document: String,
     pub kind: String,
     pub version: String,
     pub element: String,
 }
 impl DocumentUrl {
+    pub fn api_base(&self) -> String {
+        format!("https://{}", self.host)
+    }
+
+    fn cache_scope(&self, cache: &Path, account: &str) -> PathBuf {
+        let scope = cache.join(account);
+        if self.host == "cad.onshape.com" {
+            scope
+        } else {
+            scope.join(&self.host)
+        }
+    }
+
     pub fn parse(input: &str, version: Option<&str>) -> Result<Self> {
         let fail = || {
-            Error::new(ErrorKind::Url, "Use https://cad.onshape.com/documents/<id>/w/<workspace>/e/<element> or a /v/<version> URL; --version takes a version ID.")
+            Error::new(ErrorKind::Url, "Use an Onshape document link: https://cad.onshape.com/documents/… or your company's https://<company>.onshape.com/documents/…, with /w/<workspace>/e/<element> or /v/<version>/e/<element>.")
         };
         let url = url::Url::parse(input).map_err(|_| fail())?;
+        // URL parsing normalizes explicit :443 away, so inspect the authority too.
+        let authority = input
+            .split_once("://")
+            .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""))
+            .ok_or_else(fail)?;
+        let host = url.host_str().unwrap_or("").to_ascii_lowercase();
         if url.scheme() != "https"
-            || url.host_str() != Some("cad.onshape.com")
+            || validate_host(&host).is_err()
+            || authority.contains([':', '@'])
             || url.port().is_some()
             || !url.username().is_empty()
             || url.password().is_some()
@@ -151,6 +219,7 @@ impl DocumentUrl {
             return Err(fail());
         };
         Ok(Self {
+            host,
             document: id(did)?,
             kind: if version.is_some() {
                 "v".into()
@@ -165,7 +234,7 @@ impl DocumentUrl {
 
 #[derive(clap::Args, Clone)]
 pub struct FetchOptions {
-    /// URL of one of your own Onshape Part Studios or assemblies.
+    /// HTTPS cad.onshape.com or <company>.onshape.com document link to your Part Studio or assembly.
     pub document_url: String,
     /// Bundle file (default: "<document name> - <tab name>.onshape-bundle" in the current
     /// folder, or <element-id>.onshape-bundle when no name is known).
@@ -209,10 +278,17 @@ fn setup(options: &FetchOptions) -> Result<Setup> {
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".cache"))
         .join("dutchman/onshape");
-    let output = options
-        .out
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(format!("{}.onshape-bundle", source.element)));
+    let output = options.out.clone().unwrap_or_else(|| {
+        PathBuf::from(format!(
+            "{}{}.onshape-bundle",
+            if source.host == "cad.onshape.com" {
+                String::new()
+            } else {
+                format!("{}-", source.host)
+            },
+            source.element
+        ))
+    });
     Ok(Setup {
         source,
         credentials,
@@ -466,6 +542,7 @@ pub fn estimate_calls<C: HttpClient>(
     let credentials = credentials.as_auth();
     check_source(&credentials, source)?;
     let mut session = Session {
+        origin: source.api_base(),
         client,
         credentials,
         calls: 0,
@@ -597,7 +674,7 @@ pub fn approval(
         Ok(())
     } else {
         let mut error = estimate.approval_error();
-        error.message = APPROVAL_DECLINED;
+        error.message = APPROVAL_DECLINED.into();
         Err(error)
     }
 }
@@ -669,6 +746,7 @@ fn fetch_gated_watched<'a, C: HttpClient>(
 /// else about the account is read or kept.
 pub fn session_user<C: HttpClient>(client: &mut C, credentials: &Credentials) -> Result<String> {
     let mut session = Session {
+        origin: format!("https://{}", credentials.host()),
         client,
         credentials: Auth::ApiKeys(credentials),
         calls: 0,
@@ -681,7 +759,7 @@ pub fn session_user<C: HttpClient>(client: &mut C, credentials: &Credentials) ->
         .request("GET", &format!("{API}/users/sessioninfo"), "", b"")
         .map_err(|mut error| {
             if error.kind == ErrorKind::Auth {
-                error.message = "Onshape did not accept these keys; copy both in full from Onshape's developer portal, with the read profile and read documents permissions, and retry.";
+                error.message = "Onshape did not accept these keys; copy both in full from Onshape's developer portal, with the read profile and read documents permissions, and retry.".into();
             }
             error
         })?;
@@ -712,10 +790,12 @@ pub enum Connection {
     Connected {
         user: String,
         source: Source,
+        host: String,
     },
     /// Keys are saved, but Onshape could not confirm them now.
     Unchecked {
         source: Source,
+        host: String,
         error: Error,
     },
 }
@@ -726,8 +806,16 @@ pub fn status<C: HttpClient>(store: &Store, client: &mut C) -> Result<Connection
         return Ok(Connection::NotConnected);
     };
     Ok(match session_user(client, &credentials) {
-        Ok(user) => Connection::Connected { user, source },
-        Err(error) => Connection::Unchecked { source, error },
+        Ok(user) => Connection::Connected {
+            user,
+            source,
+            host: credentials.host().into(),
+        },
+        Err(error) => Connection::Unchecked {
+            source,
+            error,
+            host: credentials.host().into(),
+        },
     })
 }
 
@@ -738,8 +826,9 @@ pub fn login<C: HttpClient>(
     client: &mut C,
     access: String,
     secret: String,
+    host: Option<&str>,
 ) -> Result<(String, Source)> {
-    let credentials = Credentials::new(access, secret)?;
+    let credentials = Credentials::new(access, secret)?.with_host(host)?;
     let user = session_user(client, &credentials)?;
     let source = store.save(&credentials)?;
     Ok((user, source))
@@ -860,6 +949,7 @@ fn fetch_auth<'a, C: HttpClient>(
     check_source(&credentials, source)?;
     credentials.check_bytes(output.as_os_str().to_string_lossy().as_bytes())?;
     let mut session = Session {
+        origin: source.api_base(),
         client,
         credentials,
         // Calls the estimate already made count against the same limit.
@@ -1020,6 +1110,12 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
 }
 
 fn check_source(credentials: &Auth<'_>, source: &DocumentUrl) -> Result<()> {
+    if let Auth::ApiKeys(keys) = credentials {
+        check_key_host(keys.host(), &source.host)?;
+    }
+    if let Auth::ApiKeys(keys) = credentials {
+        check_key_host(keys.host(), &source.host)?;
+    }
     id(&source.document)?;
     id(&source.version)?;
     id(&source.element)?;
@@ -1043,7 +1139,7 @@ fn resolve<C: HttpClient>(
     source: &DocumentUrl,
     cache: &Path,
 ) -> Result<(PathBuf, String)> {
-    let scope = cache.join(session.credentials.scope());
+    let scope = source.cache_scope(cache, &session.credentials.scope());
     private_dir(&scope)?;
     let resolution = scope.join(format!(
         "{}-{}-{}-resolution.json",
@@ -1084,7 +1180,7 @@ fn fetch_inner<C: HttpClient>(
 ) -> Result<FetchReport> {
     let (scope, mid) = match known {
         Some(mid) => {
-            let scope = cache.join(session.credentials.scope());
+            let scope = source.cache_scope(cache, &session.credentials.scope());
             private_dir(&scope)?;
             (scope, mid.to_owned())
         }

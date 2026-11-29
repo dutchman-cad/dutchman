@@ -5034,6 +5034,8 @@ mod paste_inputs {
         paste(&mut h, "https://example.test/file.f3d");
         h.run_steps(3);
         assert!(h.get_by_label("Open").accesskit_node().is_disabled());
+        let error = dutchman::onshape::DocumentUrl::parse("garbage", None).unwrap_err();
+        assert!(h.query_by_label(&error.message).is_some());
         assert!(h.query_by_label("Download file").is_none());
         // Replace the text through ordinary keyboard editing, preserving the focused field.
         h.get_by_label("Paste your Onshape Part Studio link")
@@ -5050,7 +5052,7 @@ mod paste_inputs {
             },
         });
         h.step();
-        paste(&mut h, LINK);
+        paste(&mut h, &LINK.replace("cad.onshape.com", "acme.onshape.com"));
         h.run_steps(3);
         assert!(!h.get_by_label("Open").accesskit_node().is_disabled());
     }
