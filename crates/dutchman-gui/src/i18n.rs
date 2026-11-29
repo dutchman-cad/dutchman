@@ -120,6 +120,43 @@ texts! {
     DoctorPreviewStep => "doctor.preview_step",
     /// The preview of the converted design.
     DoctorPreviewConverted => "doctor.preview_converted",
+    /// The heading of the problem report review.
+    ReportConsentTitle => "report_consent.title",
+    ReportConsentReportId => "report_consent.report_id" [id],
+    ReportConsentConvertedWrong => "report_consent.converted_wrong",
+    ReportConsentNoDescriptions => "report_consent.no_descriptions",
+    ReportConsentLogPrivacy => "report_consent.log_privacy",
+    ReportConsentBundlePrivacy => "report_consent.bundle_privacy",
+    /// The choice to send the bundle.
+    ReportConsentSendBundle => "report_consent.send_bundle",
+    /// The choice to send only the summary.
+    ReportConsentSummaryOnly => "report_consent.summary_only",
+    ReportConsentNoBundle => "report_consent.no_bundle",
+    ReportConsentBundleSize => "report_consent.bundle_size" [size, limit],
+    ReportConsentRequestSize => "report_consent.request_size" [size],
+    ReportConsentOnshapeBundle => "report_consent.onshape_bundle",
+    /// One part of the bundle and its size.
+    ReportConsentPart => "report_consent.part" [role, bytes],
+    /// One kind of record in the bundle.
+    ReportConsentManifestEntry => "report_consent.manifest_entry" [arena, rows, bytes, description],
+    /// Shown in place of a record kind's name when the bundle has none.
+    ReportConsentUnnamedArena => "report_consent.unnamed_arena",
+    /// Shown in place of a record kind's description when the bundle has none.
+    ReportConsentRetainedRecords => "report_consent.retained_records",
+    ReportConsentPublicTest => "report_consent.public_test",
+    ReportConsentSummarySize => "report_consent.summary_size" [bytes],
+    ReportConsentExactMetadata => "report_consent.exact_metadata",
+    ReportConsentKeptLocally => "report_consent.kept_locally" [path],
+    ReportConsentSend => "report_consent.send",
+    /// Takes the place of Send after a send did not go through.
+    ReportConsentRetry => "report_consent.retry",
+    ReportConsentClose => "report_consent.close",
+    ReportConsentSending => "report_consent.sending",
+    ReportConsentSent => "report_consent.sent",
+    ReportConsentNotSent => "report_consent.not_sent",
+    ReportConsentSendFilePrivately => "report_consent.send_file_privately",
+    ReportConsentSendBundlePrivately => "report_consent.send_bundle_privately",
+    ReportConsentDiscordUpdates => "report_consent.discord_updates",
 }
 
 /// A language the app has a catalog for.

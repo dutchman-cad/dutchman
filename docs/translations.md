@@ -1,9 +1,10 @@
 # Translating the desktop app
 
 The desktop app's text moves into catalogs one window at a time. The diagnosis window
-(**Diagnose this file**) and the folder check page (**Check a folder**) use them so far; the
-rest of the app is still written in its code. Text that comes from the converter, such as an
-error message or a folder plan, stays English for now.
+(**Diagnose this file**), the folder check page (**Check a folder**) and the problem report
+review (**Send a problem report**) use them so far; the rest of the app is still written in its
+code. Text that comes from the converter or the report service, such as an error message, a
+folder plan or the answer to a send, stays English for now.
 
 ## The files
 
