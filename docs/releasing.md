@@ -106,7 +106,10 @@ Release notes get a "Breaking changes" section whenever there is a breaking chan
    runs build both image architectures without logging in or pushing.
    Publishing also moves the `latest-release` branch to the release's commit (`release-branch.yml`), so
    a Nix flake or git dependency that follows `latest-release` gets the newest release. Candidates and
-   drafts never move it, and it only moves forward. To point it at a published tag by hand:
+   drafts never move it, and it only moves to a higher version number: a fix release for an older
+   line (say 0.3.1 after 0.4.0) leaves it where it is. Versions are compared as numbers, not by
+   history, so a release tagged on main replaces one tagged on a release branch that main never
+   merged. `scripts/release-branch.sh` makes the move. To point it at a published tag by hand:
    `gh workflow run release-branch.yml -f tag=vX.Y.Z`.
    The same run then builds the Arch Linux package: the `arch-package` job turns the draft's
    x86_64 archive into `dutchman-bin-X.Y.Z-x86_64.pkg.tar.zst` with `makepkg` in an
