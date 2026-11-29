@@ -20,6 +20,8 @@ name = "dutchman-mcp"
 path = "src/bin/dutchman-mcp.rs"
 
 [features]
+# Thread-local rollout scopes for acceptance tests.
+test-support = []
 default = ["freecad", "pilot"]
 pilot = ["dep:dutchman-pilot"]
 # FreeCAD documents (.FCStd); see dutchman-core's feature of the same name.

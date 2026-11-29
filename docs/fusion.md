@@ -515,7 +515,10 @@ regions SolidCraft finds in the written sketch (`sketch.inspect`) have no proven
 Their area centroids may lie outside their own regions; an annulus and its inner disc can share
 one. Dutchman refuses this fallback rather than omit a candidate and claim a unique match.
 Source-loop candidates retain their explicit boundaries, and deduplication uses those loop
-identities. At most 24 candidates and one 120 s budget per feature, covering region discovery,
+identities. When the loops bound one region and a native pick is read as that region, the extrude
+gets its own copy of the sketch with the curves crossing the loops made construction, so
+SolidCraft finds that one region, while the shared sketch keeps them for other features.
+At most 24 candidates and one 120 s budget per feature, covering region discovery,
 including `sketch.inspect`, mapping, source, replay and surface evaluations; late results are
 refused.
 Each candidate is mapped normally and replayed in
