@@ -58,9 +58,12 @@ struct TrayShell {
 
 impl Shell for TrayShell {
     fn show_window(&mut self) {
-        // A window that is still open is left to the user; there is nothing to raise it with.
+        // Ask the existing window to restore and focus itself.
         if let Some(child) = &mut self.window {
             if matches!(child.try_wait(), Ok(None)) {
+                if let Some(state) = sync_state::path() {
+                    let _ = std::fs::write(state.with_extension("show"), b"show");
+                }
                 return;
             }
         }

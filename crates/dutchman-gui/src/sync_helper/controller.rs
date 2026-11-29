@@ -67,6 +67,7 @@ pub fn run(
             Ok(Msg::OpenApp) => shell.open_app(),
             Err(RecvTimeoutError::Timeout) => {}
         }
+        super::notify::drain(state_file, &super::notify::Desktop);
         let latest: State = sync_state::read_from(state_file);
         if latest.paused != state.paused {
             shell.show_paused(latest.paused);

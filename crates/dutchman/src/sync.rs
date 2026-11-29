@@ -1096,8 +1096,30 @@ mod windows_acceptance_tests {
     fn malformed_records_are_not_designs() {
         let dir = tempfile::tempdir().unwrap();
         let record = dir.path().join("x.link.json");
-        std::fs::write(&record, b"{}").unwrap();
-        assert!(read_entry(&record).is_err());
+        struct Rows(usize);
+        impl Observer for Rows {
+            fn event(&mut self, _: Observed) {
+                self.0 += 1;
+            }
+        }
+        let mut rows = Rows(0);
+        for bytes in [
+            "{}",
+            "{ not json",
+            "",
+            r#"{"schema":"dutchman.link/1","source":{}}"#,
+        ] {
+            std::fs::write(&record, bytes).unwrap();
+            assert!(read_entry(&record).is_err());
+            Forward(&mut rows)
+                .event(
+                    &record,
+                    Instant::now(),
+                    &Outcome::new(Event::Failed, "Cannot read record"),
+                )
+                .unwrap();
+        }
+        assert_eq!(rows.0, 0);
     }
 
     #[test]
