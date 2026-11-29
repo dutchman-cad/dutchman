@@ -69,13 +69,13 @@ fn notes_fixes(text: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn parse_feed(body: &[u8]) -> Result<Option<Release>, String> {
+pub(crate) fn parse_feed(body: &[u8]) -> Result<Option<Release>, String> {
     Ok(feed_entries(body)?
         .into_iter()
         .max_by_key(|r| version(&r.tag)))
 }
 
-fn feed_entries(body: &[u8]) -> Result<Vec<Release>, String> {
+pub(crate) fn feed_entries(body: &[u8]) -> Result<Vec<Release>, String> {
     if body.len() > MAX_BYTES {
         return Err("Release feed is too large.".into());
     }
@@ -259,6 +259,21 @@ fn check_api(
         }),
         etag: None,
     })
+}
+
+/// Pure API adapter shared with the experimental combined scheduler.
+pub(crate) fn combined_api(bytes: &[u8], current: &str) -> Result<Option<Release>, String> {
+    check_api(
+        &|_, _| {
+            Ok(Response::Body {
+                bytes: bytes.to_vec(),
+                etag: None,
+            })
+        },
+        current,
+        true,
+    )
+    .map(|c| c.release)
 }
 
 fn check_package(

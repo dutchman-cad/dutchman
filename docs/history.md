@@ -46,8 +46,12 @@ history, with no flattened-history warning.
     earlier body in the part’s history. Ambiguous body ownership is refused. Circular trims
     use interior candidates with clearance from both outer boundaries and holes, accounting
     for the exact curves beyond their sampled chords. Older targets keep the previous
-    point-only representation. Translations along a direction, rotations, non-planar faces and native
-    selections are reported with their reason and stop the history there;
+    point-only representation. SolidCraft 0.52 or newer also supports translation and rotation
+    of one planar face as Transform Face, when cadmpeg resolves the direction and distance
+    or the axis, pivot and angle. Its complete boundary must match exactly one face on the
+    replayed input body. This needs `solidcraft-cli`. Older targets keep the existing motion
+    refusal. Non-planar faces, multiple transformed faces and native selections retain their
+    original motion refusal and stop the history there;
   - constant-radius fillets and equal-setback chamfers, on edges proven on SolidCraft's own
     replay of the history before them (so they need `solidcraft-cli`); a Fusion fillet with a
     tangency weight of exactly 1 maps as a circular fillet.
@@ -644,6 +648,12 @@ existing profile-plane move (#1121) and all writer checks. No refusal is removed
 
 SolidCraft 0.52.0 saves design format 75 and drawing format 12. It opens earlier
 designs; Dutchman keeps its format 23 representation and existing writer checks.
+
+Symmetric and two-sided extrude drafts require SolidCraft 0.52 or newer.
+Symmetric distance is total thickness; two-sided drafts remain independent.
+Older targets keep the original geometry and report that draft on a symmetric
+or two-sided extrude is not supported yet. Same-side drafted extents and inner
+wires tapering like the outer wire remain unsupported.
 
 Selected loops containing splines support even-odd nesting, including multiple holes,
 spline outer boundaries, mixed curves and islands. Dutchman uses nesting-only Bézier

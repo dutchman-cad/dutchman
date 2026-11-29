@@ -11641,7 +11641,9 @@ fn unsupported_end_combinations_keep_specific_refusals() {
         });
         let (_, report) = convert(
             &model,
-            &SolidCraftWriter::new().verification(Verification::Off),
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .target_version(Some("0.51.2".parse().unwrap())),
         );
         assert!(history_line(&report).contains("draft on a symmetric or two-sided extrude"));
     }
@@ -17429,7 +17431,9 @@ fn rotated_and_slid_faces_are_refused_for_their_motion() {
     ] {
         let (_, report) = convert(
             &face_move(motion),
-            &SolidCraftWriter::new().verification(Verification::Off),
+            &SolidCraftWriter::new()
+                .target_version(Some("0.51.2".parse().unwrap()))
+                .verification(Verification::Off),
         );
         assert!(
             history_line(&report).contains(reason),
@@ -23109,4 +23113,193 @@ fn checkpoint_backoff_still_rejects_a_prefix_inside_the_final_shape() {
             .any(|f| f["type"] == "extrude"),
         "{document}"
     );
+}
+
+#[test]
+fn transform_faces_require_a_replay_proof() {
+    for motion in [
+        json!({"kind": "rotate", "axis_origin": {"x":0.0,"y":0.0,"z":0.0}, "axis_dir":{"x":0.0,"y":0.0,"z":1.0}, "angle":10.0_f64.to_radians()}),
+        json!({"kind":"translate", "direction":{"x":0.0,"y":0.0,"z":1.0},"distance":2.0}),
+    ] {
+        let reason = if motion["kind"] == "rotate" {
+            "rotating faces is not supported yet"
+        } else {
+            "translating faces along a direction is not supported yet"
+        };
+        let (document, report) = convert(
+            &face_move(motion),
+            &SolidCraftWriter::new()
+                .target_version(Some("0.52.0".parse().unwrap()))
+                .replay(Verification::Off)
+                .verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).contains(reason),
+            "{}",
+            history_line(&report)
+        );
+        assert!(
+            !document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["type"] == "transform_face"),
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
+#[test]
+fn translated_and_rotated_cube_faces_replay_in_052() {
+    let Some(cli) = solidcraft() else {
+        return;
+    };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < "0.52.0".parse().unwrap()
+    {
+        return;
+    }
+    for motion in [
+        json!({"kind":"translate", "direction":{"x":1.0,"y":0.0,"z":0.0},"distance":2.0}),
+        json!({"kind":"rotate", "axis_origin":{"x":0.0,"y":0.0,"z":0.0},"axis_dir":{"x":0.0,"y":0.0,"z":1.0},"angle":10.0_f64.to_radians()}),
+    ] {
+        let refusal = if motion["kind"] == "translate" {
+            "translating faces along a direction is not supported yet"
+        } else {
+            "rotating faces is not supported yet"
+        };
+        let expected = if motion["kind"] == "translate" {
+            1200.0
+        } else {
+            927.2631215315128
+        };
+        let mut model = face_move(motion);
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        for edge in wire["model"]["feature_input_topologies"][0]["edge_geometry"]
+            .as_array_mut()
+            .unwrap()
+        {
+            for key in ["start", "end", "interior", "tangent"] {
+                let x = edge[key]["x"].clone();
+                edge[key]["x"] = edge[key]["z"].clone();
+                edge[key]["z"] = x;
+            }
+        }
+        model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+        let writer = SolidCraftWriter::new()
+            .target_version(Some("0.52.0".parse().unwrap()))
+            .verification(Verification::Off)
+            .replay(Verification::With(cli.clone()));
+        let (document, report) = convert(&model, &writer);
+        assert!(
+            document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["type"] == "transform_face"),
+            "{}",
+            history_line(&report)
+        );
+        let (bytes, _) = written_with(&model, &writer);
+        let measured = volumes(&cli, &bytes);
+        assert_eq!(measured.len(), 1);
+        assert!((measured[0] - expected).abs() < 1e-5, "{measured:?}");
+        // The selected boundary must exist on the replay, even with verification off.
+        for edge in wire["model"]["feature_input_topologies"][0]["edge_geometry"]
+            .as_array_mut()
+            .unwrap()
+        {
+            for key in ["start", "end", "interior"] {
+                edge[key]["x"] = json!(edge[key]["x"].as_f64().unwrap() + 1.0);
+            }
+        }
+        model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+        let (document, report) = convert(&model, &writer);
+        assert!(
+            history_line(&report).contains(refusal),
+            "{}",
+            history_line(&report)
+        );
+        assert!(
+            !document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["type"] == "transform_face"),
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
+#[test]
+fn multi_side_tapers_require_052_and_preserve_travel() {
+    let side =
+        |length, draft| json!({"termination":{"kind":"blind","length":length},"draft":draft});
+    for (extent, forward, expected) in [
+        (
+            json!({"kind":"symmetric","side":side(8.0, 0.1)}),
+            true,
+            json!({"direction":"symmetric","convention":"total_distance","distance":"8 mm","taper":format!("{} deg",0.1_f64.to_degrees())}),
+        ),
+        (
+            json!({"kind":"two_sided","first":side(3.0, 0.1),"second":side(2.0, -0.2)}),
+            true,
+            json!({"direction":"positive","distance":"3 mm","distance2":"2 mm","taper":format!("{} deg",0.1_f64.to_degrees()),"taper2":format!("{} deg",(-0.2_f64).to_degrees())}),
+        ),
+        (
+            json!({"kind":"two_sided","first":side(3.0, 0.1),"second":side(2.0, 0.0)}),
+            false,
+            json!({"direction":"positive","distance":"2 mm","distance2":"3 mm","taper":"0 deg","taper2":format!("{} deg",0.1_f64.to_degrees())}),
+        ),
+    ] {
+        let model = cube_with_history(10.0, whole_sketch(), Some(extent));
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        if !forward {
+            feature_row(&mut wire, "f3d:model:feature#2")["definition"]["value"]["value"]
+                ["direction"] = json!({"kind":"reversed_profile_normal"});
+        }
+        let model = Model {
+            ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+            ..model
+        };
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.52.0".parse().unwrap()));
+        let (document, _) = convert(&model, &writer);
+        assert_eq!(document["features"][1]["extent"], expected);
+        let older = SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.51.2".parse().unwrap()));
+        let (_, report) = convert(&model, &older);
+        assert!(history_line(&report).contains("draft on a symmetric or two-sided extrude"));
+        let mut inner = serde_json::to_value(&model.ir).unwrap();
+        feature_row(&mut inner, "f3d:model:feature#2")["definition"]["value"]["value"]
+            ["inner_wire_taper"] = json!("same_as_outer");
+        let inner = Model {
+            ir: cadmpeg_ir::CadIr::from_json(&inner.to_string()).unwrap(),
+            ..model
+        };
+        let (_, report) = convert(&inner, &writer);
+        assert!(history_line(&report).contains("inner wires tapering as the outer wire"));
+    }
+}
+
+#[test]
+fn drafted_same_side_spans_keep_their_refusal_on_052() {
+    let model = cube_with_history(
+        10.0,
+        whole_sketch(),
+        Some(json!({
+            "kind": "two_sided",
+            "first": {"termination": {"kind": "blind", "length": 8.0}, "draft": 0.1},
+            "second": {"termination": {"kind": "blind", "length": -2.0}}
+        })),
+    );
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.52.0".parse().unwrap()));
+    let (_, report) = convert(&model, &writer);
+    assert!(history_line(&report).contains("draft on a symmetric or two-sided extrude"));
 }
