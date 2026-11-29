@@ -426,6 +426,8 @@ pub enum VersionGate {
     /// Rigid moves of resolved earlier bodies. This feature-specific gate does not
     /// count towards an installed release's general history notice.
     MoveBody,
+    /// Planar face translation and rotation with a replay proof.
+    TransformFace,
     /// Linked Insert Design with cached bodies and a source file.
     LinkedDesign,
     /// Thin walls verified against the current SolidCraft document format.
@@ -475,6 +477,7 @@ impl VersionGate {
     fn minimum(self) -> SolidCraftVersion {
         match self {
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
+            Self::TransformFace => SolidCraftVersion::V0_52_0,
             Self::MoveBody => SolidCraftVersion::V0_45_0,
             Self::LinkedDesign => SolidCraftVersion::V0_44_0,
             Self::ThinExtrude => SolidCraftVersion::V0_44_0,
@@ -564,6 +567,8 @@ pub fn solidcraft_minor(line: &str) -> Option<String> {
 pub struct SolidCraftVersion([u64; 3]);
 
 impl SolidCraftVersion {
+    /// First release with Transform Face.
+    pub const V0_52_0: Self = Self([0, 52, 0]);
     /// First release with inch Unified (UNC, UNF) thread designations.
     pub const V0_51_2: Self = Self([0, 51, 2]);
     pub const V0_50_0: Self = Self([0, 50, 0]);
@@ -4330,6 +4335,14 @@ mod version_tests {
         }
         assert_eq!(target.extension(), previous.extension());
         assert!(!target_loses_history(target));
+    }
+
+    #[test]
+    fn transform_face_starts_at_052() {
+        for target in ["0.18.2", "0.51.2"] {
+            assert!(!VersionGate::TransformFace.supported(target.parse().unwrap()));
+        }
+        assert!(VersionGate::TransformFace.supported("0.52.0".parse().unwrap()));
     }
 
     #[test]
