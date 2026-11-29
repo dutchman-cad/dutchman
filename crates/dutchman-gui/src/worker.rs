@@ -325,21 +325,8 @@ pub fn pick(kind: Pick, messages: Sender<Message>, ctx: egui::Context) {
             match kind {
                 Pick::Files => dialog
                     .set_title("Add designs")
-                    .add_filter(
-                        "CAD designs",
-                        &[
-                            "f3d", "f3z", "ipt", "iam", "sldprt", "sldasm", "FCStd", "fcstd",
-                            "CATPart", "catpart", "prt", "pvz", "3dm", "sat", "sab", "smt", "smb",
-                            "step", "stp", "igs", "iges", "zip", "idw", "slddrw", "f2d", "dft",
-                            "dwg", "dxf",
-                        ],
-                    )
-                    .add_filter(
-                        "Drawings",
-                        &[
-                            "idw", "slddrw", "f2d", "dft", "dwg", "dxf", "FCStd", "fcstd",
-                        ],
-                    )
+                    .add_filter("CAD designs", &crate::file_filters::cad_designs())
+                    .add_filter("Drawings", &crate::file_filters::drawings())
                     .add_filter("Fusion tool libraries", &["tools", "json"])
                     .pick_files()
                     .await
@@ -383,7 +370,13 @@ pub fn pick(kind: Pick, messages: Sender<Message>, ctx: egui::Context) {
                     .collect(),
                 Pick::SearchFile(_) => dialog
                     .set_title("Find a missing part file")
-                    .add_filter("Inventor parts and assemblies", &["ipt", "iam"])
+                    .add_filter(
+                        "Inventor parts and assemblies",
+                        &crate::file_filters::extensions([
+                            dutchman_core::Format::InventorPart,
+                            dutchman_core::Format::InventorAssembly,
+                        ]),
+                    )
                     .pick_file()
                     .await
                     .into_iter()
