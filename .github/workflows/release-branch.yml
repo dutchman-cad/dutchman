@@ -5,8 +5,9 @@ name: Release branch
 # github:dutchman-cad/dutchman/latest-release, or a git dependency) always gets the newest release.
 # Release candidates and drafts never move it. Runs on demand for a published tag too.
 #
-# The branch only ever moves forward: if the release is older than what the branch already
-# holds (a fix release for an older line), the branch stays where it is and the run says so.
+# The branch only ever moves to a newer release version: if the release is older than the one the
+# branch already holds (a fix release for an older line), the branch stays where it is and the run
+# says so. A newer release cut from a release branch need not contain the older one's commit.
 
 on:
   release:
@@ -52,10 +53,20 @@ jobs:
           if git ls-remote --exit-code origin refs/heads/latest-release >/dev/null; then
             git fetch -q origin latest-release
             current=$(git rev-parse FETCH_HEAD)
-            if ! git merge-base --is-ancestor "$current" "$commit"; then
+            # Releases can be cut from a release branch, so a newer release need not contain the
+            # older one's commit. Compare release versions; fall back to ancestry only when the
+            # branch holds no final release tag.
+            held=$(git tag --points-at "$current" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+            if [ -n "$held" ]; then
+              newest=$(printf '%s\n%s\n' "$held" "$TAG" | sort -V | tail -n 1)
+              if [ "$held" = "$TAG" ] || [ "$newest" != "$TAG" ]; then
+                echo "The latest-release branch holds $held, which is not older than $TAG; it is unchanged."
+                exit 0
+              fi
+            elif ! git merge-base --is-ancestor "$current" "$commit"; then
               echo "The latest-release branch is at $current, which $TAG does not contain; it is unchanged."
               exit 0
             fi
           fi
-          git push origin "$commit:refs/heads/latest-release"
+          git push --force origin "$commit:refs/heads/latest-release"
           echo "The latest-release branch now points at $TAG ($commit)."
