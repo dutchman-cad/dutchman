@@ -7441,14 +7441,16 @@ fn settings_names_the_electronics_module() {
     h.run_steps(4);
     h.get_by_label("Check for update");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while h.query_all_by_label_contains("Electronics module:").count() == 0
+    while h.query_all_by_label_contains("Version ").count() == 0
+        && h.query_by_label("Electronics module: not found").is_none()
         && Instant::now() < deadline
     {
         std::thread::sleep(Duration::from_millis(10));
         h.run_steps(4);
     }
     assert_eq!(
-        h.query_all_by_label_contains("Electronics module:").count(),
+        h.query_all_by_label_contains("Version ").count()
+            + usize::from(h.query_by_label("Electronics module: not found").is_some()),
         1
     );
 }
@@ -7534,7 +7536,7 @@ fn electronics_settings_screenshots() {
         h.get_by_label("Settings").click_accesskit();
         h.run();
         let text = if state == "found" {
-            "Electronics module: v0.1.0 (your modules folder)"
+            "Version 0.1.0 (your modules folder)"
         } else {
             "Electronics module: not found"
         };
@@ -7561,7 +7563,7 @@ fn settings_names_the_electronics_module_controls() {
     let mut h = harness();
     h.state_mut().updater.preview_module(0);
     h.run_steps(8);
-    h.get_by_label("Electronics module: v0.1.0 (included)");
+    h.get_by_label("Version 0.1.0 (included)");
     assert_eq!(
         egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label("Check for update")).role(),
         egui::accesskit::Role::Button
@@ -7579,8 +7581,12 @@ fn settings_names_the_electronics_module_controls() {
         "Updates",
         "Check for updates automatically",
         "Check now",
-        "Update checks are off for source builds or when DUTCHMAN_UPDATE_CHECK=0.",
-        "Electronics module: v0.1.0 (included)",
+        &format!(
+            "Dutchman {}. Update checks are off (source build).",
+            env!("CARGO_PKG_VERSION")
+        ),
+        "Electronics module",
+        "Version 0.1.0 (included)",
         "Check for update",
         "Version 0.2.0 is available.",
         "Update electronics module",
@@ -7598,8 +7604,167 @@ fn settings_names_the_electronics_module_controls() {
     }
     h.state_mut().updater.preview_module(2);
     h.run_steps(8);
-    h.get_by_label("Updated to v0.2.0.");
+    h.get_by_label("Updated to 0.2.0.");
     assert!(h.query_by_label("Update electronics module").is_none());
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn module_section_has_its_own_heading_and_space_below_the_app_part() {
+    let mut h = harness();
+    h.state_mut().updater.preview_module(3);
+    h.run_steps(8);
+    assert_eq!(
+        egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label("Electronics module")).role(),
+        egui::accesskit::Role::Heading
+    );
+    // The app's own line names the app and version; it never sits above a bare "up to date".
+    assert!(h.query_by_label("Dutchman is up to date.").is_none());
+    let gap = h.get_by_label("Electronics module").rect().top()
+        - h.get_by_label("Check now").rect().bottom();
+    assert!(gap >= 20.0, "space between the app and module parts: {gap}");
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn settings_pill_shows_a_dot_while_a_module_update_waits() {
+    let mut h = harness();
+    h.run_steps(4);
+    assert_eq!(
+        h.query_all_by_label("Settings, update available").count(),
+        0
+    );
+    h.state_mut().updater.preview_module(1);
+    h.run_steps(8);
+    assert_eq!(
+        h.query_all_by_label("Settings, update available").count(),
+        1
+    );
+    h.get_by_label("Update electronics module");
+    // Installed: the dot goes.
+    h.state_mut().updater.preview_module(2);
+    h.run_steps(8);
+    assert_eq!(
+        h.query_all_by_label("Settings, update available").count(),
+        0
+    );
+    // A later check that finds nothing newer clears it too.
+    h.state_mut().updater.preview_module(1);
+    h.run_steps(8);
+    assert_eq!(
+        h.query_all_by_label("Settings, update available").count(),
+        1
+    );
+    h.state_mut().updater.preview_module(0);
+    h.run_steps(8);
+    assert_eq!(
+        h.query_all_by_label("Settings, update available").count(),
+        0
+    );
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn settings_panel_height_is_the_same_before_and_after_a_module_check() {
+    let mut h = harness();
+    let mut bottoms = Vec::new();
+    for state in [3, 0, 1, 2, 3] {
+        h.state_mut().updater.preview_module(state);
+        h.run_steps(8);
+        bottoms.push(h.get_by_label("Show the Discord button").rect().bottom());
+    }
+    for b in &bottoms {
+        assert!(
+            (b - bottoms[0]).abs() < 0.5,
+            "panel jumped between states: {bottoms:?}"
+        );
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders settings update screenshots"]
+fn settings_updates_screenshots() {
+    let demo = PathBuf::from("/tmp/demo");
+    if std::env::var_os("DUTCHMAN_SETTINGS_SHOTS_CHILD").is_none() {
+        std::fs::create_dir_all(&demo).unwrap();
+        for locale in ["en-US", "de-DE"] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "settings_updates_screenshots"])
+                .env("DUTCHMAN_SETTINGS_SHOTS_CHILD", locale)
+                .env("LANG", format!("{locale}.UTF-8"))
+                .env("LC_ALL", format!("{locale}.UTF-8"))
+                .env("HOME", &demo)
+                .env("XDG_CONFIG_HOME", demo.join(locale).join("config"))
+                .env("XDG_DATA_HOME", demo.join(locale).join("data"))
+                .env("XDG_STATE_HOME", demo.join(locale).join("state"))
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        return;
+    }
+    let locale = std::env::var("DUTCHMAN_SETTINGS_SHOTS_CHILD").unwrap();
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut index = String::new();
+    for (theme, name) in [
+        (ThemePreference::Light, "day"),
+        (ThemePreference::Dark, "night"),
+    ] {
+        for (state, label, text) in [
+            (0, "current", "Electronics module is up to date."),
+            (1, "available", "Version 0.2.0 is available."),
+            (2, "updated", "Updated to 0.2.0."),
+            (3, "checks-off", "Electronics module is up to date."),
+        ] {
+            if state == 3 && (locale != "en-US" || name != "day") {
+                continue;
+            }
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(1280.0, 800.0))
+                .build_eframe(|cc| test_app(cc));
+            h.ctx.set_theme(theme);
+            let work = tempfile::tempdir().unwrap();
+            let input = work.path().join(if locale == "de-DE" {
+                "Gehäuse-Rückwand.ipt"
+            } else {
+                "bracket.ipt"
+            });
+            std::fs::copy(fixture("synthetic_cube.ipt"), &input).unwrap();
+            h.state_mut().add_inputs([input]);
+            h.state_mut().set_out_dir(demo.join("out"));
+            h.state_mut().set_checker_for_test(true);
+            h.state_mut().preview_solidcraft(Some("0.51.0"));
+            h.state_mut().updater.preview_current();
+            if state == 3 {
+                h.state_mut().updater.preview_checks_off(false);
+            }
+            h.state_mut()
+                .updater
+                .preview_module(if state == 3 { 0 } else { state });
+            h.run_steps(8);
+            h.hover_at(egui::pos2(180.0, 118.0));
+            h.run_steps(2);
+            h.drag_at(egui::pos2(180.0, 118.0));
+            h.run_steps(2);
+            h.hover_at(egui::pos2(870.0, 118.0));
+            h.run_steps(2);
+            h.drop_at(egui::pos2(870.0, 118.0));
+            h.run_steps(4);
+            h.get_by_label("Electronics module");
+            h.get_by_label(text);
+            shot(
+                &mut h,
+                &dir,
+                &mut index,
+                &format!("settings-updates-{locale}-{label}"),
+                name,
+                "Settings > Updates; neutral demo paths; English controls where not cataloged.",
+            );
+        }
+    }
+    std::fs::write(dir.join(format!("index-{locale}.md")), index).unwrap();
 }
 
 #[cfg(feature = "test-support")]
@@ -7650,7 +7815,7 @@ fn module_update_screenshots() {
                 h.get_by_label("Header buttons");
                 h.get_by_label(match state {
                     1 => "Version 0.2.0 is available.",
-                    2 => "Updated to v0.2.0.",
+                    2 => "Updated to 0.2.0.",
                     _ => "Electronics module is up to date.",
                 });
                 shot(
@@ -8103,5 +8268,33 @@ fn nested_assembly_progress_card() {
                     .unwrap();
             }
         }
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn settings_checks_off_never_claims_current() {
+    use egui_kittest::kittest::NodeT;
+    for (environment, reason) in [(false, "source build"), (true, "DUTCHMAN_UPDATE_CHECK=0")] {
+        let mut h = harness();
+        h.state_mut().updater.preview_current();
+        h.state_mut().updater.preview_checks_off(environment);
+        h.state_mut().updater.preview_module(0);
+        h.run_steps(8);
+        h.get_by_label(&format!(
+            "Dutchman {}. Update checks are off ({reason}).",
+            env!("CARGO_PKG_VERSION")
+        ));
+        assert!(h
+            .query_by_label(&format!(
+                "Dutchman {} is up to date.",
+                env!("CARGO_PKG_VERSION")
+            ))
+            .is_none());
+        assert!(h.get_by_label("Check now").accesskit_node().is_disabled());
+        assert!(h
+            .get_by_label("Check for updates automatically")
+            .accesskit_node()
+            .is_disabled());
     }
 }

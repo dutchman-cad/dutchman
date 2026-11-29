@@ -106,7 +106,7 @@ fn current() -> Result<(String, String), String> {
     };
     Ok((
         info.version.clone(),
-        format!("Electronics module: v{} ({source})", info.version),
+        format!("Version {} ({source})", info.version),
     ))
 }
 fn check() -> Result<Option<Manifest>, String> {
@@ -329,13 +329,33 @@ pub(crate) struct Updater {
     status: String,
     offer: Option<Manifest>,
     rx: Option<mpsc::Receiver<Result<Event, String>>>,
+    /// The automatic check ran (or was started) in this run of the app.
+    auto_started: bool,
+    /// The check in flight was not asked for by the reader, so a failure stays silent.
+    quiet: bool,
 }
 impl Updater {
+    /// Whether a newer module is waiting to be installed.
+    pub(crate) fn update_waiting(&self) -> bool {
+        self.offer.is_some()
+    }
+    /// The once-per-start check that goes with the app's automatic check. It only looks at
+    /// a module that is already present, and it says nothing when it cannot reach the network.
+    pub(crate) fn automatic(&mut self, ctx: &egui::Context) {
+        if self.auto_started || self.rx.is_some() {
+            return;
+        }
+        self.auto_started = true;
+        self.quiet = true;
+        self.start_with(ctx, false, true);
+    }
+
     #[cfg(feature = "test-support")]
     pub(crate) fn preview(&mut self, state: u8) {
+        self.auto_started = true;
         self.rx = None;
         self.label = format!(
-            "Electronics module: v{} ({})",
+            "Version {} ({})",
             if state == 2 { "0.2.0" } else { "0.1.0" },
             if state == 2 {
                 "your modules folder"
@@ -343,10 +363,12 @@ impl Updater {
                 "included"
             }
         );
-        self.status = if state == 1 {
+        self.status = if state == 3 {
+            ""
+        } else if state == 1 {
             "Version 0.2.0 is available."
         } else if state == 2 {
-            "Updated to v0.2.0."
+            "Updated to 0.2.0."
         } else {
             "Electronics module is up to date."
         }
@@ -362,6 +384,10 @@ impl Updater {
     }
 
     fn start(&mut self, ctx: &egui::Context, install_offer: bool) {
+        self.quiet = false;
+        self.start_with(ctx, install_offer, false);
+    }
+    fn start_with(&mut self, ctx: &egui::Context, install_offer: bool, only_if_present: bool) {
         let offer = if install_offer {
             self.offer.take()
         } else {
@@ -377,9 +403,11 @@ impl Updater {
                     .ok_or("Your modules folder could not be found.".into())
                     .and_then(|folder| install(&m, &folder))
                     .map(|()| Event::Installed {
-                        label: format!("Electronics module: v{} (your modules folder)", m.version),
+                        label: format!("Version {} (your modules folder)", m.version),
                         version: m.version.to_string(),
                     })
+            } else if only_if_present && dutchman_core::module::find().is_none() {
+                Ok(Event::Checked(None))
             } else {
                 check().map(Event::Checked)
             };
@@ -397,24 +425,17 @@ impl Updater {
             }
         }
     }
-    pub(crate) fn ui(&mut self, ui: &mut egui::Ui) {
-        if self.label.is_empty() && self.rx.is_none() {
-            let (tx, rx) = mpsc::channel();
-            self.rx = Some(rx);
-            let ctx = ui.ctx().clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(current().map(|(_, label)| Event::Status(label)));
-                ctx.request_repaint();
-            });
-        }
+    /// Takes in a finished check or install; runs from the app's tick as well as the panel.
+    pub(crate) fn poll(&mut self) {
         if let Some(result) = self.receive() {
             self.rx = None;
+            let quiet = std::mem::take(&mut self.quiet);
             match result {
                 Ok(Event::Status(label)) => self.label = label,
                 Ok(Event::Installed { label, version }) => {
                     self.label = label;
                     self.offer = None;
-                    self.status = format!("Updated to v{version}.");
+                    self.status = format!("Updated to {version}.");
                 }
                 Ok(Event::Checked(m)) => {
                     self.status = m.as_ref().map_or_else(
@@ -423,6 +444,7 @@ impl Updater {
                     );
                     self.offer = m;
                 }
+                Err(_) if quiet => {}
                 Err(e) => {
                     self.status = e
                         .lines()
@@ -435,29 +457,54 @@ impl Updater {
                 }
             }
         }
-        ui.label(&self.label);
-        if ui
-            .add_enabled(self.rx.is_none(), egui::Button::new("Check for update"))
-            .clicked()
-        {
-            self.start(ui.ctx(), false);
+    }
+    pub(crate) fn ui(&mut self, ui: &mut egui::Ui) {
+        if self.label.is_empty() && self.rx.is_none() {
+            let (tx, rx) = mpsc::channel();
+            self.rx = Some(rx);
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(current().map(|(_, label)| Event::Status(label)));
+                ctx.request_repaint();
+            });
         }
-        if !self.status.is_empty() {
-            ui.label(&self.status);
-        }
-        if self.offer.is_some()
-            && ui
-                .add_enabled(
-                    self.rx.is_none(),
-                    egui::Button::new("Update electronics module"),
-                )
+        self.poll();
+        let row = ui
+            .text_style_height(&egui::TextStyle::Body)
+            .max(ui.spacing().interact_size.y);
+        // The module's rows keep their height whether or not they have text yet, so the
+        // panel does not jump while the check runs.
+        ui.scope(|ui| {
+            ui.set_min_height(row);
+            ui.label(&self.label);
+        });
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(self.rx.is_none(), egui::Button::new("Check for update"))
                 .clicked()
-        {
-            self.start(ui.ctx(), true);
-        }
-        if self.rx.is_some() {
-            ui.spinner();
-        }
+            {
+                self.start(ui.ctx(), false);
+            }
+            if self.rx.is_some() {
+                ui.spinner();
+            }
+        });
+        ui.scope(|ui| {
+            ui.set_min_height(row * 2.0 + ui.spacing().item_spacing.y);
+            if !self.status.is_empty() {
+                ui.label(&self.status);
+            }
+            if self.offer.is_some()
+                && ui
+                    .add_enabled(
+                        self.rx.is_none(),
+                        egui::Button::new("Update electronics module"),
+                    )
+                    .clicked()
+            {
+                self.start(ui.ctx(), true);
+            }
+        });
     }
 }
 
@@ -474,6 +521,48 @@ mod tests {
         }))
         .unwrap()
     }
+    #[test]
+    fn a_found_update_raises_the_flag_and_installing_lowers_it() {
+        let mut u = Updater::default();
+        assert!(!u.update_waiting());
+        let (tx, rx) = mpsc::channel();
+        u.rx = Some(rx);
+        tx.send(Ok(Event::Checked(Some(manifest())))).unwrap();
+        u.poll();
+        assert!(u.update_waiting());
+        let (tx, rx) = mpsc::channel();
+        u.rx = Some(rx);
+        tx.send(Ok(Event::Installed {
+            label: "Version 0.2.0 (your modules folder)".into(),
+            version: "0.2.0".into(),
+        }))
+        .unwrap();
+        u.poll();
+        assert!(!u.update_waiting());
+    }
+
+    #[test]
+    fn a_quiet_automatic_check_hides_its_failure() {
+        let mut u = Updater::default();
+        let (tx, rx) = mpsc::channel();
+        u.rx = Some(rx);
+        u.quiet = true;
+        tx.send(Err("Could not reach GitHub.".into())).unwrap();
+        u.poll();
+        assert!(u.status.is_empty());
+        assert!(!u.update_waiting());
+    }
+
+    #[test]
+    fn the_automatic_check_starts_once() {
+        let mut u = Updater {
+            auto_started: true,
+            ..Default::default()
+        };
+        u.automatic(&egui::Context::default());
+        assert!(u.rx.is_none());
+    }
+
     #[test]
     fn disconnected_worker_stops_waiting() {
         let (tx, rx) = mpsc::channel();

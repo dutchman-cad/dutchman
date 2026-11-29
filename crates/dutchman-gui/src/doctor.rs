@@ -5,6 +5,8 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use eframe::egui;
 use serde_json::Value;
 
+use crate::i18n::{self, Locale, Text};
+
 enum Message {
     Input(PathBuf),
     Step(PathBuf),
@@ -26,6 +28,7 @@ pub(crate) struct Page {
     target: usize,
     previews: Vec<(String, egui::TextureHandle)>,
     plan: Option<String>,
+    locale: Locale,
     sender: Sender<Message>,
     receiver: Receiver<Message>,
 }
@@ -48,6 +51,7 @@ impl Page {
             target: 1,
             previews: Vec::new(),
             plan: None,
+            locale: Locale::default(),
             sender,
             receiver,
         }
@@ -56,15 +60,16 @@ impl Page {
     fn pick(&self, step: bool, ctx: &egui::Context) {
         let sender = self.sender.clone();
         let ctx = ctx.clone();
+        let locale = self.locale;
         std::thread::spawn(move || {
             let picked = if step {
                 rfd::FileDialog::new()
-                    .set_title("Add matching STEP")
-                    .add_filter("STEP export", &["step", "stp"])
+                    .set_title(i18n::text(locale, Text::DoctorStepDialogTitle))
+                    .add_filter(i18n::text(locale, Text::DoctorStepFilter), &["step", "stp"])
                     .pick_file()
             } else {
                 rfd::FileDialog::new()
-                    .set_title("Check a folder")
+                    .set_title(i18n::text(locale, Text::DoctorFolderDialogTitle))
                     .pick_folder()
             };
             if let Some(path) = picked {
@@ -96,8 +101,9 @@ impl Page {
                 ..dutchman::diagnose::Settings::default()
             },
         };
+        let locale = self.locale;
         self.running = true;
-        self.status = "Checking locally…".into();
+        self.status = i18n::text(locale, Text::DoctorChecking).into();
         self.report = None;
         self.previews.clear();
         std::thread::spawn(move || {
@@ -125,12 +131,19 @@ impl Page {
                                 if let Some(checkpoint) =
                                     file.get("checkpoint").and_then(Value::as_str)
                                 {
+                                    let number = file
+                                        .get("file")
+                                        .and_then(Value::as_u64)
+                                        .unwrap_or(0)
+                                        .to_string();
                                     send_previews(
                                         &PathBuf::from(checkpoint).join("diagnose/preview"),
-                                        &format!(
-                                            "File {}",
-                                            file.get("file").and_then(Value::as_u64).unwrap_or(0)
+                                        &i18n::format(
+                                            locale,
+                                            Text::DoctorPreviewFile,
+                                            &[("number", &number)],
                                         ),
+                                        locale,
                                         &sender,
                                     );
                                 }
@@ -139,7 +152,12 @@ impl Page {
                     }
                 } else if let Some(path) = report.pointer("/paths/report").and_then(Value::as_str) {
                     if let Some(parent) = std::path::Path::new(path).parent() {
-                        send_previews(&parent.join("preview"), "Design", &sender);
+                        send_previews(
+                            &parent.join("preview"),
+                            i18n::text(locale, Text::DoctorPreviewDesign),
+                            locale,
+                            &sender,
+                        );
                     }
                 }
             }
@@ -158,6 +176,7 @@ impl Page {
                     self.plan = None;
                     let sender = self.sender.clone();
                     let ctx = ctx.clone();
+                    let locale = self.locale;
                     std::thread::spawn(move || {
                         let plan = dutchman::batch::plan(
                             std::slice::from_ref(&input),
@@ -166,7 +185,12 @@ impl Page {
                         let mut summary = plan.description;
                         for job in plan.jobs.iter().take(100) {
                             if let Some(step) = &job.fallback {
-                                summary.push_str(&format!("\nMatching STEP: {}", step.display()));
+                                summary.push('\n');
+                                summary.push_str(&i18n::format(
+                                    locale,
+                                    Text::DoctorMatchingStepPath,
+                                    &[("path", &step.display().to_string())],
+                                ));
                             }
                         }
                         let _ = sender.send(Message::Plan(summary));
@@ -185,14 +209,17 @@ impl Page {
                     self.report = None;
                 }
                 Message::Progress(done, total) => {
-                    self.status = format!("Checked {done} of {total} designs")
+                    self.status = i18n::format(
+                        self.locale,
+                        Text::DoctorProgress,
+                        &[("done", &done.to_string()), ("total", &total.to_string())],
+                    )
                 }
                 Message::Finished(result) => {
                     self.running = false;
                     match result {
                         Ok(report) => {
-                            self.status =
-                                "Checks finished. Review findings; nothing was sent.".into();
+                            self.status = i18n::text(self.locale, Text::DoctorFinished).into();
                             self.report_folder = report
                                 .pointer("/paths/report")
                                 .and_then(Value::as_str)
@@ -207,40 +234,92 @@ impl Page {
         }
         let mut close = false;
         let mut selected = None;
+        let locale = self.locale;
+        let t = |text| i18n::text(locale, text);
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("Check a folder");
-            ui.label("Convert and check locally. Completed folder checks resume when you run them again.");
-            ui.label("Only report.json is anonymous. Keep converted designs and all other output private.");
+            ui.heading(t(Text::DoctorTitle));
+            ui.label(t(Text::DoctorIntro));
+            ui.label(t(Text::DoctorPrivacy));
             ui.add_enabled_ui(!self.running, |ui| {
-                if ui.button("Choose folder…").clicked() { self.pick(false,ctx); }
-                if let Some(input) = &self.input { ui.label(input.display().to_string()); }
-                if let Some(plan) = &self.plan { ui.label(plan); }
-                ui.horizontal(|ui| {
-                    ui.label("Concurrent designs"); ui.add(egui::DragValue::new(&mut self.jobs).range(1..=64));
-                    ui.label("Total memory (MiB)"); ui.add(egui::DragValue::new(&mut self.memory_mb).range(256..=1_048_576));
-                });
-                let file = self.input.as_ref().is_some_and(|p| p.is_file() && dutchman::batch::extension_of(p) != "zip");
-                if file {
-                    if ui.button("Add matching STEP").clicked() { self.pick(true,ctx); }
-                    if let Some(step) = &self.step { ui.label(format!("Matching STEP: {}",step.display())); }
-                    ui.horizontal(|ui| { ui.label("Part to check"); ui.add(egui::DragValue::new(&mut self.target).range(1..=100_000)); });
+                if ui.button(t(Text::DoctorChooseFolder)).clicked() {
+                    self.pick(false, ctx);
                 }
-                if ui.add_enabled(self.input.is_some(),egui::Button::new("Start local checks")).clicked() { self.start(ctx); }
-                if ui.button("Back to conversion").clicked() { close = true; }
+                if let Some(input) = &self.input {
+                    ui.label(input.display().to_string());
+                }
+                if let Some(plan) = &self.plan {
+                    ui.label(plan);
+                }
+                ui.horizontal(|ui| {
+                    ui.label(t(Text::DoctorConcurrentDesigns));
+                    ui.add(egui::DragValue::new(&mut self.jobs).range(1..=64));
+                    ui.label(t(Text::DoctorTotalMemory));
+                    ui.add(egui::DragValue::new(&mut self.memory_mb).range(256..=1_048_576));
+                });
+                let file = self
+                    .input
+                    .as_ref()
+                    .is_some_and(|p| p.is_file() && dutchman::batch::extension_of(p) != "zip");
+                if file {
+                    if ui.button(t(Text::DoctorAddMatchingStep)).clicked() {
+                        self.pick(true, ctx);
+                    }
+                    if let Some(step) = &self.step {
+                        ui.label(i18n::format(
+                            locale,
+                            Text::DoctorMatchingStepPath,
+                            &[("path", &step.display().to_string())],
+                        ));
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(t(Text::DoctorPartToCheck));
+                        ui.add(egui::DragValue::new(&mut self.target).range(1..=100_000));
+                    });
+                }
+                if ui
+                    .add_enabled(
+                        self.input.is_some(),
+                        egui::Button::new(t(Text::DoctorStart)),
+                    )
+                    .clicked()
+                {
+                    self.start(ctx);
+                }
+                if ui.button(t(Text::DoctorBack)).clicked() {
+                    close = true;
+                }
             });
             ui.label(&self.status);
             for pair in self.previews.chunks(2) {
-                ui.columns(2,|columns| {
-                    for ((label,texture),column) in pair.iter().zip(columns.iter_mut()) {
+                ui.columns(2, |columns| {
+                    for ((label, texture), column) in pair.iter().zip(columns.iter_mut()) {
                         column.label(label);
-                        column.add(egui::Image::new(texture).fit_to_exact_size(egui::vec2(300.0,225.0)));
+                        column.add(
+                            egui::Image::new(texture).fit_to_exact_size(egui::vec2(300.0, 225.0)),
+                        );
                     }
                 });
             }
             if let Some(report) = &self.report {
-                for part in report.pointer("/report/parts").and_then(Value::as_array).into_iter().flatten() {
-                    if let Some(number) = part.get("part").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()) {
-                        if ui.selectable_label(number == self.target,format!("Target part {number}")).clicked() { selected = Some(number); }
+                for part in report
+                    .pointer("/report/parts")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(number) = part
+                        .get("part")
+                        .and_then(Value::as_u64)
+                        .and_then(|n| usize::try_from(n).ok())
+                    {
+                        let label = i18n::format(
+                            locale,
+                            Text::DoctorTargetPart,
+                            &[("number", &number.to_string())],
+                        );
+                        if ui.selectable_label(number == self.target, label).clicked() {
+                            selected = Some(number);
+                        }
                     }
                 }
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -248,29 +327,82 @@ impl Page {
                         for file in files {
                             let number = file.get("file").and_then(Value::as_u64).unwrap_or(0);
                             let counts = file.get("completeness").filter(|c| c.is_object());
-                            let n = |key: &str| counts.and_then(|c| c.get(key)).and_then(Value::as_u64).unwrap_or(0);
-                            let status = if file.get("converted") != Some(&Value::Bool(true)) { "Needs review" }
-                                else if n("placed_empty") > 0 || n("left_out") > 0 { "Incomplete" }
-                                else { "Converted" };
-                            ui.label(format!("File {number}: {status}"));
+                            let n = |key: &str| {
+                                counts
+                                    .and_then(|c| c.get(key))
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0)
+                            };
+                            let status = if file.get("converted") != Some(&Value::Bool(true)) {
+                                Text::DoctorStatusNeedsReview
+                            } else if n("placed_empty") > 0 || n("left_out") > 0 {
+                                Text::DoctorStatusIncomplete
+                            } else {
+                                Text::DoctorStatusConverted
+                            };
+                            ui.label(i18n::format(
+                                locale,
+                                Text::DoctorFileStatus,
+                                &[("number", &number.to_string()), ("status", t(status))],
+                            ));
                             if counts.is_some() {
-                                ui.label(format!("{} of {} placements placed; {} placed empty; {} left out", n("placed"), n("placements"), n("placed_empty"), n("left_out")));
+                                ui.label(i18n::format(
+                                    locale,
+                                    Text::DoctorPlacements,
+                                    &[
+                                        ("placed", &n("placed").to_string()),
+                                        ("placements", &n("placements").to_string()),
+                                        ("placed_empty", &n("placed_empty").to_string()),
+                                        ("left_out", &n("left_out").to_string()),
+                                    ],
+                                ));
                             }
                         }
                     }
                     let anonymous = report.get("report").unwrap_or(report);
-                    comparison_ui(ui,"Matching STEP",anonymous.get("step_comparison"));
-                    for file in anonymous.get("files").and_then(Value::as_array).into_iter().flatten() {
-                        comparison_ui(ui,"Matching STEP",file.get("step_comparison"));
-                        comparison_ui(ui,"Stored geometry versus conversion",file.get("geometry_checks"));
+                    let step = t(Text::DoctorComparisonStep);
+                    comparison_ui(ui, locale, step, anonymous.get("step_comparison"));
+                    for file in anonymous
+                        .get("files")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        comparison_ui(ui, locale, step, file.get("step_comparison"));
+                        comparison_ui(
+                            ui,
+                            locale,
+                            t(Text::DoctorComparisonGeometry),
+                            file.get("geometry_checks"),
+                        );
                     }
-                    for finding in anonymous.get("findings").and_then(Value::as_array).into_iter().flatten() {
+                    for finding in anonymous
+                        .get("findings")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
                         let count = finding.get("count").and_then(Value::as_u64).unwrap_or(0);
-                        let codes = finding.pointer("/signature/error/codes").and_then(Value::as_array)
-                            .into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
-                        ui.label(format!("{count} occurrence(s): {}",if codes.is_empty() { "Conversion stopped" } else { &codes }));
+                        let codes = finding
+                            .pointer("/signature/error/codes")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let codes = if codes.is_empty() {
+                            t(Text::DoctorConversionStopped)
+                        } else {
+                            &codes
+                        };
+                        ui.label(i18n::format(
+                            locale,
+                            Text::DoctorOccurrences,
+                            &[("count", &count.to_string()), ("codes", codes)],
+                        ));
                     }
-                    ui.collapsing("Anonymous report details",|ui| {
+                    ui.collapsing(t(Text::DoctorReportDetails), |ui| {
                         ui.monospace(serde_json::to_string_pretty(anonymous).unwrap_or_default());
                     });
                 });
@@ -291,17 +423,15 @@ impl Page {
     }
 }
 
-fn comparison_ui(ui: &mut egui::Ui, title: &str, comparison: Option<&Value>) {
+fn comparison_ui(ui: &mut egui::Ui, locale: Locale, title: &str, comparison: Option<&Value>) {
     let Some(comparison) = comparison.filter(|v| !v.is_null()) else {
         return;
     };
     ui.separator();
     ui.label(title);
-    ui.label("Advisory: confirm differences before making a report. Body numbers may differ from assembly part numbers.");
+    ui.label(i18n::text(locale, Text::DoctorAdvisory));
     if comparison.get("status").and_then(Value::as_str) != Some("measured") {
-        ui.label(
-            "Measurements unavailable. Check the matching export and installed SolidCraft CLI.",
-        );
+        ui.label(i18n::text(locale, Text::DoctorMeasurementsUnavailable));
     }
     for row in comparison
         .get("parts")
@@ -310,18 +440,22 @@ fn comparison_ui(ui: &mut egui::Ui, title: &str, comparison: Option<&Value>) {
         .flatten()
         .take(100)
     {
-        let body = row
-            .get("body")
-            .and_then(Value::as_u64)
-            .map_or("Unmatched reference".to_owned(), |n| format!("Body {n}"));
+        let body = row.get("body").and_then(Value::as_u64).map_or_else(
+            || i18n::text(locale, Text::DoctorUnmatchedReference).to_owned(),
+            |n| i18n::format(locale, Text::DoctorBody, &[("number", &n.to_string())]),
+        );
         let status = if row.get("looks_wrong") == Some(&Value::Bool(true)) {
-            "Review difference"
+            Text::DoctorReviewDifference
         } else if row.get("status").and_then(Value::as_str) == Some("incomplete") {
-            "Measurements incomplete"
+            Text::DoctorMeasurementsIncomplete
         } else {
-            "Within thresholds"
+            Text::DoctorWithinThresholds
         };
-        ui.label(format!("{body}: {status}"));
+        ui.label(i18n::format(
+            locale,
+            Text::DoctorBodyStatus,
+            &[("body", &body), ("status", i18n::text(locale, status))],
+        ));
         let volume = row
             .pointer("/differences/volume_relative")
             .and_then(Value::as_f64);
@@ -329,17 +463,28 @@ fn comparison_ui(ui: &mut egui::Ui, title: &str, comparison: Option<&Value>) {
             .pointer("/differences/placement_mm")
             .and_then(Value::as_f64);
         if let (Some(volume), Some(placement)) = (volume, placement) {
-            ui.label(format!(
-                "Volume difference {:.2}%; position difference {placement:.3} mm",
-                volume * 100.0
+            ui.label(i18n::format(
+                locale,
+                Text::DoctorDifferences,
+                &[
+                    ("volume", &format!("{:.2}", volume * 100.0)),
+                    ("placement", &format!("{placement:.3}")),
+                ],
             ));
         }
     }
 }
 
-fn send_previews(folder: &std::path::Path, label: &str, sender: &Sender<Message>) {
-    for (kind, caption) in [("step", "Matching STEP"), ("geometry", "Converted")] {
-        for (name, side) in [("original", "Stored source"), ("converted", caption)] {
+fn send_previews(folder: &std::path::Path, label: &str, locale: Locale, sender: &Sender<Message>) {
+    let captions = [
+        ("step", Text::DoctorPreviewStep),
+        ("geometry", Text::DoctorPreviewConverted),
+    ];
+    for (kind, caption) in captions {
+        for (name, side) in [
+            ("original", Text::DoctorStoredSource),
+            ("converted", caption),
+        ] {
             let path = folder.join(kind).join(format!("{name}.png"));
             if !std::fs::metadata(&path).is_ok_and(|m| m.len() <= (4 << 20)) {
                 continue;
@@ -361,7 +506,11 @@ fn send_previews(folder: &std::path::Path, label: &str, sender: &Sender<Message>
             let image = image.to_rgba8();
             let size = [image.width() as usize, image.height() as usize];
             let _ = sender.send(Message::Preview(
-                format!("{label}: {side}"),
+                i18n::format(
+                    locale,
+                    Text::DoctorPreviewCaption,
+                    &[("label", label), ("side", i18n::text(locale, side))],
+                ),
                 egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
             ));
         }
@@ -385,6 +534,27 @@ mod tests {
         harness.get_by_label("Start local checks");
         assert!(!harness.state().running);
     }
+
+    #[test]
+    fn progress_and_the_end_of_a_check_read_as_before() {
+        let page = Page::new(None);
+        page.sender.send(Message::Progress(1, 3)).unwrap();
+        let mut harness = egui_kittest::Harness::new_state(
+            |ctx, page: &mut Page| {
+                page.ui(ctx);
+            },
+            page,
+        );
+        harness.run_steps(2);
+        harness.get_by_label("Checked 1 of 3 designs");
+        let sender = harness.state().sender.clone();
+        sender
+            .send(Message::Finished(Ok(serde_json::json!({}))))
+            .unwrap();
+        harness.run_steps(2);
+        harness.get_by_label("Checks finished. Review findings; nothing was sent.");
+    }
+
     #[test]
     fn doctor_shows_empty_placements_as_incomplete() {
         let mut page = Page::new(None);
@@ -399,6 +569,34 @@ mod tests {
         harness.run_steps(2);
         harness.get_by_label("File 1: Incomplete");
         harness.get_by_label("67 of 88 placements placed; 13 placed empty; 8 left out");
+    }
+
+    #[test]
+    fn a_language_with_every_string_pending_shows_the_english_page() {
+        let mut page = Page::new(None);
+        page.locale = Locale::De;
+        page.report = Some(serde_json::json!({
+            "files": [{"file": 2, "converted": false}],
+            "report": {
+                "step_comparison": {"status": "measured", "parts": [{"body": 1,
+                    "looks_wrong": true,
+                    "differences": {"volume_relative": 0.0125, "placement_mm": 0.04}}]},
+                "findings": [{"count": 3}],
+            },
+        }));
+        let mut harness = egui_kittest::Harness::new_state(
+            |ctx, page: &mut Page| {
+                page.ui(ctx);
+            },
+            page,
+        );
+        harness.run_steps(2);
+        harness.get_by_label("Check a folder");
+        harness.get_by_label("File 2: Needs review");
+        harness.get_by_label("Matching STEP");
+        harness.get_by_label("Body 1: Review difference");
+        harness.get_by_label("Volume difference 1.25%; position difference 0.040 mm");
+        harness.get_by_label("3 occurrence(s): Conversion stopped");
     }
 
     #[test]

@@ -5470,6 +5470,11 @@ fn solidcraft_replays_a_region_beside_curves_no_loop_uses() {
 fn whole_and_trimmed_history() -> Model {
     let profile = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH,
         "regions": [{"kind": "loops", "outer": 0, "holes": [1]}]}});
+    whole_and_trimmed_history_with(profile)
+}
+
+/// As [`whole_and_trimmed_history`], with the whole region's consumer taking `profile`.
+fn whole_and_trimmed_history_with(profile: Value) -> Model {
     let mut model = cube_with_history(2.0, profile, None);
     let mut wire = serde_json::to_value(&model.ir).unwrap();
     let m = &mut wire["model"];
@@ -5536,6 +5541,60 @@ fn whole_regions_keep_their_boundaries_beside_another_consumers_trimmed_regions(
     assert_eq!(extrudes[0]["sketch"], sketches[1]["id"]);
     assert_eq!(extrudes[1]["sketch"], sketches[0]["id"]);
     assert_eq!(extrudes[0]["profiles"]["type"], "whole_boundaries");
+}
+
+#[test]
+fn a_native_pick_of_the_one_region_gets_the_sketch_copy_without_its_dividers() {
+    // cadmpeg leaves the pick native; the loops bound one region, which the line across the
+    // square (another consumer's trimmed boundary) must not divide in the written sketch.
+    let profile = json!({"kind": "sketch_selection", "value": {"sketch": SKETCH,
+        "selections": ["synthetic:native:selection#one"]}});
+    let (document, report) = convert(
+        &whole_and_trimmed_history_with(profile),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{report:?}"
+    );
+    let features = document["features"].as_array().unwrap();
+    let sketches: Vec<_> = features.iter().filter(|f| f["type"] == "sketch").collect();
+    assert_eq!(sketches.len(), 2, "{features:?}");
+    let divider = |sketch: &Value| {
+        sketch["sketch"]["curves"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|curve| curve["id"] == "l5")
+            .unwrap()["construction"]
+            .clone()
+    };
+    assert_eq!(divider(sketches[0]), false);
+    assert_eq!(divider(sketches[1]), true);
+    assert_eq!(
+        sketches[0]["sketch"]["points"],
+        sketches[1]["sketch"]["points"]
+    );
+    assert_eq!(
+        sketches[0]["sketch"]["constraints"],
+        sketches[1]["sketch"]["constraints"]
+    );
+    let extrudes: Vec<_> = features.iter().filter(|f| f["type"] == "extrude").collect();
+    assert_eq!(extrudes[0]["sketch"], sketches[1]["id"]);
+    // The other consumer's trimmed region stays on the shared sketch.
+    assert_eq!(extrudes[1]["sketch"], sketches[0]["id"]);
+    assert_eq!(extrudes[0]["profiles"]["type"], "whole_boundaries");
+}
+
+#[test]
+fn solidcraft_replays_a_native_pick_of_the_one_region_beside_a_trimmed_region() {
+    let Some(cli) = solidcraft() else { return };
+    let profile = json!({"kind": "sketch_selection", "value": {"sketch": SKETCH,
+        "selections": ["synthetic:native:selection#one"]}});
+    let got = volumes(&cli, &written(&whole_and_trimmed_history_with(profile)).0);
+    assert_eq!(got.len(), 1);
+    let want = 170.0 - 2.0 * std::f64::consts::PI;
+    assert!((got[0] - want).abs() / want < 1e-3, "{got:?} vs {want}");
 }
 
 #[test]
@@ -22751,6 +22810,132 @@ fn checkpoint_backoff_keeps_three_edits_before_the_fourth_difference() {
                 );
             }
         }
+    }
+}
+
+/// The recorded evaluator, except for the replay of the history through "Checkpoint edit 2":
+/// that one reports a body without a box, or one body more than the source stores (which the
+/// source's list may leave out, so it is no difference).
+#[derive(Debug)]
+struct SecondCheckpoint {
+    extra_body: bool,
+    inner: RecordedEvaluator,
+}
+
+impl dutchman_solidcraft::SolidCraftEvaluator for SecondCheckpoint {
+    fn evaluate(
+        &self,
+        design: &[u8],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let names: Vec<&str> = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["name"].as_str())
+            .collect();
+        let second = label == "prefix"
+            && names.contains(&"Checkpoint edit 2")
+            && !names.contains(&"Checkpoint edit 3");
+        if !second {
+            return self.inner.evaluate(design, timeout, label);
+        }
+        let cube = json!({"volume_mm3": 1000.0, "area_mm2": 600.0,
+            "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}});
+        let bodies = if self.extra_body {
+            json!([cube, cube])
+        } else {
+            json!([{"volume_mm3": 1000.0, "area_mm2": 600.0}])
+        };
+        Ok(json!({
+            "bodies": bodies,
+            "timeline": [{"name": "Original geometry", "error": Value::Null, "warning": ""}],
+            "total": {"faces": 6}
+        }))
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.inner.run(design, commands, timeout, label)
+    }
+}
+
+#[test]
+fn checkpoint_backoff_stops_at_an_unmeasured_checkpoint_but_allows_an_extra_body() {
+    for extra_body in [false, true] {
+        let mut model = partial_history_model();
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let template = feature_row(&mut wire, "f3d:model:feature#4").clone();
+        let rows = wire["model"]["features"].as_array_mut().unwrap();
+        rows.retain(|row| row["id"] != "f3d:model:feature#5");
+        for n in 0..4 {
+            let mut row = template.clone();
+            row["id"] = json!(format!("f3d:model:feature#{}", 20 + n));
+            row["ordinal"] = json!(n + 1);
+            row["name"] = json!(format!("Checkpoint edit {}", n + 1));
+            // The fourth checkpoint differs, so the walk runs; the second one is the case.
+            row["source_properties"] = json!({
+                "body_centers": if n == 3 { "1:5,5,12" } else { "1:5,5,5" },
+                "body_centers_exact": "1"
+            });
+            rows.push(row);
+        }
+        rows.retain(|row| row["id"] != "f3d:model:feature#4");
+        for row in rows.iter_mut() {
+            if row["id"] == "f3d:model:feature#2" || row["id"] == "f3d:model:feature#3" {
+                row["ordinal"] = json!(row["ordinal"].as_u64().unwrap() + 5);
+            }
+        }
+        model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+        let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(SecondCheckpoint {
+            extra_body,
+            inner: RecordedEvaluator::default(),
+        }));
+        let (document, report) = convert(&model, &writer);
+        let edits = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["type"] == "extrude")
+            .count();
+        // An unmeasured second checkpoint keeps only the first edit; an extra replayed body
+        // there still matches, so the walk goes on to the fourth edit, which differs.
+        assert_eq!(
+            edits,
+            if extra_body { 3 } else { 1 },
+            "extra body {extra_body}: {report:?}"
+        );
+        let (expected, code) = if extra_body {
+            (
+                "body differs from the source after this feature",
+                "history/body-mismatch",
+            )
+        } else {
+            (
+                "could not be verified after this feature",
+                "history/checkpoint-unverified",
+            )
+        };
+        assert!(
+            history_line(&report).contains(expected),
+            "extra body {extra_body}: {report:?}"
+        );
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.code.as_deref() == Some(code)),
+            "extra body {extra_body}: {report:?}"
+        );
     }
 }
 
