@@ -265,6 +265,7 @@ const MAX_NAMES: usize = 100_000;
 pub struct Report {
     /// Bodies mode used by the electronics module; absent when unsupported or not a board.
     pub board_bodies: Option<String>,
+    pub board_summary: Option<String>,
     pub board_mask: Option<String>,
     pub board_variant: Option<String>,
     pub board_variants: Vec<String>,
@@ -947,6 +948,9 @@ impl Report {
         for checks in other.verification_checks {
             self.record_verification_checks(checks);
         }
+        if other.board_summary.is_some() {
+            self.board_summary = other.board_summary.clone();
+        }
         if other.board_mask.is_some() {
             self.board_mask = other.board_mask.clone();
         }
@@ -985,6 +989,9 @@ impl Report {
         }
         for checks in other.verification_checks {
             self.record_verification_checks(checks);
+        }
+        if other.board_summary.is_some() {
+            self.board_summary = other.board_summary.clone();
         }
         if other.board_mask.is_some() {
             self.board_mask = other.board_mask.clone();

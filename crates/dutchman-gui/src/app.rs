@@ -3252,7 +3252,7 @@ impl App {
         }
         let bodies_text = ui.fonts_mut(|fonts| {
             fonts.layout(
-                "Board part bodies".to_owned(),
+                "Part bodies".to_owned(),
                 egui::TextStyle::Body.resolve(ui.style()),
                 ui.visuals().text_color(),
                 LABEL_COLUMN - ui.spacing().indent,
@@ -4248,6 +4248,7 @@ enum Action {
 fn result_colour(p: &Palette, report: Option<&Value>, view: &FileView) -> egui::Color32 {
     let needs_review = report.is_some_and(|report| {
         !dutchman::tool_library::is_report(report)
+            && !present::is_board_report(report)
             && report.get("mode").and_then(Value::as_str) != Some("history")
     }) || view
         .losses
@@ -4308,7 +4309,12 @@ fn row_ui(
         .is_some_and(dutchman::tool_library::is_report);
     // A tool library has no design to open and no STEP to match, and nor does a drawing.
     let drawing = view.status == present::Status::NotSupported;
-    let step_button = !running && row.report.is_some() && !stopped && !tool_library && !drawing;
+    let step_button = !running
+        && row.report.is_some()
+        && !stopped
+        && !tool_library
+        && !drawing
+        && !row.report.as_ref().is_some_and(present::is_board_report);
     let bundle =
         crate::onshape::is_bundle(&row.input) && row.input.is_file() && row.report.is_some();
     if output.is_some() || step_button || bundle {
@@ -6421,6 +6427,11 @@ mod tests {
     fn result_labels_keep_their_history_colours() {
         for palette in [&theme::DAY, &theme::NIGHT] {
             for (report, label, colour) in [
+                (
+                    json!({"ok": true, "mode": "import", "input": {"format": "module_board"}}),
+                    "Converted",
+                    palette.spectre,
+                ),
                 (
                     json!({"ok": true, "mode": "partial_history"}),
                     "Partly converted",

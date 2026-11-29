@@ -2247,3 +2247,7 @@ After conversion, available variants appear on the result card. Choose Convert a
 `board_mask` is omitted when the module did not accept mask selection.
 `board_variant` is omitted for the base design. `board_variants` is omitted when
 the available list is empty.
+
+Circuit board results say **Converted** in green and describe the layers and part count listed by the electronics module. They do not offer **Add matching STEP** or a feature-history warning.
+
+Successful board reports may include `board_summary`, a plain description of the board, overlay kinds and component count listed in the module manifest (excluding the board substrate).

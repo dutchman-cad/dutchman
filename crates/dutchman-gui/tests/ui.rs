@@ -7657,7 +7657,7 @@ fn part_bodies_control() {
     h.run_steps(12);
     h.get_by_label("Advanced").click_accesskit();
     h.run_steps(8);
-    h.get_by_label("Board part bodies").scroll_to_me();
+    h.get_by_label("Part bodies").scroll_to_me();
     h.run_steps(4);
     assert!(
         h.get_by_label("Real STEP models are always kept; missing bodies get standard packages.")
@@ -7665,12 +7665,12 @@ fn part_bodies_control() {
             .right()
             < 680.0
     );
-    h.get_by_label("Board part bodies").click_accesskit();
+    h.get_by_label("Part bodies").click_accesskit();
     h.run_steps(4);
     h.get_by_label("From file").click();
     h.run_steps(4);
     assert_eq!(
-        egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label("Board part bodies"))
+        egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label("Part bodies"))
             .value()
             .as_deref(),
         Some("From file")
@@ -7704,7 +7704,7 @@ fn board_bodies_screenshot() {
         h.run_steps(12);
         h.get_by_label("Advanced").click_accesskit();
         h.run_steps(8);
-        h.get_by_label("Board part bodies").scroll_to_me();
+        h.get_by_label("Part bodies").scroll_to_me();
         h.run_steps(4);
         h.render()
             .unwrap()
@@ -7810,7 +7810,7 @@ fn board_mask_variants_screenshots() {
                 .unwrap();
             h.state_mut().preview_result_for_test(dutchman_gui::app::Row {
                 input: board.clone(), output: Some(work.join(board.file_stem().unwrap()).with_extension("solidcraft")), status: Status::Converted, progress: None, job: None, size: None,
-                report: Some(serde_json::json!({"ok":true,"board_variants":if set=="de" {vec!["Standard","Ohne Anzeige"]} else {vec!["Standard","Without display"]}})),
+                report: Some(serde_json::json!({"ok":true,"input":{"format":"module_board"},"board_summary":"Board, copper, solder mask, silkscreen and 84 parts.","board_variants":if set=="de" {vec!["Standard","Ohne Anzeige"]} else {vec!["Standard","Without display"]}})),
             });
             h.run_steps(12);
             h.get_by_label("Convert a variant…").scroll_to_me();
@@ -7860,4 +7860,42 @@ fn board_mask_and_variant_controls_by_label() {
     h.run_steps(4);
     assert!(h.query_by_label("Assembly A").is_some());
     assert!(h.query_by_label("Assembly B").is_some());
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn board_result_by_label() {
+    for (format, word, summary, step) in [
+        (
+            "module_board",
+            "Converted",
+            "Board, copper and 2 parts.",
+            false,
+        ),
+        (
+            "inventor",
+            "Converted, no history",
+            "Geometry without history.",
+            true,
+        ),
+    ] {
+        let mut h = harness();
+        h.state_mut().preview_result_for_test(dutchman_gui::app::Row {
+            input: PathBuf::from("/tmp/demo/design.PcbDoc"),
+            output: Some(PathBuf::from("/tmp/demo/design.solidcraft")),
+            status: Status::Converted, progress: None, job: None, size: None,
+            report: Some(serde_json::json!({"ok":true,"mode":"import","input":{"format":format},"board_summary":"Board, copper and 2 parts."})),
+        });
+        h.run_steps(12);
+        h.get_by_label(word);
+        h.get_by_label(summary);
+        assert_eq!(h.query_by_label("Add matching STEP").is_some(), step);
+        if !step {
+            assert!(h
+                .query_by_label_contains("Geometry without history")
+                .is_none());
+        }
+        h.get_by_label("Open in SolidCraft");
+        h.get_by_label("Show in folder");
+    }
 }

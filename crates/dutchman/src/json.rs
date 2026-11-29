@@ -629,6 +629,9 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
             .is_none_or(|counts| counts.unplaced_count() == 0)),
     );
     out.insert("input".to_owned(), input);
+    if let Some(summary) = &report.board_summary {
+        out.insert("board_summary".to_owned(), json!(summary));
+    }
     if let Some(mode) = &report.board_mask {
         out.insert("board_mask".to_owned(), json!(mode));
     }

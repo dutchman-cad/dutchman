@@ -657,6 +657,7 @@ pub fn read_board_with(
         }
     };
     if let Ok(manifest) = serde_json::from_slice::<Value>(&bytes) {
+        report.board_summary = Some(board_summary(&manifest));
         if supports_variant || manifest.get("variants").is_some() {
             report.board_variants = board_variants(&manifest);
             if let Some(said) = &said {
@@ -848,6 +849,39 @@ fn clip(text: &str) -> String {
     format!("{kept}...")
 }
 
+/// Plain description of the contents listed by the electronics module.
+fn board_summary(manifest: &Value) -> String {
+    let mut items = vec!["Board".to_owned()];
+    let overlays = manifest.get("overlays").and_then(Value::as_array);
+    for (kind, label) in [
+        ("copper", "copper"),
+        ("mask", "solder mask"),
+        ("silkscreen", "silkscreen"),
+        ("laminate", "laminate"),
+    ] {
+        if overlays.is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row.get("kind").and_then(Value::as_str) == Some(kind))
+        }) {
+            items.push(label.to_owned());
+        }
+    }
+    if let Some(parts) = manifest.get("parts").and_then(Value::as_array) {
+        // The manifest includes the board substrate itself.
+        let count = parts.len().saturating_sub(1);
+        items.push(format!(
+            "{count} {}",
+            if count == 1 { "part" } else { "parts" }
+        ));
+    }
+    let last = items.pop().unwrap_or_default();
+    if items.is_empty() {
+        format!("{last}.")
+    } else {
+        format!("{} and {last}.", items.join(", "))
+    }
+}
+
 /// Available board variants advertised by a module manifest or Info notes.
 pub fn board_variants(value: &Value) -> Vec<String> {
     let mut names = Vec::new();
@@ -948,6 +982,17 @@ cat "$out/manifest.json""#
             limits,
             &mut Report::default(),
         )
+    }
+
+    #[test]
+    fn board_contents_summary() {
+        assert_eq!(
+            super::board_summary(
+                &serde_json::json!({"parts":[{},{},{}],"overlays":[{"kind":"copper"},{"kind":"mask"}]})
+            ),
+            "Board, copper, solder mask and 2 parts."
+        );
+        assert_eq!(super::board_summary(&serde_json::json!({})), "Board.");
     }
 
     #[test]
