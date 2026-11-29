@@ -508,6 +508,7 @@ pub struct Updater {
     notes_epoch: u32,
     status: String,
     allowed: bool,
+    off_reason: &'static str,
     /// Whether the header shows the Donate and Discord buttons; chosen in Settings and saved
     /// with the update choices.
     pub show_donate: bool,
@@ -547,6 +548,11 @@ impl Updater {
             notes_epoch: 0,
             status: String::new(),
             allowed: network_allowed(),
+            off_reason: if std::env::var("DUTCHMAN_UPDATE_CHECK").ok().as_deref() == Some("0") {
+                "DUTCHMAN_UPDATE_CHECK=0"
+            } else {
+                "source build"
+            },
         };
         if let Some(failure) = failure {
             updater.release = Some(Release {
@@ -769,8 +775,22 @@ impl Updater {
     /// `top` is the bottom edge of the header, so the update window opens below its controls.
     #[cfg(feature = "test-support")]
     pub fn preview_current(&mut self) {
-        self.allowed = false;
+        // A deterministic release-build preview: no automatic request can run.
+        self.allowed = true;
+        self.automatic = true;
+        self.electronics.preview(0);
+        self.next = u64::MAX;
         self.status = format!("Dutchman {} is up to date.", env!("CARGO_PKG_VERSION"));
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn preview_checks_off(&mut self, environment: bool) {
+        self.allowed = false;
+        self.off_reason = if environment {
+            "DUTCHMAN_UPDATE_CHECK=0"
+        } else {
+            "source build"
+        };
     }
 
     #[cfg(feature = "test-support")]
@@ -806,14 +826,17 @@ impl Updater {
                 {
                     self.start(ctx, true);
                 }
-                if !self.allowed {
-                    ui.label(
-                        "Update checks are off for source builds or when DUTCHMAN_UPDATE_CHECK=0.",
-                    );
-                }
                 ui.scope(|ui| {
                     ui.set_min_height(ui.text_style_height(&egui::TextStyle::Body));
-                    ui.label(&self.status);
+                    if self.allowed {
+                        ui.label(&self.status);
+                    } else {
+                        ui.label(format!(
+                            "Dutchman {}. Update checks are off ({}).",
+                            env!("CARGO_PKG_VERSION"),
+                            self.off_reason
+                        ));
+                    }
                 });
                 ui.add_space(12.0);
                 let heading = ui.label(

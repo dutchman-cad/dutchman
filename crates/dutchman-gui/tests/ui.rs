@@ -7441,14 +7441,16 @@ fn settings_names_the_electronics_module() {
     h.run_steps(4);
     h.get_by_label("Check for update");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while h.query_all_by_label_contains("Electronics module:").count() == 0
+    while h.query_all_by_label_contains("Version ").count() == 0
+        && h.query_by_label("Electronics module: not found").is_none()
         && Instant::now() < deadline
     {
         std::thread::sleep(Duration::from_millis(10));
         h.run_steps(4);
     }
     assert_eq!(
-        h.query_all_by_label_contains("Electronics module:").count(),
+        h.query_all_by_label_contains("Version ").count()
+            + usize::from(h.query_by_label("Electronics module: not found").is_some()),
         1
     );
 }
@@ -7534,7 +7536,7 @@ fn electronics_settings_screenshots() {
         h.get_by_label("Settings").click_accesskit();
         h.run();
         let text = if state == "found" {
-            "Electronics module: v0.1.0 (your modules folder)"
+            "Version 0.1.0 (your modules folder)"
         } else {
             "Electronics module: not found"
         };
@@ -7561,7 +7563,7 @@ fn settings_names_the_electronics_module_controls() {
     let mut h = harness();
     h.state_mut().updater.preview_module(0);
     h.run_steps(8);
-    h.get_by_label("Electronics module: v0.1.0 (included)");
+    h.get_by_label("Version 0.1.0 (included)");
     assert_eq!(
         egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label("Check for update")).role(),
         egui::accesskit::Role::Button
@@ -7579,9 +7581,12 @@ fn settings_names_the_electronics_module_controls() {
         "Updates",
         "Check for updates automatically",
         "Check now",
-        "Update checks are off for source builds or when DUTCHMAN_UPDATE_CHECK=0.",
+        &format!(
+            "Dutchman {}. Update checks are off (source build).",
+            env!("CARGO_PKG_VERSION")
+        ),
         "Electronics module",
-        "Electronics module: v0.1.0 (included)",
+        "Version 0.1.0 (included)",
         "Check for update",
         "Version 0.2.0 is available.",
         "Update electronics module",
@@ -7599,7 +7604,7 @@ fn settings_names_the_electronics_module_controls() {
     }
     h.state_mut().updater.preview_module(2);
     h.run_steps(8);
-    h.get_by_label("Updated to v0.2.0.");
+    h.get_by_label("Updated to 0.2.0.");
     assert!(h.query_by_label("Update electronics module").is_none());
 }
 
@@ -7710,8 +7715,12 @@ fn settings_updates_screenshots() {
         for (state, label, text) in [
             (0, "current", "Electronics module is up to date."),
             (1, "available", "Version 0.2.0 is available."),
-            (2, "updated", "Updated to v0.2.0."),
+            (2, "updated", "Updated to 0.2.0."),
+            (3, "checks-off", "Electronics module is up to date."),
         ] {
+            if state == 3 && (locale != "en-US" || name != "day") {
+                continue;
+            }
             let mut h = Harness::builder()
                 .with_size(egui::vec2(1280.0, 800.0))
                 .build_eframe(|cc| test_app(cc));
@@ -7728,7 +7737,12 @@ fn settings_updates_screenshots() {
             h.state_mut().set_checker_for_test(true);
             h.state_mut().preview_solidcraft(Some("0.51.0"));
             h.state_mut().updater.preview_current();
-            h.state_mut().updater.preview_module(state);
+            if state == 3 {
+                h.state_mut().updater.preview_checks_off(false);
+            }
+            h.state_mut()
+                .updater
+                .preview_module(if state == 3 { 0 } else { state });
             h.run_steps(8);
             h.hover_at(egui::pos2(180.0, 118.0));
             h.run_steps(2);
@@ -7801,7 +7815,7 @@ fn module_update_screenshots() {
                 h.get_by_label("Header buttons");
                 h.get_by_label(match state {
                     1 => "Version 0.2.0 is available.",
-                    2 => "Updated to v0.2.0.",
+                    2 => "Updated to 0.2.0.",
                     _ => "Electronics module is up to date.",
                 });
                 shot(
@@ -8254,5 +8268,33 @@ fn nested_assembly_progress_card() {
                     .unwrap();
             }
         }
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn settings_checks_off_never_claims_current() {
+    use egui_kittest::kittest::NodeT;
+    for (environment, reason) in [(false, "source build"), (true, "DUTCHMAN_UPDATE_CHECK=0")] {
+        let mut h = harness();
+        h.state_mut().updater.preview_current();
+        h.state_mut().updater.preview_checks_off(environment);
+        h.state_mut().updater.preview_module(0);
+        h.run_steps(8);
+        h.get_by_label(&format!(
+            "Dutchman {}. Update checks are off ({reason}).",
+            env!("CARGO_PKG_VERSION")
+        ));
+        assert!(h
+            .query_by_label(&format!(
+                "Dutchman {} is up to date.",
+                env!("CARGO_PKG_VERSION")
+            ))
+            .is_none());
+        assert!(h.get_by_label("Check now").accesskit_node().is_disabled());
+        assert!(h
+            .get_by_label("Check for updates automatically")
+            .accesskit_node()
+            .is_disabled());
     }
 }

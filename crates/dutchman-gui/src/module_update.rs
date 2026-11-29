@@ -106,7 +106,7 @@ fn current() -> Result<(String, String), String> {
     };
     Ok((
         info.version.clone(),
-        format!("Electronics module: v{} ({source})", info.version),
+        format!("Version {} ({source})", info.version),
     ))
 }
 fn check() -> Result<Option<Manifest>, String> {
@@ -352,9 +352,10 @@ impl Updater {
 
     #[cfg(feature = "test-support")]
     pub(crate) fn preview(&mut self, state: u8) {
+        self.auto_started = true;
         self.rx = None;
         self.label = format!(
-            "Electronics module: v{} ({})",
+            "Version {} ({})",
             if state == 2 { "0.2.0" } else { "0.1.0" },
             if state == 2 {
                 "your modules folder"
@@ -367,7 +368,7 @@ impl Updater {
         } else if state == 1 {
             "Version 0.2.0 is available."
         } else if state == 2 {
-            "Updated to v0.2.0."
+            "Updated to 0.2.0."
         } else {
             "Electronics module is up to date."
         }
@@ -402,7 +403,7 @@ impl Updater {
                     .ok_or("Your modules folder could not be found.".into())
                     .and_then(|folder| install(&m, &folder))
                     .map(|()| Event::Installed {
-                        label: format!("Electronics module: v{} (your modules folder)", m.version),
+                        label: format!("Version {} (your modules folder)", m.version),
                         version: m.version.to_string(),
                     })
             } else if only_if_present && dutchman_core::module::find().is_none() {
@@ -434,7 +435,7 @@ impl Updater {
                 Ok(Event::Installed { label, version }) => {
                     self.label = label;
                     self.offer = None;
-                    self.status = format!("Updated to v{version}.");
+                    self.status = format!("Updated to {version}.");
                 }
                 Ok(Event::Checked(m)) => {
                     self.status = m.as_ref().map_or_else(
@@ -532,7 +533,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         u.rx = Some(rx);
         tx.send(Ok(Event::Installed {
-            label: "Electronics module: v0.2.0 (your modules folder)".into(),
+            label: "Version 0.2.0 (your modules folder)".into(),
             version: "0.2.0".into(),
         }))
         .unwrap();
