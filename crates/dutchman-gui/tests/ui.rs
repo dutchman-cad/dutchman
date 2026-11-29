@@ -8300,3 +8300,113 @@ fn settings_checks_off_never_claims_current() {
             .is_disabled());
     }
 }
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn onshape_enterprise_screenshots() {
+    use egui_kittest::kittest::NodeT;
+
+    if std::env::var_os("DUTCHMAN_ONSHAPE_SHOTS_CHILD").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "onshape_enterprise_screenshots"])
+            .env("DUTCHMAN_ONSHAPE_SHOTS_CHILD", "1")
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("LOCALAPPDATA", home.path().join("local"))
+            .env("APPDATA", home.path().join("roaming"))
+            .env("XDG_CONFIG_HOME", home.path().join("config"))
+            .env("XDG_CACHE_HOME", home.path().join("cache"))
+            .env("XDG_DATA_HOME", home.path().join("data"))
+            .env("XDG_STATE_HOME", home.path().join("state"))
+            .env_remove("ONSHAPE_ACCESS_KEY")
+            .env_remove("ONSHAPE_SECRET_KEY")
+            .env_remove("DUTCHMAN_ONSHAPE_HOST")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let enterprise = "https://acme.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa/w/bbbbbbbbbbbbbbbbbbbbbbbb/e/cccccccccccccccccccccccc";
+    let public = enterprise.replace("acme.onshape.com", "cad.onshape.com");
+    let bad = "https://example.com/documents/x";
+    let parse_error = dutchman::onshape::DocumentUrl::parse(bad, None).unwrap_err();
+    let mismatch =
+        dutchman::onshape::check_key_host("acme.onshape.com", "cad.onshape.com").unwrap_err();
+    let validator = dutchman::onshape::validate_host("acme.example.com").unwrap_err();
+    for (theme, name) in [
+        (ThemePreference::Light, "day"),
+        (ThemePreference::Dark, "night"),
+    ] {
+        for (state, link, company, message) in [
+            (
+                "bad-link",
+                Some(bad),
+                "",
+                Some(parse_error.message.as_str()),
+            ),
+            ("enterprise-link", Some(enterprise), "", None),
+            (
+                "mismatch",
+                Some(public.as_str()),
+                "",
+                Some(mismatch.message.as_str()),
+            ),
+            ("keys-company-empty", None, "", None),
+            (
+                "keys-company-invalid",
+                None,
+                "acme.example.com",
+                Some(validator.message.as_str()),
+            ),
+        ] {
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(900.0, 700.0))
+                .build_eframe(|cc| test_app(cc));
+            h.ctx.set_theme(theme);
+            h.state_mut().preview_onshape_enterprise(link, company);
+            h.run_steps(8);
+            if let Some(message) = message {
+                h.get_by_label(message);
+            }
+            if let Some(link) = link {
+                assert_eq!(
+                    h.get_by_label("Paste your Onshape Part Studio link")
+                        .accesskit_node()
+                        .value()
+                        .as_deref(),
+                    Some(link)
+                );
+                assert_eq!(
+                    h.get_by_label("Open").accesskit_node().is_disabled(),
+                    state != "enterprise-link"
+                );
+                if state == "enterprise-link" {
+                    for message in [&parse_error.message, &mismatch.message, &validator.message] {
+                        assert!(h.query_by_label(message).is_none());
+                    }
+                }
+            } else {
+                h.get_by_label("Your Onshape API keys");
+                h.get_by_label("Company Onshape address (Enterprise only)");
+                assert_eq!(
+                    h.get_by_label("Test connection")
+                        .accesskit_node()
+                        .is_disabled(),
+                    !company.is_empty()
+                );
+                assert_eq!(
+                    h.get_by_label("Save").accesskit_node().is_disabled(),
+                    !company.is_empty()
+                );
+            }
+            h.render()
+                .unwrap()
+                .save(dir.join(format!("onshape-enterprise-{state}-{name}.png")))
+                .unwrap();
+        }
+    }
+}

@@ -61,6 +61,10 @@ impl Panel {
             receiver,
         };
         // Local lookup only: launching the app never contacts Onshape.
+        #[cfg(feature = "test-support")]
+        if std::env::var_os("DUTCHMAN_ONSHAPE_SHOTS_CHILD").is_some() {
+            return panel;
+        }
         panel.refresh_auth(ctx);
         panel
     }
@@ -393,6 +397,18 @@ impl Panel {
                 self.test_or_save(ctx, true);
             }
         });
+    }
+
+    /// Presets the Enterprise form without reading or writing credentials.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn preview_enterprise(&mut self, link: Option<&str>, company: &str) {
+        self.preview(link.map(|_| "Test designer"));
+        self.open = true;
+        self.keys_host = "acme.onshape.com".into();
+        self.link = link.unwrap_or_default().into();
+        self.company = company.into();
+        self.access = "x".repeat(24);
+        self.secret = "x".repeat(48);
     }
 
     pub(crate) fn preview_saved(&self, user: &str) {

@@ -743,6 +743,13 @@ impl App {
         self.onshape.preview(user);
     }
 
+    /// Shows Enterprise link and API key states without using saved credentials.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn preview_onshape_enterprise(&mut self, link: Option<&str>, company: &str) {
+        self.onshape.preview_enterprise(link, company);
+    }
+
     /// Points "Export from Fusion" at a test home and offers it on any system (UI tests and
     /// screenshots only).
     #[doc(hidden)]
