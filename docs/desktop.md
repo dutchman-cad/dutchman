@@ -674,3 +674,5 @@ search order: beside Dutchman, the per-user modules folder, then PATH. This text
 On macOS, the replaced file goes to the Trash without asking for Finder access.
 If moving it to the Trash fails, or `DUTCHMAN_NO_TRASH` is set, it stays beside
 the new file as `name.replaced-<time>.sc`.
+
+Circuit board results say **Converted** in green and describe the layers and part count listed by the electronics module. They do not offer **Add matching STEP** or a feature-history warning.

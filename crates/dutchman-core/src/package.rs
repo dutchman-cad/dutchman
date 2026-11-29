@@ -2138,6 +2138,9 @@ fn solid_step(
     )
 }
 
+#[cfg(all(test, unix))]
+pub(crate) use tests::box_step;
+
 #[cfg(test)]
 #[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 mod tests {

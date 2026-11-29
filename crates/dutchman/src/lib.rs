@@ -255,6 +255,12 @@ pub struct ConvertOptions {
     /// Circuit board part bodies: standard realistic packages or bodies from the file.
     #[arg(long, value_name = "MODE", default_value_t = dutchman_core::BoardBodies::Standard)]
     pub board_bodies: dutchman_core::BoardBodies,
+    /// Solder mask shape: conformal or flat.
+    #[arg(long, value_name = "MODE", default_value_t = dutchman_core::BoardMask::Conformal)]
+    pub board_mask: dutchman_core::BoardMask,
+    /// Convert a named circuit board variant.
+    #[arg(long, value_name = "NAME")]
+    pub board_variant: Option<String>,
     /// Convert only this part of the design (set by `convert --part`).
     #[arg(skip)]
     pub part: Option<dutchman_core::PartSelection>,
@@ -291,6 +297,8 @@ impl Default for ConvertOptions {
             search: Vec::new(),
             copper: dutchman_core::CopperLayers::Outer,
             board_bodies: Default::default(),
+            board_mask: Default::default(),
+            board_variant: None,
             part: None,
         }
     }
@@ -382,6 +390,8 @@ impl ConvertOptions {
             also: self.search.clone(),
             copper: self.copper,
             board_bodies: self.board_bodies,
+            board_mask: self.board_mask,
+            board_variant: self.board_variant.clone(),
         }
     }
 

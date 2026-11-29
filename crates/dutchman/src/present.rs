@@ -395,6 +395,11 @@ impl FileView {
             Status::Incomplete => ("Incomplete", 0),
             Status::Flattened => ("Converted, no history", 1),
             Status::Converted | Status::ConvertedWithLosses
+                if report.is_some_and(is_board_report) =>
+            {
+                ("Converted", if status == Status::Converted { 2 } else { 1 })
+            }
+            Status::Converted | Status::ConvertedWithLosses
                 if report.is_some_and(crate::tool_library::is_report) =>
             {
                 let left = report
@@ -704,6 +709,11 @@ pub fn missing_summary(missing: &[String]) -> String {
     text
 }
 
+/// Whether the input uses the electronics module board format.
+pub fn is_board_report(report: &Value) -> bool {
+    report.pointer("/input/format").and_then(Value::as_str) == Some("module_board")
+}
+
 /// What was written, in a sentence.
 pub fn outcome(report: &Value) -> String {
     if crate::tool_library::is_report(report) {
@@ -919,6 +929,13 @@ fn rest_imported(report: &Value) -> Option<dutchman_core::RestImported> {
 }
 
 fn outcome_without_memory_note(report: &Value) -> String {
+    if is_board_report(report) {
+        return report
+            .get("board_summary")
+            .and_then(Value::as_str)
+            .unwrap_or("Circuit board converted.")
+            .to_owned();
+    }
     let field = |pointer: &str| report.pointer(pointer).and_then(Value::as_str);
     // Features kept but re-applied to a base body as the design ends are not rebuilt.
     let reapplied = report

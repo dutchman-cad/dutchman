@@ -629,6 +629,18 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
             .is_none_or(|counts| counts.unplaced_count() == 0)),
     );
     out.insert("input".to_owned(), input);
+    if let Some(summary) = &report.board_summary {
+        out.insert("board_summary".to_owned(), json!(summary));
+    }
+    if let Some(mode) = &report.board_mask {
+        out.insert("board_mask".to_owned(), json!(mode));
+    }
+    if let Some(name) = &report.board_variant {
+        out.insert("board_variant".to_owned(), json!(name));
+    }
+    if !report.board_variants.is_empty() {
+        out.insert("board_variants".to_owned(), json!(report.board_variants));
+    }
     if let Some(mode) = &report.board_bodies {
         out.insert("board_bodies".to_owned(), json!(mode));
     }

@@ -1427,6 +1427,13 @@ file. Markdown totals beneath the heading keep all four outcome categories,
 including zeros; CSV contains only the header and one row per file. These local
 summaries contain names and paths; review before sharing.
 
+For circuit boards, `--board-bodies standard|file` (MCP `board_bodies`) selects realistic standard packages (default) or drawn bodies. Real STEP models stay in either mode, and missing bodies get standard packages. The app offers Part bodies under Advanced › Circuit boards. Check the report for a fallback note with older modules.
+
+Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`) selects a solder mask that follows copper (default), or a flat sheet. Advanced › Circuit boards offers Solder mask when the module advertises it. Older modules use their default if the option is rejected.
+
+After conversion, available variants appear on the result card. Choose Convert a variant… to convert one, or pass `--board-variant NAME` (MCP `board_variant`). The module must advertise variant support or list the selected name in its manifest. Reports add optional `board_mask` and `board_variant` strings naming the modes used, and `board_variants`, an array of available names.
+
+Circuit board results say **Converted** in green and describe the layers and part count listed by the electronics module. They do not offer **Add matching STEP** or a feature-history warning.
 ### SolidWorks orientation behavior change
 
 SolidWorks parts and assemblies with no recorded up axis now use the format's Y-up
@@ -1438,4 +1445,3 @@ The report uses `up_axis.found: "y"` and `up_axis.origin: "format_convention"`
 for this fallback. This adds an origin value within the existing JSON schema;
 `mode` and `applied` retain their existing meanings. Inventor defaults are unchanged:
 the available fixtures do not establish an up direction.
-For circuit boards, `--board-bodies standard|file` (MCP `board_bodies`) selects realistic standard packages (default) or drawn bodies. Real STEP models stay in either mode, and missing bodies get standard packages. The app offers Board part bodies under Advanced › Circuit boards. Check the report for a fallback note with older modules.
