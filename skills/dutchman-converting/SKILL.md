@@ -1445,4 +1445,3 @@ The report uses `up_axis.found: "y"` and `up_axis.origin: "format_convention"`
 for this fallback. This adds an origin value within the existing JSON schema;
 `mode` and `applied` retain their existing meanings. Inventor defaults are unchanged:
 the available fixtures do not establish an up direction.
-For circuit boards, `--board-bodies standard|file` (MCP `board_bodies`) selects realistic standard packages (default) or drawn bodies. Real STEP models stay in either mode, and missing bodies get standard packages. The app offers Board part bodies under Advanced › Circuit boards. Check the report for a fallback note with older modules.

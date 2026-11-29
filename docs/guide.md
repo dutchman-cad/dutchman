@@ -1277,4 +1277,3 @@ The report uses `up_axis.found: "y"` and `up_axis.origin: "format_convention"`
 for this fallback. This adds an origin value within the existing JSON schema;
 `mode` and `applied` retain their existing meanings. Inventor defaults are unchanged:
 the available fixtures do not establish an up direction.
-Circuit boards offer **Board part bodies** under **Advanced › Circuit boards**: **Standard (realistic part bodies)** (default) replaces plain boxes with realistic packages; **From file** keeps the bodies as drawn. Both keep real STEP models and fill missing bodies with standard packages. The CLI equivalent is `--board-bodies standard|file`.
