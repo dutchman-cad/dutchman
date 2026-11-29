@@ -678,3 +678,15 @@ If moving it to the Trash fails, or `DUTCHMAN_NO_TRASH` is set, it stays beside
 the new file as `name.replaced-<time>.sc`.
 
 Circuit board results say **Converted** in green and describe the layers and part count listed by the electronics module. They do not offer **Add matching STEP** or a feature-history warning.
+
+Onshape result cards also offer **Save STEP** beside **Show bundle**. This saves the
+STEP already captured in the bundle without contacting Onshape. The dialog starts
+beside the bundle and confirms replacement; sketch-only Part Studios have no STEP.
+
+Before fetching an Onshape link, the app offers **Also fetch an assembly STEP
+(uses 2 to 22 more API calls, depending on how long Onshape takes)**, initially off. It applies to assembly links only; its tooltip
+explains extra polling. This STEP stays beside the bundle and is not converted.
+
+Fetched Onshape sources already stay beside the converted output in this version:
+the GUI also keeps their captured STEP beside the bundle. Existing STEP files are
+preserved; use **Save STEP** to choose another location or confirm replacement.

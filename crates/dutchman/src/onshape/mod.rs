@@ -188,6 +188,9 @@ pub struct FetchOptions {
     /// Print the same structured report as the MCP tool.
     #[arg(long)]
     pub json: bool,
+    /// Also capture an assembly STEP (2 to 22 more API calls, depending on how long Onshape takes).
+    #[arg(long)]
+    pub assembly_step: bool,
 }
 
 /// Everything a fetch needs that does not come from Onshape.
@@ -299,6 +302,20 @@ fn finish(result: Result<FetchReport>, retitle_default: bool) -> Result<FetchRep
         if retitle_default {
             if let Some(title) = &report.title {
                 if let Ok(path) = retitle(&report.output, title) {
+                    if let Some(step) = &report.assembly_step {
+                        let target = path.with_extension("step");
+                        if target != *step {
+                            match read_bounded(step, MAX_RESPONSE).and_then(|bytes| write_attachment(&target, &bytes)) {
+                                Ok(()) => {
+                                    let _ = std::fs::remove_file(step);
+                                    report.assembly_step = Some(target);
+                                }
+                                Err(_) => {
+                                    report.assembly_step_note = Some("The assembly STEP kept its earlier name because the new STEP name could not be saved. Use Save STEP to choose a location.".into());
+                                }
+                            }
+                        }
+                    }
                     report.output = path;
                 }
             }
@@ -332,6 +349,7 @@ pub fn run_with_progress(
             options.max_calls,
             options.yes,
             progress,
+            options.assembly_step,
         );
         finish(result, setup.retitle)
     });
@@ -365,14 +383,22 @@ pub fn run_after_with_progress(
         let progress = progress
             .as_mut()
             .map(|progress| &mut **progress as &mut dyn FetchProgress);
-        let result = fetch_approved_watched(
+        let result = fetch_auth(
             &mut NetworkClient::default(),
-            &setup.credentials,
+            setup.credentials.as_auth(),
             &setup.source,
             &setup.output,
             &setup.cache,
-            estimate,
+            http::AUTO_BASE_CALLS.max(
+                estimate
+                    .calls
+                    .saturating_add(if options.assembly_step { 3 } else { 0 })
+                    .min(http::AUTO_CEILING_CALLS),
+            ),
+            true,
+            Some(estimate),
             progress,
+            options.assembly_step,
         );
         finish(result, setup.retitle)
     });
@@ -466,6 +492,7 @@ pub fn estimate_calls<C: HttpClient>(
     let credentials = credentials.as_auth();
     check_source(&credentials, source)?;
     let mut session = Session {
+        assembly_step: false,
         client,
         credentials,
         calls: 0,
@@ -576,6 +603,7 @@ pub fn fetch_approved_watched<'a, C: HttpClient>(
         true,
         Some(estimate),
         progress,
+        false,
     )
 }
 
@@ -624,6 +652,7 @@ pub fn fetch_gated<C: HttpClient>(
         max_calls,
         yes,
         None,
+        false,
     )
 }
 
@@ -638,30 +667,40 @@ fn fetch_gated_watched<'a, C: HttpClient>(
     max_calls: Option<u32>,
     yes: bool,
     progress: Option<&'a mut dyn FetchProgress>,
+    assembly_step: bool,
 ) -> Result<FetchReport> {
-    if max_calls.is_some() {
-        return fetch_watched(
+    if let Some(limit) = max_calls {
+        return fetch_auth(
             client,
-            credentials,
+            credentials.as_auth(),
             source,
             output,
             cache,
-            max_calls,
+            limit,
+            false,
+            None,
             progress,
+            assembly_step,
         );
     }
-    // `yes` is the consent, so it skips the question but not the estimate: the limit still
-    // fits the document, for the command line, the app and the MCP tool alike.
     let estimate = estimate_calls(client, credentials, source, cache)?;
     approval(&estimate, yes, false, |_| false)?;
-    fetch_approved_watched(
+    fetch_auth(
         client,
-        credentials,
+        credentials.as_auth(),
         source,
         output,
         cache,
-        &estimate,
+        http::AUTO_BASE_CALLS.max(
+            estimate
+                .calls
+                .saturating_add(if assembly_step { 3 } else { 0 })
+                .min(http::AUTO_CEILING_CALLS),
+        ),
+        true,
+        Some(&estimate),
         progress,
+        assembly_step,
     )
 }
 
@@ -669,6 +708,7 @@ fn fetch_gated_watched<'a, C: HttpClient>(
 /// else about the account is read or kept.
 pub fn session_user<C: HttpClient>(client: &mut C, credentials: &Credentials) -> Result<String> {
     let mut session = Session {
+        assembly_step: false,
         client,
         credentials: Auth::ApiKeys(credentials),
         calls: 0,
@@ -746,6 +786,9 @@ pub fn login<C: HttpClient>(
 }
 
 pub struct FetchReport {
+    pub assembly_step_note: Option<String>,
+    /// Sidecar written by this fetch, if any.
+    pub assembly_step: Option<PathBuf>,
     pub output: PathBuf,
     /// The design's title ([`bundle_title`]), when the document and tab names give one.
     pub title: Option<String>,
@@ -772,6 +815,7 @@ pub fn fetch<C: HttpClient>(
         false,
         None,
         None,
+        false,
     )
 }
 
@@ -794,6 +838,7 @@ pub fn fetch_authenticated<C: HttpClient>(
         false,
         None,
         None,
+        false,
     )
 }
 
@@ -818,6 +863,7 @@ pub fn fetch_with_document_budget<C: HttpClient>(
         true,
         None,
         None,
+        false,
     )
 }
 
@@ -842,6 +888,7 @@ pub fn fetch_watched<'a, C: HttpClient>(
         max_calls.is_none(),
         None,
         progress,
+        false,
     )
 }
 
@@ -856,10 +903,12 @@ fn fetch_auth<'a, C: HttpClient>(
     auto: bool,
     after: Option<&Estimate>,
     progress: Option<&'a mut dyn FetchProgress>,
+    assembly_step: bool,
 ) -> Result<FetchReport> {
     check_source(&credentials, source)?;
     credentials.check_bytes(output.as_os_str().to_string_lossy().as_bytes())?;
     let mut session = Session {
+        assembly_step,
         client,
         credentials,
         // Calls the estimate already made count against the same limit.
@@ -982,16 +1031,17 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
     }
     fn add(&mut self, name: String, bytes: Vec<u8>) -> Result<()> {
         self.session.credentials.check_bytes(&bytes)?;
-        self.total = self
+        let total = self
             .total
             .checked_add(bytes.len())
             .ok_or_else(response_error)?;
-        if self.total > MAX_TOTAL || self.files.len() >= 10000 {
+        if total > MAX_TOTAL || self.files.len() >= 10000 {
             return Err(Error::new(
                 ErrorKind::Limit,
                 "The Onshape bundle exceeds 512 MiB or 10,000 files; fetch a smaller element.",
             ));
         }
+        self.total = total;
         self.record_source(&name, self.content_kind);
         self.files.insert(name, bytes);
         Ok(())
@@ -1197,6 +1247,8 @@ fn capture<C: HttpClient>(
     }
     let mut queue = VecDeque::from([source.element.clone()]);
     let mut title = None;
+    let mut assembly_step_note = None;
+    let mut root_is_assembly = false;
     let mut visited = BTreeSet::new();
     let mut elements = Vec::new();
     let mut external = BTreeSet::new();
@@ -1353,6 +1405,7 @@ fn capture<C: HttpClient>(
                 paths.insert("sketches", sketches);
             }
             "ASSEMBLY" => {
+                root_is_assembly |= eid == source.element;
                 let base = format!(
                     "{API}/assemblies/d/{}/{content_kind}/{content_id}/e/{eid}",
                     source.document
@@ -1379,7 +1432,21 @@ fn capture<C: HttpClient>(
         }
         elements.push(json!({"id": eid, "name": tab_name, "type": kind, "files": paths}));
     }
-    *hits += fetcher.hits;
+    if root_is_assembly && fetcher.session.assembly_step {
+        // Preserve the final workspace consistency check even when optional polling
+        // reaches the call ceiling.
+        let ceiling = fetcher.session.max_calls;
+        if source.kind == "w" {
+            fetcher.session.max_calls = ceiling.saturating_sub(1);
+        }
+        if let Err(error) = fetcher.export_assembly_step(source, &source.element, "assembly.step") {
+            assembly_step_note = Some(format!(
+                "The assembly STEP could not be fetched: {}. Bundle conversion is still available.",
+                error.message
+            ));
+        }
+        fetcher.session.max_calls = ceiling;
+    }
     if source.kind == "w" {
         let final_mid = current_microversion(fetcher.session, source)?;
         let workspace = fetcher.cache.join("w");
@@ -1391,6 +1458,7 @@ fn capture<C: HttpClient>(
             return Ok(Capture::Changed(final_mid));
         }
     }
+    *hits += fetcher.hits;
     fetcher.record_source("manifest.json", content_kind);
     let manifest = json!({"schema": "dutchman.onshape-bundle/1", "fetched_at": timestamp(fetcher.session.client.now()), "fetcher": format!("dutchman {}", crate::BUILD_VERSION), "api_version": "v17", "document": {"id": source.document, "name": name, "workspace_or_version": source.kind, "wvid": source.version, "microversion": mid}, "root_element": source.element, "elements": elements, "external": external.into_iter().map(|(d,e,m)| json!({"documentId":d,"elementId":e,"microversionId":m})).collect::<Vec<_>>(), "calls": fetcher.session.calls, "consistent": true, "file_sources": fetcher.file_sources});
     privacy(&manifest)?;
@@ -1399,7 +1467,23 @@ fn capture<C: HttpClient>(
         serde_json::to_vec_pretty(&manifest).map_err(|_| response_error())?,
     )?;
     write_bundle(output, &fetcher.files)?;
+    let mut assembly_step = None;
+    if let Some(bytes) = fetcher.files.get("assembly.step") {
+        let target = output.with_extension("step");
+        if target.exists() {
+            assembly_step_note = Some("The assembly STEP was kept in the bundle; the STEP beside it already exists. Use Save STEP to choose where to save it.".into());
+        } else if let Err(error) = write_attachment(&target, bytes) {
+            assembly_step_note = Some(format!(
+                "The assembly STEP was kept in the bundle but could not be saved beside it: {}.",
+                error.message
+            ));
+        } else {
+            assembly_step = Some(target);
+        }
+    }
     Ok(Capture::Complete(FetchReport {
+        assembly_step_note,
+        assembly_step,
         output: output.into(),
         title,
         microversion: mid.into(),
@@ -1750,4 +1834,76 @@ fn timestamp(now: std::time::SystemTime) -> String {
         fields.get(1).unwrap_or(&"01"),
         fields.get(4).unwrap_or(&"00:00:00")
     )
+}
+
+fn write_attachment(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or_else(|| Path::new(".")))
+        .map_err(io_error)?;
+    temp.write_all(bytes).map_err(io_error)?;
+    temp.as_file().sync_all().map_err(io_error)?;
+    temp.persist_noclobber(path)
+        .map_err(|e| io_error(e.error))?;
+    Ok(())
+}
+
+/// Fetch with an explicit optional assembly STEP and the same hard call ceiling.
+#[allow(clippy::too_many_arguments)]
+pub fn fetch_authenticated_with_assembly_step<C: HttpClient>(
+    client: &mut C,
+    credentials: &FetchAuth,
+    source: &DocumentUrl,
+    output: &Path,
+    cache: &Path,
+    max_calls: u32,
+    assembly_step: bool,
+) -> Result<FetchReport> {
+    fetch_auth(
+        client,
+        credentials.as_auth(),
+        source,
+        output,
+        cache,
+        max_calls,
+        false,
+        None,
+        None,
+        assembly_step,
+    )
+}
+
+#[cfg(test)]
+mod optional_step_tests {
+    use super::*;
+
+    #[test]
+    fn rejected_optional_attachment_leaves_capacity_for_the_bundle_manifest() {
+        let credentials =
+            Credentials::new("testACCESS123456".into(), "testSECRET567890".into()).unwrap();
+        let mut client = NetworkClient::default();
+        let mut session = Session {
+            assembly_step: false,
+            client: &mut client,
+            credentials: Auth::ApiKeys(&credentials),
+            calls: 0,
+            max_calls: 0,
+            auto: false,
+            progress: None,
+            needed: None,
+        };
+        let source = DocumentUrl {
+            document: "1".repeat(24),
+            kind: "v".into(),
+            version: "2".repeat(24),
+            element: "3".repeat(24),
+        };
+        let mut fetcher = Fetcher::new(&mut session, Path::new("."), &source, "synthetic", "v");
+        // Model a nearly full bundle without allocating its contents.
+        fetcher.total = MAX_TOTAL - 32;
+        assert!(fetcher.add("assembly.step".into(), vec![0; 33]).is_err());
+        assert_eq!(fetcher.total, MAX_TOTAL - 32);
+        assert!(!fetcher.files.contains_key("assembly.step"));
+        fetcher.add("manifest.json".into(), b"{}".to_vec()).unwrap();
+        assert_eq!(fetcher.total, MAX_TOTAL - 30);
+    }
 }

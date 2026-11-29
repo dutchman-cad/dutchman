@@ -1456,3 +1456,14 @@ The report uses `up_axis.found: "y"` and `up_axis.origin: "format_convention"`
 for this fallback. This adds an origin value within the existing JSON schema;
 `mode` and `applied` retain their existing meanings. Inventor defaults are unchanged:
 the available fixtures do not establish an up direction.
+
+### Onshape STEP exports
+
+For an Onshape assembly, fetch accepts opt-in `--assembly-step` (MCP:
+`assembly_step: true`). Explain the 2-to-22-call range before enabling it.
+The resulting STEP is not converted; the bundle remains the conversion input.
+An `assembly_step_note` is a non-fatal optional export/save note.
+
+On desktop result cards, **Save STEP** saves the captured attachment without API
+calls and confirms replacement in the save dialog. The desktop also keeps a
+matching STEP beside fetched bundles, preserving any existing STEP file.

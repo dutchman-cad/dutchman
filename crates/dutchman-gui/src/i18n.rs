@@ -47,6 +47,15 @@ macro_rules! texts {
 }
 
 texts! {
+    OnshapeFetchTitle => "onshape.fetch_title",
+    OnshapeFetch => "onshape.fetch",
+    OnshapeFetchCancel => "onshape.fetch_cancel",
+
+    OnshapeAssemblyStep => "onshape.assembly_step",
+    OnshapeAssemblyStepHelp => "onshape.assembly_step_help",
+
+    OnshapeSaveStep => "onshape.save_step",
+    OnshapeNoStep => "onshape.no_step",
     /// The title of the diagnosis window.
     DiagnoseTitle => "diagnose.title",
     DiagnoseWorksLocally => "diagnose.works_locally",

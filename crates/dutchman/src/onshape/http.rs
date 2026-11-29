@@ -114,6 +114,7 @@ impl NetworkClient {
 }
 
 pub(super) struct Session<'a, C> {
+    pub assembly_step: bool,
     pub client: &'a mut C,
     pub credentials: Auth<'a>,
     pub calls: u32,
@@ -129,6 +130,8 @@ pub(super) struct Session<'a, C> {
 
 /// Follows a fetch as it runs.
 pub trait FetchProgress {
+    /// A non-fatal optional export note.
+    fn note(&mut self, _message: &str) {}
     /// After each call is sent: the calls so far, and the estimated total once it is known.
     fn calls(&mut self, sent: u32, needed: Option<u32>);
     /// Asked before each call is sent: true ends the fetch with [`ErrorKind::Stopped`].
@@ -464,6 +467,7 @@ mod bearer_tests {
             .to_string()
             .contains(token));
         let mut session = Session {
+            assembly_step: false,
             client: &mut client,
             credentials: auth.as_auth(),
             calls: 0,

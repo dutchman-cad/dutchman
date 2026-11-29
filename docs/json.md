@@ -2281,3 +2281,9 @@ measured replayed body within tolerance. A checkpoint that is missing, whose rep
 whose replayed bodies lack a center or box stops the history with a `Degraded` loss coded
 `history/checkpoint-unverified` and the reason
 `source checkpoint could not be verified after this feature`.
+
+Onshape fetch reports additionally include `assembly_step_note` (string or null):
+a plain explanation when the optional assembly STEP could not be fetched or saved.
+Bundle success is independent of this optional export.
+`assembly_step` (path string or null) identifies the assembly STEP sidecar written by
+this fetch, when available. It is an attachment rather than a conversion input.

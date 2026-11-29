@@ -900,6 +900,8 @@ fn report_handles_non_utf8_output_paths_without_panicking() {
     use std::os::unix::ffi::OsStringExt;
     let output = std::path::PathBuf::from(std::ffi::OsString::from_vec(vec![b'x', 0xff]));
     let result = Ok(FetchReport {
+        assembly_step_note: None,
+        assembly_step: None,
         output,
         title: None,
         microversion: MID.into(),
@@ -2872,4 +2874,118 @@ fn a_continued_fetch_estimates_only_the_calls_it_has_left() {
         counted.0,
         (1..=4).map(|sent| (sent, Some(4))).collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn optional_assembly_step_uses_translation_poll_download_and_failure_is_nonfatal() {
+    for mode in [
+        "off",
+        "on",
+        "extra-poll",
+        "existing",
+        "failed",
+        "immediate",
+        "last-poll",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mock = assembly_mock();
+        if matches!(
+            mode,
+            "on" | "extra-poll" | "existing" | "immediate" | "last-poll"
+        ) {
+            mock.replies.extend([
+                response(200, json!({"id":"job1","requestState":"ACTIVE"})),
+                response(
+                    200,
+                    json!({"id":"job1","requestState":"DONE","resultExternalDataIds":["file1"]}),
+                ),
+                Response {
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body: b"synthetic placed STEP".to_vec(),
+                },
+            ]);
+        } else if mode == "failed" {
+            mock.replies
+                .push_back(response(200, json!({"requestState":"FAILED"})));
+        }
+        if mode == "extra-poll" {
+            mock.replies.insert(
+                6,
+                response(200, json!({"id":"job1","requestState":"ACTIVE"})),
+            );
+        }
+        if mode == "immediate" {
+            mock.replies.remove(5);
+        }
+        if mode == "last-poll" {
+            for _ in 0..19 {
+                mock.replies.insert(
+                    6,
+                    response(200, json!({"id":"job1","requestState":"ACTIVE"})),
+                );
+            }
+        }
+        let output = dir.path().join("assembly.onshape-bundle");
+        if mode == "existing" {
+            std::fs::write(output.with_extension("step"), b"existing STEP").unwrap();
+        }
+        let report = fetch_authenticated_with_assembly_step(
+            &mut mock,
+            &FetchAuth::ApiKeys(credentials()),
+            &source(AS),
+            &output,
+            &dir.path().join("cache"),
+            50,
+            mode != "off",
+        )
+        .unwrap();
+        assert!(output.exists());
+        if mode == "off" {
+            assert_eq!(mock.sent.len(), 5);
+            assert!(!output.with_extension("step").exists());
+        } else if matches!(
+            mode,
+            "on" | "extra-poll" | "existing" | "immediate" | "last-poll"
+        ) {
+            assert_eq!(
+                mock.sent.len(),
+                match mode {
+                    "extra-poll" => 9,
+                    "immediate" => 7,
+                    "last-poll" => 27,
+                    _ => 8,
+                }
+            );
+            assert_eq!(report.calls as usize, mock.sent.len());
+            assert_eq!(mock.sent[5].0, "POST");
+            assert_eq!(
+                mock.sent[5].1,
+                format!("/api/v17/assemblies/d/{DID}/v/{VID}/e/{AS}/export/step")
+            );
+            if mode != "immediate" {
+                assert_eq!(mock.sent[6].1, "/api/v17/translations/job1");
+            }
+            if mode == "existing" {
+                assert_eq!(
+                    std::fs::read(output.with_extension("step")).unwrap(),
+                    b"existing STEP"
+                );
+                assert!(report.assembly_step_note.is_some());
+                assert!(report.assembly_step.is_none());
+            } else {
+                assert_eq!(
+                    std::fs::read(output.with_extension("step")).unwrap(),
+                    b"synthetic placed STEP"
+                );
+                assert!(report.assembly_step_note.is_none());
+            }
+        } else {
+            assert!(report
+                .assembly_step_note
+                .unwrap()
+                .contains("Bundle conversion is still available"));
+        }
+        assert!(mock.replies.is_empty());
+    }
 }

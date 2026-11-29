@@ -18,6 +18,7 @@ enum Message {
 /// State retained while the wizard works off the UI thread.
 pub(crate) struct Wizard {
     input: PathBuf,
+    _captured_step: Option<tempfile::TempPath>,
     out: PathBuf,
     settings: narrow::NarrowSettings,
     receiver: Option<Receiver<Message>>,
@@ -65,12 +66,16 @@ impl Wizard {
     pub(crate) fn new(input: PathBuf, options: dutchman::ConvertOptions) -> Self {
         let name = input.file_name().unwrap_or_default().to_string_lossy();
         let out = input.with_file_name(format!("{name}.diagnosis"));
+        let captured = crate::onshape::matching_step(&input);
+        let step_path = captured.as_ref().map(|path| path.to_path_buf());
         Self {
+            _captured_step: captured,
             input,
             out,
             settings: narrow::NarrowSettings::new(
                 Settings {
                     options,
+                    step_path,
                     ..Default::default()
                 },
                 None,

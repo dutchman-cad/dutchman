@@ -4963,9 +4963,22 @@ mod paste_inputs {
         h
     }
 
+    fn accept_onshape_fetch(h: &mut Harness<'static, App>) {
+        // The output picker may deliver its answer on the frame after paste.
+        for _ in 0..4 {
+            if let Some(button) = h.query_by_label("Fetch") {
+                button.click_accesskit();
+                h.step();
+                return;
+            }
+            h.step();
+        }
+    }
+
     fn paste(h: &mut Harness<'static, App>, text: &str) {
         h.input_mut().events.push(egui::Event::Paste(text.into()));
         h.step();
+        accept_onshape_fetch(h);
     }
 
     #[test]
@@ -5836,6 +5849,7 @@ mod paste_inputs {
             ..Default::default()
         });
         h.step();
+        accept_onshape_fetch(&mut h);
         assert_eq!(h.state().rows().len(), 1);
         wait_for_conversion(&mut h);
         assert_bundle_survives_exit(h, output.path());

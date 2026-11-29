@@ -81,5 +81,12 @@
   "report_consent.not_sent": "It did not go through. Your report is kept locally.",
   "report_consent.send_file_privately": "Send the whole file privately",
   "report_consent.send_bundle_privately": "Send this bundle privately",
-  "report_consent.discord_updates": "Get updates on Discord"
+  "report_consent.discord_updates": "Get updates on Discord",
+  "onshape.save_step": "Save STEP",
+  "onshape.no_step": "No STEP file was captured. Sketch-only Part Studios have no solid shape. For assemblies, select the assembly STEP option before fetching.",
+  "onshape.assembly_step": "Also fetch an assembly STEP (uses 2 to 22 more API calls, depending on how long Onshape takes)",
+  "onshape.assembly_step_help": "For assembly links only. Submission and download use two calls; up to 20 status polls bring the total to 22. Bundle conversion continues if the STEP cannot be fetched.",
+  "onshape.fetch_title": "Fetch from Onshape",
+  "onshape.fetch": "Fetch",
+  "onshape.fetch_cancel": "Cancel"
 }

@@ -440,6 +440,7 @@ pub(crate) fn estimate_calls(
     bearer_token_file: Option<std::path::PathBuf>,
 ) -> Result<u32, String> {
     dutchman::onshape::estimate(&dutchman::onshape::FetchOptions {
+        assembly_step: false,
         document_url: link,
         out: None,
         version: None,
@@ -528,12 +529,24 @@ pub(crate) fn fetch_with_budget(
     max_calls: Option<u32>,
     progress: &mut dyn dutchman::onshape::FetchProgress,
 ) -> Result<std::path::PathBuf, String> {
+    fetch_with_step(link, folder, bearer_token_file, max_calls, progress, false)
+}
+
+pub(crate) fn fetch_with_step(
+    link: String,
+    folder: &std::path::Path,
+    bearer_token_file: Option<std::path::PathBuf>,
+    max_calls: Option<u32>,
+    progress: &mut dyn dutchman::onshape::FetchProgress,
+    assembly_step: bool,
+) -> Result<std::path::PathBuf, String> {
     let element = dutchman::onshape::DocumentUrl::parse(&link, None)
         .map_err(|why| why.message.to_owned())?
         .element;
     let out = folder.join(format!("{element}.onshape-bundle"));
     let report = dutchman::onshape::run_with_progress(
         &dutchman::onshape::FetchOptions {
+            assembly_step,
             document_url: link,
             out: Some(out.clone()),
             version: None,
@@ -547,6 +560,12 @@ pub(crate) fn fetch_with_budget(
         Some(progress),
     );
     if report.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+        if let Some(note) = report
+            .get("assembly_step_note")
+            .and_then(serde_json::Value::as_str)
+        {
+            progress.note(note);
+        }
         // The bundle was written under the link's id; it goes by the design's name once
         // it is whole. The cache of fetched replies is elsewhere, so a resumed fetch
         // does not depend on this name. A failed rename keeps the complete id-named file.
@@ -554,7 +573,26 @@ pub(crate) fn fetch_with_budget(
             .get("title")
             .and_then(serde_json::Value::as_str)
             .and_then(|title| dutchman::onshape::retitle(&out, title).ok());
-        Ok(titled.unwrap_or(out))
+        let final_path = titled.unwrap_or_else(|| out.clone());
+        let written_step = report
+            .get("assembly_step")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|written| std::path::Path::new(written) == out.with_extension("step"));
+        if written_step
+            && out != final_path
+            && std::fs::hard_link(
+                out.with_extension("step"),
+                final_path.with_extension("step"),
+            )
+            .is_ok()
+        {
+            let _ = std::fs::remove_file(out.with_extension("step"));
+        }
+        // This GUI keeps fetched bundles beside output. Keep their matching STEP too.
+        if let Err(note) = keep_step(&final_path) {
+            progress.note(&note);
+        }
+        Ok(final_path)
     } else {
         Err(failure_message(&report))
     }
@@ -776,5 +814,156 @@ mod tests {
         panel.poll();
         assert!(!panel.connected());
         assert!(panel.user.is_none());
+    }
+}
+
+// Copy only the selected Part Studio's opaque STEP attachment; never decode CAD data.
+pub(crate) fn step_bytes(path: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read;
+    const CAP: u64 = 256 << 20;
+    let read = || -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
+        let mut zip = dutchman::choices::bounded_archive(std::fs::File::open(path)?)
+            .ok_or("the ZIP directory exceeds the bundle limits or cannot be read")?;
+        if zip.len() > 4096 {
+            return Err("too many bundle members".into());
+        }
+        let manifest = {
+            let entry = zip.by_name("manifest.json")?;
+            let mut bytes = Vec::new();
+            entry.take((32 << 20) + 1).read_to_end(&mut bytes)?;
+            if bytes.len() > 32 << 20 {
+                return Err("manifest exceeds the size limit".into());
+            }
+            serde_json::from_slice::<serde_json::Value>(&bytes)?
+        };
+        let id = manifest
+            .get("root_element")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("the bundle does not name its Part Studio")?;
+        if id.is_empty()
+            || id.len() > 256
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err("the bundle's Part Studio name is not supported yet".into());
+        }
+        let member = if zip
+            .file_names()
+            .any(|name| name.is_ok_and(|name| name == "assembly.step"))
+        {
+            "assembly.step".to_owned()
+        } else {
+            format!("partstudios/{id}/export.step")
+        };
+        let entry = match zip.by_name(&member) {
+            Ok(entry) => entry,
+            Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        if entry.size() > CAP {
+            return Err("STEP exceeds the size limit".into());
+        }
+        let mut bytes = Vec::new();
+        entry.take(CAP + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > CAP {
+            return Err("STEP exceeds the size limit".into());
+        }
+        Ok(Some(bytes))
+    };
+    read().map_err(|_| "Could not read the STEP attachment within the bundle limits. Fetch a new bundle and retry.".to_owned())
+}
+
+/// Keep an opaque captured reference alive for a local matching-STEP check.
+pub(crate) fn matching_step(path: &std::path::Path) -> Option<tempfile::TempPath> {
+    if !is_bundle(path) {
+        return None;
+    }
+    let bytes = step_bytes(path).ok()??;
+    let file = tempfile::Builder::new().suffix(".step").tempfile().ok()?;
+    std::fs::write(file.path(), bytes).ok()?;
+    Some(file.into_temp_path())
+}
+
+/// The caller must obtain overwrite confirmation before calling this for an existing path.
+pub(crate) fn write_step(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    write_step_mode(path, bytes, true)
+}
+
+/// Keep a matching attachment beside a kept bundle, without replacing another file.
+pub(crate) fn keep_step(bundle: &std::path::Path) -> Result<(), String> {
+    let target = bundle.with_extension("step");
+    if target.exists() {
+        return Ok(());
+    }
+    if let Some(bytes) = step_bytes(bundle)? {
+        write_step_mode(&target, &bytes, false)?;
+    }
+    Ok(())
+}
+
+fn write_step_mode(path: &std::path::Path, bytes: &[u8], replace: bool) -> Result<(), String> {
+    use std::io::Write;
+    let write = || -> std::io::Result<()> {
+        let mut temp = tempfile::NamedTempFile::new_in(
+            path.parent().unwrap_or_else(|| std::path::Path::new(".")),
+        )?;
+        temp.write_all(bytes)?;
+        temp.as_file().sync_all()?;
+        if replace {
+            temp.persist(path).map_err(|e| e.error)?;
+        } else {
+            temp.persist_noclobber(path).map_err(|e| e.error)?;
+        }
+        Ok(())
+    };
+    write().map_err(|e| {
+        format!("Could not save the STEP file: {e}. Choose a writable folder and retry.")
+    })
+}
+
+#[cfg(test)]
+mod step_tests {
+    #[test]
+    fn selected_step_is_copied_exactly_and_missing_is_optional() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        for present in [true, false] {
+            let path = dir.path().join("synthetic.onshape-bundle");
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file("manifest.json", options).unwrap();
+            zip.write_all(br#"{"root_element":"studio"}"#).unwrap();
+            if present {
+                zip.start_file("partstudios/studio/export.step", options)
+                    .unwrap();
+                zip.write_all(b"synthetic opaque STEP\r\n").unwrap();
+            }
+            zip.finish().unwrap();
+            let target = path.with_extension("step");
+            let _ = std::fs::remove_file(&target);
+            super::keep_step(&path).unwrap();
+            assert_eq!(target.exists(), present);
+            if present {
+                assert_eq!(
+                    std::fs::read(&target).unwrap(),
+                    b"synthetic opaque STEP\r\n"
+                );
+                std::fs::write(&target, b"existing file").unwrap();
+                super::keep_step(&path).unwrap();
+                assert_eq!(std::fs::read(&target).unwrap(), b"existing file");
+            }
+            let bytes = super::step_bytes(&path).unwrap();
+            assert_eq!(
+                bytes.as_deref(),
+                present.then_some(b"synthetic opaque STEP\r\n".as_slice())
+            );
+            if let Some(bytes) = bytes {
+                let out = path.with_extension("step");
+                super::write_step(&out, &bytes).unwrap();
+                assert_eq!(std::fs::read(out).unwrap(), bytes);
+            }
+        }
+        assert!(super::step_bytes(&dir.path().join("missing")).is_err());
     }
 }

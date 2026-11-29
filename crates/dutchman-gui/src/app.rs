@@ -125,6 +125,8 @@ struct PrivateAttachment {
 
 /// Dutchman Convert's window.
 pub struct App {
+    onshape_locale: crate::i18n::Locale,
+    onshape_note: Option<String>,
     board_mask_capability: Option<bool>,
     consent: crate::report_consent::Consent,
     /// The row whose file the DM step sends privately, and the saved bundle to send instead of
@@ -542,6 +544,8 @@ impl App {
             .as_ref()
             .is_some_and(|settings| restore_choices(&mut options, settings));
         App {
+            onshape_locale: crate::i18n::Locale::default(),
+            onshape_note: None,
             board_mask_capability: None,
             updater: crate::update::Updater::new(stored.as_ref().and_then(|v| v.get("update"))),
             inputs: Vec::new(),
@@ -857,6 +861,7 @@ impl App {
         if self.running()
             || self.intake.prompt.is_some()
             || self.intake.approval.is_some()
+            || self.intake.step_prompt.is_some()
             || self.intake.choosing_output.is_some()
             || self.updater.blocks_conversions()
         {
@@ -879,6 +884,13 @@ impl App {
             (self.output_picker)(self.sender.clone(), ctx.clone());
             return;
         }
+        if let crate::paste::Source::Onshape(link) = &source {
+            if !self.intake.step_confirmed && !self.intake.continuing {
+                self.intake.assembly_step = false;
+                self.intake.step_prompt = Some(link.clone());
+                return;
+            }
+        }
         let (name, caption) = match &source {
             crate::paste::Source::Onshape(link) => {
                 let element = dutchman::onshape::DocumentUrl::parse(link, None)
@@ -891,6 +903,7 @@ impl App {
             }
             crate::paste::Source::Download(link) => (link.name.clone(), "Downloading…".to_owned()),
         };
+        self.onshape_note = None;
         self.intake.progress = None;
         self.batch_report_finished = false;
         self.batch_report_saved = None;
@@ -946,6 +959,9 @@ impl App {
                         Err(why) => self.notice = Some(why),
                     }
                 }
+                Message::Note(note) => {
+                    self.onshape_note = Some(note);
+                }
                 Message::Calls(sent, needed) => {
                     self.set_transfer_caption(match needed {
                         Some(needed) if needed >= sent => {
@@ -984,6 +1000,7 @@ impl App {
                 }
                 Message::Finished(result) => {
                     self.intake.active = false;
+                    self.intake.step_confirmed = false;
                     let row = self.intake.row.take();
                     match result {
                         Ok((path, folder)) => {
@@ -1025,6 +1042,53 @@ impl App {
             }
         }
         self.next_link(ctx);
+    }
+
+    /// Choose the optional assembly attachment before spending fetch calls.
+    fn assembly_step_window(&mut self, ctx: &egui::Context) {
+        let Some(link) = self.intake.step_prompt.clone() else {
+            return;
+        };
+        let mut go = false;
+        let mut cancel = false;
+        egui::Window::new(crate::i18n::text(
+            self.onshape_locale,
+            crate::i18n::Text::OnshapeFetchTitle,
+        ))
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.checkbox(
+                &mut self.intake.assembly_step,
+                crate::i18n::text(self.onshape_locale, crate::i18n::Text::OnshapeAssemblyStep),
+            )
+            .on_hover_text(crate::i18n::text(
+                self.onshape_locale,
+                crate::i18n::Text::OnshapeAssemblyStepHelp,
+            ));
+            ui.horizontal(|ui| {
+                go = ui
+                    .button(crate::i18n::text(
+                        self.onshape_locale,
+                        crate::i18n::Text::OnshapeFetch,
+                    ))
+                    .clicked();
+                cancel = ui
+                    .button(crate::i18n::text(
+                        self.onshape_locale,
+                        crate::i18n::Text::OnshapeFetchCancel,
+                    ))
+                    .clicked();
+            });
+        });
+        if cancel {
+            self.intake.step_prompt = None;
+        }
+        if go {
+            self.intake.step_prompt = None;
+            self.intake.step_confirmed = true;
+            self.open_source(crate::paste::Source::Onshape(link), ctx);
+        }
     }
 
     /// Asks before a fetch spends a share of the account's yearly Onshape API calls.
@@ -1511,7 +1575,11 @@ impl App {
             code: present::error_code(report),
             report_id: &id,
             size_bytes: size,
-            step: present::step_known(report),
+            step: if captured_step(ctx, &attachment.path) {
+                Some(true)
+            } else {
+                present::step_known(report)
+            },
         };
         let converted = report.get("ok").and_then(Value::as_bool) == Some(true);
         let log = self.row_logs.get(&index).map(|log| {
@@ -2396,6 +2464,7 @@ impl App {
             self.convert_export_folder(folder, ctx);
         }
         self.download_window(ctx);
+        self.assembly_step_window(ctx);
         self.approval_window(ctx);
         let can_restart =
             !self.running() && (!self.updater.windows_package() || self.diagnosis.is_none());
@@ -3725,6 +3794,7 @@ impl App {
                         running,
                         log,
                         self.rows.len(),
+                        self.onshape_locale,
                     );
                     if let Some(report) = &row.report {
                         if let Some(variants) =
@@ -3742,6 +3812,11 @@ impl App {
                                     }
                                 });
                             }
+                        }
+                    }
+                    if crate::onshape::is_bundle(&row.input) {
+                        if let Some(note) = &self.onshape_note {
+                            ui.label(note);
                         }
                     }
                     if self.intake.row == Some(index) {
@@ -3850,6 +3925,26 @@ impl App {
                 Ok(())
             }
             Action::Reveal(path) => platform::reveal(&path),
+            Action::SaveStep(path) => {
+                let bytes = crate::onshape::step_bytes(&path)?.ok_or_else(|| {
+                    crate::i18n::text(self.onshape_locale, crate::i18n::Text::OnshapeNoStep)
+                        .to_owned()
+                })?;
+                let target = path.with_extension("step");
+                if let Some(chosen) = rfd::FileDialog::new()
+                    .set_title(crate::i18n::text(
+                        self.onshape_locale,
+                        crate::i18n::Text::OnshapeSaveStep,
+                    ))
+                    .set_directory(path.parent().unwrap_or_else(|| Path::new(".")))
+                    .set_file_name(target.file_name().unwrap_or_default().to_string_lossy())
+                    .add_filter("STEP", &["step", "stp"])
+                    .save_file()
+                {
+                    crate::onshape::write_step(&chosen, &bytes)?;
+                }
+                Ok(())
+            }
             Action::Check(index) => {
                 if let Some(row) = self.rows.get(index) {
                     self.doctor = Some(crate::doctor::Page::new(Some(row.input.clone())));
@@ -4067,11 +4162,12 @@ impl App {
                     .filter(|(taken, _)| *taken == step)
                     .map(|(_, text)| text)
             };
-            let step_card = match (&steps, row) {
-                (Some(steps), _) => steps.step_card,
-                (None, Some((_, row))) => !is_step(&row.input),
-                (None, None) => true,
-            };
+            let step_card = !row.is_some_and(|(_, row)| captured_step(ui.ctx(), &row.input))
+                && match (&steps, row) {
+                    (Some(steps), _) => steps.step_card,
+                    (None, Some((_, row))) => !is_step(&row.input),
+                    (None, None) => true,
+                };
             let mut cards = vec![
                 report_panel::Card {
                     title: present::SEND_JOIN_TITLE,
@@ -4254,6 +4350,7 @@ enum Action {
     SelectReport(usize),
     /// Carry on an Onshape fetch that stopped at the request limit.
     ContinueFetch,
+    SaveStep(PathBuf),
 }
 
 /// Completed designs with missing history or degraded content need review.
@@ -4282,6 +4379,25 @@ fn result_colour(p: &Palette, report: Option<&Value>, view: &FileView) -> egui::
     }
 }
 
+fn captured_step(ctx: &egui::Context, input: &Path) -> bool {
+    if !crate::onshape::is_bundle(input) {
+        return false;
+    }
+    let key = egui::Id::new((
+        "captured-step",
+        input,
+        std::fs::metadata(input).and_then(|m| m.modified()).ok(),
+    ));
+    ctx.data_mut(|data| {
+        if let Some(found) = data.get_temp::<bool>(key) {
+            return found;
+        }
+        let found = crate::onshape::step_bytes(input).is_ok_and(|bytes| bytes.is_some());
+        data.insert_temp(key, found);
+        found
+    })
+}
+
 /// One file's result: its status, what was written, and its losses.
 #[allow(clippy::too_many_arguments)]
 fn row_ui(
@@ -4294,6 +4410,7 @@ fn row_ui(
     running: bool,
     log: Option<(&Path, bool)>,
     files_total: usize,
+    locale: crate::i18n::Locale,
 ) -> Option<Action> {
     ui.spacing_mut().item_spacing = egui::Vec2::splat(theme::SPACE_2);
     let mut action = None;
@@ -4322,7 +4439,9 @@ fn row_ui(
         .is_some_and(dutchman::tool_library::is_report);
     // A tool library has no design to open and no STEP to match, and nor does a drawing.
     let drawing = view.status == present::Status::NotSupported;
-    let step_button = !running
+    let captured_step = captured_step(ui.ctx(), &row.input);
+    let step_button = !captured_step
+        && !running
         && row.report.is_some()
         && !stopped
         && !tool_library
@@ -4363,6 +4482,61 @@ fn row_ui(
             if bundle {
                 if ui.button("Show bundle").clicked() {
                     action = Some(Action::Reveal(row.input.clone()));
+                }
+                // Cache availability, not the potentially large attachment, between frames.
+                let key = egui::Id::new((
+                    "onshape-step",
+                    &row.input,
+                    std::fs::metadata(&row.input)
+                        .and_then(|m| m.modified())
+                        .ok(),
+                ));
+                let available = ui.ctx().data_mut(|data| {
+                    if let Some(value) = data.get_temp::<Result<bool, String>>(key) {
+                        return value;
+                    }
+                    let value = crate::onshape::step_bytes(&row.input).map(|bytes| bytes.is_some());
+                    data.insert_temp(key, value.clone());
+                    value
+                });
+                match available {
+                    Ok(true) => {
+                        if ui
+                            .add_enabled(
+                                !running,
+                                egui::Button::new(crate::i18n::text(
+                                    locale,
+                                    crate::i18n::Text::OnshapeSaveStep,
+                                )),
+                            )
+                            .clicked()
+                        {
+                            action = Some(Action::SaveStep(row.input.clone()));
+                        }
+                    }
+                    Ok(false) => {
+                        ui.add_enabled(
+                            false,
+                            egui::Button::new(crate::i18n::text(
+                                locale,
+                                crate::i18n::Text::OnshapeSaveStep,
+                            )),
+                        )
+                        .on_disabled_hover_text(crate::i18n::text(
+                            locale,
+                            crate::i18n::Text::OnshapeNoStep,
+                        ));
+                    }
+                    Err(reason) => {
+                        ui.add_enabled(
+                            false,
+                            egui::Button::new(crate::i18n::text(
+                                locale,
+                                crate::i18n::Text::OnshapeSaveStep,
+                            )),
+                        )
+                        .on_disabled_hover_text(reason);
+                    }
                 }
                 if ui
                     .add_enabled(!running, egui::Button::new("Send to Dutchman"))
@@ -4525,16 +4699,17 @@ fn row_ui(
         }
     }
     if row.status == Status::Converted && row.report.is_some() {
-        let output = row.output.as_deref().map(display).unwrap_or_default();
-        ui.add(
-            egui::Label::new(
-                RichText::new(format!("→ {output}"))
-                    .monospace()
-                    .color(p.tide),
+        if let Some(output) = row.output.as_deref().map(display) {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("→ {output}"))
+                        .monospace()
+                        .color(p.tide),
+                )
+                .truncate(),
             )
-            .truncate(),
-        )
-        .on_hover_text(output);
+            .on_hover_text(output);
+        }
         let (outcome, history) = outcome_and_history(&view.outcome, row.report.as_ref());
         ui.label(RichText::new(outcome).color(p.ink));
         if let Some(meaning) = view.unverified_note {
@@ -6375,7 +6550,18 @@ mod tests {
                         egui::CentralPanel::default().show(ctx, |ui| {
                             let p = *theme::palette(ui);
                             *card_rect = card(ui, &p, |ui| {
-                                row_ui(ui, &p, 0, &row, &view, true, false, None, 1);
+                                row_ui(
+                                    ui,
+                                    &p,
+                                    0,
+                                    &row,
+                                    &view,
+                                    true,
+                                    false,
+                                    None,
+                                    1,
+                                    crate::i18n::Locale::default(),
+                                );
                             })
                             .rect;
                         });
@@ -6456,7 +6642,18 @@ mod tests {
             .build_ui(|ui| {
                 theme::install(ui.ctx());
                 let p = *theme::palette(ui);
-                row_ui(ui, &p, 0, &row, &row.view(), true, false, None, 1);
+                row_ui(
+                    ui,
+                    &p,
+                    0,
+                    &row,
+                    &row.view(),
+                    true,
+                    false,
+                    None,
+                    1,
+                    crate::i18n::Locale::default(),
+                );
             });
         harness.run_steps(8);
         assert!(harness.query_by_label(message).is_some());
@@ -6568,7 +6765,18 @@ mod tests {
                 let p = *theme::palette(ui);
                 for (index, row) in rows.iter().enumerate() {
                     card(ui, &p, |ui| {
-                        row_ui(ui, &p, index, row, &row.view(), true, false, None, 1);
+                        row_ui(
+                            ui,
+                            &p,
+                            index,
+                            row,
+                            &row.view(),
+                            true,
+                            false,
+                            None,
+                            1,
+                            crate::i18n::Locale::default(),
+                        );
                     });
                     ui.add_space(theme::SPACE_2);
                 }
@@ -6710,7 +6918,18 @@ mod tests {
                 .build_ui(|ui| {
                     theme::install(ui.ctx());
                     let p = *theme::palette(ui);
-                    row_ui(ui, &p, 0, &row, &row.view(), true, false, None, 1);
+                    row_ui(
+                        ui,
+                        &p,
+                        0,
+                        &row,
+                        &row.view(),
+                        true,
+                        false,
+                        None,
+                        1,
+                        crate::i18n::Locale::default(),
+                    );
                 });
             harness.run_steps(2);
             assert!(harness.query_by_label(&event.running_line()).is_some());
@@ -6732,6 +6951,119 @@ mod tests {
             });
         harness.run_steps(8);
         assert!(harness.query_by_label(message).is_some());
+    }
+    #[test]
+    fn onshape_captured_step_controls_and_report() {
+        use egui_kittest::kittest::Queryable;
+        use std::io::Write;
+        for present in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("Sketch.onshape-bundle");
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&source).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file("manifest.json", options).unwrap();
+            zip.write_all(br#"{"root_element":"studio"}"#).unwrap();
+            if present {
+                zip.start_file("partstudios/studio/export.step", options)
+                    .unwrap();
+                zip.write_all(b"synthetic STEP").unwrap();
+            }
+            zip.finish().unwrap();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1280.0, 800.0))
+                .build_eframe(|cc| {
+                    let mut app = App::new(cc);
+                    app.rows.push(Row {
+                        input: source.clone(),
+                        output: None,
+                        status: Status::Converted,
+                        progress: None,
+                        job: None,
+                        size: None,
+                        report: Some(json!({"ok":true,"input":{"format":"onshape_bundle"}})),
+                    });
+                    app
+                });
+            h.run_steps(8);
+            assert_eq!(h.query_by_label("Add matching STEP").is_some(), !present);
+            assert!(h.query_by_label("→ ").is_none());
+            assert_eq!(
+                h.query_by_label(present::SEND_STEP_TITLE).is_some(),
+                !present
+            );
+        }
+    }
+
+    #[test]
+    fn onshape_step_screenshots() {
+        use egui_kittest::kittest::Queryable;
+        use std::io::Write;
+        let Some(dir) = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").map(PathBuf::from) else {
+            return;
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = PathBuf::from("/tmp/demo/Bracket.onshape-bundle");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&source).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("manifest.json", options).unwrap();
+        zip.write_all(br#"{"root_element":"studio"}"#).unwrap();
+        zip.start_file("partstudios/studio/export.step", options)
+            .unwrap();
+        zip.write_all(b"synthetic STEP attachment").unwrap();
+        zip.finish().unwrap();
+        for (locale, tag) in [
+            (crate::i18n::Locale::En, "en"),
+            (crate::i18n::Locale::De, "de"),
+        ] {
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1280.0, 800.0))
+                .build_eframe(|cc| {
+                    let mut app = App::new(cc);
+                    app.onshape_locale = locale;
+                    app.preview_solidcraft(Some("0.52.0"));
+                    app.checker = Ok(PathBuf::from("/tmp/demo/solidcraft-cli"));
+                    app.out_dir = Some(PathBuf::from("/tmp/demo"));
+                    app.rows.push(Row {
+                        input: source.clone(),
+                        output: None,
+                        status: Status::Converted,
+                        progress: None,
+                        job: None,
+                        size: None,
+                        report: Some(json!({"ok":true,"input":{"format":"onshape_bundle"}})),
+                    });
+                    app
+                });
+            h.run_steps(8);
+            h.get_by_label(crate::i18n::text(
+                locale,
+                crate::i18n::Text::OnshapeSaveStep,
+            ));
+            h.render()
+                .unwrap()
+                .save(dir.join(format!("onshape-save-step-{tag}.png")))
+                .unwrap();
+            assert!(h.query_by_label("Add matching STEP").is_none());
+            assert!(h.query_by_label("→ ").is_none());
+            h.get_by_label(REPORT_THIS_FILE).click_accesskit();
+            h.run_steps(8);
+            assert!(h.query_by_label(present::SEND_STEP_TITLE).is_none());
+            h.render()
+                .unwrap()
+                .save(dir.join(format!("onshape-captured-step-{tag}.png")))
+                .unwrap();
+            h.state_mut().intake.step_prompt = Some("synthetic assembly link".into());
+            h.run_steps(8);
+            h.get_by_label(crate::i18n::text(
+                locale,
+                crate::i18n::Text::OnshapeAssemblyStep,
+            ));
+            h.render()
+                .unwrap()
+                .save(dir.join(format!("onshape-assembly-option-{tag}.png")))
+                .unwrap();
+        }
     }
 }
 
