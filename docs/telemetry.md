@@ -82,7 +82,7 @@ File locking and a shared send reservation allow only one process to send a give
 
 ## How we use counts
 
-We add a private dashboard tab for maintainers and recommend a public scoreboard of formats used and success rates. We define success as usable output (full, partial, or geometry-only), showing those outcomes separately so geometry fallback cannot hide history gaps. We publish only daily aggregates, suppress cells below 10 conversions and complementary totals that could reveal them, and never expose IDs or raw reports. A weekly maintainer report ranks loss codes on refused/failed conversions by format, with affected conversion counts and denominators, feeding the fix queue. These voluntary counts are directional, not a census.
+We add a private dashboard tab for maintainers. We define success as usable output (full, partial, or geometry-only), showing those outcomes separately so geometry fallback cannot hide history gaps. A weekly maintainer report ranks loss codes on refused/failed conversions by format, with affected conversion counts and denominators, feeding the fix queue. These voluntary counts are directional, not a census. A public aggregate page is not planned for now (later, the owner's call); if one is made, it publishes only daily aggregates, suppresses cells below 10 conversions and complementary totals that could reveal them, and never exposes IDs or raw reports.
 
 ## Docs and release
 
@@ -92,8 +92,8 @@ Before activation we write `docs/privacy.md`, Dutchman's own exact-field and net
 
 Proposed Discord announcement: “We’re proposing daily conversion statistics to help us fix the formats that need it most. Nothing is counted until you click OK. We’d send format and outcome counts, never designs, file names, or error text. You could review the exact report and turn sharing off in Settings > Privacy. We welcome feedback before we build it.”
 
-## Questions for the owner
+## Decisions
 
-- **On after OK, or off until separately enabled?** We recommend on after OK, matching SolidCraft; Settings must offer an equally clear off choice.
-- **Which release?** We recommend a future minor release, only after the combined scheduler, privacy controls, endpoint limits, and consent tests are complete. We choose no release number here.
-- **Public page?** We recommend yes, with the suppression rules above and a clear voluntary-data label; keep raw reports private.
+- **On after OK.** Sharing starts once the user clicks OK on the first-start notice, matching SolidCraft; Settings offers an equally clear off choice.
+- **Release.** It ships in the next release, built behind the release-build gate in small pull requests.
+- **Public page.** Not yet: only the private dashboard and the weekly maintainer report.
