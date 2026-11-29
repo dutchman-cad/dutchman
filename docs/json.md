@@ -239,6 +239,16 @@ entities. `designs_total` is an integer when known, otherwise `null`. `heartbeat
 timer updates and false for stage or count changes. A geometry-only retry does not count the
 same document twice. Counts describe reading only, not the percentage of total conversion time.
 
+Progress events additionally carry nullable `job` and `assembly` objects. `job` has
+`done` and `total` design counts and `work_done` and `work_total` planned work units.
+Work uses source feature counts when available, otherwise one unit per design.
+`assembly` has a private local `name` and `done` and `total` part-definition counts
+for the current assembly. Placements of the same definition do not add work.
+Older workers can omit both fields; readers treat them as unknown.
+
+Batch path plans have no decoded feature estimates, so each planned root design
+contributes one unit (reported in millionths for fractional assembly work).
+
 `running` is an additive, nullable object. Older workers may omit it; consumers should
 fall back to `stage`. It describes the longest-running current step across part workers.
 A nested check replaces preparation on that worker until it finishes. Its fields are:
@@ -2262,3 +2272,8 @@ the available list is empty.
 Circuit board results say **Converted** in green and describe the layers and part count listed by the electronics module. They do not offer **Add matching STEP** or a feature-history warning.
 
 Successful board reports may include `board_summary`, a plain description of the board, overlay kinds and component count listed in the module manifest (excluding the board substrate).
+
+When checkpoint replay locates a partial-history difference, the existing
+`history/body-mismatch` loss and feature reason say
+`body differs from the source after this feature`, followed by the measured difference.
+Earlier edits remain only when their source checkpoints pass the existing comparison.

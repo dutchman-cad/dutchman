@@ -11,6 +11,9 @@ sections and rails, circular pipes, and pattern placements decode for history ma
 More extrude profiles and face ends, fillet edge selections, body moves, and component
 placements resolve. Mapping still depends on the resolved operands each feature needs.
 Sketch names follow their timeline sketch features.
+Extrudes ending on a historical whole cylindrical face require SolidCraft 0.51.2
+or newer and a unique replay match of the carrier, area, and boundary. Curved
+starts remain not supported yet.
 Independent F3Z member decodes state their own document root, so minimum-reproduction
 checks validate each member as a complete document.
 

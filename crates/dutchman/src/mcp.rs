@@ -815,6 +815,7 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         no_memory_check: flag(arguments, "no_memory_check", false)?,
         no_verify: !flag(arguments, "verify", true)?,
         write_replay: false,
+        no_link_record: false,
         replace: flag(arguments, "overwrite", false)?,
         no_clobber: false,
         solidcraft,

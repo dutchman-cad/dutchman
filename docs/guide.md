@@ -619,6 +619,14 @@ without looking for or launching an installed SolidCraft CLI.
 
 ### Progress during conversion
 
+Assembly conversion progress shows the planned job, the current assembly's parts,
+and the current part's feature timeline. The job label separates input files from
+planned designs: "Job: file 1 of 1 · design 2 of 5", including the file count for a
+single input. Under the Part bar, the step reads "Building history: 0 s" without
+repeating the part name. Single-part cards retain their existing step wording.
+The job bar weights source features when
+available, with one unit for a design without a feature count.
+
 [Progress during conversion](command-line.md#progress-during-conversion)
 
 ### Convert a whole folder: convert-all

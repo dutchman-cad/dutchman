@@ -451,6 +451,8 @@ pub enum VersionGate {
     BlendListedEdges,
     /// Extrude From and To Object on a flat face at a slant to the sketch.
     SlantedFaceExtent,
+    /// To Object on a whole cylindrical terminal face.
+    CylindricalTerminalFace,
     /// Removals of whole bodies (`remove`).
     RemoveBody,
     /// Earlier body snapshots used by editable history.
@@ -484,6 +486,7 @@ impl VersionGate {
             Self::HoleThreadDepth => SolidCraftVersion::V0_40_0,
             Self::HoleThreadClass => SolidCraftVersion::V0_43_0,
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
+            Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
             Self::RemoveBody => SolidCraftVersion::V0_40_0,
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
@@ -562,6 +565,7 @@ pub struct SolidCraftVersion([u64; 3]);
 
 impl SolidCraftVersion {
     /// First release with inch Unified (UNC, UNF) thread designations.
+    pub const V0_51_2: Self = Self([0, 51, 2]);
     pub const V0_50_0: Self = Self([0, 50, 0]);
 
     /// Release used to prove profiles from resolved sketch features.
