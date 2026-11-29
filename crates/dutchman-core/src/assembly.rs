@@ -4534,7 +4534,7 @@ mod tests {
                 "id": "synthetic:test:component#unplaced", "kind": "part",
                 "bodies": ["synthetic:test:body#unplaced"], "sketches": [], "bom_properties": {},
                 "storage": {"kind": "embedded"}, "occurrences": [],
-                "instance_bodies": [], "representations": []
+                "instance_bodies": []
             }));
         let model = Model {
             ir: crate::ir_wire::from_str(&wire.to_string()).unwrap(),
@@ -5588,7 +5588,7 @@ mod tests {
         wire["model"]["product_definitions"] = json!([{
             "id": root, "kind": "part", "bodies": body, "sketches": [], "bom_properties": {},
             "storage": {"kind": "file", "document": {}}, "occurrences": [],
-            "instance_bodies": [], "representations": []
+            "instance_bodies": []
         }]);
         wire["model"]["occurrences"] = json!([]);
         for feature in wire["model"]["features"].as_array_mut().unwrap() {

@@ -8,6 +8,7 @@
 mod assembly;
 /// The file name of a bulk export's manifest.
 pub const EXPORT_MANIFEST: &str = export_folder::MANIFEST;
+mod cam_note;
 pub mod camtools;
 mod companion;
 pub mod contents;
@@ -1069,7 +1070,7 @@ mod tests {
                 "id": format!("synthetic:test:component#block-{index}"), "kind": "part",
                 "bodies": [id], "sketches": [], "bom_properties": {},
                 "storage": {"kind": "embedded"}, "occurrences": [],
-                "instance_bodies": [], "representations": []
+                "instance_bodies": []
             }));
         }
         wire["geometry"]["bodies"] = json!(bodies);

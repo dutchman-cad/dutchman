@@ -134,8 +134,6 @@ fn part_studio_bodies(model: &mut Model) {
             matches!(&mesh.of, cadmpeg_ir::tessellation::Meshed::Display { definition } if *definition == root.id)
         })
         || !root.instance_bodies.is_empty()
-        || !root.representations.is_empty()
-        || root.active == Some(false)
         || root.occurrences.len() != rows.occurrences.len()
     {
         return;
@@ -146,7 +144,6 @@ fn part_studio_bodies(model: &mut Model) {
             || occurrence.transform != Some(cadmpeg_ir::transform::Transform::identity())
             || occurrence.suppressed == Some(true)
             || occurrence.visible == Some(false)
-            || occurrence.representation.is_some()
             || !occurrence.overrides.is_empty()
             || !placed.insert(occurrence.prototype.as_str())
         {
@@ -159,9 +156,7 @@ fn part_studio_bodies(model: &mut Model) {
                 && (!placed.contains(definition.id.as_str())
                     || !matches!(definition.storage, Storage::Embedded)
                     || !definition.occurrences.is_empty()
-                    || !definition.instance_bodies.is_empty()
-                    || !definition.representations.is_empty()
-                    || definition.active == Some(false))
+                    || !definition.instance_bodies.is_empty())
         })
     {
         return;
