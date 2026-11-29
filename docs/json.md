@@ -239,6 +239,16 @@ entities. `designs_total` is an integer when known, otherwise `null`. `heartbeat
 timer updates and false for stage or count changes. A geometry-only retry does not count the
 same document twice. Counts describe reading only, not the percentage of total conversion time.
 
+Progress events additionally carry nullable `job` and `assembly` objects. `job` has
+`done` and `total` design counts and `work_done` and `work_total` planned work units.
+Work uses source feature counts when available, otherwise one unit per design.
+`assembly` has a private local `name` and `done` and `total` part-definition counts
+for the current assembly. Placements of the same definition do not add work.
+Older workers can omit both fields; readers treat them as unknown.
+
+Batch path plans have no decoded feature estimates, so each planned root design
+contributes one unit (reported in millionths for fractional assembly work).
+
 `running` is an additive, nullable object. Older workers may omit it; consumers should
 fall back to `stage`. It describes the longest-running current step across part workers.
 A nested check replaces preparation on that worker until it finishes. Its fields are:
@@ -575,7 +585,7 @@ change replay order: the neutral ordinal controls it.
 SolidCraft version presentation uses minors: `solidcraft.target` and
 `solidcraft.known_newest` now contain `x.y` strings (for example, `"0.50"`), changing their
 previous `x.y.z` representation. `solidcraft.found` keeps the full CLI release (for example,
-`"0.44.0"`). Status comparisons use minors, so all 0.51 patches are current; 0.52 is newer
+`"0.44.0"`). Status comparisons use minors, so all 0.52 patches are current; 0.53 is newer
 and 0.17 is too old. Patch-sensitive writer gates and the internal 0.18.2 verification
 floor remain unchanged. Explicit `solidcraft_version` inputs still accept `x.y.z` for
 precise gate control.
@@ -708,7 +718,7 @@ For older targets, `history.features[].reason` says
 line explains the blocker. `--solidcraft-version x.y.z` selects the target on `convert`,
 `convert-all`, and `watch`; it must be at least 0.18.2. By default the found verification
 CLI's version is used, even with `--no-verify`, else the newest release known at build
-time (currently 0.51). The supported rolling 14-day window is currently 0.42–0.51;
+time (currently 0.52). The supported rolling 14-day window is currently 0.43–0.52;
 older targets down to 0.18.2 retain the existing feature simplifications.
 When a written coil or flat entry-recess tip uses the newer mapping, the history line
 includes the actual target, such as `target SolidCraft 0.25 patch 1`. No new report fields are added. Counterbore and countersink holes use an explicit flat tip
@@ -961,8 +971,10 @@ malformed or overflowing counts remain absent and the corresponding check is
 
 `analytic_faces` compares the merged `face_types` counts for `plane`, `cylinder`, `cone` and `sphere`, recording source and
 written count objects and `pass`, `fail` or `not_checked`. Absent kinds in an available
-map count as zero; absent maps or a mesh body are `not_checked`. Thus a body with
-free-form faces still cannot lose cylindrical hole faces silently. A mismatch rejects
+map count as zero; absent maps or a mesh body are `not_checked`. When the source has free-form (`other`) faces, its explicit analytic counts are
+minimums: replay may recognize B-spline surfaces as analytic, but may not lose
+explicit analytic source faces. Otherwise the counts must match exactly. Thus a
+body with free-form faces still cannot lose explicit cylindrical hole faces silently. A mismatch rejects
 the final replay and retains the imported final shape, even when volume and area pass.
 Available counts retain `source` and `written`
 integers. Failures retain compared evidence. Continuous measurements also
@@ -2235,3 +2247,37 @@ sketch contains only points or reference axes is refused with "its sketch featur
 resolved non-construction profile curves; this is not supported yet". The decoder must
 supply the actual profile curves. An empty profile table can still use the complete bound
 sketch when its non-construction curves are decoded; no loop or contour is guessed.
+
+### SolidWorks orientation behavior change
+
+SolidWorks parts and assemblies with no recorded up axis now use the format's Y-up
+convention: SolidCraft output rotates +90 degrees about +X, taking +Y to +Z.
+A recorded source axis takes precedence when available from cadmpeg. Use
+`--keep-axes` (alias `--no-stand-up`), or MCP `no_stand_up: true`, to preserve
+source coordinates; `--stand-up` / MCP `stand_up: true` forces rotation.
+The report uses `up_axis.found: "y"` and `up_axis.origin: "format_convention"`
+for this fallback. This adds an origin value within the existing JSON schema;
+`mode` and `applied` retain their existing meanings. Inventor defaults are unchanged:
+the available fixtures do not establish an up direction.
+`board_bodies`, when present, names the electronics module bodies mode used (`"standard"` or `"file"`). It is omitted for non-board conversions and when the module rejects the selected mode; a report note explains that the module default was used.
+
+Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`) selects a solder mask that follows copper (default), or a flat sheet. Advanced › Circuit boards offers Solder mask when the module advertises it. Older modules use their default if the option is rejected.
+
+After conversion, available variants appear on the result card. Choose Convert a variant… to convert one, or pass `--board-variant NAME` (MCP `board_variant`). The module must advertise variant support or list the selected name in its manifest. Reports add optional `board_mask` and `board_variant` strings naming the modes used, and `board_variants`, an array of available names.
+
+`board_mask` is omitted when the module did not accept mask selection.
+`board_variant` is omitted for the base design. `board_variants` is omitted when
+the available list is empty.
+
+Circuit board results say **Converted** in green and describe the layers and part count listed by the electronics module. They do not offer **Add matching STEP** or a feature-history warning.
+
+Successful board reports may include `board_summary`, a plain description of the board, overlay kinds and component count listed in the module manifest (excluding the board substrate).
+
+When checkpoint replay locates a partial-history difference, the existing
+`history/body-mismatch` loss and feature reason say
+`body differs from the source after this feature`, followed by the measured difference.
+Earlier edits remain only when their source checkpoints pass: each stored body center has a
+measured replayed body within tolerance. A checkpoint that is missing, whose replay fails, or
+whose replayed bodies lack a center or box stops the history with a `Degraded` loss coded
+`history/checkpoint-unverified` and the reason
+`source checkpoint could not be verified after this feature`.

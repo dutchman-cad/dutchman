@@ -263,6 +263,12 @@ const MAX_NAMES: usize = 100_000;
 /// succeeded; the report says how faithfully.
 #[derive(Clone, Debug, Default)]
 pub struct Report {
+    /// Bodies mode used by the electronics module; absent when unsupported or not a board.
+    pub board_bodies: Option<String>,
+    pub board_summary: Option<String>,
+    pub board_mask: Option<String>,
+    pub board_variant: Option<String>,
+    pub board_variants: Vec<String>,
     /// The version of the program that saved the input file, as `major.minor.revision`.
     source_version: Option<String>,
     threads: Option<(usize, usize)>,
@@ -942,6 +948,21 @@ impl Report {
         for checks in other.verification_checks {
             self.record_verification_checks(checks);
         }
+        if other.board_summary.is_some() {
+            self.board_summary = other.board_summary.clone();
+        }
+        if other.board_mask.is_some() {
+            self.board_mask = other.board_mask.clone();
+        }
+        if other.board_variant.is_some() {
+            self.board_variant = other.board_variant.clone();
+        }
+        if !other.board_variants.is_empty() {
+            self.board_variants = other.board_variants.clone();
+        }
+        if other.board_bodies.is_some() {
+            self.board_bodies = other.board_bodies.clone();
+        }
         if let Some(version) = other.source_version {
             self.record_source_version(version);
         }
@@ -968,6 +989,21 @@ impl Report {
         }
         for checks in other.verification_checks {
             self.record_verification_checks(checks);
+        }
+        if other.board_summary.is_some() {
+            self.board_summary = other.board_summary.clone();
+        }
+        if other.board_mask.is_some() {
+            self.board_mask = other.board_mask.clone();
+        }
+        if other.board_variant.is_some() {
+            self.board_variant = other.board_variant.clone();
+        }
+        if !other.board_variants.is_empty() {
+            self.board_variants = other.board_variants.clone();
+        }
+        if other.board_bodies.is_some() {
+            self.board_bodies = other.board_bodies.clone();
         }
         if let Some(version) = other.source_version {
             self.record_source_version(version);

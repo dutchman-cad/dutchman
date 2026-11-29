@@ -82,6 +82,7 @@ pub(crate) fn map(
     let sketch = ctx
         .sketches
         .get(&sketch_id)
+        .cloned()
         .ok_or("its sketch is not an earlier mapped sketch")?;
     let sketch_feature = profile_sketch.unwrap_or(sketch.feature);
     let forward = forward(definition.get("direction"), sketch.normal)?;
@@ -244,8 +245,8 @@ pub(crate) fn map(
     {
         return Err("its through-all cut has no earlier named body; resolve its body-producing feature first".to_owned());
     }
-    let end =
-        end_of_sweep(definition, &extent, sketch, start_height, forward).filter(|_| !slanted_start);
+    let end = end_of_sweep(definition, &extent, &sketch, start_height, forward)
+        .filter(|_| !slanted_start);
     let body_names = body_names(feature, ctx, operation);
     if !face_profile && thin.is_none() {
         let proven = match (operation, end) {
@@ -357,20 +358,21 @@ fn extent(
     feature: &Value,
     extent: Option<&Value>,
     forward: bool,
-    ctx: &Context,
+    ctx: &mut Context,
     normal: [f64; 3],
 ) -> Result<Map<String, Value>, String> {
     let extent = extent.ok_or("it has no extent")?;
     let way = if forward { "positive" } else { "negative" };
     let mut out = Map::new();
+    let travel = if forward { normal } else { normal.map(|v| -v) };
     match extent.get("kind").and_then(Value::as_str) {
         Some("one_sided") => {
-            let side = side(feature, extent.get("side"), ctx, normal)?;
+            let side = side(feature, extent.get("side"), ctx, normal, travel)?;
             out.insert("direction".to_owned(), json!(way));
             put(&mut out, side, "distance");
         }
         Some("symmetric") => {
-            let side = side(feature, extent.get("side"), ctx, normal)?;
+            let side = side(feature, extent.get("side"), ctx, normal, travel)?;
             if matches!(side, Side::ToObject(..)) {
                 return Err("a symmetric extrude to an object is not supported yet".to_owned());
             }
@@ -389,8 +391,14 @@ fn extent(
             out.insert("distance".to_owned(), json!(mm(high - low)));
         }
         Some("two_sided") => {
-            let first = side(feature, extent.get("first"), ctx, normal)?;
-            let second = side(feature, extent.get("second"), ctx, normal)?;
+            let first = side(feature, extent.get("first"), ctx, normal, travel)?;
+            let second = side(
+                feature,
+                extent.get("second"),
+                ctx,
+                normal,
+                travel.map(|v| -v),
+            )?;
             // SolidCraft stores distance2 against the normal, regardless of direction.
             let (positive, negative) = if forward {
                 (first, second)
@@ -501,8 +509,9 @@ enum Side {
 fn side(
     feature: &Value,
     side: Option<&Value>,
-    ctx: &Context,
+    ctx: &mut Context,
     normal: [f64; 3],
+    travel: [f64; 3],
 ) -> Result<Side, String> {
     let side = side.ok_or("its extent has no side")?;
     let termination = side.get("termination").unwrap_or(&Value::Null);
@@ -512,17 +521,27 @@ fn side(
             .map(Side::Blind)
             .ok_or_else(|| "its blind length is malformed".to_owned()),
         Some("through_all") => Ok(Side::ThroughAll),
-        Some("to_face") => Ok(Side::ToObject(
-            super::faces::pick(
+        Some("to_face") => {
+            let selection = termination.get("face");
+            let point = match super::faces::pick(
                 ctx,
                 feature,
-                termination.get("face"),
+                selection,
                 normal,
                 crate::VersionGate::SlantedFaceExtent.supported(ctx.target_version),
-            )?
-            .0,
-            number(termination.get("offset")),
-        )),
+            ) {
+                Ok((point, _)) => point,
+                Err(why) => {
+                    let value = selection
+                        .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
+                        .and_then(|s| s.get("value"))
+                        .filter(|value| super::face_profile::is_cylinder_end(feature, value, ctx))
+                        .ok_or(why)?;
+                    super::face_profile::cylinder_end(feature, value, ctx, travel)?
+                }
+            };
+            Ok(Side::ToObject(point, number(termination.get("offset"))))
+        }
         Some("to_plane") => {
             let plane = termination.get("plane").ok_or("its terminating plane is missing")?;
             let plane_normal = v3(plane.get("normal"))
@@ -770,7 +789,7 @@ mod tests {
             &Value::Null,
             extent,
             forward,
-            &Context::testing(&Value::Null),
+            &mut Context::testing(&Value::Null),
             [0.0, 0.0, 1.0],
         )
     }

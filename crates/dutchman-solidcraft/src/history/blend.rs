@@ -37,6 +37,8 @@
 //! keeps whichever way puts its edges there, on that body and along its input edges
 //! ([`cut_as`]).
 
+use std::collections::BTreeSet;
+
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Map, Value};
 
@@ -258,8 +260,13 @@ pub(super) fn map(
     // SolidCraft blends take one size each: one feature per group, in source order. A later
     // group's edges may be shortened by an earlier one where they meet.
     let mut mapped = Vec::new();
-    for (index, group) in groups.iter().enumerate() {
-        mapped.push(self::group(feature, kind, group, ctx, report, index > 0)?);
+    let mut taken: Vec<(Value, BTreeSet<(String, String)>)> = Vec::new();
+    for group in groups {
+        let Some(group) = without_taken(group, &mut taken) else {
+            continue;
+        };
+        let trimmed = !mapped.is_empty();
+        mapped.push(self::group(feature, kind, &group, ctx, report, trimmed)?);
     }
     let last = mapped.len().saturating_sub(1);
     let mut main = None;
@@ -273,6 +280,68 @@ pub(super) fn map(
         ctx.blends.push(pending);
     }
     main.ok_or_else(|| "its edge groups are missing".to_owned())
+}
+
+/// `group` without the historical edges an earlier group of the same size already takes, or
+/// `None` when it takes no edge of its own. A source can list an edge twice, once by itself and
+/// once through a face set; blending it twice would ask SolidCraft for a second blend on an
+/// edge the first has already replaced. Groups of different sizes keep every edge.
+fn without_taken(
+    group: &Value,
+    taken: &mut Vec<(Value, BTreeSet<(String, String)>)>,
+) -> Option<Value> {
+    let size = json!([
+        group.get("radius"),
+        group.get("spec"),
+        group.get("tangency_weight")
+    ]);
+    let selection = group.get("edges");
+    let state = selection
+        .and_then(|s| s.pointer("/value/state"))
+        .and_then(Value::as_str);
+    let edges = selection
+        .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
+        .and_then(|s| s.pointer("/value/edges"))
+        .and_then(Value::as_array);
+    let (Some(state), Some(edges)) = (state, edges) else {
+        return Some(group.clone());
+    };
+    let ids: Vec<(String, String)> = edges
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|edge| (state.to_owned(), edge.to_owned()))
+        .collect();
+    if ids.len() != edges.len() {
+        return Some(group.clone());
+    }
+    let slot = match taken.iter().position(|(known, _)| *known == size) {
+        Some(slot) => slot,
+        None => {
+            taken.push((size, BTreeSet::new()));
+            taken.len().saturating_sub(1)
+        }
+    };
+    let seen = &mut taken.get_mut(slot)?.1;
+    let own: Vec<(String, String)> = ids.into_iter().filter(|id| !seen.contains(id)).collect();
+    if own.is_empty() {
+        return None;
+    }
+    if own.len() == edges.len() {
+        seen.extend(own);
+        return Some(group.clone());
+    }
+    let mut kept = group.clone();
+    if let Some(list) = kept
+        .pointer_mut("/edges/value/edges")
+        .and_then(Value::as_array_mut)
+    {
+        list.retain(|edge| {
+            edge.as_str()
+                .is_some_and(|edge| own.iter().any(|(_, id)| id == edge))
+        });
+    }
+    seen.extend(own);
+    Some(kept)
 }
 
 /// One edge group of a blend as a SolidCraft blend, with the proof its edges wait for.
@@ -2629,6 +2698,48 @@ mod tests {
         assert_ne!(first["id"], main["id"]);
         let pending: Vec<_> = ctx.blends.iter().map(|p| (p.extra, p.trimmed)).collect();
         assert_eq!(pending, [(Some(0), false), (None, true)]);
+    }
+
+    #[test]
+    fn a_group_of_the_same_size_drops_the_edges_an_earlier_one_took() {
+        let sample = |edge: &str, start: [f64; 3], end: [f64; 3]| {
+            let p = |c: [f64; 3]| json!({"x": c[0], "y": c[1], "z": c[2]});
+            let mid = [(start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0, 0.0];
+            json!({"edge": edge, "start": p(start), "end": p(end), "interior": p(mid), "tangent": p([end[0] - start[0], end[1] - start[1], 0.0]), "faces": []})
+        };
+        let model = json!({"feature_input_topologies": [{"id": "st", "input_of": "f", "edges": ["a", "b"], "edge_geometry": [sample("a", [0.0; 3], [10.0, 0.0, 0.0]),
+                sample("b", [10.0, 0.0, 0.0], [10.0, 10.0, 0.0])], "bodies": [], "faces": [], "vertices": []}]});
+        let group = |edges: &[&str], radius: f64| {
+            json!({"edges": {"kind": "historical", "value": {"state": "st", "edges": edges, "native": "n"}},
+                "radius": {"kind": "constant", "radius": radius}})
+        };
+        let map = |groups: Value| {
+            let definition = json!({"kind": "fillet", "value": {"groups": groups}});
+            let mut ctx = Context::testing(&model);
+            let feature = json!({"id": "f", "name": "Fillet", "definition": {"kind": "operation", "value": definition}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": [], "ordinal": 0});
+            let main = super::map(
+                &feature,
+                super::super::operation(&feature),
+                &mut ctx,
+                &mut dutchman_core::Report::default(),
+            )
+            .unwrap();
+            (main, ctx.extra.clone(), ctx.blends.len())
+        };
+        // A face set that repeats the first group's edges adds nothing: one blend.
+        let (main, extra, pending) = map(json!([group(&["a", "b"], 3.0), group(&["a", "b"], 3.0)]));
+        assert_eq!(main["edges"], json!([[5.0, 0.0, 0.0], [10.0, 5.0, 0.0]]));
+        assert!(extra.is_empty(), "{extra:?}");
+        assert_eq!(pending, 1);
+        // One repeated edge: the later group keeps only its own.
+        let (main, extra, _) = map(json!([group(&["a"], 3.0), group(&["a", "b"], 3.0)]));
+        assert_eq!(main["edges"], json!([[10.0, 5.0, 0.0]]));
+        assert_eq!(extra.len(), 1);
+        // A different size is another blend, even on the same edge.
+        let (main, extra, _) = map(json!([group(&["a"], 3.0), group(&["a"], 2.0)]));
+        assert_eq!(main["radius"], "2 mm");
+        assert_eq!(main["edges"], json!([[5.0, 0.0, 0.0]]));
+        assert_eq!(extra.len(), 1);
     }
 
     #[test]

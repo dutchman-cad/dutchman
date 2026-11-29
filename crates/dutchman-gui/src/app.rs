@@ -56,6 +56,8 @@ fn running_file_line(rows: &[Row]) -> Option<String> {
         elapsed_ms: 0,
         designs_read: 0,
         designs_total: None,
+        job: None,
+        assembly: None,
         heartbeat: false,
         running: None,
     };
@@ -123,6 +125,7 @@ struct PrivateAttachment {
 
 /// Dutchman Convert's window.
 pub struct App {
+    board_mask_capability: Option<bool>,
     consent: crate::report_consent::Consent,
     /// The row whose file the DM step sends privately, and the saved bundle to send instead of
     /// the original, once "Send the whole file privately" was chosen in the review.
@@ -355,6 +358,16 @@ fn restore_choices(options: &mut ConvertOptions, settings: &Value) -> bool {
                 dutchman_core::PartPositions::Smart
             }
         });
+    options.board_mask = settings
+        .get("board_mask")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_default();
+    options.board_bodies = settings
+        .get("board_bodies")
+        .and_then(|v| v.as_str())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_default();
     options.copper = settings
         .get("copper")
         .and_then(Value::as_str)
@@ -452,6 +465,8 @@ fn saved_choices(options: &ConvertOptions, custom: bool) -> Value {
         "no_verify": options.no_verify,
         "part_positions": options.effective_part_positions().name(),
         "copper": options.copper.name(),
+        "board_bodies": options.board_bodies.name(),
+        "board_mask": options.board_mask.name(),
         "up_axis": orientation_of(options).name(),
     })
 }
@@ -527,6 +542,7 @@ impl App {
             .as_ref()
             .is_some_and(|settings| restore_choices(&mut options, settings));
         App {
+            board_mask_capability: None,
             updater: crate::update::Updater::new(stored.as_ref().and_then(|v| v.get("update"))),
             inputs: Vec::new(),
             share_link: String::new(),
@@ -1168,6 +1184,12 @@ impl App {
         } else {
             Err(dutchman_solidcraft::NoCli::NotFound("Not found".into()))
         };
+    }
+
+    /// Supplies the module mask capability for synthetic UI review.
+    #[cfg(feature = "test-support")]
+    pub fn offer_board_mask_for_test(&mut self, supported: bool) {
+        self.board_mask_capability = Some(supported);
     }
 
     /// Supplies a synthetic result without decoding a design for UI review.
@@ -3202,6 +3224,68 @@ impl App {
             }
         });
         ui.end_row();
+        if self
+            .board_mask_capability
+            .unwrap_or_else(board_mask_supported)
+        {
+            let label = ui.label("Solder mask");
+            ui.add_enabled_ui(board, |ui| {
+                egui::ComboBox::from_id_salt("board_mask")
+                    .selected_text(match self.options.board_mask {
+                        dutchman_core::BoardMask::Conformal => "Conformal (follows the copper)",
+                        dutchman_core::BoardMask::Flat => "Flat sheet",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.options.board_mask,
+                            dutchman_core::BoardMask::Conformal,
+                            "Conformal (follows the copper)",
+                        );
+                        ui.selectable_value(
+                            &mut self.options.board_mask,
+                            dutchman_core::BoardMask::Flat,
+                            "Flat sheet",
+                        );
+                    })
+                    .response
+                    .labelled_by(label.id);
+            });
+            ui.end_row();
+        }
+        let bodies_text = ui.fonts_mut(|fonts| {
+            fonts.layout(
+                "Part bodies".to_owned(),
+                egui::TextStyle::Body.resolve(ui.style()),
+                ui.visuals().text_color(),
+                LABEL_COLUMN - ui.spacing().indent,
+            )
+        });
+        let bodies_label = ui.label(bodies_text);
+        ui.add_enabled_ui(board, |ui| {
+            ui.vertical(|ui| {
+                egui::ComboBox::from_id_salt("board_bodies")
+                    .selected_text(match self.options.board_bodies {
+                        dutchman_core::BoardBodies::Standard => "Standard (realistic part bodies)",
+                        dutchman_core::BoardBodies::File => "From file",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.options.board_bodies,
+                            dutchman_core::BoardBodies::Standard,
+                            "Standard (realistic part bodies)",
+                        );
+                        ui.selectable_value(
+                            &mut self.options.board_bodies,
+                            dutchman_core::BoardBodies::File,
+                            "From file",
+                        );
+                    })
+                    .response
+                    .labelled_by(bodies_label.id);
+                ui.small("Real STEP models are always kept; missing bodies get standard packages.");
+            });
+        });
+        ui.end_row();
         // Where an assembly's part files are searched for: an input setting, so it is here.
         if !self.inputs.is_empty() && self.has_inventor {
             ui.label("Inventor project");
@@ -3631,7 +3715,35 @@ impl App {
                         .row_logs
                         .get(&index)
                         .map(|path| (path.as_path(), log_ready));
-                    let chosen = row_ui(ui, &p, index, row, file, self.has_app, running, log);
+                    let chosen = row_ui(
+                        ui,
+                        &p,
+                        index,
+                        row,
+                        file,
+                        self.has_app,
+                        running,
+                        log,
+                        self.rows.len(),
+                    );
+                    if let Some(report) = &row.report {
+                        if let Some(variants) =
+                            report.get("board_variants").and_then(Value::as_array)
+                        {
+                            let names: Vec<_> = variants.iter().filter_map(Value::as_str).collect();
+                            if !names.is_empty() && !running {
+                                ui.label(format!("This board has variants: {}.", names.join(", ")));
+                                ui.menu_button("Convert a variant…", |ui| {
+                                    for name in names {
+                                        if ui.button(name).clicked() {
+                                            action = Some(Action::Variant(index, name.to_owned()));
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    }
                     if self.intake.row == Some(index) {
                         ui.label(&self.intake.caption);
                         if let Some((bytes, Some(size))) = self.intake.progress {
@@ -3701,6 +3813,32 @@ impl App {
     /// Does what a button on a result card or in the report panel asked for.
     fn act(&mut self, action: Action, ctx: &egui::Context) -> Result<(), String> {
         match action {
+            Action::Variant(index, name) => {
+                if self.running() || self.updater.blocks_conversions() {
+                    return Ok(());
+                }
+                let job_index = index
+                    .checked_sub(self.offset)
+                    .ok_or("The board is no longer available.")?;
+                let mut job = self
+                    .rows
+                    .get(index)
+                    .and_then(|row| row.job.clone())
+                    .ok_or("Add the board again to convert a variant.")?;
+                job.search.board_variant = Some(name.clone());
+                let job = self.retry_job(job);
+                let mut options = self.options.clone();
+                options.board_variant = Some(name);
+                self.pending = Some(PendingRun {
+                    options,
+                    kind: RunKind::Retry {
+                        job: Box::new(job),
+                        index: job_index,
+                    },
+                });
+                self.start_checked(ctx);
+                Ok(())
+            }
             Action::Open(path) => {
                 let chosen = self.options.solidcraft.clone();
                 let how = platform::open_in_solidcraft(&path, chosen.as_deref())?;
@@ -4089,6 +4227,7 @@ impl eframe::App for App {
 }
 
 enum Action {
+    Variant(usize, String),
     /// Show this message.
     Notice(String),
     Diagnose(usize),
@@ -4121,6 +4260,7 @@ enum Action {
 fn result_colour(p: &Palette, report: Option<&Value>, view: &FileView) -> egui::Color32 {
     let needs_review = report.is_some_and(|report| {
         !dutchman::tool_library::is_report(report)
+            && !present::is_board_report(report)
             && report.get("mode").and_then(Value::as_str) != Some("history")
     }) || view
         .losses
@@ -4153,6 +4293,7 @@ fn row_ui(
     has_app: bool,
     running: bool,
     log: Option<(&Path, bool)>,
+    files_total: usize,
 ) -> Option<Action> {
     ui.spacing_mut().item_spacing = egui::Vec2::splat(theme::SPACE_2);
     let mut action = None;
@@ -4181,7 +4322,12 @@ fn row_ui(
         .is_some_and(dutchman::tool_library::is_report);
     // A tool library has no design to open and no STEP to match, and nor does a drawing.
     let drawing = view.status == present::Status::NotSupported;
-    let step_button = !running && row.report.is_some() && !stopped && !tool_library && !drawing;
+    let step_button = !running
+        && row.report.is_some()
+        && !stopped
+        && !tool_library
+        && !drawing
+        && !row.report.as_ref().is_some_and(present::is_board_report);
     let bundle =
         crate::onshape::is_bundle(&row.input) && row.input.is_file() && row.report.is_some();
     if output.is_some() || step_button || bundle {
@@ -4233,10 +4379,12 @@ fn row_ui(
     if row.status == Status::Converting {
         if let Some(event) = &row.progress {
             ui.horizontal_wrapped(|ui| {
-                ui.label(dutchman_core::progress_words::counts(
-                    event.designs_read,
-                    event.designs_total,
-                ));
+                if event.assembly.is_none() {
+                    ui.label(dutchman_core::progress_words::counts(
+                        event.designs_read,
+                        event.designs_total,
+                    ));
+                }
                 ui.label(
                     RichText::new(dutchman_core::progress_words::total_elapsed(
                         event.elapsed_ms,
@@ -4245,9 +4393,51 @@ fn row_ui(
                     .color(p.tide),
                 );
             });
-            ui.label(event.running_line());
+            ui.scope(|ui| {
+                ui.visuals_mut().extreme_bg_color = p.surface_2;
+                if let Some(job) = event.job.as_ref().filter(|_| event.assembly.is_some()) {
+                    ui.label(format!(
+                        "Job: file {} of {} · design {} of {}",
+                        index.saturating_add(1),
+                        files_total,
+                        job.done,
+                        job.total
+                    ));
+                    ui.add(
+                        egui::ProgressBar::new(if job.work_total == 0 {
+                            1.0
+                        } else {
+                            job.work_done as f32 / job.work_total as f32
+                        })
+                        .desired_width(ui.available_width()),
+                    );
+                }
+                if let Some(a) = &event.assembly {
+                    ui.label(format!(
+                        "Assembly: {}, {} of {} parts",
+                        a.name, a.done, a.total
+                    ));
+                    ui.add(
+                        egui::ProgressBar::new(if a.total == 0 {
+                            1.0
+                        } else {
+                            a.done as f32 / a.total as f32
+                        })
+                        .desired_width(ui.available_width()),
+                    );
+                }
+            });
             if let Some(feature) = event.feature_line() {
-                ui.label(feature);
+                if event.assembly.is_some() {
+                    let name = event
+                        .running
+                        .as_ref()
+                        .and_then(|s| s.name.as_deref())
+                        .unwrap_or("Part");
+                    ui.label(format!("Part: {name}, {feature}"));
+                } else {
+                    ui.label(feature);
+                }
             }
             if let Some(note) = event.measured_note() {
                 ui.label(RichText::new(note).small().color(p.tide));
@@ -4274,6 +4464,15 @@ fn row_ui(
                 });
             } else {
                 ui.add(egui::Spinner::new().size(14.0).color(p.lantern));
+            }
+            if event.assembly.is_some() && event.feature_line().is_some() {
+                if let Some(step) = &event.running {
+                    ui.label(dutchman_core::progress_words::running_without_name(step));
+                } else {
+                    ui.label(event.running_line());
+                }
+            } else {
+                ui.label(event.running_line());
             }
         } else {
             ui.add(egui::Spinner::new().size(14.0).color(p.lantern));
@@ -4903,6 +5102,16 @@ fn preset_help(response: &egui::Response, description: &str) {
     response.ctx.accesskit_node_builder(response.id, |node| {
         node.set_description(description);
     });
+}
+
+fn board_mask_supported() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        dutchman_core::module::find()
+            .and_then(|p| dutchman_core::module::info(&p, &Default::default()).ok())
+            .and_then(|info| info.read_options)
+            .is_some_and(|v| v.get("mask").is_some())
+    })
 }
 
 #[cfg(test)]
@@ -6166,7 +6375,7 @@ mod tests {
                         egui::CentralPanel::default().show(ctx, |ui| {
                             let p = *theme::palette(ui);
                             *card_rect = card(ui, &p, |ui| {
-                                row_ui(ui, &p, 0, &row, &view, true, false, None);
+                                row_ui(ui, &p, 0, &row, &view, true, false, None, 1);
                             })
                             .rect;
                         });
@@ -6247,7 +6456,7 @@ mod tests {
             .build_ui(|ui| {
                 theme::install(ui.ctx());
                 let p = *theme::palette(ui);
-                row_ui(ui, &p, 0, &row, &row.view(), true, false, None);
+                row_ui(ui, &p, 0, &row, &row.view(), true, false, None, 1);
             });
         harness.run_steps(8);
         assert!(harness.query_by_label(message).is_some());
@@ -6284,6 +6493,11 @@ mod tests {
     fn result_labels_keep_their_history_colours() {
         for palette in [&theme::DAY, &theme::NIGHT] {
             for (report, label, colour) in [
+                (
+                    json!({"ok": true, "mode": "import", "input": {"format": "module_board"}}),
+                    "Converted",
+                    palette.spectre,
+                ),
                 (
                     json!({"ok": true, "mode": "partial_history"}),
                     "Partly converted",
@@ -6354,7 +6568,7 @@ mod tests {
                 let p = *theme::palette(ui);
                 for (index, row) in rows.iter().enumerate() {
                     card(ui, &p, |ui| {
-                        row_ui(ui, &p, index, row, &row.view(), true, false, None);
+                        row_ui(ui, &p, index, row, &row.view(), true, false, None, 1);
                     });
                     ui.add_space(theme::SPACE_2);
                 }
@@ -6426,6 +6640,8 @@ mod tests {
                 elapsed_ms,
                 designs_read: 261,
                 designs_total: Some(264),
+                job: None,
+                assembly: None,
                 heartbeat: true,
                 running: Some(dutchman_core::RunningStep {
                     kind: dutchman_core::StepKind::CheckingHistory,
@@ -6475,6 +6691,8 @@ mod tests {
                 elapsed_ms: 61_000,
                 designs_read: 2,
                 designs_total: total,
+                job: None,
+                assembly: None,
                 heartbeat: true,
                 running: None,
             };
@@ -6492,7 +6710,7 @@ mod tests {
                 .build_ui(|ui| {
                     theme::install(ui.ctx());
                     let p = *theme::palette(ui);
-                    row_ui(ui, &p, 0, &row, &row.view(), true, false, None);
+                    row_ui(ui, &p, 0, &row, &row.view(), true, false, None, 1);
                 });
             harness.run_steps(2);
             assert!(harness.query_by_label(&event.running_line()).is_some());

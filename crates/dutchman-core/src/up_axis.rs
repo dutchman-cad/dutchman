@@ -2,8 +2,8 @@
 //! about it.
 //!
 //! A source states its up axis through some origin: today the Fusion exporter's export
-//! manifest; later, possibly, the design file itself. [`SourceUpAxis::Unknown`] never stands
-//! for a guess: a design whose up axis nothing states keeps its axes.
+//! manifest or the SolidWorks format convention; later, possibly, the design file itself. [`SourceUpAxis::Unknown`] never stands
+//! for a guess: the format fallback is reported separately from a file statement.
 
 use serde_json::{json, Value};
 
@@ -37,6 +37,8 @@ pub enum UpAxisOrigin {
     ExportManifest,
     /// The design file itself.
     File,
+    /// The source format's documented coordinate convention.
+    FormatConvention,
     /// Nothing stated it.
     #[default]
     None,
@@ -48,6 +50,7 @@ impl UpAxisOrigin {
         match self {
             Self::ExportManifest => "export_manifest",
             Self::File => "file",
+            Self::FormatConvention => "format_convention",
             Self::None => "none",
         }
     }
@@ -56,6 +59,7 @@ impl UpAxisOrigin {
         match self {
             Self::ExportManifest => "the export",
             Self::File => "the file",
+            Self::FormatConvention => "the format convention",
             Self::None => "nothing",
         }
     }
@@ -97,6 +101,19 @@ impl UpAxisFinding {
 /// `Some(UpAxisFinding::stated(axis, UpAxisOrigin::File))`).
 pub(crate) fn from_file(_model: &crate::Model) -> Option<UpAxisFinding> {
     None
+}
+
+/// Prefer a recorded axis to the SolidWorks coordinate convention.
+pub(crate) fn for_format(format: crate::Format, file: Option<UpAxisFinding>) -> UpAxisFinding {
+    let fallback = if matches!(
+        format,
+        crate::Format::SolidWorksPart | crate::Format::SolidWorksAssembly
+    ) {
+        UpAxisFinding::stated(SourceUpAxis::Y, UpAxisOrigin::FormatConvention)
+    } else {
+        UpAxisFinding::default()
+    };
+    resolve(file, fallback)
 }
 
 /// The source's up axis: the file's own statement first, then the export manifest's.
@@ -215,6 +232,27 @@ impl UpAxisReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_format_conventions_and_overrides() {
+        use crate::Format;
+        for format in [Format::SolidWorksPart, Format::SolidWorksAssembly] {
+            let found = for_format(format, None);
+            assert_eq!(found.axis, SourceUpAxis::Y);
+            assert_eq!(found.origin, UpAxisOrigin::FormatConvention);
+            assert!(Orientation::Auto.stands_up(&found));
+            assert!(!Orientation::KeepAxes.stands_up(&found));
+            let explicit = UpAxisFinding::stated(SourceUpAxis::Z, UpAxisOrigin::File);
+            assert_eq!(for_format(format, Some(explicit.clone())), explicit);
+            assert!(!Orientation::Auto.stands_up(&explicit));
+        }
+        for format in [Format::InventorPart, Format::InventorAssembly] {
+            let found = for_format(format, None);
+            assert_eq!(found.axis, SourceUpAxis::Unknown);
+            assert!(!Orientation::Auto.stands_up(&found));
+            assert!(Orientation::StandUp.stands_up(&found));
+        }
+    }
 
     #[test]
     fn auto_stands_up_only_a_stated_y() {

@@ -42,7 +42,11 @@ Release notes get a "Breaking changes" section whenever there is a breaking chan
    that constant, so `.github/workflows/ci.yml` needs no edit for a new minor.
    CI resolves that newest minor again at each run with the workflow's `GITHUB_TOKEN`,
    downloads its `SHA256SUMS.txt`, and verifies the exact archive before extracting it.
-   Drafts, prereleases, missing minors, and ambiguous checksums fail rather than falling back.
+   It takes the newest full release of that minor. SolidCraft ships each X.Y.0 as a GitHub
+   pre-release and marks a later patch as the full release, so for the newest minor only, while
+   no full release of it exists, an announced pre-release tagged exactly vX.Y.Z is used (the job
+   logs that it did). Nightlies and any other tag with a suffix, drafts, an older minor with no
+   full release, missing minors, and ambiguous checksums fail rather than falling back.
    Keep the 0.18.2 opens-in entry pinned. Update minor names in README and docs when the newest
    minor changes. Internal writer targets default to newest-minor.0; explicit and found
    targets retain patches for feature gates and the 0.18.2 verification floor.

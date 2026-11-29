@@ -801,6 +801,8 @@ struct Context<'a> {
     sheet_rules: Vec<sheet::SheetRule>,
     /// Blends, sweep paths and face profiles waiting for SolidCraft's replay to prove them.
     blends: Vec<blend::Pending>,
+    /// Terminal proofs acquire real feature/outcome indices only after mapping succeeds.
+    terminal_faces: Vec<face_profile::Proof>,
     /// Features the feature being mapped needs before it (a sketch of a face's boundary).
     extra: Vec<Value>,
     /// Whether exactly one feature of the timeline builds geometry, so the final model's
@@ -868,6 +870,7 @@ impl<'a> Context<'a> {
             builds: false,
             sheet_rules: Vec::new(),
             blends: Vec::new(),
+            terminal_faces: Vec::new(),
             extra: Vec::new(),
             sole_builder: false,
             profile_unverified: false,
@@ -1601,6 +1604,7 @@ fn map_into(
         let unnamed_bodies = ctx.unnamed_bodies;
         let before = history.features.len();
         let blends = ctx.blends.len();
+        let terminal_faces = ctx.terminal_faces.len();
         let inferred = infer::map(
             feature,
             &mut ctx,
@@ -1633,6 +1637,7 @@ fn map_into(
             ctx.unnamed_bodies = unnamed_bodies;
             ctx.extra.clear();
             ctx.blends.truncate(blends);
+            ctx.terminal_faces.truncate(terminal_faces);
             history.features.truncate(before);
             let imported = base::fallback(feature, &mut ctx).map_err(|why| {
                 format!(
@@ -1733,6 +1738,21 @@ fn map_into(
                     .is_some_and(|id| ctx.reapplied.contains(id));
                 out.push(kept);
                 let main = history.features.len().saturating_sub(1);
+                for proof in ctx.terminal_faces.drain(terminal_faces..) {
+                    ctx.blends.push(blend::Pending {
+                        feature: main,
+                        outcome: out.len().saturating_sub(1),
+                        subject: describe(feature),
+                        edges: Vec::new(),
+                        angle_chamfer: false,
+                        unequal: None,
+                        face: Some(proof),
+                        extra: None,
+                        trimmed: false,
+                        path: false,
+                    });
+                }
+
                 for pending in ctx.blends.iter_mut().skip(blends) {
                     pending.feature = pending
                         .extra
@@ -1759,6 +1779,7 @@ fn map_into(
                 ctx.extra.clear();
                 history.features.truncate(before);
                 ctx.blends.truncate(blends);
+                ctx.terminal_faces.truncate(terminal_faces);
                 blocked.get_or_insert_with(|| format!("{}: {reason}", describe(feature)));
                 out.push(outcome(FeatureStatus::Blocked, Some(reason)));
             }

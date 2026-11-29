@@ -181,4 +181,9 @@ pub mod update;
 
 mod diagnose;
 
+mod i18n;
+
 mod module_update;
+
+#[doc(hidden)]
+pub mod sync_helper;

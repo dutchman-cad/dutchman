@@ -98,6 +98,37 @@ fn unwritten_appearances(part: &Model, report: &mut Report) {
     }
 }
 
+fn planned_work(
+    assembly: &Assembly,
+    repeats: &BTreeMap<PartPath, PartPath>,
+    path: &mut PartPath,
+    total: &mut u64,
+    weight: &mut u64,
+    scope: (usize, &str),
+    progress: &dutchman_core::Progress<'_>,
+) {
+    for (index, part) in assembly.parts.iter().enumerate() {
+        path.push(index);
+        progress.plan_part_assembly(part, scope.0, scope.1, assembly.parts.len() as u64);
+        if !repeats.contains_key(path) {
+            *total = total.saturating_add(1);
+            *weight = weight.saturating_add((part.ir.model.features.len() as u64).max(1));
+            if let Some(sub) = &part.assembly {
+                planned_work(
+                    sub,
+                    repeats,
+                    path,
+                    total,
+                    weight,
+                    (std::ptr::from_ref(part) as usize, &part.name),
+                    progress,
+                );
+            }
+        }
+        path.pop();
+    }
+}
+
 /// Writes `assembly`, the assembly `model` places, as a SolidCraft design container, and
 /// records what became of its parts' histories.
 pub(crate) fn write(
@@ -141,7 +172,26 @@ pub(crate) fn write(
             ),
         );
     }
+    if let Some(p) = progress {
+        // Feature counts are available in the resolved plan; a design without history
+        // (including an assembly container) costs one unit. Repeated definitions cost once.
+        let mut total = 1u64;
+        let mut weight = (model.ir.model.features.len() as u64).max(1);
+        planned_work(
+            assembly,
+            &repeats,
+            &mut Vec::new(),
+            &mut total,
+            &mut weight,
+            (0, &model.name),
+            p,
+        );
+        p.plan_work(total, weight);
+    }
     let source_losses = report.losses().to_vec();
+    if let Some(p) = progress {
+        p.begin_assembly_for(0, &model.name, assembly.parts.len() as u64);
+    }
     let prepared =
         prepare_parts(writer, assembly, &repeats, &source_losses, report, progress).into_iter();
     let mut builder = Builder {
@@ -783,14 +833,7 @@ fn prepare_part(
     source_losses: &[dutchman_core::Loss],
     progress: Option<&dutchman_core::Progress<'_>>,
 ) -> Result<PreparedPart, Error> {
-    let _preparing = progress.map(|p| {
-        p.step(
-            dutchman_core::StepKind::Preparing,
-            Some(&part.name),
-            None,
-            None,
-        )
-    });
+    let _preparing = progress.map(|p| p.preparing_part(part));
     #[cfg(all(debug_assertions, not(target_family = "wasm")))]
     crate::slow_part(&part.name);
     let mut report = Report::default();
@@ -895,7 +938,13 @@ fn prepare_parts(
         if let Some(hook) = writer.prepare_hook {
             hook(part);
         }
-        prepare_part(writer, part, source_losses, progress)
+        let result = prepare_part(writer, part, source_losses, progress);
+        if result.is_ok() {
+            if let Some(p) = progress {
+                p.finish_work_for(part, (part.ir.model.features.len() as u64).max(1));
+            }
+        }
+        result
     })
 }
 
@@ -991,10 +1040,16 @@ impl Builder<'_> {
                 }
                 None => {
                     let component = self.part(part, parent)?;
+                    if let Some(p) = self.progress {
+                        p.finish_work_for(part, (part.ir.model.features.len() as u64).max(1));
+                    }
                     self.written.insert(self.path.clone(), component.clone());
                     component
                 }
             };
+            if let Some(p) = self.progress {
+                p.finish_assembly_part(part);
+            }
             self.path.pop();
             if let (Some((id, _)), Some(Some(definition))) =
                 (&component, assembly.definitions.get(index))
@@ -1316,7 +1371,17 @@ impl Builder<'_> {
             .push(json!({"id": component, "name": name, "parent": parent}));
         match (&part.assembly, step) {
             (Some(sub), _) => {
+                if let Some(p) = self.progress {
+                    p.begin_assembly_for(
+                        std::ptr::from_ref(part) as usize,
+                        &part.name,
+                        sub.parts.len() as u64,
+                    );
+                }
                 let occurrences = self.assembly(sub, component)?;
+                if let Some(p) = self.progress {
+                    p.end_assembly();
+                }
                 self.inner.insert(component, occurrences);
             }
             (None, Some(step)) => {
@@ -1871,6 +1936,7 @@ fn sketch_owner_lists_override_feature_owners_and_unresolved_sketches_have_none(
         source_file: None,
         assembly: None,
         source_step: None,
+        configuration_geometry: Default::default(),
         merge_bodies: false,
     };
     assert_eq!(
@@ -2067,5 +2133,88 @@ mod prepare_tests {
         assert_eq!(automatic_report.threads(), Some((0, 1)));
         actual_report.set_threads(1, 1);
         assert_eq!(format!("{expected_report:?}"), format!("{actual_report:?}"));
+    }
+
+    #[test]
+    fn nested_assembly_progress_reaches_all_planned_work() {
+        let part = dutchman_core::read(
+            Format::InventorPart,
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../dutchman-core/tests/fixtures/synthetic_cube.ipt"),
+            &mut Report::default(),
+        )
+        .unwrap();
+        let mut model = part.clone();
+        let mut second = part.clone();
+        second.name = "Right".to_owned();
+        model.assembly = Some(Assembly {
+            parts: vec![part, second],
+            placements: vec![
+                dutchman_core::Placement {
+                    unproven: false,
+                    hidden: false,
+                    name: None,
+                    part: 0,
+                    transform: IDENTITY,
+                },
+                dutchman_core::Placement {
+                    unproven: false,
+                    hidden: false,
+                    name: None,
+                    part: 1,
+                    transform: IDENTITY,
+                },
+            ],
+            own_part: None,
+            joints: Vec::new(),
+            left_out: Vec::new(),
+            held: Vec::new(),
+            joint_notes: Vec::new(),
+            stored_placements: Vec::new(),
+            identities: Vec::new(),
+            definitions: Vec::new(),
+        });
+
+        model.name = "Box".into();
+        let mut nested = model.clone();
+        nested.name = "Frame".into();
+        model.assembly.as_mut().unwrap().parts = vec![nested];
+        model.assembly.as_mut().unwrap().placements.truncate(1);
+        for threads in [1, 4] {
+            let events = std::sync::Mutex::new(Vec::new());
+            let callback = |event| events.lock().unwrap().push(event);
+            let progress = dutchman_core::Progress::new(&callback);
+            let mut writer = SolidCraftWriter::new()
+                .verification(crate::Verification::Off)
+                .threads(threads);
+            writer.prepare_available = Some(8 << 30);
+            let mut report = Report::default();
+            writer
+                .write_with_progress(&model, &mut Vec::new(), &mut report, Some(&progress))
+                .unwrap();
+            assert_eq!(
+                report.threads(),
+                Some((threads, if threads == 1 { 1 } else { 2 }))
+            );
+            let events = events.into_inner().unwrap();
+            let jobs: Vec<_> = events.iter().filter_map(|e| e.job.as_ref()).collect();
+            assert!(jobs
+                .windows(2)
+                .all(|p| p[0].done <= p[1].done && p[0].work_done <= p[1].work_done));
+            let last = jobs.last().unwrap();
+            assert_eq!(last.total, 4);
+            assert_eq!(last.done, last.total);
+            assert_eq!(last.work_done, last.work_total);
+            for name in ["Box", "Frame"] {
+                let levels: Vec<_> = events
+                    .iter()
+                    .filter_map(|e| e.assembly.as_ref())
+                    .filter(|a| a.name == name)
+                    .collect();
+                assert!(!levels.is_empty());
+                assert!(levels.windows(2).all(|p| p[0].done <= p[1].done));
+                assert_eq!(levels.last().unwrap().done, levels.last().unwrap().total);
+            }
+        }
     }
 }
