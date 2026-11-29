@@ -287,13 +287,48 @@ fn replacing_a_design_replaces_its_record_without_numbering() {
     let (_dir, input, output) = setup();
     assert!(convert(&input, &output, &[]).status.success());
     let path = output.with_extension("link.json");
+    let old_design = std::fs::read(&output).unwrap();
     std::fs::write(&path, b"old record").unwrap();
-    assert!(convert(&input, &output, &["--replace"]).status.success());
-    assert_eq!(read_record(&path)["output"]["sha256"], sha256(&output));
-    assert_eq!(
-        std::fs::read_dir(output.parent().unwrap()).unwrap().count(),
-        2
+    // Exercise the documented fallback deterministically, without depending on a desktop's trash.
+    let result = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .env("DUTCHMAN_FEATURE_SYNC", "1")
+        .env("DUTCHMAN_NO_TRASH", "1")
+        .args([
+            "convert",
+            "--json",
+            "--no-verify",
+            "--solidcraft-version",
+            "0.44.1",
+            "--replace",
+        ])
+        .arg(&input)
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
     );
+    assert_eq!(read_record(&path)["output"]["sha256"], sha256(&output));
+    let entries: Vec<_> = std::fs::read_dir(output.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    let retired: Vec<_> = entries
+        .iter()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("part.replaced-")
+                && entry.extension().is_some_and(|ext| ext == "sc")
+        })
+        .collect();
+    assert_eq!(retired.len(), 1, "{entries:?}");
+    assert_eq!(std::fs::read(retired[0]).unwrap(), old_design);
+    assert_eq!(entries.len(), 3, "{entries:?}");
 }
 
 #[test]
