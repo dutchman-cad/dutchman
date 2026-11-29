@@ -16,10 +16,8 @@ use std::sync::OnceLock;
 use serde::Deserialize;
 
 macro_rules! texts {
-    ($($(#[$doc:meta])* $variant:ident => $id:literal,)*) => {
+    ($($(#[$doc:meta])* $variant:ident => $id:literal $([$($arg:ident),+])?,)*) => {
         /// A translated string, by its stable id in the catalogs.
-        // Each name starts with its window's name, which is one window until more move over.
-        #[allow(clippy::enum_variant_names)]
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub(crate) enum Text {
             $($(#[$doc])* $variant,)*
@@ -34,6 +32,14 @@ macro_rules! texts {
             pub(crate) fn id(self) -> &'static str {
                 match self {
                     $(Text::$variant => $id,)*
+                }
+            }
+
+            /// The `{name}` placeholders the code fills in, as listed after the id.
+            #[cfg(test)]
+            pub(crate) fn placeholders(self) -> &'static [&'static str] {
+                match self {
+                    $(Text::$variant => &[$($(stringify!($arg)),+)?],)*
                 }
             }
         }
@@ -55,6 +61,65 @@ texts! {
     DiagnoseReportReady => "diagnose.report_ready",
     DiagnoseOpenFolder => "diagnose.open_folder",
     DiagnoseClose => "diagnose.close",
+    /// The heading of the folder check page.
+    DoctorTitle => "doctor.title",
+    /// The title of the folder dialog.
+    DoctorFolderDialogTitle => "doctor.folder_dialog_title",
+    DoctorIntro => "doctor.intro",
+    DoctorPrivacy => "doctor.privacy",
+    DoctorChooseFolder => "doctor.choose_folder",
+    DoctorConcurrentDesigns => "doctor.concurrent_designs",
+    DoctorTotalMemory => "doctor.total_memory",
+    /// The button that adds a STEP export of the same design.
+    DoctorAddMatchingStep => "doctor.add_matching_step",
+    /// The title of the file dialog for the STEP export.
+    DoctorStepDialogTitle => "doctor.step_dialog_title",
+    /// The file type the STEP file dialog shows.
+    DoctorStepFilter => "doctor.step_filter",
+    DoctorMatchingStepPath => "doctor.matching_step_path" [path],
+    DoctorPartToCheck => "doctor.part_to_check",
+    DoctorStart => "doctor.start",
+    DoctorBack => "doctor.back",
+    DoctorChecking => "doctor.checking",
+    DoctorProgress => "doctor.progress" [done, total],
+    DoctorFinished => "doctor.finished",
+    DoctorTargetPart => "doctor.target_part" [number],
+    /// One checked file, with one of the three statuses below.
+    DoctorFileStatus => "doctor.file_status" [number, status],
+    DoctorStatusNeedsReview => "doctor.status_needs_review",
+    DoctorStatusIncomplete => "doctor.status_incomplete",
+    DoctorStatusConverted => "doctor.status_converted",
+    DoctorPlacements => "doctor.placements" [placed, placements, placed_empty, left_out],
+    /// The title over the comparison with the STEP export.
+    DoctorComparisonStep => "doctor.comparison_step",
+    DoctorComparisonGeometry => "doctor.comparison_geometry",
+    DoctorAdvisory => "doctor.advisory",
+    DoctorMeasurementsUnavailable => "doctor.measurements_unavailable",
+    DoctorUnmatchedReference => "doctor.unmatched_reference",
+    DoctorBody => "doctor.body" [number],
+    /// One compared body, with one of the three statuses below.
+    DoctorBodyStatus => "doctor.body_status" [body, status],
+    DoctorReviewDifference => "doctor.review_difference",
+    DoctorMeasurementsIncomplete => "doctor.measurements_incomplete",
+    DoctorWithinThresholds => "doctor.within_thresholds",
+    /// The volume has two decimals and the position three.
+    DoctorDifferences => "doctor.differences" [volume, placement],
+    /// A finding: how often it happened and its error codes.
+    DoctorOccurrences => "doctor.occurrences" [count, codes],
+    /// Shown in place of the error codes when a finding has none.
+    DoctorConversionStopped => "doctor.conversion_stopped",
+    DoctorReportDetails => "doctor.report_details",
+    /// Names a preview picture's file in a folder check.
+    DoctorPreviewFile => "doctor.preview_file" [number],
+    /// Names a preview picture's design in a one-file check.
+    DoctorPreviewDesign => "doctor.preview_design",
+    DoctorPreviewCaption => "doctor.preview_caption" [label, side],
+    /// The preview of the geometry stored in the original file.
+    DoctorStoredSource => "doctor.stored_source",
+    /// The preview of the STEP export.
+    DoctorPreviewStep => "doctor.preview_step",
+    /// The preview of the converted design.
+    DoctorPreviewConverted => "doctor.preview_converted",
 }
 
 /// A language the app has a catalog for.
@@ -136,6 +201,40 @@ fn lookup<'a>(catalogs: &'a Catalogs, locale: Locale, id: &'a str) -> &'a str {
 /// A string in `locale`, or in English when it has no current translation.
 pub(crate) fn text(locale: Locale, text: Text) -> &'static str {
     lookup(catalogs(), locale, text.id())
+}
+
+/// A string in `locale` with each `{name}` placeholder filled in from `values`.
+///
+/// Placeholders have names, not positions, so a translation can put them in any order.
+/// Numbers are formatted by the caller.
+pub(crate) fn format(locale: Locale, text: Text, values: &[(&str, &str)]) -> String {
+    fill(self::text(locale, text), values)
+}
+
+/// Replaces each `{name}` in `template` with its value, in one pass: a value is never searched
+/// for placeholders itself, and a placeholder without a value stays as written.
+fn fill(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some((before, after)) = rest.split_once('{') {
+        out.push_str(before);
+        let Some((name, tail)) = after.split_once('}') else {
+            out.push('{');
+            out.push_str(after);
+            return out;
+        };
+        match values.iter().find(|(key, _)| *key == name) {
+            Some((_, value)) => out.push_str(value),
+            None => {
+                out.push('{');
+                out.push_str(name);
+                out.push('}');
+            }
+        }
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(test)]
@@ -242,6 +341,86 @@ mod tests {
                 assert_eq!(text(Locale::De, id), text(Locale::En, id));
             }
         }
+    }
+
+    /// The `{name}` placeholders in a catalog string.
+    fn placeholders_in(template: &str) -> BTreeSet<&str> {
+        let mut names = BTreeSet::new();
+        let mut rest = template;
+        while let Some((_, after)) = rest.split_once('{') {
+            let Some((name, tail)) = after.split_once('}') else {
+                break;
+            };
+            names.insert(name);
+            rest = tail;
+        }
+        names
+    }
+
+    #[test]
+    fn english_has_exactly_the_placeholders_the_code_fills_in() {
+        let en = en();
+        for &id in Text::ALL {
+            let declared: BTreeSet<&str> = id.placeholders().iter().copied().collect();
+            assert_eq!(
+                placeholders_in(&en[id.id()]),
+                declared,
+                "{} has other placeholders than the code fills in",
+                id.id()
+            );
+        }
+    }
+
+    #[test]
+    fn each_translation_keeps_the_placeholders_of_its_english() {
+        for (locale, done, _) in translations() {
+            let done: BTreeMap<String, Entry> = serde_json::from_str(done).unwrap();
+            for (id, entry) in &done {
+                assert_eq!(
+                    placeholders_in(&entry.text),
+                    placeholders_in(&entry.source),
+                    "{locale:?}: {id} must keep every {{name}} of its English, unchanged"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fill_replaces_named_placeholders_once_in_any_order() {
+        let values = [("done", "3"), ("total", "{done}")];
+        assert_eq!(
+            fill("Checked {done} of {total}", &values),
+            "Checked 3 of {done}"
+        );
+        assert_eq!(fill("{total} / {done}", &values), "{done} / 3");
+        assert_eq!(fill("{other} and {", &values), "{other} and {");
+        assert_eq!(fill("No placeholders", &values), "No placeholders");
+        assert_eq!(fill("", &values), "");
+    }
+
+    #[test]
+    fn english_placeholders_read_as_before() {
+        assert_eq!(
+            format(
+                Locale::En,
+                Text::DoctorPlacements,
+                &[
+                    ("placed", "67"),
+                    ("placements", "88"),
+                    ("placed_empty", "13"),
+                    ("left_out", "8"),
+                ],
+            ),
+            "67 of 88 placements placed; 13 placed empty; 8 left out"
+        );
+        assert_eq!(
+            format(
+                Locale::De,
+                Text::DoctorDifferences,
+                &[("volume", "1.25"), ("placement", "0.040")],
+            ),
+            "Volume difference 1.25%; position difference 0.040 mm"
+        );
     }
 
     #[test]
