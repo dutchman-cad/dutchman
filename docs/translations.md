@@ -1,7 +1,9 @@
 # Translating the desktop app
 
 The desktop app's text moves into catalogs one window at a time. The diagnosis window
-(**Diagnose this file**) is the first; the rest of the app is still written in its code.
+(**Diagnose this file**) and the folder check page (**Check a folder**) use them so far; the
+rest of the app is still written in its code. Text that comes from the converter, such as an
+error message or a folder plan, stays English for now.
 
 ## The files
 
@@ -29,9 +31,23 @@ string never shows an out-of-date translation.
 1. Add the id to `texts!` in `crates/dutchman-gui/src/i18n.rs` and draw it with
    `i18n::text(locale, Text::…)`.
 2. Add the id and its English to `en.json`, and to every `<tag>.pending.json`.
-3. When you reword an existing string, change it in `en.json` and in each pending file that
+3. Give each place its own id, even where the English is the same today: a heading and a
+   dialog title that both read "Check a folder" may need different words in another
+   language.
+4. When you reword an existing string, change it in `en.json` and in each pending file that
    lists it. A language that had translated it now fails the tests until the entry moves back
    to its pending file or is translated again.
+
+## Placeholders
+
+A string with values in it names each one in braces, such as
+`"Checked {done} of {total} designs"`. List the names after the id in `texts!`
+(`DoctorProgress => "doctor.progress" [done, total],`) and fill them in with
+`i18n::format(locale, Text::…, &[("done", …), ("total", …)])`. Values are text: format
+numbers in the code before passing them.
+
+A translation keeps every placeholder of its English, spelled the same, and may put them in
+any order. Placeholders are filled in once: a value that contains braces is shown as it is.
 
 ## Translating
 
@@ -43,4 +59,5 @@ submit machine translation unreviewed.
 
 `cargo test -p dutchman-gui --locked` checks that every id in the code has English and that the
 English catalog has no other ids, that each language covers every id once, that no translation
-was made from older English, and that no text is empty.
+was made from older English, that every string has exactly the placeholders the code fills in,
+that each translation keeps its English's placeholders, and that no text is empty.

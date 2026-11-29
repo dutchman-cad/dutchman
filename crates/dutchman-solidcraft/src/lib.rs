@@ -1020,10 +1020,16 @@ impl SolidCraftWriter {
                             let Some((source, reason)) = stop else {
                                 continue;
                             };
+                            // A checkpoint that couldn't be checked differs from nothing.
+                            let code = if reason.starts_with(CHECKPOINT_UNVERIFIED) {
+                                "history/checkpoint-unverified"
+                            } else {
+                                "history/body-mismatch"
+                            };
                             report.push_coded(
                                 Severity::Degraded,
                                 model.name.as_str(),
-                                "history/body-mismatch",
+                                code,
                                 &reason,
                             );
                             history::shorten(mapping, source, reason);
@@ -1081,7 +1087,8 @@ impl SolidCraftWriter {
     }
 
     /// Walk source checkpoints in order; never keep an edit across a missing or
-    /// unverified checkpoint. The ordinary endpoint comparison uses this same comparator.
+    /// unverified checkpoint. It uses the endpoint comparison's tolerances, but passes a
+    /// checkpoint only when every replayed body was measured.
     /// Outer None means no usable checkpoints; inner None means every edit passed.
     fn checkpoint_stop(
         &self,
@@ -1101,12 +1108,7 @@ impl SolidCraftWriter {
             }
             let id = feature.get("id")?.as_u64()?;
             let source = *history.sources.get(&id)?;
-            let unverified = || {
-                (
-                    source,
-                    "source checkpoint could not be verified after this feature".to_owned(),
-                )
-            };
+            let unverified = || (source, CHECKPOINT_UNVERIFIED.to_owned());
             let Some(stored) = history.stored_bodies.get(&id) else {
                 return Some(Some(unverified()));
             };
@@ -1130,11 +1132,16 @@ impl SolidCraftWriter {
             if !matches!(outcome, verify::Outcome::Matches) || bodies.is_none() {
                 return Some(Some(unverified()));
             }
+            // A checkpoint passes only on a positive match: a replayed body without a center
+            // or box is no proof, so it stops the walk unverified.
             if let Some(why) = verify::bodies_differ(Some(stored), bodies.as_deref()) {
                 return Some(Some((
                     source,
                     format!("body differs from the source after this feature: {why}"),
                 )));
+            }
+            if !verify::bodies_match(Some(stored), bodies.as_deref()) {
+                return Some(Some(unverified()));
             }
         }
         Some(None)
@@ -1532,6 +1539,9 @@ fn through_last(history: &history::History, after: &[u64]) -> Option<history::Hi
     prefix.features.truncate(last.saturating_add(1));
     Some(prefix)
 }
+
+/// The reason a checkpoint walk stops at a feature whose checkpoint it could not check.
+const CHECKPOINT_UNVERIFIED: &str = "source checkpoint could not be verified after this feature";
 
 /// Cuts the history before its first feature whose whole-sketch profile nothing confirmed.
 /// False when it has none.

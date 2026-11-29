@@ -22752,6 +22752,132 @@ fn checkpoint_backoff_keeps_three_edits_before_the_fourth_difference() {
     }
 }
 
+/// The recorded evaluator, except for the replay of the history through "Checkpoint edit 2":
+/// that one reports a body without a box, or one body more than the source stores (which the
+/// source's list may leave out, so it is no difference).
+#[derive(Debug)]
+struct SecondCheckpoint {
+    extra_body: bool,
+    inner: RecordedEvaluator,
+}
+
+impl dutchman_solidcraft::SolidCraftEvaluator for SecondCheckpoint {
+    fn evaluate(
+        &self,
+        design: &[u8],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let names: Vec<&str> = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["name"].as_str())
+            .collect();
+        let second = label == "prefix"
+            && names.contains(&"Checkpoint edit 2")
+            && !names.contains(&"Checkpoint edit 3");
+        if !second {
+            return self.inner.evaluate(design, timeout, label);
+        }
+        let cube = json!({"volume_mm3": 1000.0, "area_mm2": 600.0,
+            "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}});
+        let bodies = if self.extra_body {
+            json!([cube, cube])
+        } else {
+            json!([{"volume_mm3": 1000.0, "area_mm2": 600.0}])
+        };
+        Ok(json!({
+            "bodies": bodies,
+            "timeline": [{"name": "Original geometry", "error": Value::Null, "warning": ""}],
+            "total": {"faces": 6}
+        }))
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.inner.run(design, commands, timeout, label)
+    }
+}
+
+#[test]
+fn checkpoint_backoff_stops_at_an_unmeasured_checkpoint_but_allows_an_extra_body() {
+    for extra_body in [false, true] {
+        let mut model = partial_history_model();
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let template = feature_row(&mut wire, "f3d:model:feature#4").clone();
+        let rows = wire["model"]["features"].as_array_mut().unwrap();
+        rows.retain(|row| row["id"] != "f3d:model:feature#5");
+        for n in 0..4 {
+            let mut row = template.clone();
+            row["id"] = json!(format!("f3d:model:feature#{}", 20 + n));
+            row["ordinal"] = json!(n + 1);
+            row["name"] = json!(format!("Checkpoint edit {}", n + 1));
+            // The fourth checkpoint differs, so the walk runs; the second one is the case.
+            row["source_properties"] = json!({
+                "body_centers": if n == 3 { "1:5,5,12" } else { "1:5,5,5" },
+                "body_centers_exact": "1"
+            });
+            rows.push(row);
+        }
+        rows.retain(|row| row["id"] != "f3d:model:feature#4");
+        for row in rows.iter_mut() {
+            if row["id"] == "f3d:model:feature#2" || row["id"] == "f3d:model:feature#3" {
+                row["ordinal"] = json!(row["ordinal"].as_u64().unwrap() + 5);
+            }
+        }
+        model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+        let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(SecondCheckpoint {
+            extra_body,
+            inner: RecordedEvaluator::default(),
+        }));
+        let (document, report) = convert(&model, &writer);
+        let edits = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["type"] == "extrude")
+            .count();
+        // An unmeasured second checkpoint keeps only the first edit; an extra replayed body
+        // there still matches, so the walk goes on to the fourth edit, which differs.
+        assert_eq!(
+            edits,
+            if extra_body { 3 } else { 1 },
+            "extra body {extra_body}: {report:?}"
+        );
+        let (expected, code) = if extra_body {
+            (
+                "body differs from the source after this feature",
+                "history/body-mismatch",
+            )
+        } else {
+            (
+                "could not be verified after this feature",
+                "history/checkpoint-unverified",
+            )
+        };
+        assert!(
+            history_line(&report).contains(expected),
+            "extra body {extra_body}: {report:?}"
+        );
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.code.as_deref() == Some(code)),
+            "extra body {extra_body}: {report:?}"
+        );
+    }
+}
+
 #[test]
 fn checkpoint_backoff_still_rejects_a_prefix_inside_the_final_shape() {
     let model = input_blend("fillet", json!({"kind": "constant", "radius": 1.0}), false);
