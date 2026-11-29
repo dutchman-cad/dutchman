@@ -1283,7 +1283,9 @@ problem privately. It starts the desktop app or hands the file to the running ap
 and emits no JSON. See [Send to App](send-to-app.md) for the SolidCraft setup and
 record lookup rules.
 
-Dutchman Sync follows the app's Day, Night or System appearance. Quitting Sync
+Dutchman Sync follows the app's Day, Night or System appearance. An explicit app
+appearance choice stays selected until the shared appearance changes; folder
+status updates do not reset it. Quitting Sync
 also closes its folder window. The app refreshes its changed designs list when
 Sync publishes a new state; repairing a source clears the previous failure on
 the next check.

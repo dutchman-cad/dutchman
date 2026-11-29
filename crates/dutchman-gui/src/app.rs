@@ -714,7 +714,16 @@ impl App {
             keep_switch: std::env::current_exe().ok().is_some_and(|app| {
                 sync_helper_installed(&app, std::env::var_os("PATH").as_deref())
             }),
-            sync_state_path: dutchman::sync_state::default_path().ok(),
+            sync_state_path: {
+                #[cfg(any(test, feature = "test-support"))]
+                {
+                    None
+                }
+                #[cfg(not(any(test, feature = "test-support")))]
+                {
+                    dutchman::sync_state::default_path().ok()
+                }
+            },
             sync_launch: launch_sync,
         }
     }
@@ -3660,7 +3669,17 @@ impl App {
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
         if let Some(path) = &self.sync_state_path {
             let state = dutchman::sync_state::read_from(path);
-            theme::apply_shared(ctx, &state);
+            // An unchanged publication must not undo an explicit local choice.
+            let changed = self
+                .sync
+                .shared
+                .as_ref()
+                .is_some_and(|old| old.theme != state.theme);
+            let initial_system = self.sync.shared.is_none()
+                && ctx.options(|options| options.theme_preference) == egui::ThemePreference::System;
+            if changed || initial_system {
+                theme::apply_shared(ctx, &state);
+            }
             self.sync.keep = self
                 .out_dir
                 .as_ref()

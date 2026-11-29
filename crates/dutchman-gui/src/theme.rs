@@ -362,6 +362,10 @@ pub fn apply_shared(ctx: &egui::Context, state: &dutchman::sync_state::State) {
 
 /// Save the app selection for every Dutchman window.
 pub fn save_shared(preference: egui::ThemePreference) {
+    // Headless tests must never write the real user's appearance preference.
+    if cfg!(any(test, feature = "test-support")) {
+        return;
+    }
     if let Some(path) = dutchman::sync_state::path() {
         let _ = dutchman::sync_state::update_at(&path, |state| {
             state.theme = match preference {
