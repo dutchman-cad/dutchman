@@ -275,11 +275,23 @@ fn default_off_writes_no_record_and_preserves_design_contents() {
 #[test]
 fn sync_stays_out_of_help() {
     for args in [vec!["--help"], vec!["convert", "--help"]] {
-        let output = dutchman(&args);
+        let output = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+            .env_remove("DUTCHMAN_FEATURE_SYNC")
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
         let help = String::from_utf8_lossy(&output.stdout);
         assert!(!help.contains("no-link-record"));
         assert!(!help.contains("sync"));
     }
+}
+
+#[test]
+fn sync_appears_in_help_when_enabled() {
+    let output = dutchman(&["--help"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("sync"));
 }
 
 #[test]
