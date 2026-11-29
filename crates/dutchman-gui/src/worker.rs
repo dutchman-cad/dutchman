@@ -33,7 +33,10 @@ pub enum Message {
         inventor: bool,
     },
     /// Files and folders chosen in a dialog, for what it was opened for.
-    Picked { pick: Pick, paths: Vec<PathBuf> },
+    Picked {
+        pick: Pick,
+        paths: Vec<PathBuf>,
+    },
     /// Estimates for one snapshot of the queued inputs and choices.
     Estimated {
         generation: u64,
@@ -47,13 +50,21 @@ pub enum Message {
         jobs: Vec<Job>,
     },
     /// A finished file, and its size when it can be read.
-    Sized { input: PathBuf, size: Option<u64> },
+    Sized {
+        input: PathBuf,
+        size: Option<u64>,
+    },
     /// The design result is still available, but its local report could not be saved.
     ReportSaveFailed(String),
     /// A job of the run started or finished.
     Progress(Event),
     /// The run is over: every job finished, or it was stopped.
     Done,
+    SyncUpdateAll(Vec<dutchman::sync::Entry>),
+    SyncScanned {
+        folder: PathBuf,
+        entries: Vec<dutchman::sync::Entry>,
+    },
 }
 
 /// The size of the file at `input`, read here so the window never waits on a slow disk.
@@ -151,7 +162,7 @@ impl Run {
         let writer = options.writer();
         let options = options.clone();
         let flag = Arc::clone(&stop);
-        std::thread::spawn(move || {
+        spawn_with_settings(move || {
             let send = |message: Message| {
                 let _ = messages.send(message);
                 ctx.request_repaint();
@@ -237,7 +248,7 @@ impl Run {
         let flag = Arc::clone(&stop);
         let input = job.input.clone();
         let output = job.output.clone();
-        std::thread::spawn(move || {
+        spawn_with_settings(move || {
             let send = |message: Message| {
                 let _ = messages.send(message);
                 ctx.request_repaint();
@@ -269,10 +280,100 @@ impl Run {
         Run { stop }
     }
 
+    /// Converts the designs of `entries` again, one after another, with the options their link
+    /// records hold (`dutchman sync`'s update). Each is a job of the run, so the results show a
+    /// card for it; one that fails keeps its previous design.
+    pub fn update_changed(
+        entries: Vec<dutchman::sync::Entry>,
+        options: &ConvertOptions,
+        messages: Sender<Message>,
+        ctx: egui::Context,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        if !dutchman::features::Settings::load().sync {
+            return Run { stop };
+        }
+        let flag = Arc::clone(&stop);
+        let context = dutchman::sync::Context {
+            program: converter_program(),
+            limits: dutchman::worker::Limits {
+                timeout: std::time::Duration::from_secs(u64::MAX / 4),
+                max_memory: None,
+                design: Some(dutchman::worker::DEFAULT_DESIGN_LIMIT),
+            },
+            no_verify: options.no_verify,
+            solidcraft: options.solidcraft.clone(),
+        };
+        spawn_with_settings(move || {
+            let send = |message: Message| {
+                let _ = messages.send(message);
+                ctx.request_repaint();
+            };
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let jobs = entries
+                    .iter()
+                    .map(|entry| Job {
+                        requested: None,
+                        project_files: None,
+                        fallback: None,
+                        input: entry.source.clone(),
+                        output: entry.output.clone(),
+                        replace: true,
+                        search: dutchman::PartSearch::default(),
+                    })
+                    .collect();
+                send(Message::Planned {
+                    problems: Vec::new(),
+                    jobs,
+                });
+                for (index, entry) in entries.iter().enumerate() {
+                    if flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    send(Message::Progress(Event::Started(index)));
+                    let result = dutchman::sync::update(entry, &context, Some(&flag), &|event| {
+                        send(Message::Progress(Event::Progress(index, event)));
+                    });
+                    let report = match result {
+                        Ok(report) => report,
+                        Err((_, Some(report)))
+                            if report.get("ok").and_then(Value::as_bool) == Some(false) =>
+                        {
+                            report
+                        }
+                        Err((message, _)) => dutchman::json::failure(
+                            dutchman::json::CONVERT,
+                            dutchman::json::input(&entry.source),
+                            &message,
+                        ),
+                    };
+                    save_report(&entry.output, &report, &send);
+                    send(sized(&entry.source));
+                    send(Message::Progress(Event::Finished(index, report)));
+                }
+            }));
+            send(Message::Done);
+        });
+        Run { stop }
+    }
+
     /// Starts no further file and terminates the isolated converters and their children.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
+}
+
+/// Looks at the designs with link records under `folder` without blocking a frame: reading a
+/// large source to compare it can take a while.
+pub fn scan_sync(folder: PathBuf, messages: Sender<Message>, ctx: egui::Context) {
+    if !dutchman::features::Settings::load().sync {
+        return;
+    }
+    spawn_with_settings(move || {
+        let entries = dutchman::sync::scan(&folder);
+        let _ = messages.send(Message::SyncScanned { folder, entries });
+        ctx.request_repaint();
+    });
 }
 
 /// Plans folders and estimates their files without blocking a frame.
@@ -284,7 +385,7 @@ pub fn estimates(
     messages: Sender<Message>,
     ctx: egui::Context,
 ) {
-    std::thread::spawn(move || {
+    spawn_with_settings(move || {
         let plan = batch::plan(&inputs, std::path::Path::new(""));
         let _ = messages.send(Message::ProjectSummary {
             generation,
@@ -319,27 +420,14 @@ pub fn estimates(
 
 /// Opens a file dialog in the background and sends what was picked.
 pub fn pick(kind: Pick, messages: Sender<Message>, ctx: egui::Context) {
-    std::thread::spawn(move || {
+    spawn_with_settings(move || {
         let dialog = rfd::AsyncFileDialog::new();
         let paths: Vec<PathBuf> = pollster::block_on(async {
             match kind {
                 Pick::Files => dialog
                     .set_title("Add designs")
-                    .add_filter(
-                        "CAD designs",
-                        &[
-                            "f3d", "f3z", "ipt", "iam", "sldprt", "sldasm", "FCStd", "fcstd",
-                            "CATPart", "catpart", "prt", "pvz", "3dm", "sat", "sab", "smt", "smb",
-                            "step", "stp", "igs", "iges", "zip", "idw", "slddrw", "f2d", "dft",
-                            "dwg", "dxf",
-                        ],
-                    )
-                    .add_filter(
-                        "Drawings",
-                        &[
-                            "idw", "slddrw", "f2d", "dft", "dwg", "dxf", "FCStd", "fcstd",
-                        ],
-                    )
+                    .add_filter("CAD designs", &crate::file_filters::cad_designs())
+                    .add_filter("Drawings", &crate::file_filters::drawings())
                     .add_filter("Fusion tool libraries", &["tools", "json"])
                     .pick_files()
                     .await
@@ -383,7 +471,13 @@ pub fn pick(kind: Pick, messages: Sender<Message>, ctx: egui::Context) {
                     .collect(),
                 Pick::SearchFile(_) => dialog
                     .set_title("Find a missing part file")
-                    .add_filter("Inventor parts and assemblies", &["ipt", "iam"])
+                    .add_filter(
+                        "Inventor parts and assemblies",
+                        &crate::file_filters::extensions([
+                            dutchman_core::Format::InventorPart,
+                            dutchman_core::Format::InventorAssembly,
+                        ]),
+                    )
                     .pick_file()
                     .await
                     .into_iter()
@@ -485,7 +579,7 @@ pub fn download_links(
     messages: Sender<Message>,
     ctx: egui::Context,
 ) {
-    std::thread::spawn(move || {
+    spawn_with_settings(move || {
         let results = links
             .iter()
             .map(|input| {
@@ -493,6 +587,37 @@ pub fn download_links(
             })
             .collect();
         let _ = messages.send(Message::Downloaded(results));
+        ctx.request_repaint();
+    });
+}
+
+// In-process acceptance workers inherit the caller's scoped rollout setting.
+fn spawn_with_settings(run: impl FnOnce() + Send + 'static) {
+    #[cfg(any(test, feature = "test-support"))]
+    let settings = dutchman::features::Settings::load();
+    std::thread::spawn(move || {
+        #[cfg(any(test, feature = "test-support"))]
+        dutchman::features::with_test_settings(settings, run);
+        #[cfg(not(any(test, feature = "test-support")))]
+        run();
+    });
+}
+
+/// Scans all listed output folders before an explicit Update all.
+pub fn scan_sync_updates(folders: Vec<PathBuf>, messages: Sender<Message>, ctx: egui::Context) {
+    if !dutchman::features::Settings::load().sync {
+        return;
+    }
+    spawn_with_settings(move || {
+        let mut seen = std::collections::BTreeSet::new();
+        let entries = folders
+            .iter()
+            .flat_map(|f| dutchman::sync::scan(f))
+            .filter(|e| {
+                e.status == dutchman::sync::ScanStatus::Changed && seen.insert(e.record.clone())
+            })
+            .collect();
+        let _ = messages.send(Message::SyncUpdateAll(entries));
         ctx.request_repaint();
     });
 }

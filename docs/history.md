@@ -648,3 +648,9 @@ existing profile-plane move (#1121) and all writer checks. No refusal is removed
 
 SolidCraft 0.52.0 saves design format 75 and drawing format 12. It opens earlier
 designs; Dutchman keeps its format 23 representation and existing writer checks.
+
+Symmetric and two-sided extrude drafts require SolidCraft 0.52 or newer.
+Symmetric distance is total thickness; two-sided drafts remain independent.
+Older targets keep the original geometry and report that draft on a symmetric
+or two-sided extrude is not supported yet. Same-side drafted extents and inner
+wires tapering like the outer wire remain unsupported.
