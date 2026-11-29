@@ -1,5 +1,5 @@
 ### Desktop app
 
-- Install Fusion Bulk Export 0.4.3, including its manifest id for the Fusion add-in store.
-- Offer updates to the tested Fusion exporter in Settings > Updates.
+- Install the latest compatible Fusion exporter after checking its published checksum; keep 0.4.3 as an offline fallback.
+- Show installed and latest compatible exporter versions in Settings > Updates.
 - Keep macOS Show in folder on `open -R`, with command regression coverage.

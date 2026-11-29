@@ -751,7 +751,17 @@ impl Updater {
             self.settings = true;
         }
     }
-    /// `top` is the bottom edge of the header, so the update window opens below its controls.
+    /// Supplies a synthetic exporter choice for UI evidence.
+    #[doc(hidden)]
+    #[cfg(feature = "test-support")]
+    pub fn preview_fusion(&mut self, release: crate::fusion_export::install::Release) {
+        self.fusion.preview(
+            Some("0.4.3"),
+            crate::fusion_export::installer::Install::Idle,
+        );
+        self.fusion.set_release(release);
+    }
+
     #[cfg(feature = "test-support")]
     pub fn preview_module(&mut self, state: u8) {
         self.electronics.preview(state);

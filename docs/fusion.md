@@ -92,9 +92,9 @@ It runs only in Fusion, so the entry appears on Windows and macOS.
    counts the add-in as running while that file was updated in the last minute. A stale file with
    Fusion's process still alive shows "Fusion is busy" and keeps waiting (Fusion can take
    minutes over one large design); a stale file with the process gone means Fusion closed.
-2. If it is not found, choose **Install the Fusion exporter**. Dutchman downloads one pinned
-   release (Fusion Bulk Export 0.4.3, which includes the add-in store manifest id and records
-   each design's up axis in the export manifest), checks its SHA-256 before writing anything, and puts it in Fusion's Add-Ins folder
+2. If it is not found, choose **Install the Fusion exporter**. Dutchman downloads the latest compatible
+   stable release (protocol 1, excluding versions marked as known bad by Dutchman), checks its
+   published SHA-256 before writing anything, and puts it in Fusion's Add-Ins folder
    (macOS: `~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/AddIns`; Windows:
    `%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns`). An older `FusionBulkExport` folder is
    never deleted: it is renamed to `FusionBulkExport.previous-<version>` (the two newest of those
@@ -102,7 +102,8 @@ It runs only in Fusion, so the entry appears on Windows and macOS.
    **Repair**. A `FusionBulkExport` folder the installer did not make, such as a development
    copy, is not touched; Dutchman says so and offers to install the release and keep your folder
    beside it. It never installs while the exporter is exporting, and never puts an older version
-   over a newer one.
+   over a newer one. Release checks are cached in Dutchman's cache folder for 24 hours.
+   A failed check or no compatible release falls back to the built-in 0.4.3 release and checksum.
    Settings > Updates also shows the installed exporter version and offers **Update to v0.4.3**
    when the installed version is older than Dutchman's pin. Restart the add-in after updating.
 3. Switch it on once in Fusion. No program can do this for you: press Shift+S (Utilities,

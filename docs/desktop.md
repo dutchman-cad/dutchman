@@ -674,10 +674,11 @@ search order: beside Dutchman, the per-user modules folder, then PATH. This text
 ### Fusion exporter updates
 
 On Windows and macOS, Settings > Updates shows **Fusion exporter: vX.Y.Z installed**.
-When Dutchman's tested pin is newer, **Update to v0.4.3** uses the same checksum-verified
+Settings also shows the latest compatible version. **Update to vX.Y.Z** uses the same checksum-verified
 installer as Export from Fusion. An active export prevents replacement; failures appear
-in Settings. After updating, restart the add-in in Fusion. This installs Dutchman's
-pinned release, rather than an untested newer release.
+in Settings. After updating, restart the add-in in Fusion. Dutchman checks releases at most once per day and selects the newest stable release supporting
+protocol 1, excluding versions marked as known bad by Dutchman. If none is compatible or the check fails, it uses the
+built-in 0.4.3 release and checksum.
 
 Convert remains available after a batch so you can repeat a run, including replacing
 outputs as described under Project inputs. On macOS, Show in folder uses `open -R` to

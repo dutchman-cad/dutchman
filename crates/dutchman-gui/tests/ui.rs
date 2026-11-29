@@ -8105,3 +8105,82 @@ fn nested_assembly_progress_card() {
         }
     }
 }
+
+/// Synthetic feed only; the two views currently retain English in de-DE (see translations.md).
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn fusion_latest_screenshots() {
+    let shots = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&shots).unwrap();
+    let shots = std::fs::canonicalize(shots).unwrap();
+    if std::env::var_os("DUTCHMAN_FUSION_SHOT_CHILD").is_none() {
+        std::fs::create_dir_all("/tmp/demo").unwrap();
+        for locale in ["en-US", "de-DE"] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "fusion_latest_screenshots"])
+                .env("DUTCHMAN_FUSION_SHOT_CHILD", locale)
+                .env("DUTCHMAN_GUI_SCREENSHOTS", &shots)
+                .env("HOME", "/tmp/demo")
+                .env("LANG", locale)
+                .env("XDG_CONFIG_HOME", "/tmp/demo/config")
+                .env("XDG_CACHE_HOME", "/tmp/demo/cache")
+                .env("XDG_STATE_HOME", "/tmp/demo/state")
+                .current_dir("/tmp/demo")
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        return;
+    }
+    let locale = std::env::var("DUTCHMAN_FUSION_SHOT_CHILD").unwrap();
+    let release = dutchman_gui::fusion_export::install::latest_compatible(
+        &|url| {
+            let value = if url.ends_with("/releases") {
+                serde_json::json!([{"draft":false,"prerelease":false,"assets":[{
+                    "name":"FusionBulkExport-release.json",
+                    "browser_download_url":"https://github.com/cad-lifeboat/fusion-bulk-export/releases/download/v0.4.4/FusionBulkExport-release.json"
+                }]}])
+            } else {
+                serde_json::json!({"version":"0.4.4","protocol":1,"sha256":"a".repeat(64),
+                "zip_url":"https://github.com/cad-lifeboat/fusion-bulk-export/releases/download/v0.4.4/FusionBulkExport-0.4.4.zip"})
+            };
+            Ok(serde_json::to_vec(&value).unwrap())
+        },
+        &[],
+    );
+    assert_eq!(release.version, "0.4.4");
+    let mut index = String::new();
+    for settings in [false, true] {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| test_app(cc));
+        h.ctx.set_theme(ThemePreference::Light);
+        h.state_mut().preview_solidcraft(Some("0.50.0"));
+        if settings {
+            h.state_mut().updater.preview_fusion(release.clone());
+            h.get_by_label("Settings").click();
+        } else {
+            h.state_mut().preview_fusion(
+                true,
+                dutchman_gui::fusion_export::agent::Presence::Absent,
+                None,
+                dutchman_gui::fusion_export::installer::Install::Idle,
+            );
+            h.state_mut().preview_fusion_release(release.clone());
+        }
+        h.run_steps(8);
+        shot(
+            &mut h,
+            &shots,
+            &mut index,
+            &format!(
+                "fusion-latest-{}-{locale}",
+                if settings { "settings" } else { "install" }
+            ),
+            "day",
+            "Synthetic 0.4.4 release; no Fusion account.",
+        );
+    }
+    std::fs::write(shots.join(format!("index-{locale}.md")), index).unwrap();
+}

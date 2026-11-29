@@ -737,6 +737,11 @@ impl App {
             .preview_install(offered, presence, installed, step);
     }
 
+    #[doc(hidden)]
+    pub fn preview_fusion_release(&mut self, release: crate::fusion_export::install::Release) {
+        self.fusion_export.installer_mut().set_release(release);
+    }
+
     /// Supplies a saved account for UI previews without contacting Onshape.
     #[doc(hidden)]
     pub fn preview_onshape(&mut self, user: Option<&str>) {
