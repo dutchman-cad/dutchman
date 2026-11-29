@@ -2262,3 +2262,8 @@ the available list is empty.
 Circuit board results say **Converted** in green and describe the layers and part count listed by the electronics module. They do not offer **Add matching STEP** or a feature-history warning.
 
 Successful board reports may include `board_summary`, a plain description of the board, overlay kinds and component count listed in the module manifest (excluding the board substrate).
+
+When checkpoint replay locates a partial-history difference, the existing
+`history/body-mismatch` loss and feature reason say
+`body differs from the source after this feature`, followed by the measured difference.
+Earlier edits remain only when their source checkpoints pass the existing comparison.

@@ -22668,3 +22668,104 @@ fn a_tilted_coil_profile_is_moved_with_a_note_and_an_axial_one_is_untouched() {
     let coil = features.iter().find(|f| f["type"] == "coil").unwrap();
     assert_eq!(coil["sketch"], features[0]["id"]);
 }
+
+#[test]
+fn checkpoint_backoff_keeps_three_edits_before_the_fourth_difference() {
+    for checkpoints in [true, false] {
+        for diverges in [true, false] {
+            let mut model = partial_history_model();
+            let mut wire = serde_json::to_value(&model.ir).unwrap();
+            let template = feature_row(&mut wire, "f3d:model:feature#4").clone();
+            let rows = wire["model"]["features"].as_array_mut().unwrap();
+            rows.retain(|row| row["id"] != "f3d:model:feature#5");
+            for n in 0..4 {
+                let mut row = template.clone();
+                row["id"] = json!(format!("f3d:model:feature#{}", 20 + n));
+                row["ordinal"] = json!(n + 1);
+                row["name"] = json!(format!("Checkpoint edit {}", n + 1));
+                if checkpoints {
+                    row["source_properties"] = json!({
+                        "body_centers": if diverges && n == 3 { "1:5,5,12" } else { "1:5,5,5" },
+                        "body_centers_exact": "1"
+                    });
+                }
+                rows.push(row);
+            }
+            rows.retain(|row| row["id"] != "f3d:model:feature#4");
+            for row in rows.iter_mut() {
+                if row["id"] == "f3d:model:feature#2" || row["id"] == "f3d:model:feature#3" {
+                    row["ordinal"] = json!(row["ordinal"].as_u64().unwrap() + 5);
+                }
+            }
+            model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+            let writer = SolidCraftWriter::new()
+                .evaluator(std::sync::Arc::new(RecordedEvaluator::default()));
+            let (document, report) = convert(&model, &writer);
+            let edits = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| f["type"] == "extrude")
+                .count();
+            assert_eq!(
+                edits,
+                if checkpoints && diverges { 3 } else { 4 },
+                "{report:?}"
+            );
+            if checkpoints && diverges {
+                assert!(
+                    history_line(&report)
+                        .contains("body differs from the source after this feature"),
+                    "{report:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn checkpoint_backoff_still_rejects_a_prefix_inside_the_final_shape() {
+    let model = input_blend("fillet", json!({"kind": "constant", "radius": 1.0}), false);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let rows = wire["model"]["features"].as_array_mut().unwrap();
+    let mut cut = rows[1].clone();
+    rows[1]["source_properties"] = json!({"body_centers": "1:2,2,2", "body_centers_exact": "1"});
+    cut["id"] = json!("f3d:model:feature#4");
+    cut["ordinal"] = json!(2);
+    cut["name"] = json!("Differing cut");
+    cut["definition"]["value"]["value"]["op"] = json!("cut");
+    cut["source_properties"] = json!({"body_centers": "1:2,2,12", "body_centers_exact": "1"});
+    rows[2]["ordinal"] = json!(3);
+    rows.push(cut);
+    let model = Model {
+        ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+        ..model
+    };
+    let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(PrefixEvaluator {
+        source: 10.0,
+        kept: 4.0,
+    }));
+    let (document, report) = convert(&model, &writer);
+    // Both losses prove that checkpoint shortening happened before the final guard.
+    assert!(
+        report.losses().iter().any(|l| l
+            .detail
+            .contains("body differs from the source after this feature")),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|l| l.detail.contains("inside the source's final shape")),
+        "{report:?}"
+    );
+    assert!(
+        !document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "extrude"),
+        "{document}"
+    );
+}

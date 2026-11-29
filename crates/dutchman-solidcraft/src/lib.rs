@@ -964,6 +964,7 @@ impl SolidCraftWriter {
                 Some(dutchman_core::progress_words::prefix_limit()),
             )
         });
+        let mut checkpoint_verified = false;
         for _ in 0..64 {
             let Ok(history) = &mapping.result else { break };
             let summary = partial_summary(history);
@@ -1008,6 +1009,26 @@ impl SolidCraftWriter {
                     };
                     if !confirmed && unconfirmed_stop(mapping) {
                         continue;
+                    }
+                    let Ok(history) = &mapping.result else { break };
+                    if !checkpoint_verified && (differs.is_some() || conflict.is_some()) {
+                        let budget = self.timeout.saturating_sub(started.elapsed());
+                        if let Some(stop) =
+                            self.checkpoint_stop(model, history, step, cli.as_ref(), budget)
+                        {
+                            checkpoint_verified = true;
+                            let Some((source, reason)) = stop else {
+                                continue;
+                            };
+                            report.push_coded(
+                                Severity::Degraded,
+                                model.name.as_str(),
+                                "history/body-mismatch",
+                                &reason,
+                            );
+                            history::shorten(mapping, source, reason);
+                            continue;
+                        }
                     }
                     if let Some(why) = differs {
                         report.push_coded(
@@ -1057,6 +1078,66 @@ impl SolidCraftWriter {
             mapping.result = Err("retained history exceeded the replay repair limit".to_owned());
         }
         Ok(Check::Flattened("no replayable prefix remains".to_owned()))
+    }
+
+    /// Walk source checkpoints in order; never keep an edit across a missing or
+    /// unverified checkpoint. The ordinary endpoint comparison uses this same comparator.
+    /// Outer None means no usable checkpoints; inner None means every edit passed.
+    fn checkpoint_stop(
+        &self,
+        model: &Model,
+        history: &history::History,
+        step: &str,
+        cli: &(impl SolidCraftEvaluator + ?Sized),
+        budget: Duration,
+    ) -> Option<Option<(usize, String)>> {
+        if history.stored_bodies.is_empty() {
+            return None;
+        }
+        let started = dutchman_core::time::Instant::now();
+        for feature in &history.features {
+            if feature.get("type").and_then(Value::as_str) == Some("sketch") {
+                continue;
+            }
+            let id = feature.get("id")?.as_u64()?;
+            let source = *history.sources.get(&id)?;
+            let unverified = || {
+                (
+                    source,
+                    "source checkpoint could not be verified after this feature".to_owned(),
+                )
+            };
+            let Some(stored) = history.stored_bodies.get(&id) else {
+                return Some(Some(unverified()));
+            };
+            let Some(remaining) = budget.checked_sub(started.elapsed()) else {
+                return Some(Some(unverified()));
+            };
+            if self.memory_refusal().is_some() {
+                return Some(Some(unverified()));
+            }
+            let prefix = through_last(history, &[id]);
+            let design = self
+                .history_design(
+                    model,
+                    prefix.as_ref().unwrap_or(history),
+                    step,
+                    Live::History,
+                    false,
+                )
+                .ok()?;
+            let (outcome, bodies) = verify::replay(cli, remaining, &design);
+            if !matches!(outcome, verify::Outcome::Matches) || bodies.is_none() {
+                return Some(Some(unverified()));
+            }
+            if let Some(why) = verify::bodies_differ(Some(stored), bodies.as_deref()) {
+                return Some(Some((
+                    source,
+                    format!("body differs from the source after this feature: {why}"),
+                )));
+            }
+        }
+        Some(None)
     }
 
     /// Why the replay of the retained `history` cannot be the state before the source features

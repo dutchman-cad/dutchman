@@ -456,8 +456,13 @@ may differ in volume by both their areas times that chord, and never less than 1
 volume is allowed; areas must agree within 1e-3. A mismatch retains the editable
 timeline, then a Remove of its bodies and the original final shape as one Import
 (`partial_history`, verification `partial`). A replay error that identifies a feature shortens the prefix before that
-feature; a final volume or area difference alone cannot identify a bad step, so the
-mapped timeline stays available for correction. Retained features are replayed
+feature. When a retained prefix fails its body comparison and source checkpoints exist,
+replay checkpoints in order with the existing stored-body comparator. Keep the verified
+prefix and stop before the first differing feature, with “body differs from the source
+after this feature”. Missing checkpoints or an unverified replay stop conservatively.
+The shortened prefix still passes the final-shape guard: matching stored centers alone
+cannot prove that the correct sketch region was chosen. Without checkpoints, retain
+the existing geometry-difference fallback. Retained features are replayed
 separately from the original, without claiming that the unfinished result matches the
 source. If no editable prefix remains, the design falls back to the import with
 reference sketches. When no CLI is found (`--solidcraft PATH`, else `$SOLIDCRAFT_CLI`,
