@@ -708,3 +708,14 @@ verification reference. Writers consume neutral references without reading REST 
 against SolidCraft's `craft:plugin` importer interface (no WASI). Its single ABI adapter
 streams host file capabilities into `dutchman_core::source`, then uses the normal SolidCraft
 writer. See [plugin architecture, contract and sandbox constraints](plugin.md).
+
+## Internal Sync rollout
+
+Sync is being landed in small slices. The single rollout reader is
+`dutchman::features::Settings::load()`: `sync` is false unless
+`DUTCHMAN_FEATURE_SYNC=1`. Keep this internal setting out of visible settings
+and help until acceptance. With it off, conversion neither snapshots sources
+for Sync nor writes link records or adds link report fields. With it on, the
+shared conversion path records source identity before conversion; isolated
+workers suppress their own records so the parent records the original input.
+See `SYNC-LANDING.md` for the sequence and acceptance requirements.
