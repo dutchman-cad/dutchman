@@ -190,3 +190,4 @@ pub mod sync_helper;
 
 #[doc(hidden)]
 pub mod updates;
+mod file_filters;

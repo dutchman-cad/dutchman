@@ -71,6 +71,8 @@ pub struct Info {
     pub interface: u64,
     /// Every extension the module reads, lowercase, without the dot.
     pub extensions: Vec<String>,
+    /// Advertised suffix spelling, for case-sensitive file dialogs.
+    pub advertised_extensions: Vec<String>,
     pub read_options: Option<Value>,
 }
 
@@ -188,20 +190,25 @@ fn ask_info(program: &Path, limits: &Limits) -> Result<Info, String> {
         .unwrap_or("unknown")
         .to_owned();
     let interface = value.get("interface").and_then(Value::as_u64).unwrap_or(0);
-    let extensions = value
+    let advertised_extensions: Vec<String> = value
         .get("extensions")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .map(|ext| ext.trim_start_matches('.').to_ascii_lowercase())
+        .map(|ext| ext.trim_start_matches('.').to_owned())
         .filter(|ext| !ext.is_empty())
+        .collect();
+    let extensions = advertised_extensions
+        .iter()
+        .map(|ext| ext.to_ascii_lowercase())
         .collect();
     Ok(Info {
         name,
         version,
         interface,
         extensions,
+        advertised_extensions,
         read_options: value.get("read_options").cloned(),
     })
 }
@@ -1346,7 +1353,10 @@ cat "$out/manifest.json""#
         write("#!/bin/sh\nexit 4\n");
         assert!(info(&program, &limits).is_err());
         write("#!/bin/sh\necho '{\"version\":\"1.0.0\",\"interface\":1,\"extensions\":[\"PcbDoc\"]}'\n");
-        assert_eq!(info(&program, &limits).unwrap().version, "1.0.0");
+        let advertised = info(&program, &limits).unwrap();
+        assert_eq!(advertised.version, "1.0.0");
+        assert_eq!(advertised.extensions, ["pcbdoc"]);
+        assert_eq!(advertised.advertised_extensions, ["PcbDoc"]);
         // Same size, a new modification time and new answer.
         let later = std::time::SystemTime::now() + Duration::from_secs(5);
         write("#!/bin/sh\necho '{\"version\":\"2.0.0\",\"interface\":1,\"extensions\":[\"PcbDoc\"]}'\n");
