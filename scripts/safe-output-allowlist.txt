@@ -36,3 +36,4 @@ crates/dutchman-gui/src/fusion_export/job.rs	5	Fusion exporter job folder Dutchm
 crates/dutchman-gui/src/fusion_export/mod.rs	1	Fusion export inventory folder Dutchman owns (clears its own stale inventory.json)
 crates/dutchman/src/sync_state.rs	1	the Sync settings file Dutchman owns, written atomically (temp file renamed over it)
 crates/dutchman-gui/src/sync_helper/engine.rs	2	atomic failure reports and cleanup in Dutchman-owned sync-reports beside shared state, never in the design folder
+crates/dutchman-gui/src/updates/cache.rs	1	the combined update cache Dutchman owns (validated feed bodies and ETags), written atomically

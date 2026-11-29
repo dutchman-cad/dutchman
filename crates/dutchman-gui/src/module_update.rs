@@ -10,14 +10,14 @@ const RELEASES: &str = "https://github.com/dutchman-cad/dutchman-electronics/rel
 const LIMIT: u64 = 256 << 20;
 
 #[derive(Clone, Debug, Deserialize)]
-struct Asset {
-    file: String,
-    sha256: String,
+pub(crate) struct Asset {
+    pub(crate) file: String,
+    pub(crate) sha256: String,
 }
 #[derive(Clone, Deserialize)]
-struct Manifest {
+pub(crate) struct Manifest {
     name: String,
-    version: String,
+    pub(crate) version: String,
     interface: u64,
     assets: BTreeMap<String, Asset>,
 }
@@ -45,7 +45,7 @@ fn target(os: &str, arch: &str, env: &str) -> Option<&'static str> {
         _ => None,
     }
 }
-fn platform() -> Option<&'static str> {
+pub(crate) fn platform() -> Option<&'static str> {
     let env = if cfg!(target_env = "gnu") {
         "gnu"
     } else if cfg!(target_env = "msvc") {
@@ -56,7 +56,7 @@ fn platform() -> Option<&'static str> {
     target(std::env::consts::OS, std::env::consts::ARCH, env)
 }
 impl Manifest {
-    fn newer(&self, current: &str) -> Result<bool, String> {
+    pub(crate) fn newer(&self, current: &str) -> Result<bool, String> {
         if self.name != "dutchman-electronics" || self.interface != dutchman_core::module::INTERFACE
         {
             return Err("This module update needs another version of Dutchman.".into());
@@ -74,7 +74,7 @@ impl Manifest {
                 )
                 .ok_or("The installed module version is not supported yet.")?)
     }
-    fn asset(&self, target: &str) -> Result<&Asset, String> {
+    pub(crate) fn asset(&self, target: &str) -> Result<&Asset, String> {
         let a = self
             .assets
             .get(target)
