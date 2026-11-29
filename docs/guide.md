@@ -444,6 +444,10 @@ Dutchman can find`, and the rest of the assembly still converts.
 The first part of a subject such as `f3d/material.not-transferred` is a stable code from
 cadmpeg; in `--json` it is the `code` field, which scripts can match on.
 
+Sketch length dimensions keep a named parameter only when its value in millimetres agrees
+with the solved sketch. A disagreement keeps the measured literal and adds an informational
+note naming the parameter and both values.
+
 Sketch dimensions keep parameter expressions when their operands map, including
 point-to-line distances and parallel-line spacing. A loss saying a historical thread face
 has no input surface geometry means the thread annotation could not be placed safely;
