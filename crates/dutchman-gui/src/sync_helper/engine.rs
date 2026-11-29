@@ -821,7 +821,7 @@ pub mod tests {
             std::fs::read_dir(report.parent().unwrap()).unwrap().count(),
             1
         );
-        event.status = Status::Updated;
+        event.status = Status::Unchanged;
         event.report = None;
         publish(&file, &output, &event).unwrap();
         assert!(!report.exists());

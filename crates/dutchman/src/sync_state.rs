@@ -54,6 +54,9 @@ pub struct Folder {
 /// What the state file holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
+    /// Shared appearance: system, light, or dark.
+    #[serde(default)]
+    pub theme: String,
     #[serde(default = "schema")]
     pub schema: String,
     #[serde(default)]
@@ -77,6 +80,7 @@ fn schema() -> String {
 impl Default for State {
     fn default() -> Self {
         Self {
+            theme: String::new(),
             schema: schema(),
             folders: Vec::new(),
             paused: false,
@@ -296,6 +300,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("nested").join(FILE_NAME);
         let state = State {
+            theme: "light".to_owned(),
             schema: SCHEMA.to_owned(),
             folders: vec![Folder {
                 output: PathBuf::from("/out"),

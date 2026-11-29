@@ -2256,3 +2256,7 @@ helper design status. The event message and desktop status read
 They are never fetched or converted by Sync. Link records gain nullable
 `source.url`, the original Onshape fetch URL when saved metadata is available.
 It contains no credentials; fetching again uses the normal estimate and approval flow.
+
+Sync's shared state includes `theme` (`light`, `dark`, or `system`; absent means
+System). Link records accept a SolidCraft minor (`X.Y`, meaning `X.Y.0`) as well
+as a full release; newly written records retain the full target release.

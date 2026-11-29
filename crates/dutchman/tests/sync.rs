@@ -436,12 +436,17 @@ fn watching_converts_a_saved_source_once_it_settles() {
     );
 
     // A save that cannot be converted is reported once, and the design stays.
+    let restored = std::fs::read(&input).unwrap();
     let design = std::fs::read(&output).unwrap();
     std::fs::write(&input, [0xffu8; 512]).unwrap();
     let third = next(120);
     assert_eq!(third["event"], "failed", "{third}");
     assert_eq!(std::fs::read(&output).unwrap(), design);
     assert!(lines.recv_timeout(Duration::from_secs(4)).is_err());
+
+    std::fs::write(&input, &restored).unwrap();
+    let recovered = next(120);
+    assert_eq!(recovered["event"], "unchanged", "{recovered}");
 
     child.kill().unwrap();
     child.wait().unwrap();
@@ -589,4 +594,34 @@ fn onshape_is_skipped_even_when_the_snapshot_is_missing() {
     child.wait().unwrap();
     assert_eq!(std::fs::read(&output).unwrap(), before);
     assert_eq!(read_record(&record), value);
+}
+
+#[test]
+fn default_and_explicit_targets_survive_sync() {
+    for version in [None, Some("0.44.1")] {
+        let (dir, input, output) = converted();
+        let mut args = vec!["convert", "--no-verify"];
+        if let Some(version) = version {
+            args.extend(["--solidcraft-version", version]);
+        }
+        args.extend([input.to_str().unwrap(), output.to_str().unwrap()]);
+        assert!(dutchman(&args).status.success());
+        let record_path = dutchman::link::path_for(&output);
+        let target = read_record(&record_path)["options"]["solidcraft_version"].clone();
+        // Older records saved the display minor for the default target.
+        if version.is_none() {
+            let mut record = read_record(&record_path);
+            let full = target.as_str().unwrap();
+            record["options"]["solidcraft_version"] = full.rsplit_once('.').unwrap().0.into();
+            std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        }
+        resave(&fixture("generated_unit_cube.f3d"), &input);
+        let result = sync(&dir, &[]);
+        assert!(result.status.success(), "{}", text(&result));
+        assert!(text(&result).contains("updated"), "{}", text(&result));
+        assert_eq!(
+            read_record(&record_path)["options"]["solidcraft_version"],
+            target
+        );
+    }
 }

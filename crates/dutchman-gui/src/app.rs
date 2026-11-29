@@ -73,6 +73,7 @@ fn launch_sync() -> Result<(), String> {
 /// The "Changed since last convert" list of the output folder.
 #[derive(Default)]
 struct SyncList {
+    shared: Option<dutchman::sync_state::State>,
     /// The folder the list is about.
     folder: Option<PathBuf>,
     /// Its designs that have a link record.
@@ -83,6 +84,15 @@ struct SyncList {
     wanted: bool,
     /// Whether the folder is kept up to date, as the state file says.
     keep: bool,
+}
+
+impl SyncList {
+    fn observe_shared(&mut self, state: dutchman::sync_state::State) {
+        if self.shared.as_ref() != Some(&state) {
+            self.shared = Some(state);
+            self.wanted = true;
+        }
+    }
 }
 
 /// One file of a run.
@@ -704,7 +714,16 @@ impl App {
             keep_switch: std::env::current_exe().ok().is_some_and(|app| {
                 sync_helper_installed(&app, std::env::var_os("PATH").as_deref())
             }),
-            sync_state_path: dutchman::sync_state::default_path().ok(),
+            sync_state_path: {
+                #[cfg(any(test, feature = "test-support"))]
+                {
+                    None
+                }
+                #[cfg(not(any(test, feature = "test-support")))]
+                {
+                    dutchman::sync_state::default_path().ok()
+                }
+            },
             sync_launch: launch_sync,
         }
     }
@@ -2746,6 +2765,7 @@ impl App {
                 for (preference, name) in themes {
                     if ui.selectable_label(current == preference, name).clicked() {
                         ui.ctx().set_theme(preference);
+                        theme::save_shared(preference);
                         ui.close();
                     }
                 }
@@ -2756,6 +2776,7 @@ impl App {
                     .min_size(egui::vec2(0.0, theme::HEADER_HEIGHT));
                 if ui.add(choice).clicked() {
                     ui.ctx().set_theme(preference);
+                    theme::save_shared(preference);
                 }
             }
         }
@@ -3646,11 +3667,26 @@ impl App {
         }
         // Schedule a frame even while idle so helper Quit is reflected within a second.
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
-        self.sync.keep = match (&self.out_dir, &self.sync_state_path) {
-            (Some(dir), Some(path)) => dutchman::sync_state::read_from(path).is_enabled(dir),
-            _ => false,
-        };
-        if !self.sync.wanted || self.running() {
+        if let Some(path) = &self.sync_state_path {
+            let state = dutchman::sync_state::read_from(path);
+            // An unchanged publication must not undo an explicit local choice.
+            let changed = self
+                .sync
+                .shared
+                .as_ref()
+                .is_some_and(|old| old.theme != state.theme);
+            let initial_system = self.sync.shared.is_none()
+                && ctx.options(|options| options.theme_preference) == egui::ThemePreference::System;
+            if changed || initial_system {
+                theme::apply_shared(ctx, &state);
+            }
+            self.sync.keep = self
+                .out_dir
+                .as_ref()
+                .is_some_and(|dir| state.is_enabled(dir));
+            self.sync.observe_shared(state);
+        }
+        if !self.sync.wanted || self.running() || self.sync.checking {
             return;
         }
         self.sync.wanted = false;
@@ -7017,5 +7053,22 @@ mod sync_activation_tests {
             Ok(())
         })
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod sync_refresh_tests {
+    use super::*;
+    #[test]
+    fn sync_publication_requests_a_new_scan() {
+        let mut list = SyncList::default();
+        let mut state = dutchman::sync_state::State::default();
+        list.observe_shared(state.clone());
+        list.wanted = false;
+        list.observe_shared(state.clone());
+        assert!(!list.wanted);
+        state.add_folder("/demo/Converted".into(), None);
+        list.observe_shared(state);
+        assert!(list.wanted);
     }
 }

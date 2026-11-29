@@ -499,3 +499,33 @@ fn main_panel_control_rows_align_without_overlaps() {
         }
     }
 }
+
+#[test]
+fn shared_theme_changes_preserve_explicit_choices_until_a_new_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sync-state.json");
+    dutchman::sync_state::update_at(&path, |state| state.theme = "dark".into()).unwrap();
+    let mut h = harness(&[1], false);
+    assert!(h.state().sync_state_path.is_none());
+    h.state_mut().show_keep_switch_for_test(path.clone());
+    h.run_steps(8);
+    assert_eq!(
+        h.ctx.options(|o| o.theme_preference),
+        egui::ThemePreference::Light
+    );
+    // Folder publications with the same theme must also preserve the local choice.
+    dutchman::sync_state::update_at(&path, |state| state.paused = true).unwrap();
+    h.run_steps(8);
+    assert_eq!(
+        h.ctx.options(|o| o.theme_preference),
+        egui::ThemePreference::Light
+    );
+    dutchman::sync_state::update_at(&path, |state| state.theme = "light".into()).unwrap();
+    h.run_steps(8);
+    dutchman::sync_state::update_at(&path, |state| state.theme = "dark".into()).unwrap();
+    h.run_steps(8);
+    assert_eq!(
+        h.ctx.options(|o| o.theme_preference),
+        egui::ThemePreference::Dark
+    );
+}
