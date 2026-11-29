@@ -964,8 +964,10 @@ malformed or overflowing counts remain absent and the corresponding check is
 
 `analytic_faces` compares the merged `face_types` counts for `plane`, `cylinder`, `cone` and `sphere`, recording source and
 written count objects and `pass`, `fail` or `not_checked`. Absent kinds in an available
-map count as zero; absent maps or a mesh body are `not_checked`. Thus a body with
-free-form faces still cannot lose cylindrical hole faces silently. A mismatch rejects
+map count as zero; absent maps or a mesh body are `not_checked`. When the source has free-form (`other`) faces, its explicit analytic counts are
+minimums: replay may recognize B-spline surfaces as analytic, but may not lose
+explicit analytic source faces. Otherwise the counts must match exactly. Thus a
+body with free-form faces still cannot lose explicit cylindrical hole faces silently. A mismatch rejects
 the final replay and retains the imported final shape, even when volume and area pass.
 Available counts retain `source` and `written`
 integers. Failures retain compared evidence. Continuous measurements also
@@ -2238,3 +2240,16 @@ sketch contains only points or reference axes is refused with "its sketch featur
 resolved non-construction profile curves; this is not supported yet". The decoder must
 supply the actual profile curves. An empty profile table can still use the complete bound
 sketch when its non-construction curves are decoded; no loop or contour is guessed.
+
+### SolidWorks orientation behavior change
+
+SolidWorks parts and assemblies with no recorded up axis now use the format's Y-up
+convention: SolidCraft output rotates +90 degrees about +X, taking +Y to +Z.
+A recorded source axis takes precedence when available from cadmpeg. Use
+`--keep-axes` (alias `--no-stand-up`), or MCP `no_stand_up: true`, to preserve
+source coordinates; `--stand-up` / MCP `stand_up: true` forces rotation.
+The report uses `up_axis.found: "y"` and `up_axis.origin: "format_convention"`
+for this fallback. This adds an origin value within the existing JSON schema;
+`mode` and `applied` retain their existing meanings. Inventor defaults are unchanged:
+the available fixtures do not establish an up direction.
+`board_bodies`, when present, names the electronics module bodies mode used (`"standard"` or `"file"`). It is omitted for non-board conversions and when the module rejects the selected mode; a report note explains that the module default was used.

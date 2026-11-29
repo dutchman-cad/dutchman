@@ -7644,3 +7644,71 @@ fn module_update_screenshots() {
     }
     std::fs::write(dir.join("index.md"), index).unwrap();
 }
+
+#[test]
+fn part_bodies_control() {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_eframe(|cc| test_app(cc));
+    let work = tempfile::tempdir().unwrap();
+    let board = work.path().join("synthetic.PcbDoc");
+    std::fs::copy(fixture("synthetic_cube.ipt"), &board).unwrap();
+    h.state_mut().add_inputs([board]);
+    h.run_steps(12);
+    h.get_by_label("Advanced").click_accesskit();
+    h.run_steps(8);
+    h.get_by_label("Board part bodies").scroll_to_me();
+    h.run_steps(4);
+    assert!(
+        h.get_by_label("Real STEP models are always kept; missing bodies get standard packages.")
+            .rect()
+            .right()
+            < 680.0
+    );
+    h.get_by_label("Board part bodies").click_accesskit();
+    h.run_steps(4);
+    h.get_by_label("From file").click();
+    h.run_steps(4);
+    assert_eq!(
+        egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label("Board part bodies"))
+            .value()
+            .as_deref(),
+        Some("From file")
+    );
+}
+
+#[test]
+#[ignore = "renders GPU screenshot"]
+fn board_bodies_screenshot() {
+    let dir = PathBuf::from(std::env::var("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    // Like module_update_screenshots, exercise German content: the UI has no translations.
+    for set in ["en", "de"] {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| test_app(cc));
+        let work = tempfile::tempdir().unwrap();
+        let folder = work.path().join(if set == "de" {
+            "Leiterplatten für das Mehrzweck-Fräsgerät, Fassung 2"
+        } else {
+            "Circuit boards"
+        });
+        std::fs::create_dir_all(&folder).unwrap();
+        let board = folder.join(if set == "de" {
+            "Steuerplatine für das Mehrzweck-Fräsgerät, Fassung 2.PcbDoc"
+        } else {
+            "synthetic.PcbDoc"
+        });
+        std::fs::copy(fixture("synthetic_cube.ipt"), &board).unwrap();
+        h.state_mut().add_inputs([board]);
+        h.run_steps(12);
+        h.get_by_label("Advanced").click_accesskit();
+        h.run_steps(8);
+        h.get_by_label("Board part bodies").scroll_to_me();
+        h.run_steps(4);
+        h.render()
+            .unwrap()
+            .save(dir.join(format!("board-bodies-{set}.png")))
+            .unwrap();
+    }
+}

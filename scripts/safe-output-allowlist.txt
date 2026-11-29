@@ -15,7 +15,7 @@ crates/dutchman/src/share_scratch.rs	1	scratch folder Dutchman made
 crates/dutchman/src/watch.rs	6	watch publishes only through its ownership ledger of files it wrote itself (audit: move onto safe_output)
 crates/dutchman/src/worker.rs	1	a private temporary copy of an archive the converter reads
 crates/dutchman-core/src/companion.rs	1	companion staging: exclusive create, never over an edited file
-crates/dutchman-core/src/module.rs	5	module cache Dutchman owns
+crates/dutchman-core/src/module.rs	6	module cache Dutchman owns; fake module programs its tests write
 crates/dutchman-freecad/src/run.rs	1	FreeCAD run scratch folder Dutchman made
 crates/dutchman-gui/src/app.rs	1	a file the user chose in a save dialog (audit)
 crates/dutchman-gui/src/fusion_export/install.rs	5	Fusion exporter install files; the old folder is renamed to .previous-<version>, never deleted, and only marked .previous-* folders this installer made are pruned (audit: move onto safe_output)

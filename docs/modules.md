@@ -33,7 +33,7 @@ Dutchman talks to a module with three commands, each with `--json`:
    for that file. Dutchman runs it for a file whose extension `info` lists, and treats `no` as
    "not a board" with a note. Detection needs the extension as well as the contents, so a board
    renamed to another extension is not read.
-3. `read <file> --out <folder> [--copper all] [--accept-overlay <kind>]... --json` writes a placed-parts package (below) into a temporary
+3. `read <file> --out <folder> [--bodies standard|file] [--copper all] [--accept-overlay <kind>]... --json` writes a placed-parts package (below) into a temporary
    folder and prints the manifest. Dutchman reads the package and deletes the folder.
 
    Dutchman adds `--copper all` only when the person asks for inner copper layers (`--copper all` on the
@@ -163,3 +163,5 @@ The package is treated as untrusted. Dutchman refuses a whole package for a mani
 schema, more than 1,000 models, 100,000 parts or 64 overlays, or any model `file` that is absolute, uses `..`, or
 leaves the folder through a link. A STEP file that is missing, over 1 GiB, or that does not decode is a `Dropped`
 note naming the model, and every part that uses it is left out; the rest converts.
+
+Dutchman explicitly sends `--bodies standard|file` (default `standard`) on each board read so results do not depend on the module version. Standard replaces plain extrusions with realistic packages; file preserves drawn bodies. Both preserve real STEP models and supply missing bodies. Module 0.1.0/0.1.1 accept these values but default to file; 0.1.2 defaults to standard. Optional top-level `read_options` advertises options as objects with `values` arrays and optional `default` values. Dutchman consults known bodies, copper and accept_overlay values and ignores unknown options. When absent, the original bodies, copper and laminate values are accepted. A rejection of `--bodies` retries without that flag and records a note.

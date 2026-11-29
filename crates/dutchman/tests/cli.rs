@@ -4398,7 +4398,11 @@ fn converting_the_same_file_again_replaces_its_own_design() {
     let dir = tempfile::tempdir().unwrap();
     let cube = fixture("synthetic_cube.ipt");
     let design = dir.path().join("cube.sc");
+    let mut previous = Vec::new();
     for _ in 0..3 {
+        if design.exists() {
+            previous.push(std::fs::read(&design).unwrap());
+        }
         let out = dutchman(&["convert", "--no-verify", &cube, design.to_str().unwrap()]);
         assert_eq!(out.status.code(), Some(0));
     }
@@ -4414,4 +4418,25 @@ fn converting_the_same_file_again_replaces_its_own_design() {
         })
         .count();
     assert_eq!(kept, 2, "each replaced design is kept beside the new one");
+    let mut backups: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".replaced-"))
+        .map(|entry| std::fs::read(entry.path()).unwrap())
+        .collect();
+    backups.sort();
+    previous.sort();
+    assert_eq!(
+        backups, previous,
+        "replacement preserves every previous design's bytes"
+    );
+}
+
+#[test]
+fn board_bodies_flag_is_documented() {
+    let output = dutchman(&["convert", "--help"]);
+    assert!(output.status.success());
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(help.contains("--board-bodies <MODE>"), "{help}");
+    assert!(help.contains("standard"), "{help}");
 }

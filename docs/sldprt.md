@@ -118,8 +118,9 @@ See [finding part files](inventor.md#finding-the-part-files) for the shared sear
 The file's root component stays around its placed parts, including when CADIR stores
 those occurrences directly on the file definition. Local sub-assemblies keep their
 component tree. Referenced assembly files are read recursively,
-with cycle protection and a depth limit of 32. Repeated references to the saved active
-configuration share one read across the whole assembly tree, including sibling sub-assemblies.
+with cycle protection and a depth limit of 32. Repeated references to the same document and
+configuration share a selected model across the whole tree, including sibling sub-assemblies.
+Different configurations share one native read of their document.
 Saved display tessellations are released before building that tree; exact geometry and feature
 history are kept.
 
@@ -129,9 +130,14 @@ while mapping those colors, including with the fast preset.
 Parts that cannot be found or read are left out and reported for every affected occurrence;
 the remaining parts still convert. Virtual components without readable geometry are reported.
 
-The part reader supplies its saved active configuration. A reference to that configuration
-uses it; when the requested configuration cannot be confirmed or selected, Dutchman places
-the available active configuration and reports a Degraded loss. Mates are not converted yet.
+Assembly occurrences select their requested configuration when CADIR resolves its body membership.
+Different configurations of the same file become distinct components. Alternate configurations
+use their resolved geometry without editable history, with a plain report note: configuration
+feature states and parameter values are not supported yet by the history writer.
+When membership is unresolved, Dutchman places
+the available active configuration and reports a Degraded loss for each occurrence.
+The note names the requested configuration and, when its identity is known, the saved
+configuration used instead. Multiple active records cannot confirm a configuration. Mates are not converted yet.
 Suppressed components and mirrored placements follow cadmpeg's projection and loss notes:
 Dutchman does not reconstruct components that the reader leaves out. Reader resource limits
 still apply, so an assembly can be refused before any parts are resolved.

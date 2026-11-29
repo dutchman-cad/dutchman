@@ -477,6 +477,7 @@ fn read_studio(
         source_file: path.file_name().map(|s| s.to_string_lossy().into_owned()),
         assembly: None,
         source_step: None,
+        configuration_geometry: Default::default(),
         merge_bodies: false,
     };
     let mut model = if bundle.contains(&step_path) {
