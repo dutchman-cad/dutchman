@@ -171,7 +171,10 @@ Resolved assembly progress adds nullable `job` (design and weighted work counts)
 private, like the existing running-part name. Unknown fields from older workers
 remain absent or null; do not infer completion from designs read.
 Desktop cards show separate job, current assembly, and current feature bars when
-the plan is known. The job bar weights planned source features, falling back to one
+the plan is known. The label separates input files (the footer's unit) from planned
+designs: "Job: file 1 of 1 · design 2 of 5", even with one input file.
+Under the Part bar the step omits the repeated part name, e.g. "Building history: 0 s";
+single-part cards and CLI steps keep their named wording. The job bar weights planned source features, falling back to one
 unit per design; CLI text puts job and assembly counts before the running step.
 
 Sketch point-to-line dimensions and parallel-line spacing retain their parameter expressions;

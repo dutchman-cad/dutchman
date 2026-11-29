@@ -7928,11 +7928,15 @@ fn nested_assembly_progress_card() {
     if std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").is_some()
         && std::env::var_os("DUTCHMAN_PROGRESS_SHOT_CHILD").is_none()
     {
+        let shots = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+        std::fs::create_dir_all(&shots).unwrap();
+        let shots = std::fs::canonicalize(shots).unwrap();
         let demo = PathBuf::from("/tmp/demo");
         std::fs::create_dir_all(&demo).unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "nested_assembly_progress_card"])
             .env("DUTCHMAN_PROGRESS_SHOT_CHILD", "1")
+            .env("DUTCHMAN_GUI_SCREENSHOTS", shots)
             .env("HOME", &demo)
             .env("SOLIDCRAFT_CLI", demo.join("solidcraft-cli"))
             .env("XDG_CONFIG_HOME", demo.join("config"))
@@ -8081,7 +8085,16 @@ fn nested_assembly_progress_card() {
             assert_eq!(tracks.len(), 3);
             assert!(tracks[0].bottom() <= tracks[1].top());
             assert!(tracks[1].bottom() <= tracks[2].top());
-            assert!(h.get_by_label(&snapshot.running_line()).rect().top() >= tracks[2].bottom());
+            let job = snapshot.job.as_ref().unwrap();
+            h.get_by_label(&format!(
+                "Job: file 1 of 1 · design {} of {}",
+                job.done, job.total
+            ));
+            let step = snapshot.running.as_ref().unwrap();
+            let line = dutchman_core::progress_words::running_without_name(step);
+            assert!(line.starts_with("Building history:"));
+            assert!(h.query_by_label(&snapshot.running_line()).is_none());
+            assert!(h.get_by_label(&line).rect().top() >= tracks[2].bottom());
             if let Some(dir) = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS") {
                 std::fs::create_dir_all(&dir).unwrap();
                 h.render()
