@@ -289,7 +289,9 @@ pub(super) fn whole_region_sketch(
 ) -> Option<u64> {
     let reference = planar(super::operation(feature).get("profile")?);
     match reference.get("kind")?.as_str()? {
-        "sketch_profiles" => {}
+        // A native pick that single_region resolves names the one region the loops bound,
+        // with curves that cross them read as construction: the copy must agree.
+        "sketch_profiles" | "sketch_selection" => {}
         "sketch_regions"
             if reference
                 .pointer("/value/regions")?
