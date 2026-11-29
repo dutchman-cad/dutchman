@@ -82,7 +82,7 @@ File locking and a shared send reservation allow only one process to send a give
 
 ## How we use counts
 
-We add a private dashboard tab for maintainers. We define success as usable output (full, partial, or geometry-only), showing those outcomes separately so geometry fallback cannot hide history gaps. A weekly maintainer report ranks loss codes on refused/failed conversions by format, with affected conversion counts and denominators, feeding the fix queue. These voluntary counts are directional, not a census. A public aggregate page is not planned for now (later, the owner's call); if one is made, it publishes only daily aggregates, suppresses cells below 10 conversions and complementary totals that could reveal them, and never exposes IDs or raw reports.
+We add a private dashboard tab for maintainers. We define success as usable output (full, partial, or geometry-only), showing those outcomes separately so geometry fallback cannot hide history gaps. A weekly maintainer report ranks loss codes on refused/failed conversions by format, with affected conversion counts and denominators, feeding the fix queue. These voluntary counts are directional, not a census. There is no public page.
 
 ## Docs and release
 
@@ -92,8 +92,7 @@ Before activation we write `docs/privacy.md`, Dutchman's own exact-field and net
 
 Proposed Discord announcement: “We’re proposing daily conversion statistics to help us fix the formats that need it most. Nothing is counted until you click OK. We’d send format and outcome counts, never designs, file names, or error text. You could review the exact report and turn sharing off in Settings > Privacy. We welcome feedback before we build it.”
 
-## Decisions
+## Summary
 
-- **On after OK.** Sharing starts once the user clicks OK on the first-start notice, matching SolidCraft; Settings offers an equally clear off choice.
-- **Release.** 0.5.0, built behind the release-build gate in small pull requests.
-- **Public page.** Not yet: only the private dashboard and the weekly maintainer report.
+- Counting starts after the user clicks OK on the first-start notice; Settings offers an equally clear off choice.
+- There is no public page: counts are read only by maintainers.
