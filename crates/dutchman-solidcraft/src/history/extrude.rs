@@ -82,6 +82,7 @@ pub(crate) fn map(
     let sketch = ctx
         .sketches
         .get(&sketch_id)
+        .cloned()
         .ok_or("its sketch is not an earlier mapped sketch")?;
     let sketch_feature = profile_sketch.unwrap_or(sketch.feature);
     let forward = forward(definition.get("direction"), sketch.normal)?;
@@ -244,8 +245,8 @@ pub(crate) fn map(
     {
         return Err("its through-all cut has no earlier named body; resolve its body-producing feature first".to_owned());
     }
-    let end =
-        end_of_sweep(definition, &extent, sketch, start_height, forward).filter(|_| !slanted_start);
+    let end = end_of_sweep(definition, &extent, &sketch, start_height, forward)
+        .filter(|_| !slanted_start);
     let body_names = body_names(feature, ctx, operation);
     if !face_profile && thin.is_none() {
         let proven = match (operation, end) {
@@ -357,20 +358,21 @@ fn extent(
     feature: &Value,
     extent: Option<&Value>,
     forward: bool,
-    ctx: &Context,
+    ctx: &mut Context,
     normal: [f64; 3],
 ) -> Result<Map<String, Value>, String> {
     let extent = extent.ok_or("it has no extent")?;
     let way = if forward { "positive" } else { "negative" };
     let mut out = Map::new();
+    let travel = if forward { normal } else { normal.map(|v| -v) };
     match extent.get("kind").and_then(Value::as_str) {
         Some("one_sided") => {
-            let side = side(feature, extent.get("side"), ctx, normal)?;
+            let side = side(feature, extent.get("side"), ctx, normal, travel)?;
             out.insert("direction".to_owned(), json!(way));
             put(&mut out, side, "distance");
         }
         Some("symmetric") => {
-            let side = side(feature, extent.get("side"), ctx, normal)?;
+            let side = side(feature, extent.get("side"), ctx, normal, travel)?;
             if matches!(side, Side::ToObject(..)) {
                 return Err("a symmetric extrude to an object is not supported yet".to_owned());
             }
@@ -389,43 +391,92 @@ fn extent(
             out.insert("distance".to_owned(), json!(mm(high - low)));
         }
         Some("two_sided") => {
-            let first = side(feature, extent.get("first"), ctx, normal)?;
-            let second = side(feature, extent.get("second"), ctx, normal)?;
+            let first = side(feature, extent.get("first"), ctx, normal, travel)?;
+            let second = side(
+                feature,
+                extent.get("second"),
+                ctx,
+                normal,
+                travel.map(|v| -v),
+            )?;
             // SolidCraft stores distance2 against the normal, regardless of direction.
             let (positive, negative) = if forward {
                 (first, second)
             } else {
                 (second, first)
             };
-            let Side::Blind(negative) = negative else {
-                return Err(
-                    "a non-blind extrude end against the sketch normal on a two-sided extent \
-                     is not supported yet"
-                        .to_owned(),
-                );
-            };
-            out.insert("direction".to_owned(), json!("positive"));
-            put(&mut out, positive, "distance");
-            out.insert("distance2".to_owned(), json!(mm(negative)));
+            // SolidCraft has one non-blind end. A To Object end sets the side of the first
+            // travel, and `distance2` runs the other way, so an object end against the normal
+            // becomes the first side, run negative.
+            match (positive, negative) {
+                (positive, Side::Blind(negative)) => {
+                    out.insert("direction".to_owned(), json!("positive"));
+                    put(&mut out, positive, "distance");
+                    out.insert("distance2".to_owned(), json!(mm(negative)));
+                }
+                (Side::Blind(_), Side::ThroughAll) => {
+                    return Err(
+                        "a two-sided extrude running through all against the sketch normal is \
+                         not supported yet"
+                            .to_owned(),
+                    )
+                }
+                (Side::Blind(positive), negative) => {
+                    out.insert("direction".to_owned(), json!("negative"));
+                    put(&mut out, negative, "distance");
+                    out.insert("distance2".to_owned(), json!(mm(positive)));
+                }
+                _ => {
+                    return Err(
+                        "a two-sided extrude whose ends both reach an object or run through all \
+                         is not supported yet: SolidCraft gives only one side a non-blind end"
+                            .to_owned(),
+                    )
+                }
+            }
         }
         Some(other) => return Err(format!("its extent is {other}")),
         None => return Err("its extent is malformed".to_owned()),
     }
-    for side in ["side", "first", "second"]
-        .iter()
-        .filter_map(|key| extent.get(*key))
-    {
-        if let Some(draft) = number(side.get("draft")).filter(|draft| *draft != 0.0) {
-            if extent.get("kind").and_then(Value::as_str) != Some("one_sided") {
-                return Err(
-                    "draft on a symmetric or two-sided extrude is not supported yet".to_owned(),
-                );
-            }
-            // Both angles are measured outward along travel. SolidCraft's positive
-            // taper grows the section, including when travel opposes the normal.
+    let draft = |key: &str| {
+        extent
+            .get(key)
+            .and_then(|side| number(side.get("draft")))
+            .unwrap_or(0.0)
+    };
+    let kind = extent.get("kind").and_then(Value::as_str);
+    let (first, second) = if kind == Some("two_sided") {
+        (draft("first"), draft("second"))
+    } else {
+        (draft("side"), 0.0)
+    };
+    if first != 0.0 || second != 0.0 {
+        if kind != Some("one_sided")
+            && (!crate::VersionGate::MultiSideTaper.supported(ctx.target_version)
+                || same_side_span(Some(extent), forward)?.is_some())
+        {
+            return Err(
+                "draft on a symmetric or two-sided extrude is not supported yet".to_owned(),
+            );
+        }
+        // Both angles are outward along their own travel, even against the normal.
+        // A missing source draft is zero; write taper2 explicitly so SolidCraft's
+        // default (the first taper) cannot introduce draft on an undrafted side.
+        let (first, second) = if kind == Some("two_sided")
+            && ((out.get("direction").and_then(Value::as_str) == Some("positive")) != forward)
+        {
+            (second, first)
+        } else {
+            (first, second)
+        };
+        out.insert(
+            "taper".to_owned(),
+            json!(format!("{} deg", first.to_degrees())),
+        );
+        if kind == Some("two_sided") {
             out.insert(
-                "taper".to_owned(),
-                json!(format!("{} deg", draft.to_degrees())),
+                "taper2".to_owned(),
+                json!(format!("{} deg", second.to_degrees())),
             );
         }
     }
@@ -482,8 +533,9 @@ enum Side {
 fn side(
     feature: &Value,
     side: Option<&Value>,
-    ctx: &Context,
+    ctx: &mut Context,
     normal: [f64; 3],
+    travel: [f64; 3],
 ) -> Result<Side, String> {
     let side = side.ok_or("its extent has no side")?;
     let termination = side.get("termination").unwrap_or(&Value::Null);
@@ -493,17 +545,27 @@ fn side(
             .map(Side::Blind)
             .ok_or_else(|| "its blind length is malformed".to_owned()),
         Some("through_all") => Ok(Side::ThroughAll),
-        Some("to_face") => Ok(Side::ToObject(
-            super::faces::pick(
+        Some("to_face") => {
+            let selection = termination.get("face");
+            let point = match super::faces::pick(
                 ctx,
                 feature,
-                termination.get("face"),
+                selection,
                 normal,
                 crate::VersionGate::SlantedFaceExtent.supported(ctx.target_version),
-            )?
-            .0,
-            number(termination.get("offset")),
-        )),
+            ) {
+                Ok((point, _)) => point,
+                Err(why) => {
+                    let value = selection
+                        .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
+                        .and_then(|s| s.get("value"))
+                        .filter(|value| super::face_profile::is_cylinder_end(feature, value, ctx))
+                        .ok_or(why)?;
+                    super::face_profile::cylinder_end(feature, value, ctx, travel)?
+                }
+            };
+            Ok(Side::ToObject(point, number(termination.get("offset"))))
+        }
         Some("to_plane") => {
             let plane = termination.get("plane").ok_or("its terminating plane is missing")?;
             let plane_normal = v3(plane.get("normal"))
@@ -751,7 +813,7 @@ mod tests {
             &Value::Null,
             extent,
             forward,
-            &Context::testing(&Value::Null),
+            &mut Context::testing(&Value::Null),
             [0.0, 0.0, 1.0],
         )
     }

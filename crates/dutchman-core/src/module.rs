@@ -1,7 +1,7 @@
 //! Optional modules: separate programs that read a file Dutchman does not.
 //!
-//! A module is found the way every Dutchman companion program is: `dutchman-<name>` beside the
-//! running executable, then on `PATH`. It answers `info --json` (what it reads), `detect <file>
+//! Modules use the newer bundled or per-user `dutchman-<name>` copy, with bundled winning ties.
+//! PATH is used only when neither installed copy exists. It answers `info --json` (what it reads), `detect <file>
 //! --json` (does it read this one) and `read <file> --out <dir> --json` (write a placed-parts
 //! package, see [`crate::package`]). Dutchman reads that package like any other input.
 
@@ -71,6 +71,9 @@ pub struct Info {
     pub interface: u64,
     /// Every extension the module reads, lowercase, without the dot.
     pub extensions: Vec<String>,
+    /// Advertised suffix spelling, for case-sensitive file dialogs.
+    pub advertised_extensions: Vec<String>,
+    pub read_options: Option<Value>,
 }
 
 /// The message for a board file when the module is not installed.
@@ -83,7 +86,44 @@ pub fn missing_message() -> String {
 
 /// The electronics module, when it is installed.
 pub fn find() -> Option<PathBuf> {
-    dutchman_launcher::find_tool(ELECTRONICS)
+    select(
+        dutchman_launcher::module_candidates(ELECTRONICS),
+        &mut Report::default(),
+    )
+}
+
+/// Prefer usable copies; equal versions keep the bundled copy.
+/// If none works, retain the first candidate so reading reports why it cannot run.
+pub(crate) fn select(candidates: Vec<PathBuf>, report: &mut Report) -> Option<PathBuf> {
+    let fallback = candidates.first().cloned();
+    let mut selected: Option<(PathBuf, semver::Version)> = None;
+    for path in candidates {
+        let version = info(&path, &Limits::default()).and_then(|info| {
+            semver::Version::parse(&info.version).map_err(|err| {
+                Error::Module(format!(
+                    "module version {} is not supported: {err}",
+                    info.version
+                ))
+            })
+        });
+        match version {
+            Ok(version) => {
+                if selected
+                    .as_ref()
+                    .is_none_or(|(_, current)| version.cmp_precedence(current).is_gt())
+                {
+                    selected = Some((path, version));
+                }
+            }
+            Err(err) => report.push_at(
+                Stage::Decode,
+                Severity::Info,
+                "electronics module",
+                format!("Skipped electronics module at {}: {err}", path.display()),
+            ),
+        }
+    }
+    selected.map(|(path, _)| path).or(fallback)
 }
 
 /// Whether the electronics module is installed.
@@ -150,20 +190,26 @@ fn ask_info(program: &Path, limits: &Limits) -> Result<Info, String> {
         .unwrap_or("unknown")
         .to_owned();
     let interface = value.get("interface").and_then(Value::as_u64).unwrap_or(0);
-    let extensions = value
+    let advertised_extensions: Vec<String> = value
         .get("extensions")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .map(|ext| ext.trim_start_matches('.').to_ascii_lowercase())
+        .map(|ext| ext.trim_start_matches('.').to_owned())
         .filter(|ext| !ext.is_empty())
+        .collect();
+    let extensions = advertised_extensions
+        .iter()
+        .map(|ext| ext.to_ascii_lowercase())
         .collect();
     Ok(Info {
         name,
         version,
         interface,
         extensions,
+        advertised_extensions,
+        read_options: value.get("read_options").cloned(),
     })
 }
 
@@ -184,6 +230,89 @@ pub fn reads_extension(ext: &str) -> bool {
         Err(_) => BOARD_LIKE_EXTENSIONS
             .iter()
             .any(|e| e.eq_ignore_ascii_case(ext)),
+    }
+}
+
+/// Read a known option's advertised values; older modules accept the original options.
+fn read_option_accepts(options: Option<&Value>, name: &str, value: &str) -> bool {
+    match options {
+        None => matches!(
+            (name, value),
+            ("bodies", "standard" | "file")
+                | ("copper", "outer" | "all")
+                | ("accept_overlay", "laminate")
+        ),
+        Some(options) => options
+            .get(name)
+            .and_then(|v| v.get("values"))
+            .and_then(Value::as_array)
+            .is_some_and(|values| values.iter().any(|v| v.as_str() == Some(value))),
+    }
+}
+
+/// Solder mask shape requested from the electronics module.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BoardMask {
+    /// Follow the copper surface.
+    #[default]
+    Conformal,
+    /// Use a flat sheet.
+    Flat,
+}
+impl BoardMask {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Conformal => "conformal",
+            Self::Flat => "flat",
+        }
+    }
+}
+impl std::fmt::Display for BoardMask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+impl std::str::FromStr for BoardMask {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "conformal" => Ok(Self::Conformal),
+            "flat" => Ok(Self::Flat),
+            _ => Err("board mask must be conformal or flat".to_owned()),
+        }
+    }
+}
+
+/// Which component bodies the electronics module should use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BoardBodies {
+    /// Realistic standard packages, preserving real STEP models.
+    #[default]
+    Standard,
+    /// Keep the bodies drawn in the board file.
+    File,
+}
+impl BoardBodies {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::File => "file",
+        }
+    }
+}
+impl std::fmt::Display for BoardBodies {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+impl std::str::FromStr for BoardBodies {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "standard" => Ok(Self::Standard),
+            "file" => Ok(Self::File),
+            _ => Err("board bodies must be standard or file".to_owned()),
+        }
     }
 }
 
@@ -225,11 +354,18 @@ impl std::str::FromStr for CopperLayers {
 }
 
 /// Reads `input` with the installed electronics module.
-pub fn read(input: &Path, copper: CopperLayers, report: &mut Report) -> Result<Model, Error> {
-    let program = find().ok_or(Error::NotSupportedYet {
-        format: Format::ModuleBoard,
-    })?;
-    read_with(&program, input, copper, &Limits::default(), report)
+pub fn read(
+    input: &Path,
+    copper: CopperLayers,
+    bodies: BoardBodies,
+    report: &mut Report,
+) -> Result<Model, Error> {
+    let program = select(dutchman_launcher::module_candidates(ELECTRONICS), report).ok_or(
+        Error::NotSupportedYet {
+            format: Format::ModuleBoard,
+        },
+    )?;
+    read_with(&program, input, copper, bodies, &Limits::default(), report)
 }
 
 /// Reads `input` with the module `program`: checks its interface and that it reads this file,
@@ -238,6 +374,31 @@ pub fn read_with(
     program: &Path,
     input: &Path,
     copper: CopperLayers,
+    bodies: BoardBodies,
+    limits: &Limits,
+    report: &mut Report,
+) -> Result<Model, Error> {
+    read_board_with(
+        program,
+        input,
+        copper,
+        bodies,
+        BoardMask::default(),
+        None,
+        limits,
+        report,
+    )
+}
+
+/// Read a board using advertised mask and variant options.
+#[allow(clippy::too_many_arguments)]
+pub fn read_board_with(
+    program: &Path,
+    input: &Path,
+    copper: CopperLayers,
+    bodies: BoardBodies,
+    mask: BoardMask,
+    variant: Option<&str>,
     limits: &Limits,
     report: &mut Report,
 ) -> Result<Model, Error> {
@@ -288,9 +449,37 @@ pub fn read_with(
             source,
         })?;
     let out = scratch.path();
+    let supports =
+        |option: &str, value: &str| read_option_accepts(info.read_options.as_ref(), option, value);
+    let supports_bodies = supports("bodies", bodies.name());
+    let supports_mask = supports("mask", mask.name());
+    let mut supports_variant = info
+        .read_options
+        .as_ref()
+        .is_some_and(|v| v.get("variant").is_some() || v.get("variants").is_some());
+
+    if let Some(name) = variant.filter(|_| !supports_variant) {
+        let mut base_report = Report::default();
+        let _ = read_board_with(
+            program,
+            input,
+            copper,
+            bodies,
+            mask,
+            None,
+            limits,
+            &mut base_report,
+        )?;
+        supports_variant = base_report.board_variants.iter().any(|v| v == name);
+    }
     // `--copper all` (when asked for) first, then one `--accept-overlay <kind>` for each kind
     // the module only sends when told. An older module rejects an option it does not know.
-    let read_args = |copper_all: bool, accept: bool| -> Vec<&OsStr> {
+    let read_args = |copper_all: bool,
+                     accept: bool,
+                     body: bool,
+                     mask_arg: bool,
+                     variant_arg: bool|
+     -> Vec<&OsStr> {
         let mut args: Vec<&OsStr> = vec![
             "read".as_ref(),
             input.as_os_str(),
@@ -298,6 +487,17 @@ pub fn read_with(
             out.as_os_str(),
             "--json".as_ref(),
         ];
+        if mask_arg && supports_mask {
+            args.extend([OsStr::new("--mask"), OsStr::new(mask.name())]);
+        }
+        if variant_arg && supports_variant {
+            if let Some(name) = variant {
+                args.extend([OsStr::new("--variant"), OsStr::new(name)]);
+            }
+        }
+        if body {
+            args.extend([OsStr::new("--bodies"), OsStr::new(bodies.name())]);
+        }
         if copper_all {
             args.push(OsStr::new("--copper"));
             args.push(OsStr::new("all"));
@@ -310,11 +510,27 @@ pub fn read_with(
         }
         args
     };
-    let want_copper = copper == CopperLayers::All;
-    let mut run = run(program, &read_args(want_copper, true), limits.timeout)
-        .map_err(|err| Error::Module(cannot_start(program, &err)))?;
+    let want_copper = copper == CopperLayers::All && supports("copper", "all");
+    let mut run = run(
+        program,
+        &read_args(
+            want_copper,
+            supports("accept_overlay", "laminate"),
+            supports_bodies,
+            true,
+            true,
+        ),
+        limits.timeout,
+    )
+    .map_err(|err| Error::Module(cannot_start(program, &err)))?;
     // Which options an older module turned down: the one extra read leaves out only those.
-    let (mut copper_unsupported, mut accept_unsupported) = (false, false);
+    let (mut copper_unsupported, mut accept_unsupported) = (
+        copper == CopperLayers::All && !want_copper,
+        !supports("accept_overlay", "laminate"),
+    );
+    let mut bodies_unsupported = !supports_bodies;
+    let mut mask_used = true;
+    let mut variant_used = true;
     if !run.timed_out && !run.status.is_some_and(|s| s.success()) {
         let said = format!("{}{}", lossy(&run.stderr), lossy(&run.stdout)).to_ascii_lowercase();
         let rejected = said.contains("unexpected argument")
@@ -323,20 +539,54 @@ pub fn read_with(
             || said.contains("unknown argument");
         let names_copper = said.contains("--copper");
         let names_accept = said.contains("--accept-overlay");
-        if rejected || names_copper || names_accept {
+        let names_bodies = said.contains("--bodies");
+        let names_extra = said.contains("--mask") || said.contains("--variant");
+        if rejected
+            || names_copper
+            || names_accept
+            || names_bodies
+            || said.contains("--mask")
+            || said.contains("--variant")
+        {
+            let unnamed =
+                rejected && !names_copper && !names_accept && !names_bodies && !names_extra;
+            mask_used = !said.contains("--mask") && !unnamed;
+            variant_used = !said.contains("--variant") && !unnamed;
+            bodies_unsupported = !supports_bodies
+                || names_bodies
+                || (rejected && !names_copper && !names_accept && !names_extra);
             // `--copper` came before `--accept-overlay` in modules, so one that does not know
             // `--copper` does not know `--accept-overlay` either. An error that names only
             // `--accept-overlay` keeps `--copper`; one that names neither leaves both out.
-            accept_unsupported = true;
-            copper_unsupported = want_copper && (names_copper || !names_accept);
+            accept_unsupported = !names_bodies && !names_extra;
+            copper_unsupported =
+                want_copper && (names_copper || (!names_accept && !names_bodies && !names_extra));
             run = self::run(
                 program,
-                &read_args(want_copper && !copper_unsupported, false),
+                &read_args(
+                    want_copper && !copper_unsupported,
+                    !accept_unsupported && supports("accept_overlay", "laminate"),
+                    !bodies_unsupported,
+                    mask_used,
+                    variant_used,
+                ),
                 limits.timeout,
             )
             .map_err(|err| Error::Module(cannot_start(program, &err)))?;
         }
     }
+    report.board_mask = (mask_used && supports_mask).then(|| mask.name().to_owned());
+    report.board_variant = variant
+        .filter(|_| variant_used && supports_variant)
+        .map(str::to_owned);
+    if variant.is_some() && report.board_variant.is_none() {
+        return Err(Error::Module("The electronics module does not support this variant selection yet; update it and try again.".to_owned()));
+    }
+    report.board_bodies = if bodies_unsupported {
+        None
+    } else {
+        Some(bodies.name().to_owned())
+    };
     let stderr = lossy(&run.stderr);
     let fail = |report: &mut Report, message: String| {
         if !stderr.trim().is_empty() {
@@ -413,6 +663,26 @@ pub fn read_with(
             )
         }
     };
+    if let Ok(manifest) = serde_json::from_slice::<Value>(&bytes) {
+        report.board_summary = Some(board_summary(&manifest));
+        if supports_variant || manifest.get("variants").is_some() {
+            report.board_variants = board_variants(&manifest);
+            if let Some(said) = &said {
+                for name in board_variants(said) {
+                    if report.board_variants.len() < 1024 && !report.board_variants.contains(&name)
+                    {
+                        report.board_variants.push(name);
+                    }
+                }
+            }
+        }
+    }
+    if report.board_mask.is_none() && (supports_mask || mask == BoardMask::Flat) {
+        report.push_at(Stage::Decode, Severity::Degraded, "electronics module", "The electronics module does not support the selected solder mask mode yet; its default was used. Update the module to choose a solder mask mode.".to_owned());
+    }
+    if bodies_unsupported {
+        report.push_at(Stage::Decode, Severity::Degraded, "electronics module", "The electronics module does not support the selected part bodies mode; its own default was used. Install a newer electronics module to choose part bodies.".to_owned());
+    }
     if accept_unsupported {
         report.push_at(
             Stage::Decode,
@@ -586,7 +856,81 @@ fn clip(text: &str) -> String {
     format!("{kept}...")
 }
 
-#[cfg(all(test, unix))]
+/// Plain description of the contents listed by the electronics module.
+fn board_summary(manifest: &Value) -> String {
+    let mut items = vec!["Board".to_owned()];
+    let overlays = manifest.get("overlays").and_then(Value::as_array);
+    for (kind, label) in [
+        ("copper", "copper"),
+        ("mask", "solder mask"),
+        ("silkscreen", "silkscreen"),
+        ("laminate", "laminate"),
+    ] {
+        if overlays.is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row.get("kind").and_then(Value::as_str) == Some(kind))
+        }) {
+            items.push(label.to_owned());
+        }
+    }
+    if let Some(parts) = manifest.get("parts").and_then(Value::as_array) {
+        // The manifest includes the board substrate itself.
+        let count = parts.len().saturating_sub(1);
+        items.push(format!(
+            "{count} {}",
+            if count == 1 { "part" } else { "parts" }
+        ));
+    }
+    let last = items.pop().unwrap_or_default();
+    if items.is_empty() {
+        format!("{last}.")
+    } else {
+        format!("{} and {last}.", items.join(", "))
+    }
+}
+
+/// Available board variants advertised by a module manifest or Info notes.
+pub fn board_variants(value: &Value) -> Vec<String> {
+    let mut names = Vec::new();
+    if let Some(items) = value.get("variants").and_then(Value::as_array) {
+        for item in items.iter().take(1024) {
+            if let Some(name) = item
+                .as_str()
+                .or_else(|| item.get("name").and_then(Value::as_str))
+            {
+                if names.len() < 1024 && !names.iter().any(|n| n == name) {
+                    names.push(name.to_owned());
+                }
+            }
+        }
+    }
+    if let Some(notes) = value.get("notes").and_then(Value::as_array) {
+        for note in notes.iter().take(1024) {
+            let message = note
+                .as_str()
+                .or_else(|| note.get("message").and_then(Value::as_str))
+                .unwrap_or_default();
+            if let Some(rest) = message.strip_prefix("Available variants: ") {
+                for name in rest
+                    .split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                {
+                    if names.len() < 1024 && !names.iter().any(|n| n == name) {
+                        names.push(name.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    names
+}
+
+#[cfg(test)]
+#[cfg(unix)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
@@ -595,7 +939,7 @@ mod tests {
     /// Held by every test here: each writes a module script and runs it. A script still open
     /// for writing when another test forks is inherited by that child, and running it then
     /// fails with "text file busy".
-    fn scripts() -> std::sync::MutexGuard<'static, ()> {
+    pub(super) fn scripts() -> std::sync::MutexGuard<'static, ()> {
         static SCRIPTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
         SCRIPTS
             .lock()
@@ -641,9 +985,173 @@ cat "$out/manifest.json""#
             &program,
             &board(dir.path()),
             CopperLayers::Outer,
+            BoardBodies::Standard,
             limits,
             &mut Report::default(),
         )
+    }
+
+    #[test]
+    fn board_contents_summary() {
+        assert_eq!(
+            super::board_summary(
+                &serde_json::json!({"parts":[{},{},{}],"overlays":[{"kind":"copper"},{"kind":"mask"}]})
+            ),
+            "Board, copper, solder mask and 2 parts."
+        );
+        assert_eq!(super::board_summary(&serde_json::json!({})), "Board.");
+    }
+
+    #[test]
+    fn advertised_mask_is_forwarded_and_rejected_mask_retries() {
+        let _scripts = scripts();
+        for (advertise, reject) in [(false, false), (true, false), (true, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("args");
+            let check = if reject {
+                "case \" $* \" in *' --mask '*) echo 'unknown option --mask' >&2; exit 2;; esac"
+            } else {
+                ""
+            };
+            let body = format!("echo \"$*\" >> '{}'\n{check}\n{}", log.display(), ok_read());
+            let program = fake(dir.path(), 1, &body);
+            let script = std::fs::read_to_string(&program).unwrap().replace(
+                "\"interface\":1",
+                "\"read_options\":{\"mask\":{\"values\":[\"conformal\",\"flat\"]},\"bodies\":{\"values\":[\"standard\"]}},\"interface\":1");
+            if advertise {
+                std::fs::write(&program, script).unwrap();
+            }
+            let mut report = Report::default();
+            let _ = read_board_with(
+                &program,
+                &board(dir.path()),
+                CopperLayers::Outer,
+                BoardBodies::Standard,
+                BoardMask::Flat,
+                None,
+                &Limits::default(),
+                &mut report,
+            );
+            let args = std::fs::read_to_string(log).unwrap();
+            assert_eq!(args.contains("--mask flat"), advertise, "{args}");
+            assert_eq!(args.lines().count(), if reject { 2 } else { 1 });
+            assert_eq!(
+                report.board_mask.as_deref(),
+                if advertise && !reject {
+                    Some("flat")
+                } else {
+                    None
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn manifest_variants_enable_named_read() {
+        let _scripts = scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("args");
+        let source = dir.path().join("source.step");
+        std::fs::write(&source, crate::package::box_step("Board", [7.0, 5.0, 1.0])).unwrap();
+        let package_read = ok_read().replace(
+            "echo step > \"$out/b.step\"",
+            &format!("cp '{}' \"$out/b.step\"", source.display()),
+        );
+        let body = format!(
+            "echo \"$*\" >> '{}'\n{}",
+            log.display(),
+            package_read.replace(
+                "\"name\":\"Tiny\"",
+                "\"name\":\"Tiny\",\"variants\":[\"A\",\"B\"]"
+            )
+        );
+        let program = fake(dir.path(), 1, &body);
+        let mut report = Report::default();
+        let _ = read_board_with(
+            &program,
+            &board(dir.path()),
+            CopperLayers::Outer,
+            BoardBodies::Standard,
+            BoardMask::Conformal,
+            Some("B"),
+            &Limits::default(),
+            &mut report,
+        )
+        .unwrap();
+        let args = std::fs::read_to_string(log).unwrap();
+        assert_eq!(args.lines().count(), 2, "{args}");
+        assert!(
+            args.lines().last().unwrap().contains("--variant B"),
+            "{args}"
+        );
+        assert_eq!(report.board_variant.as_deref(), Some("B"));
+        assert_eq!(report.board_variants, vec!["A", "B"]);
+    }
+
+    #[test]
+    fn info_preserves_optional_read_options() {
+        let _scripts = scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake(dir.path(), 1, "exit 0");
+        assert!(info(&program, &Limits::default())
+            .unwrap()
+            .read_options
+            .is_none());
+        let script = std::fs::read_to_string(&program).unwrap();
+        let published = r#"{"bodies": {"values": ["standard","file"], "default": "standard"}, "copper": {"values": ["outer","all"], "default": "outer"}, "mask": {"values": ["conformal","flat"], "default": "conformal"}, "accept_overlay": {"values": ["laminate"]}}"#;
+        let script = script.replace(
+            "\"interface\":1",
+            &format!("\"read_options\":{published},\"interface\":1"),
+        );
+        std::fs::write(&program, script).unwrap();
+        let parsed = info(&program, &Limits::default()).unwrap();
+        assert!(read_option_accepts(
+            parsed.read_options.as_ref(),
+            "bodies",
+            "standard"
+        ));
+        assert_eq!(
+            parsed.read_options,
+            Some(serde_json::from_str(published).unwrap())
+        );
+        assert!(read_option_accepts(
+            parsed.read_options.as_ref(),
+            "copper",
+            "all"
+        ));
+        assert!(read_option_accepts(
+            parsed.read_options.as_ref(),
+            "accept_overlay",
+            "laminate"
+        ));
+    }
+
+    #[test]
+    fn advertised_read_options_and_legacy_defaults() {
+        assert!(read_option_accepts(None, "bodies", "standard"));
+        assert!(read_option_accepts(None, "bodies", "file"));
+        let options = serde_json::json!({"bodies":{"values":["file"],"default":"file"},"mask":{"values":["flat"]}});
+        assert!(read_option_accepts(Some(&options), "bodies", "file"));
+        assert!(!read_option_accepts(Some(&options), "bodies", "standard"));
+        assert!(!read_option_accepts(Some(&options), "copper", "all"));
+    }
+
+    #[test]
+    fn file_bodies_are_explicit_and_reported() {
+        let _scripts = scripts();
+        let (report, calls) = read_bodies(&copper_echo(), CopperLayers::Outer, BoardBodies::File);
+        assert!(calls[0].contains("--bodies file"));
+        assert_eq!(report.board_bodies.as_deref(), Some("file"));
+    }
+
+    #[test]
+    fn rejected_bodies_keeps_other_options() {
+        let _scripts = scripts();
+        let (report, calls) = read_copper(&rejecting("--bodies"), CopperLayers::All);
+        assert!(calls[0].contains("--bodies standard"));
+        assert!(!calls[2].contains("--bodies"));
+        assert!(calls[2].contains("--copper all"));
+        assert!(report.board_bodies.is_none());
     }
 
     #[test]
@@ -706,6 +1214,10 @@ cat "$out/manifest.json""#
     /// Reads with the module `read` script and returns the report and each command line the
     /// module was run with. The package itself is not what these tests are about.
     fn read_copper(read: &str, copper: CopperLayers) -> (Report, Vec<String>) {
+        read_bodies(read, copper, BoardBodies::Standard)
+    }
+
+    fn read_bodies(read: &str, copper: CopperLayers, bodies: BoardBodies) -> (Report, Vec<String>) {
         let dir = tempfile::tempdir().unwrap();
         let program = fake(dir.path(), 1, read);
         let mut report = Report::default();
@@ -713,6 +1225,7 @@ cat "$out/manifest.json""#
             &program,
             &board(dir.path()),
             copper,
+            bodies,
             &Limits::default(),
             &mut report,
         )
@@ -757,7 +1270,7 @@ cat "$out/manifest.json""#
         let (report, all) = read_copper(&copper_echo(), CopperLayers::All);
         assert_eq!(all.len(), 1, "{all:?}");
         assert!(
-            all[0].ends_with("--json --copper all --accept-overlay laminate"),
+            all[0].ends_with("--json --bodies standard --copper all --accept-overlay laminate"),
             "{all:?}"
         );
         assert!(note(&report, "does not support").is_none());
@@ -805,6 +1318,7 @@ cat "$out/manifest.json""#
             &program,
             &board(dir.path()),
             CopperLayers::Outer,
+            BoardBodies::Standard,
             &Limits::default(),
             &mut Report::default(),
         )
@@ -839,7 +1353,10 @@ cat "$out/manifest.json""#
         write("#!/bin/sh\nexit 4\n");
         assert!(info(&program, &limits).is_err());
         write("#!/bin/sh\necho '{\"version\":\"1.0.0\",\"interface\":1,\"extensions\":[\"PcbDoc\"]}'\n");
-        assert_eq!(info(&program, &limits).unwrap().version, "1.0.0");
+        let advertised = info(&program, &limits).unwrap();
+        assert_eq!(advertised.version, "1.0.0");
+        assert_eq!(advertised.extensions, ["pcbdoc"]);
+        assert_eq!(advertised.advertised_extensions, ["PcbDoc"]);
         // Same size, a new modification time and new answer.
         let later = std::time::SystemTime::now() + Duration::from_secs(5);
         write("#!/bin/sh\necho '{\"version\":\"2.0.0\",\"interface\":1,\"extensions\":[\"PcbDoc\"]}'\n");
@@ -863,6 +1380,7 @@ cat "$out/manifest.json""#
             &program,
             &board(dir.path()),
             CopperLayers::Outer,
+            BoardBodies::Standard,
             &Limits::default(),
             &mut Report::default(),
         )
@@ -888,6 +1406,7 @@ cat "$out/manifest.json""#
             &program,
             &board(dir.path()),
             CopperLayers::Outer,
+            BoardBodies::Standard,
             &Limits::default(),
             &mut Report::default(),
         )
@@ -896,5 +1415,213 @@ cat "$out/manifest.json""#
             error.to_string().contains("is not a circuit board"),
             "{error}"
         );
+    }
+}
+
+/// Read-only description of module discovery for Settings.
+pub fn location_description() -> String {
+    if let Some(path) = find() {
+        let source = if dutchman_launcher::modules_folder()
+            .is_some_and(|folder| path.parent() == Some(folder.as_path()))
+        {
+            "your modules folder"
+        } else if std::env::current_exe()
+            .and_then(std::fs::canonicalize)
+            .ok()
+            .is_some_and(|exe| exe.parent() == path.parent())
+        {
+            "bundled"
+        } else {
+            "PATH"
+        };
+        return format!("Electronics module: {} ({source})", path.display());
+    }
+    let folder = dutchman_launcher::modules_folder().map_or_else(
+        || "user modules folder (unavailable)".to_owned(),
+        |p| p.display().to_string(),
+    );
+    format!("Electronics module: not found. Looked beside the Dutchman program, then in {folder}, then on PATH.")
+}
+
+#[cfg(test)]
+mod location_tests {
+    #[test]
+    fn settings_description_names_the_module() {
+        assert!(super::location_description().starts_with("Electronics module: "));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod selection_tests {
+    use super::*;
+
+    fn stub(dir: &Path, version: Option<&str>) -> PathBuf {
+        let path = dir.join(format!(
+            "dutchman-electronics{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+        let json =
+            serde_json::json!({"version": version, "interface": 1, "extensions": ["PcbDoc"]})
+                .to_string();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let body = version.map_or_else(|| "exit 3".to_owned(), |_| format!("echo '{json}'"));
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            // Use a real executable, as production discovery accepts .exe rather than .cmd.
+            let source = dir.join("stub.rs");
+            let body = version.map_or_else(
+                || "std::process::exit(3);".to_owned(),
+                |_| format!("println!(\"{{}}\", {json:?});"),
+            );
+            std::fs::write(&source, format!("fn main() {{ {body} }}")).unwrap();
+            assert!(Command::new("rustc")
+                .arg(&source)
+                .arg("-o")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success());
+        }
+        path
+    }
+
+    #[test]
+    fn module_versions_and_failed_info_choose_the_usable_copy() {
+        #[cfg(unix)]
+        let _scripts = super::tests::scripts();
+        for (bundled_version, user_version, user_wins, skipped) in [
+            ("1.9.0", Some("1.10.0"), true, false),
+            ("1.0.0", Some("1.0.0"), false, false),
+            ("1.0.0", Some("1.0.0+update"), false, false),
+            ("1.0.0", None, false, true),
+            ("1.0.0", Some("unknown"), false, true),
+        ] {
+            let bundled_dir = tempfile::tempdir().unwrap();
+            let user_dir = tempfile::tempdir().unwrap();
+            let bundled = stub(bundled_dir.path(), Some(bundled_version));
+            let user = stub(user_dir.path(), user_version);
+            let mut report = Report::default();
+            assert_eq!(
+                select(vec![bundled.clone(), user.clone()], &mut report),
+                Some(if user_wins { user } else { bundled })
+            );
+            assert_eq!(
+                report
+                    .losses()
+                    .iter()
+                    .any(|loss| loss.detail.contains("Skipped electronics module")),
+                skipped
+            );
+        }
+    }
+
+    #[test]
+    fn a_broken_copy_reports_that_it_could_not_run() {
+        #[cfg(unix)]
+        let _scripts = super::tests::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let broken = stub(dir.path(), None);
+        let mut report = Report::default();
+        let selected = select(vec![broken.clone()], &mut report).unwrap();
+        assert_eq!(selected, broken);
+        let error = read_with(
+            &selected,
+            &dir.path().join("board.PcbDoc"),
+            CopperLayers::Outer,
+            BoardBodies::Standard,
+            &Limits::default(),
+            &mut report,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("the electronics module is installed but could not be run:"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn all_broken_copies_keep_the_bundled_reason() {
+        #[cfg(unix)]
+        let _scripts = super::tests::scripts();
+        let bundled_dir = tempfile::tempdir().unwrap();
+        let user_dir = tempfile::tempdir().unwrap();
+        let bundled = stub(bundled_dir.path(), None);
+        let user = stub(user_dir.path(), None);
+        let mut report = Report::default();
+        let selected = select(vec![bundled.clone(), user.clone()], &mut report).unwrap();
+        let error = read_with(
+            &selected,
+            &bundled_dir.path().join("board.PcbDoc"),
+            CopperLayers::Outer,
+            BoardBodies::Standard,
+            &Limits::default(),
+            &mut report,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("installed but could not be run:"), "{error}");
+        assert!(error.contains(&bundled.display().to_string()), "{error}");
+        assert!(!error.contains(&user.display().to_string()), "{error}");
+    }
+
+    #[test]
+    fn a_broken_bundled_copy_uses_the_working_user_copy_with_a_note() {
+        #[cfg(unix)]
+        let _scripts = super::tests::scripts();
+        let bundled_dir = tempfile::tempdir().unwrap();
+        let user_dir = tempfile::tempdir().unwrap();
+        let bundled = stub(bundled_dir.path(), None);
+        let user = stub(user_dir.path(), Some("1.0.0"));
+        let mut report = Report::default();
+        assert_eq!(select(vec![bundled, user.clone()], &mut report), Some(user));
+        assert!(report.losses().iter().any(|loss| {
+            loss.detail.contains("Skipped electronics module")
+                && loss.detail.contains("did not answer")
+        }));
+    }
+
+    #[test]
+    fn only_path_module_is_used() {
+        #[cfg(unix)]
+        let _scripts = super::tests::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let path = stub(dir.path(), Some("1.0.0"));
+        assert_eq!(
+            select(vec![path.clone()], &mut Report::default()),
+            Some(path)
+        );
+    }
+}
+
+#[cfg(test)]
+mod board_option_tests {
+    use super::*;
+    #[test]
+    fn mask_capability_and_variant_sources() {
+        let options =
+            serde_json::json!({"mask":{"values":["conformal","flat"],"default":"conformal"}});
+        assert!(read_option_accepts(Some(&options), "mask", "flat"));
+        assert!(!read_option_accepts(
+            Some(&serde_json::json!({})),
+            "mask",
+            "flat"
+        ));
+        assert_eq!(
+            board_variants(
+                &serde_json::json!({"variants":["A",{"name":"B"}], "notes":[{"message":"Available variants: B, C; the base design was converted"}]})
+            ),
+            vec!["A", "B", "C"]
+        );
+        assert!(board_variants(&serde_json::json!({})).is_empty());
+        assert_eq!("flat".parse::<BoardMask>().unwrap(), BoardMask::Flat);
+        assert!("sheet".parse::<BoardMask>().is_err());
     }
 }

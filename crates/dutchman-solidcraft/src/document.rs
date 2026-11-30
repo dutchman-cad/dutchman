@@ -599,6 +599,7 @@ mod tests {
             source_file: None,
             assembly: None,
             source_step: None,
+            configuration_geometry: Default::default(),
             merge_bodies: false,
         }
     }
@@ -802,7 +803,7 @@ mod history_tests {
         let model = crate::testing::cube();
         for target in [
             "0.29.0", "0.30.0", "0.31.0", "0.40.0", "0.41.0", "0.42.0", "0.43.0", "0.44.0",
-            "0.45.0", "0.46.0", "0.47.0", "0.48.0", "0.49.0", "0.50.0",
+            "0.45.0", "0.46.0", "0.47.0", "0.48.0", "0.49.0", "0.50.0", "0.51.0", "0.52.0",
         ] {
             let version = target.parse().unwrap();
             for live in [
@@ -814,7 +815,8 @@ mod history_tests {
             ] {
                 let doc = history_design(&model, &history(), "blobs/x.step", live, version, false);
                 assert_eq!(doc["format"], FORMAT);
-                // The newest targets keep format 23 and the 0.30 representation.
+                // SolidCraft 0.52 saves format 75, but opens our format 23
+                // and the 0.30 representation without a writer change.
                 if matches!(
                     target,
                     "0.40.0"
@@ -828,6 +830,8 @@ mod history_tests {
                         | "0.48.0"
                         | "0.49.0"
                         | "0.50.0"
+                        | "0.51.0"
+                        | "0.52.0"
                 ) {
                     assert_eq!(
                         doc,

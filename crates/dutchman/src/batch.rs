@@ -55,6 +55,82 @@ pub struct Job {
     pub search: PartSearch,
 }
 
+// The batch path plan has no decoded feature counts. Each planned root design therefore
+// costs one unit; within a resolved assembly the writer uses planned feature weights.
+// Fractional units let that assembly's progress advance the whole job without re-decoding.
+struct BatchProgress {
+    states: Mutex<Vec<(u64, bool, Option<dutchman_core::ProgressEvent>)>>,
+}
+impl BatchProgress {
+    fn new(total: usize) -> Self {
+        Self {
+            states: Mutex::new(vec![(0, false, None); total]),
+        }
+    }
+    fn event(
+        &self,
+        index: usize,
+        mut event: dutchman_core::ProgressEvent,
+        finished: bool,
+        sink: &impl Fn(dutchman_core::ProgressEvent),
+    ) {
+        let Ok(mut states) = self.states.lock() else {
+            return;
+        };
+        if states.len() <= 1 {
+            sink(event);
+            return;
+        }
+        let Some(state) = states.get_mut(index) else {
+            return;
+        };
+        let fraction = event
+            .job
+            .as_ref()
+            .filter(|j| j.work_total > 0)
+            .map(|j| {
+                ((u128::from(j.work_done) * 1_000_000 / u128::from(j.work_total)).min(999_999))
+                    as u64
+            })
+            .unwrap_or(0);
+        state.0 = if finished {
+            1_000_000
+        } else {
+            state.0.max(fraction)
+        };
+        state.1 |= finished;
+        state.2 = Some(event.clone());
+        event.job = Some(Box::new(dutchman_core::WorkProgress {
+            done: states.iter().filter(|s| s.1).count() as u64,
+            total: states.len() as u64,
+            work_done: states.iter().fold(0u64, |sum, s| sum.saturating_add(s.0)),
+            work_total: (states.len() as u64).saturating_mul(1_000_000),
+        }));
+        sink(event);
+    }
+    fn finish(&self, index: usize, sink: &impl Fn(dutchman_core::ProgressEvent)) {
+        if self.states.lock().is_ok_and(|states| states.len() <= 1) {
+            return;
+        }
+        let last = self
+            .states
+            .lock()
+            .ok()
+            .and_then(|states| states.get(index).and_then(|s| s.2.clone()));
+        let event = last.unwrap_or(dutchman_core::ProgressEvent {
+            stage: dutchman_core::Stage::Input,
+            elapsed_ms: 0,
+            designs_read: 0,
+            designs_total: None,
+            job: None,
+            assembly: None,
+            heartbeat: false,
+            running: None,
+        });
+        self.event(index, event, true, sink);
+    }
+}
+
 /// What happens to a job while a batch runs.
 #[derive(Debug)]
 pub enum Event {
@@ -271,9 +347,20 @@ fn convert_all_prepared(
     let fresh: Mutex<Vec<Option<Value>>> = Mutex::new(vec![None; pending.len()]);
     let journal_error: Mutex<Option<String>> = Mutex::new(None);
     let journal_lock = Mutex::new(journal.take());
-    let convert = |job: &Job, _: usize| {
-        let callback = |event| on_progress(&job.input, event);
-        match &settings.worker {
+    let progress = BatchProgress::new(work.len());
+    if let Ok(mut states) = progress.states.lock() {
+        for &index in &skip {
+            if let Some(state) = states.get_mut(index) {
+                state.0 = 1_000_000;
+                state.1 = true;
+            }
+        }
+    }
+    let convert = |job: &Job, index: usize| {
+        let index = todo.get(index).copied().unwrap_or(index);
+        let sink = |event| on_progress(&job.input, event);
+        let callback = |event| progress.event(index, event, false, &sink);
+        let result = match &settings.worker {
             Some(program) => convert_isolated_job_with_progress(
                 program,
                 job,
@@ -283,7 +370,9 @@ fn convert_all_prepared(
                 &callback,
             ),
             None => convert_options_job_with_progress(job, options, &callback),
-        }
+        };
+        progress.finish(index, &sink);
+        result
     };
     run_with(
         &pending,
@@ -759,6 +848,9 @@ fn plan_with_limit(
                     project: root.is_dir().then(|| root.to_path_buf()),
                     also: Vec::new(),
                     copper: Default::default(),
+                    board_bodies: Default::default(),
+                    board_mask: Default::default(),
+                    board_variant: None,
                 },
             });
         }
@@ -1168,18 +1260,22 @@ pub fn run_each(
     stop: &AtomicBool,
     on_event: impl Fn(Event) + Sync,
 ) {
+    let progress = BatchProgress::new(work.len());
     run_with(
         work,
         workers,
         stop,
         |job, index| {
-            let callback = |event| on_event(Event::Progress(index, event));
-            match writer {
+            let sink = |event| on_event(Event::Progress(index, event));
+            let callback = |event| progress.event(index, event, false, &sink);
+            let result = match writer {
                 crate::OutputWriter::Configured { options, .. } => {
                     convert_options_job_with_progress(job, options, &callback)
                 }
                 _ => convert_job_with_progress(job, writer, &callback),
-            }
+            };
+            progress.finish(index, &sink);
+            result
         },
         &on_event,
     );
@@ -1201,21 +1297,25 @@ pub fn run_isolated(
         max_memory: None,
         design: Some(crate::worker::DEFAULT_DESIGN_LIMIT),
     };
+    let progress = BatchProgress::new(work.len());
     run_with(
         work,
         workers,
         stop,
         |job, index| {
-            let callback = |event| on_event(Event::Progress(index, event));
+            let sink = |event| on_event(Event::Progress(index, event));
+            let callback = |event| progress.event(index, event, false, &sink);
             // Explicit Stop ends the process tree without waiting for application shutdown.
-            convert_isolated_job_with_stop(
+            let result = convert_isolated_job_with_stop(
                 program,
                 job,
                 options,
                 &limits,
                 Some(worker::StopSignal::Cancel(stop)),
                 &callback,
-            )
+            );
+            progress.finish(index, &sink);
+            result
         },
         &on_event,
     );
@@ -1301,31 +1401,41 @@ pub(crate) fn run_scheduled(
             (self.0)();
         }
     }
+    #[cfg(any(test, feature = "test-support"))]
+    let settings = crate::features::Settings::load();
     let run = |job: &Job, index: usize| {
         let started = Instant::now();
         // A panic in one file's conversion is that file's failure, with its message, and the
         // batch carries on.
-        let mut report =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| convert(job, index)))
-                .unwrap_or_else(|payload| {
-                    let said = payload
-                        .downcast_ref::<&str>()
-                        .map(|s| (*s).to_owned())
-                        .or_else(|| payload.downcast_ref::<String>().cloned())
-                        .unwrap_or_else(|| "no message".to_owned());
-                    let mut failed = report::failure(
-                        report::CONVERT,
-                        report::input(&job.input),
-                        &format!(
+        let mut report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                crate::features::with_test_settings(settings, || convert(job, index))
+            }
+            #[cfg(not(any(test, feature = "test-support")))]
+            {
+                convert(job, index)
+            }
+        }))
+        .unwrap_or_else(|payload| {
+            let said = payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "no message".to_owned());
+            let mut failed = report::failure(
+                report::CONVERT,
+                report::input(&job.input),
+                &format!(
                     "the converter stopped unexpectedly (a bug in Dutchman: it panicked: {said})"
                 ),
-                    );
-                    if let Some(error) = failed.get_mut("error").and_then(Value::as_object_mut) {
-                        error.insert("kind".into(), json!("panic"));
-                        error.insert("code".into(), json!("panic"));
-                    }
-                    failed
-                });
+            );
+            if let Some(error) = failed.get_mut("error").and_then(Value::as_object_mut) {
+                error.insert("kind".into(), json!("panic"));
+                error.insert("code".into(), json!("panic"));
+            }
+            failed
+        });
         report::ensure_reason(&mut report);
         if let Some(fields) = report.as_object_mut() {
             let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -1638,6 +1748,28 @@ fn make_folder(job: &Job) -> Option<Value> {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheduled_conversions_inherit_scoped_rollout_settings() {
+        for sync in [false, true] {
+            crate::features::with_test_settings(crate::features::Settings { sync }, || {
+                run_with(
+                    &[named_job("synthetic.f3d")],
+                    1,
+                    &AtomicBool::new(false),
+                    |_, _| {
+                        assert_eq!(crate::features::Settings::load().sync, sync);
+                        serde_json::json!({"ok": true})
+                    },
+                    |event| {
+                        if let Event::Finished(_, report) = event {
+                            assert_eq!(report["ok"], true);
+                        }
+                    },
+                );
+            });
+        }
+    }
 
     fn named_job(name: &str) -> Job {
         Job {
@@ -2692,5 +2824,45 @@ mod tests {
                 ]
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod hierarchy_progress_tests {
+    use super::*;
+    #[test]
+    fn planned_roots_aggregate_monotonically_across_workers() {
+        let p = BatchProgress::new(2);
+        let events = Mutex::new(Vec::new());
+        let sink = |event| events.lock().unwrap().push(event);
+        let mut event = dutchman_core::ProgressEvent {
+            stage: dutchman_core::Stage::Map,
+            elapsed_ms: 1,
+            designs_read: 1,
+            designs_total: Some(1),
+            job: Some(Box::new(dutchman_core::WorkProgress {
+                done: 1,
+                total: 3,
+                work_done: 10,
+                work_total: 12,
+            })),
+            assembly: None,
+            heartbeat: false,
+            running: None,
+        };
+        p.event(0, event.clone(), false, &sink);
+        p.event(1, event.clone(), false, &sink);
+        event.job.as_mut().unwrap().work_done = 1;
+        p.event(0, event, false, &sink);
+        p.finish(1, &sink);
+        p.finish(0, &sink);
+        let events = events.into_inner().unwrap();
+        let jobs: Vec<_> = events.iter().filter_map(|e| e.job.as_ref()).collect();
+        assert!(jobs
+            .windows(2)
+            .all(|pair| pair[0].work_done <= pair[1].work_done));
+        let last = jobs.last().unwrap();
+        assert_eq!(last.done, 2);
+        assert_eq!(last.work_done, last.work_total);
     }
 }

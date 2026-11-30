@@ -331,6 +331,7 @@ pub(crate) fn onshape_step(
             .map(|name| name.to_string_lossy().into_owned()),
         assembly: None,
         source_step: None,
+        configuration_geometry: Default::default(),
         merge_bodies: false,
     })
 }
@@ -574,6 +575,11 @@ fn decode_unguarded(
         planning.check_time()?;
     }
     drop_removed_bodies(&mut ir, report);
+    let configuration_geometry = if format == Format::SolidWorksPart {
+        retain_configuration_geometry(&ir)
+    } else {
+        Default::default()
+    };
     drop_inactive_configuration_bodies(&mut ir, report);
     crate::design_history::project(&mut ir, report);
 
@@ -588,6 +594,7 @@ fn decode_unguarded(
         source_step: (format == Format::Step)
             .then(|| String::from_utf8(bytes.to_vec()).ok())
             .flatten(),
+        configuration_geometry,
         merge_bodies: false,
     };
     if let Some(sink) = progress.and_then(|p| p.members.as_ref()) {
@@ -856,6 +863,7 @@ pub fn repro_members(
                         source_file: Some(member.id().into()),
                         assembly: None,
                         source_step: None,
+                        configuration_geometry: Default::default(),
                         merge_bodies: false,
                     })
                 }
@@ -1014,7 +1022,8 @@ fn member_error_code(error: &CodecError) -> &'static str {
 /// Leaves out the bodies an active Remove feature deletes. Fusion keeps a removed body in its
 /// B-rep and only stops showing it, and cadmpeg still lists it among the model's bodies, so it
 /// would otherwise be converted as part of the design. Only a Remove whose bodies cadmpeg
-/// resolves can say which bodies those are; any other is left as it is.
+/// resolves can say which bodies those are; any other is left as it is. A stored body
+/// produced again later has the same identity but is no longer the deleted state.
 fn drop_removed_bodies(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) {
     use cadmpeg_ir::features::operation_settings::BodyRetentionMode;
     use cadmpeg_ir::features::selections::BodySelection;
@@ -1043,6 +1052,12 @@ fn drop_removed_bodies(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) {
             .unwrap_or_else(|| "a Remove feature".to_owned());
         for id in ids {
             if ir.geometry.bodies.iter().any(|body| &body.id == id)
+                && !ir.model.features.iter().any(|producer| {
+                    producer.suppressed != Some(true)
+                        && producer.ordinal >= feature.ordinal
+                        && producer.id != feature.id
+                        && producer.evaluation.outputs().contains(id)
+                })
                 && !removed.iter().any(|(known, _)| known == id)
             {
                 removed.push((id.clone(), name.clone()));
@@ -1075,6 +1090,46 @@ fn drop_removed_bodies(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) {
             format!("{count} {bodies} it removes left out of the converted design"),
         );
     }
+}
+
+/// Capture only memberships that CADIR resolves; unknown membership is never guessed.
+pub(crate) fn retain_configuration_geometry(
+    ir: &cadmpeg_ir::CadIr,
+) -> std::collections::BTreeMap<String, std::sync::Arc<cadmpeg_ir::CadIr>> {
+    let mut source = None;
+    ir.model
+        .configurations
+        .iter()
+        .filter_map(|configuration| {
+            let name = configuration.name.as_ref()?;
+            configuration.bodies.as_ref()?;
+            if ir
+                .model
+                .configurations
+                .iter()
+                .filter(|other| other.name.as_ref() == Some(name))
+                .count()
+                != 1
+            {
+                return None;
+            }
+            Some((
+                name.clone(),
+                std::sync::Arc::clone(source.get_or_insert_with(|| {
+                    let mut snapshot = ir.clone();
+                    snapshot.model.tessellations = Vec::new();
+                    snapshot.model.appearance_bindings.retain(|binding| {
+                        !matches!(
+                            binding.target.entity,
+                            cadmpeg_ir::appearance::AppearanceTarget::Tessellation(_)
+                                | cadmpeg_ir::appearance::AppearanceTarget::TriangleGroup { .. }
+                        )
+                    });
+                    std::sync::Arc::new(snapshot)
+                })),
+            ))
+        })
+        .collect()
 }
 
 /// Leaves out bodies known only to inactive configurations. Only one active configuration
@@ -1129,7 +1184,7 @@ fn drop_inactive_configuration_bodies(ir: &mut cadmpeg_ir::CadIr, report: &mut R
     }
 }
 
-fn geometry_only(ir: &mut cadmpeg_ir::CadIr) {
+pub(crate) fn geometry_only(ir: &mut cadmpeg_ir::CadIr) {
     ir.design = Default::default();
     ir.process = Default::default();
     let mut source = std::mem::take(&mut ir.model);
@@ -1850,6 +1905,57 @@ mod tests {
         );
     }
 
+    #[test]
+    fn recreated_stored_solid_survives_earlier_delete_with_open_mesh() {
+        for (producer_ordinal, suppressed, kept) in
+            [(10, false, true), (8, false, false), (10, true, false)]
+        {
+            let mut model = cube();
+            let id = model.ir.geometry.bodies[0].id.clone();
+            let feature = |ordinal, operation, outputs| -> cadmpeg_ir::Feature {
+                serde_json::from_value(serde_json::json!({
+                    "id": format!("test:model:feature#{ordinal}"), "ordinal": ordinal,
+                    "suppressed": false, "definition": {"kind": "operation", "value": operation},
+                    "dependencies": [], "source_properties": {}, "source_content": [], "outputs": outputs
+                })).unwrap()
+            };
+            let delete = feature(
+                9,
+                serde_json::json!({"kind":"delete_body", "value": {
+                    "bodies":{"kind":"bodies", "value":[id.clone()]}, "mode":"delete_selected"
+                }}),
+                serde_json::json!([]),
+            );
+            let mut producer = feature(
+                producer_ordinal,
+                serde_json::json!({"kind":"sketch", "value": {
+                    "sketch":{"kind":"planar", "sketch":"test:model:sketch#1"}
+                }}),
+                serde_json::json!([id]),
+            );
+            producer.suppressed = Some(suppressed);
+            // Deliberately reverse arena order: ordinal defines construction order.
+            model.ir.model.features = vec![producer, delete];
+            model.ir.model.tessellations = vec![tessellation("test:model:tessellation#1")];
+            let mut report = Report::default();
+            drop_removed_bodies(&mut model.ir, &mut report);
+            assert_eq!(model.ir.geometry.bodies.len(), usize::from(kept));
+            if kept {
+                assert!(mesh_only_error(Format::FusionArchive, &model.ir, false).is_none());
+                validate_decoded(
+                    &mut model.ir,
+                    DecodeDepth::Geometry,
+                    &policy(),
+                    0,
+                    &mut report,
+                )
+                .unwrap();
+                assert_eq!(model.ir.geometry.bodies.len(), 1);
+                assert!(report.losses().is_empty());
+            }
+        }
+    }
+
     fn configuration_bodies() -> cadmpeg_ir::CadIr {
         let mut ir = cadmpeg_ir::CadIr::empty();
         for id in ["test:model:body#A", "test:model:body#B"] {
@@ -1868,6 +1974,24 @@ mod tests {
             );
         }
         ir
+    }
+
+    #[test]
+    fn resolved_configuration_geometry_survives_active_filtering() {
+        let mut ir = configuration_bodies();
+        let retained = retain_configuration_geometry(&ir);
+        drop_inactive_configuration_bodies(&mut ir, &mut Report::default());
+        assert_eq!(ir.geometry.bodies.len(), 1);
+        assert_eq!(
+            retained["Short"].geometry.bodies[0].id.as_str(),
+            "test:model:body#A"
+        );
+        assert_eq!(
+            retained["Tall"].geometry.bodies[1].id.as_str(),
+            "test:model:body#B"
+        );
+        ir.model.configurations[1].bodies = None;
+        assert!(!retain_configuration_geometry(&ir).contains_key("Tall"));
     }
 
     #[test]

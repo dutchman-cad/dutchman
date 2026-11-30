@@ -46,8 +46,12 @@ history, with no flattened-history warning.
     earlier body in the part’s history. Ambiguous body ownership is refused. Circular trims
     use interior candidates with clearance from both outer boundaries and holes, accounting
     for the exact curves beyond their sampled chords. Older targets keep the previous
-    point-only representation. Translations along a direction, rotations, non-planar faces and native
-    selections are reported with their reason and stop the history there;
+    point-only representation. SolidCraft 0.52 or newer also supports translation and rotation
+    of one planar face as Transform Face, when cadmpeg resolves the direction and distance
+    or the axis, pivot and angle. Its complete boundary must match exactly one face on the
+    replayed input body. This needs `solidcraft-cli`. Older targets keep the existing motion
+    refusal. Non-planar faces, multiple transformed faces and native selections retain their
+    original motion refusal and stop the history there;
   - constant-radius fillets and equal-setback chamfers, on edges proven on SolidCraft's own
     replay of the history before them (so they need `solidcraft-cli`); a Fusion fillet with a
     tangency weight of exactly 1 maps as a circular fillet.
@@ -117,7 +121,7 @@ cancel):
 | Kernel face, edge and shell counts | Informational only: `info` when equal, `differs` when unequal. Equivalent split or merged faces may differ; counts never reject a final history. Earlier inference retains its geometry comparison policy. |
 | Merged face counts | Final history comparisons require equal available top-level counts per paired body. SolidCraft merges adjacent pieces of one surface and periodic seams. A mismatch retains the imported final shape and reports the differing count. Free-form and mesh surface totals are not comparable and are not checked. Missing counts are not checked. |
 | Merged edge counts | Informational only: `info` when equal, `differs` when unequal. Edge splitting after mirrors and full-turn revolves can differ across SolidCraft releases without changing the faces or shape. |
-| Analytic surface-kind counts | Available merged counts of planes, cylinders, cones and spheres must match, including in bodies with free-form faces. Mesh bodies are not checked. |
+| Analytic surface-kind counts | Available merged counts of planes, cylinders, cones and spheres must match. For sources with free-form faces, explicit analytic counts are minimums because replay may recognize B-splines as analytic surfaces. Mesh bodies are not checked. |
 | Center of mass | Final history comparisons use the position allowance above on actual centroids, when both are available. A box center is never substituted. |
 | Closed shell | Final history comparisons require source and replay closure to agree; a source sheet may be open. |
 | Named parameters | Replayed numeric values must match source values within 5e-12 times max(1, absolute source value), allowing measured reply serialization roundoff. Omitted or renamed parameters are not checked. |
@@ -564,7 +568,7 @@ When a partial history is checked against the source's stored bodies, each kept 
 sit where the source has it: within the larger of 1 mm and 2% of its box diagonal when the
 source's position is approximate, or 0.5 mm and 1% when it is exact.
 
-Dutchman targets SolidCraft 0.50 by default with the writer capabilities available in 0.49 and
+Dutchman targets SolidCraft 0.52 by default with the writer capabilities available in 0.50 and
 keeps design format 23, as for earlier targets. SolidCraft 0.50 opens every earlier
 design format. Saving in SolidCraft 0.50 upgrades a design to format 69 (drawing format 8);
 SolidCraft 0.49 warns about a design saved in 0.50, opens what it can read and keeps the rest.
@@ -635,3 +639,19 @@ the result. If a named failure cannot be removed, conversion stops without writi
 evaluator error or nonzero exit without named failed features means verification is
 unavailable: the design is still written, marked unverified, with the reason. Verification
 turned off remains unchecked.
+
+SolidCraft 0.51 compatibility: 0.51.0 saves design format 72 and drawing format 11;
+0.51.2 saves design format 74 and drawing format 11. Both open earlier designs, so
+Dutchman keeps writing format 23. The zip default and new app ID
+(`io.tangencylabs.solidcraft`) need no writer change. The 0.51.2 release restores
+coil sections across or beside the axis that 0.51.1 refused; Dutchman keeps its
+existing profile-plane move (#1121) and all writer checks. No refusal is removed.
+
+SolidCraft 0.52.0 saves design format 75 and drawing format 12. It opens earlier
+designs; Dutchman keeps its format 23 representation and existing writer checks.
+
+Symmetric and two-sided extrude drafts require SolidCraft 0.52 or newer.
+Symmetric distance is total thickness; two-sided drafts remain independent.
+Older targets keep the original geometry and report that draft on a symmetric
+or two-sided extrude is not supported yet. Same-side drafted extents and inner
+wires tapering like the outer wire remain unsupported.

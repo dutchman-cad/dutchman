@@ -400,6 +400,7 @@ pub(crate) fn read(
         finder,
         open,
         &mut SolidWorksReads::new(),
+        None,
     )
 }
 
@@ -445,11 +446,12 @@ pub(crate) fn release_solidworks_display(model: &mut Model, report: &mut Report)
     });
 }
 
-// The SolidWorks reader supplies only the saved active configuration. All requests
-// that fall back to it share this cache, across sibling assemblies too. Cache
-// decoded models, not resolved trees: cycle and depth checks depend on the ancestors.
-type SolidWorksReads = BTreeMap<PathBuf, Result<std::rc::Rc<Model>, (Stage, String)>>;
+// Configuration selections have separate decoded model cache entries.
+// Cache decoded models, not resolved trees: cycle and depth checks depend on ancestors.
+type SolidWorksReads =
+    BTreeMap<(PathBuf, Option<String>), Result<std::rc::Rc<Model>, (Stage, String)>>;
 
+#[allow(clippy::too_many_arguments)] // Decode context plus the occurrence configuration.
 fn read_cached(
     format: Format,
     input: &Path,
@@ -458,16 +460,37 @@ fn read_cached(
     finder: &Finder,
     open: &mut Vec<PathBuf>,
     reads: &mut SolidWorksReads,
+    configuration: Option<&str>,
 ) -> Result<Model, Error> {
     let key = input.canonicalize().unwrap_or_else(|_| input.to_path_buf());
-    let mut model = match reads.get(&key) {
+    let cache_key = (key.clone(), configuration.map(str::to_owned));
+    let mut model = match reads.get(&cache_key) {
         Some(Ok(source)) => source.as_ref().clone(),
-        _ => decode(format, input, report)?,
+        _ => {
+            let base_key = (key.clone(), None);
+            let mut model = match reads.get(&base_key) {
+                Some(Ok(source)) => source.as_ref().clone(),
+                _ => {
+                    let mut source = decode(format, input, report)?;
+                    if matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly) {
+                        release_solidworks_display(&mut source, report);
+                        reads
+                            .entry(base_key)
+                            .or_insert_with(|| Ok(std::rc::Rc::new(source.clone())));
+                    }
+                    source
+                }
+            };
+            if let Some(requested) = configuration {
+                solidworks::select_configuration(&mut model, requested, report);
+            }
+            model
+        }
     };
     if matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly) {
         release_solidworks_display(&mut model, report);
         reads
-            .entry(key.clone())
+            .entry(cache_key)
             .or_insert_with(|| Ok(std::rc::Rc::new(model.clone())));
     }
     if format.is_assembly() || format == Format::FreeCadDocument {
@@ -3734,6 +3757,7 @@ fn slice(
         source_file: model.source_file.clone(),
         assembly: None,
         source_step: None,
+        configuration_geometry: Default::default(),
         merge_bodies: false,
     })
 }
@@ -4016,6 +4040,7 @@ mod tests {
                 name: name.trim_end_matches(".iam").to_owned(),
                 source_file: Some(name),
                 source_step: None,
+                configuration_geometry: Default::default(),
                 merge_bodies: false,
                 assembly: None,
             })
@@ -5472,6 +5497,7 @@ mod tests {
             source_file: None,
             assembly: None,
             source_step: None,
+            configuration_geometry: Default::default(),
             merge_bodies: false,
         }
     }

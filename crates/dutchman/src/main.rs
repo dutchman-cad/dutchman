@@ -41,7 +41,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum OnshapeCommand {
     /// Connect your Onshape account: asks for your API keys, tests them and saves them.
-    Login,
+    Login {
+        /// Company Onshape host or HTTPS address (Enterprise only).
+        #[arg(long)]
+        host: Option<String>,
+    },
     /// Forget the saved Onshape API keys.
     Logout,
     /// Show whether Onshape is connected, and as whom. Never shows keys.
@@ -450,10 +454,15 @@ fn run_cli() -> ExitCode {
         .find(|(_, arg)| *arg != "--verbose" && *arg != "--quiet" && *arg != "--yes")
     {
         let name = arg.to_str().unwrap_or("");
+        if name == "sync" && !dutchman::features::Settings::load().sync {
+            eprintln!("dutchman: Sync is not enabled in this build.");
+            return ExitCode::FAILURE;
+        }
         let builtin = Cli::command()
             .get_subcommands()
             .any(|cmd| cmd.get_name() == name)
-            || matches!(name, "pilot" | "help");
+            || matches!(name, "pilot" | "help")
+            || name == "sync" && dutchman::features::Settings::load().sync;
         if name == "pilot" || !builtin && !name.starts_with('-') {
             if let Some(path) =
                 dutchman_launcher::find_tool(if name == "printers" { "print" } else { name })
@@ -471,6 +480,11 @@ fn run_cli() -> ExitCode {
     }
     // Name the command `dutchman` in every usage line, also where argv[0] is `dutchman.exe`.
     let mut command = Cli::command().bin_name("dutchman");
+    if dutchman::features::Settings::load().sync {
+        command = command.subcommand(<dutchman::sync::Command as clap::Args>::augment_args(
+            clap::Command::new("sync").about("Update linked designs whose sources changed."),
+        ));
+    }
     if args.len() == 1
         || args
             .iter()
@@ -499,6 +513,20 @@ fn run_cli() -> ExitCode {
         .external_subcommand_value_parser(None::<clap::builder::ValueParser>)
         .allow_external_subcommands(false);
     let matches = command.get_matches_from(&args);
+    if let Some(("sync", matches)) = matches.subcommand() {
+        let settings = match dutchman::sync::Command::from_arg_matches(matches) {
+            Ok(settings) => settings,
+            Err(error) => error.exit(),
+        };
+        return match dutchman::sync::run(&settings) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(why) => {
+                eprintln!("dutchman: {why}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let cli = match Cli::from_arg_matches(&matches) {
         Ok(cli) => cli,
         Err(err) => err.exit(),
@@ -575,8 +603,8 @@ fn run_cli() -> ExitCode {
         }
 
         Command::Onshape {
-            command: OnshapeCommand::Login,
-        } => onshape_login(),
+            command: OnshapeCommand::Login { host },
+        } => onshape_login(host.as_deref()),
         Command::Onshape {
             command: OnshapeCommand::Logout,
         } => onshape_logout(),
@@ -1282,6 +1310,9 @@ fn run_cli() -> ExitCode {
                 project,
                 also: search,
                 copper: Default::default(),
+                board_bodies: Default::default(),
+                board_mask: Default::default(),
+                board_variant: None,
             },
             json,
             verbose,
@@ -1896,6 +1927,9 @@ fn contents_command(command: &Command, quiet: bool, verbose: bool) -> ExitCode {
         project: project.clone(),
         also: search.clone(),
         copper: Default::default(),
+        board_bodies: Default::default(),
+        board_mask: Default::default(),
+        board_variant: None,
     };
     contents(input, &search, *json, quiet, verbose)
 }
@@ -2015,7 +2049,7 @@ fn onshape_reason(error: &dutchman::onshape::Error) -> String {
     }
 }
 
-fn onshape_login() -> ExitCode {
+fn onshape_login(host: Option<&str>) -> ExitCode {
     use std::io::{BufRead, Write};
     let mut err = std::io::stderr();
     let _ = writeln!(
@@ -2039,6 +2073,7 @@ fn onshape_login() -> ExitCode {
         &mut dutchman::onshape::NetworkClient::default(),
         access.trim().to_owned(),
         secret.trim().to_owned(),
+        host,
     ) {
         Ok((user, source)) => {
             println!("Connected as {user}. Keys saved in {}.", source.label());
@@ -2075,7 +2110,10 @@ fn onshape_status() -> ExitCode {
     use dutchman::onshape::Connection;
     let store = dutchman::onshape::Store::system();
     match dutchman::onshape::status(&store, &mut dutchman::onshape::NetworkClient::default()) {
-        Ok(Connection::Connected { user, source }) => {
+        Ok(Connection::Connected { user, source, host }) => {
+            if host != dutchman::onshape::DEFAULT_HOST {
+                println!("Onshape host: {host}");
+            }
             println!("Connected as {user} (keys from {}).", source.label());
             ExitCode::SUCCESS
         }
@@ -2083,7 +2121,14 @@ fn onshape_status() -> ExitCode {
             println!("Not connected. Run `dutchman onshape login`.");
             ExitCode::FAILURE
         }
-        Ok(Connection::Unchecked { source, error }) => {
+        Ok(Connection::Unchecked {
+            source,
+            error,
+            host,
+        }) => {
+            if host != dutchman::onshape::DEFAULT_HOST {
+                println!("Onshape host: {host}");
+            }
             println!(
                 "Keys are saved in {}, but Onshape could not confirm them: {}",
                 source.label(),
@@ -2199,7 +2244,7 @@ mod output_tests {
             if command != "convert" {
                 args.extend(["--out-dir", "out"]);
             }
-            for version in ["0.18.2", "0.25.1", "0.50.0"] {
+            for version in ["0.18.2", "0.25.1", "0.50.0", "0.52.2"] {
                 let mut valid = args.clone();
                 valid.extend(["--solidcraft-version", version, "--no-verify"]);
                 let cli = Cli::try_parse_from(valid).unwrap();

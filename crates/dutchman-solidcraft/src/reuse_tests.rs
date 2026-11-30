@@ -68,6 +68,7 @@ fn part() -> Model {
         source_file: None,
         assembly: None,
         source_step: None,
+        configuration_geometry: Default::default(),
         merge_bodies: false,
     }
 }

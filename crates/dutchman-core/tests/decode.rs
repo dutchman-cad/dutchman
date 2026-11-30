@@ -615,3 +615,19 @@ fn a_fusion_file_without_its_geometry_member_says_so() {
     assert!(message.contains("or send the .f3z"), "{message}");
     assert!(!message.contains("download or copy it again"), "{message}");
 }
+
+#[test]
+fn solidworks_synthetic_parts_and_assemblies_report_y_up_convention() {
+    for (format, name) in [
+        (Format::SolidWorksPart, "solidworks_cube.sldprt"),
+        (Format::SolidWorksAssembly, "placed_cubes.sldasm"),
+    ] {
+        let mut report = Report::default();
+        read(format, &fixture(name), &mut report).unwrap();
+        let found = &report.up_axis().unwrap().found;
+        assert_eq!(found.axis, dutchman_core::SourceUpAxis::Y);
+        assert_eq!(found.origin, dutchman_core::UpAxisOrigin::FormatConvention);
+        assert!(dutchman_core::Orientation::Auto.stands_up(found));
+        assert!(!dutchman_core::Orientation::KeepAxes.stands_up(found));
+    }
+}
