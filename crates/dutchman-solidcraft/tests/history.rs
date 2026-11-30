@@ -14549,6 +14549,94 @@ fn solidcraft_replays_closed_circle_work_with_a_connected_straight_edge_chain() 
     assert_eq!(actual["faces"], expected["faces"]);
 }
 
+/// [`input_blend`]'s 2 mm round of the vertical edge at the origin, then a 1 mm fillet whose two
+/// edge groups of the same size run on smoothly into each other along the top: the front edge,
+/// then the corner round's top arc and the left edge.
+fn smooth_groups_blend() -> Model {
+    let base = input_blend("fillet", json!({"kind": "constant", "radius": 2.0}), false);
+    let mut wire = serde_json::to_value(&base.ir).unwrap();
+    let m = &mut wire["model"];
+    let state = "synthetic:smooth:feature-input-topology#0";
+    let group = |edges: &[&str]| {
+        json!({"edges": {"kind": "historical", "value": {"state": state, "edges": edges,
+            "native": "synthetic edge set"}}, "radius": {"kind": "constant", "radius": 1.0}})
+    };
+    m["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "synthetic:smooth:feature#0",
+        "ordinal": 3, "name": "Top round", "suppressed": false,
+        "dependencies": ["f3d:model:feature#3"], "outputs": ["synthetic:cube:body#0"],
+        "definition": {"kind": "operation", "value": {"kind": "fillet", "value": {"groups": [
+            group(&["front"]), group(&["arc", "left"])]}}},
+        "source_properties": {}, "source_content": []}));
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let p = |x: f64, y: f64| json!({"x": x, "y": y, "z": 10.0});
+    let edge = |id: &str, start: Value, end: Value, interior: Value, tangent: Value| {
+        json!({"edge": id, "start": start, "end": end, "interior": interior,
+            "tangent": tangent, "supports": [], "faces": []})
+    };
+    m["feature_input_topologies"].as_array_mut().unwrap().push(json!({"id": state,
+        "input_of": "synthetic:smooth:feature#0", "edges": ["front", "arc", "left"],
+        "faces": [], "bodies": [], "face_owners": [], "vertices": [],
+        "edge_geometry": [
+            edge("front", p(2.0, 0.0), p(10.0, 0.0), p(6.0, 0.0), json!({"x": 1.0, "y": 0.0, "z": 0.0})),
+            edge("arc", p(2.0, 0.0), p(0.0, 2.0), p(2.0 - 2.0 * h, 2.0 - 2.0 * h),
+                json!({"x": -h, "y": h, "z": 0.0})),
+            edge("left", p(0.0, 2.0), p(0.0, 10.0), p(0.0, 6.0), json!({"x": 0.0, "y": 1.0, "z": 0.0})),
+        ]}));
+    Model {
+        ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+        ..base
+    }
+}
+
+/// Two same-size groups that run on into each other are one SolidCraft fillet: as two, the
+/// first would round the second group's edges with it and leave the second nothing to pick.
+#[test]
+fn solidcraft_blends_same_size_groups_that_run_on_smoothly_as_one() {
+    let Some(cli) = solidcraft() else { return };
+    let model = smooth_groups_blend();
+    let (document, report) = convert(&model, &replaying(&cli));
+    let features = document["features"].as_array().unwrap();
+    let fillets: Vec<_> = features.iter().filter(|f| f["type"] == "fillet").collect();
+    assert_eq!(fillets.len(), 2, "{report:?}");
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    assert_eq!(
+        fillets[1]["edges"],
+        json!([
+            [6.0, 0.0, 10.0],
+            [2.0 - 2.0 * h, 2.0 - 2.0 * h, 10.0],
+            [0.0, 6.0, 10.0]
+        ]),
+        "{report:?}"
+    );
+    assert_eq!(fillets[1]["radius"], "1 mm");
+    let (bytes, _) = written_with(&model, &replaying(&cli));
+    let dir = tempfile::tempdir().unwrap();
+    let actual_path = dir.path().join("actual.sc");
+    std::fs::write(&actual_path, bytes).unwrap();
+    let actual = blend_measurement(&cli, &actual_path, &dir.path().join("actual.json"));
+    let script = json!([
+        {"command": "solid.box", "params": {"length": "10 mm", "width": "10 mm", "height": "10 mm", "body_name": "Reference"}},
+        {"command": "solid.fillet", "params": {"edges": [[0,0,5]], "radius": "2 mm", "body": "Reference"}},
+        {"command": "solid.fillet", "params": {"edges": [[6,0,10],[2.0 - 2.0 * h, 2.0 - 2.0 * h, 10],[0,6,10]], "radius": "1 mm", "body": "Reference"}}
+    ]);
+    let expected_path = dir.path().join("expected.json");
+    std::fs::write(&expected_path, script.to_string()).unwrap();
+    let expected = blend_measurement(
+        &cli,
+        &expected_path,
+        &dir.path().join("expected-measured.json"),
+    );
+    assert!(
+        (actual["volume_mm3"].as_f64().unwrap() - expected["volume_mm3"].as_f64().unwrap()).abs()
+            < 1e-5,
+        "{actual} {expected}"
+    );
+    assert_eq!(actual["faces"], expected["faces"]);
+}
+
 /// Synthetic prisms on opposite sides of one sketch, kept as separate bodies. Their
 /// stored example B-rep is deliberately unchanged, as in `input_blend`: the input
 /// topology and SolidCraft's replay, never that final B-rep, select the blend edges.
