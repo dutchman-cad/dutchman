@@ -690,10 +690,13 @@ targets keep the original final geometry with a named version refusal.
 [Feature history and the SolidCraft check](history.md)
 
 Cosmetic thread conflicts name the designation's nominal diameter and pitch alongside the
-secondary numeric values. ISO metric table designations tolerate decimal rounding and
+secondary numeric values. CADIR thread lengths must be in millimeters; unlabeled inch
+values require evidence from the designation. The native decoder converts proven fractional,
+numbered, and matching decimal inch sizes to millimeters; decimal nominal sizes with unproven units report
+`feature.thread-nominal-unit-unresolved`. ISO metric table designations tolerate decimal rounding and
 floating-point unit-conversion noise. UNC/UNF values in millimeters or TPI are checked, and a Unified thread is written for
 SolidCraft 0.50 and newer; earlier targets report it. See
-[cosmetic threads](history.md) for details.
+[cosmetic threads](history.md) for details. Historical thread selections use the cylinder from their own input snapshot, scoped to one earlier named body. Inch threads explicitly retain the Unified form so SolidCraft rebuilds their designation.
 
 Separate modeled Thread features keep their helical shape in the imported final geometry
 and stop editable history. When reached in the timeline, a Degraded `history/modeled-thread-retained` loss
@@ -1217,6 +1220,10 @@ resolved sketch-entity geometry reports `its generated edge identity has no reso
 source geometry, which is not supported yet`. A numeric feature-local path alone
 does not prove which rebuilt edge to select. The editable prefix and original final
 geometry are retained; a generated reference with missing or blank fields is still refused.
+
+For partial histories in assemblies, cleanup uses the bodies present after replaying
+any assembly body renaming. If those names cannot be verified, the editable history
+stays hidden beside the final source shape, with a reason in the report.
 
 When no final source shape is available, conversion keeps the editable history before the
 failed feature, leaves out its dependent suffix, and checks the remaining design again.

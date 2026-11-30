@@ -823,7 +823,7 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     };
     let rows: Vec<Option<&Value>> = outputs
         .iter()
-        .map(|id| Some(ctx.row("bodies", id.as_str()?)))
+        .map(|id| Some(ctx.output_body(feature, id.as_str()?)))
         .collect::<Option<_>>()?;
     // An output ID alone cannot prove a consumed body's identity. A single output
     // and a single history body from this producer establish the correspondence;

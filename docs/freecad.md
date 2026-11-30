@@ -293,6 +293,8 @@ page returns a clear error. Pages without a 3D body can be exported.
 | Drawing visibility, with agreed `ViewPresentation.visible` as fallback | Hidden objects are left out with Info notes; conflicting flags are Degraded; page UI visibility does not filter selected pages. Curve display visibility is separate from its hidden-line class. |
 | Unsupported objects, resources, parameters, and relationships | Specific losses; unassigned drawing objects are reported at conversion level when exporting every page. |
 
+Dimension text positions from TechDraw are not read yet (cadmpeg#2701), so those dimensions are listed as omitted in DXF output.
+
 The encoder supports LINE, ARC, CIRCLE, LWPOLYLINE, exact polynomial/rational
 SPLINE (degree 1–10 with explicit knots/control points/weights), and TEXT/MTEXT.
 Unicode text is ASCII escaped. No model projection or native/SVG parsing is done

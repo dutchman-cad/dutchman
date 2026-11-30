@@ -520,7 +520,7 @@ impl SolidCraftWriter {
             return empty_outcome();
         }
         if let Some(assembly) = &model.assembly {
-            return assembly::plan(self, assembly, report);
+            return assembly::plan(self, model, assembly, report);
         }
         if parameters_only(model) {
             return parameters_outcome(model);

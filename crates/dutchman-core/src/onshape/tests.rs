@@ -42,7 +42,7 @@ fn read(bytes: &[u8]) -> (Value, Report) {
         &mut report,
     )
     .unwrap();
-    let mut wire = serde_json::to_value(model.ir.model).unwrap();
+    let mut wire = crate::ir_wire::to_value(&model.ir).unwrap()["model"].clone();
     wire["features"]
         .as_array_mut()
         .unwrap()
@@ -927,7 +927,7 @@ fn two_part_studio(x: f64) -> Model {
         &mut report,
     )
     .unwrap();
-    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
     let body = wire["geometry"]["bodies"][0]["id"].clone();
     // As in a Part Studio's export, the part's name is on its product, not its body.
     wire["geometry"]["bodies"][0]
@@ -947,12 +947,7 @@ fn two_part_studio(x: f64) -> Model {
     wire["model"]["occurrences"] = json!([placed(0, "first", 0.0), placed(1, "second", x)]);
     for definition in wire["model"]["product_definitions"].as_array_mut().unwrap() {
         definition["storage"] = json!({"kind":"embedded"});
-        for field in [
-            "tessellations",
-            "occurrences",
-            "instance_bodies",
-            "representations",
-        ] {
+        for field in ["occurrences", "instance_bodies"] {
             definition[field] = json!([]);
         }
     }
@@ -960,13 +955,13 @@ fn two_part_studio(x: f64) -> Model {
         .as_array_mut()
         .unwrap()
         .push(json!({
-            "id":"synthetic:test:component#file", "storage":{"kind":"file", "document":{}},
-            "bodies":[], "sketches":[], "bom_properties":{}, "tessellations":[],
+            "id":"synthetic:test:component#zfile", "storage":{"kind":"file", "document":{}},
+            "bodies":[], "sketches":[], "bom_properties":{},
             "occurrences":["synthetic:test:occurrence#0", "synthetic:test:occurrence#1"],
-            "instance_bodies":[], "representations":[]
+            "instance_bodies":[]
         }));
     Model {
-        ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+        ir: crate::ir_wire::from_str(&wire.to_string()).unwrap(),
         ..model
     }
 }
@@ -993,7 +988,6 @@ fn part_studio_flattening_keeps_insertion_state_and_nested_ownership() {
         "suppressed",
         "unstated-placement",
         "hidden",
-        "representation",
         "nested",
         "shared",
         "external",
@@ -1010,10 +1004,6 @@ fn part_studio_flattening_keeps_insertion_state_and_nested_ownership() {
             "suppressed" => model.ir.model.occurrences[0].suppressed = Some(true),
             "unstated-placement" => model.ir.model.occurrences[0].transform = None,
             "hidden" => model.ir.model.occurrences[0].visible = Some(false),
-            "representation" => {
-                model.ir.model.occurrences[0].representation =
-                    serde_json::from_value(json!("stored-view")).unwrap();
-            }
             "nested" => {
                 model.ir.model.product_definitions[2].occurrences.remove(0);
                 model.ir.model.product_definitions[1]
