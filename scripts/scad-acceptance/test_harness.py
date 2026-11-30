@@ -73,6 +73,14 @@ class HarnessTests(unittest.TestCase):
             self.assertFalse(args.reference_results[-1]['passed'])
             self.assertEqual(args.reference_results[-1]['delta'], .25)
 
+    def test_rounded_expectations_use_their_precision(self):
+        self.assertEqual(h.exact_tolerance({'volume_mm3': 6000.0}), 1e-6)
+        self.assertAlmostEqual(
+            h.exact_tolerance({'volume_mm3': 529.41, 'volume_precision': 0.01}), 0.005 / 529.41)
+        h.check_geometry(529.405086, {'min': [0, 0, 0], 'max': [1, 1, 1]},
+                         {'volume_mm3': 529.41, 'volume_precision': 0.01,
+                          'bbox_mm': {'min': [0, 0, 0], 'max': [1, 1, 1]}})
+
     def test_tolerance_and_mismatch(self):
         self.assertEqual(h.reference_tolerance({'curved':False}), h.STL_PRECISION)
         self.assertEqual(h.reference_tolerance({'curved':True,'fn':None}), .02 + h.STL_PRECISION)

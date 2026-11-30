@@ -52,7 +52,18 @@ def measure(data):
              for side, op in [('min', min), ('max', max)]})
 
 
-def check_geometry(volume, bbox, expected, tolerance=1e-6):
+def exact_tolerance(expected):
+    """1e-6 relative, unless the expectation is only a rounded number (volume_precision, in
+    mm3): then half its last digit, relative to the volume."""
+    precision = expected.get('volume_precision')
+    if precision:
+        return max(1e-6, number(precision) / 2 / abs(number(expected['volume_mm3'])))
+    return 1e-6
+
+
+def check_geometry(volume, bbox, expected, tolerance=None):
+    if tolerance is None:
+        tolerance = exact_tolerance(expected)
     if not close(volume, expected['volume_mm3'], tolerance):
         raise ValueError(f"volume {volume:g}; expected {expected['volume_mm3']:g}")
     for side in ('min', 'max'):
