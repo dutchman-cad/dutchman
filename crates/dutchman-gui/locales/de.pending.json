@@ -90,5 +90,14 @@
   "module_update.available": "Version {version} is available.",
   "module_update.install": "Update electronics module",
   "module_update.updated": "Updated to {version}.",
-  "module_update.failed": "The module update failed."
+  "module_update.failed": "The module update failed.",
+  "sync_notify.updated_title": "Design updated",
+  "sync_notify.updated_body": "{name} was converted again.",
+  "sync_notify.failed_title": "Update failed",
+  "sync_notify.failed_body": "{name}: {reason}. The previous design is kept.",
+  "sync_notify.failed_no_reason": "the conversion failed",
+  "sync_notify.changed_title": "Source changed",
+  "sync_notify.changed_body": "The source of {name} changed. Auto-update is off, so it was not converted.",
+  "sync_notify.cannot_watch_title": "Dutchman Sync cannot watch a folder",
+  "sync_notify.cannot_watch_body": "{folder}: {reason}"
 }

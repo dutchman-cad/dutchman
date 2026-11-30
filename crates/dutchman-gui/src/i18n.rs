@@ -173,6 +173,19 @@ texts! {
     ModuleUpdateInstall => "module_update.install",
     ModuleUpdateUpdated => "module_update.updated" [version],
     ModuleUpdateFailed => "module_update.failed",
+    // Dutchman Sync's desktop notifications.
+    SyncNotifyUpdatedTitle => "sync_notify.updated_title",
+    SyncNotifyUpdatedBody => "sync_notify.updated_body" [name],
+    SyncNotifyFailedTitle => "sync_notify.failed_title",
+    /// `{reason}` is the converter's message, in English.
+    SyncNotifyFailedBody => "sync_notify.failed_body" [name, reason],
+    /// The reason when the converter gave none.
+    SyncNotifyFailedNoReason => "sync_notify.failed_no_reason",
+    SyncNotifyChangedTitle => "sync_notify.changed_title",
+    SyncNotifyChangedBody => "sync_notify.changed_body" [name],
+    SyncNotifyCannotWatchTitle => "sync_notify.cannot_watch_title",
+    /// `{reason}` is the engine's message, in English.
+    SyncNotifyCannotWatchBody => "sync_notify.cannot_watch_body" [folder, reason],
 }
 
 /// A language the app has a catalog for.
