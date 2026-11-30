@@ -477,6 +477,12 @@ fn group(
                 out.insert("radius".to_owned(), json!(length(law.get("radius"))?));
                 out.insert("style".to_owned(), json!({"type": "constant"}));
             }
+            Some("chordal") => {
+                // SolidCraft's chord style takes the same width the source gives: the distance
+                // between the fillet's two contact lines, whatever angle the faces meet at.
+                out.insert("radius".to_owned(), json!(length(law.get("chord_length"))?));
+                out.insert("style".to_owned(), json!({"type": "chord"}));
+            }
             Some("variable") => {
                 // A radius law needs a source binding to an ordered, directed
                 // chain. Carrier sample order alone does not supply that binding.
@@ -486,7 +492,10 @@ fn group(
                 );
             }
             _ => {
-                return Err("fillets other than constant-radius are not supported yet".to_owned());
+                return Err(
+                    "fillets other than constant-radius or chord-length are not supported yet"
+                        .to_owned(),
+                );
             }
         }
     }
@@ -2711,7 +2720,6 @@ mod tests {
     fn unsupported_radius_laws_never_reach_body_splitting() {
         for radius in [
             json!({"kind": "variable"}),
-            json!({"kind": "chordal"}),
             json!({"kind": "asymmetric"}),
             json!({"kind": "unresolved"}),
             json!({"kind": "setback"}),

@@ -14766,11 +14766,6 @@ fn multibody_blends_keep_unsupported_dimensions_refused() {
         ),
         (
             "fillet",
-            json!({"kind": "chordal", "chord_length": 1.0}),
-            "other than constant-radius",
-        ),
-        (
-            "fillet",
             json!({"kind": "asymmetric", "offset_one": 1.0, "offset_two": 2.0}),
             "other than constant-radius",
         ),
@@ -15997,6 +15992,47 @@ fn solidcraft_blends_the_input_edge_and_matches_the_expected_body() {
     }
 }
 
+/// A chord-length fillet on the cube's square edge, replayed in SolidCraft, against a circular
+/// fillet made directly in SolidCraft with the radius that chord gives at a right angle, c/sqrt(2).
+#[test]
+fn solidcraft_rounds_a_chord_length_fillet_to_the_chord_s_radius() {
+    let Some(cli) = solidcraft() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let chord = 2.0_f64;
+    let radius = chord / std::f64::consts::SQRT_2;
+    let model = input_blend(
+        "fillet",
+        json!({"kind": "chordal", "chord_length": chord}),
+        false,
+    );
+    let (bytes, report) = written_with(&model, &replaying(&cli));
+    assert!(
+        !history_line(&report).starts_with("flattened"),
+        "{report:?}"
+    );
+    let actual_path = dir.path().join("actual.solidcraft");
+    std::fs::write(&actual_path, bytes).unwrap();
+    let actual = blend_measurement(&cli, &actual_path, &dir.path().join("actual.json"));
+    let script = json!([
+        {"command": "solid.box", "params": {"length": "10 mm", "width": "10 mm",
+            "height": "10 mm", "corner": [0, 0, 0], "body_name": "Reference"}},
+        {"command": "solid.fillet", "params": {"edges": [[0.0, 0.0, 5.0]], "body": "Reference",
+            "radius": format!("{radius} mm")}},
+    ]);
+    let expected_path = dir.path().join("expected-script.json");
+    std::fs::write(&expected_path, script.to_string()).unwrap();
+    let expected = blend_measurement(&cli, &expected_path, &dir.path().join("expected.json"));
+    let volume = actual["volume_mm3"].as_f64().unwrap();
+    let wanted = expected["volume_mm3"].as_f64().unwrap();
+    assert!(
+        (volume - wanted).abs() / wanted < dutchman_solidcraft::VOLUME_TOLERANCE,
+        "{actual} {expected}"
+    );
+    let analytic = 1000.0 - 10.0 * radius * radius * (1.0 - std::f64::consts::FRAC_PI_4);
+    assert!((volume - analytic).abs() < 0.05, "{actual}");
+    assert_eq!(actual["faces"].as_u64().unwrap(), 7);
+}
+
 /// Two bodies where the cube is, made by extruding its profile twice: SolidCraft's replay
 /// gives each the edge the blend's midpoint is on, so the blend is refused.
 #[test]
@@ -16086,6 +16122,42 @@ fn a_fillet_of_tangency_weight_one_maps_as_a_circular_fillet() {
             );
             assert!(!noted, "{report:?}");
         }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chord_length_fillet_maps_to_solidcraft_s_chord_style() {
+    let base = input_blend(
+        "fillet",
+        json!({"kind": "chordal", "chord_length": 2.0}),
+        false,
+    );
+    let square = fake_cli(&[("unit cube", prism_edges(&SQUARE, 0.0, 10.0))], 0);
+    let mut wire = serde_json::to_value(&base.ir).unwrap();
+    // A parallelogram keeps the selected vertical edge but makes its faces meet obliquely:
+    // the chord is still the width between the contact lines, so it maps the same way.
+    let entities = &mut wire["model"]["sketch_entities"];
+    entities[1]["geometry"]["end"]["u"] = json!(20.0);
+    entities[2]["geometry"]["start"]["u"] = json!(20.0);
+    entities[2]["geometry"]["end"]["u"] = json!(10.0);
+    entities[3]["geometry"]["start"]["u"] = json!(10.0);
+    wire["model"]["sketch_constraints"] = json!([]);
+    let oblique = Model {
+        ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+        ..base.clone()
+    };
+    let parallelogram = [[0.0, 0.0], [10.0, 0.0], [20.0, 10.0], [10.0, 10.0]];
+    let slanted = fake_cli(&[("unit cube", prism_edges(&parallelogram, 0.0, 10.0))], 0);
+    for (model, cli) in [(&base, &square), (&oblique, &slanted)] {
+        let (document, report) = convert(model, &replaying(&cli.path));
+        assert!(
+            !history_line(&report).starts_with("flattened"),
+            "{report:?}"
+        );
+        assert_eq!(document["features"][2]["type"], "fillet", "{report:?}");
+        assert_eq!(document["features"][2]["radius"], "2 mm");
+        assert_eq!(document["features"][2]["style"], json!({"type": "chord"}));
     }
 }
 

@@ -813,6 +813,7 @@ history statuses, counts and report fields are unchanged.
 
 Constant-radius fillets and equal-setback chamfers map when the feature's own input edge
 geometry proves which edge each one acts on in SolidCraft's replay before the blend.
+A Fusion chord-length fillet maps on the same terms, as SolidCraft's chord fillet.
 Picks on several bodies become one independent blend per body with numbered source names;
 the report still has one mapped feature outcome for the source feature.
 Unused FreeCAD binders and datum helpers are `not_needed`, with the Info note
