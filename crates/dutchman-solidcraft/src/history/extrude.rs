@@ -438,21 +438,45 @@ fn extent(
         Some(other) => return Err(format!("its extent is {other}")),
         None => return Err("its extent is malformed".to_owned()),
     }
-    for side in ["side", "first", "second"]
-        .iter()
-        .filter_map(|key| extent.get(*key))
-    {
-        if let Some(draft) = number(side.get("draft")).filter(|draft| *draft != 0.0) {
-            if extent.get("kind").and_then(Value::as_str) != Some("one_sided") {
-                return Err(
-                    "draft on a symmetric or two-sided extrude is not supported yet".to_owned(),
-                );
-            }
-            // Both angles are measured outward along travel. SolidCraft's positive
-            // taper grows the section, including when travel opposes the normal.
+    let draft = |key: &str| {
+        extent
+            .get(key)
+            .and_then(|side| number(side.get("draft")))
+            .unwrap_or(0.0)
+    };
+    let kind = extent.get("kind").and_then(Value::as_str);
+    let (first, second) = if kind == Some("two_sided") {
+        (draft("first"), draft("second"))
+    } else {
+        (draft("side"), 0.0)
+    };
+    if first != 0.0 || second != 0.0 {
+        if kind != Some("one_sided")
+            && (!crate::VersionGate::MultiSideTaper.supported(ctx.target_version)
+                || same_side_span(Some(extent), forward)?.is_some())
+        {
+            return Err(
+                "draft on a symmetric or two-sided extrude is not supported yet".to_owned(),
+            );
+        }
+        // Both angles are outward along their own travel, even against the normal.
+        // A missing source draft is zero; write taper2 explicitly so SolidCraft's
+        // default (the first taper) cannot introduce draft on an undrafted side.
+        let (first, second) = if kind == Some("two_sided")
+            && ((out.get("direction").and_then(Value::as_str) == Some("positive")) != forward)
+        {
+            (second, first)
+        } else {
+            (first, second)
+        };
+        out.insert(
+            "taper".to_owned(),
+            json!(format!("{} deg", first.to_degrees())),
+        );
+        if kind == Some("two_sided") {
             out.insert(
-                "taper".to_owned(),
-                json!(format!("{} deg", draft.to_degrees())),
+                "taper2".to_owned(),
+                json!(format!("{} deg", second.to_degrees())),
             );
         }
     }

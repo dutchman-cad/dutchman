@@ -692,3 +692,6 @@ the bundle and is not converted.
 Fetched Onshape sources already stay beside the converted output in this version:
 the GUI also keeps their captured STEP beside the bundle. Existing STEP files are
 preserved; use **Save STEP** to choose another location or confirm replacement.
+The Add files dialog lists formats from Dutchman’s format table and the installed
+electronics module, including KiCad and Altium boards. Its Drawings filter also
+includes FreeCAD documents containing TechDraw pages.

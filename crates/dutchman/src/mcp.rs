@@ -437,7 +437,7 @@ fn tools() -> Value {
             "name": "onshape_fetch", "title": "Fetch your Onshape document",
             "description": "Fetch your own Onshape document with local API keys or an OAuth bearer token into a private offline bundle. Uses Onshape's API and your call allowance. Never sends data to Dutchman. Returns dutchman.onshape-fetch/1.",
             "inputSchema": {"type": "object", "properties": {
-                "document_url": {"type": "string"}, "out": {"type": "string", "description": "Bundle file path. An existing file is replaced only after a successful fetch."},
+                "document_url": {"type": "string", "description": "HTTPS document link on cad.onshape.com or <company>.onshape.com; Enterprise links use that company’s API keys."}, "out": {"type": "string", "description": "Bundle file path. An existing file is replaced only after a successful fetch."},
                 "version": {"type": "string", "description": "Immutable Onshape version ID overriding the URL."},
                 "bearer_token_file": {"type": "string", "description": "Private local token file path. Alternatively set DUTCHMAN_ONSHAPE_BEARER_TOKEN in the server environment. Never pass a token value."},
                 "assembly_step": {"type": "boolean", "default": false, "description": "Also capture an assembly STEP; 2 to 22 more API calls, depending on how long Onshape takes. Failure leaves bundle conversion available."},

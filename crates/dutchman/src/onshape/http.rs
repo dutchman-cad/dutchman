@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime};
 use super::{auth::Auth, Error, ErrorKind, Result, MAX_RESPONSE};
 
 pub struct Request {
+    pub origin: String,
     pub method: String,
     pub path: String,
     pub query: String,
@@ -58,7 +59,7 @@ impl Default for NetworkClient {
 
 impl HttpClient for NetworkClient {
     fn send(&mut self, request: &Request) -> Result<Response> {
-        self.send_to(request, "https://cad.onshape.com")
+        self.send_to(request, &request.origin)
     }
 }
 
@@ -115,6 +116,7 @@ impl NetworkClient {
 
 pub(super) struct Session<'a, C> {
     pub assembly_step: bool,
+    pub origin: String,
     pub client: &'a mut C,
     pub credentials: Auth<'a>,
     pub calls: u32,
@@ -189,6 +191,7 @@ impl<C: HttpClient> Session<'_, C> {
                 .credentials
                 .authorization(method, path, query, &date, &nonce);
             let request = Request {
+                origin: self.origin.clone(),
                 method: method.into(),
                 path: path.into(),
                 query: query.into(),
@@ -252,7 +255,7 @@ impl<C: HttpClient> Session<'_, C> {
                 return Err(self.error(ErrorKind::Auth, self.credentials.denied_message()));
             }
             if (300..400).contains(&response.status) {
-                return Err(self.error(ErrorKind::Transport, "Onshape redirected the request; redirects are not followed with credentials. Use a cad.onshape.com document URL."));
+                return Err(self.error(ErrorKind::Transport, "Onshape redirected the request; redirects are not followed with credentials. Check the document link and use its original Onshape host."));
             }
             self.credentials
                 .check_bytes(&response.body)
@@ -271,7 +274,7 @@ impl<C: HttpClient> Session<'_, C> {
     pub fn error(&self, kind: ErrorKind, message: &'static str) -> Error {
         Error {
             kind,
-            message,
+            message: message.into(),
             detail: None,
             calls: self.calls,
             // A stop at the call limit carries what the whole fetch is expected to need.
@@ -468,6 +471,7 @@ mod bearer_tests {
             .contains(token));
         let mut session = Session {
             assembly_step: false,
+            origin: source().api_base(),
             client: &mut client,
             credentials: auth.as_auth(),
             calls: 0,

@@ -8,6 +8,7 @@ use crate::theme;
 const KEYS_URL: &str = "https://dev-portal.onshape.com/keys";
 
 enum Message {
+    Host(String),
     Stored(Result<(bool, bool), String>),
     Profile(Result<String, String>),
     Tested(Result<String, String>),
@@ -26,6 +27,8 @@ pub(crate) struct Panel {
     changing_keys: bool,
     access: String,
     secret: String,
+    company: String,
+    keys_host: String,
     pub(crate) link: String,
     continue_link: bool,
     focus_link: bool,
@@ -58,6 +61,8 @@ impl Panel {
             changing_keys: false,
             access: String::new(),
             secret: String::new(),
+            company: String::new(),
+            keys_host: dutchman::onshape::DEFAULT_HOST.into(),
             link: String::new(),
             continue_link: false,
             focus_link: false,
@@ -68,6 +73,10 @@ impl Panel {
             receiver,
         };
         // Local lookup only: launching the app never contacts Onshape.
+        #[cfg(feature = "test-support")]
+        if std::env::var_os("DUTCHMAN_ONSHAPE_SHOTS_CHILD").is_some() {
+            return panel;
+        }
         panel.refresh_auth(ctx);
         panel
     }
@@ -131,7 +140,12 @@ impl Panel {
                 &dutchman::onshape::Store::system(),
                 token_file.as_deref(),
             )
-            .map(|found| (found.is_some(), found.is_some_and(|auth| auth.is_bearer())))
+            .map(|found| {
+                if let Some(dutchman::onshape::FetchAuth::ApiKeys(keys)) = &found {
+                    let _ = sender.send(Message::Host(keys.host().into()));
+                }
+                (found.is_some(), found.is_some_and(|auth| auth.is_bearer()))
+            })
             .map_err(|why| why.message.to_owned());
             let _ = sender.send(Message::Stored(result));
         });
@@ -142,7 +156,26 @@ impl Panel {
             self.access.trim().to_owned(),
             self.secret.trim().to_owned(),
         )
+        .and_then(|keys| keys.with_host(Some(&self.company_host()?)))
         .map_err(|why| why.message.to_owned())
+    }
+
+    fn company_host(&self) -> dutchman::onshape::Result<String> {
+        dutchman::onshape::validate_host(if self.company.trim().is_empty() {
+            dutchman::onshape::DEFAULT_HOST
+        } else {
+            &self.company
+        })
+    }
+
+    fn mismatch(&self) -> Option<String> {
+        if self.bearer {
+            return None;
+        }
+        let source = dutchman::onshape::DocumentUrl::parse(self.link.trim(), None).ok()?;
+        dutchman::onshape::check_key_host(&self.keys_host, &source.host)
+            .err()
+            .map(|error| error.message)
     }
 
     fn test_or_save(&mut self, ctx: &egui::Context, save: bool) {
@@ -162,6 +195,9 @@ impl Panel {
                 if save {
                     dutchman::onshape::Store::system().save(&keys)?;
                 }
+                if save {
+                    let _ = sender.send(Message::Host(keys.host().into()));
+                }
                 Ok(user)
             })
             .map_err(|why| why.message.to_owned());
@@ -178,6 +214,7 @@ impl Panel {
         while let Ok(message) = self.receiver.try_recv() {
             self.busy = false;
             match message {
+                Message::Host(host) => self.keys_host = host,
                 Message::Stored(Ok((connected, bearer))) => {
                     self.connected = connected;
                     self.bearer = bearer;
@@ -187,7 +224,7 @@ impl Panel {
                         self.access.clear();
                         self.secret.clear();
                     }
-                    if connected && self.continue_link {
+                    if connected && self.continue_link && self.mismatch().is_none() {
                         link = Some(std::mem::take(&mut self.link));
                         self.continue_link = false;
                         self.open = false;
@@ -206,7 +243,7 @@ impl Panel {
                     self.outcome = None;
                     self.open = false;
                     self.saved = true;
-                    if self.continue_link {
+                    if self.continue_link && self.mismatch().is_none() {
                         link = Some(std::mem::take(&mut self.link));
                         self.continue_link = false;
                     }
@@ -299,8 +336,12 @@ impl Panel {
                 }
                 if self.connected && !self.changing_keys {
                     ui.separator();
+                    if !self.bearer {
+                        ui.label("Onshape host for saved API keys");
+                        ui.add_enabled(false, egui::TextEdit::singleline(&mut self.keys_host));
+                    }
                     let focus = std::mem::take(&mut self.focus_link);
-                    if link_ui(
+                    if link_ui_host(
                         ui,
                         &mut self.link,
                         "Paste your Onshape Part Studio link",
@@ -308,6 +349,7 @@ impl Panel {
                         can_open && !self.busy,
                         &mut self.assembly_step,
                         self.locale,
+                        (!self.bearer).then_some(self.keys_host.as_str()),
                     ) {
                         link = Some(std::mem::take(&mut self.link));
                     }
@@ -330,6 +372,11 @@ impl Panel {
             ui.label("Create them in Onshape under My account > Developer > API keys, with two permissions: read your profile information, and read your documents.");
             ui.hyperlink_to("Open the API keys page", KEYS_URL);
         });
+        ui.label("Company Onshape address (Enterprise only)");
+        ui.add(egui::TextEdit::singleline(&mut self.company).hint_text("<company>.onshape.com"));
+        if let Err(error) = self.company_host() {
+            ui.label(error.message);
+        }
         egui::Grid::new("onshape_keys")
             .num_columns(2)
             .show(ui, |ui| {
@@ -353,7 +400,10 @@ impl Panel {
         ui.small(
             "Keys stay on this computer, in its credential store. They are never sent to Dutchman.",
         );
-        let ready = !self.busy && !self.access.trim().is_empty() && !self.secret.trim().is_empty();
+        let ready = self.company_host().is_ok()
+            && !self.busy
+            && !self.access.trim().is_empty()
+            && !self.secret.trim().is_empty();
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(ready, egui::Button::new("Test connection"))
@@ -365,6 +415,18 @@ impl Panel {
                 self.test_or_save(ctx, true);
             }
         });
+    }
+
+    /// Presets the Enterprise form without reading or writing credentials.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn preview_enterprise(&mut self, link: Option<&str>, company: &str) {
+        self.preview(link.map(|_| "Test designer"));
+        self.open = true;
+        self.keys_host = "acme.onshape.com".into();
+        self.link = link.unwrap_or_default().into();
+        self.company = company.into();
+        self.access = "x".repeat(24);
+        self.secret = "x".repeat(48);
     }
 
     pub(crate) fn preview_saved(&self, user: &str) {
@@ -385,7 +447,8 @@ pub(crate) fn looks_like_link(text: &str) -> bool {
     dutchman::onshape::DocumentUrl::parse(text.trim(), None).is_ok()
 }
 
-pub(crate) fn link_ui(
+#[allow(clippy::too_many_arguments)]
+fn link_ui_host(
     ui: &mut egui::Ui,
     link: &mut String,
     label: &str,
@@ -393,17 +456,30 @@ pub(crate) fn link_ui(
     enabled: bool,
     assembly_step: &mut bool,
     locale: crate::i18n::Locale,
+    host: Option<&str>,
 ) -> bool {
     let label = ui.label(label);
     let field = ui
         .add(
             egui::TextEdit::singleline(link)
-                .hint_text("cad.onshape.com/documents/…")
+                .hint_text("cad.onshape.com/documents/… or <company>.onshape.com/documents/…")
                 .desired_width(f32::INFINITY),
         )
         .labelled_by(label.id);
     if focus {
         field.request_focus();
+    }
+    if !link.trim().is_empty() {
+        if let Err(error) = dutchman::onshape::DocumentUrl::parse(link.trim(), None) {
+            ui.label(error.message);
+        }
+    }
+    let mismatch = host.and_then(|host| {
+        let source = dutchman::onshape::DocumentUrl::parse(link.trim(), None).ok()?;
+        dutchman::onshape::check_key_host(host, &source.host).err()
+    });
+    if let Some(error) = &mismatch {
+        ui.label(&error.message);
     }
     ui.checkbox(
         assembly_step,
@@ -413,6 +489,7 @@ pub(crate) fn link_ui(
         locale,
         crate::i18n::Text::OnshapeAssemblyStepHelp,
     ));
+    let enabled = enabled && mismatch.is_none();
     ui.add_enabled(enabled && looks_like_link(link), egui::Button::new("Open"))
         .clicked()
         || (enabled
@@ -695,6 +772,23 @@ impl dutchman::report_send::BundleSource for ReportBundle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn company_address_validation_and_saved_host_mismatch() {
+        let mut panel = Panel::new(&egui::Context::default());
+        panel.preview(Some("Synthetic user"));
+        panel.company = "evil.example".into();
+        panel.access = "synthetic-access".into();
+        panel.secret = "synthetic-secret".into();
+        assert_eq!(
+            panel.company_host().unwrap_err().message,
+            dutchman::onshape::HOST_HELP
+        );
+        assert!(panel.keys().is_err());
+        panel.keys_host = "acme.onshape.com".into();
+        panel.link = "https://cad.onshape.com/documents/111111111111111111111111/w/222222222222222222222222/e/333333333333333333333333".into();
+        assert_eq!(panel.mismatch().unwrap(), "These API keys are for acme.onshape.com; this link is on cad.onshape.com. Create API keys on cad.onshape.com (My account > Developer) and connect with them.");
+    }
 
     #[test]
     fn bearer_setup_continues_the_link_and_keeps_only_the_file_selection() {

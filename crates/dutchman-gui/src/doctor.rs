@@ -73,7 +73,10 @@ impl Page {
             let picked = if step {
                 rfd::FileDialog::new()
                     .set_title(i18n::text(locale, Text::DoctorStepDialogTitle))
-                    .add_filter(i18n::text(locale, Text::DoctorStepFilter), &["step", "stp"])
+                    .add_filter(
+                        i18n::text(locale, Text::DoctorStepFilter),
+                        &crate::file_filters::extensions([dutchman_core::Format::Step]),
+                    )
                     .pick_file()
             } else {
                 rfd::FileDialog::new()

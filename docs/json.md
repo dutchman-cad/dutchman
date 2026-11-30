@@ -2287,3 +2287,5 @@ a plain explanation when the optional assembly STEP could not be fetched or save
 Bundle success is independent of this optional export.
 `assembly_step` (path string or null) identifies the assembly STEP sidecar written by
 this fetch, when available. It is an attachment rather than a conversion input.
+Onshape fetch errors use `onshape/host-mismatch` when API keys belong to a different
+host from the link. The message names both hosts and `calls` is zero.

@@ -394,6 +394,16 @@ Do not paste keys into chat, URLs, command arguments, shell history, logs, or is
 reports. Dutchman signs API-key requests with Onshape's HMAC-SHA256 scheme and never
 prints, logs, caches, or bundles credentials.
 
+### Onshape Enterprise
+
+Links on `<company>.onshape.com` use API keys created on that same domain
+under My account > Developer. Connect with
+`dutchman onshape login --host <company>.onshape.com` (an HTTPS address also works),
+or fill in **Company Onshape address (Enterprise only)** in the app's API keys area.
+For scripts, set `DUTCHMAN_ONSHAPE_HOST=<company>.onshape.com` beside
+`ONSHAPE_ACCESS_KEY` and `ONSHAPE_SECRET_KEY`. Leaving the host unset uses
+`cad.onshape.com`. Keys for a different host stop a fetch before any API calls.
+
 ### OAuth bearer tokens
 
 API keys remain the default. To fetch with an OAuth token instead, supply a local file:
@@ -586,7 +596,7 @@ include no server error bodies.
 ### Privacy
 
 Fetch only documents you own. This command does not search, scrape, or enumerate
-public documents. Its requests go directly to `cad.onshape.com`; nothing is sent to
+public documents. Its requests go directly to the link’s Onshape host; nothing is sent to
 Dutchman or uploaded to us. Keys are used in memory for signing and are never
 printed, logged, or added to a bundle. Known credential/account fields and responses
 echoing either key are refused. Raw document metadata containing owners or account
