@@ -567,7 +567,7 @@ When a partial history is checked against the source's stored bodies, each kept 
 sit where the source has it: within the larger of 1 mm and 2% of its box diagonal when the
 source's position is approximate, or 0.5 mm and 1% when it is exact.
 
-Dutchman targets SolidCraft 0.52 by default with the writer capabilities available in 0.50 and
+Dutchman targets SolidCraft 0.53 by default with the writer capabilities available in 0.50 and
 keeps design format 23, as for earlier targets. SolidCraft 0.50 opens every earlier
 design format. Saving in SolidCraft 0.50 upgrades a design to format 69 (drawing format 8);
 SolidCraft 0.49 warns about a design saved in 0.50, opens what it can read and keeps the rest.
@@ -706,3 +706,7 @@ checkpoint-confirmed prefix and reports the failing feature. A decoded face
 reference that contradicts its checkpoint remains stopped there when no uniquely
 proved replacement is available. Dutchman does not compensate by guessing another
 face or changing the recorded distance.
+
+SolidCraft 0.53.0 saves design format 76 and drawing format 13. Dutchman keeps
+writing format 23 for every target, with all existing writer checks. Linked
+subassemblies and the new surface and sheet-metal tools do not change this output.
