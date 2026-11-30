@@ -1,10 +1,15 @@
 # Dutchman in SolidCraft
 
 The Dutchman plugin lets SolidCraft open Fusion (`.f3d`, `.f3z`), Inventor (`.ipt`, `.iam`),
-SolidWorks (`.sldprt`, `.sldasm`), and FreeCAD (`.FCStd`) files directly. File > Open converts
+SolidWorks (`.sldprt`, `.sldasm`), and FreeCAD (`.FCStd`) files directly, and downloaded
+[Onshape bundles](onshape.md) (`.onshape-bundle`). File > Open converts
 the file with the same code as the `dutchman` command and opens the result as a new, unsaved
 design with its editable history. SolidCraft shows what could not be carried over in its
 Import report window, one line per kind of loss.
+
+An Onshape bundle opens offline, like any other file: the plugin cannot reach Onshape. Make the
+bundle first with `dutchman onshape fetch` or the Dutchman app, then open the
+`.onshape-bundle` in SolidCraft.
 
 It needs a SolidCraft release that includes plugin importer support (the file-first dialog,
 folder access, a plugin's minimum version, and per-user settings), on the desktop. SolidCraft's
@@ -83,7 +88,7 @@ cannot change the design you have open: it only produces a new one.
 
 SolidCraft limits a plugin to 128 MiB unless its manifest asks for more and you approve that at
 install. Dutchman asks for 2048 MiB, because converting a Fusion, Inventor, SolidWorks,
-or FreeCAD file keeps the whole decoded model in memory, not only the file's bytes. The install
+FreeCAD or Onshape file keeps the whole decoded model in memory, not only the file's bytes. The install
 screen says how much it asks for and what your ceiling is; **Cancel** installs nothing. The figure
 is a limit for one conversion, not memory the plugin holds on to between files.
 

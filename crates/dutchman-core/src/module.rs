@@ -286,10 +286,10 @@ impl std::str::FromStr for BoardMask {
 /// Which component bodies the electronics module should use.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BoardBodies {
-    /// Realistic standard packages, preserving real STEP models.
-    #[default]
+    /// Use Dutchman's realistic standard packages.
     Standard,
-    /// Keep the bodies drawn in the board file.
+    /// Keep the board models and fill only missing models with stand-ins.
+    #[default]
     File,
 }
 impl BoardBodies {
@@ -402,6 +402,26 @@ pub fn read_board_with(
     limits: &Limits,
     report: &mut Report,
 ) -> Result<Model, Error> {
+    read_board_models_with(
+        program, input, copper, bodies, mask, variant, None, limits, report,
+    )
+}
+
+/// Read a board with a user-selected models folder.
+#[allow(clippy::too_many_arguments)]
+pub fn read_board_models_with(
+    program: &Path,
+    input: &Path,
+    copper: CopperLayers,
+    bodies: BoardBodies,
+    mask: BoardMask,
+    variant: Option<&str>,
+    models_dir: Option<&Path>,
+    limits: &Limits,
+    report: &mut Report,
+) -> Result<Model, Error> {
+    let env_models = std::env::var_os("DUTCHMAN_MODELS_DIR").map(std::path::PathBuf::from);
+    let models_dir = models_dir.or(env_models.as_deref());
     let info = info(program, limits).map_err(|err| match err {
         Error::Module(reason) => Error::Module(format!(
             "the electronics module is installed but could not be run: {reason}"
@@ -460,13 +480,14 @@ pub fn read_board_with(
 
     if let Some(name) = variant.filter(|_| !supports_variant) {
         let mut base_report = Report::default();
-        let _ = read_board_with(
+        let _ = read_board_models_with(
             program,
             input,
             copper,
             bodies,
             mask,
             None,
+            models_dir,
             limits,
             &mut base_report,
         )?;
@@ -487,6 +508,9 @@ pub fn read_board_with(
             out.as_os_str(),
             "--json".as_ref(),
         ];
+        if let Some(folder) = models_dir {
+            args.extend([OsStr::new("--models"), folder.as_os_str()]);
+        }
         if mask_arg && supports_mask {
             args.extend([OsStr::new("--mask"), OsStr::new(mask.name())]);
         }
@@ -989,6 +1013,32 @@ cat "$out/manifest.json""#
             limits,
             &mut Report::default(),
         )
+    }
+
+    #[test]
+    fn model_sources_chosen_folder_is_forwarded() {
+        let _scripts = scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("args");
+        let program = fake(
+            dir.path(),
+            1,
+            &format!("echo \"$*\" > '{}'\n{}", log.display(), ok_read()),
+        );
+        let folder = dir.path().join("My models");
+        let _ = read_board_models_with(
+            &program,
+            &board(dir.path()),
+            CopperLayers::Outer,
+            BoardBodies::Standard,
+            BoardMask::Conformal,
+            None,
+            Some(&folder),
+            &Limits::default(),
+            &mut Report::default(),
+        );
+        let args = std::fs::read_to_string(log).unwrap();
+        assert!(args.contains(&format!("--models {}", folder.display())));
     }
 
     #[test]

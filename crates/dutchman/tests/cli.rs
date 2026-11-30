@@ -4478,3 +4478,74 @@ fn board_bodies_flag_is_documented() {
     assert!(help.contains("--board-bodies <MODE>"), "{help}");
     assert!(help.contains("standard"), "{help}");
 }
+
+/// Owner-supplied synthetic KiCad 10 board and PR #200 module, kept outside the repository.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs the supplied module build, synthetic board and installed KiCad library"]
+fn models_supplied_module_conversion() {
+    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let sample = PathBuf::from(std::env::var_os("DUTCHMAN_SAMPLE_ROOT").unwrap());
+    let sample = if sample.is_absolute() {
+        sample
+    } else {
+        workspace.join(sample)
+    };
+    let output = workspace.join("out");
+    std::fs::create_dir_all(&output).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let bin = data.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let cli = bin.join("dutchman");
+    {
+        let _publication = EXECUTABLE_PUBLICATION.lock().unwrap();
+        std::fs::copy(
+            sample.join("dutchman-electronics-linux-x86_64"),
+            bin.join("dutchman-electronics"),
+        )
+        .unwrap();
+        std::fs::copy(env!("CARGO_BIN_EXE_dutchman"), &cli).unwrap();
+    }
+    let models_dir = std::env::var_os("DUTCHMAN_SAMPLE_MODELS_DIR");
+    let mut command = Command::new(cli);
+    command.env_remove("DUTCHMAN_MODELS_DIR").args([
+        "convert",
+        "--json",
+        "--quiet",
+        "--no-verify",
+        "--no-memory-check",
+        "--solidcraft-version",
+        "0.52.0",
+        "--replace",
+    ]);
+    if let Some(folder) = &models_dir {
+        command.arg("--models-dir").arg(folder);
+    }
+    let converted = command
+        .arg(sample.join("user-like.kicad_pcb"))
+        .arg(output.join("user-like.solidcraft"))
+        .test_output()
+        .unwrap();
+    std::fs::write(output.join("user-like.json"), &converted.stdout).unwrap();
+    assert!(
+        converted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&converted.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&converted.stdout).unwrap();
+    assert_eq!(report["board_bodies"], "file");
+    assert_eq!(
+        report["board_model_sources"][if models_dir.is_some() {
+            "user"
+        } else {
+            "kicad"
+        }],
+        7
+    );
+    assert_eq!(report["board_model_sources"]["standard"], 0);
+    assert_eq!(report["board_model_sources"]["missing"], 0);
+    assert!(output.join("user-like.solidcraft").is_file());
+}

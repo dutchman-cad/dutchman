@@ -407,6 +407,10 @@ fn set_choices(options: &mut ConvertOptions, history: bool, sketches: bool, join
 
 /// Older settings only held import_only; keep its meaning under Standard.
 fn restore_choices(options: &mut ConvertOptions, settings: &Value) -> bool {
+    options.models_dir = settings
+        .get("models_dir")
+        .and_then(Value::as_str)
+        .map(PathBuf::from);
     let preset = match settings.get("preset").and_then(Value::as_str) {
         Some("fast") => Preset::Fast,
         Some("full") => Preset::Full,
@@ -443,6 +447,10 @@ fn restore_choices(options: &mut ConvertOptions, settings: &Value) -> bool {
         .and_then(Value::as_str)
         .and_then(|v| v.parse().ok())
         .unwrap_or_default();
+    options.board_bodies_explicit = settings
+        .get("board_bodies")
+        .and_then(Value::as_str)
+        .is_some_and(|s| matches!(s, "file" | "standard"));
     options.board_bodies = settings
         .get("board_bodies")
         .and_then(|v| v.as_str())
@@ -538,7 +546,7 @@ fn places_note(report: &Value) -> String {
 }
 
 fn saved_choices(options: &ConvertOptions, custom: bool) -> Value {
-    serde_json::json!({
+    let mut saved = serde_json::json!({
         "preset": options.preset.name(), "custom": custom,
         "import_only": options.import_only,
         "no_sketches": options.no_sketches, "no_joints": options.no_joints,
@@ -547,8 +555,15 @@ fn saved_choices(options: &ConvertOptions, custom: bool) -> Value {
         "copper": options.copper.name(),
         "board_bodies": options.board_bodies.name(),
         "board_mask": options.board_mask.name(),
+        "models_dir": options.models_dir.as_deref().and_then(Path::to_str),
         "up_axis": orientation_of(options).name(),
-    })
+    });
+    if !options.board_bodies_explicit {
+        if let Some(object) = saved.as_object_mut() {
+            object.remove("board_bodies");
+        }
+    }
+    saved
 }
 
 /// What a large estimate means, on hover.
@@ -1996,6 +2011,23 @@ impl App {
         Some((text, hover, large))
     }
 
+    fn models_retry(&mut self, index: usize, folder: PathBuf) -> Option<PendingRun> {
+        if self.running() || self.updater.blocks_conversions() {
+            return None;
+        }
+        let job_index = index.checked_sub(self.offset)?;
+        let job = self.rows.get_mut(index)?.job.as_mut()?;
+        job.search.models_dir = Some(folder);
+        let job = job.clone();
+        Some(PendingRun {
+            options: self.options.clone(),
+            kind: RunKind::Retry {
+                job: Box::new(self.retry_job(job)),
+                index: job_index,
+            },
+        })
+    }
+
     fn picked(&mut self, pick: Pick, paths: Vec<PathBuf>, ctx: &egui::Context) {
         let Some(first) = paths.first().cloned() else {
             if pick == Pick::Output {
@@ -2009,6 +2041,15 @@ impl App {
                 self.set_out_dir(first);
                 if let Some(source) = self.intake.choosing_output.take() {
                     self.open_source(source, ctx);
+                }
+            }
+            Pick::Models(row) => {
+                self.options.models_dir = Some(first.clone());
+                if let Some(index) = row {
+                    self.pending = self.models_retry(index, first);
+                    if self.pending.is_some() {
+                        self.start_checked(ctx);
+                    }
                 }
             }
             Pick::Project => self.options.project = Some(first),
@@ -3378,7 +3419,24 @@ impl App {
         // board, so it is off, with a hint, until one is in the list.
         let board = self.may_hold_board();
         let mut inner = self.options.copper == dutchman_core::CopperLayers::All;
-        ui.label("Circuit boards");
+        ui.label(crate::i18n::board_text("Circuit boards"));
+        ui.horizontal(|ui| {
+            let label = ui.label(crate::i18n::board_text("3D models folder"));
+            if ui
+                .button(crate::i18n::board_text("Choose…"))
+                .labelled_by(label.id)
+                .on_hover_text(crate::i18n::board_text(present::BOARD_MODELS_HELP))
+                .clicked()
+            {
+                worker::pick(Pick::Models(None), self.sender.clone(), ui.ctx().clone());
+            }
+            if let Some(path) = &self.options.models_dir {
+                ui.add(egui::Label::new(path.display().to_string()).truncate())
+                    .on_hover_text(path.display().to_string());
+            }
+        });
+        ui.end_row();
+        ui.label("Copper layers");
         ui.horizontal_wrapped(|ui| {
             let response = ui
                 .add_enabled(board, egui::Checkbox::new(&mut inner, "Inner copper layers"))
@@ -3442,24 +3500,38 @@ impl App {
             ui.vertical(|ui| {
                 egui::ComboBox::from_id_salt("board_bodies")
                     .selected_text(match self.options.board_bodies {
-                        dutchman_core::BoardBodies::Standard => "Standard (realistic part bodies)",
-                        dutchman_core::BoardBodies::File => "From file",
+                        dutchman_core::BoardBodies::Standard => {
+                            "Standard (realistic part bodies)".to_owned()
+                        }
+                        dutchman_core::BoardBodies::File => crate::i18n::board_text("From file"),
                     })
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut self.options.board_bodies,
-                            dutchman_core::BoardBodies::Standard,
-                            "Standard (realistic part bodies)",
-                        );
-                        ui.selectable_value(
-                            &mut self.options.board_bodies,
-                            dutchman_core::BoardBodies::File,
-                            "From file",
-                        );
+                        if ui
+                            .selectable_value(
+                                &mut self.options.board_bodies,
+                                dutchman_core::BoardBodies::Standard,
+                                "Standard (realistic part bodies)",
+                            )
+                            .changed()
+                        {
+                            self.options.board_bodies_explicit = true;
+                        }
+                        if ui
+                            .selectable_value(
+                                &mut self.options.board_bodies,
+                                dutchman_core::BoardBodies::File,
+                                crate::i18n::board_text("From file"),
+                            )
+                            .changed()
+                        {
+                            self.options.board_bodies_explicit = true;
+                        }
                     })
                     .response
                     .labelled_by(bodies_label.id);
-                ui.small("Real STEP models are always kept; missing bodies get standard packages.");
+                ui.small(crate::i18n::board_text(
+                    "From file keeps the board’s models; only missing models get stand-in bodies.",
+                ));
             });
         });
         ui.end_row();
@@ -3489,7 +3561,10 @@ impl App {
                 if chosen.is_some() && ui.small_button("Automatic").clicked() {
                     find = true;
                 }
-                if ui.small_button("Choose…").clicked() {
+                if ui
+                    .small_button(crate::i18n::board_text("Choose…"))
+                    .clicked()
+                {
                     worker::pick(Pick::Project, self.sender.clone(), ui.ctx().clone());
                 }
             });
@@ -3708,7 +3783,10 @@ impl App {
                             clicked.set(true);
                         }
                     } else if ui
-                        .add_enabled(!running, egui::Button::new("Choose…"))
+                        .add_enabled(
+                            !running,
+                            egui::Button::new(crate::i18n::board_text("Choose…")),
+                        )
                         .clicked()
                     {
                         worker::pick(Pick::Output, self.sender.clone(), ctx.clone());
@@ -5173,7 +5251,36 @@ fn row_ui(
             .on_hover_text(output);
         }
         let (outcome, history) = outcome_and_history(&view.outcome, row.report.as_ref());
-        ui.label(RichText::new(outcome).color(p.ink));
+        if let Some(outcome) = row
+            .report
+            .as_ref()
+            .and_then(|r| present::board_model_text_with(r, &crate::i18n::board_text))
+        {
+            for (line_index, line) in outcome.lines().enumerate() {
+                if let Some(part) = line.strip_prefix("    ") {
+                    ui.indent(("board_model_part", index, line_index), |ui| {
+                        ui.label(RichText::new(part).color(p.ink));
+                    });
+                } else {
+                    ui.label(RichText::new(line).color(p.ink));
+                }
+            }
+        } else {
+            ui.label(RichText::new(outcome).color(p.ink));
+        }
+        if row
+            .report
+            .as_ref()
+            .is_some_and(present::board_models_need_folder)
+            && ui
+                .add_enabled(
+                    !running,
+                    egui::Button::new(crate::i18n::board_text("Choose a 3D models folder…")),
+                )
+                .clicked()
+        {
+            action = Some(Action::Pick(Pick::Models(Some(index))));
+        }
         if let Some(meaning) = &view.unverified_note {
             ui.label(RichText::new(meaning.as_str()).small().color(p.tide));
         }
@@ -5932,6 +6039,128 @@ mod tests {
         assert_eq!(app.out_dir, Some(PathBuf::from("cube (SolidCraft)")));
         app.queue_links("https://a360.co/synthetic");
         assert_eq!(app.pending_links.len(), 1);
+    }
+
+    #[test]
+    fn models_bodies_default_changes_only_implicit_choices() {
+        // Owner decision: From file replaces the old implicit Standard default.
+        let defaults = ConvertOptions::default();
+        assert_eq!(defaults.board_bodies, dutchman_core::BoardBodies::File);
+        assert!(saved_choices(&defaults, false)
+            .get("board_bodies")
+            .is_none());
+        let mut restored = ConvertOptions::default();
+        restore_choices(
+            &mut restored,
+            &serde_json::json!({"board_bodies":"standard"}),
+        );
+        assert_eq!(restored.board_bodies, dutchman_core::BoardBodies::Standard);
+        assert_eq!(saved_choices(&restored, false)["board_bodies"], "standard");
+    }
+
+    #[test]
+    fn models_missing_card_button_requests_a_folder() {
+        use egui_kittest::kittest::Queryable;
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/board-models.json")).unwrap();
+        for kicad in [0, 3] {
+            let mut row = Row {
+                input: "/tmp/demo/board.kicad_pcb".into(),
+                output: Some("/tmp/demo/board.solidcraft".into()),
+                status: Status::Converted,
+                progress: None,
+                job: None,
+                size: None,
+                report: Some(
+                    serde_json::json!({"ok":true,"input":{"format":"module_board"},"board_model_sources":fixture["model_sources"],"board_missing_models":fixture["missing_models"],"kicad_install_found":false}),
+                ),
+            };
+            row.report.as_mut().unwrap()["board_model_sources"]["kicad"] = serde_json::json!(kicad);
+            let picked = std::rc::Rc::new(std::cell::Cell::new(false));
+            let observed = picked.clone();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1000.0, 800.0))
+                .build_ui(move |ui| {
+                    theme::install(ui.ctx());
+                    let p = *theme::palette(ui);
+                    if matches!(
+                        row_ui(
+                            ui,
+                            &p,
+                            0,
+                            &row,
+                            &row.view(),
+                            true,
+                            false,
+                            None,
+                            1,
+                            crate::i18n::Locale::default(),
+                        ),
+                        Some(Action::Pick(Pick::Models(Some(0))))
+                    ) {
+                        picked.set(true);
+                    }
+                });
+            h.run_steps(8);
+            let label = crate::i18n::board_text("Choose a 3D models folder…");
+            if kicad == 0 {
+                h.get_by_label(&label).click_accesskit();
+                h.run_steps(4);
+                assert!(observed.get());
+            } else {
+                assert!(h.query_by_label(&label).is_none());
+                assert!(!observed.get());
+            }
+        }
+    }
+
+    #[test]
+    fn models_folder_retries_only_the_selected_board() {
+        let mut h = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc));
+        let input = PathBuf::from("/tmp/demo/board.kicad_pcb");
+        let job = Job {
+            project_files: None,
+            fallback: None,
+            input: input.clone(),
+            output: input.with_extension("solidcraft"),
+            replace: false,
+            requested: None,
+            search: Default::default(),
+        };
+        h.state_mut().rows = vec![Row {
+            input: input.clone(),
+            output: None,
+            status: Status::Converted,
+            progress: None,
+            job: Some(job),
+            size: None,
+            report: None,
+        }];
+        let folder = PathBuf::from("/tmp/demo/3dmodels");
+        let pending = h.state_mut().models_retry(0, folder.clone()).unwrap();
+        let RunKind::Retry { job, index } = pending.kind else {
+            panic!("expected one retry");
+        };
+        assert_eq!(index, 0);
+        assert_eq!(job.input, input);
+        assert_eq!(job.search.models_dir, Some(folder));
+        assert!(job.search.also.is_empty());
+    }
+
+    #[test]
+    fn models_folder_choice_is_remembered() {
+        let mut h = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc));
+        let path = PathBuf::from("/tmp/demo/KiCad models");
+        h.state_mut().picked(
+            Pick::Models(None),
+            vec![path.clone()],
+            &egui::Context::default(),
+        );
+        assert_eq!(h.state().options.models_dir, Some(path.clone()));
+        let saved = saved_choices(&h.state().options, false);
+        let mut restored = ConvertOptions::default();
+        restore_choices(&mut restored, &saved);
+        assert_eq!(restored.models_dir, Some(path));
     }
 
     #[test]
@@ -6763,17 +6992,21 @@ mod tests {
                         app.inputs = vec![folder.clone()];
                         app.size_inputs = Some(app.inputs.clone());
                         app.estimate_key = Some(app.current_estimate_key());
-                        app.estimates = (0..count).map(|index| (
-                            folder.join(format!("synthetic-{index}.f3d")),
-                            Some(Estimate {
-                                peak_bytes: 1,
-                                seconds: 1,
-                                seconds_exact: 1.0,
-                                band: 0.3,
-                                memory_band: 0.3,
-                                time_band: None,
-                            }),
-                        )).collect();
+                        app.estimates = (0..count)
+                            .map(|index| {
+                                (
+                                    folder.join(format!("synthetic-{index}.f3d")),
+                                    Some(Estimate {
+                                        peak_bytes: 1,
+                                        seconds: 1,
+                                        seconds_exact: 1.0,
+                                        band: 0.3,
+                                        memory_band: 0.3,
+                                        time_band: None,
+                                    }),
+                                )
+                            })
+                            .collect();
                         app
                     });
                 h.run_steps(8);

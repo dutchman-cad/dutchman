@@ -452,6 +452,10 @@ impl ConvertOptions {
 /// The flags that look for a job's part files as `search` says.
 pub(crate) fn search_args(search: &PartSearch) -> Vec<OsString> {
     let mut args = Vec::new();
+    if let Some(folder) = &search.models_dir {
+        args.push("--models-dir".into());
+        args.push(folder.clone().into_os_string());
+    }
     if let Some(project) = &search.project {
         args.push("--project".into());
         args.push(project.clone().into_os_string());
@@ -835,7 +839,7 @@ fn convert_once(
                     &format!("cannot start the converter: {err}"),
                 ),
                 None,
-            )
+            );
         }
     };
     // Dropped when this conversion ends, or with this process if it ends first.
@@ -2063,5 +2067,39 @@ mod output_kept_tests {
         let report = run(&program, &job(&input, &output), &limits(8000, Some(300)));
         assert_eq!(report["error"]["stage"], "write");
         assert_eq!(std::fs::read_to_string(&output).unwrap(), "finished");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod model_folder_tests {
+    #[test]
+    fn worker_preserves_model_folder_as_one_argument() {
+        let options = crate::ConvertOptions {
+            models_dir: Some("/tmp/demo/My models".into()),
+            ..Default::default()
+        };
+        let mut jobs = vec![crate::batch::Job {
+            project_files: None,
+            fallback: None,
+            input: "board.kicad_pcb".into(),
+            output: "board.solidcraft".into(),
+            replace: false,
+            requested: None,
+            search: Default::default(),
+        }];
+        crate::batch::prepare_options(&mut jobs, &options);
+        assert_eq!(jobs.first().unwrap().search.models_dir, options.models_dir);
+        let search = dutchman_core::PartSearch {
+            models_dir: Some("/tmp/demo/My models".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::search_args(&search),
+            vec![
+                std::ffi::OsString::from("--models-dir"),
+                std::ffi::OsString::from("/tmp/demo/My models")
+            ]
+        );
     }
 }

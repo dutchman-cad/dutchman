@@ -63,3 +63,8 @@ submit machine translation unreviewed.
 English catalog has no other ids, that each language covers every id once, that no translation
 was made from older English, that every string has exactly the placeholders the code fills in,
 that each translation keeps its English's placeholders, and that no text is empty.
+
+The circuit board model-folder controls and source messages accept an explicit
+`DUTCHMAN_LANGUAGE=de` (or `de-DE`) override; `LANG` does not select these messages.
+Other windows retain their current language handling. The screenshot test sets
+this override in an isolated child process.
