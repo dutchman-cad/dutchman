@@ -9112,7 +9112,7 @@ mod lifeboat {
             .build_eframe(|cc| test_app(cc));
         h.state_mut()
             .preview_onshape_lifeboat(link, home.join(".cad-export"));
-        h.state_mut().set_out_dir(home.join("out"));
+        h.state_mut().set_out_dir(home.join("Documents/Dutchman"));
         h.run_steps(8);
         h
     }
@@ -9162,6 +9162,10 @@ fn onshape_lifeboat_button_needs_a_document_link_and_done_opens_the_bundle() {
     h.get_by_label(BUTTON).click_accesskit();
     h.run_steps(4);
     h.get_by_label("Lifeboat is not open. Open it to export your document.");
+    // Starting Lifeboat failed (tests start nothing): the download link shows, and a job
+    // that nothing runs cannot be stopped.
+    h.get_by_label("Download Lifeboat");
+    assert!(h.query_by_label("Stop").is_none());
     let id = job_id(home.path());
     assert!(home
         .path()
@@ -9174,12 +9178,16 @@ fn onshape_lifeboat_button_needs_a_document_link_and_done_opens_the_bundle() {
     );
     h.run_steps(4);
     h.get_by_label("Exporting: 3 of 7 Part Studios done.");
+    h.get_by_label("Stop");
+    assert!(h.query_by_label("Download Lifeboat").is_none());
     assert!(h.state().inputs_for_test().is_empty());
 
-    let bundle = home.path().join("out/Bracket.onshape-bundle");
+    let bundle = home
+        .path()
+        .join("Documents/Dutchman/Bracket.onshape-bundle");
     write_status(
         home.path(),
-        serde_json::json!({"state": "done", "saved": [bundle, home.path().join("out/Bracket.step")]}),
+        serde_json::json!({"state": "done", "saved": [bundle, home.path().join("Documents/Dutchman/Bracket.step")]}),
     );
     h.run_steps(4);
     assert_eq!(h.state().inputs_for_test(), [bundle]);
@@ -9247,7 +9255,10 @@ fn onshape_lifeboat_screenshots() {
     ] {
         for state in ["not-open", "running", "paused", "done-several", "failed"] {
             let home = tempfile::tempdir().unwrap();
-            let out = home.path().join("out");
+            // The panel shows the output folder as `~/Documents/Dutchman`.
+            std::env::set_var("HOME", home.path());
+            std::env::set_var("USERPROFILE", home.path());
+            let out = home.path().join("Documents/Dutchman");
             let mut h = window(LINK, home.path());
             h.ctx.set_theme(theme);
             h.get_by_label(BUTTON).click_accesskit();
@@ -9277,6 +9288,8 @@ fn onshape_lifeboat_screenshots() {
             match state {
                 "not-open" => {
                     h.get_by_label("Open Lifeboat");
+                    h.get_by_label("Download Lifeboat");
+                    assert!(h.query_by_label("Stop").is_none());
                 }
                 "running" => {
                     h.get_by_label("Exporting: 3 of 7 Part Studios done.");
@@ -9292,6 +9305,13 @@ fn onshape_lifeboat_screenshots() {
                 _ => {
                     h.get_by_label_contains("did not finish");
                 }
+            }
+            h.get_by_label("~/Documents/Dutchman");
+            for label in ["buildq", "/var/"] {
+                assert!(
+                    h.query_all_by_label_contains(label).next().is_none(),
+                    "a label shows {label}"
+                );
             }
             h.render()
                 .unwrap()

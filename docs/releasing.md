@@ -7,6 +7,13 @@ Candidate and stable tags also run the full CI matrix and release builds; the st
 rebuild does not replace the promoted candidate files. PRs run fast Linux checks, and the
 merge queue runs the full matrix once per group. Pushes to `main` keep their existing checks.
 
+## Links that must resolve before a release
+
+- The Lifeboat download link, `LIFEBOAT_DOWNLOAD_URL` in
+  `crates/dutchman-gui/src/onshape/lifeboat.rs`, today
+  `https://github.com/cad-lifeboat/lifeboat/releases/latest`. The app shows it when Lifeboat
+  cannot be started. It must be public before 0.5.0 ships.
+
 ## Choosing the version
 
 Pick the version bump by this rule before cutting the first release candidate.

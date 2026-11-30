@@ -284,120 +284,152 @@ impl Panel {
         }
         let mut open = true;
         let mut link = None;
+        let height = (ctx.content_rect().height() - top - 40.0).max(240.0);
         egui::Window::new("Connect Onshape")
             .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-24.0, top + 8.0))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(480.0)
+            .max_height(height)
             .show(ctx, |ui| {
-                if ui
-                    .add_enabled(!self.busy, egui::Button::new("Use bearer token file"))
-                    .clicked()
-                {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .set_title("Choose private Onshape bearer token file")
-                        .pick_file()
-                    {
-                        self.bearer_token_file = Some(path);
-                        self.refresh_auth(ctx);
-                    }
-                }
-                if self.bearer_token_file.is_some()
-                    && ui
-                        .add_enabled(!self.busy, egui::Link::new("Clear token file"))
-                        .clicked()
-                {
-                    self.bearer_token_file = None;
-                    self.refresh_auth(ctx);
-                }
-                if self.bearer {
-                    ui.label("Using an OAuth bearer token for fetching.");
-                }
-                if self.connected && !self.bearer {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(self.user.as_ref().map_or_else(
-                            || "Connected to Onshape".to_owned(),
-                            |name| format!("Connected to Onshape as {name}"),
-                        ));
-                        ui.label("·");
-                        if ui.link("Change keys").clicked() {
-                            self.changing_keys = true;
-                        }
-                        ui.label("·");
-                        if ui
-                            .add_enabled(!self.busy, egui::Button::new("Disconnect"))
-                            .clicked()
-                        {
-                            self.spawn(ctx, |sender| {
-                                let result = dutchman::onshape::Store::system()
-                                    .forget()
-                                    .map_err(|why| why.message.to_owned());
-                                let _ = sender.send(Message::Forgotten(result));
-                            });
-                        }
+                egui::ScrollArea::vertical()
+                    .max_height((height - 36.0).max(160.0))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        link = self.window_body(ui, ctx, can_open);
                     });
-                }
-                if (!self.connected || self.changing_keys) && !self.bearer {
-                    self.keys_ui(ui, ctx);
-                }
-                if self.connected && !self.changing_keys {
-                    ui.separator();
-                    if !self.bearer {
-                        ui.label("Onshape host for saved API keys");
-                        ui.add_enabled(false, egui::TextEdit::singleline(&mut self.keys_host));
-                    }
-                    let focus = std::mem::take(&mut self.focus_link);
-                    if link_ui_host(
-                        ui,
-                        &mut self.link,
-                        "Paste your Onshape document link (Part Studio or assembly)",
-                        focus,
-                        can_open && !self.busy,
-                        &mut self.assembly_step,
-                        self.locale,
-                        (!self.bearer).then_some(self.keys_host.as_str()),
-                    ) {
-                        link = Some(std::mem::take(&mut self.link));
-                    }
-                }
-                if !self.connected || self.changing_keys {
-                    let label = ui.label("Paste your Onshape document link");
-                    ui.add(egui::TextEdit::singleline(&mut self.link).desired_width(f32::INFINITY))
-                        .labelled_by(label.id);
-                }
-                let ready =
-                    can_open && !self.lifeboat.active() && lifeboat::source(&self.link).is_ok();
-                let button = if self.connected {
-                    egui::Button::new("Open with Lifeboat (no API key)").small()
-                } else {
-                    egui::Button::new("Open with Lifeboat (no API key)")
-                };
-                if ui.add_enabled(ready, button).clicked() {
-                    // Like an API fetch: save into the output folder when there is one,
-                    // else ask for a folder.
-                    let folder = self.output_dir.clone().or_else(|| {
-                        rfd::FileDialog::new()
-                            .set_title("Choose where to save Onshape bundles")
-                            .pick_folder()
-                    });
-                    if let Some(folder) = folder {
-                        if let Err(why) = self.lifeboat.submit(&self.link, &folder) {
-                            self.lifeboat.error = Some(why);
-                        }
-                    }
-                }
-                self.lifeboat.poll();
-                self.lifeboat.ui(ui);
-                if self.busy {
-                    ui.spinner();
-                }
-                if let Some((good, text)) = &self.outcome {
-                    let p = theme::palette(ui);
-                    ui.label(RichText::new(text).color(if *good { p.tide } else { p.danger }));
-                }
             });
         self.open = open && link.is_none() && self.open;
+        link
+    }
+
+    fn window_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        can_open: bool,
+    ) -> Option<String> {
+        let mut link = None;
+        let keyed = self.connected && !self.changing_keys;
+        // The document link comes first: both routes use it.
+        let focus = std::mem::take(&mut self.focus_link);
+        let field = if keyed {
+            link_field_ui(
+                ui,
+                &mut self.link,
+                "Paste your Onshape document link (Part Studio or assembly)",
+                focus,
+                true,
+            )
+        } else {
+            link_field_ui(
+                ui,
+                &mut self.link,
+                "Paste your Onshape document link",
+                focus,
+                false,
+            )
+        };
+        // The route that needs no key.
+        ui.separator();
+        let ready = can_open && !self.lifeboat.active() && lifeboat::source(&self.link).is_ok();
+        if ui
+            .add_enabled(ready, egui::Button::new("Open with Lifeboat (no API key)"))
+            .clicked()
+        {
+            // Like an API fetch: save into the output folder when there is one, else ask
+            // for a folder.
+            let folder = self.output_dir.clone().or_else(|| {
+                rfd::FileDialog::new()
+                    .set_title("Choose where to save Onshape bundles")
+                    .pick_folder()
+            });
+            if let Some(folder) = folder {
+                if let Err(why) = self.lifeboat.begin(&self.link, &folder) {
+                    self.lifeboat.error = Some(why);
+                }
+            }
+        }
+        self.lifeboat.poll();
+        self.lifeboat.ui(ui);
+        // The route with the user's own keys.
+        ui.separator();
+        ui.label(RichText::new("Or use your own API keys").strong());
+        if self.bearer {
+            ui.label("Using an OAuth bearer token for fetching.");
+        }
+        if self.connected && !self.bearer {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(self.user.as_ref().map_or_else(
+                    || "Connected to Onshape".to_owned(),
+                    |name| format!("Connected to Onshape as {name}"),
+                ));
+                ui.label("·");
+                if ui.link("Change keys").clicked() {
+                    self.changing_keys = true;
+                }
+                ui.label("·");
+                if ui
+                    .add_enabled(!self.busy, egui::Button::new("Disconnect"))
+                    .clicked()
+                {
+                    self.spawn(ctx, |sender| {
+                        let result = dutchman::onshape::Store::system()
+                            .forget()
+                            .map_err(|why| why.message.to_owned());
+                        let _ = sender.send(Message::Forgotten(result));
+                    });
+                }
+            });
+        }
+        if (!self.connected || self.changing_keys) && !self.bearer {
+            self.keys_ui(ui, ctx);
+        }
+        if keyed {
+            if !self.bearer {
+                ui.label("Onshape host for saved API keys");
+                ui.add_enabled(false, egui::TextEdit::singleline(&mut self.keys_host));
+            }
+            if link_open_ui(
+                ui,
+                &self.link,
+                field,
+                can_open && !self.busy,
+                &mut self.assembly_step,
+                self.locale,
+                (!self.bearer).then_some(self.keys_host.as_str()),
+            ) {
+                link = Some(std::mem::take(&mut self.link));
+            }
+        }
+        if ui
+            .add_enabled(!self.busy, egui::Button::new("Use bearer token file"))
+            .clicked()
+        {
+            if let Some(path) = rfd::FileDialog::new()
+                .set_title("Choose private Onshape bearer token file")
+                .pick_file()
+            {
+                self.bearer_token_file = Some(path);
+                self.refresh_auth(ctx);
+            }
+        }
+        if self.bearer_token_file.is_some()
+            && ui
+                .add_enabled(!self.busy, egui::Link::new("Clear token file"))
+                .clicked()
+        {
+            self.bearer_token_file = None;
+            self.refresh_auth(ctx);
+        }
+        if self.busy {
+            ui.spinner();
+        }
+        if let Some((good, text)) = &self.outcome {
+            let p = theme::palette(ui);
+            ui.label(RichText::new(text).color(if *good { p.tide } else { p.danger }));
+        }
         link
     }
 
@@ -471,6 +503,14 @@ impl Panel {
         self.open = true;
         self.link = link.into();
         self.lifeboat = lifeboat::Request::in_folder(cad);
+        // Tests never start a program.
+        self.lifeboat.starter = Some(|| Err(std::io::Error::other("not started in tests")));
+    }
+
+    /// Replaces the function that starts Lifeboat (UI tests only).
+    #[cfg(feature = "test-support")]
+    pub(crate) fn set_lifeboat_starter(&mut self, starter: fn() -> std::io::Result<()>) {
+        self.lifeboat.starter = Some(starter);
     }
 
     pub(crate) fn preview_saved(&self, user: &str) {
@@ -492,16 +532,14 @@ pub(crate) fn looks_like_link(text: &str) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn link_ui_host(
+/// The document link field, with the parse error under it when `check` is set.
+fn link_field_ui(
     ui: &mut egui::Ui,
     link: &mut String,
     label: &str,
     focus: bool,
-    enabled: bool,
-    assembly_step: &mut bool,
-    locale: crate::i18n::Locale,
-    host: Option<&str>,
-) -> bool {
+    check: bool,
+) -> egui::Response {
     let label = ui.label(label);
     let field = ui
         .add(
@@ -513,11 +551,25 @@ fn link_ui_host(
     if focus {
         field.request_focus();
     }
-    if !link.trim().is_empty() {
+    if check && !link.trim().is_empty() {
         if let Err(error) = dutchman::onshape::DocumentUrl::parse(link.trim(), None) {
             ui.label(error.message);
         }
     }
+    field
+}
+
+/// The API route's own controls under the link field: key host check, the assembly choice
+/// and the Open button. `field` is the link field's response (Enter in it also opens).
+fn link_open_ui(
+    ui: &mut egui::Ui,
+    link: &str,
+    field: egui::Response,
+    enabled: bool,
+    assembly_step: &mut bool,
+    locale: crate::i18n::Locale,
+    host: Option<&str>,
+) -> bool {
     let mismatch = host.and_then(|host| {
         let source = dutchman::onshape::DocumentUrl::parse(link.trim(), None).ok()?;
         dutchman::onshape::check_key_host(host, &source.host).err()

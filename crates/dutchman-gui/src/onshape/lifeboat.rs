@@ -277,10 +277,13 @@ pub struct Request {
     pub pending: Option<PathBuf>,
     finished: bool,
     pub launch_failed: bool,
+    /// Starts Lifeboat; `None` runs the real program. Tests set their own.
+    pub starter: Option<fn() -> std::io::Result<()>>,
 }
 
 impl Request {
     /// A request that keeps Lifeboat's files under `cad` instead of the home folder.
+    #[cfg(feature = "test-support")]
     pub fn in_folder(cad: PathBuf) -> Self {
         Self {
             cad: Some(cad),
@@ -290,6 +293,42 @@ impl Request {
 
     pub fn active(&self) -> bool {
         self.id.is_some() && !self.finished
+    }
+
+    /// Whether Lifeboat is open, by its agent file.
+    fn lifeboat_open(&self) -> bool {
+        self.cad
+            .clone()
+            .or_else(agent::cad_export_dir)
+            .as_deref()
+            .is_some_and(present)
+    }
+
+    /// Tries to start Lifeboat; a failure shows the download link.
+    pub fn start_lifeboat(&mut self) {
+        let start = self.starter.unwrap_or(start);
+        self.launch_failed = start().is_err();
+    }
+
+    /// Writes the job, which can wait for Lifeboat, and starts Lifeboat when it is not open.
+    pub fn begin(&mut self, link: &str, root: &Path) -> Result<(), String> {
+        self.submit(link, root)?;
+        if !self.lifeboat_open() {
+            self.start_lifeboat();
+        }
+        Ok(())
+    }
+
+    /// Whether the job can still be stopped: queued, running or paused. A job Lifeboat has not
+    /// answered yet counts as queued only while Lifeboat is open.
+    pub fn stoppable(&self) -> bool {
+        self.active()
+            && match &self.status {
+                Some(status) => {
+                    matches!(status.state, State::Queued | State::Running | State::Paused)
+                }
+                None => self.lifeboat_open(),
+            }
     }
 
     pub fn submit(&mut self, link: &str, root: &Path) -> Result<(), String> {
@@ -320,6 +359,7 @@ impl Request {
         .map_err(|e| e.to_string())?;
         *self = Self {
             cad: Some(cad),
+            starter: self.starter,
             id: Some(id),
             element,
             ..Self::default()
@@ -363,6 +403,7 @@ impl Request {
             Ok(None) => {}
             Ok(Some(status)) => {
                 self.error = None;
+                self.launch_failed = false;
                 self.finished = status.is_final();
                 if status.state == State::Done {
                     self.saved = status
@@ -389,20 +430,15 @@ impl Request {
     }
 
     pub fn ui(&mut self, ui: &mut eframe::egui::Ui) {
-        let cad = self.cad.clone().or_else(agent::cad_export_dir);
-        if self.id.is_some()
-            && self.status.is_none()
-            && !cad.as_deref().is_some_and(present)
-            && !self.finished
-        {
+        if self.id.is_some() && self.status.is_none() && !self.lifeboat_open() && !self.finished {
             ui.label("Lifeboat is not open. Open it to export your document.");
             if ui.button("Open Lifeboat").clicked() {
-                self.launch_failed = start().is_err();
+                self.start_lifeboat();
             }
-            if self.launch_failed {
-                ui.label("Lifeboat could not be started. Is it installed?");
-                ui.hyperlink_to("Download Lifeboat", LIFEBOAT_DOWNLOAD_URL);
-            }
+        }
+        if self.launch_failed {
+            ui.label("Lifeboat could not be started. Is it installed?");
+            ui.hyperlink_to("Download Lifeboat", LIFEBOAT_DOWNLOAD_URL);
         }
         if let Some(status) = &self.status {
             ui.label(status.headline());
@@ -410,7 +446,7 @@ impl Request {
                 ui.small(&status.message);
             }
         }
-        if self.active() && ui.button("Stop").clicked() {
+        if self.stoppable() && ui.button("Stop").clicked() {
             self.stop();
         }
         let others: Vec<PathBuf> = self.others().cloned().collect();

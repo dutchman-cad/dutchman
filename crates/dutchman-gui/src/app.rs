@@ -886,6 +886,13 @@ impl App {
         self.onshape.preview_lifeboat(link, cad);
     }
 
+    /// Replaces the function that starts Lifeboat (UI tests only).
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn set_onshape_lifeboat_starter(&mut self, starter: fn() -> std::io::Result<()>) {
+        self.onshape.set_lifeboat_starter(starter);
+    }
+
     /// Supplies a saved account for UI previews without contacting Onshape.
     #[doc(hidden)]
     pub fn preview_onshape(&mut self, user: Option<&str>) {
@@ -3756,7 +3763,7 @@ impl App {
                             ui.label("Save to");
                         },
                     );
-                    match self.out_dir.as_deref().map(display) {
+                    match self.out_dir.as_deref().map(display_home) {
                         Some(path) => {
                             let width = ui.available_width();
                             let shown = middle_ellipsis(ui, &path, width - 12.0);
@@ -5824,6 +5831,18 @@ fn file_name(path: &Path) -> String {
 
 fn display(path: &Path) -> String {
     path.display().to_string()
+}
+
+/// The path with the home folder written as `~`.
+fn display_home(path: &Path) -> String {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .filter(|h| !h.as_os_str().is_empty());
+    match home.and_then(|h| path.strip_prefix(h).ok().map(Path::to_path_buf)) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()).replace('\\', "/"),
+        None => display(path),
+    }
 }
 
 fn preset_description(preset: Preset) -> &'static str {
