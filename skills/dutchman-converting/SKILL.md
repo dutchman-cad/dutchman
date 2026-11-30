@@ -753,7 +753,8 @@ magnitudes at their solved positions. Their signed parameters and expressions re
 available; a dependent magnitude parameter drives each negative distance in SolidCraft.
 
 When a sketch reports `constraints not carried`, translate the count and reason as lost
-editability: the solved geometry remains exact. Coordinate, intersection, coradial,
+editability: the solved geometry remains exact. The bracketed `#N` labels (with a quoted
+source name, such as `#4 "d3"`, when there is one) say which constraints to add again. Coordinate, intersection, coradial,
 endpoint tangency, curvature, point symmetry, regular polygon, and repeated dimensions can
 now carry across. Static patterns keep point and radius associations, but driving count
 or span parameters still need a loss. Bounded parabolas and hyperbolas, elliptical arcs

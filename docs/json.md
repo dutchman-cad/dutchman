@@ -1142,7 +1142,12 @@ Sketch constraint losses keep the existing report fields and schema. Their `mess
 counts source constraints, for example `2 of 2 constraints not carried (angle difference:
 solver scalar identities have no sketch entity binding, scalar equality: solver scalar
 identities have no sketch entity binding); its geometry is exact`. Repeated reasons are
-counted with `×N`. Unsupported constraints are `Degraded` losses at `map`; they do not
+counted with `×N`. Each reason ends with the constraints it drops in square brackets, such
+as `[#1, #4 "d3"]`: `#N` is the constraint's position among the sketch's constraint rows
+(inactive ones included), followed by the source's name for it in double quotes when it
+has one (its own name, or the name of the parameter a dimension drives). After eight
+constraints the list ends with `and N more`. The Info note for a chain constraint names the
+constraint too: `a constraint on an exact spline chain is not carried (#3: ...)`. Unsupported constraints are `Degraded` losses at `map`; they do not
 change a mapped sketch's feature status. Inactive and disabled relations do not create a
 loss. Relations in virtual sketch space are counted separately because SolidCraft has no
 separate virtual solver space.

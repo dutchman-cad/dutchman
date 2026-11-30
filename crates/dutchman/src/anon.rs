@@ -1212,6 +1212,10 @@ mod tests {
             ),
             ("3 of 5 constraints not carried", "3 of 5 constraints not carried"),
             (
+                "2 of 5 constraints not carried (angle ×2 [#1, #4 \"Bolt Gap\"])",
+                "2 of 5 constraints not carried (angle ×2 [#1, #4 \"<name>\"])",
+            ),
+            (
                 "the assembly's part 'Gear Shaft:1' is unplaced, as is \u{2018}Cam\u{2019}",
                 "the assembly's part '<name>' is unplaced, as is \u{2018}<name>\u{2019}",
             ),
