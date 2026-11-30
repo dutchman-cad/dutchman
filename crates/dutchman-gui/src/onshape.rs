@@ -5,6 +5,8 @@ use eframe::egui::{self, RichText};
 
 use crate::theme;
 
+pub(crate) mod lifeboat;
+
 const KEYS_URL: &str = "https://dev-portal.onshape.com/keys";
 
 enum Message {
@@ -20,6 +22,9 @@ pub(crate) struct Panel {
     pub(crate) open: bool,
     pub(crate) assembly_step: bool,
     pub(crate) locale: crate::i18n::Locale,
+    pub(crate) lifeboat: lifeboat::Request,
+    /// The app's output folder, where API fetches save; Lifeboat exports go there too.
+    pub(crate) output_dir: Option<std::path::PathBuf>,
     connected: bool,
     bearer: bool,
     pub(crate) bearer_token_file: Option<std::path::PathBuf>,
@@ -54,6 +59,8 @@ impl Panel {
             open: false,
             assembly_step: false,
             locale: crate::i18n::Locale::default(),
+            lifeboat: lifeboat::Request::default(),
+            output_dir: None,
             connected: false,
             bearer: false,
             bearer_token_file: None,
@@ -354,6 +361,34 @@ impl Panel {
                         link = Some(std::mem::take(&mut self.link));
                     }
                 }
+                if !self.connected || self.changing_keys {
+                    let label = ui.label("Paste your Onshape document link");
+                    ui.add(egui::TextEdit::singleline(&mut self.link).desired_width(f32::INFINITY))
+                        .labelled_by(label.id);
+                }
+                let ready =
+                    can_open && !self.lifeboat.active() && lifeboat::source(&self.link).is_ok();
+                let button = if self.connected {
+                    egui::Button::new("Open with Lifeboat (no API key)").small()
+                } else {
+                    egui::Button::new("Open with Lifeboat (no API key)")
+                };
+                if ui.add_enabled(ready, button).clicked() {
+                    // Like an API fetch: save into the output folder when there is one,
+                    // else ask for a folder.
+                    let folder = self.output_dir.clone().or_else(|| {
+                        rfd::FileDialog::new()
+                            .set_title("Choose where to save Onshape bundles")
+                            .pick_folder()
+                    });
+                    if let Some(folder) = folder {
+                        if let Err(why) = self.lifeboat.submit(&self.link, &folder) {
+                            self.lifeboat.error = Some(why);
+                        }
+                    }
+                }
+                self.lifeboat.poll();
+                self.lifeboat.ui(ui);
                 if self.busy {
                     ui.spinner();
                 }
@@ -427,6 +462,15 @@ impl Panel {
         self.company = company.into();
         self.access = "x".repeat(24);
         self.secret = "x".repeat(48);
+    }
+
+    /// Opens the panel without keys on `link`, with Lifeboat's files under `cad`.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn preview_lifeboat(&mut self, link: &str, cad: std::path::PathBuf) {
+        self.preview(None);
+        self.open = true;
+        self.link = link.into();
+        self.lifeboat = lifeboat::Request::in_folder(cad);
     }
 
     pub(crate) fn preview_saved(&self, user: &str) {

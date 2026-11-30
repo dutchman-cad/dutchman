@@ -1321,3 +1321,6 @@ single placed assembly STEP. It is opt-in and costs 2 to 22 more API calls:
 submission, status polling and download (longer translations need more polls).
 The STEP is saved beside the bundle and is not converted. A failed optional STEP
 export leaves the bundle conversion available.
+
+Onshape documents can also be opened without API keys through the local Lifeboat app;
+see [Without an API key: Lifeboat](onshape.md#without-an-api-key-lifeboat).

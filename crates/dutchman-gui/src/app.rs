@@ -878,6 +878,14 @@ impl App {
             .preview_install(offered, presence, installed, step);
     }
 
+    /// Opens the Onshape panel without keys on `link`, with Lifeboat's files under `cad` (UI
+    /// tests and screenshots only).
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn preview_onshape_lifeboat(&mut self, link: &str, cad: PathBuf) {
+        self.onshape.preview_lifeboat(link, cad);
+    }
+
     /// Supplies a saved account for UI previews without contacting Onshape.
     #[doc(hidden)]
     pub fn preview_onshape(&mut self, user: Option<&str>) {
@@ -2456,6 +2464,11 @@ impl App {
         self.sync_tick(ctx);
         if self.diagnosis.as_mut().is_some_and(|wizard| wizard.ui(ctx)) {
             self.diagnosis = None;
+        }
+        self.onshape.output_dir = self.out_dir.clone();
+        self.onshape.lifeboat.poll();
+        if let Some(path) = self.onshape.lifeboat.pending.take() {
+            self.add_inputs([path]);
         }
         let onshape_link = self.onshape.poll();
         self.intake.bearer_token_file = self.onshape.bearer_token_file.clone();

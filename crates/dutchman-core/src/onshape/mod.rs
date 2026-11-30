@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 #[cfg(test)]
 use crate::Format;
 use crate::{Error, Model, Progress, Report, Severity};
-use archive::{Bundle, SCHEMA};
+use archive::Bundle;
 
 type Mapping<T> = Result<T, String>;
 const ROWS: usize = 10_000;
@@ -385,7 +385,7 @@ fn read_studio(
     report: &mut Report,
     progress: Option<&Progress<'_>>,
 ) -> Result<Model, Error> {
-    if manifest.get("schema").and_then(Value::as_str) != Some(SCHEMA) {
+    if !archive::supported_schema(manifest.get("schema").and_then(Value::as_str)) {
         return Err(Error::Decode(
             "Onshape bundle schema is not supported yet; fetch a format 1 bundle".into(),
         ));

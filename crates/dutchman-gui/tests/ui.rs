@@ -9096,3 +9096,207 @@ fn board_model_sources_screenshots() {
         }
     }
 }
+
+#[cfg(feature = "test-support")]
+mod lifeboat {
+    use super::*;
+
+    pub(super) const LINK: &str = "https://acme.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa/w/bbbbbbbbbbbbbbbbbbbbbbbb/e/cccccccccccccccccccccccc";
+    pub(super) const BUTTON: &str = "Open with Lifeboat (no API key)";
+
+    /// The panel with no saved keys, on `link`, with Lifeboat's files and the output folder in
+    /// `home` (a folder of this test, never the real home).
+    pub(super) fn window(link: &str, home: &Path) -> Harness<'static, App> {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_eframe(|cc| test_app(cc));
+        h.state_mut()
+            .preview_onshape_lifeboat(link, home.join(".cad-export"));
+        h.state_mut().set_out_dir(home.join("out"));
+        h.run_steps(8);
+        h
+    }
+
+    /// The id of the one job Dutchman wrote.
+    pub(super) fn job_id(home: &Path) -> String {
+        let jobs = home.join(".cad-export/onshape-jobs");
+        let mut ids: Vec<String> = std::fs::read_dir(jobs)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.strip_suffix(".json")
+                    .filter(|n| !n.ends_with(".status") && !n.starts_with('.'))
+                    .map(str::to_owned)
+            })
+            .collect();
+        assert_eq!(ids.len(), 1, "{ids:?}");
+        ids.remove(0)
+    }
+
+    pub(super) fn write_status(home: &Path, status: serde_json::Value) {
+        let id = job_id(home);
+        let mut status = status;
+        status["protocol"] = 1.into();
+        status["id"] = id.clone().into();
+        std::fs::write(
+            home.join(format!(".cad-export/onshape-jobs/{id}.status.json")),
+            status.to_string(),
+        )
+        .unwrap();
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn onshape_lifeboat_button_needs_a_document_link_and_done_opens_the_bundle() {
+    use egui_kittest::kittest::NodeT;
+    use lifeboat::{job_id, window, write_status, BUTTON, LINK};
+
+    let home = tempfile::tempdir().unwrap();
+    let h = window("https://example.com/documents/x", home.path());
+    assert!(h.get_by_label(BUTTON).accesskit_node().is_disabled());
+
+    let mut h = window(LINK, home.path());
+    assert!(!h.get_by_label(BUTTON).accesskit_node().is_disabled());
+    h.get_by_label(BUTTON).click_accesskit();
+    h.run_steps(4);
+    h.get_by_label("Lifeboat is not open. Open it to export your document.");
+    let id = job_id(home.path());
+    assert!(home
+        .path()
+        .join(format!(".cad-export/onshape-jobs/{id}.json"))
+        .exists());
+
+    write_status(
+        home.path(),
+        serde_json::json!({"state": "running", "progress": {"done": 3, "total": 7}}),
+    );
+    h.run_steps(4);
+    h.get_by_label("Exporting: 3 of 7 Part Studios done.");
+    assert!(h.state().inputs_for_test().is_empty());
+
+    let bundle = home.path().join("out/Bracket.onshape-bundle");
+    write_status(
+        home.path(),
+        serde_json::json!({"state": "done", "saved": [bundle, home.path().join("out/Bracket.step")]}),
+    );
+    h.run_steps(4);
+    assert_eq!(h.state().inputs_for_test(), [bundle]);
+}
+
+/// `secs` seconds from now as an ISO 8601 UTC time, as Lifeboat writes `paused_until`.
+#[cfg(feature = "test-support")]
+fn iso_in(secs: i64) -> String {
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let t = i64::try_from(t).unwrap() + secs;
+    let (days, rest) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn onshape_lifeboat_screenshots() {
+    use lifeboat::{window, write_status, BUTTON, LINK};
+
+    if std::env::var_os("DUTCHMAN_ONSHAPE_SHOTS_CHILD").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "onshape_lifeboat_screenshots"])
+            .env("DUTCHMAN_ONSHAPE_SHOTS_CHILD", "1")
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("LOCALAPPDATA", home.path().join("local"))
+            .env("APPDATA", home.path().join("roaming"))
+            .env("XDG_CONFIG_HOME", home.path().join("config"))
+            .env("XDG_CACHE_HOME", home.path().join("cache"))
+            .env("XDG_DATA_HOME", home.path().join("data"))
+            .env("XDG_STATE_HOME", home.path().join("state"))
+            .env_remove("ONSHAPE_ACCESS_KEY")
+            .env_remove("ONSHAPE_SECRET_KEY")
+            .env_remove("DUTCHMAN_ONSHAPE_HOST")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    for (theme, name) in [
+        (ThemePreference::Light, "day"),
+        (ThemePreference::Dark, "night"),
+    ] {
+        for state in ["not-open", "running", "paused", "done-several", "failed"] {
+            let home = tempfile::tempdir().unwrap();
+            let out = home.path().join("out");
+            let mut h = window(LINK, home.path());
+            h.ctx.set_theme(theme);
+            h.get_by_label(BUTTON).click_accesskit();
+            h.run_steps(4);
+            let status = match state {
+                "running" => Some(
+                    serde_json::json!({"state": "running", "message": "Exporting Part Studio 4: Bracket", "progress": {"done": 3, "total": 7}}),
+                ),
+                "paused" => Some(
+                    serde_json::json!({"state": "paused", "message": "Onshape asked to slow down; carrying on by itself later.", "progress": {"done": 3, "total": 7}, "paused_until": iso_in(330)}),
+                ),
+                "done-several" => Some(
+                    serde_json::json!({"state": "done", "progress": {"done": 3, "total": 3}, "saved": [
+                    out.join("Bracket.onshape-bundle"), out.join("Bracket.step"),
+                    out.join("Lid.onshape-bundle"), out.join("Lid.step"),
+                    out.join("Frame assembly.onshape-bundle")]}),
+                ),
+                "failed" => Some(
+                    serde_json::json!({"state": "failed", "reason": "error", "message": "Onshape did not accept the sign-in. Open Lifeboat and sign in again.", "progress": {"done": 1, "total": 7}}),
+                ),
+                _ => None,
+            };
+            if let Some(status) = status {
+                write_status(home.path(), status);
+            }
+            h.run_steps(8);
+            match state {
+                "not-open" => {
+                    h.get_by_label("Open Lifeboat");
+                }
+                "running" => {
+                    h.get_by_label("Exporting: 3 of 7 Part Studios done.");
+                    h.get_by_label("Stop");
+                }
+                "paused" => {
+                    h.get_by_label_contains("carries on by itself in about 6 minutes");
+                }
+                "done-several" => {
+                    h.get_by_label("Done. Your export is saved.");
+                    assert_eq!(h.query_all_by_label("Open").count(), 2);
+                }
+                _ => {
+                    h.get_by_label_contains("did not finish");
+                }
+            }
+            h.render()
+                .unwrap()
+                .save(dir.join(format!("onshape-lifeboat-{state}-{name}.png")))
+                .unwrap();
+        }
+    }
+}
