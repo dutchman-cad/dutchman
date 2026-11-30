@@ -315,8 +315,25 @@ impl Request {
         self.submit(link, root)?;
         if !self.lifeboat_open() {
             self.start_lifeboat();
+            if self.launch_failed {
+                self.withdraw();
+            }
         }
         Ok(())
+    }
+
+    /// Takes back the job after a failed start, so a retry leaves one job: removes
+    /// `<id>.json` when Lifeboat has not claimed it, else asks to cancel it.
+    fn withdraw(&mut self) {
+        let (Some(cad), Some(id)) = (&self.cad, self.id.take()) else {
+            return;
+        };
+        let dir = cad.join(JOBS);
+        if dir.join(format!("{id}.status.json")).exists() {
+            let _ = job::cancel(&dir, &id);
+        } else {
+            let _ = std::fs::remove_file(dir.join(format!("{id}.json")));
+        }
     }
 
     /// Whether the job can still be stopped: queued (also while waiting for Lifeboat to open),
@@ -431,7 +448,7 @@ impl Request {
 
     pub fn ui(&mut self, ui: &mut eframe::egui::Ui) {
         if self.id.is_some() && self.status.is_none() && !self.lifeboat_open() && !self.finished {
-            ui.label("Waiting for Lifeboat to open…");
+            ui.label("Waiting for Lifeboat to open.");
         }
         if self.launch_failed {
             ui.label("Lifeboat could not be started. Is it installed?");
@@ -570,6 +587,34 @@ mod tests {
         r.stop();
         let id = r.id.as_ref().unwrap();
         assert!(temp.path().join(JOBS).join(format!("{id}.cancel")).exists());
+    }
+
+    #[test]
+    fn failed_start_withdraws_an_unclaimed_job() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut r = Request {
+            cad: Some(temp.path().to_path_buf()),
+            starter: Some(|| Err(std::io::Error::other("no"))),
+            ..Request::default()
+        };
+        r.begin(LINK, temp.path()).unwrap();
+        assert!(r.launch_failed && !r.active() && !r.stoppable());
+        let files = std::fs::read_dir(temp.path().join(JOBS)).unwrap().count();
+        assert_eq!(files, 0);
+        // A job Lifeboat already claimed is canceled instead.
+        let mut r = request(temp.path(), LINK);
+        r.starter = Some(|| Err(std::io::Error::other("no")));
+        write_status(
+            temp.path(),
+            &r,
+            &json!({"protocol": 1, "id": r.id.clone().unwrap(), "state": "running"}),
+        );
+        let id = r.id.clone().unwrap();
+        r.start_lifeboat();
+        r.withdraw();
+        let dir = temp.path().join(JOBS);
+        assert!(dir.join(format!("{id}.json")).exists());
+        assert!(dir.join(format!("{id}.cancel")).exists());
     }
 
     #[test]

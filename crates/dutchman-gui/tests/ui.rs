@@ -9177,14 +9177,13 @@ fn onshape_lifeboat_button_needs_a_document_link_and_done_opens_the_bundle() {
     assert!(h
         .query_by_label("Lifeboat could not be started. Is it installed?")
         .is_none());
+    h.state_mut().set_onshape_lifeboat_starter(|| Ok(()));
     h.get_by_label(BUTTON).click_accesskit();
     h.run_steps(4);
-    // Starting Lifeboat failed (tests start nothing): the failure and download link show,
-    // and the job waits for Lifeboat and can be stopped.
-    h.get_by_label("Waiting for Lifeboat to open…");
-    h.get_by_label("Lifeboat could not be started. Is it installed?");
-    h.get_by_label("Download Lifeboat");
+    // Lifeboat was started but is not open yet: the job waits and can be stopped.
+    h.get_by_label("Waiting for Lifeboat to open.");
     h.get_by_label("Stop");
+    assert!(h.query_by_label("Download Lifeboat").is_none());
     assert!(h.query_by_label("Open Lifeboat").is_none());
     let id = job_id(home.path());
     assert!(home
@@ -9211,6 +9210,30 @@ fn onshape_lifeboat_button_needs_a_document_link_and_done_opens_the_bundle() {
     );
     h.run_steps(4);
     assert_eq!(h.state().inputs_for_test(), [bundle]);
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn onshape_lifeboat_failed_start_withdraws_the_job_and_allows_a_retry() {
+    use egui_kittest::kittest::NodeT;
+    use lifeboat::{window, BUTTON, LINK};
+
+    let home = tempfile::tempdir().unwrap();
+    let mut h = window(LINK, home.path());
+    // The injected starter fails.
+    h.get_by_label(BUTTON).click_accesskit();
+    h.run_steps(4);
+    h.get_by_label("Lifeboat could not be started. Is it installed?");
+    h.get_by_label("Download Lifeboat");
+    assert!(!h.get_by_label(BUTTON).accesskit_node().is_disabled());
+    assert!(h.query_by_label("Stop").is_none());
+    assert!(h.query_by_label("Waiting for Lifeboat to open.").is_none());
+    let jobs = home.path().join(".cad-export/onshape-jobs");
+    assert_eq!(std::fs::read_dir(&jobs).unwrap().count(), 0);
+    // A retry leaves one job file, not two.
+    h.get_by_label(BUTTON).click_accesskit();
+    h.run_steps(4);
+    assert_eq!(std::fs::read_dir(&jobs).unwrap().count(), 0);
 }
 
 /// `secs` seconds from now as an ISO 8601 UTC time, as Lifeboat writes `paused_until`.
@@ -9289,6 +9312,9 @@ fn onshape_lifeboat_screenshots() {
             let mut h = window(LINK, home.path());
             h.ctx.set_theme(theme);
             if state != "not-open" {
+                if state != "start-failed" {
+                    h.state_mut().set_onshape_lifeboat_starter(|| Ok(()));
+                }
                 h.get_by_label(BUTTON).click_accesskit();
                 h.run_steps(4);
             }
@@ -9327,10 +9353,12 @@ fn onshape_lifeboat_screenshots() {
                         .is_none());
                 }
                 "start-failed" => {
-                    h.get_by_label("Waiting for Lifeboat to open…");
+                    use egui_kittest::kittest::NodeT;
                     h.get_by_label("Lifeboat could not be started. Is it installed?");
                     h.get_by_label("Download Lifeboat");
-                    h.get_by_label("Stop");
+                    assert!(!h.get_by_label(BUTTON).accesskit_node().is_disabled());
+                    assert!(h.query_by_label("Stop").is_none());
+                    assert!(h.query_by_label("Waiting for Lifeboat to open.").is_none());
                 }
                 "running" => {
                     h.get_by_label("Exporting: 3 of 7 Part Studios done.");
