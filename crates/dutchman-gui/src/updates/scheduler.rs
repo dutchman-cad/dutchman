@@ -148,12 +148,16 @@ impl Scheduler {
                     working.offers.remove(&id);
                     match result {
                         Checked::Offer(o) => {
+                            working.installed.insert(id.clone(), o.installed.clone());
                             working.offers.insert(id, o);
                         }
                         Checked::Silent(bytes) => {
                             working.silent.insert(id, bytes);
                         }
                         Checked::Electronics { installed, offer } => {
+                            working
+                                .installed
+                                .insert(id.clone(), installed.version().to_owned());
                             working.electronics = Some(installed);
                             working.module_updated = None;
                             if let Some(offer) = offer {
@@ -161,6 +165,9 @@ impl Scheduler {
                             }
                         }
                         Checked::Current => {}
+                        Checked::CurrentVersion(version) => {
+                            working.installed.insert(id, version);
+                        }
                     }
                 }
                 Err(error) => {

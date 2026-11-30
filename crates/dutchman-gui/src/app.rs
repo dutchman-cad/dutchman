@@ -2407,6 +2407,12 @@ impl App {
             .offers
             .remove("solidcraft");
         if let Some(version) = self.found_version.as_ref() {
+            self.updater
+                .combined
+                .scheduler
+                .snapshot
+                .installed
+                .insert("solidcraft".into(), version.clone());
             let mut parts = version.trim_start_matches('v').split('.');
             if let (Some(major), Some(minor)) = (
                 parts.next().and_then(|v| v.parse().ok()),

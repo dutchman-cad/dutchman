@@ -98,6 +98,7 @@ pub enum Checked {
     Offer(Offer),
     Silent(Vec<u8>),
     Current,
+    CurrentVersion(String),
 }
 pub trait Source: Send + Sync {
     fn id(&self) -> &'static str;

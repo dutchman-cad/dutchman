@@ -102,11 +102,18 @@ impl Source for Fusion {
         if !newer(&release.version, &self.installed) {
             return Ok(Checked::Current);
         }
+        let summary = super::notes::inline(&bytes, &["notes", "body", "title", "name"])
+            .or_else(|| {
+                let url = url::Url::parse(&release.zip_url).ok()?;
+                let tag = url.path_segments()?.nth(4)?;
+                super::notes::release(c, self.id(), "cad-lifeboat/fusion-bulk-export", tag)
+            })
+            .unwrap_or_default();
         Ok(Checked::Offer(Offer {
             item: self.id().into(),
             installed: self.installed.clone(),
             version: release.version,
-            summary: "A newer compatible Fusion exporter is available.".into(),
+            summary,
             action: Action::Install {
                 url: release.zip_url,
                 sha256: release.sha256,

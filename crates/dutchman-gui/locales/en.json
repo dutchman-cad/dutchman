@@ -93,7 +93,7 @@
   "module_update.failed": "The module update failed.",
   "updates.close": "Close",
   "updates.title": "Updates available",
-  "updates.restart": "The restart happens at the end.",
+  "updates.restart": "Dutchman restarts at the end to finish its own update.",
   "updates.solidcrafthint": "SolidCraft opens its releases page.",
   "updates.update": "Update selected",
   "updates.remind": "Remind me later",
@@ -124,5 +124,15 @@
   "updates.progress_fusion_name": "Fusion exporter",
   "updates.progress_solidcraft_name": "SolidCraft",
   "updates.prompt_fallback": "A newer release is available.",
-  "updates.settings_fallback": "A newer release is available."
+  "updates.settings_fallback": "A newer release is available.",
+  "updates.row_update": "Update",
+  "updates.row_skip": "Skip",
+  "updates.automatic": "Check for updates automatically",
+  "settings.show_buttons": "Show buttons:",
+  "settings.donate": "Donate",
+  "settings.discord": "Discord",
+  "settings.donate_accessibility": "Show the Donate button",
+  "settings.discord_accessibility": "Show the Discord button",
+  "updates.row_update_accessible": "Update {name}",
+  "updates.row_skip_accessible": "Skip {name}"
 }

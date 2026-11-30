@@ -10,6 +10,7 @@ pub mod sources {
     pub mod app;
     pub mod electronics;
     pub mod fusion;
+    mod notes;
     pub mod policy;
     pub mod solidcraft;
 }

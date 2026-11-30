@@ -19,6 +19,7 @@ if [[ "${1:-}" == "--render-only" ]]; then
     cargo test -p dutchman-gui --locked --features dutchman-gui/test-support --lib i18n::
     cargo test -p dutchman-gui --locked --features dutchman-gui/test-support --lib module_update::
     cargo test -p dutchman-gui --locked --features dutchman-gui/test-support --lib updates::
+    cargo test -p dutchman-gui --locked --features dutchman-gui/test-support --lib update:: -- --skip module_update::
 else
     cargo test -p dutchman-gui --locked --features dutchman-gui/test-support
 fi

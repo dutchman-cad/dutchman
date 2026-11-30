@@ -810,26 +810,49 @@ impl Updater {
                     node.set_role(egui::accesskit::Role::Heading);
                     node.set_label("Updates");
                 });
-                let automatic_changed = ui
-                    .add_enabled(
-                        self.allowed,
-                        egui::Checkbox::new(&mut self.automatic, "Check for updates automatically"),
-                    )
-                    .changed();
-                self.combined.scheduler.preferences.automatic = self.automatic;
-                if automatic_changed {
-                    self.combined.persist();
-                }
+                let locale = self.combined.locale;
+                crate::theme::control_row(ui, |ui| {
+                    let changed = ui
+                        .add_enabled(
+                            self.allowed,
+                            egui::Checkbox::new(
+                                &mut self.automatic,
+                                crate::i18n::text(locale, crate::i18n::Text::UpdatesAutomatic),
+                            ),
+                        )
+                        .changed();
+                    self.combined.scheduler.preferences.automatic = self.automatic;
+                    if changed {
+                        self.combined.persist();
+                    }
+                    if crate::updates::settings::check(ui, self.allowed, self.automatic, locale) {
+                        self.combined.scheduler.poll(true);
+                    }
+                });
                 ui.push_id("combined-update-rows", |ui| {
-                    if crate::updates::settings::show(
+                    if let Some(action) = crate::updates::settings::show(
                         ui,
                         &self.combined.scheduler.snapshot,
                         &self.combined.scheduler.preferences,
                         self.allowed,
+                        self.activity || self.combined.installing(),
                         self.combined.locale,
                     ) {
-                        self.combined.scheduler.poll(true);
-                        self.combined.prompt.open = true;
+                        use crate::updates::settings::Action;
+                        match action {
+                            Action::Update(id) => self.combined.request_item(&id, self.activity),
+                            Action::Skip(id) => {
+                                if let Some(offer) =
+                                    self.combined.scheduler.snapshot.offers.get(&id)
+                                {
+                                    self.combined
+                                        .scheduler
+                                        .preferences
+                                        .skip(&id, &offer.version);
+                                }
+                                self.combined.persist();
+                            }
+                        }
                     }
                     if let Some(progress) = self.combined.progress() {
                         ui.horizontal(|ui| {
@@ -850,8 +873,27 @@ impl Updater {
                     node.set_role(egui::accesskit::Role::Heading);
                     node.set_label("Header buttons");
                 });
-                ui.checkbox(&mut self.show_donate, "Show the Donate button");
-                ui.checkbox(&mut self.show_discord, "Show the Discord button");
+                crate::theme::control_row(ui, |ui| {
+                    use crate::i18n::{self, Text};
+                    ui.label(i18n::text(locale, Text::SettingsShowButtons));
+                    for (value, label, accessible) in [
+                        (
+                            &mut self.show_donate,
+                            Text::SettingsDonate,
+                            Text::SettingsDonateAccessibility,
+                        ),
+                        (
+                            &mut self.show_discord,
+                            Text::SettingsDiscord,
+                            Text::SettingsDiscordAccessibility,
+                        ),
+                    ] {
+                        let response = ui.checkbox(value, i18n::text(locale, label));
+                        response.ctx.accesskit_node_builder(response.id, |node| {
+                            node.set_label(i18n::text(locale, accessible))
+                        });
+                    }
+                });
             });
         self.settings = settings;
         let mut open = self.open;

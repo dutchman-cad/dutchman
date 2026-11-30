@@ -48,14 +48,19 @@ impl Source for InstalledFusion {
         cfg!(any(target_os = "windows", target_os = "macos"))
     }
     fn check(&self, context: &Context) -> Result<Checked, String> {
-        fusion::Fusion {
-            installed: crate::fusion_export::install::addins_dir()
-                .and_then(|p| crate::fusion_export::install::installed_version(&p))
-                .unwrap_or_default(),
+        let installed = crate::fusion_export::install::addins_dir()
+            .and_then(|p| crate::fusion_export::install::installed_version(&p))
+            .unwrap_or_default();
+        let result = fusion::Fusion {
+            installed: installed.clone(),
             known_bad: vec![],
             os: std::env::consts::OS.into(),
         }
-        .check(context)
+        .check(context)?;
+        Ok(match result {
+            Checked::Current => Checked::CurrentVersion(installed),
+            other => other,
+        })
     }
 }
 
@@ -183,6 +188,15 @@ impl Desktop {
             )
         })
     }
+    pub fn request_item(&mut self, id: &str, busy: bool) {
+        if busy || self.installing() || !self.scheduler.snapshot.applicable(id) {
+            return;
+        }
+        if let Some(offer) = self.scheduler.snapshot.offers.get(id) {
+            self.plan.push_back(offer.clone());
+            self.prompt.dismiss();
+        }
+    }
     pub fn installing(&self) -> bool {
         self.worker.is_some() || !self.plan.is_empty()
     }
@@ -209,6 +223,10 @@ impl Desktop {
                 Ok(result) => {
                     let item = offer.item.clone();
                     if result.is_ok() {
+                        self.scheduler
+                            .snapshot
+                            .installed
+                            .insert(item.clone(), offer.version.clone());
                         if item == "electronics" {
                             self.scheduler.snapshot.electronics =
                                 Some(crate::module_update::Installed::ModulesFolder(

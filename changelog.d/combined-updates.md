@@ -2,3 +2,4 @@
 
 - Review app, module and exporter updates together, after active work finishes.
 - Check the Electronics module automatically with the same update switch as Dutchman.
+- Review release summaries and update or skip each source directly in Settings.

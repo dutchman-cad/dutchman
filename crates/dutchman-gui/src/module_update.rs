@@ -570,19 +570,22 @@ mod tests {
             },
         );
         let mut h = Harness::builder().build_ui(move |ui| {
+            crate::updates::settings::check(ui, true, true, Locale::De);
             crate::updates::settings::show(
                 ui,
                 &snapshot,
                 &Preferences::default(),
                 true,
+                false,
                 Locale::De,
             );
         });
         h.run_steps(3);
         for label in [
-            "Version 0.1.0 (included)",
-            "Version 0.2.0 is available.",
+            "0.1.0 → 0.2.0",
             "Check now",
+            "Update Electronics module",
+            "Skip Electronics module",
         ] {
             h.get_by_label(label);
         }

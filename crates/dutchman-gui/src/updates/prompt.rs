@@ -20,7 +20,7 @@ pub enum Decision {
 }
 
 impl Prompt {
-    fn dismiss(&mut self) {
+    pub(super) fn dismiss(&mut self) {
         self.seen.extend(
             self.offers
                 .iter()
@@ -45,7 +45,9 @@ impl Prompt {
             .offers
             .iter()
             .filter(|(id, offer)| {
-                preferences.automatic && preferences.eligible(id, &offer.version, now)
+                snapshot.applicable(id)
+                    && preferences.automatic
+                    && preferences.eligible(id, &offer.version, now)
             })
             .map(|(id, offer)| (id.clone(), offer.clone()))
             .collect();
@@ -125,34 +127,65 @@ impl Prompt {
                 ui.horizontal(|ui| {
                     ui.heading(i18n::text(locale, Text::UpdatesTitle));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        close = ui.button(i18n::text(locale, Text::UpdatesClose)).clicked();
+                        let (rect, response) = ui.allocate_exact_size(
+                            egui::Vec2::splat(ui.spacing().icon_width),
+                            egui::Sense::click(),
+                        );
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Button,
+                                ui.is_enabled(),
+                                i18n::text(locale, Text::UpdatesClose),
+                            )
+                        });
+                        let visuals = ui.style().interact(&response);
+                        let icon = rect.shrink(2.0).expand(visuals.expansion);
+                        ui.painter().line_segment(
+                            [icon.left_top(), icon.right_bottom()],
+                            visuals.fg_stroke,
+                        );
+                        ui.painter().line_segment(
+                            [icon.right_top(), icon.left_bottom()],
+                            visuals.fg_stroke,
+                        );
+                        let response =
+                            response.on_hover_text(i18n::text(locale, Text::UpdatesClose));
+                        close = response.clicked();
                     });
                 });
                 ui.separator();
                 for (id, offer) in &self.offers {
-                    let mut checked = self.selected.contains(id);
-                    if ui
-                        .checkbox(&mut checked, name(id, locale, NamePlace::Prompt))
-                        .changed()
-                    {
-                        if checked {
-                            self.selected.insert(id.clone());
-                        } else {
-                            self.selected.remove(id);
+                    ui.horizontal_wrapped(|ui| {
+                        let mut checked = self.selected.contains(id);
+                        if ui
+                            .checkbox(
+                                &mut checked,
+                                egui::RichText::new(name(id, locale, NamePlace::Prompt))
+                                    .heading()
+                                    .size(15.0)
+                                    .strong(),
+                            )
+                            .changed()
+                        {
+                            if checked {
+                                self.selected.insert(id.clone());
+                            } else {
+                                self.selected.remove(id);
+                            }
                         }
-                    }
-                    ui.label(i18n::format(
-                        locale,
-                        Text::UpdatesPromptVersions,
-                        &[("installed", &offer.installed), ("version", &offer.version)],
-                    ));
-                    let summary = offer
-                        .summary
-                        .lines()
-                        .map(str::trim)
-                        .find(|line| !line.is_empty())
-                        .unwrap_or(i18n::text(locale, Text::UpdatesPromptFallback));
-                    summary_label(ui, summary);
+                        ui.label(i18n::format(
+                            locale,
+                            Text::UpdatesPromptVersions,
+                            &[("installed", &offer.installed), ("version", &offer.version)],
+                        ));
+                        let summary = offer
+                            .summary
+                            .lines()
+                            .map(str::trim)
+                            .find(|line| !line.is_empty())
+                            .unwrap_or(i18n::text(locale, Text::UpdatesPromptFallback));
+                        summary_label(ui, summary, 0.0);
+                    });
                     ui.separator();
                 }
                 if self.selected.contains("app") {
@@ -186,18 +219,20 @@ impl Prompt {
     }
 }
 
-/// Wrap a release summary at the row width, bounded to three visual lines.
-pub(super) fn summary_label(ui: &mut egui::Ui, summary: &str) {
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let mut job = egui::text::LayoutJob::simple(
-        summary.into(),
-        font,
-        ui.visuals().text_color(),
-        ui.available_width(),
-    );
-    job.wrap.max_rows = 3;
-    ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Wrap))
-        .on_hover_text(summary);
+/// A compact summary; reserve the trailing controls and show its full text on hover.
+pub(super) fn summary_label(ui: &mut egui::Ui, summary: &str, tail: f32) {
+    let spacing = ui.spacing().item_spacing.x;
+    let available = ui.available_size_before_wrap().x - tail - spacing;
+    let width = if available >= 80.0 {
+        available
+    } else {
+        (ui.max_rect().width() - tail - spacing).max(80.0)
+    };
+    ui.add_sized(
+        egui::vec2(width, ui.spacing().interact_size.y),
+        egui::Label::new(summary).truncate(),
+    )
+    .on_hover_text(summary);
 }
 
 pub(crate) enum NamePlace {
@@ -228,10 +263,10 @@ pub(crate) fn name(id: &str, locale: Locale, place: NamePlace) -> &str {
 mod tests {
     use super::*;
     use crate::updates::model::Action;
+    use egui_kittest::kittest::Queryable;
 
     #[test]
     fn escape_and_close_dismiss_without_skip_or_reminder() {
-        use egui_kittest::kittest::Queryable;
         for escape in [true, false] {
             let mut snapshot = snapshot(&["app"]);
             let preferences = Preferences::default();
@@ -262,8 +297,62 @@ mod tests {
         }
     }
 
+    #[test]
+    fn both_views_use_the_same_platform_sources() {
+        for fusion in [false, true] {
+            let mut snapshot = snapshot(&["app", "electronics", "fusion"]);
+            snapshot.fusion_supported = Some(fusion);
+            let prefs = Preferences::default();
+            let mut prompt = Prompt::default();
+            prompt.refresh(&snapshot, &prefs, 0, false);
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(800.0, 800.0))
+                .build_ui(move |ui| {
+                    super::super::settings::show(ui, &snapshot, &prefs, true, false, Locale::En);
+                });
+            h.run_steps(3);
+            for id in ["app", "electronics", "fusion"] {
+                let in_settings = h
+                    .query_by_label(name(id, Locale::En, NamePlace::Settings))
+                    .is_some();
+                assert_eq!(
+                    in_settings,
+                    prompt.offers.contains_key(id),
+                    "{id}, fusion={fusion}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn restart_line_tracks_the_dutchman_checkbox_live() {
+        let mut prompt = Prompt::default();
+        prompt.refresh(
+            &snapshot(&["app", "electronics", "fusion"]),
+            &Preferences::default(),
+            0,
+            false,
+        );
+        let mut h = egui_kittest::Harness::builder().build_state(
+            |ctx, prompt: &mut Prompt| {
+                prompt.window(ctx, false, Locale::En);
+            },
+            prompt,
+        );
+        h.run_steps(3);
+        let restart = "Dutchman restarts at the end to finish its own update.";
+        h.get_by_label(restart);
+        h.get_by_label("Dutchman").click_accesskit();
+        h.run_steps(3);
+        assert!(h.query_by_label(restart).is_none());
+        h.get_by_label("Dutchman").click_accesskit();
+        h.run_steps(3);
+        h.get_by_label(restart);
+    }
+
     fn snapshot(ids: &[&str]) -> Snapshot {
         Snapshot {
+            fusion_supported: Some(true),
             offers: ids
                 .iter()
                 .map(|id| {
@@ -365,6 +454,8 @@ mod screenshots {
                 for view in ["three", "one", "settings"] {
                     let mut snapshot = Snapshot {
                         generation: 1,
+                        fusion_supported: Some(true),
+                        installed: [("solidcraft".into(), "0.52.0".into())].into(),
                         ..Snapshot::default()
                     };
                     if view != "one" {
@@ -382,12 +473,11 @@ mod screenshots {
                                 item: id.into(),
                                 installed: match id { "app" => "0.4.0", "electronics" => "0.1.3", _ => "0.4.3" }.into(),
                                 version: match id { "app" => "0.5.0", "electronics" => "0.1.4", _ => "0.4.4" }.into(),
-                                summary: if id == "electronics" {
-                                    "A newer release is available with compatibility and reliability improvements for your existing workflows."
-                                } else {
-                                    "A newer release is available."
-                                }
-                                .into(),
+                                summary: match id {
+                                    "app" => "Choose and install desktop updates together in one window.",
+                                    "electronics" => "Keep component names and board placements when exporting assemblies.",
+                                    _ => "Resume interrupted exports without repeating completed designs.",
+                                }.into(),
                                 action: Action::Releases("https://example.test/releases".into()),
                             },
                         );

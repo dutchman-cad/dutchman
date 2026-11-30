@@ -549,9 +549,21 @@ never check; only release-workflow builds enable this feature.
 
 ### Electronics module updates
 
-Settings separates **Updates** from **Header buttons**. The Electronics row keeps its
-translated version and origin (included or your modules folder), availability and result
-text. The Settings availability dot follows the shared module offer.
+Settings separates **Updates** from **Header buttons**. Each source has the same row:
+one line with its bold name, installed → available versions, a short release summary and
+its own **Update** and **Skip** buttons, or its installed version and **Up to date**. The
+update window also keeps each checkbox, name, versions and summary on one line. Summaries
+use the first line of release notes, ellipsized to fit with the full text on hover; a generic
+message appears only when notes are absent. Rows wrap only when the panel is too narrow.
+The automatic-check checkbox shares a row with **Check now**, and **Show buttons:** groups
+the **Donate** and **Discord** checkboxes on one row. The Electronics installed
+version's tooltip names its origin (included or your modules folder). The Settings
+availability dot follows the shared module offer. Fusion exporter updates appear in both
+Settings and the update window on Windows and macOS; neither lists them on Linux.
+
+The update window's title-bar × and Escape close it without choosing an action. Its restart
+line appears only while Dutchman itself is selected: “Dutchman restarts at the end to finish
+its own update.” Module-only and exporter-only selections do not show that line.
 
 The Electronics module is checked automatically under the same **Check for updates
 automatically** switch as Dutchman. Module replacements go to your modules folder, preserving

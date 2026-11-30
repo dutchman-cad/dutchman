@@ -25,12 +25,40 @@ pub struct Offer {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
+    /// Native platform unless a synthetic preview explicitly selects another platform.
+    pub fusion_supported: Option<bool>,
+    pub installed: BTreeMap<String, String>,
     pub electronics: Option<crate::module_update::Installed>,
     pub module_updated: Option<String>,
     pub generation: u64,
     pub offers: BTreeMap<String, Offer>,
     pub errors: BTreeMap<String, String>,
     pub silent: BTreeMap<String, Vec<u8>>,
+}
+impl Snapshot {
+    pub fn applicable(&self, id: &str) -> bool {
+        id != "fusion"
+            || self
+                .fusion_supported
+                .unwrap_or(cfg!(any(target_os = "windows", target_os = "macos")))
+    }
+    pub fn installed(&self, id: &str) -> &str {
+        self.offers
+            .get(id)
+            .map(|offer| offer.installed.as_str())
+            .or_else(|| self.installed.get(id).map(String::as_str))
+            .or_else(|| {
+                (id == "electronics")
+                    .then(|| self.electronics.as_ref().map(|v| v.version()))
+                    .flatten()
+            })
+            .filter(|version| !version.is_empty())
+            .unwrap_or(if id == "app" {
+                env!("CARGO_PKG_VERSION")
+            } else {
+                "—"
+            })
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Preferences {
