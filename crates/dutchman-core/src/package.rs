@@ -545,6 +545,7 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
     })
 }
 
@@ -668,6 +669,7 @@ fn put_in_folders(assembly: &mut Assembly, groups: &BTreeMap<usize, String>, rep
             source_step: None,
             configuration_geometry: Default::default(),
             merge_bodies: false,
+            openscad: None,
         });
         assembly.definitions.push(None);
         assembly.identities.push(None);

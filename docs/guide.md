@@ -332,6 +332,14 @@ for detailed parts or large retained preparations. See [presets](presets.md).
 The desktop shows the same estimate in the file row and starts converting when you press
 Convert; see [the desktop guide](desktop.md).
 
+## OpenSCAD scripts
+
+`dutchman convert part.scad part.sc` reads an OpenSCAD script and writes its variables as
+design parameters and its solids as editable features, with circles kept exact. Changing a
+parameter in SolidCraft rebuilds the features that hold its value. Constructs with no
+SolidCraft feature (`hull`, `minkowski`, `polyhedron`, missing libraries) are named in the
+loss report under codes starting `openscad/`. See [OpenSCAD](openscad.md).
+
 ## Reading the loss report
 
 Each note leads with one plain sentence: what is missing or different, and what you can do

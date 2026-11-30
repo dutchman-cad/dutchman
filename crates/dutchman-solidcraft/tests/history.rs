@@ -117,6 +117,7 @@ fn cube_with_history(length: f64, profile: Value, extent: Option<Value>) -> Mode
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
         assembly: None,
     }
 }
@@ -6596,6 +6597,7 @@ fn assembly_of_histories() -> Model {
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
         ..cube_with_history(10.0, first_profile(), None)
     };
     let at = |x: f64| {
@@ -6618,6 +6620,7 @@ fn assembly_of_histories() -> Model {
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
         assembly: Some(dutchman_core::Assembly {
             own_part: None,
             joints: Vec::new(),
@@ -10723,6 +10726,7 @@ fn cube_under(features: &[(&str, Value)]) -> Model {
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
         assembly: None,
     }
 }
@@ -10836,6 +10840,7 @@ fn parameters_alone() -> Model {
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
         assembly: None,
     }
 }
@@ -19011,6 +19016,7 @@ fn design_cube(features: Vec<Value>, sketches: &[(u32, u32)], rollback: Option<u
         assembly: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
     }
 }
 

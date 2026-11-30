@@ -42,6 +42,7 @@ fn model(kind: &str) -> Model {
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
         assembly: None,
     };
     if kind == "partial" {
@@ -89,6 +90,7 @@ fn two_bodies(second: &str) -> Model {
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
         assembly: None,
     }
 }

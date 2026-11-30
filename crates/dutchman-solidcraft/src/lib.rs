@@ -20,6 +20,7 @@ pub mod drawing;
 mod evaluator;
 mod linked;
 mod opening;
+mod openscad;
 mod output_links;
 #[cfg(not(target_family = "wasm"))]
 pub use evaluator::CliEvaluator;
@@ -468,6 +469,9 @@ impl SolidCraftWriter {
     /// with, when it has no geometry SolidCraft can import (for an assembly, when none of its
     /// parts has). Plans the STEP restatement without writing anything.
     pub fn convertible(&self, model: &Model) -> Result<(), String> {
+        if model.openscad.is_some() {
+            return Ok(());
+        }
         if let Some(flat) = flattened_assembly(model) {
             return self.convertible(&flat);
         }
@@ -510,6 +514,16 @@ impl SolidCraftWriter {
             .is_some_and(|deadline| std::time::Instant::now() >= deadline)
         {
             return empty_outcome();
+        }
+        if model.openscad.is_some() {
+            // The script's features are mapped when it is written.
+            return Outcome {
+                mode: Mode::History,
+                check: Check::NotApplicable(
+                    "an OpenSCAD script has no source geometry to plan against".to_owned(),
+                ),
+                features: Vec::new(),
+            };
         }
         document::report_scoped_attributes(model, report);
         if let Some(flat) = flattened_assembly(model) {
@@ -1878,6 +1892,9 @@ impl Writer for SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<(), Error> {
+        if let Some(document) = &model.openscad {
+            return self.write_openscad(model, document, out, report);
+        }
         if self.stands_up.is_none() {
             let writer = self.oriented(report);
             return writer.write_with_progress(model, out, report, progress);
@@ -2466,6 +2483,7 @@ mod mesh_only_tests {
             source_step: None,
             configuration_geometry: Default::default(),
             merge_bodies: false,
+            openscad: None,
         };
         let mut out = Vec::new();
         let result = SolidCraftWriter::default().write(&model, &mut out, &mut Report::default());

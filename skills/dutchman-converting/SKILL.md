@@ -362,6 +362,12 @@ conversion successes and failures. Reader status describes capability; the actua
 history and verification report says what the file kept. CLI `--quiet` hides the volunteer
 invitation; JSON and MCP reports never include it.
 
+OpenSCAD scripts (`.scad`) also convert: variables become design parameters and the solids
+become editable features with true circles. Constructs SolidCraft has no feature for (`hull`,
+`minkowski`, `polyhedron`, `projection`, libraries that are not in the script's folder) come
+back as losses with codes starting `openscad/`; read them from the report. `include` and `use`
+read only files inside the script's folder. See `docs/openscad.md`.
+
 Directory conversion keeps the highest numbered `.prt.N` revision per part, reports older
 saves as skipped, and uses the part's base output name without replacing an existing file.
 After a refused conversion (except IGES and circuit boards) or a history that did not fully
