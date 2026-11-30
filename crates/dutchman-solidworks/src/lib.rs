@@ -44,7 +44,11 @@ impl Writer for SolidWorksWriter {
             ));
         }
         match model.ir.geometry.bodies.len() {
-            0 => return Err(refused("the part has no body to rebuild in SolidWorks")),
+            0 => {
+                return Err(refused(
+                    "SolidWorks output of a part with no body is not supported yet",
+                ))
+            }
             1 => {}
             _ => {
                 return Err(refused(
@@ -56,7 +60,7 @@ impl Writer for SolidWorksWriter {
         let mapping = dutchman_solidcraft::mapped_history(model, &mut mapping_report);
         let rows = mapping.features.map_err(|reason| {
             refused(format!(
-                "the history did not map, so the SolidWorks macro cannot rebuild it ({reason})"
+                "rebuilding this history in SolidWorks is not supported yet ({reason})"
             ))
         })?;
         let (script, notes) =
