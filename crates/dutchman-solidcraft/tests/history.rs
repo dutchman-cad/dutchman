@@ -11562,7 +11562,9 @@ fn body_ended_extrude(stepped: bool) -> Model {
 fn a_stepped_shape_target_keeps_a_named_stop() {
     let (_, report) = convert(
         &body_ended_extrude(true),
-        &SolidCraftWriter::new().verification(Verification::Off),
+        &SolidCraftWriter::new()
+            .target_version(Some("0.52.0".parse().unwrap()))
+            .verification(Verification::Off),
     );
     assert!(
         history_line(&report).contains("sweep ending on multiple faces"),
@@ -11574,9 +11576,16 @@ fn a_stepped_shape_target_keeps_a_named_stop() {
 #[test]
 fn a_box_shape_target_requires_and_passes_a_result_replay() {
     let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < "0.52.0".parse().unwrap()
+    {
+        return;
+    }
     let (document, report) = convert(
         &body_ended_extrude(false),
-        &replaying(&cli).verification(Verification::With(cli.clone())),
+        &replaying(&cli)
+            .target_version(Some("0.52.0".parse().unwrap()))
+            .verification(Verification::With(cli.clone())),
     );
     assert!(
         history_line(&report).starts_with("3 of 3 features rebuilt"),
@@ -11586,7 +11595,9 @@ fn a_box_shape_target_requires_and_passes_a_result_replay() {
     assert_eq!(document["features"][2]["extent"]["to"][2], 8.0);
     let (_, off) = convert(
         &body_ended_extrude(false),
-        &SolidCraftWriter::new().verification(Verification::Off),
+        &SolidCraftWriter::new()
+            .target_version(Some("0.52.0".parse().unwrap()))
+            .verification(Verification::Off),
     );
     assert!(!history_line(&off).starts_with("3 of 3 features rebuilt"));
 }
@@ -11594,13 +11605,20 @@ fn a_box_shape_target_requires_and_passes_a_result_replay() {
 #[test]
 fn a_reduced_shape_target_with_a_different_result_is_refused() {
     let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < "0.52.0".parse().unwrap()
+    {
+        return;
+    }
     let mut model = body_ended_extrude(false);
     let mut wire = serde_json::to_value(&model.ir).unwrap();
     wire["model"]["features"][2]["definition"]["value"]["value"]["op"] = json!("new_body");
     model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
     let (_, report) = convert(
         &model,
-        &replaying(&cli).verification(Verification::With(cli.clone())),
+        &replaying(&cli)
+            .target_version(Some("0.52.0".parse().unwrap()))
+            .verification(Verification::With(cli.clone())),
     );
     assert!(
         history_line(&report).contains("differs from the source result"),
