@@ -575,11 +575,9 @@ pub fn solidcraft_minor(line: &str) -> Option<String> {
 pub struct SolidCraftVersion([u64; 3]);
 
 impl SolidCraftVersion {
-    /// First release with Transform Face and with symmetric and independent two-sided extrusion tapers.
+    /// First release with Transform Face and with symmetric and independent two-sided extrusion
+    /// tapers; also the release used to prove circular planar extrude face selections.
     pub const V0_52_0: Self = Self([0, 52, 0]);
-    /// Release used to prove circular planar extrude face selections.
-    pub const V0_52_0: Self = Self([0, 52, 0]);
-
     /// First release with inch Unified (UNC, UNF) thread designations.
     pub const V0_51_2: Self = Self([0, 51, 2]);
     pub const V0_50_0: Self = Self([0, 50, 0]);
