@@ -319,15 +319,15 @@ impl Request {
         Ok(())
     }
 
-    /// Whether the job can still be stopped: queued, running or paused. A job Lifeboat has not
-    /// answered yet counts as queued only while Lifeboat is open.
+    /// Whether the job can still be stopped: queued (also while waiting for Lifeboat to open),
+    /// running or paused.
     pub fn stoppable(&self) -> bool {
         self.active()
             && match &self.status {
                 Some(status) => {
                     matches!(status.state, State::Queued | State::Running | State::Paused)
                 }
-                None => self.lifeboat_open(),
+                None => true,
             }
     }
 
@@ -431,10 +431,7 @@ impl Request {
 
     pub fn ui(&mut self, ui: &mut eframe::egui::Ui) {
         if self.id.is_some() && self.status.is_none() && !self.lifeboat_open() && !self.finished {
-            ui.label("Lifeboat is not open. Open it to export your document.");
-            if ui.button("Open Lifeboat").clicked() {
-                self.start_lifeboat();
-            }
+            ui.label("Waiting for Lifeboat to open…");
         }
         if self.launch_failed {
             ui.label("Lifeboat could not be started. Is it installed?");

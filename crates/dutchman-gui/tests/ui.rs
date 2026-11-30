@@ -1673,7 +1673,9 @@ fn solidcraft_and_onshape_panels_keep_their_own_state() {
             h.get_by_label(status).click_accesskit();
             h.run_steps(8);
             h.get_by_label_contains("SolidCraft not found. Install SolidCraft");
-            assert!(h.query_by_label("Your Onshape API keys").is_none());
+            assert!(h
+                .query_by_label("Company Onshape address (Enterprise only)")
+                .is_none());
             h.get_by_label(status).click_accesskit();
             h.run_steps(8);
             assert!(h.query_by_label("SolidCraft version").is_none());
@@ -1688,7 +1690,7 @@ fn solidcraft_and_onshape_panels_keep_their_own_state() {
             if connected {
                 h.get_by_label("Connected to Onshape as Test designer");
             } else {
-                h.get_by_label("Your Onshape API keys");
+                h.get_by_label("Company Onshape address (Enterprise only)");
             }
             assert!(h.query_by_label("SolidCraft version").is_none());
             h.get_by_label(status).click();
@@ -5004,7 +5006,9 @@ mod paste_inputs {
         assert!(h.query_by_label("Disconnect").is_some());
         h.get_by_label("Change keys").click_accesskit();
         h.run_steps(4);
-        assert!(h.query_by_label("Your Onshape API keys").is_some());
+        assert!(h
+            .query_by_label("Company Onshape address (Enterprise only)")
+            .is_some());
     }
 
     /// The startup estimate reports free memory from a background thread. Its line appearing in
@@ -5143,7 +5147,9 @@ mod paste_inputs {
         assert!(h.state().running());
         assert_eq!(h.state().rows().len(), 1);
         assert_eq!(h.state().rows()[0].status, Status::Converting);
-        assert!(h.query_by_label("Your Onshape API keys").is_none());
+        assert!(h
+            .query_by_label("Company Onshape address (Enterprise only)")
+            .is_none());
         wait_for_conversion(&mut h);
         assert_eq!(h.state().rows().len(), 1);
         assert!(h.state().rows()[0]
@@ -5708,7 +5714,9 @@ mod paste_inputs {
         let field = h.get_by_label("Paste your Onshape document link (Part Studio or assembly)");
         assert_eq!(field.accesskit_node().value().as_deref(), Some(LINK));
         assert!(field.accesskit_node().is_focused());
-        assert!(h.query_by_label("Your Onshape API keys").is_none());
+        assert!(h
+            .query_by_label("Company Onshape address (Enterprise only)")
+            .is_none());
         assert!(h.state().rows().is_empty());
     }
 
@@ -5722,14 +5730,18 @@ mod paste_inputs {
             .set_link_transport_for_test(Arc::new(MockNetwork::default()), fetch);
         paste(&mut h, LINK);
         h.run_steps(3);
-        assert!(h.query_by_label("Your Onshape API keys").is_some());
+        assert!(h
+            .query_by_label("Company Onshape address (Enterprise only)")
+            .is_some());
         assert!(h.state().rows().is_empty());
         h.state_mut().preview_onshape_saved("Test designer");
         h.step();
         assert_eq!(h.state().rows().len(), 1);
         assert!(h.state().running());
         h.run_steps(2);
-        assert!(h.query_by_label("Your Onshape API keys").is_none());
+        assert!(h
+            .query_by_label("Company Onshape address (Enterprise only)")
+            .is_none());
         assert!(h.query_by_label("Onshape connected ✓").is_some());
         wait_for_conversion(&mut h);
         assert_bundle_survives_exit(h, output.path());
@@ -5782,7 +5794,9 @@ mod paste_inputs {
         });
         h.step();
         h.run_steps(3);
-        assert!(h.query_by_label("Your Onshape API keys").is_none());
+        assert!(h
+            .query_by_label("Company Onshape address (Enterprise only)")
+            .is_none());
         assert!(h
             .query_by_label_contains("generated_unit_cube.f3d")
             .is_some());
@@ -8890,7 +8904,7 @@ fn onshape_enterprise_screenshots() {
                     }
                 }
             } else {
-                h.get_by_label("Your Onshape API keys");
+                h.get_by_label("Company Onshape address (Enterprise only)");
                 h.get_by_label("Company Onshape address (Enterprise only)");
                 assert_eq!(
                     h.get_by_label("Test connection")
@@ -9159,13 +9173,19 @@ fn onshape_lifeboat_button_needs_a_document_link_and_done_opens_the_bundle() {
 
     let mut h = window(LINK, home.path());
     assert!(!h.get_by_label(BUTTON).accesskit_node().is_disabled());
+    assert!(h.query_by_label("Download Lifeboat").is_none());
+    assert!(h
+        .query_by_label("Lifeboat could not be started. Is it installed?")
+        .is_none());
     h.get_by_label(BUTTON).click_accesskit();
     h.run_steps(4);
-    h.get_by_label("Lifeboat is not open. Open it to export your document.");
-    // Starting Lifeboat failed (tests start nothing): the download link shows, and a job
-    // that nothing runs cannot be stopped.
+    // Starting Lifeboat failed (tests start nothing): the failure and download link show,
+    // and the job waits for Lifeboat and can be stopped.
+    h.get_by_label("Waiting for Lifeboat to open…");
+    h.get_by_label("Lifeboat could not be started. Is it installed?");
     h.get_by_label("Download Lifeboat");
-    assert!(h.query_by_label("Stop").is_none());
+    h.get_by_label("Stop");
+    assert!(h.query_by_label("Open Lifeboat").is_none());
     let id = job_id(home.path());
     assert!(home
         .path()
@@ -9253,7 +9273,14 @@ fn onshape_lifeboat_screenshots() {
         (ThemePreference::Light, "day"),
         (ThemePreference::Dark, "night"),
     ] {
-        for state in ["not-open", "running", "paused", "done-several", "failed"] {
+        for state in [
+            "not-open",
+            "start-failed",
+            "running",
+            "paused",
+            "done-several",
+            "failed",
+        ] {
             let home = tempfile::tempdir().unwrap();
             // The panel shows the output folder as `~/Documents/Dutchman`.
             std::env::set_var("HOME", home.path());
@@ -9261,8 +9288,10 @@ fn onshape_lifeboat_screenshots() {
             let out = home.path().join("Documents/Dutchman");
             let mut h = window(LINK, home.path());
             h.ctx.set_theme(theme);
-            h.get_by_label(BUTTON).click_accesskit();
-            h.run_steps(4);
+            if state != "not-open" {
+                h.get_by_label(BUTTON).click_accesskit();
+                h.run_steps(4);
+            }
             let status = match state {
                 "running" => Some(
                     serde_json::json!({"state": "running", "message": "Exporting Part Studio 4: Bracket", "progress": {"done": 3, "total": 7}}),
@@ -9287,9 +9316,21 @@ fn onshape_lifeboat_screenshots() {
             h.run_steps(8);
             match state {
                 "not-open" => {
-                    h.get_by_label("Open Lifeboat");
-                    h.get_by_label("Download Lifeboat");
+                    use egui_kittest::kittest::NodeT;
+                    assert!(!h.get_by_label(BUTTON).accesskit_node().is_disabled());
+                    assert_eq!(h.query_all_by_label(BUTTON).count(), 1);
+                    assert!(h.query_by_label("Open Lifeboat").is_none());
                     assert!(h.query_by_label("Stop").is_none());
+                    assert!(h.query_by_label("Download Lifeboat").is_none());
+                    assert!(h
+                        .query_by_label("Lifeboat could not be started. Is it installed?")
+                        .is_none());
+                }
+                "start-failed" => {
+                    h.get_by_label("Waiting for Lifeboat to open…");
+                    h.get_by_label("Lifeboat could not be started. Is it installed?");
+                    h.get_by_label("Download Lifeboat");
+                    h.get_by_label("Stop");
                 }
                 "running" => {
                     h.get_by_label("Exporting: 3 of 7 Part Studios done.");
