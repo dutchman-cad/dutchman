@@ -833,7 +833,10 @@ design (subject `inserted design <name>`) and one summary (subject `linked compo
 > Fusion Archive (.f3z) from Fusion's File > Export.
 
 The summary is also the `completeness.left_out` reason, the status line of the command line and the
-app, and the plugin's `missing_parts` reason. The design is never marked verified. Convert the
+app, the batch line, and the plugin's `missing_parts` reason; the JSON report counts the missing
+components in `missing_linked_components`. A design whose own bodies make no assembly, with every
+component inserted or linked, is still marked incomplete with the same sentence, on the card, in the
+report and in the batch summary. The design is never marked verified. Convert the
 export folder (or its zip) as below, or in Fusion use File > Export > Fusion Archive (`.f3z`), which
 carries the inserted designs inside it.
 

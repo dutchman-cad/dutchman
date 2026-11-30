@@ -666,7 +666,16 @@ fn line_of(result: &Value) -> String {
         } else {
             written.to_owned()
         };
-        if let Some(message) = report::unplaced_message(result) {
+        // Designs missing from the file are the larger cause: say so first.
+        let message = [
+            report::missing_links_message(result),
+            report::unplaced_message(result),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        if !message.is_empty() {
+            let message = message.join(" ");
             format!("incomplete {input} -> {output} ({written}). {message}")
         } else {
             format!("converted  {input} -> {output} ({written})")
