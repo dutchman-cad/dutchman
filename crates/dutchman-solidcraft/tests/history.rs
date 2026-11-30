@@ -24096,3 +24096,69 @@ fn a_complete_replay_difference_checks_checkpoints_before_discarding_the_prefix(
         "{report:?}"
     );
 }
+
+#[test]
+fn sketch_only_without_timeline_keeps_sketches_and_parameters() {
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    model.ir.geometry = Default::default();
+    model.ir.model.features.clear();
+    // A construction plane can accompany the sketch without building a body.
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["model"]["features"] = json!([{
+        "id": "f3d:model:feature#99", "ordinal": 0, "name": "XY plane",
+        "definition": {"kind": "operation", "value": {"kind": "datum_principal_plane", "value": {"plane": "top"}}},
+        "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []
+    }]);
+    let with_plane = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    wire["model"]["features"][0]["definition"] = json!({"kind": "operation", "value": {"kind": "native", "value": {"kind": "Unmapped helper", "parameters": {}}}});
+    let with_native = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    for (ir, partial) in [
+        (model.ir.clone(), false),
+        (with_plane, false),
+        (with_native, true),
+    ] {
+        model.ir = ir;
+        let writer = SolidCraftWriter::new().verification(Verification::Off);
+        writer.convertible(&model).unwrap();
+        let (doc, report) = convert(&model, &writer);
+        assert_eq!(
+            report.outcome().unwrap().mode,
+            if partial {
+                Mode::PartialHistory
+            } else {
+                Mode::History
+            }
+        );
+        assert!(!doc["params"].as_array().unwrap().is_empty());
+        assert!(doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "sketch"));
+        assert!(!doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "import"));
+        if let Some(cli) = std::env::var_os(CLI_ENV) {
+            let writer = SolidCraftWriter::new().verification(Verification::With(cli.into()));
+            let (_, report) = convert(&model, &writer);
+            if partial {
+                assert!(matches!(report.outcome().unwrap().check, Check::Partial(_)));
+            } else {
+                assert_eq!(report.outcome().unwrap().check, Check::Verified);
+            }
+        }
+    }
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    model.ir.model.features.clear();
+    model.ir.model.sketches.clear();
+    model.ir.model.sketch_entities.clear();
+    model.ir.model.sketch_constraints.clear();
+    model.ir.model.parameters.clear();
+    assert!(writer.convertible(&model).is_err());
+    let error = writer
+        .write(&model, &mut Vec::new(), &mut Report::default())
+        .unwrap_err();
+    assert_eq!(error.kind(), "no_geometry");
+}

@@ -1723,6 +1723,7 @@ fn no_decoded_history(features: &[FeatureOutcome]) -> Option<String> {
 /// as a design of parameters alone.
 fn parameters_only(model: &Model) -> bool {
     model.assembly.is_none()
+        && model.ir.model.sketches.is_empty()
         && !model.ir.model.parameters.is_empty()
         && model.ir.model.features.is_empty()
         && matches!(step::restatable(model), Err(Error::NoGeometry(_)))
@@ -1736,18 +1737,16 @@ fn sketches_only(model: &Model) -> bool {
         && model.ir.geometry.bodies.is_empty()
         && model.ir.geometry.faces.is_empty()
         && !model.ir.model.sketches.is_empty()
-        && model.ir.model.features.iter().any(|feature| {
-            feature.suppressed != Some(true)
-                && matches!(
-                    feature.evaluation.definition().operation(),
-                    FeatureOperation::Sketch { .. }
-                )
-        })
         && model.ir.model.features.iter().all(|feature| {
             feature.suppressed == Some(true)
                 || matches!(
                     feature.evaluation.definition().operation(),
-                    FeatureOperation::Sketch { .. } | FeatureOperation::TreeNode { .. }
+                    FeatureOperation::Sketch { .. }
+                        | FeatureOperation::TreeNode { .. }
+                        | FeatureOperation::DatumPrincipalPlane { .. }
+                        | FeatureOperation::DatumPlane { .. }
+                        | FeatureOperation::DatumOffsetPlane { .. }
+                        | FeatureOperation::Native { .. }
                 )
         })
 }
@@ -2047,11 +2046,12 @@ impl Writer for SolidCraftWriter {
             }
             let mapping = history::map_with_sketches(model, report, self.resolved_version(), true);
             let history = mapping.result.map_err(Error::Encode)?;
-            if let Some(reason) = &history.stop {
-                return Err(Error::Encode(format!(
-                    "cannot write the sketch-only design: {reason}"
-                )));
-            }
+            report.push(
+                Severity::Info,
+                GEOMETRY,
+                "the design contains sketches and no bodies",
+            );
+            report.push(Severity::Info, HISTORY, self.history_summary(&history));
             let bytes = self.history_design_report(
                 model,
                 &history,
@@ -2061,8 +2061,22 @@ impl Writer for SolidCraftWriter {
                 report,
             )?;
             report.set_outcome(Outcome {
-                mode: Mode::History,
-                check: self.check_sketches(&bytes, final_evaluator.as_ref()),
+                mode: if history.stop.is_some() {
+                    Mode::PartialHistory
+                } else {
+                    Mode::History
+                },
+                check: match &history.stop {
+                    Some(reason) => {
+                        let replay = match self.check_sketches(&bytes, final_evaluator.as_ref()) {
+                            Check::Verified => "sketches replayed without errors or bodies".to_owned(),
+                            Check::Partial(why) | Check::Differs(why) | Check::Unverified(why)
+                            | Check::Flattened(why) | Check::NotApplicable(why) => why,
+                        };
+                        Check::Partial(format!("sketches retained; source history not supported yet: {reason}; {replay}"))
+                    },
+                    None => self.check_sketches(&bytes, final_evaluator.as_ref()),
+                },
                 features: mapping.features,
             });
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
