@@ -152,7 +152,7 @@ pub const UNVERIFIED_MEANING_CLI: &str = "Unverified means this history was writ
 
 /// What the report says about SolidCraft checking: `Some(false)` when it was turned off.
 fn checking_on(report: &Value) -> Option<bool> {
-    report.pointer("/choices/verify").and_then(Value::as_bool)
+    report.get("verify").and_then(Value::as_bool)
 }
 
 /// The explanation to print next to an editable history that was not checked, when `report`
@@ -1614,6 +1614,8 @@ pub fn conversion_choices(report: &mut Value, input: &Path, options: &crate::Con
             )),
         );
         fields.insert("choices".to_owned(), placement_choices(options, choices));
+        // Beside `choices`, not in it: `choices` is the key a journal entry is reused by.
+        fields.insert("verify".to_owned(), json!(!options.no_verify));
     }
 }
 
@@ -1640,7 +1642,6 @@ pub fn placement_choices(
             "stored_placements".to_owned(),
             json!(options.effective_part_positions() == dutchman_core::PartPositions::FirstPlaced),
         );
-        fields.insert("verify".to_owned(), json!(!options.no_verify));
     }
     value
 }
@@ -2840,7 +2841,7 @@ mod plain_note_tests {
     #[test]
     fn an_unchecked_history_says_what_unverified_means_and_how_to_check() {
         // Checking turned off: the old advice stays.
-        let off = json!({"ok": true, "mode": "history", "choices": {"verify": false},
+        let off = json!({"ok": true, "mode": "history", "verify": false,
             "verification": {"status": "unverified"}});
         let app = unverified_history(&off, false).unwrap();
         assert!(app.contains("Check feature history in SolidCraft"));
@@ -2849,7 +2850,7 @@ mod plain_note_tests {
         let cli = unverified_history(&off, true).unwrap();
         assert!(cli.contains("--no-verify") && cli.contains("STEP export"));
         // No status at all is unchecked too.
-        let bare = json!({"ok": true, "mode": "history", "choices": {"verify": false}});
+        let bare = json!({"ok": true, "mode": "history", "verify": false});
         assert!(unverified_history(&bare, false).is_some());
         for report in [
             json!({"ok": true, "mode": "history", "verification": {"status": "verified"}}),
@@ -2864,7 +2865,7 @@ mod plain_note_tests {
     #[test]
     fn a_partial_history_checked_by_solidcraft_never_says_to_drop_no_verify() {
         let partial = |reason: &str, mode: &str| {
-            json!({"ok": true, "mode": mode, "choices": {"verify": true},
+            json!({"ok": true, "mode": mode, "verify": true,
                 "verification": {"status": "partial", "reason": reason}})
         };
         // Checking on, no STEP beside the file: the kept part was not compared.
@@ -2903,7 +2904,7 @@ mod plain_note_tests {
         );
         // Checking turned off keeps the old advice, partial or not.
         let mut off = no_step.clone();
-        off["choices"]["verify"] = json!(false);
+        off["verify"] = json!(false);
         assert_eq!(
             unverified_history(&off, true),
             Some(UNVERIFIED_MEANING_CLI.to_owned())

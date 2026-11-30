@@ -1706,16 +1706,12 @@ mod plain_note_tests {
 
     #[test]
     fn an_unchecked_history_carries_the_explanation() {
-        let view = FileView::from_report(
-            &json!({"ok": true, "mode": "history", "choices": {"verify": false}}),
-        );
+        let view = FileView::from_report(&json!({"ok": true, "mode": "history", "verify": false}));
         assert!(view
             .unverified_note
             .unwrap()
             .contains("Check feature history in SolidCraft"));
-        let view = FileView::from_report(
-            &json!({"ok": true, "mode": "history", "choices": {"verify": true}}),
-        );
+        let view = FileView::from_report(&json!({"ok": true, "mode": "history", "verify": true}));
         assert!(!view.unverified_note.unwrap().contains("turn on"));
         let view = FileView::from_report(
             &json!({"ok": true, "mode": "history", "verification": {"status": "verified"}}),

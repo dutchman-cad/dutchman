@@ -3447,19 +3447,20 @@ fn convert_cuts_a_history_at_the_feature_asked_for() {
 }
 
 #[test]
+#[cfg(feature = "freecad")]
 fn an_unchecked_partial_history_names_no_verify_only_when_it_was_passed() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("no-solidcraft-cli");
     let run = |extra: &[&str]| {
         let output = dir.path().join("cut.sc");
-        let input = fixture("generated_unit_cube.f3d");
+        let input = fixture("design_history.FCStd");
         let mut args = vec![
             "convert",
             &input,
             "--part",
             "1",
             "--stop-at-feature",
-            "0",
+            "3",
             "-o",
             output.to_str().unwrap(),
             "--replace",
