@@ -290,6 +290,7 @@ pub(crate) enum Message {
     Calls(u32, Option<u32>),
     /// The design's title, once the fetch has the document and tab names.
     Named(String),
+    Note(String),
     Finished(Result<(PathBuf, Option<tempfile::TempDir>), String>),
     /// The Onshape link needs about this many calls, more than the app spends unasked.
     NeedsApproval(String, u32),
@@ -325,6 +326,10 @@ impl dutchman::onshape::FetchProgress for Calls {
         let _ = self.sender.send(Message::Calls(sent, needed));
         self.ctx.request_repaint();
     }
+    fn note(&mut self, message: &str) {
+        let _ = self.sender.send(Message::Note(message.to_owned()));
+        self.ctx.request_repaint();
+    }
     fn named(&mut self, title: &str) {
         let _ = self.sender.send(Message::Named(title.to_owned()));
         self.ctx.request_repaint();
@@ -332,6 +337,7 @@ impl dutchman::onshape::FetchProgress for Calls {
 }
 
 pub(crate) struct Inbox {
+    pub(crate) assembly_step: bool,
     pub(crate) sender: std::sync::mpsc::Sender<Message>,
     pub(crate) receiver: std::sync::mpsc::Receiver<Message>,
     pub(crate) transport: std::sync::Arc<dyn Transport>,
@@ -378,6 +384,7 @@ impl Inbox {
             approved: false,
             estimate: crate::onshape::estimate_calls,
             approval: None,
+            assembly_step: false,
             resumable: None,
             stop_remaining: None,
             last_onshape: None,
@@ -433,6 +440,7 @@ impl Inbox {
         if let Source::Onshape(link) = &source {
             self.last_onshape = Some(link.clone());
         }
+        let assembly_step = self.assembly_step;
         let bearer_token_file = self.bearer_token_file.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -455,7 +463,9 @@ impl Inbox {
                             ctx: ctx.clone(),
                             stop,
                         };
-                        let result = if bearer_token_file.is_some() {
+                        let result = if assembly_step {
+                            crate::onshape::fetch_with_step(link, &output, bearer_token_file, continuing.then_some(crate::onshape::CONTINUE_CALLS), &mut calls, true)
+                        } else if bearer_token_file.is_some() {
                             crate::onshape::fetch_with_budget(
                                 link,
                                 &output,

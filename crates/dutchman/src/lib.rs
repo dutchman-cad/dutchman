@@ -46,6 +46,8 @@ pub mod tool_library;
 pub mod watch;
 pub mod worker;
 
+pub mod telemetry;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -159,6 +161,10 @@ impl Writer for OutputWriter {
 /// How a design is converted.
 #[derive(Clone, Debug, clap::Args)]
 pub struct ConvertOptions {
+    #[arg(skip)]
+    pub telemetry_entry: Option<telemetry::EntryPoint>,
+    #[arg(skip)]
+    pub telemetry_fusion_inputs: Vec<PathBuf>,
     /// Part positions: smart, last-shown, or first-placed.
     #[arg(long, value_name = "MODE", default_value_t = dutchman_core::PartPositions::Smart)]
     pub part_positions: dutchman_core::PartPositions,
@@ -259,15 +265,21 @@ pub struct ConvertOptions {
     /// (inner copper layers too, when the electronics module supports `--copper all`).
     #[arg(long, value_name = "LAYERS", default_value_t = dutchman_core::CopperLayers::Outer)]
     pub copper: dutchman_core::CopperLayers,
-    /// Circuit board part bodies: standard realistic packages or bodies from the file.
-    #[arg(long, value_name = "MODE", default_value_t = dutchman_core::BoardBodies::Standard)]
+    /// Circuit board part bodies: board models (default) or Dutchman standard packages.
+    #[arg(long, value_name = "MODE", default_value_t = dutchman_core::BoardBodies::File)]
     pub board_bodies: dutchman_core::BoardBodies,
+    /// Whether the desktop user explicitly selected a bodies mode.
+    #[arg(skip)]
+    pub board_bodies_explicit: bool,
     /// Solder mask shape: conformal or flat.
     #[arg(long, value_name = "MODE", default_value_t = dutchman_core::BoardMask::Conformal)]
     pub board_mask: dutchman_core::BoardMask,
     /// Convert a named circuit board variant.
     #[arg(long, value_name = "NAME")]
     pub board_variant: Option<String>,
+    /// Folder containing circuit board 3D models.
+    #[arg(long, value_name = "DIR")]
+    pub models_dir: Option<std::path::PathBuf>,
     /// Convert only this part of the design (set by `convert --part`).
     #[arg(skip)]
     pub part: Option<dutchman_core::PartSelection>,
@@ -276,6 +288,8 @@ pub struct ConvertOptions {
 impl Default for ConvertOptions {
     fn default() -> Self {
         Self {
+            telemetry_entry: None,
+            telemetry_fusion_inputs: Vec::new(),
             threads: 0,
             diagnostics: None,
             diagnostics_default: false,
@@ -305,8 +319,10 @@ impl Default for ConvertOptions {
             search: Vec::new(),
             copper: dutchman_core::CopperLayers::Outer,
             board_bodies: Default::default(),
+            board_bodies_explicit: false,
             board_mask: Default::default(),
             board_variant: None,
+            models_dir: None,
             part: None,
         }
     }
@@ -400,6 +416,7 @@ impl ConvertOptions {
             board_bodies: self.board_bodies,
             board_mask: self.board_mask,
             board_variant: self.board_variant.clone(),
+            models_dir: self.models_dir.clone(),
         }
     }
 
@@ -789,7 +806,9 @@ pub fn convert_options_with_progress(
     search: &PartSearch,
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Value {
-    convert_options_with_observer(input, output, options, replace, search, on_progress, None)
+    telemetry::conversion(input, telemetry::entry(input, options), || {
+        convert_options_with_observer(input, output, options, replace, search, on_progress, None)
+    })
 }
 
 pub(crate) fn convert_options_with_observer(

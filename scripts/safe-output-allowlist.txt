@@ -7,7 +7,7 @@ crates/dutchman/src/investigate/compare.rs	4	the investigation folder Dutchman m
 crates/dutchman/src/investigate.rs	2	the investigation folder Dutchman made, private to it
 crates/dutchman/src/onshape/auth.rs	3	Onshape bundle cache and credentials Dutchman owns
 crates/dutchman/src/onshape/export.rs	1	Onshape bundle cache and credentials Dutchman owns
-crates/dutchman/src/onshape/mod.rs	5	Onshape bundle cache and credentials Dutchman owns
+crates/dutchman/src/onshape/mod.rs	7	Onshape bundle cache and credentials Dutchman owns, and the STEP it extracts beside a bundle Dutchman fetched (written atomically, never replacing an existing file)
 crates/dutchman/src/onshape/store.rs	5	Onshape bundle cache and credentials Dutchman owns
 crates/dutchman/src/report_send.rs	1	private local report copy (exclusive create)
 crates/dutchman/src/repro.rs	3	a new reproduction kit folder (exclusive create)
@@ -36,4 +36,6 @@ crates/dutchman-gui/src/fusion_export/job.rs	5	Fusion exporter job folder Dutchm
 crates/dutchman-gui/src/fusion_export/mod.rs	1	Fusion export inventory folder Dutchman owns (clears its own stale inventory.json)
 crates/dutchman/src/sync_state.rs	1	the Sync settings file Dutchman owns, written atomically (temp file renamed over it)
 crates/dutchman-gui/src/sync_helper/engine.rs	2	atomic failure reports and cleanup in Dutchman-owned sync-reports beside shared state, never in the design folder
+crates/dutchman-gui/src/updates/cache.rs	1	the combined update cache Dutchman owns (validated feed bodies and ETags), written atomically
 crates/dutchman-gui/src/sync_helper/instance.rs	5	the helper single-instance lock file Dutchman owns
+crates/dutchman-telemetry/src/lib.rs	2	the telemetry.json Dutchman owns in its per-user config folder (consent, install id, pending counts), written atomically under a lock

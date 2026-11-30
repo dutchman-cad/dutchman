@@ -115,6 +115,8 @@ pub(crate) struct Proof {
     /// direction and whether the source gave that direction a sign.
     entry: Option<(V3, bool)>,
     cylindrical_terminal: bool,
+    /// Face transforms keep their original refusal if proof fails and need no profile sketch.
+    pub(crate) transform_refusal: Option<&'static str>,
 }
 
 /// Maps the faces `value` selects (a `historical_faces` profile) of `feature` to a sketch of
@@ -176,6 +178,7 @@ pub(super) fn map(
         faces,
         entry: None,
         cylindrical_terminal: false,
+        transform_refusal: None,
     };
     let (sketch, mapped) = proof.sketch(false)?;
     let key = format!(
@@ -282,6 +285,49 @@ pub(super) fn planar_points(
     ctx: &Context,
 ) -> Result<Vec<V3>, String> {
     points_on(feature, value, ctx, true)
+}
+
+/// Queue a complete-boundary replay proof for a single planar face edit.
+pub(super) fn transform_proof(
+    feature: &Value,
+    value: &Value,
+    ctx: &mut Context,
+    refusal: &'static str,
+) -> Result<(), String> {
+    let mut faces = boundaries(feature, value, ctx)?;
+    let [face] = faces.as_mut_slice() else {
+        return Err("transforming several faces is not supported yet".into());
+    };
+    let (origin, normal) = plane(std::slice::from_ref(face), &samples(face))?;
+    let helper = if normal[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let x = unit(cross(helper, normal)).ok_or("its face has no plane")?;
+    let y = cross(normal, x);
+    face.area = area(face, origin, x, y)?;
+    ctx.blends.push(
+        EntryFace {
+            point: origin,
+            normal,
+            rings: Vec::new(),
+            sagitta: 0.0,
+            proof: Proof {
+                sketch: 0,
+                name: String::new(),
+                origin,
+                x,
+                y,
+                faces,
+                entry: None,
+                cylindrical_terminal: false,
+                transform_refusal: Some(refusal),
+            },
+        }
+        .existing(),
+    );
+    Ok(())
 }
 
 fn points_on(
@@ -621,6 +667,7 @@ fn entry_face(
             faces,
             entry: None,
             cylindrical_terminal: false,
+            transform_refusal: None,
         },
     }))
 }
@@ -1053,6 +1100,7 @@ pub(super) fn cylinder_end(
         faces,
         entry: None,
         cylindrical_terminal: true,
+        transform_refusal: None,
     });
     Ok(point)
 }
@@ -2059,6 +2107,7 @@ mod tests {
             }],
             entry: None,
             cylindrical_terminal: true,
+            transform_refusal: None,
         };
         let rebuilt = edges
             .iter()

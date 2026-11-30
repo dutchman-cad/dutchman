@@ -56,7 +56,7 @@ editable relations. See [Onshape bundles](onshape.md).
 
 The desktop app also accepts pasted files, paths, Onshape links, and confirmed HTTPS
 downloads; see [pasting files and links](desktop.md#paste-files-and-links).
-**Onshape connected ✓** opens the account dialog with the Part Studio link field.
+**Onshape connected ✓** opens the account dialog with the document link field.
 This adds no CLI flags, MCP tools, or report fields.
 
 Desktop Onshape jobs keep the `.onshape-bundle` beside the `.sc`; **Show bundle**
@@ -1471,10 +1471,19 @@ The report uses `up_axis.found: "y"` and `up_axis.origin: "format_convention"`
 for this fallback. This adds an origin value within the existing JSON schema;
 `mode` and `applied` retain their existing meanings. Inventor defaults are unchanged:
 the available fixtures do not establish an up direction.
-Conversion tools accept `board_bodies`: `"standard"` (default) uses realistic standard packages in place of plain boxes; `"file"` keeps bodies as drawn. Real STEP models are always preserved; missing bodies get standard packages in either mode.
+Conversion tools accept `board_bodies`: `"file"` (default) keeps the board models and fills only missing models with stand-in bodies per part; `"standard"` selects Dutchman packages.
 
 Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`) selects a solder mask that follows copper (default), or a flat sheet. Advanced › Circuit boards offers Solder mask when the module advertises it. Older modules use their default if the option is rejected.
 
 After conversion, available variants appear on the result card. Choose Convert a variant… to convert one, or pass `--board-variant NAME` (MCP `board_variant`). The module must advertise variant support or list the selected name in its manifest. Reports add optional `board_mask` and `board_variant` strings naming the modes used, and `board_variants`, an array of available names.
 
 Circuit board results say **Converted** in green and describe the layers and part count listed by the electronics module. They do not offer **Add matching STEP** or a feature-history warning.
+
+Circuit board bodies now default to `file`: preserve the board’s own models and use stand-ins only where models cannot be found. Restore the previous behavior with **Part bodies: Standard** or `--board-bodies standard` (MCP: `board_bodies: "standard"`). Cards list stand-ins with their reference, footprint and expected model path.
+
+For project-local models, place a `3dmodels` folder beside the `.kicad_pcb`, containing KiCad’s `.3dshapes` folders with their usual layout. The project root is the folder holding the `.kicad_pro`; model paths using `${KIPRJMOD}` resolve to that project root, as in KiCad.
+
+`onshape_fetch` accepts optional `assembly_step: true` (default false). For assembly
+links this also captures a placed assembly STEP, costing 2 to 22 more API calls including
+polls. `assembly_step_note` in the fetch report explains an optional export/save failure;
+the bundle still converts. The STEP is an attachment, not a conversion input.

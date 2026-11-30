@@ -81,5 +81,14 @@
   "report_consent.not_sent": "It did not go through. Your report is kept locally.",
   "report_consent.send_file_privately": "Send the whole file privately",
   "report_consent.send_bundle_privately": "Send this bundle privately",
-  "report_consent.discord_updates": "Get updates on Discord"
+  "report_consent.discord_updates": "Get updates on Discord",
+  "module_update.not_found": "Electronics module: not found",
+  "module_update.included": "Version {version} (included)",
+  "module_update.modules_folder": "Version {version} (your modules folder)",
+  "module_update.check": "Check for update",
+  "module_update.up_to_date": "Electronics module is up to date.",
+  "module_update.available": "Version {version} is available.",
+  "module_update.install": "Update electronics module",
+  "module_update.updated": "Updated to {version}.",
+  "module_update.failed": "The module update failed."
 }

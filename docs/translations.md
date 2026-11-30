@@ -1,9 +1,10 @@
 # Translating the desktop app
 
 The desktop app's text moves into catalogs one window at a time. The diagnosis window
-(**Diagnose this file**), the folder check page (**Check a folder**) and the problem report
-review (**Send a problem report**) use them so far; the rest of the app is still written in its
-code. Text that comes from the converter or the report service, such as an error message, a
+(**Diagnose this file**), the folder check page (**Check a folder**), the problem report
+review (**Send a problem report**) and the Electronics module's version line and buttons in
+Settings use them so far; the rest of the app is still written in its code. Text that comes
+from the converter, the report service or the module updater, such as an error message, a
 folder plan or the answer to a send, stays English for now.
 
 ## The files
@@ -62,3 +63,8 @@ submit machine translation unreviewed.
 English catalog has no other ids, that each language covers every id once, that no translation
 was made from older English, that every string has exactly the placeholders the code fills in,
 that each translation keeps its English's placeholders, and that no text is empty.
+
+The circuit board model-folder controls and source messages accept an explicit
+`DUTCHMAN_LANGUAGE=de` (or `de-DE`) override; `LANG` does not select these messages.
+Other windows retain their current language handling. The screenshot test sets
+this override in an isolated child process.

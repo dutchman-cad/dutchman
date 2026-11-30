@@ -1503,6 +1503,10 @@ struct Spline {
 /// A CADIR spline as one uniform control spline or exact Bézier pieces. Periodic
 /// curves are clamped first; nonuniform knots are inserted to full degree multiplicity.
 fn spline(curve: Option<&Value>) -> Result<Spline, String> {
+    spline_parts(curve, false)
+}
+
+fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline, String> {
     let curve = curve.ok_or("its spline is malformed")?;
     let periodic = curve.get("periodic").and_then(Value::as_bool) == Some(true);
     let poles = curve.get("poles").ok_or("its spline is malformed")?;
@@ -1594,7 +1598,7 @@ fn spline(curve: Option<&Value>) -> Result<Spline, String> {
     if knots.iter().any(|k| !k.is_finite()) || knots.windows(2).any(|w| w.first() > w.get(1)) {
         return Err("its spline knots are not finite and nondecreasing".to_owned());
     }
-    if clamped && even {
+    if clamped && even && !bezier {
         return Ok(Spline {
             degree,
             pieces: vec![points],
@@ -1649,6 +1653,70 @@ fn spline(curve: Option<&Value>) -> Result<Spline, String> {
         pieces,
         smooth,
     })
+}
+
+/// Nesting-only polyline. Each Bézier span lies in its control hull; the
+/// maximum pole distance to its chord bounds the entire span's chord error.
+/// Subdivision preserves the curve and makes this bound tighter.
+pub(super) fn spline_boundary(curve: Option<&Value>) -> Option<(Vec<P2>, f64)> {
+    let converted = spline_parts(curve, true).ok()?;
+    let mut pending: Vec<_> = converted.pieces.into_iter().rev().map(|p| (p, 0)).collect();
+    let mut out = Vec::new();
+    let mut error = 0.0_f64;
+    while let Some((poles, depth)) = pending.pop() {
+        let a = *poles.first()?;
+        let b = *poles.last()?;
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let length2 = dx * dx + dy * dy;
+        let bound = poles
+            .iter()
+            .map(|p| {
+                let t = if length2 > 0.0 {
+                    (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                distance(*p, [a[0] + t * dx, a[1] + t * dy])
+            })
+            .fold(0.0_f64, f64::max);
+        if !bound.is_finite() {
+            return None;
+        }
+        if bound <= 1e-4 {
+            if out.is_empty() {
+                out.push(a);
+            }
+            out.push(b);
+            error = error.max(bound);
+            if out.len() > 2048 {
+                return None;
+            }
+        } else {
+            if depth >= 20 || pending.len() > 2048 {
+                return None;
+            }
+            let mut row = poles;
+            let mut left = vec![a];
+            let mut right = vec![b];
+            while row.len() > 1 {
+                row = row
+                    .windows(2)
+                    .map(|w| {
+                        let a = w.first()?;
+                        let b = w.get(1)?;
+                        Some([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0])
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                left.push(*row.first()?);
+                right.push(*row.last()?);
+            }
+            right.reverse();
+            pending.push((right, depth + 1));
+            pending.push((left, depth + 1));
+        }
+    }
+    Some((out, error + 2.0 * COINCIDENT))
 }
 
 /// Restrict the full CADIR knot vector to [U[p], U[pole_count]]. Repeating each
@@ -1802,6 +1870,34 @@ mod tests {
         json!({"placement": {"kind": "resolved", "frame": {
             "origin": v(origin), "normal": v(normal), "u_axis": v(u)
         }}})
+    }
+
+    #[test]
+    fn nesting_spline_boundary_bounds_the_exact_quadratic() {
+        let curve = json!({"degree":2,"knots":[0,0,0,1,1,1],
+            "poles":{"kind":"non_rational","points":[
+                {"u":0,"v":0},{"u":2,"v":8},{"u":4,"v":0}]}});
+        let (ring, error) = spline_boundary(Some(&curve)).unwrap();
+        assert!(error > 0.0 && error < 0.00011);
+        assert_eq!(ring.first(), Some(&[0.0, 0.0]));
+        assert_eq!(ring.last(), Some(&[4.0, 0.0]));
+        for i in 0..=1000 {
+            let t = f64::from(i) / 1000.0;
+            let p = [4.0 * t, 16.0 * t * (1.0 - t)];
+            let distance_to_boundary = ring
+                .windows(2)
+                .map(|w| {
+                    let a = w[0];
+                    let b = w[1];
+                    let dx = b[0] - a[0];
+                    let dy = b[1] - a[1];
+                    let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy))
+                        .clamp(0.0, 1.0);
+                    distance(p, [a[0] + t * dx, a[1] + t * dy])
+                })
+                .fold(f64::INFINITY, f64::min);
+            assert!(distance_to_boundary <= error);
+        }
     }
 
     #[test]

@@ -194,6 +194,7 @@ pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
             job.search.project.clone_from(&options.project);
         }
         job.search.also.clone_from(&options.search);
+        job.search.models_dir.clone_from(&options.models_dir);
         job.search.threads = options.threads;
         job.search.part_positions = options.effective_part_positions();
     }
@@ -489,7 +490,7 @@ pub fn text(report: &Value, verbose: bool) -> String {
         }
         if let Some(meaning) = report::unverified_history(result, true) {
             out.push_str("           ");
-            out.push_str(meaning);
+            out.push_str(&meaning);
             out.push('\n');
         }
         let losses = report::listed_losses(result, verbose);
@@ -587,7 +588,15 @@ pub fn full_log(report: &Value) -> String {
 
 /// One file's line of the text reports: what it became, or why it failed.
 pub fn line(result: &Value) -> String {
-    let base = line_of(result);
+    let mut base = line_of(result);
+    if result.get("ok").and_then(Value::as_bool) == Some(true)
+        && crate::present::is_board_report(result)
+    {
+        if let Some(models) = crate::present::board_model_text(result) {
+            base.push('\n');
+            base.push_str(&models);
+        }
+    }
     match result.pointer("/output/note").and_then(Value::as_str) {
         Some(note) => format!("{base}\n           {note}"),
         None => base,
@@ -722,8 +731,35 @@ fn plan_with_limit(
     let mut skipped = BTreeMap::new();
     let mut skipped_revisions = Vec::new();
     let mut outputs = BTreeSet::new();
+    // A native file passed by name keeps the same-stem STEP export beside it as its fallback,
+    // as it would when found in a folder; that export is not converted a second time.
+    let mut fallbacks: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut claimed = BTreeSet::new();
+    for input in inputs {
+        if !input.is_file()
+            || is_lock_file(input)
+            || is_step(input)
+            || extension_of(input) == "zip"
+            || Format::from_path(input).is_none()
+        {
+            continue;
+        }
+        if let Some(step) = sibling_step(input) {
+            claimed.insert(step.canonicalize().unwrap_or_else(|_| step.clone()));
+            fallbacks.insert(
+                input.with_extension("").to_string_lossy().to_lowercase(),
+                step,
+            );
+        }
+    }
     for input in inputs {
         if input.is_file() && is_lock_file(input) {
+            continue;
+        }
+        if input.is_file()
+            && is_step(input)
+            && claimed.contains(&input.canonicalize().unwrap_or_else(|_| input.clone()))
+        {
             continue;
         }
         let mut found = Vec::new();
@@ -791,7 +827,6 @@ fn plan_with_limit(
             .filter(|(path, _)| !is_step(path))
             .map(|(path, _)| path.with_extension("").to_string_lossy().to_lowercase())
             .collect();
-        let mut fallbacks = BTreeMap::new();
         found.retain(|(path, _)| {
             let key = path.with_extension("").to_string_lossy().to_lowercase();
             if is_step(path) && natives.contains(&key) {
@@ -851,6 +886,7 @@ fn plan_with_limit(
                     board_bodies: Default::default(),
                     board_mask: Default::default(),
                     board_variant: None,
+                    models_dir: None,
                 },
             });
         }
@@ -970,6 +1006,34 @@ fn retain_roots(jobs: &mut Vec<Job>, edges: &BTreeMap<PathBuf, Vec<PathBuf>>) ->
 fn is_lock_file(path: &Path) -> bool {
     path.file_name()
         .is_some_and(|name| name.to_string_lossy().starts_with("~$"))
+}
+
+/// The same-stem STEP export beside `native`, whatever the case of its extension.
+/// With both `.step` and `.stp` present, the first by name is used.
+fn sibling_step(native: &Path) -> Option<PathBuf> {
+    let stem = native.file_stem()?.to_string_lossy().to_lowercase();
+    let folder = match native.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder,
+        _ => Path::new("."),
+    };
+    let mut steps: Vec<PathBuf> = std::fs::read_dir(folder)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            is_step(path)
+                && path.is_file()
+                && path
+                    .file_stem()
+                    .is_some_and(|name| name.to_string_lossy().to_lowercase() == stem)
+        })
+        .collect();
+    steps.sort();
+    let step = steps.into_iter().next()?;
+    Some(match native.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => step,
+        _ => PathBuf::from(step.file_name()?),
+    })
 }
 
 fn is_step(path: &Path) -> bool {
@@ -1401,31 +1465,41 @@ pub(crate) fn run_scheduled(
             (self.0)();
         }
     }
+    #[cfg(any(test, feature = "test-support"))]
+    let settings = crate::features::Settings::load();
     let run = |job: &Job, index: usize| {
         let started = Instant::now();
         // A panic in one file's conversion is that file's failure, with its message, and the
         // batch carries on.
-        let mut report =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| convert(job, index)))
-                .unwrap_or_else(|payload| {
-                    let said = payload
-                        .downcast_ref::<&str>()
-                        .map(|s| (*s).to_owned())
-                        .or_else(|| payload.downcast_ref::<String>().cloned())
-                        .unwrap_or_else(|| "no message".to_owned());
-                    let mut failed = report::failure(
-                        report::CONVERT,
-                        report::input(&job.input),
-                        &format!(
+        let mut report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                crate::features::with_test_settings(settings, || convert(job, index))
+            }
+            #[cfg(not(any(test, feature = "test-support")))]
+            {
+                convert(job, index)
+            }
+        }))
+        .unwrap_or_else(|payload| {
+            let said = payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "no message".to_owned());
+            let mut failed = report::failure(
+                report::CONVERT,
+                report::input(&job.input),
+                &format!(
                     "the converter stopped unexpectedly (a bug in Dutchman: it panicked: {said})"
                 ),
-                    );
-                    if let Some(error) = failed.get_mut("error").and_then(Value::as_object_mut) {
-                        error.insert("kind".into(), json!("panic"));
-                        error.insert("code".into(), json!("panic"));
-                    }
-                    failed
-                });
+            );
+            if let Some(error) = failed.get_mut("error").and_then(Value::as_object_mut) {
+                error.insert("kind".into(), json!("panic"));
+                error.insert("code".into(), json!("panic"));
+            }
+            failed
+        });
         report::ensure_reason(&mut report);
         if let Some(fields) = report.as_object_mut() {
             let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -1602,21 +1676,27 @@ fn convert_options_job_with_progress(
     options: &ConvertOptions,
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Value {
-    let mut result = match make_folder(job) {
-        Some(failure) => failure,
-        None => crate::convert_options_with_progress(
-            &job.input,
-            &job.output,
-            options,
-            job.replace,
-            &job.search,
-            on_progress,
-        ),
-    };
-    note_numbered(job, &mut result);
-    with_fallback(job, result, |fallback| {
-        convert_options_job_with_progress(fallback, options, on_progress)
-    })
+    crate::telemetry::conversion(
+        &job.input,
+        crate::telemetry::entry(&job.input, options),
+        || {
+            let mut result = match make_folder(job) {
+                Some(failure) => failure,
+                None => crate::convert_options_with_progress(
+                    &job.input,
+                    &job.output,
+                    options,
+                    job.replace,
+                    &job.search,
+                    on_progress,
+                ),
+            };
+            note_numbered(job, &mut result);
+            with_fallback(job, result, |fallback| {
+                convert_options_job_with_progress(fallback, options, on_progress)
+            })
+        },
+    )
 }
 
 fn with_fallback(job: &Job, result: Value, convert: impl FnOnce(&Job) -> Value) -> Value {
@@ -1700,26 +1780,39 @@ fn convert_isolated_job_with_stop(
     stop: Option<worker::StopSignal<'_>>,
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Value {
-    let started = Instant::now();
-    let mut report = make_folder(job).unwrap_or_else(|| {
-        worker::convert_isolated_with_stop(program, job, options, limits, stop, on_progress)
-    });
-    report::conversion_choices(&mut report, &job.input, options);
-    note_numbered(job, &mut report);
-    if let Some(fields) = report.as_object_mut() {
-        fields.insert(
-            "elapsed_ms".into(),
-            json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
-        );
-    }
-    // Stop applies to the whole job, including its optional STEP recovery. Starting that
-    // recovery now would restart work the user has cancelled.
-    if stop.is_some_and(worker::StopSignal::requested) {
-        return report;
-    }
-    with_fallback(job, report, |fallback| {
-        convert_isolated_job_with_stop(program, fallback, options, limits, stop, on_progress)
-    })
+    crate::telemetry::conversion(
+        &job.input,
+        crate::telemetry::entry(&job.input, options),
+        || {
+            let started = Instant::now();
+            let mut report = make_folder(job).unwrap_or_else(|| {
+                worker::convert_isolated_with_stop(program, job, options, limits, stop, on_progress)
+            });
+            report::conversion_choices(&mut report, &job.input, options);
+            note_numbered(job, &mut report);
+            if let Some(fields) = report.as_object_mut() {
+                fields.insert(
+                    "elapsed_ms".into(),
+                    json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
+                );
+            }
+            // Stop applies to the whole job, including its optional STEP recovery. Starting that
+            // recovery now would restart work the user has cancelled.
+            if stop.is_some_and(worker::StopSignal::requested) {
+                return report;
+            }
+            with_fallback(job, report, |fallback| {
+                convert_isolated_job_with_stop(
+                    program,
+                    fallback,
+                    options,
+                    limits,
+                    stop,
+                    on_progress,
+                )
+            })
+        },
+    )
 }
 
 /// Makes the folder `job`'s design goes in; a failure report when it cannot be made.
@@ -1738,6 +1831,28 @@ fn make_folder(job: &Job) -> Option<Value> {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheduled_conversions_inherit_scoped_rollout_settings() {
+        for sync in [false, true] {
+            crate::features::with_test_settings(crate::features::Settings { sync }, || {
+                run_with(
+                    &[named_job("synthetic.f3d")],
+                    1,
+                    &AtomicBool::new(false),
+                    |_, _| {
+                        assert_eq!(crate::features::Settings::load().sync, sync);
+                        serde_json::json!({"ok": true})
+                    },
+                    |event| {
+                        if let Event::Finished(_, report) = event {
+                            assert_eq!(report["ok"], true);
+                        }
+                    },
+                );
+            });
+        }
+    }
 
     fn named_job(name: &str) -> Job {
         Job {
@@ -2535,6 +2650,74 @@ mod tests {
             .as_str()
             .unwrap()
             .ends_with("cube.sc"));
+    }
+
+    #[test]
+    fn files_by_name_keep_their_same_stem_step_as_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "hole-1.SLDPRT",
+            "hole-1.STEP",
+            "main.SLDASM",
+            "main.STP",
+            "lone.SLDPRT",
+        ] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        let inputs = [
+            dir.path().join("hole-1.SLDPRT"),
+            dir.path().join("main.SLDASM"),
+            dir.path().join("lone.SLDPRT"),
+        ];
+        let planned = plan(&inputs, &dir.path().join("out"));
+        assert_eq!(planned.jobs.len(), 3, "{:?}", planned.problems);
+        let fallback = |name: &str| {
+            planned
+                .jobs
+                .iter()
+                .find(|job| job.input.file_name().unwrap() == name)
+                .unwrap()
+                .fallback
+                .clone()
+        };
+        assert_eq!(
+            fallback("hole-1.SLDPRT"),
+            Some(dir.path().join("hole-1.STEP"))
+        );
+        assert_eq!(fallback("main.SLDASM"), Some(dir.path().join("main.STP")));
+        assert_eq!(fallback("lone.SLDPRT"), None);
+        assert!(
+            summary(&planned.jobs).contains("2 STEP files"),
+            "{}",
+            summary(&planned.jobs)
+        );
+    }
+
+    #[test]
+    fn a_step_passed_with_its_native_is_not_converted_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("hole-1.SLDPRT"), b"x").unwrap();
+        std::fs::write(dir.path().join("hole-1.STEP"), b"x").unwrap();
+        let inputs = [
+            dir.path().join("hole-1.STEP"),
+            dir.path().join("hole-1.SLDPRT"),
+        ];
+        let planned = plan(&inputs, &dir.path().join("out"));
+        assert_eq!(planned.jobs.len(), 1);
+        assert!(planned.jobs[0].fallback.is_some());
+        let alone = plan(&inputs[..1], &dir.path().join("out"));
+        assert_eq!(alone.jobs.len(), 1);
+        assert!(alone.jobs[0].fallback.is_none());
+    }
+
+    #[test]
+    fn folder_finds_uppercase_step_beside_native() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("hole-1.SLDPRT"), b"x").unwrap();
+        std::fs::write(dir.path().join("hole-1.STEP"), b"x").unwrap();
+        let planned = plan(&[dir.path().to_path_buf()], &dir.path().join("out"));
+        assert_eq!(planned.jobs.len(), 1);
+        assert!(planned.jobs[0].fallback.is_some());
     }
 
     #[test]
