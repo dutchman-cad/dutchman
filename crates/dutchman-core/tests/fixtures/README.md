@@ -195,6 +195,9 @@ response to the fillet's new index. These in-memory bundles test the named froze
 refusal and preservation of the final STEP; they add no captured document data.
 `dutchman/tests/onshape.rs` uses a synthetic response client to capture and convert
 a sketch-only Part Studio without any STEP request or network connection.
+The plugin tests in `crates/dutchman-plugin/src/tests.rs` open
+`onshape-plate-fillet.onshape-bundle` and `onshape-unsupported.onshape-bundle`
+unchanged through File > Open; they add no new fixture.
 
 ### Onshape Derived two-studio bundle
 

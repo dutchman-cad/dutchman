@@ -2,7 +2,9 @@
 
 `crates/dutchman-plugin` is a streaming WebAssembly component front end to Dutchman's
 normal CADIR → SolidCraft conversion pipeline. It reads Fusion `.f3d` and `.f3z`,
-Inventor `.ipt` and `.iam`, SolidWorks `.sldprt` and `.sldasm`, and FreeCAD `.FCStd`.
+Inventor `.ipt` and `.iam`, SolidWorks `.sldprt` and `.sldasm`, FreeCAD `.FCStd`, and
+downloaded Onshape `.onshape-bundle` files. The Onshape reader takes the bundle's bytes only
+and has no network client, so the plugin still asks for no network access.
 The result contains ordinary SolidCraft features and geometry and works without the plugin.
 
 It implements SolidCraft's importer interface: the `craft:plugin@0.2.0` package, in the world
@@ -22,7 +24,8 @@ Released SolidCraft refuses this package at install: a component's WIT imports a
 includes #20425; the previous package, built against
 `craft:plugin@0.1.0`, is what SolidCraft 0.44 to 0.49.1 can install.
 
-Open Fusion, Inventor, SolidWorks or FreeCAD files with **File > Open**. Before reading
+Open Fusion, Inventor, SolidWorks or FreeCAD files, or downloaded Onshape bundles, with
+**File > Open**. Before reading
 native geometry, the plugin checks bounded archive indexes and the desktop app's measured
 memory/time estimate. The memory ceiling is 1,700 MB (`preflight::PEAK_BYTES`, which a test
 keeps below the manifest's 2048 MiB guest memory) and the time ceiling five minutes. A refusal
@@ -202,6 +205,10 @@ codec 3.3 MB, Inventor 2.7 MB, serde 2.7 MB. `wasm-opt -Oz` (binaryen, installab
 the host may not accept) takes it to 48.4 MB, but first open stayed within noise
 (46.2 s to 44.6 s, 5.0 to 6.2 GB peak), so release builds do not run it. A real cut needs less
 code in cadmpeg_ir's serde impls.
+
+The Onshape bundle reader adds about 0.6 MB: `dutchman.wasm` went from 54,577,965 to
+55,198,057 bytes (core module 54,569,130 to 55,189,222) when it was added. It reads the
+bundle's bytes only; the network client stays in the `dutchman` command and is not built in.
 
 `zip` turns on getrandom's JavaScript backend for every wasm32 target, so the core module
 also imports a few wasm-bindgen functions: randomness for archive extraction and

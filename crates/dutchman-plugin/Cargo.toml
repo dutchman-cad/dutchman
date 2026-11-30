@@ -11,7 +11,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-dutchman-core = { workspace = true, features = ["source-reader", "fusion", "inventor", "solidworks", "freecad"] }
+dutchman-core = { workspace = true, features = ["source-reader", "fusion", "inventor", "solidworks", "freecad", "onshape"] }
 dutchman-solidcraft.workspace = true
 serde.workspace = true
 serde_json.workspace = true
