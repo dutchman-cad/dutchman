@@ -31,9 +31,13 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CADMPEG_REPO: https://github.com/cadmpeg/cadmpeg
-  # Debug info filled the runners: the linker died with a bus error. No job here needs it.
-  CARGO_PROFILE_DEV_DEBUG: "0"
-  CARGO_PROFILE_TEST_DEBUG: "0"
+
+# The release builds save the Rust cache that release-build.yml restores for the same target
+# (shared-key release-<target>). Swatinem/rust-cache keys it on the toolchain, Cargo.lock and
+# every CARGO*/RUST* variable, so those build jobs set exactly the variables release-build.yml
+# sets (CARGO_BUILD_JOBS per target) and nothing else: the debug-only settings below live on the
+# test jobs. The key comes from the pinned Cargo.lock, so they save it only on a night the probe
+# picked the pinned cadmpeg: a cache of cadmpeg main's crates would do a release build no good.
 
 jobs:
   changes:
@@ -67,6 +71,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.build == 'true'
     runs-on: ubuntu-latest
+    env:
+      # Debug info filled the runners: the linker died with a bus error. No job here needs it.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     outputs:
       mode: ${{ steps.probe.outputs.mode }}
       error: ${{ steps.probe.outputs.error }}
@@ -100,6 +108,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # Debug info filled the runners: the linker died with a bus error. No job here needs it.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       # The Linux runner fills its disk building every crate's tests: free toolchains no job
       # here uses.
@@ -122,6 +134,10 @@ jobs:
     needs: [changes, probe]
     if: needs.changes.outputs.build == 'true'
     runs-on: ubuntu-latest
+    env:
+      # Debug info filled the runners: the linker died with a bus error. No job here needs it.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       # The runner's preinstalled toolchains leave too little disk for a debug build of every
       # crate: free the ones these jobs never use.
@@ -170,13 +186,19 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             container: debian:bookworm
+            jobs: 2
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             container: debian:bookworm
+            jobs: 2
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            jobs: 4
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container || '' }}
+    # The same compile jobs as release-build.yml: part of the shared cache key.
+    env:
+      CARGO_BUILD_JOBS: ${{ matrix.jobs }}
     steps:
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -191,6 +213,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      # Saved for release-build.yml's tag builds of this target (see the note at the top).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' && needs.probe.outputs.mode == 'pinned' }}
       - shell: bash
         if: needs.probe.outputs.mode == 'main'
         run: scripts/use-cadmpeg-main.sh "${{ needs.changes.outputs.cadmpeg }}"
@@ -232,10 +259,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      # Share each target's release dependencies with main's nightly, including tag runs.
+      # Saved for release-build.yml's tag builds of this target (see the note at the top).
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: macos-release-${{ matrix.target }}
+          shared-key: release-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' && needs.probe.outputs.mode == 'pinned' }}
       - if: needs.probe.outputs.mode == 'main'
         run: scripts/use-cadmpeg-main.sh "${{ needs.changes.outputs.cadmpeg }}"
       - name: Build archive programs

@@ -1438,7 +1438,7 @@ file. Markdown totals beneath the heading keep all four outcome categories,
 including zeros; CSV contains only the header and one row per file. These local
 summaries contain names and paths; review before sharing.
 
-For circuit boards, `--board-bodies standard|file` (MCP `board_bodies`) selects realistic standard packages (default) or drawn bodies. Real STEP models stay in either mode, and missing bodies get standard packages. The app offers Part bodies under Advanced › Circuit boards. Check the report for a fallback note with older modules.
+For circuit boards, `--board-bodies standard|file` (MCP `board_bodies`) selects board models (`file`, default), filling only missing models with stand-ins per part, or Dutchman packages (`standard`). The app offers Part bodies under Advanced › Circuit boards. Check the report for a fallback note with older modules.
 
 Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`) selects a solder mask that follows copper (default), or a flat sheet. Advanced › Circuit boards offers Solder mask when the module advertises it. Older modules use their default if the option is rejected.
 
@@ -1456,6 +1456,12 @@ The report uses `up_axis.found: "y"` and `up_axis.origin: "format_convention"`
 for this fallback. This adds an origin value within the existing JSON schema;
 `mode` and `applied` retain their existing meanings. Inventor defaults are unchanged:
 the available fixtures do not establish an up direction.
+
+For circuit boards, pass `--models-dir DIR` to choose the KiCad model library, or set `DUTCHMAN_MODELS_DIR`. The desktop remembers Advanced > Circuit boards > 3D models folder. New module reports show model sources and missing references; older modules keep their existing cards.
+
+Circuit board bodies now default to `file`: preserve the board’s own models and use stand-ins only where models cannot be found. Restore the previous behavior with **Part bodies: Standard** or `--board-bodies standard` (MCP: `board_bodies: "standard"`). Cards lead with the total number of parts that have 3D models and their nonzero sources; stand-ins and missing parts are counted separately. Cards list stand-ins separately from parts left out because their models were not found, with their reference, footprint and expected model path. Each list shows up to five parts and the number remaining; the report retains the full lists. The library-copy hint and folder chooser appear only when no part used KiCad install models and at least one part is missing.
+
+For project-local models, place a `3dmodels` folder beside the `.kicad_pcb`, containing KiCad’s `.3dshapes` folders with their usual layout. The project root is the folder holding the `.kicad_pro`; model paths using `${KIPRJMOD}` resolve to that project root, as in KiCad.
 
 ### Onshape STEP exports
 
