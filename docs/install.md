@@ -2,6 +2,22 @@
 
 Dutchman installs as three programs: `dutchman` (the command line), `dutchman-mcp` (the MCP server), and `dutchman-gui` (the desktop app, Dutchman Convert). Release archives, the Windows installer, the macOS disk image, Homebrew, and Scoop install all three; `cargo install` and Docker leave out the desktop app.
 
+## Circuit boards: the electronics module
+
+Every Dutchman download since 0.4.0 includes `dutchman-electronics` beside the program.
+It reads Altium boards (`.PcbDoc`) and projects (`.PrjPcb`), and KiCad 9 and 10 boards
+(`.kicad_pcb`, file version 20241229 or later). Open older KiCad boards in KiCad 9 or 10
+and save them before converting.
+
+Use Settings → Check for update to update the electronics module into your per-user
+modules folder. That folder survives Dutchman updates. Settings shows the selected version
+and whether it comes from the download or your modules folder.
+See [Modules](modules.md) for the folder paths and search order.
+
+Source builds need the separate
+[electronics module](https://github.com/dutchman-cad/dutchman-electronics/releases).
+Put its program beside Dutchman or in your per-user modules folder.
+
 ## Included guidance
 
 Every release archive (including the Windows ZIP) includes `skills/`, the `docs/` Markdown,
@@ -285,6 +301,8 @@ Expand-Archive dutchman-VERSION-x86_64-pc-windows-msvc.zip -DestinationPath .
   named `dutchman-nightly-TARGET` and install the same way. Use it when an issue says a fix is
   merged but not in a release yet; go back to stable once a stable release has it.
 
+Every Dutchman download includes the electronics module. Circuit boards convert with nothing extra to install.
+
 ## From source
 
 With Rust 1.88 or newer:
@@ -297,6 +315,8 @@ That builds the newest code on `main`. To build the newest published release ins
 `--branch latest-release`: the `latest-release` branch always points at the latest release. A Nix flake or
 other package manager that follows a branch can use the same branch
 (`github:dutchman-cad/dutchman/latest-release`), or a tag such as `v0.3.0` to pin one release.
+
+Source builds need the separate [electronics module](https://github.com/dutchman-cad/dutchman-electronics/releases) for circuit boards. Put its program beside Dutchman or on `PATH`.
 
 This installs both `dutchman` and `dutchman-mcp`. Check the install:
 
@@ -341,9 +361,9 @@ it says so under the check option:
 
 Dutchman is made for the current SolidCraft (any release from the last two weeks);
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
-`convert`, `convert-all`, or `watch`. The current window is 0.40–0.50; roundtrip
+`convert`, `convert-all`, or `watch`. The current window is 0.43–0.52; roundtrip
 checks cover the 0.18.2 opens-in floor and newest release. Each design targets the found CLI's version,
-even with `--no-verify`, else the newest release known at build time (currently 0.50).
+even with `--no-verify`, else the newest release known at build time (currently 0.52).
 Versions below 0.18.2 and malformed versions are refused. Older targets remain accepted
 down to 0.18.2. Features that need a newer release block history with a named reason
 and preserve the original geometry as for other blockers.
@@ -365,3 +385,5 @@ For packagers: the std-only `dutchman-launcher` crate provides a tiny front comm
 installations that ship with Pilot alone. Install its binary as `dutchman`;
 `dutchman --version` identifies it as `dutchman launcher <version>`. Install Dutchman Convert
 for the conversion commands.
+
+Use Settings → Check for update to update the electronics module into your per-user modules folder.

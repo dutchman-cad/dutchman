@@ -8,7 +8,7 @@ use eframe::egui;
 use serde_json::Value;
 
 mod notes;
-mod package;
+pub(crate) mod package;
 use package::{Action, Install, Job, Phase};
 
 const FEED: &str = "https://github.com/dutchman-cad/dutchman/releases.atom";
@@ -69,13 +69,13 @@ fn notes_fixes(text: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn parse_feed(body: &[u8]) -> Result<Option<Release>, String> {
+pub(crate) fn parse_feed(body: &[u8]) -> Result<Option<Release>, String> {
     Ok(feed_entries(body)?
         .into_iter()
         .max_by_key(|r| version(&r.tag)))
 }
 
-fn feed_entries(body: &[u8]) -> Result<Vec<Release>, String> {
+pub(crate) fn feed_entries(body: &[u8]) -> Result<Vec<Release>, String> {
     if body.len() > MAX_BYTES {
         return Err("Release feed is too large.".into());
     }
@@ -259,6 +259,21 @@ fn check_api(
         }),
         etag: None,
     })
+}
+
+/// Pure API adapter shared with the experimental combined scheduler.
+pub(crate) fn combined_api(bytes: &[u8], current: &str) -> Result<Option<Release>, String> {
+    check_api(
+        &|_, _| {
+            Ok(Response::Body {
+                bytes: bytes.to_vec(),
+                etag: None,
+            })
+        },
+        current,
+        true,
+    )
+    .map(|c| c.release)
 }
 
 fn check_package(
@@ -481,6 +496,7 @@ type Fetcher = std::sync::Arc<dyn Fn(&str, Option<&str>) -> Result<Response, Str
 
 pub struct Updater {
     pub report_ids: Vec<String>,
+    electronics: crate::module_update::Updater,
     install: Install,
     job: Job,
     closing: bool,
@@ -507,6 +523,11 @@ pub struct Updater {
     notes_epoch: u32,
     status: String,
     allowed: bool,
+    off_reason: &'static str,
+    /// Whether the header shows the Donate and Discord buttons; chosen in Settings and saved
+    /// with the update choices.
+    pub show_donate: bool,
+    pub show_discord: bool,
 }
 
 impl Updater {
@@ -516,6 +537,7 @@ impl Updater {
         let failure = package::windows_startup(&install);
         let mut updater = Self {
             report_ids: Vec::new(),
+            electronics: Default::default(),
             install,
             job: Job::new(),
             closing: false,
@@ -524,6 +546,8 @@ impl Updater {
             msi_finish_confirmed: false,
             windows_failure: false,
             automatic: get("automatic").and_then(Value::as_bool).unwrap_or(true),
+            show_donate: get("show_donate").and_then(Value::as_bool).unwrap_or(true),
+            show_discord: get("show_discord").and_then(Value::as_bool).unwrap_or(true),
             skipped: get("skipped").and_then(Value::as_str).unwrap_or("").into(),
             remind_at: get("remind_at").and_then(Value::as_u64).unwrap_or(0),
             release: None,
@@ -539,6 +563,11 @@ impl Updater {
             notes_epoch: 0,
             status: String::new(),
             allowed: network_allowed(),
+            off_reason: if std::env::var("DUTCHMAN_UPDATE_CHECK").ok().as_deref() == Some("0") {
+                "DUTCHMAN_UPDATE_CHECK=0"
+            } else {
+                "source build"
+            },
         };
         if let Some(failure) = failure {
             updater.release = Some(Release {
@@ -587,7 +616,8 @@ impl Updater {
         self.release.is_some()
     }
     pub fn saved(&self) -> Value {
-        serde_json::json!({"automatic": self.automatic, "skipped": self.skipped, "remind_at": self.remind_at})
+        serde_json::json!({"automatic": self.automatic, "skipped": self.skipped, "remind_at": self.remind_at,
+            "show_donate": self.show_donate, "show_discord": self.show_discord})
     }
     fn offered(&self, time: u64) -> bool {
         self.release
@@ -638,6 +668,11 @@ impl Updater {
         }
     }
     pub fn tick(&mut self, ctx: &egui::Context) {
+        self.electronics.poll();
+        // The module is checked with the app's automatic check, once per start.
+        if self.allowed && self.automatic && !self.job.holds_release() {
+            self.electronics.automatic(ctx);
+        }
         // A download in progress has installed nothing, so it never keeps the window open.
         if self.job.blocks_close() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -682,11 +717,10 @@ impl Updater {
                             self.release = Some(release);
                         }
                         self.status = if self.release.is_some() {
-                            "An update is available."
+                            "An update is available.".into()
                         } else {
-                            "Dutchman is up to date."
-                        }
-                        .into();
+                            format!("Dutchman {} is up to date.", env!("CARGO_PKG_VERSION"))
+                        };
                         if fresh && self.release.is_some() {
                             self.open = true;
                         }
@@ -715,6 +749,10 @@ impl Updater {
             ctx.request_repaint_after(Duration::from_secs(self.next.saturating_sub(now()).max(1)));
         }
     }
+    /// Whether the header shows its Update pill.
+    pub fn pill_shown(&self) -> bool {
+        self.offered(now())
+    }
     pub fn header(&mut self, ui: &mut egui::Ui, narrow: bool) {
         if self.offered(now()) {
             let label = if narrow {
@@ -728,18 +766,54 @@ impl Updater {
                         .unwrap_or("")
                 )
             };
-            if ui
-                .add(egui::Button::new(label).corner_radius(egui::CornerRadius::same(16)))
-                .clicked()
-            {
+            if crate::theme::header_button(ui, label).clicked() {
                 self.press(ui.ctx());
             }
         }
-        if ui.small_button("Settings").clicked() {
+        let waiting = self.electronics.update_waiting();
+        let settings = crate::theme::header_button(ui, "Settings");
+        if waiting {
+            // A small dot on the pill's corner says a module update is waiting.
+            let r = settings.rect;
+            let center = egui::pos2(r.right() - 8.0, r.top() + 8.0);
+            let painter = ui.painter();
+            painter.circle_filled(center, 6.5, ui.visuals().panel_fill);
+            painter.circle_filled(center, 5.0, ui.visuals().hyperlink_color);
+            settings.ctx.accesskit_node_builder(settings.id, |node| {
+                node.set_label("Settings, update available");
+            });
+        }
+        if settings.clicked() {
             self.settings = true;
         }
     }
     /// `top` is the bottom edge of the header, so the update window opens below its controls.
+    #[cfg(feature = "test-support")]
+    pub fn preview_current(&mut self) {
+        // A deterministic release-build preview: no automatic request can run.
+        self.allowed = true;
+        self.automatic = true;
+        self.electronics.preview(0);
+        self.next = u64::MAX;
+        self.status = format!("Dutchman {} is up to date.", env!("CARGO_PKG_VERSION"));
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn preview_checks_off(&mut self, environment: bool) {
+        self.allowed = false;
+        self.off_reason = if environment {
+            "DUTCHMAN_UPDATE_CHECK=0"
+        } else {
+            "source build"
+        };
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn preview_module(&mut self, state: u8) {
+        self.electronics.preview(state);
+        self.settings = true;
+    }
+
     pub fn windows(&mut self, ctx: &egui::Context, can_restart: bool, top: f32) {
         if !self.open {
             self.notes_epoch = self.notes_epoch.wrapping_add(1);
@@ -749,6 +823,11 @@ impl Updater {
             .open(&mut settings)
             .collapsible(false)
             .show(ctx, |ui| {
+                let heading = ui.heading("Updates");
+                heading.ctx.accesskit_node_builder(heading.id, |node| {
+                    node.set_role(egui::accesskit::Role::Heading);
+                    node.set_label("Updates");
+                });
                 ui.add_enabled(
                     self.allowed,
                     egui::Checkbox::new(&mut self.automatic, "Check for updates automatically"),
@@ -762,14 +841,38 @@ impl Updater {
                 {
                     self.start(ctx, true);
                 }
-                if !self.allowed {
-                    ui.label(
-                        "Update checks are off for source builds or when DUTCHMAN_UPDATE_CHECK=0.",
-                    );
-                }
-                if !self.status.is_empty() {
-                    ui.label(&self.status);
-                }
+                ui.scope(|ui| {
+                    ui.set_min_height(ui.text_style_height(&egui::TextStyle::Body));
+                    if self.allowed {
+                        ui.label(&self.status);
+                    } else {
+                        ui.label(format!(
+                            "Dutchman {}. Update checks are off ({}).",
+                            env!("CARGO_PKG_VERSION"),
+                            self.off_reason
+                        ));
+                    }
+                });
+                ui.add_space(12.0);
+                let heading = ui.label(
+                    egui::RichText::new("Electronics module")
+                        .text_style(egui::TextStyle::Heading)
+                        .size(15.0),
+                );
+                heading.ctx.accesskit_node_builder(heading.id, |node| {
+                    node.set_role(egui::accesskit::Role::Heading);
+                    node.set_label("Electronics module");
+                });
+                // Background module results must not shift header checkbox IDs.
+                ui.push_id("electronics-settings", |ui| self.electronics.ui(ui));
+                ui.add_space(12.0);
+                let heading = ui.heading("Header buttons");
+                heading.ctx.accesskit_node_builder(heading.id, |node| {
+                    node.set_role(egui::accesskit::Role::Heading);
+                    node.set_label("Header buttons");
+                });
+                ui.checkbox(&mut self.show_donate, "Show the Donate button");
+                ui.checkbox(&mut self.show_discord, "Show the Discord button");
             });
         self.settings = settings;
         let mut open = self.open;

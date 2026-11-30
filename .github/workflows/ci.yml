@@ -355,6 +355,17 @@ jobs:
       # in one build; a separate `-p dutchman-gui` run resolves its dependencies' features apart
       # from the workspace and so compiled every crate a second time.
       - run: cargo test --workspace --locked --features dutchman-gui/test-support
+      # Releases convert the smoke board through the packaged module; do it here too with the
+      # locked module in the per-user modules folder, so a release is never the first place a
+      # module change or a fixture change shows up.
+      - name: Convert the smoke board with the locked electronics module
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          data=$(mktemp -d)
+          bash scripts/fetch-electronics.sh x86_64-unknown-linux-gnu "$data/dutchman/modules"
+          cargo build --locked -p dutchman
+          XDG_DATA_HOME="$data" bash scripts/smoke-electronics.sh "${CARGO_TARGET_DIR:-target}/debug/dutchman"
       # A build without FreeCAD says it leaves FreeCAD files out. This checks feature gating, not
       # the platform, and on another OS it would rebuild every crate a second time.
       - if: matrix.os == 'ubuntu-latest'
@@ -719,14 +730,15 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SOLIDCRAFT_CACHE: solidcraft-cache
         run: |
-          # "newest" is the minor named by NEWEST_SOLIDCRAFT, so a new minor never edits this file.
+          # "newest" follows NEWEST_SOLIDCRAFT (0.52); retain the separate 0.18.2 floor job.
           if [ "$SOLIDCRAFT_VERSION" = newest ]; then
             SOLIDCRAFT_VERSION=$(sed -n 's/^pub const NEWEST_SOLIDCRAFT: \[u64; 2\] = \[0, \([0-9]*\)\];$/0.\1/p' crates/dutchman-solidcraft/src/verify.rs)
             [[ $SOLIDCRAFT_VERSION =~ ^0\.[0-9]+$ ]] || { echo "NEWEST_SOLIDCRAFT not found" >&2; exit 1; }
           fi
           version=$(scripts/solidcraft-window.sh --fetch "$SOLIDCRAFT_VERSION" "$SOLIDCRAFT_SHA256")
           echo "SOLIDCRAFT_VERSION=$version" >> "$GITHUB_ENV"
-      # Part fixtures hold a 10 mm cube; the assembly places two of those cubes.
+      # Part fixtures hold a 10 mm cube; the assembly places two of those cubes. SolidWorks
+      # designs stand up by convention (+90° about +X), so their boxes span -10..0 in Y.
       - name: Check converted geometry in SolidCraft
         run: |
           cube=1000:6:0,0,0:10,10,10
@@ -734,8 +746,8 @@ jobs:
           scripts/solidcraft-roundtrip.sh "solidcraft-${SOLIDCRAFT_VERSION}-linux-x86_64/bin/solidcraft-cli" "$DUTCHMAN_BIN" \
             "$fixtures/generated_unit_cube.f3d=$cube" \
             "$fixtures/synthetic_cube.ipt=$cube" \
-            "$fixtures/solidworks_cube.sldprt=$cube" \
-            "$fixtures/placed_cubes.sldasm=2000:12:0,0,0:30,10,10"
+            "$fixtures/solidworks_cube.sldprt=1000:6:0,-10,0:10,0,10" \
+            "$fixtures/placed_cubes.sldasm=2000:12:0,-10,0:30,0,10"
       - name: Replay histories in SolidCraft
         run: |
           export SOLIDCRAFT_CLI="$PWD/solidcraft-${SOLIDCRAFT_VERSION}-linux-x86_64/bin/solidcraft-cli"
