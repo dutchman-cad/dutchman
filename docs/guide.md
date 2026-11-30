@@ -343,8 +343,12 @@ report always keeps every note, with the sentence added as `summary`
 live in one table, `PLAIN_NOTES` in `crates/dutchman-core/src/plain_notes.rs`. Beside an
 editable history that was not checked, the text report says what "unverified" means (SolidCraft
 did not replay it and compare the result with the original shape; it is not a warning that the
-history is wrong) and how to check it: run again without `--no-verify`, with a STEP export of
-the same design beside the file.
+history is wrong) and how to check it. The advice follows the report's `choices.verify`: with
+`--no-verify` it says to run again without it, with a STEP export of the same design beside the
+file; with checking on it never mentions `--no-verify`, and says either that the kept part of a
+partial history replayed and matches (the rest is the imported final shape) or that the history
+was not replayed and a STEP export of the same design beside the file gives the check something
+to compare with.
 
 An assembly's conversion first says how complete it is, under the line saying what was
 written:
