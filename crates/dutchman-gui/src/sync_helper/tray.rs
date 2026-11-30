@@ -102,7 +102,7 @@ mod backend {
     }
 
     struct Tray {
-        /// English until the app has a language setting.
+        /// The app language, read once when the tray starts.
         locale: Locale,
         messages: Sender<Msg>,
         proxy: EventLoopProxy<UserEvent>,
@@ -236,7 +236,7 @@ mod backend {
             .spawn(move || controller(control))
             .map_err(|e| format!("cannot start the controller: {e}"))?;
         let mut tray = Tray {
-            locale: Locale::default(),
+            locale: i18n::current_locale(),
             messages,
             proxy,
             items: None,
@@ -262,7 +262,7 @@ mod backend {
     use std::sync::Mutex;
 
     struct SyncTray {
-        /// English until the app has a language setting.
+        /// The app language, read once when the tray starts.
         locale: Locale,
         messages: Sender<Msg>,
         paused: bool,
@@ -337,7 +337,7 @@ mod backend {
             .map(|rgba| icon::argb(&rgba))
             .unwrap_or_default();
         let tray = SyncTray {
-            locale: Locale::default(),
+            locale: i18n::current_locale(),
             messages,
             paused: false,
             pixmap,

@@ -45,6 +45,7 @@ pub struct PartSearch {
     pub board_bodies: crate::module::BoardBodies,
     pub board_mask: crate::module::BoardMask,
     pub board_variant: Option<String>,
+    pub models_dir: Option<std::path::PathBuf>,
 }
 
 impl PartSearch {
@@ -59,6 +60,7 @@ impl PartSearch {
             board_bodies: Default::default(),
             board_mask: Default::default(),
             board_variant: None,
+            models_dir: None,
         }
     }
 }
@@ -998,6 +1000,7 @@ pub(crate) mod tests {
             board_bodies: Default::default(),
             board_mask: Default::default(),
             board_variant: None,
+            models_dir: None,
         });
         let screw = finder.locate(r"C:\Lib\Screw.ipt", &arm(&dir)).unwrap();
         assert!(

@@ -326,7 +326,7 @@ fn manifest_tells_people_where_to_open_files() {
     let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
     assert_eq!(
         manifest["description"],
-        "Open Fusion, Inventor, SolidWorks or FreeCAD files with File > Open. Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case."
+        "Open Fusion, Inventor, SolidWorks or FreeCAD files, or downloaded Onshape bundles, with File > Open. Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case."
     );
 }
 
@@ -451,6 +451,97 @@ fn manifest() -> Value {
     serde_json::from_str(include_str!("../plugin.json")).unwrap()
 }
 
+const PLATE: &[u8] =
+    include_bytes!("../../dutchman-core/tests/fixtures/onshape-plate-fillet.onshape-bundle");
+const CUSTOM: &[u8] =
+    include_bytes!("../../dutchman-core/tests/fixtures/onshape-unsupported.onshape-bundle");
+
+fn convert_bundle(name: &str, bytes: &'static [u8]) -> (Vec<u8>, Value) {
+    let (design, report) = convert(
+        name,
+        Options::default(),
+        &|_, _| Ok(bytes.into()),
+        &|_, _| None,
+        None,
+    )
+    .unwrap();
+    (design, serde_json::from_str(&report).unwrap())
+}
+
+#[test]
+fn downloaded_onshape_bundles_open_offline_with_the_reader_losses() {
+    for (name, bytes) in [
+        ("plate.onshape-bundle", PLATE),
+        ("custom.onshape-bundle", CUSTOM),
+    ] {
+        let (design, report) = convert_bundle(name, bytes);
+        let document = document(&design);
+        assert!(
+            !document["features"].as_array().unwrap().is_empty(),
+            "{name}"
+        );
+        // Every loss the Onshape reader reports reaches the plugin's report, as with
+        // `dutchman convert`.
+        let mut read = dutchman_core::Report::default();
+        dutchman_core::read_bytes(
+            dutchman_core::Format::OnshapeBundle,
+            Path::new(name),
+            bytes,
+            &mut read,
+        )
+        .unwrap();
+        let reasons: Vec<&str> = report["details"]["losses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|loss| loss["reason"].as_str())
+            .collect();
+        for loss in read.losses() {
+            assert!(
+                reasons.iter().any(|reason| reason.contains(&loss.detail)),
+                "{name}: {} missing from {report:#}",
+                loss.detail
+            );
+        }
+    }
+    let (_, report) = convert_bundle("custom.onshape-bundle", CUSTOM);
+    assert!(
+        report.to_string().contains("onshape/history.not-supported"),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_file_that_is_not_an_onshape_bundle_gets_a_plain_refusal() {
+    let error = convert(
+        "plate.onshape-bundle",
+        Options::default(),
+        &|_, _| Ok(CUBE.into()),
+        &|_, _| None,
+        None,
+    )
+    .unwrap_err();
+    let text = crate::notice::failure_in("plate.onshape-bundle", &error);
+    let lower = text.to_lowercase();
+    assert!(
+        !lower.contains("corrupt") && !lower.contains("invalid"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_manifest_asks_for_no_network_access() {
+    let manifest = manifest();
+    let permissions: Vec<_> = manifest["runtime"]["permissions"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(permissions, ["input_folder"]);
+    assert!(!manifest.to_string().to_lowercase().contains("network"));
+}
+
 #[test]
 fn manifest_registers_one_importer_for_every_format_dutchman_reads() {
     let manifest = manifest();
@@ -469,7 +560,16 @@ fn manifest_registers_one_importer_for_every_format_dutchman_reads() {
         .collect();
     assert_eq!(
         extensions,
-        ["f3d", "f3z", "ipt", "iam", "sldprt", "sldasm", "fcstd"]
+        [
+            "f3d",
+            "f3z",
+            "ipt",
+            "iam",
+            "sldprt",
+            "sldasm",
+            "fcstd",
+            "onshape-bundle"
+        ]
     );
     // Each registered extension is a file the plugin converts, and the other way round.
     for extension in &extensions {

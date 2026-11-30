@@ -259,15 +259,21 @@ pub struct ConvertOptions {
     /// (inner copper layers too, when the electronics module supports `--copper all`).
     #[arg(long, value_name = "LAYERS", default_value_t = dutchman_core::CopperLayers::Outer)]
     pub copper: dutchman_core::CopperLayers,
-    /// Circuit board part bodies: standard realistic packages or bodies from the file.
-    #[arg(long, value_name = "MODE", default_value_t = dutchman_core::BoardBodies::Standard)]
+    /// Circuit board part bodies: board models (default) or Dutchman standard packages.
+    #[arg(long, value_name = "MODE", default_value_t = dutchman_core::BoardBodies::File)]
     pub board_bodies: dutchman_core::BoardBodies,
+    /// Whether the desktop user explicitly selected a bodies mode.
+    #[arg(skip)]
+    pub board_bodies_explicit: bool,
     /// Solder mask shape: conformal or flat.
     #[arg(long, value_name = "MODE", default_value_t = dutchman_core::BoardMask::Conformal)]
     pub board_mask: dutchman_core::BoardMask,
     /// Convert a named circuit board variant.
     #[arg(long, value_name = "NAME")]
     pub board_variant: Option<String>,
+    /// Folder containing circuit board 3D models.
+    #[arg(long, value_name = "DIR")]
+    pub models_dir: Option<std::path::PathBuf>,
     /// Convert only this part of the design (set by `convert --part`).
     #[arg(skip)]
     pub part: Option<dutchman_core::PartSelection>,
@@ -305,8 +311,10 @@ impl Default for ConvertOptions {
             search: Vec::new(),
             copper: dutchman_core::CopperLayers::Outer,
             board_bodies: Default::default(),
+            board_bodies_explicit: false,
             board_mask: Default::default(),
             board_variant: None,
+            models_dir: None,
             part: None,
         }
     }
@@ -400,6 +408,7 @@ impl ConvertOptions {
             board_bodies: self.board_bodies,
             board_mask: self.board_mask,
             board_variant: self.board_variant.clone(),
+            models_dir: self.models_dir.clone(),
         }
     }
 

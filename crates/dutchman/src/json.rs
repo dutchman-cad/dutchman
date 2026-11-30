@@ -143,31 +143,61 @@ pub fn fixtures_pitch<'a>(reports: impl IntoIterator<Item = &'a Value>) -> Optio
 }
 
 /// What "unverified" means for an editable history, said next to the word in the app: not a
-/// quality warning, but what was and was not checked, and how to check it.
+/// quality warning, but what was and was not checked, and how to check it. This is the advice
+/// when checking was turned off.
 pub const UNVERIFIED_MEANING_APP: &str = "Unverified means this history was written without SolidCraft replaying it and comparing the result with the original shape. It is not a warning that the history is wrong. To check it, turn on \"Check feature history in SolidCraft\" and use Add matching STEP with a STEP export of the same design.";
 
 /// [`UNVERIFIED_MEANING_APP`] as the command line says it.
 pub const UNVERIFIED_MEANING_CLI: &str = "Unverified means this history was written without SolidCraft replaying it and comparing the result with the original shape. It is not a warning that the history is wrong. To check it, run again without --no-verify, with a STEP export of the same design beside the file.";
 
+/// What the report says about SolidCraft checking: `Some(false)` when it was turned off.
+fn checking_on(report: &Value) -> Option<bool> {
+    report.get("verify").and_then(Value::as_bool)
+}
+
 /// The explanation to print next to an editable history that was not checked, when `report`
 /// has one: a history kept whole or in part whose rebuild SolidCraft did not compare with the
-/// original shape.
-pub fn unverified_history(report: &Value, command_line: bool) -> Option<&'static str> {
+/// original shape. The advice follows why: `--no-verify` is named only when the report says
+/// checking was turned off; when it ran, the note says what was and was not compared.
+pub fn unverified_history(report: &Value, command_line: bool) -> Option<String> {
     let status = report
         .pointer("/verification/status")
         .and_then(Value::as_str);
     let unchecked = match report.get("mode").and_then(Value::as_str) {
-        Some("history") => matches!(status, None | Some("unverified")),
+        // An assembly whose parts were not all checked reports a partial verification.
+        Some("history") => matches!(status, None | Some("unverified" | "partial")),
         Some("partial_history") => matches!(status, Some("unverified" | "partial")),
         _ => false,
     };
-    (unchecked && report.get("ok").and_then(Value::as_bool) == Some(true)).then_some(
-        if command_line {
-            UNVERIFIED_MEANING_CLI
-        } else {
-            UNVERIFIED_MEANING_APP
-        },
-    )
+    if !(unchecked && report.get("ok").and_then(Value::as_bool) == Some(true)) {
+        return None;
+    }
+    let message = match (checking_on(report), command_line) {
+        (Some(false), true) => UNVERIFIED_MEANING_CLI,
+        (Some(false), false) => UNVERIFIED_MEANING_APP,
+        (_, command_line) => {
+            let replayed = report
+                .pointer("/verification/reason")
+                .and_then(Value::as_str)
+                .is_some_and(|reason| reason.contains("retained features replay in SolidCraft"));
+            return Some(if replayed {
+                "Only part of this history was checked: SolidCraft replayed the features that were kept and they match the original shape. The rest is the imported final shape, so the full history was not compared. It is not a warning that the history is wrong.".to_owned()
+            } else {
+                let help = if command_line {
+                    "A STEP export of the same design beside the file gives the check an original shape to compare with."
+                } else {
+                    "Use Add matching STEP with a STEP export of the same design to give the check an original shape to compare with."
+                };
+                let ran = if checking_on(report) == Some(true) {
+                    "SolidCraft checking was on, but it did not replay this history and compare the result with the original shape."
+                } else {
+                    "SolidCraft did not replay this history and compare the result with the original shape."
+                };
+                format!("{ran} It is not a warning that the history is wrong. {help}")
+            });
+        }
+    };
+    Some(message.to_owned())
 }
 
 /// How a loss reads in the default view: its plain sentence (see `dutchman_core::PLAIN_NOTES`)
@@ -629,6 +659,9 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
             .is_none_or(|counts| counts.unplaced_count() == 0)),
     );
     out.insert("input".to_owned(), input);
+    if let Some(details) = &report.board_model_details {
+        out.extend(details.clone());
+    }
     if let Some(summary) = &report.board_summary {
         out.insert("board_summary".to_owned(), json!(summary));
     }
@@ -1584,6 +1617,8 @@ pub fn conversion_choices(report: &mut Value, input: &Path, options: &crate::Con
             )),
         );
         fields.insert("choices".to_owned(), placement_choices(options, choices));
+        // Beside `choices`, not in it: `choices` is the key a journal entry is reused by.
+        fields.insert("verify".to_owned(), json!(!options.no_verify));
     }
 }
 
@@ -1638,7 +1673,7 @@ pub fn onshape_fetch(result: &crate::onshape::Result<crate::onshape::FetchReport
     match result {
         Ok(report) => {
             json!({"schema": crate::onshape::SCHEMA, "ok": true, "output": report.output.display().to_string(),
-            "title": report.title,
+            "title": report.title, "assembly_step_note": report.assembly_step_note, "assembly_step": report.assembly_step.as_ref().map(|path| path.display().to_string()),
             "microversion": report.microversion, "calls": report.calls, "cache_hits": report.cache_hits})
         }
         Err(error) => {
@@ -2808,16 +2843,18 @@ mod plain_note_tests {
 
     #[test]
     fn an_unchecked_history_says_what_unverified_means_and_how_to_check() {
-        let unchecked =
-            json!({"ok": true, "mode": "history", "verification": {"status": "unverified"}});
-        let app = unverified_history(&unchecked, false).unwrap();
+        // Checking turned off: the old advice stays.
+        let off = json!({"ok": true, "mode": "history", "verify": false,
+            "verification": {"status": "unverified"}});
+        let app = unverified_history(&off, false).unwrap();
         assert!(app.contains("Check feature history in SolidCraft"));
         assert!(app.contains("not a warning that the history is wrong"));
         assert!(app.contains("STEP export of the same design"));
-        let cli = unverified_history(&unchecked, true).unwrap();
+        let cli = unverified_history(&off, true).unwrap();
         assert!(cli.contains("--no-verify") && cli.contains("STEP export"));
         // No status at all is unchecked too.
-        assert!(unverified_history(&json!({"ok": true, "mode": "history"}), false).is_some());
+        let bare = json!({"ok": true, "mode": "history", "verify": false});
+        assert!(unverified_history(&bare, false).is_some());
         for report in [
             json!({"ok": true, "mode": "history", "verification": {"status": "verified"}}),
             json!({"ok": true, "mode": "history", "verification": {"status": "differs"}}),
@@ -2826,6 +2863,67 @@ mod plain_note_tests {
         ] {
             assert!(unverified_history(&report, false).is_none(), "{report}");
         }
+    }
+
+    #[test]
+    fn a_partial_history_checked_by_solidcraft_never_says_to_drop_no_verify() {
+        let partial = |reason: &str, mode: &str| {
+            json!({"ok": true, "mode": mode, "verify": true,
+                "verification": {"status": "partial", "reason": reason}})
+        };
+        // Checking on, no STEP beside the file: the kept part was not compared.
+        let no_step = partial(
+            "history stopped at Fillet1 (2 of 3 features rebuilt); the rest is the imported final shape; prefix unverified: no STEP export to compare with",
+            "partial_history",
+        );
+        let cli = unverified_history(&no_step, true).unwrap();
+        assert!(cli.contains("checking was on") && cli.contains("STEP export"));
+        assert!(!cli.contains("--no-verify"), "{cli}");
+        let app = unverified_history(&no_step, false).unwrap();
+        assert!(
+            app.contains("Add matching STEP") && !app.contains("turn on"),
+            "{app}"
+        );
+        // Checking on, the kept part replayed and matches: say what was checked.
+        let replayed = partial(
+            "history stopped at Hole1 (2 of 3 features rebuilt); the rest is the imported final shape; retained features replay in SolidCraft; the full history is not verified",
+            "partial_history",
+        );
+        let cli = unverified_history(&replayed, true).unwrap();
+        assert!(cli.contains("replayed the features that were kept"));
+        assert!(
+            !cli.contains("--no-verify") && !cli.contains("STEP export"),
+            "{cli}"
+        );
+        // An assembly whose parts were not all checked.
+        let assembly = partial(
+            "not every part's history was checked in SolidCraft",
+            "history",
+        );
+        let cli = unverified_history(&assembly, true).unwrap();
+        assert!(
+            !cli.contains("--no-verify") && cli.contains("checking was on"),
+            "{cli}"
+        );
+        // Checking turned off keeps the old advice, partial or not.
+        let mut off = no_step.clone();
+        off["verify"] = json!(false);
+        assert_eq!(
+            unverified_history(&off, true),
+            Some(UNVERIFIED_MEANING_CLI.to_owned())
+        );
+        assert_eq!(
+            unverified_history(&off, false),
+            Some(UNVERIFIED_MEANING_APP.to_owned())
+        );
+        // A report that does not say whether checking ran does not claim either.
+        let unknown =
+            json!({"ok": true, "mode": "history", "verification": {"status": "unverified"}});
+        let cli = unverified_history(&unknown, true).unwrap();
+        assert!(
+            !cli.contains("--no-verify") && !cli.contains("was on"),
+            "{cli}"
+        );
     }
 }
 

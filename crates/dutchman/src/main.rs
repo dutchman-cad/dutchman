@@ -1313,6 +1313,7 @@ fn run_cli() -> ExitCode {
                 board_bodies: Default::default(),
                 board_mask: Default::default(),
                 board_variant: None,
+                models_dir: None,
             },
             json,
             verbose,
@@ -1930,6 +1931,7 @@ fn contents_command(command: &Command, quiet: bool, verbose: bool) -> ExitCode {
         board_bodies: Default::default(),
         board_mask: Default::default(),
         board_variant: None,
+        models_dir: None,
     };
     contents(input, &search, *json, quiet, verbose)
 }
@@ -2324,6 +2326,27 @@ mod output_tests {
             assert_eq!(options.to, dutchman::OutputFormat::Freecad);
             assert_eq!(output.or(output_flag), Some(PathBuf::from("out.FCMacro")));
         }
+    }
+
+    #[test]
+    fn models_dir_option_reaches_part_search() {
+        let cli = Cli::try_parse_from([
+            "dutchman",
+            "convert",
+            "board.kicad_pcb",
+            "--models-dir",
+            "/tmp/demo/KiCad models",
+        ])
+        .unwrap();
+        let Command::Convert { options, .. } = cli.command else {
+            panic!("expected convert");
+        };
+        assert_eq!(
+            options.part_search().models_dir,
+            Some(PathBuf::from("/tmp/demo/KiCad models"))
+        );
+        // Owner decision: a CLI invocation without --board-bodies preserves board models.
+        assert_eq!(options.board_bodies, dutchman_core::BoardBodies::File);
     }
 
     #[test]
