@@ -1714,7 +1714,7 @@ name = "dutchman"
 version = "0.4.0"
 dependencies = [
  "aho-corasick",
- "base64 0.22.1",
+ "base64 0.23.1",
  "cadmpeg-ir",
  "cadmpeg-registry",
  "clap",
@@ -1750,7 +1750,7 @@ dependencies = [
 name = "dutchman-core"
 version = "0.4.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "cadmpeg-codec-f3d",
  "cadmpeg-core",
  "cadmpeg-ir",
@@ -1860,7 +1860,7 @@ name = "dutchman-serve"
 version = "0.4.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "rustix 1.1.6",
  "zip",
 ]
