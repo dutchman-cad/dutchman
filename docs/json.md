@@ -422,6 +422,7 @@ Explicit output paths keep their given extension. The container format stays `so
 | `history.features[].source`, `category`, `upstream`, `reason_raw` | Present only on a feature SolidCraft itself refused when it replayed the history. `source` is `solidcraft`; `reason` then reads `SolidCraft refused feature "X": ...` without SolidCraft's internal site number, and `reason_raw` keeps the original text. `category` is `solidcraft-refused` for a refusal not yet recognized, or a specific name such as `fillet-overflows-neighboring-face` (the blend is larger than the neighboring faces; older reports spell it `fillet-overflows-neighbouring-face`). `upstream` is the link to the SolidCraft issue that tracks a known category, else `null`. Absent for Dutchman's own mapping limits. |
 | `history.parts` | For an assembly written as SolidCraft components: each part's history, in the order written. `name`; `status` and `reason` as in `verification` (`not_applicable` when the part has no source features, else `flattened` with its first blocker, `partial`, `unverified` or `verified`); `mapped`, `total`, `rebuilt`, `needing` and `reapplied` as in `history`. A part placed several times is listed once. Absent for a single part. |
 | `completeness` | For an assembly or a single design with unreadable local occurrence positions: `placed` counts placements with geometry and assembly holders of children; `placed_empty` counts placements of leaf parts with no bodies. Empty leaves no longer inflate `placed`. `unplaced` maps part names to occurrence counts whose positions were assumed or could not be decoded, including children that depend on such a parent. These do not count in `placed` or `placed_empty`. `placements` is `placed + placed_empty + sum(unplaced values) + sum(left_out.count)`. Such conversions use `verification.status: "partial"` with a plain explanation; `ok` is `false` when parts are unplaced, even though output was written. Counts include every recorded placement through placed sub-assemblies, each as often as placed. `left_out` lists those not placed by cause, most first: `file` (the file placed, or `null`), `reason`, `stage` and `count`. Absent for a single part without unreadable local occurrences. For a flattened single design, overlapping reader counts use the largest count under `Local components with unreadable positions`; this is a conservative count because the reader cannot bind those carriers to distinct occurrences. Decoded bodies absent from every written component occurrence appear in `left_out` at stage `map`, counted once per body, with loss code `dutchman/assembly.bodies-without-occurrences`. |
+| `missing_linked_components` | Present only when the design places linked or inserted components whose designs the file doesn't contain: `count` (how many) and `message`, the same sentence as the Dropped `linked components` loss, such as "2 linked components aren't in this file (Pin, Bracket). In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it". It is set even when the design's own bodies make no assembly and `completeness` is absent; such a result is never `verified`, and the command line, the app card and the batch line call it incomplete. |
 | `joints` | For an assembly whose joints were written: how many of each kind, `{"revolute": 5, "rigid": 1}` (kinds `revolute`, `slider`, `rigid`). Grounded joints count as `rigid`, fixing their occurrence to the design at its stored placement. Absent when none were. |
 | `names` | Every name the conversion met, sorted: the paths and folders it read from, and the names the design gives its parts, components, bodies, features, sketches, parameters and properties. For tools that take names out of a report before it is shared (the anonymous report does); absent when there were none. |
 | `losses` | What did not survive intact. `level` is `Info` (no effect on geometry), `Degraded` (carried in a weaker form) or `Dropped` (left out). `code` is a stable cadmpeg or Dutchman loss code when available, else `null`; `subject` says what was affected; `message` is for people. `stage` and `upstream` say where it arose (below). `summary` is one plain sentence for the person who opens the design: what is missing or different and, when there is something to do, what to do; for a note without a plain sentence it is the `message`. `shown_by_default` is `false` for notes that change nothing the person sees (records STEP has no place for, a placement statistic or any other count of nothing); the app, plugin and command line leave those out of their default view, and the app's Details, and keep them in the saved full log or behind `--verbose`. Every note stays in `losses`, and `code`, `subject` and `message` are unchanged. |
@@ -514,6 +515,15 @@ end-cap height, so it retains `profile_unverified` and uses the existing replay 
 Slanted face starts and ends require a target of SolidCraft 0.44 or newer; older
 targets report the release requirement in `history.features[].reason` and retain
 the final geometry. No report fields or schema versions change.
+
+`history/extent-face-inferred` has level `Degraded` and names the extrude in
+`subject`. On SolidCraft 0.52 or newer, a final new-body blind extrude whose
+circular starting-face reference disagrees with its source checkpoint can retain
+a uniquely confirmed parallel face of the same earlier body. Every candidate
+must be measured within one 120 s deadline; complete body measurements and direct
+surface comparisons confirm the unique replacement. Unknown measurements and
+ties keep a named blocker. This code identifies the inferred start; it adds no
+report fields and does not use the profile/edge `inferred` object.
 
 `history/body-scope-confirmed` has level `Info`, names the extrude in `subject`,
 and says that the source body check confirmed its selected target bodies. It is
@@ -2207,13 +2217,14 @@ nonzero exit without named failed features is unavailable verification: output i
 with `verification.status: "unverified"` and the reason. Disabled verification remains
 unverified.
 Linked components the file places but doesn't contain are reported as a Dropped `linked components`
-loss naming them, counted under `completeness.left_out`, and the design is `unverified`: its parts are
-not all there, whatever the replay says.
+loss naming them, counted under `completeness.left_out` (when the design makes an assembly) and in
+`missing_linked_components`, and the design is `unverified`: its parts are not all there, whatever
+the replay says.
 For a Fusion `.f3d` whose inserted components come from designs the file doesn't contain, each is a Dropped
 `inserted design <name>` loss and the summary reads "N inserted components come from other Fusion designs
 that this .f3d doesn't contain; convert the whole export folder (or its zip) so the inserted designs come
 along, or export the assembly as a Fusion Archive (.f3z) from Fusion's File > Export." (see
-[fusion.md](fusion.md)). No field is added.
+[fusion.md](fusion.md)). Its count and summary are also in `missing_linked_components`.
 The final opening check has its own time, at least 15 minutes, not what earlier checks left.
 Opening and geometry checks share a successful evaluation only for identical written bytes with the same SolidCraft evaluator; repaired designs are evaluated again.
 When SolidCraft doesn't finish it, verification is `unverified` with the reason "Not verified:

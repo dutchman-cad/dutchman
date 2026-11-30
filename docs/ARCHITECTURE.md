@@ -576,7 +576,7 @@ and synthetic files from cadmpeg's public test suite (provenance in
   gives physical materials (CADIR 0.6 carries appearances only).
 - More formats as cadmpeg's codecs mature. The state of each format and the upstream gaps that
   keep its history from replaying are tracked in [fusion.md](fusion.md),
-  [inventor.md](inventor.md) and [sldprt.md](sldprt.md).
+  [inventor.md](inventor.md), [sldprt.md](sldprt.md) and [solidedge.md](solidedge.md).
 - The SolidCraft plugin shim.
 
 ## Decisions
