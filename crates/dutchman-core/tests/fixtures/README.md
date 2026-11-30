@@ -307,3 +307,8 @@ Progress hierarchy tests compose copies of `synthetic_cube.ipt` in memory into a
 nested assembly. The desktop progress screenshot test similarly composes the
 existing `design_history.FCStd` model and captures an actual mapping event; no
 additional native fixture is stored. English and German names are synthetic.
+
+The GUI's Onshape STEP-save tests build temporary ZIP bundles in Rust
+(`crates/dutchman-gui/src/onshape.rs` and `src/app.rs`): a synthetic manifest and
+opaque synthetic STEP attachment bytes, with and without the attachment. No CAD
+file from another source is used or stored for these tests.

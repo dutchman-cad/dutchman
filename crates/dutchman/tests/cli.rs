@@ -3447,6 +3447,44 @@ fn convert_cuts_a_history_at_the_feature_asked_for() {
 }
 
 #[test]
+#[cfg(feature = "freecad")]
+fn an_unchecked_partial_history_names_no_verify_only_when_it_was_passed() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("no-solidcraft-cli");
+    let run = |extra: &[&str]| {
+        let output = dir.path().join("cut.sc");
+        let input = fixture("design_history.FCStd");
+        let mut args = vec![
+            "convert",
+            &input,
+            "--part",
+            "1",
+            "--stop-at-feature",
+            "3",
+            "-o",
+            output.to_str().unwrap(),
+            "--replace",
+        ];
+        args.extend_from_slice(extra);
+        let out = dutchman(&args);
+        let said = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+        said
+    };
+    let off = run(&["--no-verify"]);
+    assert!(off.contains("run again without --no-verify"), "{off}");
+    // Checking asked for (no SolidCraft to run it here): the advice never says to drop it.
+    let on = run(&["--solidcraft", missing.to_str().unwrap()]);
+    assert!(on.contains("SolidCraft checking was on"), "{on}");
+    assert!(
+        on.contains("STEP export of the same design beside the file"),
+        "{on}"
+    );
+    assert!(!on.contains("--no-verify"), "{on}");
+}
+
+#[test]
 fn a_design_that_converts_has_nothing_to_narrow() {
     let dir = tempfile::tempdir().unwrap();
     let out = narrow(&fixture("generated_unit_cube.f3d"), dir.path(), &[], &[]);

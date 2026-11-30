@@ -47,6 +47,12 @@ macro_rules! texts {
 }
 
 texts! {
+
+    OnshapeAssemblyStep => "onshape.assembly_step",
+    OnshapeAssemblyStepHelp => "onshape.assembly_step_help",
+
+    OnshapeSaveStep => "onshape.save_step",
+    OnshapeNoStep => "onshape.no_step",
     /// The title of the diagnosis window.
     DiagnoseTitle => "diagnose.title",
     DiagnoseWorksLocally => "diagnose.works_locally",
@@ -157,6 +163,16 @@ texts! {
     ReportConsentSendFilePrivately => "report_consent.send_file_privately",
     ReportConsentSendBundlePrivately => "report_consent.send_bundle_privately",
     ReportConsentDiscordUpdates => "report_consent.discord_updates",
+    /// The Electronics module's line in Settings when no module is found.
+    ModuleUpdateNotFound => "module_update.not_found",
+    ModuleUpdateIncluded => "module_update.included" [version],
+    ModuleUpdateModulesFolder => "module_update.modules_folder" [version],
+    ModuleUpdateCheck => "module_update.check",
+    ModuleUpdateUpToDate => "module_update.up_to_date",
+    ModuleUpdateAvailable => "module_update.available" [version],
+    ModuleUpdateInstall => "module_update.install",
+    ModuleUpdateUpdated => "module_update.updated" [version],
+    ModuleUpdateFailed => "module_update.failed",
 }
 
 /// A language the app has a catalog for.

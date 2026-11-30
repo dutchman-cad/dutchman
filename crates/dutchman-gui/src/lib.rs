@@ -187,3 +187,7 @@ mod module_update;
 
 #[doc(hidden)]
 pub mod sync_helper;
+
+mod file_filters;
+#[doc(hidden)]
+pub mod updates;

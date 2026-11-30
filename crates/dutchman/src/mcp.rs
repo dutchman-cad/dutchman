@@ -294,10 +294,12 @@ fn onshape_fetch(args: &Map<String, Value>) -> Result<Value, String> {
                 "version",
                 "max_calls",
                 "bearer_token_file",
+                "assembly_step",
             ],
         )
         .map_err(|_| {
-            "Use only document_url, out, version, max_calls, and bearer_token_file".to_owned()
+            "Use only document_url, out, version, max_calls, assembly_step, and bearer_token_file"
+                .to_owned()
         })?;
         let document_url = args
             .get("document_url")
@@ -320,6 +322,11 @@ fn onshape_fetch(args: &Map<String, Value>) -> Result<Value, String> {
             ),
         };
         Ok(crate::onshape::FetchOptions {
+            assembly_step: match args.get("assembly_step") {
+                None => false,
+                Some(Value::Bool(v)) => *v,
+                _ => return Err("assembly_step must be a boolean".into()),
+            },
             document_url: document_url.into(),
             out: text("out")?.map(std::path::PathBuf::from),
             version: text("version")?,
@@ -333,7 +340,7 @@ fn onshape_fetch(args: &Map<String, Value>) -> Result<Value, String> {
         Ok(options) => crate::onshape::run(&options),
         Err(_) => crate::json::onshape_fetch(&Err(crate::onshape::Error::new(
             crate::onshape::ErrorKind::Url,
-            "Use document_url (string), optional out, version, and bearer_token_file (strings), and max_calls (whole number from 0 to 4294967295). No other arguments are accepted.",
+            "Use document_url (string), optional out, version, and bearer_token_file (strings), max_calls (whole number from 0 to 4294967295), and assembly_step (boolean). No other arguments are accepted.",
         ))),
     })
 }
@@ -430,13 +437,16 @@ fn tools() -> Value {
             "name": "onshape_fetch", "title": "Fetch your Onshape document",
             "description": "Fetch your own Onshape document with local API keys or an OAuth bearer token into a private offline bundle. Uses Onshape's API and your call allowance. Never sends data to Dutchman. Returns dutchman.onshape-fetch/1.",
             "inputSchema": {"type": "object", "properties": {
-                "document_url": {"type": "string"}, "out": {"type": "string", "description": "Bundle file path. An existing file is replaced only after a successful fetch."},
+                "document_url": {"type": "string", "description": "HTTPS document link on cad.onshape.com or <company>.onshape.com; Enterprise links use that company’s API keys."}, "out": {"type": "string", "description": "Bundle file path. An existing file is replaced only after a successful fetch."},
                 "version": {"type": "string", "description": "Immutable Onshape version ID overriding the URL."},
                 "bearer_token_file": {"type": "string", "description": "Private local token file path. Alternatively set DUTCHMAN_ONSHAPE_BEARER_TOKEN in the server environment. Never pass a token value."},
+                "assembly_step": {"type": "boolean", "default": false, "description": "Also capture an assembly STEP; 2 to 22 more API calls, depending on how long Onshape takes. Failure leaves bundle conversion available."},
                 "max_calls": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Optional hard ceiling on real Onshape API calls (cached replies cost none), and the go-ahead to spend up to it. Omitted, the tool estimates first and, if the fetch is above 50 calls, stops before fetching with error code onshape/approval and estimated_calls; ask the user (Onshape Free plans allow 2,500 calls a year), then call again with max_calls set. The tool never asks anyone itself."}
             }, "required": ["document_url"], "additionalProperties": false},
             "outputSchema": {"type": "object", "properties": {
                 "schema": {"const": "dutchman.onshape-fetch/1"}, "ok": {"type": "boolean"},
+                "assembly_step": {"type": ["string", "null"], "description": "Written assembly STEP sidecar, when available."},
+                "assembly_step_note": {"type": ["string", "null"], "description": "Non-fatal optional assembly STEP export or save note."},
                 "calls": {"type": "integer", "minimum": 0}, "cache_hits": {"type": "integer", "minimum": 0},
                 "output": {"type": "string"}, "microversion": {"type": "string"},
                 "estimated_calls": {"type": "integer", "minimum": 0, "description": "With error onshape/approval: the calls the fetch is estimated to need, including the calls already made to list the document."},
