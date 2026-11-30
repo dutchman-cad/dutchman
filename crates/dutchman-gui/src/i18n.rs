@@ -197,6 +197,29 @@ texts! {
     ModuleUpdateInstall => "module_update.install",
     ModuleUpdateUpdated => "module_update.updated" [version],
     ModuleUpdateFailed => "module_update.failed",
+    /// Why a Fusion export or design list stopped, by the exporter's reason code.
+    FusionExportInvalidJob => "fusion_export.invalid_job",
+    FusionExportUnsupportedProtocol => "fusion_export.unsupported_protocol",
+    FusionExportFolderBusy => "fusion_export.folder_busy",
+    FusionExportOutputUnusable => "fusion_export.output_unusable",
+    FusionExportNotFound => "fusion_export.not_found",
+    FusionExportNotSignedIn => "fusion_export.not_signed_in",
+    FusionExportFailing => "fusion_export.failing",
+    FusionExportDiskFull => "fusion_export.disk_full",
+    FusionExportOutputMissing => "fusion_export.output_missing",
+    FusionExportOutputUnwritable => "fusion_export.output_unwritable",
+    FusionExportMemory => "fusion_export.memory",
+    FusionExportAccountChanged => "fusion_export.account_changed",
+    FusionExportInterrupted => "fusion_export.interrupted",
+    FusionExportCanceled => "fusion_export.canceled",
+    /// Found by Dutchman itself: the exporter went away during a job.
+    FusionExportAgentGone => "fusion_export.agent_gone",
+    /// Found by Dutchman itself: the exporter never took the job.
+    FusionExportNoAnswer => "fusion_export.no_answer",
+    /// A reason code this version doesn't know, with no error name from the exporter.
+    FusionExportUnexpectedError => "fusion_export.unexpected_error",
+    /// The same, with the error name the exporter gave (never a design or path).
+    FusionExportUnexpectedErrorNamed => "fusion_export.unexpected_error_named" [message],
 }
 
 /// A language the app has a catalog for.

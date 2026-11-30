@@ -84,6 +84,10 @@ Up-to-face extrudes retain their selected planar input face. A face
 at a slant to the sketch needs SolidCraft 0.44 or newer as the target. Older targets
 retain a named loss and the final geometry. Unresolved selections and unsupported
 expressions retain named losses.
+Planar up-to-face ends with circular or mixed line/arc boundaries need SolidCraft
+0.52 or newer. Fusion also supports starts at those planar faces and resolved
+analytic curved ends at that version. A recovered Fusion circular start reports
+`history/extent-face-inferred`; review that inferred face in SolidCraft.
 Ellipses and elliptical arcs keep editable geometry. Variables keep their units and
 expressions, including when conversion falls back to STEP with no usable sketch.
 Thin walls map from stored thicknesses, side and direction controls, and a proved
@@ -362,6 +366,10 @@ assembly: 18 of 20 placements placed; 2 left out:
 Empty leaf parts are counted separately as `placed empty`, and make the desktop and
 web result card Incomplete. For example, `67 of 88 placements placed; 13 placed empty;
 8 left out` means 13 component placements retain their joints but have no bodies.
+A design that places linked components it doesn't contain (a Fusion `.f3d` exported
+without its linked designs) is Incomplete too, even when only its own bodies convert: the
+card, the report and the batch line say how many are missing and to export the design
+from Fusion as `.f3z` (File > Export > Fusion Archive) so they come along.
 Each empty leaf adds a Degraded line naming its anonymous part number, as used by
 `diagnose` and `--part`. An assembly holder of children is not an empty leaf.
 When a solid region becomes an open sheet, a Degraded geometry line counts the

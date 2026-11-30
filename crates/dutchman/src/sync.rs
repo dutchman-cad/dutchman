@@ -429,6 +429,7 @@ fn reconvert(
         return Err(fail("The output has been edited or belongs to another source. Choose another output or convert again explicitly.".into()));
     }
     let mut options = link::options_from_record(&design.record, &design.folder).map_err(fail)?;
+    options.telemetry_entry = Some(crate::telemetry::EntryPoint::Sync);
     options.no_verify = context.no_verify;
     options.solidcraft.clone_from(&context.solidcraft);
     // The record names the published design, so it is written after publishing.
@@ -453,25 +454,30 @@ fn reconvert(
     batch::prepare(std::slice::from_mut(&mut job), &options);
     job.output.clone_from(&staged);
     job.replace = false;
-    let report = match (&context.program, options.part) {
-        (None, _) => crate::convert_options_with_progress(
-            &job.input,
-            &job.output,
-            &options,
-            false,
-            &job.search,
-            on_progress,
-        ),
-        (Some(program), Some(part)) => convert_part(program, &job, &options, part, on_progress),
-        (Some(program), None) => batch::convert_isolated_job_with_progress(
-            program,
-            &job,
-            &options,
-            &context.limits,
-            stop,
-            on_progress,
-        ),
-    };
+    let report =
+        crate::telemetry::conversion(&job.input, crate::telemetry::EntryPoint::Sync, || {
+            match (&context.program, options.part) {
+                (None, _) => crate::convert_options_with_progress(
+                    &job.input,
+                    &job.output,
+                    &options,
+                    false,
+                    &job.search,
+                    on_progress,
+                ),
+                (Some(program), Some(part)) => {
+                    convert_part(program, &job, &options, part, on_progress)
+                }
+                (Some(program), None) => batch::convert_isolated_job_with_progress(
+                    program,
+                    &job,
+                    &options,
+                    &context.limits,
+                    stop,
+                    on_progress,
+                ),
+            }
+        });
     if report.get("ok").and_then(Value::as_bool) != Some(true) {
         let message = report
             .pointer("/error/message")
@@ -523,6 +529,7 @@ fn convert_part(
         )
     };
     let mut command = std::process::Command::new(program);
+    command.env("DUTCHMAN_INTERNAL_TELEMETRY_PARENT", "1");
     command.args(["convert", "--json"]);
     command.args(options.to_args());
     command.args(worker::search_args(&job.search));

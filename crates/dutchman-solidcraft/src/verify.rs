@@ -455,6 +455,10 @@ pub enum VersionGate {
     BlendListedEdges,
     /// Extrude From and To Object on a flat face at a slant to the sketch.
     SlantedFaceExtent,
+    /// Planar extrude face picks evaluated from circular or classified trims.
+    CircularFaceExtent,
+    /// Resolved analytic curved faces used as extrude ends.
+    CurvedTerminalFace,
     /// To Object on a whole cylindrical terminal face.
     CylindricalTerminalFace,
     /// Removals of whole bodies (`remove`).
@@ -494,6 +498,7 @@ impl VersionGate {
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
             Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
+            Self::CircularFaceExtent | Self::CurvedTerminalFace => SolidCraftVersion::V0_52_0,
             Self::RemoveBody => SolidCraftVersion::V0_40_0,
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
@@ -570,7 +575,8 @@ pub fn solidcraft_minor(line: &str) -> Option<String> {
 pub struct SolidCraftVersion([u64; 3]);
 
 impl SolidCraftVersion {
-    /// First release with Transform Face and with symmetric and independent two-sided extrusion tapers.
+    /// First release with Transform Face and with symmetric and independent two-sided extrusion
+    /// tapers; also the release used to prove circular planar extrude face selections.
     pub const V0_52_0: Self = Self([0, 52, 0]);
     /// First release with inch Unified (UNC, UNF) thread designations.
     pub const V0_51_2: Self = Self([0, 51, 2]);
@@ -1416,6 +1422,10 @@ pub(crate) fn deviation(
     ];
     let results = cli.run(design, &script, timeout, "deviation").ok()?;
     let compared = results.get(1)?;
+    parsed_deviation(compared)
+}
+
+fn parsed_deviation(compared: &Value) -> Option<Deviation> {
     let max = compared.pointer("/deviation/max_mm")?.as_f64()?;
     let corner = |end: &str| -> Option<Vec<f64>> {
         compared
@@ -1443,6 +1453,283 @@ pub(crate) fn deviation(
         size,
         faces: faces("a").zip(faces("b")),
     })
+}
+
+/// Compare every replayed body's surface with its uniquely matching source body.
+/// Names are discovered before and after enabling the source import. Colliding
+/// names, duplicate geometric matches and incomplete measurements remain unknown.
+pub(crate) fn body_set_deviation(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    design: &[u8],
+    original: u64,
+) -> Option<Result<Deviation, String>> {
+    let started = Instant::now();
+    let inspect = serde_json::json!({"command":"document.inspect","params":{"measure":true}});
+    let replayed = cli
+        .run(
+            design,
+            std::slice::from_ref(&inspect),
+            timeout,
+            "extent bodies",
+        )
+        .ok()?;
+    let replayed = replayed.first()?;
+    let evaluated = parse(replayed).ok()?;
+    if !evaluated.errors.is_empty() {
+        return None;
+    }
+    let bodies = replayed.get("bodies")?.as_array()?;
+    if bodies.is_empty() || bodies.len() > 8 {
+        return None;
+    }
+    let names: std::collections::BTreeSet<_> = bodies
+        .iter()
+        .map(|b| b.get("name")?.as_str())
+        .collect::<Option<_>>()?;
+    if names.len() != bodies.len() {
+        return None;
+    }
+    let enable = serde_json::json!({"command":"timeline.suppress","params":{"feature":original,"suppressed":false}});
+    let remaining = timeout.checked_sub(started.elapsed())?;
+    let combined = cli
+        .run(
+            design,
+            &[enable.clone(), inspect],
+            remaining,
+            "extent source bodies",
+        )
+        .ok()?;
+    let combined = combined.get(1)?;
+    if !parse(combined).ok()?.errors.is_empty() {
+        return None;
+    }
+    let all = combined.get("bodies")?.as_array()?;
+    if all.len() != bodies.len().checked_mul(2)? {
+        return None;
+    }
+    let all_names: std::collections::BTreeSet<_> = all
+        .iter()
+        .map(|b| b.get("name")?.as_str())
+        .collect::<Option<_>>()?;
+    if all_names.len() != all.len() || !names.is_subset(&all_names) {
+        return None;
+    }
+    let mut sources: Vec<_> = all
+        .iter()
+        .filter(|b| {
+            b.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| !names.contains(n))
+        })
+        .collect();
+    if sources.len() != bodies.len() {
+        return None;
+    }
+    let measure = |body: &Value| -> Option<Measured> {
+        parse(&serde_json::json!({"bodies":[body]}))
+            .ok()?
+            .bodies
+            .into_iter()
+            .next()
+    };
+    for body in bodies {
+        let named = all
+            .iter()
+            .find(|other| other.get("name") == body.get("name"))?;
+        if !matches!(
+            match_complete_bodies(&[measure(body)?], &[measure(named)?]),
+            Outcome::Matches
+        ) {
+            return None;
+        }
+    }
+    let mut script = vec![enable];
+    for body in bodies {
+        let measured = measure(body)?;
+        let matches: Vec<_> = sources
+            .iter()
+            .enumerate()
+            .filter_map(|(i, source)| {
+                let expected = measure(source)?;
+                matches!(
+                    match_complete_bodies(std::slice::from_ref(&measured), &[expected]),
+                    Outcome::Matches
+                )
+                .then_some(i)
+            })
+            .collect();
+        let [index] = matches.as_slice() else {
+            return None;
+        };
+        let source = sources.remove(*index);
+        script.push(serde_json::json!({"command":"inspect.compare","params":{
+            "a":body.get("name")?.as_str()?,"b":source.get("name")?.as_str()?,
+            "tolerance":0.001,"max_points":DEVIATION_POINTS
+        }}));
+    }
+    let remaining = timeout.checked_sub(started.elapsed())?;
+    let results = cli
+        .run(design, &script, remaining, "extent surfaces")
+        .ok()?;
+    if results.len() != script.len() {
+        return None;
+    }
+    let mut total = Deviation {
+        max: 0.0,
+        size: 0.0,
+        faces: Some((0, 0)),
+    };
+    for result in results.iter().skip(1) {
+        for side in ["a", "b"] {
+            for end in ["min", "max"] {
+                if result
+                    .pointer(&format!("/{side}/bbox/{end}"))?
+                    .as_array()?
+                    .len()
+                    != 3
+                {
+                    return None;
+                }
+            }
+        }
+        let deviation = parsed_deviation(result)?;
+        let (a, b) = deviation.faces?;
+        if a == 0 || b == 0 {
+            return None;
+        }
+        if !deviation.within() {
+            return Some(Err(
+                "the replayed body's surfaces differ from the source checkpoint".to_owned(),
+            ));
+        }
+        total.max = total.max.max(deviation.max);
+        total.size = total.size.max(deviation.size);
+        let (left, right) = total.faces?;
+        total.faces = Some((left.checked_add(a)?, right.checked_add(b)?));
+    }
+    Some(Ok(total))
+}
+
+#[cfg(test)]
+mod extent_surface_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Fault {
+        None,
+        Names,
+        Renamed,
+        Area,
+        Faces,
+        Bounds,
+        Surface,
+    }
+
+    #[derive(Debug)]
+    struct Host(Fault);
+
+    fn body(name: &str, side: f64, x: f64) -> Value {
+        json!({"name":name,"volume_mm3":side*side*side,"area_mm2":6.0*side*side,
+            "faces":6,"bbox":{"min":[x,0.0,0.0],"max":[x+side,side,side]}})
+    }
+
+    impl SolidCraftEvaluator for Host {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            Err("not used by surface comparison".to_owned())
+        }
+
+        fn run(
+            &self,
+            _: &[u8],
+            commands: &[Value],
+            _: Duration,
+            label: &str,
+        ) -> Result<Vec<Value>, String> {
+            let replayed = vec![body("R0", 1.0, 0.0), body("R1", 2.0, 5.0)];
+            match label {
+                "extent bodies" => Ok(vec![json!({"bodies":replayed})]),
+                "extent source bodies" => {
+                    let mut first = body("S0", 1.0, 0.0);
+                    if matches!(self.0, Fault::Names) {
+                        if let Some(fields) = first.as_object_mut() {
+                            fields.insert("name".to_owned(), json!("R0"));
+                        }
+                    }
+                    let mut second = body("S1", 2.0, 5.0);
+                    if matches!(self.0, Fault::Area) {
+                        if let Some(fields) = second.as_object_mut() {
+                            fields.remove("area_mm2");
+                        }
+                    }
+                    let mut all = if matches!(self.0, Fault::Renamed) {
+                        vec![body("R0", 2.0, 5.0), body("R1", 1.0, 0.0)]
+                    } else {
+                        replayed
+                    };
+                    all.extend([first, second]);
+                    Ok(vec![json!({}), json!({"bodies":all})])
+                }
+                "extent surfaces" => {
+                    assert!(!matches!(self.0, Fault::Renamed));
+                    let mut results = vec![json!({})];
+                    for command in commands.iter().skip(1) {
+                        let a = command.pointer("/params/a").and_then(Value::as_str);
+                        let b = command.pointer("/params/b").and_then(Value::as_str);
+                        assert_ne!(a, b);
+                        let (side, x) = if a == Some("R0") {
+                            (1.0, 0.0)
+                        } else {
+                            (2.0, 5.0)
+                        };
+                        let mut left = body("a", side, x);
+                        if matches!(self.0, Fault::Faces) {
+                            if let Some(fields) = left.as_object_mut() {
+                                fields.remove("faces");
+                            }
+                        }
+                        if matches!(self.0, Fault::Bounds) {
+                            if let Some(fields) =
+                                left.get_mut("bbox").and_then(Value::as_object_mut)
+                            {
+                                fields.insert("max".to_owned(), json!([1.0, 1.0]));
+                            }
+                        }
+                        results.push(json!({"a":left,"b":body("b",side,x),"deviation":{"max_mm":if matches!(self.0,Fault::Surface) {1.0} else {0.0}}}));
+                    }
+                    Ok(results)
+                }
+                _ => Err("unexpected request".to_owned()),
+            }
+        }
+    }
+
+    #[test]
+    fn every_body_needs_unique_names_complete_measurements_and_matching_surfaces() {
+        let result = body_set_deviation(&Host(Fault::None), Duration::from_secs(5), &[], 5)
+            .unwrap()
+            .unwrap();
+        assert!(result.within());
+        assert_eq!(result.faces, Some((12, 12)));
+        for fault in [
+            Fault::Names,
+            Fault::Renamed,
+            Fault::Area,
+            Fault::Faces,
+            Fault::Bounds,
+        ] {
+            assert!(
+                body_set_deviation(&Host(fault), Duration::from_secs(5), &[], 5).is_none(),
+                "{fault:?}"
+            );
+        }
+        assert!(
+            body_set_deviation(&Host(Fault::Surface), Duration::from_secs(5), &[], 5)
+                .unwrap()
+                .is_err()
+        );
+    }
 }
 
 /// Where a replayed body is: the centre and diagonal of its box, when SolidCraft gives them.

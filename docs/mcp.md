@@ -1318,6 +1318,10 @@ produce variable-loss reports. Up-to-next ends resolve to the single planar
 input face reached by the whole profile; up-to-face ends retain their selected face.
 Extruding to or from a planar face at a slant to the sketch needs SolidCraft 0.44 or
 newer as the target; older targets retain a named loss and the final geometry.
+Planar up-to-face ends bounded by circles or mixed lines/arcs need SolidCraft
+0.52 or newer. Fusion also supports starts at those planar faces and resolved
+analytic curved ends at that version. `history/extent-face-inferred` reports a
+uniquely confirmed Fusion circular start; review that inferred face in SolidCraft.
 Unsupported expressions and unresolved external origin references retain named losses;
 see [Onshape](onshape.md).
 
