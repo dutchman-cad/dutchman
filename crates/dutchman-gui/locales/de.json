@@ -1,1 +1,114 @@
-{}
+{
+  "board_models.folder": {
+    "source": "3D models folder",
+    "text": "Ordner für 3D-Modelle"
+  },
+  "board_models.choose": {
+    "source": "Choose a 3D models folder…",
+    "text": "Ordner für 3D-Modelle wählen…"
+  },
+  "board_models.file_help": {
+    "source": "From file keeps the board’s models; only missing models get stand-in bodies.",
+    "text": "Aus Datei behält die Modelle der Platine bei; nur fehlende Modelle erhalten Ersatzkörper."
+  },
+  "board_models.kicad": {
+    "source": "from KiCad's own library",
+    "text": "aus KiCads eigener Bibliothek"
+  },
+  "board_models.project": {
+    "source": "from your project",
+    "text": "aus Ihrem Projekt"
+  },
+  "board_models.embedded": {
+    "source": "from the board file",
+    "text": "aus der Platinendatei"
+  },
+  "board_models.user": {
+    "source": "from your models folder",
+    "text": "aus Ihrem Modellordner"
+  },
+  "board_models.board": {
+    "source": "drawn from the board",
+    "text": "aus der Platine erzeugt"
+  },
+  "board_models.missing": {
+    "source": "missing",
+    "text": "fehlend"
+  },
+  "board_models.standin_one": {
+    "source": "part uses a stand-in body because its 3D model wasn't found",
+    "text": "Bauteil verwendet einen Ersatzkörper, weil sein 3D-Modell nicht gefunden wurde"
+  },
+  "board_models.standin_many": {
+    "source": "parts use stand-in bodies because their 3D models weren't found",
+    "text": "Bauteile verwenden Ersatzkörper, weil ihre 3D-Modelle nicht gefunden wurden"
+  },
+  "board_models.fallback": {
+    "source": "stand-in body; KiCad model not found at",
+    "text": "Ersatzkörper; KiCad-Modell nicht gefunden unter"
+  },
+  "board_models.not_found": {
+    "source": "KiCad model not found at",
+    "text": "KiCad-Modell nicht gefunden unter"
+  },
+  "board_models.more": {
+    "source": "and {count} more",
+    "text": "und {count} weitere"
+  },
+  "board_models.library": {
+    "source": "This looks like a copy of the project without KiCad's 3D model library.",
+    "text": "Dies scheint eine Projektkopie ohne KiCads 3D-Modellbibliothek zu sein."
+  },
+  "board_models.help": {
+    "source": "Point it at the folder that holds your KiCad 3D models (KiCad shows it under Preferences > Configure Paths, as KICAD10_3DMODEL_DIR, KICAD9_3DMODEL_DIR or KICAD8_3DMODEL_DIR).",
+    "text": "Legen Sie die Modelle in einen Ordner namens 3dmodels neben der .kicad_pcb-Datei."
+  },
+  "board_models.dialog": {
+    "source": "Choose a 3D models folder",
+    "text": "Ordner für 3D-Modelle wählen"
+  },
+  "board_models.choose_short": {
+    "source": "Choose…",
+    "text": "Wählen…"
+  },
+  "board_models.circuit_boards": {
+    "source": "Circuit boards",
+    "text": "Leiterplatten"
+  },
+  "board_models.from_file": {
+    "source": "From file",
+    "text": "Aus Datei"
+  },
+  "board_models.left_out_one": {
+    "source": "part was left out because its 3D model wasn't found",
+    "text": "Bauteil wurde weggelassen, weil sein 3D-Modell nicht gefunden wurde"
+  },
+  "board_models.left_out_many": {
+    "source": "parts were left out because their 3D models weren't found",
+    "text": "Bauteile wurden weggelassen, weil ihre 3D-Modelle nicht gefunden wurden"
+  },
+  "board_models.models_one": {
+    "source": "part has a 3D model",
+    "text": "Bauteil hat ein 3D-Modell"
+  },
+  "board_models.models_many": {
+    "source": "parts have 3D models",
+    "text": "Bauteile haben 3D-Modelle"
+  },
+  "onshape.save_step": {
+    "source": "Save STEP",
+    "text": "STEP speichern"
+  },
+  "onshape.no_step": {
+    "source": "No STEP file was captured. Sketch-only Part Studios have no solid shape. For assemblies, select the assembly STEP option before fetching.",
+    "text": "Es wurde keine STEP-Datei erfasst. Reine Skizzen-Part-Studios haben keinen Volumenkörper. Für Baugruppen: Vor dem Abrufen die Option für eine Baugruppen-STEP auswählen."
+  },
+  "onshape.assembly_step": {
+    "source": "Also fetch an assembly STEP for assembly links (uses 2 to 22 more API calls, depending on how long Onshape takes)",
+    "text": "Für Baugruppenlinks auch eine Baugruppen-STEP abrufen (2 bis 22 weitere API-Aufrufe, je nachdem, wie lange Onshape braucht)"
+  },
+  "onshape.assembly_step_help": {
+    "source": "For assembly links only. Submission and download use two calls; up to 20 status polls bring the total to 22. Bundle conversion continues if the STEP cannot be fetched.",
+    "text": "Nur für Baugruppenlinks. Start und Download benötigen zwei Aufrufe; bis zu 20 Statusabfragen erhöhen die Summe auf 22. Die Bundle-Konvertierung wird auch ohne STEP fortgesetzt."
+  }
+}

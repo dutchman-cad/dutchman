@@ -5,7 +5,7 @@ broke. You convert everything on your own machine and choose what, if anything, 
 an **anonymous report**, which says what converted and what did not, by cause, with no file
 names, paths, part names or geometry in it, or a report you review and send from the app.
 
-If you used 0.1.3's report-anon.json, re-run with 0.1.4 before sharing it.
+If you have a report-anon.json from an older release, re-run with the newest release before sharing it.
 
 Fusion (`.f3d`, `.f3z`) libraries are the main target. Inventor (`.ipt`, `.iam`) and
 SolidWorks (`.sldprt`) and FreeCAD (`.FCStd`) files are welcome too,

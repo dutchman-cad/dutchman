@@ -57,7 +57,7 @@ editable relations. See [Onshape bundles](onshape.md).
 
 The desktop app also accepts pasted files, paths, Onshape links, and confirmed HTTPS
 downloads; see [pasting files and links](desktop.md#paste-files-and-links).
-**Onshape connected ✓** opens the account dialog with the Part Studio link field.
+**Onshape connected ✓** opens the account dialog with the document link field.
 This adds no CLI flags, MCP tools, or report fields.
 
 Desktop Onshape jobs keep the `.onshape-bundle` beside the `.sc`; **Show bundle**
@@ -199,7 +199,7 @@ Folders and project ZIPs can be passed directly to `dutchman convert` or `conver
 The default output is a new `Project (SolidCraft)` folder beside the input. Project planning
 selects top-level Inventor and SolidWorks assemblies by their references, converts them
 with parts resolved inside the project, then converts parts no assembly uses. Same-name adjacent STEP exports are fallbacks
-for failed native conversions. See [Project inputs](command-line.md#project-inputs).
+for failed native conversions; the same holds for files passed by name (`convert-all *.SLDPRT`), in any letter case of `.step`/`.stp`, and a STEP passed along with its native file is not converted twice. See [Project inputs](command-line.md#project-inputs).
 
 Dutchman Convert turns native CAD files into [SolidCraft](https://github.com/tangency-labs/solidcraft)
 designs (`.sc`). This page takes you from install to an open design in four steps: install, convert, read the report, and open the result; the
@@ -347,8 +347,12 @@ report always keeps every note, with the sentence added as `summary`
 live in one table, `PLAIN_NOTES` in `crates/dutchman-core/src/plain_notes.rs`. Beside an
 editable history that was not checked, the text report says what "unverified" means (SolidCraft
 did not replay it and compare the result with the original shape; it is not a warning that the
-history is wrong) and how to check it: run again without `--no-verify`, with a STEP export of
-the same design beside the file.
+history is wrong) and how to check it. The advice follows the report's top-level `verify`: with
+`--no-verify` it says to run again without it, with a STEP export of the same design beside the
+file; with checking on it never mentions `--no-verify`, and says either that the kept part of a
+partial history replayed and matches (the rest is the imported final shape) or that the history
+was not replayed and a STEP export of the same design beside the file gives the check something
+to compare with.
 
 An assembly's conversion first says how complete it is, under the line saying what was
 written:
@@ -362,6 +366,10 @@ assembly: 18 of 20 placements placed; 2 left out:
 Empty leaf parts are counted separately as `placed empty`, and make the desktop and
 web result card Incomplete. For example, `67 of 88 placements placed; 13 placed empty;
 8 left out` means 13 component placements retain their joints but have no bodies.
+A design that places linked components it doesn't contain (a Fusion `.f3d` exported
+without its linked designs) is Incomplete too, even when only its own bodies convert: the
+card, the report and the batch line say how many are missing and to export the design
+from Fusion as `.f3z` (File > Export > Fusion Archive) so they come along.
 Each empty leaf adds a Degraded line naming its anonymous part number, as used by
 `diagnose` and `--part`. An assembly holder of children is not an empty leaf.
 When a solid region becomes an open sheet, a Degraded geometry line counts the
@@ -1124,7 +1132,10 @@ reduce repeated relations and convert again; the original shape is retained.
 The [plugin front end](plugin.md) converts files through the same core and SolidCraft writer,
 with host-drawn conversion options and a structured loss report. It implements SolidCraft's
 `craft:plugin` importer interface; see that page for the build. To install it, see
-[Dutchman in SolidCraft](solidcraft-plugin.md).
+[Dutchman in SolidCraft](solidcraft-plugin.md). It also opens a downloaded
+[Onshape bundle](onshape.md) (`.onshape-bundle`) offline, with the same reader and report as
+`dutchman convert`; it has no network access, so make the bundle first with
+`dutchman onshape fetch`.
 
 The plugin aborts on host input failures before writing output. Its bounded loss report
 prioritizes dropped and degraded losses and includes an explicit truncation notice and
@@ -1275,7 +1286,7 @@ sketch when its non-construction curves are decoded; no loop or contour is guess
 Open a pull request when you're ready; for a bigger change, a short comment on the issue first
 helps avoid duplicate work (it isn't a reservation).
 
-Circuit boards offer **Part bodies** under **Advanced › Circuit boards**: **Standard (realistic part bodies)** (default) replaces plain boxes with realistic packages; **From file** keeps the bodies as drawn. Both keep real STEP models and fill missing bodies with standard packages. The CLI equivalent is `--board-bodies standard|file`.
+Circuit boards offer **Part bodies** under **Advanced › Circuit boards**: **From file** (default) keeps the board’s own models and fills only missing models with stand-in bodies, per part. **Standard (realistic part bodies)** selects Dutchman’s packages. Explicit saved Standard choices are preserved. The CLI equivalent is `--board-bodies standard|file`.
 
 Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`) selects a solder mask that follows copper (default), or a flat sheet. Advanced › Circuit boards offers Solder mask when the module advertises it. Older modules use their default if the option is rejected.
 
@@ -1293,3 +1304,15 @@ The report uses `up_axis.found: "y"` and `up_axis.origin: "format_convention"`
 for this fallback. This adds an origin value within the existing JSON schema;
 `mode` and `applied` retain their existing meanings. Inventor defaults are unchanged:
 the available fixtures do not establish an up direction.
+
+Circuit board conversions accept `--models-dir DIR` (or `DUTCHMAN_MODELS_DIR`). In the desktop app, choose **Advanced > Circuit boards > 3D models folder**; the choice is remembered. Point it at the folder that holds your KiCad 3D models (KiCad shows it under Preferences > Configure Paths, as KICAD10_3DMODEL_DIR, KICAD9_3DMODEL_DIR or KICAD8_3DMODEL_DIR). Recent electronics modules report model sources and missing references; older modules keep the existing result card.
+
+Circuit board bodies now default to `file`: preserve the board’s own models and use stand-ins only where models cannot be found. Restore the previous behavior with **Part bodies: Standard** or `--board-bodies standard` (MCP: `board_bodies: "standard"`). Cards lead with the number of parts that have 3D models and their nonzero sources, in order: KiCad library, project, board file, models folder, then bodies drawn from the board. Stand-ins and missing parts are counted separately. Cards list stand-ins separately from parts left out because a model was not found, with their reference, footprint and expected model path. Each list shows at most five parts and the number remaining; the JSON report keeps the full lists. The library-copy hint and folder chooser appear only when no part used a KiCad install model and at least one part was left out.
+
+For project-local models, place a `3dmodels` folder beside the `.kicad_pcb`, containing KiCad’s `.3dshapes` folders with their usual layout. The project root is the folder holding the `.kicad_pro`; model paths using `${KIPRJMOD}` resolve to that project root, as in KiCad.
+
+For an assembly link, `dutchman onshape fetch URL --assembly-step` also requests a
+single placed assembly STEP. It is opt-in and costs 2 to 22 more API calls:
+submission, status polling and download (longer translations need more polls).
+The STEP is saved beside the bundle and is not converted. A failed optional STEP
+export leaves the bundle conversion available.

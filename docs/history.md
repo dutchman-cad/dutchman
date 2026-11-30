@@ -46,8 +46,12 @@ history, with no flattened-history warning.
     earlier body in the part’s history. Ambiguous body ownership is refused. Circular trims
     use interior candidates with clearance from both outer boundaries and holes, accounting
     for the exact curves beyond their sampled chords. Older targets keep the previous
-    point-only representation. Translations along a direction, rotations, non-planar faces and native
-    selections are reported with their reason and stop the history there;
+    point-only representation. SolidCraft 0.52 or newer also supports translation and rotation
+    of one planar or whole cylindrical face as Transform Face, when cadmpeg resolves the direction and distance
+    or the axis, pivot and angle. Its complete boundary must match exactly one face on the
+    replayed input body. This needs `solidcraft-cli`. Older targets keep the existing motion
+    refusal. Other curved faces, partial cylinders, multiple transformed faces and native selections
+    retain their original motion refusal and stop the history there;
   - constant-radius fillets and equal-setback chamfers, on edges proven on SolidCraft's own
     replay of the history before them (so they need `solidcraft-cli`); a Fusion fillet with a
     tangency weight of exactly 1 maps as a circular fillet.
@@ -242,7 +246,7 @@ and unresolved extents or face geometry remain reported losses. When the source 
 resolve whether the thread is modeled, the annotation is kept with a Degraded note; helical
 geometry is not reconstructed. Cosmetic annotations do not change the body's geometry.
 
-Fusion may store a cosmetic thread's face at the thread class's diameter (Ø9.85 for an M10 thread) while the sketch that made the cylinder keeps the nominal size (Ø10). A SolidCraft cosmetic thread cannot make that change, so the history writes it as an offset-face feature that sets the cylinder to the stored size, followed by the cosmetic thread; the sketch and extrude keep their history and the rebuilt body is checked against the stored one. Only a face within 3 % of the nominal radius, along the axis of a sketch circle of the nominal size, counts.
+Fusion may store a cosmetic thread's face at the thread class's diameter (Ø9.85 for an M10 thread) while the sketch that made the cylinder keeps the nominal size (Ø10). A SolidCraft cosmetic thread cannot make that change, so the history writes it as an offset-face feature that sets the cylinder to the stored size, followed by the cosmetic thread; the sketch and its extrude or revolve keep their history and the rebuilt body is checked against the stored one. Only a face within 3 % of the nominal radius counts, along the axis of a sketch circle of the nominal size (an extruded cylinder) or of a sketch line parallel to the axis at the nominal radius, in a sketch that holds the axis (a revolved one).
 
 Modeled threads retain their original helical geometry and stop the editable history.
 The Degraded loss `history/modeled-thread-retained` keeps the source designation when
@@ -644,6 +648,34 @@ existing profile-plane move (#1121) and all writer checks. No refusal is removed
 
 SolidCraft 0.52.0 saves design format 75 and drawing format 12. It opens earlier
 designs; Dutchman keeps its format 23 representation and existing writer checks.
+
+Symmetric and two-sided extrude drafts require SolidCraft 0.52 or newer.
+Symmetric distance is total thickness; two-sided drafts remain independent.
+Older targets keep the original geometry and report that draft on a symmetric
+or two-sided extrude is not supported yet. Same-side drafted extents and inner
+wires tapering like the outer wire remain unsupported.
+
+Selected loops containing splines support even-odd nesting, including multiple holes,
+spline outer boundaries, mixed curves and islands. Dutchman uses nesting-only Bézier
+subdivision with a control-hull chord-error bound. Boundaries closer than the combined
+error bounds remain ambiguous; the exact editable sketch geometry is preserved.
+
+A `to_shape` extrude end that resolves to one face uses the same SolidCraft To Object
+pick and replay checks as a `to_face` end. A historical body or face set can also be
+reduced to one planar target face: the selected profile's sampled vertices and edge points
+must all first meet that same bounded face along the sweep direction, at a consistent
+distance. Samples use their resolved source sketch frame, including its origin and
+rotation. This reuses the existing profile sampler and face-position/direction tolerances.
+The input face must be found on replay, and the resulting body must positively match the
+source feature checkpoint or final body before the reduction is kept. Missing evidence or
+an inconclusive replay keeps the original geometry.
+
+Stepped targets whose profile rays end on multiple faces keep a named stop: SolidCraft has no extent for this yet (tangency-labs/solidcraft#24404).
+The one-sided reduction currently requires resolved historical planar target boundaries, a sampled
+planar sketch profile, no draft, and a profile-plane start (optionally offset). Native or
+unresolved selections remain named stops. CADIR's current shape termination has no offset
+or flip fields; face offsets continue to use `to_face`, and sweep reversal follows the
+source's explicit extrude direction.
 
 On SolidCraft 0.52 or newer, planar extrude start and end face selections can use
 circular boundaries or mixed line and circular boundaries. Dutchman evaluates the

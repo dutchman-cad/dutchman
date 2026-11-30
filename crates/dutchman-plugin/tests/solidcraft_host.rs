@@ -177,7 +177,16 @@ fn solidcraft_accepts_the_package_and_registers_one_file_first_importer() {
     extensions.sort();
     assert_eq!(
         extensions,
-        ["f3d", "f3z", "fcstd", "iam", "ipt", "sldasm", "sldprt"]
+        [
+            "f3d",
+            "f3z",
+            "fcstd",
+            "iam",
+            "ipt",
+            "onshape-bundle",
+            "sldasm",
+            "sldprt"
+        ]
     );
     // The manifest's file-first request reached SolidCraft's entry.
     let installed = listed["plugins"][0]["manifest"]["runtime"]["entries"][0].clone();

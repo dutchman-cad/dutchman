@@ -21,7 +21,12 @@ name: Release builds
 #
 # The `plan` job enables the full builds for explicit CI dispatches, candidate and
 # stable tags, and manual runs. PRs run only ci.yml fast checks; dispatch ci.yml on a PR branch
-# to exercise the full queue matrix; add release-builds=true for packaging. These release builds restore and save no Rust cache.
+# to exercise the full queue matrix; add release-builds=true for packaging.
+#
+# Each compile job restores the release Rust cache main's nightly saves for its target
+# (nightly.yml, shared-key release-<target>), so a candidate starts with its dependencies
+# built. These builds only restore it and never save: what a tag writes can't reach main's
+# cache. Workspace crates are not in the cache, so Dutchman itself is always compiled here.
 # A newer candidate tag cancels the candidate build in progress.
 
 on:
@@ -60,7 +65,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  DUTCHMAN_RELEASE_BUILD: "1"
 
 jobs:
   # No macOS dependencies: a missing hosted runner must not affect the queue's required result.
@@ -132,8 +136,9 @@ jobs:
               {"os":"windows-latest","target":"x86_64-pc-windows-msvc","jobs":4}]') }}
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container || '' }}
-    # Release builds are uncached. rc.1 measured 176 minutes on Windows (release build, then the
-    # installer and the release updater tests) and 140 on arm64 Linux, close to the old 180 cap.
+    # Uncached, rc.1 measured 176 minutes on Windows (release build, then the installer and the
+    # release updater tests) and 140 on arm64 Linux, close to the old 180 cap. The cap stays for
+    # a run that finds no cache (a new toolchain before the next nightly, or an evicted cache).
     timeout-minutes: 300
     env:
       CARGO_BUILD_JOBS: ${{ matrix.jobs }}
@@ -149,7 +154,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      # Restore only: main's nightly saves this cache (see the note at the top).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ matrix.target }}
+          save-if: false
       - name: Build archive programs
+        env:
+          DUTCHMAN_RELEASE_BUILD: "1"
         shell: bash
         run: |
           packages=(-p dutchman -p dutchman-gui)
@@ -253,7 +265,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      # Restore only: main's nightly saves this cache (see the note at the top).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ matrix.target }}
+          save-if: false
       - name: Build archive programs
+        env:
+          DUTCHMAN_RELEASE_BUILD: "1"
         run: cargo build --release --locked -p dutchman -p dutchman-gui --target ${{ matrix.target }}
       - name: Package
         run: |

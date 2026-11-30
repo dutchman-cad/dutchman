@@ -423,9 +423,13 @@ pub const WINDOW_OLDEST: [u64; 3] = [0, 43, 0];
 /// Writer capabilities whose output depends on the target release.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum VersionGate {
+    /// Independent drafts on symmetric and two-sided extrudes.
+    MultiSideTaper,
     /// Rigid moves of resolved earlier bodies. This feature-specific gate does not
     /// count towards an installed release's general history notice.
     MoveBody,
+    /// Planar face translation and rotation with a replay proof.
+    TransformFace,
     /// Linked Insert Design with cached bodies and a source file.
     LinkedDesign,
     /// Thin walls verified against the current SolidCraft document format.
@@ -478,7 +482,9 @@ pub enum VersionGate {
 impl VersionGate {
     fn minimum(self) -> SolidCraftVersion {
         match self {
+            Self::MultiSideTaper => SolidCraftVersion::V0_52_0,
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
+            Self::TransformFace => SolidCraftVersion::V0_52_0,
             Self::MoveBody => SolidCraftVersion::V0_45_0,
             Self::LinkedDesign => SolidCraftVersion::V0_44_0,
             Self::ThinExtrude => SolidCraftVersion::V0_44_0,
@@ -569,6 +575,8 @@ pub fn solidcraft_minor(line: &str) -> Option<String> {
 pub struct SolidCraftVersion([u64; 3]);
 
 impl SolidCraftVersion {
+    /// First release with Transform Face and with symmetric and independent two-sided extrusion tapers.
+    pub const V0_52_0: Self = Self([0, 52, 0]);
     /// Release used to prove circular planar extrude face selections.
     pub const V0_52_0: Self = Self([0, 52, 0]);
 
@@ -4653,9 +4661,19 @@ mod version_tests {
     }
 
     #[test]
+    fn transform_face_starts_at_052() {
+        for target in ["0.18.2", "0.51.2"] {
+            assert!(!VersionGate::TransformFace.supported(target.parse().unwrap()));
+        }
+        assert!(VersionGate::TransformFace.supported("0.52.0".parse().unwrap()));
+    }
+
+    #[test]
     fn target_052_keeps_051_2_writer_capabilities() {
         let target: SolidCraftVersion = "0.52.0".parse().unwrap();
         let previous: SolidCraftVersion = "0.51.2".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(!VersionGate::MultiSideTaper.supported(previous));
         for gate in [
             VersionGate::EntryRecessTip,
             VersionGate::ConePrimitive,

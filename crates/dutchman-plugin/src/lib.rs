@@ -133,6 +133,7 @@ pub fn convert(
             | Format::SolidWorksPart
             | Format::SolidWorksAssembly
             | Format::FreeCadDocument
+            | Format::OnshapeBundle
     ) {
         return Err(Error::NotSupportedYet { format });
     }
