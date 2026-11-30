@@ -443,6 +443,12 @@ pub fn pick(kind: Pick, messages: Sender<Message>, ctx: egui::Context) {
                     .await
                     .into_iter()
                     .collect(),
+                Pick::Models(_) => dialog
+                    .set_title(crate::i18n::board_text("Choose a 3D models folder"))
+                    .pick_folder()
+                    .await
+                    .into_iter()
+                    .collect(),
                 Pick::Project => dialog
                     .set_title("Choose the project folder for assemblies' part files")
                     .pick_folder()
@@ -502,6 +508,7 @@ pub enum Pick {
     Output,
     /// The project folder an assembly's part files are searched in.
     Project,
+    Models(Option<usize>),
     /// The `solidcraft-cli` that checks histories.
     SolidCraftCli,
     /// A folder to search for the part files the result row at this index is missing.

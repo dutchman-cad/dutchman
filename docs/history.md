@@ -654,3 +654,8 @@ Symmetric distance is total thickness; two-sided drafts remain independent.
 Older targets keep the original geometry and report that draft on a symmetric
 or two-sided extrude is not supported yet. Same-side drafted extents and inner
 wires tapering like the outer wire remain unsupported.
+
+Selected loops containing splines support even-odd nesting, including multiple holes,
+spline outer boundaries, mixed curves and islands. Dutchman uses nesting-only Bézier
+subdivision with a control-hull chord-error bound. Boundaries closer than the combined
+error bounds remain ambiguous; the exact editable sketch geometry is preserved.

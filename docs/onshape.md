@@ -33,6 +33,11 @@ Onshape installation is used by this reader.
 dutchman convert bracket.onshape-bundle bracket.sc
 ```
 
+The [SolidCraft plugin](solidcraft-plugin.md) opens the same bundle with **File > Open**, with
+the same reader and the same report. It stays offline too: the plugin asks for no network
+access, and making a bundle (`dutchman onshape fetch` or the app) still happens outside
+SolidCraft.
+
 The ZIP follows `dutchman.onshape-bundle/1`: `manifest.json`,
 `partstudios/<eid>/features.json`, `bodydetails/index.json` and the required
 `bodydetails/<i>.json` responses, plus `export.step` when the Part Studio has bodies.
@@ -348,7 +353,7 @@ My account > Developer > API keys > Create new API key. Name it `dutchman` (any 
 and **Application can read your documents**. Leave write, delete, purchase and share unticked.
 Paste the access key and the secret key (the secret is masked), and choose
 **Test connection**, then **Save**. Save switches the dialog to
-**Paste your Onshape Part Studio link** and focuses its link field. Paste your link and choose
+**Paste your Onshape document link (Part Studio or assembly)** and focuses its link field. Paste your link and choose
 **Open** to fetch and convert it. If the clipboard already contains an Onshape link,
 Dutchman fills it in for you; otherwise the field is empty with a faint URL hint.
 An output folder already selected for local files is reused; otherwise Dutchman asks
@@ -602,3 +607,42 @@ printed, logged, or added to a bundle. Known credential/account fields and respo
 echoing either key are refused. Raw document metadata containing owners or account
 information is not cached or bundled. Bundles and caches contain private design
 names, identifiers, and geometry; review them before sharing.
+
+### Save the captured STEP
+
+On a desktop result card, choose **Save STEP** beside **Show bundle** to save the
+selected Part Studio's captured final shape. The save dialog starts beside the bundle
+with the same name and a `.step` extension, and asks before replacing an existing file.
+Saving is atomic and uses no API calls. For a sketch-only Part Studio the button is
+disabled with a plain explanation: sketch-only Part Studios have no solid shape;
+assemblies need the optional STEP fetch.
+By default an assembly bundle has no single captured assembly STEP attachment.
+
+In **Connect Onshape**, enable **Also fetch an assembly STEP for assembly links (uses 2 to 22
+more API calls, depending on how long Onshape takes)** to capture an assembly’s placed parts in
+a single STEP. The checkbox starts off and is remembered in GUI settings. **Open** starts
+fetching immediately; the option only applies when the fetched document is an assembly.
+
+Submission, polling and download consume the yearly allowance; slow translations need
+additional polls. The STEP is kept beside the bundle, remains available through
+**Save STEP**, and is not converted. An optional STEP failure does not prevent bundle
+conversion. CLI uses `--assembly-step`; MCP uses `assembly_step: true`.
+
+With assembly STEP enabled, the bundle also holds the opaque `assembly.step`
+attachment; it is not passed to the converter as a separate input.
+
+The desktop retains fetched bundles beside converted output and also keeps their
+captured Part Studio or assembly STEP. Existing STEP files are preserved; use
+**Save STEP** to choose another path or confirm replacement. CLI/MCP have no
+keep-source option; their Part Studio fetch behavior is unchanged (the STEP remains
+in the bundle unless saved by the desktop).
+
+A fresh assembly STEP export adds 2–22 API calls: one submission, zero to 20
+status polls, and one download. The final workspace consistency check also runs
+without this option, so it is not an additional call. Cached exports need fewer
+calls; HTTP retries can spend additional calls within the configured budget.
+
+When a bundle carries a captured STEP, the desktop uses it automatically for
+local matching-STEP checks. The result card hides **Add matching STEP** and the
+report panel omits the request for a STEP export. Sketch-only bundles keep those
+prompts. This uses the existing attachment without contacting Onshape.

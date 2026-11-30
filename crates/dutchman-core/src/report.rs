@@ -266,6 +266,8 @@ pub struct Report {
     /// Bodies mode used by the electronics module; absent when unsupported or not a board.
     pub board_bodies: Option<String>,
     pub board_summary: Option<String>,
+    /// Validated, bounded electronics module model provenance.
+    pub board_model_details: Option<serde_json::Map<String, serde_json::Value>>,
     pub board_mask: Option<String>,
     pub board_variant: Option<String>,
     pub board_variants: Vec<String>,
@@ -948,6 +950,9 @@ impl Report {
         for checks in other.verification_checks {
             self.record_verification_checks(checks);
         }
+        if other.board_model_details.is_some() {
+            self.board_model_details = other.board_model_details.clone();
+        }
         if other.board_summary.is_some() {
             self.board_summary = other.board_summary.clone();
         }
@@ -989,6 +994,9 @@ impl Report {
         }
         for checks in other.verification_checks {
             self.record_verification_checks(checks);
+        }
+        if other.board_model_details.is_some() {
+            self.board_model_details = other.board_model_details.clone();
         }
         if other.board_summary.is_some() {
             self.board_summary = other.board_summary.clone();

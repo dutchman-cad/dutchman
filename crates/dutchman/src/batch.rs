@@ -194,6 +194,7 @@ pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
             job.search.project.clone_from(&options.project);
         }
         job.search.also.clone_from(&options.search);
+        job.search.models_dir.clone_from(&options.models_dir);
         job.search.threads = options.threads;
         job.search.part_positions = options.effective_part_positions();
     }
@@ -489,7 +490,7 @@ pub fn text(report: &Value, verbose: bool) -> String {
         }
         if let Some(meaning) = report::unverified_history(result, true) {
             out.push_str("           ");
-            out.push_str(meaning);
+            out.push_str(&meaning);
             out.push('\n');
         }
         let losses = report::listed_losses(result, verbose);
@@ -587,7 +588,15 @@ pub fn full_log(report: &Value) -> String {
 
 /// One file's line of the text reports: what it became, or why it failed.
 pub fn line(result: &Value) -> String {
-    let base = line_of(result);
+    let mut base = line_of(result);
+    if result.get("ok").and_then(Value::as_bool) == Some(true)
+        && crate::present::is_board_report(result)
+    {
+        if let Some(models) = crate::present::board_model_text(result) {
+            base.push('\n');
+            base.push_str(&models);
+        }
+    }
     match result.pointer("/output/note").and_then(Value::as_str) {
         Some(note) => format!("{base}\n           {note}"),
         None => base,
@@ -731,8 +740,35 @@ fn plan_with_limit(
     let mut skipped = BTreeMap::new();
     let mut skipped_revisions = Vec::new();
     let mut outputs = BTreeSet::new();
+    // A native file passed by name keeps the same-stem STEP export beside it as its fallback,
+    // as it would when found in a folder; that export is not converted a second time.
+    let mut fallbacks: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut claimed = BTreeSet::new();
+    for input in inputs {
+        if !input.is_file()
+            || is_lock_file(input)
+            || is_step(input)
+            || extension_of(input) == "zip"
+            || Format::from_path(input).is_none()
+        {
+            continue;
+        }
+        if let Some(step) = sibling_step(input) {
+            claimed.insert(step.canonicalize().unwrap_or_else(|_| step.clone()));
+            fallbacks.insert(
+                input.with_extension("").to_string_lossy().to_lowercase(),
+                step,
+            );
+        }
+    }
     for input in inputs {
         if input.is_file() && is_lock_file(input) {
+            continue;
+        }
+        if input.is_file()
+            && is_step(input)
+            && claimed.contains(&input.canonicalize().unwrap_or_else(|_| input.clone()))
+        {
             continue;
         }
         let mut found = Vec::new();
@@ -800,7 +836,6 @@ fn plan_with_limit(
             .filter(|(path, _)| !is_step(path))
             .map(|(path, _)| path.with_extension("").to_string_lossy().to_lowercase())
             .collect();
-        let mut fallbacks = BTreeMap::new();
         found.retain(|(path, _)| {
             let key = path.with_extension("").to_string_lossy().to_lowercase();
             if is_step(path) && natives.contains(&key) {
@@ -860,6 +895,7 @@ fn plan_with_limit(
                     board_bodies: Default::default(),
                     board_mask: Default::default(),
                     board_variant: None,
+                    models_dir: None,
                 },
             });
         }
@@ -979,6 +1015,34 @@ fn retain_roots(jobs: &mut Vec<Job>, edges: &BTreeMap<PathBuf, Vec<PathBuf>>) ->
 fn is_lock_file(path: &Path) -> bool {
     path.file_name()
         .is_some_and(|name| name.to_string_lossy().starts_with("~$"))
+}
+
+/// The same-stem STEP export beside `native`, whatever the case of its extension.
+/// With both `.step` and `.stp` present, the first by name is used.
+fn sibling_step(native: &Path) -> Option<PathBuf> {
+    let stem = native.file_stem()?.to_string_lossy().to_lowercase();
+    let folder = match native.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder,
+        _ => Path::new("."),
+    };
+    let mut steps: Vec<PathBuf> = std::fs::read_dir(folder)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            is_step(path)
+                && path.is_file()
+                && path
+                    .file_stem()
+                    .is_some_and(|name| name.to_string_lossy().to_lowercase() == stem)
+        })
+        .collect();
+    steps.sort();
+    let step = steps.into_iter().next()?;
+    Some(match native.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => step,
+        _ => PathBuf::from(step.file_name()?),
+    })
 }
 
 fn is_step(path: &Path) -> bool {
@@ -2576,6 +2640,74 @@ mod tests {
             .as_str()
             .unwrap()
             .ends_with("cube.sc"));
+    }
+
+    #[test]
+    fn files_by_name_keep_their_same_stem_step_as_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "hole-1.SLDPRT",
+            "hole-1.STEP",
+            "main.SLDASM",
+            "main.STP",
+            "lone.SLDPRT",
+        ] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        let inputs = [
+            dir.path().join("hole-1.SLDPRT"),
+            dir.path().join("main.SLDASM"),
+            dir.path().join("lone.SLDPRT"),
+        ];
+        let planned = plan(&inputs, &dir.path().join("out"));
+        assert_eq!(planned.jobs.len(), 3, "{:?}", planned.problems);
+        let fallback = |name: &str| {
+            planned
+                .jobs
+                .iter()
+                .find(|job| job.input.file_name().unwrap() == name)
+                .unwrap()
+                .fallback
+                .clone()
+        };
+        assert_eq!(
+            fallback("hole-1.SLDPRT"),
+            Some(dir.path().join("hole-1.STEP"))
+        );
+        assert_eq!(fallback("main.SLDASM"), Some(dir.path().join("main.STP")));
+        assert_eq!(fallback("lone.SLDPRT"), None);
+        assert!(
+            summary(&planned.jobs).contains("2 STEP files"),
+            "{}",
+            summary(&planned.jobs)
+        );
+    }
+
+    #[test]
+    fn a_step_passed_with_its_native_is_not_converted_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("hole-1.SLDPRT"), b"x").unwrap();
+        std::fs::write(dir.path().join("hole-1.STEP"), b"x").unwrap();
+        let inputs = [
+            dir.path().join("hole-1.STEP"),
+            dir.path().join("hole-1.SLDPRT"),
+        ];
+        let planned = plan(&inputs, &dir.path().join("out"));
+        assert_eq!(planned.jobs.len(), 1);
+        assert!(planned.jobs[0].fallback.is_some());
+        let alone = plan(&inputs[..1], &dir.path().join("out"));
+        assert_eq!(alone.jobs.len(), 1);
+        assert!(alone.jobs[0].fallback.is_none());
+    }
+
+    #[test]
+    fn folder_finds_uppercase_step_beside_native() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("hole-1.SLDPRT"), b"x").unwrap();
+        std::fs::write(dir.path().join("hole-1.STEP"), b"x").unwrap();
+        let planned = plan(&[dir.path().to_path_buf()], &dir.path().join("out"));
+        assert_eq!(planned.jobs.len(), 1);
+        assert!(planned.jobs[0].fallback.is_some());
     }
 
     #[test]

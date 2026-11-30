@@ -227,7 +227,7 @@ fn option_properties() -> Map<String, Value> {
         "part_positions": {"type": "string", "enum": ["smart", "last-shown", "first-placed"], "default": "smart", "description": "Part positions: Smart, As last shown in the original program, or As first placed."},
         "board_mask": {"type": "string", "enum": ["conformal", "flat"], "default": "conformal"},
         "board_variant": {"type": "string", "description": "Named board variant"},
-        "board_bodies": {"type": "string", "enum": ["standard", "file"], "default": "standard", "description": "Circuit board part bodies: realistic standard packages or bodies as drawn in the file. Real STEP models are preserved."},
+        "board_bodies": {"type": "string", "enum": ["standard", "file"], "default": "file", "description": "Circuit board models: file (default) keeps the board models and fills missing models per part with standard stand-ins; standard selects Dutchman packages."},
         "copper": {"type": "string", "enum": ["outer", "all"], "default": "outer", "description": "Circuit boards: copper layers to read. Outer is the top and bottom faces; all adds each inner copper layer (needs an electronics module that supports it, else the outer layers are read and the report says so)."},
         "stored_placements": {"type": "boolean", "default": false, "description": "Place parts where they were first placed, ignoring later moves"},
         "no_memory_check": {"type": "boolean", "default": false, "description": "Run and check history even when estimated peak memory exceeds available memory; also disables Standard's history budget and history-check skipping."},
@@ -294,10 +294,12 @@ fn onshape_fetch(args: &Map<String, Value>) -> Result<Value, String> {
                 "version",
                 "max_calls",
                 "bearer_token_file",
+                "assembly_step",
             ],
         )
         .map_err(|_| {
-            "Use only document_url, out, version, max_calls, and bearer_token_file".to_owned()
+            "Use only document_url, out, version, max_calls, assembly_step, and bearer_token_file"
+                .to_owned()
         })?;
         let document_url = args
             .get("document_url")
@@ -320,6 +322,11 @@ fn onshape_fetch(args: &Map<String, Value>) -> Result<Value, String> {
             ),
         };
         Ok(crate::onshape::FetchOptions {
+            assembly_step: match args.get("assembly_step") {
+                None => false,
+                Some(Value::Bool(v)) => *v,
+                _ => return Err("assembly_step must be a boolean".into()),
+            },
             document_url: document_url.into(),
             out: text("out")?.map(std::path::PathBuf::from),
             version: text("version")?,
@@ -333,7 +340,7 @@ fn onshape_fetch(args: &Map<String, Value>) -> Result<Value, String> {
         Ok(options) => crate::onshape::run(&options),
         Err(_) => crate::json::onshape_fetch(&Err(crate::onshape::Error::new(
             crate::onshape::ErrorKind::Url,
-            "Use document_url (string), optional out, version, and bearer_token_file (strings), and max_calls (whole number from 0 to 4294967295). No other arguments are accepted.",
+            "Use document_url (string), optional out, version, and bearer_token_file (strings), max_calls (whole number from 0 to 4294967295), and assembly_step (boolean). No other arguments are accepted.",
         ))),
     })
 }
@@ -433,10 +440,13 @@ fn tools() -> Value {
                 "document_url": {"type": "string", "description": "HTTPS document link on cad.onshape.com or <company>.onshape.com; Enterprise links use that company’s API keys."}, "out": {"type": "string", "description": "Bundle file path. An existing file is replaced only after a successful fetch."},
                 "version": {"type": "string", "description": "Immutable Onshape version ID overriding the URL."},
                 "bearer_token_file": {"type": "string", "description": "Private local token file path. Alternatively set DUTCHMAN_ONSHAPE_BEARER_TOKEN in the server environment. Never pass a token value."},
+                "assembly_step": {"type": "boolean", "default": false, "description": "Also capture an assembly STEP; 2 to 22 more API calls, depending on how long Onshape takes. Failure leaves bundle conversion available."},
                 "max_calls": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Optional hard ceiling on real Onshape API calls (cached replies cost none), and the go-ahead to spend up to it. Omitted, the tool estimates first and, if the fetch is above 50 calls, stops before fetching with error code onshape/approval and estimated_calls; ask the user (Onshape Free plans allow 2,500 calls a year), then call again with max_calls set. The tool never asks anyone itself."}
             }, "required": ["document_url"], "additionalProperties": false},
             "outputSchema": {"type": "object", "properties": {
                 "schema": {"const": "dutchman.onshape-fetch/1"}, "ok": {"type": "boolean"},
+                "assembly_step": {"type": ["string", "null"], "description": "Written assembly STEP sidecar, when available."},
+                "assembly_step_note": {"type": ["string", "null"], "description": "Non-fatal optional assembly STEP export or save note."},
                 "calls": {"type": "integer", "minimum": 0}, "cache_hits": {"type": "integer", "minimum": 0},
                 "output": {"type": "string"}, "microversion": {"type": "string"},
                 "estimated_calls": {"type": "integer", "minimum": 0, "description": "With error onshape/approval: the calls the fetch is estimated to need, including the calls already made to list the document."},
@@ -674,7 +684,7 @@ const OPTIONS: [&str; 25] = [
     "search",
 ];
 
-/// The `board_bodies` argument: `standard` (default) or `file`.
+/// The `board_bodies` argument: `file` (default) or `standard`.
 fn board_bodies(arguments: &Arguments) -> Result<dutchman_core::BoardBodies, String> {
     match arguments.get("board_bodies") {
         None | Some(Value::Null) => Ok(Default::default()),
@@ -721,6 +731,7 @@ fn part_search(arguments: &Arguments) -> Result<PartSearch, String> {
             Some(Value::String(value)) => value.parse()?,
             Some(_) => return Err("board_mask must be conformal or flat".to_owned()),
         },
+        models_dir: None,
         board_variant: arguments
             .get("board_variant")
             .map(|v| {
@@ -749,7 +760,7 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         None | Some(Value::Null) => None,
         Some(Value::String(version)) => Some(version.parse()?),
         Some(_) => {
-            return Err("solidcraft_version must be a version string such as 0.25.1".to_owned())
+            return Err("solidcraft_version must be a version string such as 0.25.1".to_owned());
         }
     };
     let threads = match arguments.get("threads") {
@@ -763,7 +774,7 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         None | Some(Value::Null) => dutchman_core::PartPositions::Smart,
         Some(Value::String(value)) => value.parse()?,
         Some(_) => {
-            return Err("part_positions must be smart, last-shown, or first-placed".to_owned())
+            return Err("part_positions must be smart, last-shown, or first-placed".to_owned());
         }
     };
     if flag(arguments, "stored_placements", false)?
@@ -828,8 +839,10 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         search: search.also,
         copper: search.copper,
         board_bodies: search.board_bodies,
+        board_bodies_explicit: false,
         board_mask: search.board_mask,
         board_variant: search.board_variant.clone(),
+        models_dir: search.models_dir.clone(),
         part: None,
     })
 }
@@ -974,7 +987,7 @@ fn convert_all(arguments: &Arguments) -> Result<Value, String> {
             key: optional("report_key")?.map(|key| crate::resolve_file(key, options.replace)),
         }),
         None if arguments.contains_key("report_salt") || arguments.contains_key("report_key") => {
-            return Err("report_salt and report_key need report_anon".to_owned())
+            return Err("report_salt and report_key need report_anon".to_owned());
         }
         None => None,
     };
