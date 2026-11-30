@@ -164,7 +164,8 @@ pub fn unverified_history(report: &Value, command_line: bool) -> Option<String> 
         .pointer("/verification/status")
         .and_then(Value::as_str);
     let unchecked = match report.get("mode").and_then(Value::as_str) {
-        Some("history") => matches!(status, None | Some("unverified")),
+        // An assembly whose parts were not all checked reports a partial verification.
+        Some("history") => matches!(status, None | Some("unverified" | "partial")),
         Some("partial_history") => matches!(status, Some("unverified" | "partial")),
         _ => false,
     };
