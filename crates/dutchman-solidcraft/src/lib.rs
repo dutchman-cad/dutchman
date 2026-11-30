@@ -472,7 +472,13 @@ impl SolidCraftWriter {
             return self.convertible(&flat);
         }
         match &model.assembly {
-            Some(assembly) if any_part(assembly) || assembly.placements.is_empty() => Ok(()),
+            Some(assembly)
+                if any_part(assembly)
+                    || assembly.placements.is_empty()
+                    || geometry_free_assembly(model) =>
+            {
+                Ok(())
+            }
             Some(_) => {
                 Err("none of the assembly's parts has geometry SolidCraft can import".to_owned())
             }
@@ -1758,6 +1764,17 @@ fn any_part(assembly: &dutchman_core::Assembly) -> bool {
         Some(sub) => any_part(sub),
         None => step::restatable(part).is_ok(),
     })
+}
+
+/// A placement-only design may deliberately retain unavailable linked components.
+fn geometry_free_assembly(model: &Model) -> bool {
+    model.ir.geometry.bodies.is_empty()
+        && model.assembly.as_ref().is_some_and(|assembly| {
+            assembly.parts.iter().all(|part| {
+                part.ir.geometry.bodies.is_empty()
+                    && (part.assembly.is_none() || geometry_free_assembly(part))
+            })
+        })
 }
 
 /// What the report says when an assembly is written as one part by [`flattened_assembly`].

@@ -3369,3 +3369,32 @@ fn an_unwritable_sibling_keeps_the_written_bodys_appearance() {
         }
     }
 }
+
+#[test]
+fn a_geometry_free_assembly_keeps_its_empty_occurrences() {
+    let mut model = placed_twice();
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    for home in ["geometry", "model"] {
+        for arena in wire[home].as_object_mut().unwrap().values_mut() {
+            if arena.is_array() {
+                *arena = json!([]);
+            }
+        }
+    }
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    model.assembly.as_mut().unwrap().parts[0].ir = model.ir.clone();
+    SolidCraftWriter::new().convertible(&model).unwrap();
+    let (bytes, report) = written(&model);
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut text = String::new();
+    archive
+        .by_name("document.json")
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    let document: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(document["occurrences"].as_array().unwrap().len(), 2);
+    assert!(document["features"].as_array().unwrap().is_empty());
+    let completeness = report.completeness().unwrap();
+    assert_eq!(completeness.placed_empty, 2);
+}
