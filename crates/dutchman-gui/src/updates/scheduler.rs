@@ -175,7 +175,9 @@ impl Scheduler {
         {
             if let Some(policy) = working.silent.get("policy") {
                 if let Some(offer) = working.offers.remove("fusion") {
-                    if let Some(offer) = super::sources::fusion::apply_policy(offer, policy) {
+                    if let Some(offer) =
+                        super::sources::fusion::apply_policy(offer, policy, &self.context)
+                    {
                         working.offers.insert("fusion".into(), offer);
                     }
                 }
