@@ -23303,3 +23303,94 @@ fn drafted_same_side_spans_keep_their_refusal_on_052() {
     let (_, report) = convert(&model, &writer);
     assert!(history_line(&report).contains("draft on a symmetric or two-sided extrude"));
 }
+
+fn translated_whole_cylinder_faces_require_a_matching_replay_and_052() {
+    let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < "0.52.0".parse().unwrap()
+    {
+        return;
+    }
+    // Synthetic circular extrusion, with its wall recorded in the input topology.
+    // Final geometry verification is off: this test exercises the selection proof.
+    let model = face_move(
+        json!({"kind":"translate", "direction":{"x":1.0,"y":0.0,"z":0.0},"distance":1.0}),
+    );
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["model"]["sketch_entities"] = json!([circle(1, [0.0, 0.0], 3.0)]);
+    wire["model"]["sketches"][0]["profiles"] =
+        json!([[{"entity":"f3d:model:sketch-entity#1","reversed":false}]]);
+    let wall = "test:face:historical-face#target";
+    let mut rows: Vec<Value> = [0.0, 10.0]
+        .into_iter()
+        .enumerate()
+        .map(|(i, z)| {
+            json!({"edge":format!("ring{i}"),"faces":[wall],"supports":[],
+            "start":{"x":3.0,"y":0.0,"z":z},"end":{"x":3.0,"y":0.0,"z":z},
+            "interior":{"x":-3.0,"y":0.0,"z":z},"tangent":{"x":0.0,"y":1.0,"z":0.0}})
+        })
+        .collect();
+    rows.push(json!({"edge":"seam","faces":[wall],"supports":[],
+        "start":{"x":3.0,"y":0.0,"z":0.0},"end":{"x":3.0,"y":0.0,"z":10.0},
+        "interior":{"x":3.0,"y":0.0,"z":5.0},"tangent":{"x":0.0,"y":0.0,"z":1.0}}));
+    wire["model"]["feature_input_topologies"][0]["edges"] = json!(["ring0", "ring1", "seam"]);
+    wire["model"]["feature_input_topologies"][0]["faces"] = json!([wall]);
+    wire["model"]["feature_input_topologies"][0]["edge_geometry"] = json!(rows);
+    for (target, replay, mismatch, seam, expected) in [
+        ("0.52.0", true, false, true, true),
+        ("0.52.0", true, false, false, true),
+        ("0.52.0", false, false, false, false),
+        ("0.52.0", true, true, false, false),
+        ("0.51.2", true, false, false, false),
+    ] {
+        let mut input = wire.clone();
+        if !seam {
+            input["model"]["feature_input_topologies"][0]["edges"] = json!(["ring0", "ring1"]);
+            input["model"]["feature_input_topologies"][0]["edge_geometry"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|edge| edge["edge"] != "seam");
+        }
+        if mismatch {
+            for row in input["model"]["feature_input_topologies"][0]["edge_geometry"]
+                .as_array_mut()
+                .unwrap()
+            {
+                for key in ["start", "end", "interior"] {
+                    row[key]["x"] = json!(row[key]["x"].as_f64().unwrap() * 2.0);
+                }
+            }
+        }
+        let model = Model {
+            ir: cadmpeg_ir::CadIr::from_json(&input.to_string()).unwrap(),
+            ..model.clone()
+        };
+        let writer = SolidCraftWriter::new()
+            .target_version(Some(target.parse().unwrap()))
+            .verification(Verification::Off)
+            .replay(if replay {
+                Verification::With(cli.clone())
+            } else {
+                Verification::Off
+            });
+        let (document, report) = convert(&model, &writer);
+        assert_eq!(
+            document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["type"] == "transform_face"),
+            expected,
+            "target={target} replay={replay} mismatch={mismatch}: {report:?}"
+        );
+        if expected {
+            let (bytes, _) = written_with(&model, &writer);
+            let measured = volumes(&cli, &bytes);
+            assert_eq!(measured.len(), 1);
+            assert!(
+                (measured[0] - 90.0 * std::f64::consts::PI).abs() < 1e-5,
+                "{measured:?}"
+            );
+        }
+    }
+}

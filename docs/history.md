@@ -47,11 +47,11 @@ history, with no flattened-history warning.
     use interior candidates with clearance from both outer boundaries and holes, accounting
     for the exact curves beyond their sampled chords. Older targets keep the previous
     point-only representation. SolidCraft 0.52 or newer also supports translation and rotation
-    of one planar face as Transform Face, when cadmpeg resolves the direction and distance
+    of one planar or whole cylindrical face as Transform Face, when cadmpeg resolves the direction and distance
     or the axis, pivot and angle. Its complete boundary must match exactly one face on the
     replayed input body. This needs `solidcraft-cli`. Older targets keep the existing motion
-    refusal. Non-planar faces, multiple transformed faces and native selections retain their
-    original motion refusal and stop the history there;
+    refusal. Other curved faces, partial cylinders, multiple transformed faces and native selections
+    retain their original motion refusal and stop the history there;
   - constant-radius fillets and equal-setback chamfers, on edges proven on SolidCraft's own
     replay of the history before them (so they need `solidcraft-cli`); a Fusion fillet with a
     tangency weight of exactly 1 maps as a circular fillet.

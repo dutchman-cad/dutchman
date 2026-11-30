@@ -287,7 +287,28 @@ pub(super) fn planar_points(
     points_on(feature, value, ctx, true)
 }
 
-/// Queue a complete-boundary replay proof for a single planar face edit.
+/// Preserve the planar pick, or pick one whole periodic cylinder. A full cylinder's
+/// two rims prove its carrier without an artificial parameter seam in the source.
+pub(super) fn transform_points(
+    feature: &Value,
+    value: &Value,
+    ctx: &Context,
+) -> Result<Vec<V3>, String> {
+    if let Ok(points) = planar_points(feature, value, ctx) {
+        return Ok(points);
+    }
+    let faces = boundaries(feature, value, ctx)?;
+    let [face] = faces.as_slice() else {
+        return Err("transforming several faces is not supported yet".into());
+    };
+    let cylinder = cylinder_carrier(face, false)?;
+    if !cylinder.curved.iter().all(|c| c.3) {
+        return Err("transforming part of a cylinder is not supported yet".into());
+    }
+    Ok(vec![cylinder_pick(cylinder)?])
+}
+
+/// Queue a complete-boundary replay proof for a single planar or whole cylindrical face edit.
 pub(super) fn transform_proof(
     feature: &Value,
     value: &Value,
@@ -298,7 +319,24 @@ pub(super) fn transform_proof(
     let [face] = faces.as_mut_slice() else {
         return Err("transforming several faces is not supported yet".into());
     };
-    let (origin, normal) = plane(std::slice::from_ref(face), &samples(face))?;
+    let (origin, normal, cylindrical) = match plane(std::slice::from_ref(face), &samples(face)) {
+        Ok((origin, normal)) => (origin, normal, false),
+        Err(_) => {
+            let cylinder = cylinder_carrier(face, false)?;
+            if !cylinder.curved.iter().all(|c| c.3) {
+                return Err("transforming part of a cylinder is not supported yet".into());
+            }
+            let center = cylinder.origin;
+            let axis = cylinder.axis;
+            let area = std::f64::consts::TAU * cylinder.radius * (cylinder.high - cylinder.low);
+            let origin = cylinder_pick(cylinder)?;
+            let delta = sub(origin, center);
+            let normal = unit(sub(delta, scale(axis, dot(delta, axis))))
+                .ok_or("its cylindrical face has no radial direction")?;
+            face.area = area;
+            (origin, normal, true)
+        }
+    };
     let helper = if normal[0].abs() < 0.9 {
         [1.0, 0.0, 0.0]
     } else {
@@ -306,7 +344,9 @@ pub(super) fn transform_proof(
     };
     let x = unit(cross(helper, normal)).ok_or("its face has no plane")?;
     let y = cross(normal, x);
-    face.area = area(face, origin, x, y)?;
+    if !cylindrical {
+        face.area = area(face, origin, x, y)?;
+    }
     ctx.blends.push(
         EntryFace {
             point: origin,
@@ -321,7 +361,7 @@ pub(super) fn transform_proof(
                 y,
                 faces,
                 entry: None,
-                cylindrical_terminal: false,
+                cylindrical_terminal: cylindrical,
                 transform_refusal: Some(refusal),
             },
         }
