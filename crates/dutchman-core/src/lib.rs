@@ -165,9 +165,9 @@ impl Model {
             ),
             _ => {
                 return format!(
-                "Appearance binding {} is left out: its target has no placed component geometry",
-                binding.id
-            )
+                    "Appearance binding {} is left out: its target has no placed component geometry",
+                    binding.id
+                );
             }
         };
         let reason = if exists {
@@ -279,6 +279,7 @@ pub fn assembly_references(
                 search.board_bodies,
                 search.board_mask,
                 search.board_variant.as_deref(),
+                search.models_dir.as_deref(),
             )
         };
         let Ok(model) = decode(Format::FusionArchive, input, &mut Report::default()) else {
@@ -313,6 +314,7 @@ pub fn assembly_references(
         search.board_bodies,
         search.board_mask,
         search.board_variant.as_deref(),
+        search.models_dir.as_deref(),
     )?;
     let value = assembly::products::occurrences(&model.ir.model).map_err(Error::Assembly)?;
     let finder = locate::Finder::new(search);
@@ -448,6 +450,7 @@ pub fn read_with_progress(
                 search.board_bodies,
                 search.board_mask,
                 search.board_variant.as_deref(),
+                search.models_dir.as_deref(),
             )?;
             source_version::record(report, path, input, &model.ir.native);
             // The codec owns Fusion archive members; do not count the whole archive as one.
@@ -750,6 +753,7 @@ fn decode_file(
     bodies: module::BoardBodies,
     mask: module::BoardMask,
     variant: Option<&str>,
+    models_dir: Option<&Path>,
 ) -> Result<Model, Error> {
     if !format.can_convert() {
         return Err(Error::NotSupportedYet { format });
@@ -768,13 +772,14 @@ fn decode_file(
             report,
         )
         .ok_or(Error::NotSupportedYet { format })?;
-        let model = module::read_board_with(
+        let model = module::read_board_models_with(
             &program,
             input,
             copper,
             bodies,
             mask,
             variant,
+            models_dir,
             &Default::default(),
             report,
         )?;
@@ -1309,6 +1314,42 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn missing_links_beside_root_bodies_alone_are_still_counted() {
+        // The design keeps its own bodies at the root and places only linked components it
+        // doesn't contain: no local component makes an assembly. All identities are synthetic.
+        let mut model = read(
+            Format::FusionArchive,
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/generated_unit_cube.f3d"),
+            &mut Report::default(),
+        )
+        .unwrap();
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        wire["model"]["product_definitions"] = json!([]);
+        wire["model"]["occurrences"] = json!([1, 2, 3].map(|key| json!({
+            "id": format!("synthetic:assembly:occurrence#{key}"), "ordinal": key,
+            "name": format!("Linked {key}"), "parent": {"kind": "root"},
+            "prototype": format!("synthetic:assembly:occurrence#{key}/unresolved"),
+            "transform": [[1,0,0,0],[0,1,0,0],[0,0,1,0]], "scale": [1,1,1]
+        })));
+        model.ir = crate::test_products::read(&wire);
+        let mut report = Report::default();
+        local_components(&mut model, 1, PartPositions::LastShown, &mut report);
+        assert!(model.assembly.is_none());
+        let (count, why) = report.missing_links().unwrap();
+        assert_eq!(count, 3);
+        assert!(why.starts_with("3 inserted components come from other Fusion designs"));
+        report.set_outcome(Outcome {
+            mode: Mode::History,
+            check: Check::Verified,
+            features: Vec::new(),
+        });
+        assert!(matches!(
+            report.outcome().unwrap().check,
+            Check::Unverified(_)
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -1403,6 +1444,7 @@ mod missing_links_tests {
                 module::CopperLayers::Outer,
                 module::BoardBodies::Standard,
                 module::BoardMask::default(),
+                None,
                 None,
             )
             .unwrap();

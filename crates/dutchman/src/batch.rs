@@ -194,6 +194,7 @@ pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
             job.search.project.clone_from(&options.project);
         }
         job.search.also.clone_from(&options.search);
+        job.search.models_dir.clone_from(&options.models_dir);
         job.search.threads = options.threads;
         job.search.part_positions = options.effective_part_positions();
     }
@@ -489,7 +490,7 @@ pub fn text(report: &Value, verbose: bool) -> String {
         }
         if let Some(meaning) = report::unverified_history(result, true) {
             out.push_str("           ");
-            out.push_str(meaning);
+            out.push_str(&meaning);
             out.push('\n');
         }
         let losses = report::listed_losses(result, verbose);
@@ -587,7 +588,15 @@ pub fn full_log(report: &Value) -> String {
 
 /// One file's line of the text reports: what it became, or why it failed.
 pub fn line(result: &Value) -> String {
-    let base = line_of(result);
+    let mut base = line_of(result);
+    if result.get("ok").and_then(Value::as_bool) == Some(true)
+        && crate::present::is_board_report(result)
+    {
+        if let Some(models) = crate::present::board_model_text(result) {
+            base.push('\n');
+            base.push_str(&models);
+        }
+    }
     match result.pointer("/output/note").and_then(Value::as_str) {
         Some(note) => format!("{base}\n           {note}"),
         None => base,
@@ -666,7 +675,16 @@ fn line_of(result: &Value) -> String {
         } else {
             written.to_owned()
         };
-        if let Some(message) = report::unplaced_message(result) {
+        // Designs missing from the file are the larger cause: say so first.
+        let message = [
+            report::missing_links_message(result),
+            report::unplaced_message(result),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        if !message.is_empty() {
+            let message = message.join(" ");
             format!("incomplete {input} -> {output} ({written}). {message}")
         } else {
             format!("converted  {input} -> {output} ({written})")
@@ -877,6 +895,7 @@ fn plan_with_limit(
                     board_bodies: Default::default(),
                     board_mask: Default::default(),
                     board_variant: None,
+                    models_dir: None,
                 },
             });
         }
@@ -1666,21 +1685,27 @@ fn convert_options_job_with_progress(
     options: &ConvertOptions,
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Value {
-    let mut result = match make_folder(job) {
-        Some(failure) => failure,
-        None => crate::convert_options_with_progress(
-            &job.input,
-            &job.output,
-            options,
-            job.replace,
-            &job.search,
-            on_progress,
-        ),
-    };
-    note_numbered(job, &mut result);
-    with_fallback(job, result, |fallback| {
-        convert_options_job_with_progress(fallback, options, on_progress)
-    })
+    crate::telemetry::conversion(
+        &job.input,
+        crate::telemetry::entry(&job.input, options),
+        || {
+            let mut result = match make_folder(job) {
+                Some(failure) => failure,
+                None => crate::convert_options_with_progress(
+                    &job.input,
+                    &job.output,
+                    options,
+                    job.replace,
+                    &job.search,
+                    on_progress,
+                ),
+            };
+            note_numbered(job, &mut result);
+            with_fallback(job, result, |fallback| {
+                convert_options_job_with_progress(fallback, options, on_progress)
+            })
+        },
+    )
 }
 
 fn with_fallback(job: &Job, result: Value, convert: impl FnOnce(&Job) -> Value) -> Value {
@@ -1764,26 +1789,39 @@ fn convert_isolated_job_with_stop(
     stop: Option<worker::StopSignal<'_>>,
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Value {
-    let started = Instant::now();
-    let mut report = make_folder(job).unwrap_or_else(|| {
-        worker::convert_isolated_with_stop(program, job, options, limits, stop, on_progress)
-    });
-    report::conversion_choices(&mut report, &job.input, options);
-    note_numbered(job, &mut report);
-    if let Some(fields) = report.as_object_mut() {
-        fields.insert(
-            "elapsed_ms".into(),
-            json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
-        );
-    }
-    // Stop applies to the whole job, including its optional STEP recovery. Starting that
-    // recovery now would restart work the user has cancelled.
-    if stop.is_some_and(worker::StopSignal::requested) {
-        return report;
-    }
-    with_fallback(job, report, |fallback| {
-        convert_isolated_job_with_stop(program, fallback, options, limits, stop, on_progress)
-    })
+    crate::telemetry::conversion(
+        &job.input,
+        crate::telemetry::entry(&job.input, options),
+        || {
+            let started = Instant::now();
+            let mut report = make_folder(job).unwrap_or_else(|| {
+                worker::convert_isolated_with_stop(program, job, options, limits, stop, on_progress)
+            });
+            report::conversion_choices(&mut report, &job.input, options);
+            note_numbered(job, &mut report);
+            if let Some(fields) = report.as_object_mut() {
+                fields.insert(
+                    "elapsed_ms".into(),
+                    json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
+                );
+            }
+            // Stop applies to the whole job, including its optional STEP recovery. Starting that
+            // recovery now would restart work the user has cancelled.
+            if stop.is_some_and(worker::StopSignal::requested) {
+                return report;
+            }
+            with_fallback(job, report, |fallback| {
+                convert_isolated_job_with_stop(
+                    program,
+                    fallback,
+                    options,
+                    limits,
+                    stop,
+                    on_progress,
+                )
+            })
+        },
+    )
 }
 
 /// Makes the folder `job`'s design goes in; a failure report when it cannot be made.

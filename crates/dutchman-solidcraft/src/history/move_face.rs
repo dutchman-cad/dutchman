@@ -6,7 +6,7 @@
 //! Its offset is a distance along the outward normal, which is the motion CADIR calls an offset.
 //! For current targets, the unique earlier named body in this part scopes the pick so an
 //! overlapping local face in another part cannot capture it. Ambiguous ownership is refused.
-//! SolidCraft 0.52 adds translation and rotation of one proven planar face.
+//! SolidCraft 0.52 adds translation and rotation of one proven planar or whole cylindrical face.
 
 use std::collections::BTreeSet;
 
@@ -45,6 +45,10 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
     };
     let selection = definition.get("faces").ok_or("its faces are not given")?;
     let points = match selection.get("kind").and_then(Value::as_str) {
+        Some("historical") if affine => {
+            let value = selection.get("value").unwrap_or(&Value::Null);
+            face_profile::transform_points(feature, value, ctx)?
+        }
         Some("historical") => face_profile::planar_points(
             feature,
             selection.get("value").unwrap_or(&Value::Null),
