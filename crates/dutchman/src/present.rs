@@ -1732,26 +1732,32 @@ pub fn board_model_text(report: &Value) -> Option<String> {
 /// Format the board card using translated message templates.
 pub fn board_model_text_with(report: &Value, tr: &dyn Fn(&str) -> String) -> Option<String> {
     let sources = report.get("board_model_sources")?.as_object()?;
+    let count = |key| sources.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let board_file = count("embedded").checked_add(count("file"))?;
     let mut groups = Vec::new();
-    for (key, words) in [
-        ("kicad", "parts used KiCad's own models"),
-        ("project", "from your project"),
-        ("embedded", "from the board file"),
-        ("file", "from the board file"),
-        ("user", "from your models folder"),
-        ("board", "drawn from the board"),
+    let mut total = 0u64;
+    for (n, words) in [
+        (count("kicad"), "from KiCad's own library"),
+        (count("project"), "from your project"),
+        (board_file, "from the board file"),
+        (count("user"), "from your models folder"),
+        (count("board"), "drawn from the board"),
     ] {
-        let n = sources.get(key).and_then(Value::as_u64).unwrap_or(0);
         if n > 0 {
-            let words = if key == "kicad" && n == 1 {
-                "part used KiCad's own models"
-            } else {
-                words
-            };
+            total = total.checked_add(n)?;
             groups.push(format!("{n} {}", tr(words)));
         }
     }
-    let mut text = groups.join(", ");
+    let mut text = if total > 0 {
+        let subject = if total == 1 {
+            "part has a 3D model"
+        } else {
+            "parts have 3D models"
+        };
+        format!("{total} {}: {}.", tr(subject), groups.join(", "))
+    } else {
+        String::new()
+    };
     let rows = report.get("board_missing_models").and_then(Value::as_array);
     for (key, fallback, singular, plural, detail) in [
         (
@@ -1838,6 +1844,20 @@ pub fn board_models_need_folder(report: &Value) -> bool {
 mod board_models_tests {
     use super::*;
     #[test]
+    fn model_source_summary_has_a_subject_for_every_mix() {
+        for (sources, expected) in [
+            (serde_json::json!({"project":2,"embedded":1,"user":1}), "4 parts have 3D models: 2 from your project, 1 from the board file, 1 from your models folder."),
+            (serde_json::json!({"kicad":2}), "2 parts have 3D models: 2 from KiCad's own library."),
+            (serde_json::json!({"kicad":2,"project":2,"embedded":1,"file":1,"user":1,"standard":3,"missing":4}), "7 parts have 3D models: 2 from KiCad's own library, 2 from your project, 2 from the board file, 1 from your models folder."),
+            (serde_json::json!({"project":1}), "1 part has a 3D model: 1 from your project."),
+        ] {
+            let report = serde_json::json!({"board_model_sources":sources});
+            let card = board_model_text(&report).unwrap();
+            assert_eq!(card.lines().next().unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn supplied_module_card() {
         let value: Value = serde_json::from_str(include_str!(
             "../../dutchman-core/tests/fixtures/electronics-0.1.4.json"
@@ -1846,13 +1866,14 @@ mod board_models_tests {
         let report = serde_json::json!({"board_model_sources":value["model_sources"],"board_missing_models":value["missing_models"],"kicad_install_found":value["kicad_install_found"]});
         assert_eq!(
             board_model_text(&report).unwrap(),
-            "7 parts used KiCad's own models"
+            "7 parts have 3D models: 7 from KiCad's own library."
         );
         let mut cli = report.clone();
         cli["ok"] = serde_json::json!(true);
         cli["input"] = serde_json::json!({"format":"module_board","path":"board.kicad_pcb"});
         cli["output"] = serde_json::json!({"path":"board.solidcraft"});
-        assert!(crate::batch::line(&cli).contains("7 parts used KiCad's own models"));
+        assert!(crate::batch::line(&cli)
+            .contains("7 parts have 3D models: 7 from KiCad's own library."));
         assert!(!board_models_need_folder(&report));
         let value: Value = serde_json::from_str(include_str!(
             "../../dutchman-core/tests/fixtures/electronics-0.1.4-missing.json"
@@ -1916,7 +1937,9 @@ mod board_models_tests {
         assert!(board_model_text(&serde_json::json!({})).is_none());
         let report = serde_json::json!({"board_model_sources":{"kicad":2,"project":1,"standard":1,"missing":1},"board_missing_models":[{"designator":"U1","footprint":"QFN","link":"${KIPRJMOD}/3dmodels/Generic.3dshapes/chip.step","fallback":"standard"}],"kicad_install_found":false});
         let text = board_model_text(&report).unwrap();
-        assert!(text.starts_with("2 parts used KiCad's own models, 1 from your project"));
+        assert!(text.starts_with(
+            "3 parts have 3D models: 2 from KiCad's own library, 1 from your project."
+        ));
         assert!(text.contains("    U1 (QFN): stand-in body; KiCad model not found at ${KIPRJMOD}/3dmodels/Generic.3dshapes/chip.step"));
         assert!(!text.contains(BOARD_MODELS_HELP));
         assert!(text.contains("1 part uses a stand-in body because its 3D model wasn't found"));
@@ -1941,7 +1964,7 @@ mod board_models_tests {
         let chosen = serde_json::json!({"board_model_sources":{"user":7,"standard":0,"missing":0},"kicad_install_found":false});
         assert_eq!(
             board_model_text(&chosen).unwrap(),
-            "7 from your models folder"
+            "7 parts have 3D models: 7 from your models folder."
         );
         assert!(!board_models_need_folder(&chosen));
     }

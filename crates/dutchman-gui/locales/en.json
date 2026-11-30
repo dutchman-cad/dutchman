@@ -56,8 +56,7 @@
   "board_models.folder": "3D models folder",
   "board_models.choose": "Choose a 3D models folder…",
   "board_models.file_help": "From file keeps the board’s models; only missing models get stand-in bodies.",
-  "board_models.kicad": "parts used KiCad's own models",
-  "board_models.kicad_one": "part used KiCad's own models",
+  "board_models.kicad": "from KiCad's own library",
   "board_models.project": "from your project",
   "board_models.embedded": "from the board file",
   "board_models.user": "from your models folder",
@@ -113,5 +112,7 @@
   "module_update.updated": "Updated to {version}.",
   "module_update.failed": "The module update failed.",
   "board_models.left_out_one": "part was left out because its 3D model wasn't found",
-  "board_models.left_out_many": "parts were left out because their 3D models weren't found"
+  "board_models.left_out_many": "parts were left out because their 3D models weren't found",
+  "board_models.models_one": "part has a 3D model",
+  "board_models.models_many": "parts have 3D models"
 }

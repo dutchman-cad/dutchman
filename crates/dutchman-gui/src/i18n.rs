@@ -57,7 +57,8 @@ texts! {
     BoardChoose => "board_models.choose",
     BoardFileHelp => "board_models.file_help",
     BoardKicad => "board_models.kicad",
-    BoardKicadOne => "board_models.kicad_one",
+    BoardModelsOne => "board_models.models_one",
+    BoardModelsMany => "board_models.models_many",
     BoardProject => "board_models.project",
     BoardEmbedded => "board_models.embedded",
     BoardUser => "board_models.user",
@@ -330,7 +331,8 @@ fn board_text_in(locale: Locale, source: &str) -> String {
         Text::BoardChoose,
         Text::BoardFileHelp,
         Text::BoardKicad,
-        Text::BoardKicadOne,
+        Text::BoardModelsOne,
+        Text::BoardModelsMany,
         Text::BoardProject,
         Text::BoardEmbedded,
         Text::BoardUser,
@@ -364,6 +366,19 @@ mod tests {
     /// Each language other than English, with its translations and its pending file.
     fn translations() -> Vec<(Locale, &'static str, &'static str)> {
         vec![(Locale::De, DE, DE_PENDING)]
+    }
+
+    #[test]
+    fn german_model_source_summary_has_a_subject_for_every_mix() {
+        for (sources, expected) in [
+            (serde_json::json!({"project":2,"embedded":1,"user":1}), "4 Bauteile haben 3D-Modelle: 2 aus Ihrem Projekt, 1 aus der Platinendatei, 1 aus Ihrem Modellordner."),
+            (serde_json::json!({"kicad":2}), "2 Bauteile haben 3D-Modelle: 2 aus KiCads eigener Bibliothek."),
+            (serde_json::json!({"kicad":2,"project":2,"file":1,"user":1}), "6 Bauteile haben 3D-Modelle: 2 aus KiCads eigener Bibliothek, 2 aus Ihrem Projekt, 1 aus der Platinendatei, 1 aus Ihrem Modellordner."),
+            (serde_json::json!({"user":1}), "1 Bauteil hat ein 3D-Modell: 1 aus Ihrem Modellordner."),
+        ] {
+            let report = serde_json::json!({"board_model_sources":sources});
+            assert_eq!(dutchman::present::board_model_text_with(&report, &|source| board_text_in(Locale::De, source)).unwrap(), expected);
+        }
     }
 
     #[test]

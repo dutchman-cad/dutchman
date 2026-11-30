@@ -12,12 +12,8 @@
     "text": "Aus Datei behält die Modelle der Platine bei; nur fehlende Modelle erhalten Ersatzkörper."
   },
   "board_models.kicad": {
-    "source": "parts used KiCad's own models",
-    "text": "Bauteile verwenden KiCads eigene Modelle"
-  },
-  "board_models.kicad_one": {
-    "source": "part used KiCad's own models",
-    "text": "Bauteil verwendet KiCads eigene Modelle"
+    "source": "from KiCad's own library",
+    "text": "aus KiCads eigener Bibliothek"
   },
   "board_models.project": {
     "source": "from your project",
@@ -90,5 +86,13 @@
   "board_models.left_out_many": {
     "source": "parts were left out because their 3D models weren't found",
     "text": "Bauteile wurden weggelassen, weil ihre 3D-Modelle nicht gefunden wurden"
+  },
+  "board_models.models_one": {
+    "source": "part has a 3D model",
+    "text": "Bauteil hat ein 3D-Modell"
+  },
+  "board_models.models_many": {
+    "source": "parts have 3D models",
+    "text": "Bauteile haben 3D-Modelle"
   }
 }
