@@ -1411,31 +1411,41 @@ pub(crate) fn run_scheduled(
             (self.0)();
         }
     }
+    #[cfg(any(test, feature = "test-support"))]
+    let settings = crate::features::Settings::load();
     let run = |job: &Job, index: usize| {
         let started = Instant::now();
         // A panic in one file's conversion is that file's failure, with its message, and the
         // batch carries on.
-        let mut report =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| convert(job, index)))
-                .unwrap_or_else(|payload| {
-                    let said = payload
-                        .downcast_ref::<&str>()
-                        .map(|s| (*s).to_owned())
-                        .or_else(|| payload.downcast_ref::<String>().cloned())
-                        .unwrap_or_else(|| "no message".to_owned());
-                    let mut failed = report::failure(
-                        report::CONVERT,
-                        report::input(&job.input),
-                        &format!(
+        let mut report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                crate::features::with_test_settings(settings, || convert(job, index))
+            }
+            #[cfg(not(any(test, feature = "test-support")))]
+            {
+                convert(job, index)
+            }
+        }))
+        .unwrap_or_else(|payload| {
+            let said = payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "no message".to_owned());
+            let mut failed = report::failure(
+                report::CONVERT,
+                report::input(&job.input),
+                &format!(
                     "the converter stopped unexpectedly (a bug in Dutchman: it panicked: {said})"
                 ),
-                    );
-                    if let Some(error) = failed.get_mut("error").and_then(Value::as_object_mut) {
-                        error.insert("kind".into(), json!("panic"));
-                        error.insert("code".into(), json!("panic"));
-                    }
-                    failed
-                });
+            );
+            if let Some(error) = failed.get_mut("error").and_then(Value::as_object_mut) {
+                error.insert("kind".into(), json!("panic"));
+                error.insert("code".into(), json!("panic"));
+            }
+            failed
+        });
         report::ensure_reason(&mut report);
         if let Some(fields) = report.as_object_mut() {
             let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -1748,6 +1758,28 @@ fn make_folder(job: &Job) -> Option<Value> {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheduled_conversions_inherit_scoped_rollout_settings() {
+        for sync in [false, true] {
+            crate::features::with_test_settings(crate::features::Settings { sync }, || {
+                run_with(
+                    &[named_job("synthetic.f3d")],
+                    1,
+                    &AtomicBool::new(false),
+                    |_, _| {
+                        assert_eq!(crate::features::Settings::load().sync, sync);
+                        serde_json::json!({"ok": true})
+                    },
+                    |event| {
+                        if let Event::Finished(_, report) = event {
+                            assert_eq!(report["ok"], true);
+                        }
+                    },
+                );
+            });
+        }
+    }
 
     fn named_job(name: &str) -> Job {
         Job {

@@ -2287,3 +2287,6 @@ Electronics modules may add `board_model_sources`, an object with all eight unsi
 Circuit board bodies now default to `file`: preserve the board’s own models and use stand-ins only where models cannot be found. Restore the previous behavior with **Part bodies: Standard** or `--board-bodies standard` (MCP: `board_bodies: "standard"`). Cards list stand-ins with their reference, footprint and expected model path.
 
 A module’s `missing_models[].fallback: null` is accepted as an absent fallback and omitted from `board_missing_models`. Other fallback values must be `"standard"`.
+
+Onshape fetch errors use `onshape/host-mismatch` when API keys belong to a different
+host from the link. The message names both hosts and `calls` is zero.

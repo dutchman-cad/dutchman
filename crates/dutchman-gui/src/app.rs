@@ -21,6 +21,80 @@ use crate::worker::{self, Message, Pick, Run};
 
 pub use dutchman::present::Progress as Status;
 
+/// Finds the installed helper beside the app, in the macOS sibling bundle, or on PATH.
+pub fn sync_helper_installed(app: &std::path::Path, search: Option<&std::ffi::OsStr>) -> bool {
+    sync_helper_program(app, search).is_some()
+}
+
+/// Resolves the same installed program used by the switch and activation.
+pub fn sync_helper_program(app: &Path, search: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let name = if cfg!(windows) {
+        "dutchman-sync.exe"
+    } else {
+        "dutchman-sync"
+    };
+    let mut candidates = Vec::new();
+    if let Some(dir) = app.parent() {
+        candidates.push(dir.join(name));
+        candidates.push(dir.join("../../../Dutchman Sync.app/Contents/MacOS/DutchmanSync"));
+    }
+    if let Some(paths) = search {
+        candidates.extend(std::env::split_paths(paths).map(|dir| dir.join(name)));
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+/// Launches through the helper's single-instance entry point.
+fn activate_sync(
+    app: &Path,
+    search: Option<&std::ffi::OsStr>,
+    spawn: impl FnOnce(&Path, &[&str]) -> Result<(), String>,
+) -> Result<(), String> {
+    let program =
+        sync_helper_program(app, search).ok_or("the installed helper could not be found")?;
+    spawn(&program, &["--background"])
+}
+
+fn launch_sync() -> Result<(), String> {
+    let app = std::env::current_exe().map_err(|e| e.to_string())?;
+    activate_sync(
+        &app,
+        std::env::var_os("PATH").as_deref(),
+        |program, args| {
+            std::process::Command::new(program)
+                .args(args)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        },
+    )
+}
+
+/// The "Changed since last convert" list of the output folder.
+#[derive(Default)]
+struct SyncList {
+    shared: Option<dutchman::sync_state::State>,
+    /// The folder the list is about.
+    folder: Option<PathBuf>,
+    /// Its designs that have a link record.
+    entries: Vec<dutchman::sync::Entry>,
+    /// A look at the folder is running.
+    checking: bool,
+    /// A look is wanted as soon as nothing else is running.
+    wanted: bool,
+    /// Whether the folder is kept up to date, as the state file says.
+    keep: bool,
+}
+
+impl SyncList {
+    fn observe_shared(&mut self, state: dutchman::sync_state::State) {
+        if self.shared.as_ref() != Some(&state) {
+            self.shared = Some(state);
+            self.wanted = true;
+        }
+    }
+}
+
 /// One file of a run.
 pub struct Row {
     pub input: PathBuf,
@@ -125,6 +199,10 @@ struct PrivateAttachment {
 
 /// Dutchman Convert's window.
 pub struct App {
+    sync: SyncList,
+    keep_switch: bool,
+    sync_launch: fn() -> Result<(), String>,
+    sync_state_path: Option<PathBuf>,
     board_mask_capability: Option<bool>,
     consent: crate::report_consent::Consent,
     /// The row whose file the DM step sends privately, and the saved bundle to send instead of
@@ -645,7 +723,51 @@ impl App {
                 .is_some_and(|storage| storage.get_string("window").is_none())
                 .then_some(FIT_FRAMES),
             page_scrolls: false,
+            sync: SyncList::default(),
+            keep_switch: dutchman::features::Settings::load().sync
+                && std::env::current_exe().ok().is_some_and(|app| {
+                    sync_helper_installed(&app, std::env::var_os("PATH").as_deref())
+                }),
+            sync_state_path: {
+                #[cfg(any(test, feature = "test-support"))]
+                {
+                    None
+                }
+                #[cfg(not(any(test, feature = "test-support")))]
+                {
+                    dutchman::features::Settings::load()
+                        .sync
+                        .then(|| dutchman::sync_state::default_path().ok())
+                        .flatten()
+                }
+            },
+            sync_launch: launch_sync,
         }
+    }
+
+    /// Current folder switch value, for headless UI checks.
+    pub fn keep_up_to_date(&self) -> bool {
+        self.sync.keep
+    }
+
+    /// Hides the switch for an installation without the helper.
+    pub fn hide_keep_switch_for_test(&mut self) {
+        self.keep_switch = false;
+    }
+
+    /// Keeps UI tests independent of shared settings saved by other windows.
+    #[doc(hidden)]
+    pub fn ignore_shared_settings_for_test(&mut self) {
+        self.sync_state_path = None;
+    }
+
+    /// Shows the "Keep this folder up to date" switch, writing to `state_file`.
+    #[cfg(feature = "test-support")]
+    pub fn show_keep_switch_for_test(&mut self, state_file: PathBuf) {
+        self.keep_switch = true;
+        self.sync_launch = || Ok(());
+        self.sync_state_path = Some(state_file);
+        self.sync.folder = None;
     }
 
     /// Replaces the system's file manager, so a test sees what would be shown.
@@ -756,6 +878,13 @@ impl App {
     #[doc(hidden)]
     pub fn preview_onshape(&mut self, user: Option<&str>) {
         self.onshape.preview(user);
+    }
+
+    /// Shows Enterprise link and API key states without using saved credentials.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn preview_onshape_enterprise(&mut self, link: Option<&str>, company: &str) {
+        self.onshape.preview_enterprise(link, company);
     }
 
     /// Points "Export from Fusion" at a test home and offers it on any system (UI tests and
@@ -2080,7 +2209,20 @@ impl App {
                         }
                     }
                 }
+                Message::SyncUpdateAll(entries) => {
+                    self.sync.checking = false;
+                    self.reconvert_entries(entries, ctx);
+                }
+                Message::SyncScanned { folder, entries } => {
+                    self.sync.checking = false;
+                    if dutchman::features::Settings::load().sync
+                        && self.sync.folder.as_ref() == Some(&folder)
+                    {
+                        self.sync.entries = entries;
+                    }
+                }
                 Message::Done => {
+                    self.sync.wanted = true;
                     self.run = None;
                     self.batch_report_key = None;
                     self.batch_report_finished = self.inputs.iter().any(|path| path.is_dir())
@@ -2297,6 +2439,7 @@ impl App {
         self.updater.tick(ctx);
         self.report_policy.tick(ctx, self.updater.automatic());
         self.receive(ctx);
+        self.sync_tick(ctx);
         if self.diagnosis.as_mut().is_some_and(|wizard| wizard.ui(ctx)) {
             self.diagnosis = None;
         }
@@ -2479,6 +2622,7 @@ impl App {
                 self.inputs_panel(ui);
                 ui.add_space(theme::SPACE_4);
                 self.output_panel(ui, ctx);
+                self.sync_panel(ui, ctx);
                 if !self.rows.is_empty() {
                     ui.add_space(theme::SPACE_8);
                     self.results(ui, view, false);
@@ -2502,17 +2646,32 @@ impl App {
         // One scroll area for the whole left column: Designs, Output folder, then the report
         // panel, each at its natural height, so no card is squeezed or clipped.
         ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
-            ScrollArea::vertical()
+            let sync_enabled = dutchman::features::Settings::load().sync;
+            if sync_enabled {
+                // Expanded folder controls must remain above the footer.
+                ui.set_clip_rect(ui.clip_rect().intersect(left));
+            }
+            let scroll = ScrollArea::vertical()
                 .id_salt("main-left")
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    self.inputs_panel(ui);
-                    ui.add_space(theme::SPACE_2);
-                    self.output_panel(ui, ctx);
-                    ui.add_space(theme::SPACE_8);
-                    self.report_panel(ui, view);
+                .auto_shrink([false, false]);
+            let scroll = if sync_enabled {
+                scroll.max_height(left.height())
+            } else {
+                scroll
+            };
+            scroll.show(ui, |ui| {
+                self.inputs_panel(ui);
+                ui.add_space(theme::SPACE_2);
+                self.output_panel(ui, ctx);
+                self.sync_panel(ui, ctx);
+                ui.add_space(if sync_enabled {
+                    theme::SPACE_4
+                } else {
+                    theme::SPACE_8
                 });
+                self.report_panel(ui, view);
+            });
         });
         ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
             self.unfinished_notice(ui);
@@ -3643,6 +3802,356 @@ impl App {
         panel(ui, &p, false, |ui| {
             ui.add_enabled_ui(!self.running(), |ui| self.options_ui(ui, &p));
         });
+    }
+
+    /// Looks at the output folder when it changed or a look was asked for, and nothing else is
+    /// running.
+    fn sync_tick(&mut self, ctx: &egui::Context) {
+        if !dutchman::features::Settings::load().sync {
+            return;
+        }
+        if self.out_dir != self.sync.folder {
+            self.sync.folder.clone_from(&self.out_dir);
+            self.sync.entries.clear();
+            self.sync.wanted = true;
+        }
+        // Schedule a frame even while idle so helper Quit is reflected within a second.
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        if let Some(path) = &self.sync_state_path {
+            let state = dutchman::sync_state::read_from(path);
+            self.sync.keep = self
+                .out_dir
+                .as_ref()
+                .is_some_and(|dir| state.is_enabled(dir));
+            self.sync.observe_shared(state);
+        }
+        if !self.sync.wanted || self.running() || self.sync.checking {
+            return;
+        }
+        self.sync.wanted = false;
+        if let Some(folder) = self.sync.folder.clone() {
+            self.sync.checking = true;
+            worker::scan_sync(folder, self.sender.clone(), ctx.clone());
+        }
+    }
+
+    /// Converts the designs whose source changed again, as a run: a card for each.
+    fn reconvert_changed(&mut self, ctx: &egui::Context) {
+        if !dutchman::features::Settings::load().sync
+            || self.updater.blocks_conversions()
+            || self.running()
+        {
+            return;
+        }
+        let changed: Vec<_> = self
+            .sync
+            .entries
+            .iter()
+            .filter(|entry| entry.status == dutchman::sync::ScanStatus::Changed)
+            .cloned()
+            .collect();
+        self.reconvert_entries(changed, ctx);
+    }
+
+    fn reconvert_entries(&mut self, changed: Vec<dutchman::sync::Entry>, ctx: &egui::Context) {
+        if !dutchman::features::Settings::load().sync
+            || self.updater.blocks_conversions()
+            || self.running()
+        {
+            return;
+        }
+        if changed.is_empty() {
+            return;
+        }
+        self.refresh_blocked_checker();
+        self.notice = None;
+        self.diagnostic_path = None;
+        self.diagnostic_stopped = false;
+        self.row_logs.clear();
+        self.ai_prompts.clear();
+        self.report_row = None;
+        self.report_done = None;
+        self.private_send = None;
+        self.consent.card = None;
+        self.rows.clear();
+        self.offset = 0;
+        self.salt = dutchman::anon::Salt::random().ok();
+        self.run = Some(Run::update_changed(
+            changed,
+            &self.options,
+            self.sender.clone(),
+            ctx.clone(),
+        ));
+    }
+
+    /// "Changed since last convert": the designs of the output folder whose source is not what
+    /// it was, looked at only when asked, and "Keep this folder up to date".
+    fn sync_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        use dutchman::sync::ScanStatus as Standing;
+        if !dutchman::features::Settings::load().sync {
+            return;
+        }
+        let folders = self
+            .sync
+            .shared
+            .as_ref()
+            .map(|s| s.folders.clone())
+            .unwrap_or_default();
+        for folder in folders
+            .into_iter()
+            .filter(|f| Some(&f.output) != self.out_dir.as_ref())
+            .collect::<Vec<_>>()
+        {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(display(&folder.output)).clicked() {
+                    self.set_out_dir(folder.output.clone());
+                }
+                let mut enabled = folder.enabled;
+                let mut auto = folder.auto_update;
+                let changed = ui
+                    .checkbox(&mut enabled, "Keep this folder up to date")
+                    .changed()
+                    | ui.checkbox(&mut auto, "Auto-update").changed();
+                ui.label(format!(
+                    "Last checked: {}",
+                    folder.last_checked.as_deref().unwrap_or("Not checked yet")
+                ));
+                if changed {
+                    if let Some(path) = &self.sync_state_path {
+                        if let Err(message) = dutchman::sync_state::update_at(path, |s| {
+                            s.set_enabled(&folder.output, enabled);
+                            if let Some(f) = s.folder_mut(&folder.output) {
+                                f.auto_update = auto;
+                            }
+                        }) {
+                            self.notice = Some(message);
+                        }
+                        if enabled && !folder.enabled {
+                            if let Err(message) = (self.sync_launch)() {
+                                self.notice = Some(message);
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        if self.out_dir.is_none() {
+            return;
+        }
+        let p = *theme::palette(ui);
+        ui.add_space(theme::SPACE_2);
+        if !self.sync.entries.is_empty() {
+            section_label(ui, &p, "Changed since last convert");
+        }
+        let changed = self
+            .sync
+            .entries
+            .iter()
+            .filter(|entry| entry.status == Standing::Changed)
+            .count();
+        let others = self
+            .sync
+            .entries
+            .iter()
+            .filter(|entry| !matches!(entry.status, Standing::Current | Standing::Changed))
+            .count();
+        let running = self.running();
+        let mut refresh = false;
+        let mut reconvert = false;
+        let mut update_all = false;
+
+        let mut keep = self.sync.keep;
+        let mut auto = self
+            .sync
+            .shared
+            .as_ref()
+            .and_then(|s| self.out_dir.as_ref().and_then(|d| s.folder(d)))
+            .is_none_or(|f| f.auto_update);
+        let old_auto = auto;
+        let checked = self
+            .sync
+            .shared
+            .as_ref()
+            .and_then(|s| self.out_dir.as_ref().and_then(|d| s.folder(d)))
+            .and_then(|f| f.last_checked.clone());
+        card(ui, &p, |ui| {
+            let summary = match (changed, others) {
+                _ if self.sync.checking => "Checking…".to_owned(),
+                _ if self.sync.entries.is_empty() => {
+                    "No converted designs in this folder yet.".to_owned()
+                }
+                (0, 0) => "Every design here matches its source.".to_owned(),
+                (changed, 0) => format!("{changed} to convert again."),
+                (0, others) => format!("{others} to look at."),
+                (changed, others) => format!("{changed} to convert again, {others} to look at."),
+            };
+            theme::control_row(ui, |ui| {
+                egui::Sides::new().shrink_left().truncate().show(
+                    ui,
+                    |ui| {
+                        ui.add(egui::Label::new(RichText::new(&summary).color(p.ink)).truncate());
+                    },
+                    |ui| {
+                        if ui
+                            .add_enabled(
+                                !running && !self.sync.checking,
+                                egui::Button::new("Refresh"),
+                            )
+                            .on_hover_text("Look at the sources again")
+                            .clicked()
+                        {
+                            refresh = true;
+                        }
+                        if ui
+                            .add_enabled(
+                                !running && !self.sync.checking && changed > 0,
+                                egui::Button::new("Re-convert changed"),
+                            )
+                            .on_hover_text(
+                                "Convert each changed source again. A design that fails keeps \
+                                 its previous file.",
+                            )
+                            .clicked()
+                        {
+                            reconvert = true;
+                        }
+                    },
+                );
+            });
+            let listed: Vec<_> = self
+                .sync
+                .entries
+                .iter()
+                .filter(|entry| entry.status != Standing::Current)
+                .collect();
+            if !listed.is_empty() {
+                ui.add_space(theme::SPACE_2);
+                ScrollArea::vertical()
+                    .id_salt("sync-list")
+                    .max_height(180.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for entry in listed {
+                            let (word, colour) = match &entry.status {
+                                Standing::Onshape => (dutchman::sync::ONSHAPE_STATUS, p.tide),
+                                Standing::Changed => ("Source changed", p.lantern_text),
+                                Standing::Missing => ("Source missing", p.danger),
+                                _ => ("Cannot check", p.danger),
+                            };
+                            let hover = match &entry.status {
+                                Standing::Unreadable(why) => why.clone(),
+                                _ => display(&entry.source),
+                            };
+                            egui::Sides::new().shrink_left().truncate().show(
+                                ui,
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(file_name(&entry.output))
+                                                .color(p.ink)
+                                                .strong(),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&hover);
+                                    if !entry.program.is_empty() {
+                                        ui.label(RichText::new(&entry.program).color(p.tide));
+                                    }
+                                },
+                                |ui| {
+                                    ui.label(RichText::new(word).color(colour))
+                                        .on_hover_text(&hover);
+                                },
+                            );
+                        }
+                    });
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "Last checked: {}",
+                    checked.as_deref().unwrap_or("Not checked yet")
+                ));
+                ui.checkbox(&mut auto, "Auto-update");
+            });
+            ui.horizontal_wrapped(|ui| {
+                if self.keep_switch {
+                    ui.checkbox(&mut keep, "Keep this folder up to date")
+                        .on_hover_text(
+                            "Dutchman Sync converts a design again when its source is saved.",
+                        );
+                }
+                if ui
+                    .add_enabled(
+                        !running && !self.sync.checking,
+                        egui::Button::new("Update all"),
+                    )
+                    .clicked()
+                {
+                    update_all = true;
+                }
+            });
+        });
+        if refresh {
+            self.sync.wanted = true;
+        }
+        if update_all {
+            let mut folders: Vec<_> = self
+                .sync
+                .shared
+                .as_ref()
+                .map(|s| s.folders.iter().map(|f| f.output.clone()).collect())
+                .unwrap_or_default();
+            if let Some(dir) = &self.out_dir {
+                folders.push(dir.clone());
+            }
+            folders.sort();
+            folders.dedup();
+            self.sync.checking = true;
+            worker::scan_sync_updates(folders, self.sender.clone(), ctx.clone());
+        }
+        if reconvert {
+            self.reconvert_changed(ctx);
+        }
+        if auto != old_auto {
+            if let (Some(path), Some(dir)) = (&self.sync_state_path, &self.out_dir) {
+                if let Err(message) = dutchman::sync_state::update_at(path, |s| {
+                    if s.folder(dir).is_none() {
+                        s.set_enabled(dir, false);
+                    }
+                    if let Some(f) = s.folder_mut(dir) {
+                        f.auto_update = auto;
+                    }
+                }) {
+                    self.notice = Some(message);
+                }
+            }
+        }
+        if keep != self.sync.keep {
+            self.sync.keep = keep;
+            self.remember_keep(keep);
+        }
+    }
+
+    /// Writes the switch to the state file the helper reads.
+    fn remember_keep(&mut self, keep: bool) {
+        if !dutchman::features::Settings::load().sync {
+            return;
+        }
+        let (Some(dir), Some(path)) = (self.out_dir.clone(), self.sync_state_path.clone()) else {
+            return;
+        };
+        if let Err(message) = dutchman::sync_state::update_at(&path, |state| {
+            state.set_enabled(&dir, keep);
+        }) {
+            self.notice = Some(message);
+            return;
+        }
+        if keep {
+            let result = (self.sync_launch)();
+            if let Err(message) = result {
+                self.notice = Some(format!("Cannot start Dutchman Sync: {message}"));
+            }
+        }
     }
 
     fn actions_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, summary: Option<&str>) {
@@ -6952,3 +7461,60 @@ mod tests {
 #[cfg(all(test, feature = "test-support"))]
 #[path = "report_flow_tests.rs"]
 mod report_flow_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod sync_activation_tests {
+    use super::*;
+
+    #[test]
+    fn stopped_helper_uses_discovered_program_and_background_entry_point() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = if cfg!(windows) {
+            "dutchman-sync.exe"
+        } else {
+            "dutchman-sync"
+        };
+        let helper = dir.path().join(name);
+        std::fs::write(&helper, []).unwrap();
+        let app = dir.path().join("dutchman-gui");
+        assert!(sync_helper_installed(&app, None));
+        activate_sync(&app, None, |program, args| {
+            assert_eq!(program, helper);
+            assert_eq!(args, ["--background"]);
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod sync_refresh_tests {
+    use super::*;
+    #[test]
+    fn sync_publication_requests_a_new_scan() {
+        let mut list = SyncList::default();
+        let mut state = dutchman::sync_state::State::default();
+        list.observe_shared(state.clone());
+        list.wanted = false;
+        list.observe_shared(state.clone());
+        assert!(!list.wanted);
+        state.add_folder("/demo/Converted".into(), None);
+        list.observe_shared(state);
+        assert!(list.wanted);
+    }
+}
+
+#[cfg(test)]
+mod sync_settings_tests {
+    #[test]
+    fn rollout_does_not_change_saved_conversion_choices() {
+        let options = dutchman::ConvertOptions::default();
+        let saved = |sync| {
+            dutchman::features::with_test_settings(dutchman::features::Settings { sync }, || {
+                super::saved_choices(&options, false)
+            })
+        };
+        assert_eq!(saved(false), saved(true));
+        assert!(!saved(false).to_string().contains("sync"));
+    }
+}

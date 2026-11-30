@@ -41,7 +41,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum OnshapeCommand {
     /// Connect your Onshape account: asks for your API keys, tests them and saves them.
-    Login,
+    Login {
+        /// Company Onshape host or HTTPS address (Enterprise only).
+        #[arg(long)]
+        host: Option<String>,
+    },
     /// Forget the saved Onshape API keys.
     Logout,
     /// Show whether Onshape is connected, and as whom. Never shows keys.
@@ -599,8 +603,8 @@ fn run_cli() -> ExitCode {
         }
 
         Command::Onshape {
-            command: OnshapeCommand::Login,
-        } => onshape_login(),
+            command: OnshapeCommand::Login { host },
+        } => onshape_login(host.as_deref()),
         Command::Onshape {
             command: OnshapeCommand::Logout,
         } => onshape_logout(),
@@ -2047,7 +2051,7 @@ fn onshape_reason(error: &dutchman::onshape::Error) -> String {
     }
 }
 
-fn onshape_login() -> ExitCode {
+fn onshape_login(host: Option<&str>) -> ExitCode {
     use std::io::{BufRead, Write};
     let mut err = std::io::stderr();
     let _ = writeln!(
@@ -2071,6 +2075,7 @@ fn onshape_login() -> ExitCode {
         &mut dutchman::onshape::NetworkClient::default(),
         access.trim().to_owned(),
         secret.trim().to_owned(),
+        host,
     ) {
         Ok((user, source)) => {
             println!("Connected as {user}. Keys saved in {}.", source.label());
@@ -2107,7 +2112,10 @@ fn onshape_status() -> ExitCode {
     use dutchman::onshape::Connection;
     let store = dutchman::onshape::Store::system();
     match dutchman::onshape::status(&store, &mut dutchman::onshape::NetworkClient::default()) {
-        Ok(Connection::Connected { user, source }) => {
+        Ok(Connection::Connected { user, source, host }) => {
+            if host != dutchman::onshape::DEFAULT_HOST {
+                println!("Onshape host: {host}");
+            }
             println!("Connected as {user} (keys from {}).", source.label());
             ExitCode::SUCCESS
         }
@@ -2115,7 +2123,14 @@ fn onshape_status() -> ExitCode {
             println!("Not connected. Run `dutchman onshape login`.");
             ExitCode::FAILURE
         }
-        Ok(Connection::Unchecked { source, error }) => {
+        Ok(Connection::Unchecked {
+            source,
+            error,
+            host,
+        }) => {
+            if host != dutchman::onshape::DEFAULT_HOST {
+                println!("Onshape host: {host}");
+            }
             println!(
                 "Keys are saved in {}, but Onshape could not confirm them: {}",
                 source.label(),
