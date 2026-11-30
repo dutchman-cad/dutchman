@@ -490,7 +490,7 @@ pub fn text(report: &Value, verbose: bool) -> String {
         }
         if let Some(meaning) = report::unverified_history(result, true) {
             out.push_str("           ");
-            out.push_str(meaning);
+            out.push_str(&meaning);
             out.push('\n');
         }
         let losses = report::listed_losses(result, verbose);

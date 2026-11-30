@@ -85,7 +85,7 @@ pub struct FileView {
     pub assembly: Option<String>,
     pub assembly_causes: Vec<String>,
     /// What "unverified" means, when this file's editable history was not checked.
-    pub unverified_note: Option<&'static str>,
+    pub unverified_note: Option<String>,
     /// Counts of the notes the default view lists.
     pub loss_summary: String,
     pub losses: Vec<LossGroup>,
@@ -1709,11 +1709,13 @@ mod plain_note_tests {
 
     #[test]
     fn an_unchecked_history_carries_the_explanation() {
-        let view = FileView::from_report(&json!({"ok": true, "mode": "history"}));
+        let view = FileView::from_report(&json!({"ok": true, "mode": "history", "verify": false}));
         assert!(view
             .unverified_note
             .unwrap()
             .contains("Check feature history in SolidCraft"));
+        let view = FileView::from_report(&json!({"ok": true, "mode": "history", "verify": true}));
+        assert!(!view.unverified_note.unwrap().contains("turn on"));
         let view = FileView::from_report(
             &json!({"ok": true, "mode": "history", "verification": {"status": "verified"}}),
         );

@@ -5276,8 +5276,8 @@ fn row_ui(
         {
             action = Some(Action::Pick(Pick::Models(Some(index))));
         }
-        if let Some(meaning) = view.unverified_note {
-            ui.label(RichText::new(meaning).small().color(p.tide));
+        if let Some(meaning) = &view.unverified_note {
+            ui.label(RichText::new(meaning.as_str()).small().color(p.tide));
         }
         for loss in history {
             ui.label(RichText::new(loss).color(p.tide));
