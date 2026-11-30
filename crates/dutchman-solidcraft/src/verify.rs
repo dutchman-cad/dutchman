@@ -4108,6 +4108,32 @@ mod cli_tests {
     }
 
     #[test]
+    fn base_imports_need_a_volume_even_when_their_faces_and_area_are_measured() {
+        // Synthetic imported box: face and area measurements survive an open import,
+        // but cannot establish that it still bounds the source solid.
+        let imported = |volume: Value, closed: bool| {
+            format!(
+                "echo '{}'",
+                serde_json::json!({
+                    "bodies": [{"volume_mm3": volume, "closed": closed,
+                        "faces": 6, "area_mm2": 600.0,
+                        "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
+                    "timeline": [{"name": "Base Feature", "type": "import", "error": null}]
+                })
+            )
+        };
+        let solid = imported(serde_json::json!(1000.0), true);
+        assert_eq!(run(&solid, DEFAULT_TIMEOUT), Outcome::Matches);
+        let open = imported(Value::Null, false);
+        for history in [&open, &solid] {
+            assert!(matches!(
+                run(&by_design(&open, history), DEFAULT_TIMEOUT),
+                Outcome::Differs(why) if why.contains("keeping the original geometry")
+            ));
+        }
+    }
+
+    #[test]
     fn no_source_solid_keeps_the_rebuild_explicitly_unverified() {
         assert!(matches!(
             super::unavailable_source(Expected::default(), "no measurement".to_owned()),
