@@ -1510,6 +1510,21 @@ fn map_into(
                 .map(str::to_owned)
         })
         .collect();
+    // 3D sketches a `spatial_sketch` feature binds. Once a sketch with no stated plane was left
+    // out, the others a feature uses are mapped just before it on targets that carry 3D sketches
+    // as sketches; every other history keeps its output.
+    let bound_spatial: std::collections::BTreeSet<String> = ctx
+        .arena("features")
+        .iter()
+        .filter(|feature| operation_kind(feature) == Some("spatial_sketch"))
+        .filter_map(|feature| {
+            operation(feature)
+                .get("sketch")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    let mut unresolved_sketches = false;
     let timeline = progress.map(|p| p.features(features.len() as u64));
     let growth: Vec<Growth> = features.iter().map(|feature| growth_of(feature)).collect();
     for (position, feature) in features.into_iter().enumerate() {
@@ -1576,7 +1591,38 @@ fn map_into(
             ));
             continue;
         }
-        map_unbound_sketches(feature, &bound, &mut ctx, report, &mut history, references);
+        if kind(feature) == "sketch"
+            && operation(feature)
+                .pointer("/sketch/kind")
+                .and_then(Value::as_str)
+                == Some("unresolved")
+        {
+            // The source states no plane or 3D curves for this sketch (a Fusion sketch on a
+            // non-planar face reads this way). Later features name the curves they use
+            // directly, so they still map; only this sketch is a loss.
+            let reason =
+                "a sketch whose plane or 3D curves the source does not state is not supported yet";
+            report.push_coded(
+                Severity::Degraded,
+                describe(feature),
+                "history/sketch-unresolved",
+                format!(
+                    "left out: {reason}; later features that use its curves continue with them"
+                ),
+            );
+            out.push(outcome(FeatureStatus::LeftOut, Some(reason.to_owned())));
+            unresolved_sketches = true;
+            continue;
+        }
+        map_unbound_sketches(
+            feature,
+            &bound,
+            (modern_spatial && unresolved_sketches).then_some(&bound_spatial),
+            &mut ctx,
+            report,
+            &mut history,
+            references,
+        );
         let builds = ctx.builds;
         let named_bodies = ctx.named_bodies.len();
         let unnamed_bodies = ctx.unnamed_bodies;
@@ -1819,6 +1865,50 @@ fn map_into(
                 describe(&feature),
                 format!("sketch left out: {why}"),
             ),
+        }
+    }
+    // A sketch the source states no plane for may still keep its curves as a 3D sketch. When
+    // one was left out above, keep the 3D sketches nothing used as reference geometry, unless a
+    // planar sketch of the same source sketch is already kept.
+    if keep_sketches && modern_spatial && unresolved_sketches {
+        let planar: std::collections::BTreeSet<&str> = ctx
+            .arena("sketches")
+            .iter()
+            .filter_map(|sketch| sketch.get("native_ref").and_then(Value::as_str))
+            .collect();
+        for sketch in ctx.arena("spatial_sketches") {
+            let Some(id) = sketch.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let twin = sketch
+                .get("native_ref")
+                .and_then(Value::as_str)
+                .is_some_and(|native| planar.contains(native));
+            if twin || bound_spatial.contains(id) || ctx.spatial.contains_key(id) {
+                continue;
+            }
+            let feature = serde_json::json!({"name": sketch.get("name")});
+            let definition = serde_json::json!({"sketch": id});
+            match spatial::map(&feature, &definition, &mut ctx, report) {
+                Ok(mut mapped) => {
+                    let name = ctx.unique_name(&mapped, history.features.iter());
+                    if let Some(fields) = mapped.as_object_mut() {
+                        fields.insert("name".to_owned(), Value::String(name));
+                    }
+                    references.features.push(mapped.clone());
+                    if sketch.get("visible").and_then(Value::as_bool) == Some(false) {
+                        if let Some(id) = mapped.get("id").and_then(Value::as_u64) {
+                            history.hidden.push(id);
+                        }
+                    }
+                    history.features.push(mapped);
+                }
+                Err(why) => report.push(
+                    Severity::Degraded,
+                    describe(&feature),
+                    format!("3D sketch left out: {why}"),
+                ),
+            }
         }
     }
     params::unsigned_dimensions(references, &ctx);
@@ -2443,9 +2533,13 @@ pub(crate) fn prove_blends(
 /// Maps, just before `feature`, each sketch it uses that the source keeps without a timeline
 /// row (`bound` holds those that have one) and that is not mapped yet, so the feature finds it.
 /// A sketch that does not map is left for the feature to refuse with its own reason.
+/// `bound_spatial` holds the 3D sketches a timeline row binds, and is `None` when the other 3D
+/// sketches are not mapped this way (before 0.44, or when no sketch with an unstated plane was
+/// left out).
 fn map_unbound_sketches(
     feature: &Value,
     bound: &std::collections::BTreeSet<String>,
+    bound_spatial: Option<&std::collections::BTreeSet<String>>,
     ctx: &mut Context,
     report: &mut Report,
     history: &mut History,
@@ -2454,15 +2548,29 @@ fn map_unbound_sketches(
     let mut used = Vec::new();
     collect_strings(operation(feature), &mut used);
     for id in used {
-        if bound.contains(&id) || ctx.sketches.contains_key(&id) {
-            continue;
-        }
-        let Some(sketch) = ctx.row("sketches", &id) else {
-            continue;
+        let planar = !bound.contains(&id) && !ctx.sketches.contains_key(&id);
+        let (sketch, mapped) = match ctx.row("sketches", &id) {
+            Some(sketch) if planar => {
+                let source = serde_json::json!({"name": sketch.get("name")});
+                let definition = serde_json::json!({"sketch": {"kind": "planar", "sketch": id}});
+                (sketch, sketch::map(&source, &definition, ctx, report))
+            }
+            Some(_) => continue,
+            None => {
+                let Some(sketch) = ctx.row("spatial_sketches", &id) else {
+                    continue;
+                };
+                if bound_spatial.is_none_or(|bound| bound.contains(&id))
+                    || ctx.spatial.contains_key(&id)
+                {
+                    continue;
+                }
+                let source = serde_json::json!({"name": sketch.get("name")});
+                let definition = serde_json::json!({"sketch": id});
+                (sketch, spatial::map(&source, &definition, ctx, report))
+            }
         };
-        let source = serde_json::json!({"name": sketch.get("name")});
-        let definition = serde_json::json!({"sketch": {"kind": "planar", "sketch": id}});
-        let Ok(mut mapped) = sketch::map(&source, &definition, ctx, report) else {
+        let Ok(mut mapped) = mapped else {
             continue;
         };
         let name = ctx.unique_name(&mapped, history.features.iter());
