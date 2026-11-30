@@ -56,6 +56,10 @@ def exact_tolerance(expected):
     """1e-6 relative, unless the expectation is only a rounded number (volume_precision, in
     mm3): then half its last digit, relative to the volume."""
     precision = expected.get('volume_precision')
+    if precision is None and expected.get('volume_source') == 'expect.json':
+        # The recipe's own number, rounded to 0.01 mm3 (until expected.json carries exact
+        # values for every file).
+        precision = 0.01
     if precision:
         return max(1e-6, number(precision) / 2 / abs(number(expected['volume_mm3'])))
     return 1e-6
@@ -70,7 +74,10 @@ def check_geometry(volume, bbox, expected, tolerance=None):
         if len(expected['bbox_mm'][side]) != 3:
             raise ValueError('bbox must have three coordinates')
         for got, want in zip(bbox[side], expected['bbox_mm'][side]):
-            if abs(number(got) - number(want)) > tolerance * max(1, abs(want)):
+            bbox_tolerance = tolerance * max(1, abs(want))
+            if expected.get('volume_source') == 'expect.json' and 'volume_precision' not in expected:
+                bbox_tolerance = max(bbox_tolerance, 0.0005)  # recipe bbox rounded to 0.001 mm
+            if abs(number(got) - number(want)) > bbox_tolerance:
                 raise ValueError(f'bbox {bbox}; expected {expected["bbox_mm"]}')
 
 
@@ -124,7 +131,7 @@ def row(file_id, source, expected, args, work):
         if args.reference_only:
             raise ValueError('import not available')
         try:
-            report = json.loads(command([args.dutchman, 'convert', str(source), '--to', str(output), '--json']))
+            report = json.loads(command([args.dutchman, 'convert', str(source), str(output), '--replace', '--json']))
         except (OSError, ValueError) as exc:
             raise ValueError(f'import not available: {exc}') from exc
         (work / (file_id + '.report.json')).write_text(json.dumps(report, indent=2))
@@ -169,6 +176,8 @@ def row(file_id, source, expected, args, work):
                 raise ValueError('design parameters contain cycles')
             params = {p['name']: p for p in listed['parameters']}
             for name, value in expected['params'].items():
+                if name.startswith('$'):
+                    continue  # $fn and friends are settings, not design parameters (docs/openscad.md)
                 if name not in params:
                     raise ValueError(f'design parameter {name!r} missing')
                 if params[name].get('error'):

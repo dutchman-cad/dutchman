@@ -336,7 +336,8 @@ Convert; see [the desktop guide](desktop.md).
 
 `dutchman convert part.scad part.sc` reads an OpenSCAD script and writes its variables as
 design parameters and its solids as editable features, with circles kept exact. Changing a
-parameter in SolidCraft rebuilds the features that hold its value. Constructs with no
+parameter in SolidCraft rebuilds the features whose dimensions, positions, polygon points or
+loop counts depend on it. Constructs with no
 SolidCraft feature (`hull`, `minkowski`, `polyhedron`, missing libraries) are named in the
 loss report under codes starting `openscad/`. See [OpenSCAD](openscad.md).
 

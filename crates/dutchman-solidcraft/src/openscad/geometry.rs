@@ -46,21 +46,6 @@ pub(crate) fn origin(m: &M) -> V {
     col(m, 3)
 }
 
-pub(crate) fn apply(m: &M, p: V) -> V {
-    let [x, y, z] = p;
-    let row = |i: usize| cell(m, i, 0) * x + cell(m, i, 1) * y + cell(m, i, 2) * z + cell(m, i, 3);
-    [row(0), row(1), row(2)]
-}
-
-/// The matrix's xy-plane action on a 2D point.
-pub(crate) fn apply2(m: &M, p: [f64; 2]) -> [f64; 2] {
-    let [x, y] = p;
-    [
-        cell(m, 0, 0) * x + cell(m, 0, 1) * y + cell(m, 0, 3),
-        cell(m, 1, 0) * x + cell(m, 1, 1) * y + cell(m, 1, 3),
-    ]
-}
-
 pub(crate) fn add(a: V, b: V) -> V {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
@@ -126,20 +111,6 @@ pub(crate) fn invert(m: &M) -> Option<M> {
     finite(&out).then_some(out)
 }
 
-/// `step` carried into the frame `m` places things in: `m * step * m^-1`.
-pub(crate) fn conjugate(m: &M, step: &M) -> Option<M> {
-    Some(mul(&mul(m, step), &invert(m)?))
-}
-
-/// The matrix raised to the power `k`.
-pub(crate) fn power(m: &M, k: usize) -> M {
-    let mut out = IDENTITY;
-    for _ in 0..k {
-        out = mul(&out, m);
-    }
-    out
-}
-
 /// A rotation as an axis and an angle in radians, right-handed. `None` for the identity.
 pub(crate) fn axis_angle(frame: [V; 3]) -> Option<(V, f64)> {
     let [f1, f2, f3] = frame;
@@ -172,6 +143,15 @@ pub(crate) fn axis_angle(frame: [V; 3]) -> Option<(V, f64)> {
     }
     let axis = columns.get(best).copied().and_then(unit)?;
     Some((axis, std::f64::consts::PI))
+}
+
+/// Rounds away the noise that matrix products leave in a coordinate.
+pub(crate) fn snap(v: f64) -> f64 {
+    if v.abs() < 1e5 {
+        (v * 1e10).round() / 1e10 + 0.0
+    } else {
+        v
+    }
 }
 
 /// Formats a number for an expression: shortest round-trip form, no `-0`.

@@ -13,10 +13,10 @@ use solidcraft_scad::ir::BooleanOp;
 
 use super::flatten::{Expr, Leaf, Profile, Shape};
 use super::geometry::{
-    add, apply, axis_angle, col, cross, dot, norm, origin, power, same, scale, square, sub, text,
-    unit, M, V,
+    add, axis_angle, col, cross, dot, norm, origin, same, scale, snap, square, sub, text, unit, V,
 };
-use super::{Links, Notes};
+use super::sym::{Params, Place, Q};
+use super::Notes;
 use crate::SolidCraftVersion;
 
 /// The most features one script may write.
@@ -48,14 +48,14 @@ struct Plan {
     sketch: Option<Value>,
     fields: Map<String, Value>,
     /// A rotation about the origin and then a translation, applied to the new body.
-    moved: Option<(V, f64, V)>,
+    moved: Option<(V, f64, [Q; 3])>,
     /// A primitive a pattern feature can copy.
     seed: bool,
 }
 
 pub(crate) struct Emitter<'a> {
     pub(crate) target: SolidCraftVersion,
-    pub(crate) links: &'a Links,
+    pub(crate) params: &'a Params,
     pub(crate) notes: &'a mut Notes,
     pub(crate) features: Vec<Value>,
     pub(crate) looks: Vec<(String, [f64; 4])>,
@@ -65,24 +65,15 @@ pub(crate) struct Emitter<'a> {
     over: bool,
 }
 
-/// Rounds away the noise that matrix products leave in a coordinate.
-fn snap(v: f64) -> f64 {
-    if v.abs() < 1e5 {
-        (v * 1e10).round() / 1e10 + 0.0
-    } else {
-        v
-    }
-}
-
 fn snap3(v: V) -> V {
     v.map(snap)
 }
 
 impl<'a> Emitter<'a> {
-    pub(crate) fn new(target: SolidCraftVersion, links: &'a Links, notes: &'a mut Notes) -> Self {
+    pub(crate) fn new(target: SolidCraftVersion, params: &'a Params, notes: &'a mut Notes) -> Self {
         Self {
             target,
-            links,
+            params,
             notes,
             features: Vec::new(),
             looks: Vec::new(),
@@ -100,6 +91,62 @@ impl<'a> Emitter<'a> {
     /// Whether the script needed more features than Dutchman writes.
     pub(crate) fn too_big(&self) -> bool {
         self.over
+    }
+
+    /// The expression a number is written as, when it depends on the parameters and comes to the
+    /// number the script gave once rebuilt from them.
+    fn expression(&mut self, q: &Q) -> Option<String> {
+        let written = q.expression()?;
+        if self.params.agrees(&written, q.v) {
+            return Some(written);
+        }
+        self.notes.push(
+            Severity::Degraded,
+            "openscad/parameter-expression",
+            format!(
+                "`{written}` comes to a different number than the script's {} when rebuilt from the parameters, so it is written as that number and editing the parameters will not update it",
+                text(snap(q.v))
+            ),
+        );
+        None
+    }
+
+    /// A length: the expression over the parameters, else the number in mm.
+    fn length(&mut self, q: &Q) -> String {
+        self.expression(q)
+            .unwrap_or_else(|| format!("{} mm", text(snap(q.v))))
+    }
+
+    /// A count: the expression over the parameters, else the number.
+    fn count(&mut self, q: &Q, n: usize) -> String {
+        self.expression(q).unwrap_or_else(|| n.to_string())
+    }
+
+    fn coordinate(&mut self, q: &Q) -> Value {
+        match self.expression(q) {
+            Some(written) => json!(written),
+            None => json!(snap(q.v)),
+        }
+    }
+
+    /// A point of the model: numbers, with an expression for each coordinate that has one.
+    fn point(&mut self, q: &[Q; 3]) -> Value {
+        let [x, y, z] = q;
+        json!([self.coordinate(x), self.coordinate(y), self.coordinate(z)])
+    }
+
+    /// Says that a dimension depends on parameters in a place SolidCraft cannot take them.
+    fn unbound(&mut self, q: &Q, what: &str) {
+        if let Some(written) = q.expression() {
+            self.notes.push(
+                Severity::Degraded,
+                "openscad/parameter-expression",
+                format!(
+                    "{what} depends on `{written}`: SolidCraft cannot take that as an expression there, so it is written as its value {} and editing the parameters will not update it",
+                    text(snap(q.v))
+                ),
+            );
+        }
     }
 
     fn id(&mut self) -> u64 {
@@ -191,12 +238,28 @@ impl<'a> Emitter<'a> {
                 }
                 made
             }
-            Expr::Repeat { count, step, first } => {
-                if let Some(layout) = self.layout(step, *count) {
+            Expr::Repeat {
+                count,
+                count_q,
+                step,
+                first,
+            } => {
+                if let Some(layout) = self.layout(step, *count, count_q) {
                     if let Expr::Leaf(leaf) = first.as_ref() {
                         if let Some(plan) = self.plan(leaf).filter(|p| p.seed && p.moved.is_none())
                         {
                             let seed = self.make(plan, Op::New, body);
+                            if count_q.sym() {
+                                // The count can change with its parameter, so the copies are
+                                // joined by the pattern itself: a second copy of the shape,
+                                // joined to the body, is what the pattern repeats.
+                                let again = self.plan(leaf).filter(|p| p.seed && p.moved.is_none());
+                                if let Some(again) = again {
+                                    let joined = self.make(again, Op::Join, "");
+                                    self.pattern(&joined, layout, None);
+                                    return true;
+                                }
+                            }
                             let copies: Vec<String> = (1..*count)
                                 .map(|k| self.fresh(&format!("{body} copy {k}")))
                                 .collect();
@@ -207,7 +270,7 @@ impl<'a> Emitter<'a> {
                         }
                     }
                 }
-                let Some(copies) = self.copies(first, step, *count) else {
+                let Some(copies) = self.copies(first, step, *count, count_q) else {
                     return false;
                 };
                 self.build(&Expr::Op(BooleanOp::Union, copies), body)
@@ -216,18 +279,28 @@ impl<'a> Emitter<'a> {
     }
 
     /// The copies of a repeat written out, or `None` when there are too many.
-    fn copies(&mut self, first: &Expr, step: &M, count: usize) -> Option<Vec<Expr>> {
+    fn copies(
+        &mut self,
+        first: &Expr,
+        step: &Place,
+        count: usize,
+        count_q: &Q,
+    ) -> Option<Vec<Expr>> {
         if count > MAX_FEATURES {
             self.over = true;
             return None;
         }
+        self.unbound(
+            count_q,
+            "the number of copies in a repeat written out one by one",
+        );
         self.notes.push(
             Severity::Info,
             "openscad/pattern-expanded",
             "a repeated shape that SolidCraft's patterns cannot repeat the same way is written out copy by copy".to_owned(),
         );
         (0..count)
-            .map(|k| first.placed(&power(step, k)))
+            .map(|k| first.placed(&step.power(k)))
             .collect::<Option<Vec<_>>>()
     }
 
@@ -273,9 +346,14 @@ impl<'a> Emitter<'a> {
                 }
                 any
             }
-            Expr::Repeat { count, step, first } => {
+            Expr::Repeat {
+                count,
+                count_q,
+                step,
+                first,
+            } => {
                 if let (Some(layout), Expr::Leaf(leaf)) =
-                    (self.layout(step, *count), first.as_ref())
+                    (self.layout(step, *count, count_q), first.as_ref())
                 {
                     if let Some(plan) = self.plan(leaf).filter(|p| p.seed && p.moved.is_none()) {
                         let seed = self.make(plan, op, "");
@@ -283,7 +361,7 @@ impl<'a> Emitter<'a> {
                         return true;
                     }
                 }
-                let Some(copies) = self.copies(first, step, *count) else {
+                let Some(copies) = self.copies(first, step, *count, count_q) else {
                     return false;
                 };
                 let mut any = false;
@@ -296,18 +374,28 @@ impl<'a> Emitter<'a> {
     }
 
     /// The pattern layout that repeats a step `count` times, when SolidCraft has one.
-    fn layout(&mut self, step: &M, count: usize) -> Option<Value> {
-        let (a, b, c, t) = (col(step, 0), col(step, 1), col(step, 2), origin(step));
-        let count_text = self.links.count(count);
+    fn layout(&mut self, step: &Place, count: usize, count_q: &Q) -> Option<Value> {
+        let sm = &step.m;
+        let (a, b, c, t) = (col(sm, 0), col(sm, 1), col(sm, 2), origin(sm));
         let near = |v: V, w: V| norm(sub(v, w)) < 1e-9;
         if near(a, [1.0, 0.0, 0.0]) && near(b, [0.0, 1.0, 0.0]) && near(c, [0.0, 0.0, 1.0]) {
             let length = norm(t);
             let dir = unit(t)?;
+            let along = step
+                .t
+                .iter()
+                .zip(dir)
+                .fold(Q::num(0.0), |sum, (q, d)| sum.add(&q.scaled(d)));
+            let spacing = if along.sym() {
+                along.with_value(length)
+            } else {
+                Q::num(length)
+            };
             return Some(json!({
                 "type": "rectangular",
                 "dir1": snap3(dir),
-                "count1": count_text,
-                "spacing1": self.links.length(length),
+                "count1": self.count(count_q, count),
+                "spacing1": self.length(&spacing),
             }));
         }
         if !(square(a, b) && square(a, c) && square(b, c))
@@ -336,12 +424,21 @@ impl<'a> Emitter<'a> {
             scale(v, (sin * tu + (1.0 - cos) * tv) / k),
         );
         let turn = std::f64::consts::TAU;
-        let degrees = if (angle * count as f64 - turn).abs() < 1e-9 {
+        let full = (angle * count as f64 - turn).abs() < 1e-9;
+        let degrees = if full {
             360.0
         } else if angle * (count as f64 - 1.0) < turn - 1e-9 {
             (angle * (count as f64 - 1.0)).to_degrees()
         } else {
             return None;
+        };
+        // Around a full turn the copies share the circle however many there are, so the count
+        // can follow its parameter; along an arc the angle depends on it.
+        let count_text = if full {
+            self.count(count_q, count)
+        } else {
+            self.unbound(count_q, "the number of copies around an arc");
+            count.to_string()
         };
         Some(json!({
             "type": "circular",
@@ -405,7 +502,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         label: &'static str,
         fields: Map<String, Value>,
-        moved: Option<(V, f64, V)>,
+        moved: Option<(V, f64, [Q; 3])>,
         op: Op,
         body: &str,
     ) -> String {
@@ -424,13 +521,14 @@ impl<'a> Emitter<'a> {
         self.push(Value::Object(feature));
         if let Some((axis, angle, translate)) = moved {
             let id = self.id();
+            let translate = translate.map(|q| self.length(&q));
             let mut mv = json!({
                 "id": id,
                 "name": format!("Place {id}"),
                 "type": "move",
                 "suppressed": false,
                 "bodies": [body],
-                "translate": translate.map(|v| format!("{} mm", text(snap(v)))),
+                "translate": translate,
                 "copy": false,
             });
             if let Some(fields) = mv.as_object_mut() {
@@ -452,7 +550,8 @@ impl<'a> Emitter<'a> {
 
     /// A leaf as SolidCraft features, or `None` (after saying why) when SolidCraft has none.
     fn plan(&mut self, leaf: &Leaf) -> Option<Plan> {
-        let m = &leaf.m;
+        let place = &leaf.m;
+        let m = &place.m;
         let (c1, c2, c3, t) = (col(m, 0), col(m, 1), col(m, 2), origin(m));
         let (l1, l2, l3) = (norm(c1), norm(c2), norm(c3));
         if !(l1 > 1e-12 && l2 > 1e-12 && l3 > 1e-12) {
@@ -469,14 +568,14 @@ impl<'a> Emitter<'a> {
                 if !orthogonal {
                     self.sheared("a box");
                 }
-                self.plan_box(*lo, *size, [c1, c2, c3], t, [l1, l2, l3])
+                self.plan_box(lo, size, place, [c1, c2, c3], [l1, l2, l3])
             }
             Shape::Cyl { z0, h, r1, r2 } => {
                 let round = same(l1, l2) && square(c1, c3) && square(c2, c3) && square(c1, c2);
                 if !round {
                     self.sheared("a cylinder");
                 }
-                self.plan_cyl(m, *z0, *h, *r1, *r2, (l1 + l2) / 2.0, l3)
+                self.plan_cyl(place, [z0, h, r1, r2], (l1 + l2) / 2.0, l3)
             }
             Shape::Sphere { r } => {
                 if !(orthogonal && same(l1, l2) && same(l2, l3)) {
@@ -484,13 +583,10 @@ impl<'a> Emitter<'a> {
                 }
                 let mut fields = Map::new();
                 fields.insert("type".to_owned(), json!("sphere"));
-                fields.insert("center".to_owned(), json!(snap3(t)));
+                let center = self.point(&place.t);
+                fields.insert("center".to_owned(), center);
                 let s = (l1 + l2 + l3) / 3.0;
-                let radius = if same(s, 1.0) {
-                    self.links.length(*r)
-                } else {
-                    format!("{} mm", text(snap(r * s)))
-                };
+                let radius = self.length(&r.scaled(s));
                 fields.insert("radius".to_owned(), json!(radius));
                 Some(Plan {
                     label: "Sphere",
@@ -500,9 +596,9 @@ impl<'a> Emitter<'a> {
                     seed: true,
                 })
             }
-            Shape::Prism { loops, z0, h } => self.plan_prism(m, loops, *z0, *h, (c1, c2, c3)),
+            Shape::Prism { loops, z0, h } => self.plan_prism(place, loops, z0, h, (c1, c2, c3)),
             Shape::Revolve { profile, angle } => {
-                self.plan_revolve(profile, *angle, (c1, c2, c3), t, (l1, l2, l3))
+                self.plan_revolve(profile, *angle, place, (c1, c2, c3), t, (l1, l2, l3))
             }
         }
     }
@@ -515,38 +611,29 @@ impl<'a> Emitter<'a> {
         );
     }
 
-    fn plan_box(&mut self, lo: V, size: V, cols: [V; 3], t: V, lengths: [f64; 3]) -> Option<Plan> {
-        let [c1, c2, c3] = cols;
+    fn plan_box(
+        &mut self,
+        lo: &[Q; 3],
+        size: &[Q; 3],
+        place: &Place,
+        cols: [V; 3],
+        lengths: [f64; 3],
+    ) -> Option<Plan> {
+        let [c1, c2, _] = cols;
         let f1 = unit(c1)?;
         let f2 = unit(sub(c2, scale(f1, dot(c2, f1))))?;
         let f3 = cross(f1, f2);
         let frame = [f1, f2, f3];
-        let edge = [
-            size[0] * lengths[0],
-            size[1] * lengths[1],
-            size[2] * lengths[2],
-        ];
-        let text_of = |this: &Self, j: usize| -> String {
-            let (s, l, e) = (
-                size.get(j).copied().unwrap_or(0.0),
-                lengths.get(j).copied().unwrap_or(1.0),
-                edge.get(j).copied().unwrap_or(0.0),
-            );
-            if same(l, 1.0) {
-                this.links.length(s)
-            } else {
-                format!("{} mm", text(snap(e)))
-            }
-        };
-        let p0 = add(
-            t,
-            add(scale(c1, lo[0]), add(scale(c2, lo[1]), scale(c3, lo[2]))),
-        );
-        let spans = [scale(c1, size[0]), scale(c2, size[1]), scale(c3, size[2])];
-        let mut start = p0;
-        for (span, f) in spans.iter().zip(frame.iter()) {
-            if dot(*span, *f) < 0.0 {
-                start = add(start, *span);
+        // The edge lengths, as the parameters give them when the box is not stretched.
+        let edges: Vec<Q> = size.iter().zip(lengths).map(|(q, l)| q.scaled(l)).collect();
+        // Where the box's low corner is, and which way each edge runs.
+        let mut start = place.apply(lo);
+        for (j, f) in frame.iter().enumerate() {
+            let (Some(q), Some(c)) = (size.get(j), cols.get(j)) else {
+                continue;
+            };
+            if dot(scale(*c, q.v), *f) < 0.0 {
+                start = add3(&start, &scale3(q, *c));
             }
         }
         // The frame lies along the model axes when each of its vectors does.
@@ -575,15 +662,19 @@ impl<'a> Emitter<'a> {
             let mut corner = start;
             let mut dims = [String::new(), String::new(), String::new()];
             for (j, (axis, sign)) in axes.iter().enumerate() {
-                if let (Some(slot), Some(c)) = (dims.get_mut(*axis), corner.get_mut(*axis)) {
-                    *slot = text_of(self, j);
-                    if *sign < 0.0 {
-                        *c -= edge.get(j).copied().unwrap_or(0.0);
-                    }
+                let (Some(edge), Some(slot), Some(c)) =
+                    (edges.get(j), dims.get_mut(*axis), corner.get_mut(*axis))
+                else {
+                    continue;
+                };
+                *slot = self.length(edge);
+                if *sign < 0.0 {
+                    *c = c.add(&edge.scaled(-1.0));
                 }
             }
             let [length, width, height] = dims;
-            fields.insert("corner".to_owned(), json!(snap3(corner)));
+            let corner = self.point(&corner);
+            fields.insert("corner".to_owned(), corner);
             fields.insert("length".to_owned(), json!(length));
             fields.insert("width".to_owned(), json!(width));
             fields.insert("height".to_owned(), json!(height));
@@ -601,9 +692,10 @@ impl<'a> Emitter<'a> {
         }
         let (axis, angle) = axis_angle(frame)?;
         fields.insert("corner".to_owned(), json!([0.0, 0.0, 0.0]));
-        fields.insert("length".to_owned(), json!(text_of(self, 0)));
-        fields.insert("width".to_owned(), json!(text_of(self, 1)));
-        fields.insert("height".to_owned(), json!(text_of(self, 2)));
+        for (name, edge) in ["length", "width", "height"].into_iter().zip(&edges) {
+            let written = self.length(edge);
+            fields.insert(name.to_owned(), json!(written));
+        }
         Some(Plan {
             label: "Box",
             sketch: None,
@@ -613,40 +705,29 @@ impl<'a> Emitter<'a> {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn plan_cyl(
-        &mut self,
-        m: &M,
-        z0: f64,
-        h: f64,
-        r1: f64,
-        r2: f64,
-        radial: f64,
-        along: f64,
-    ) -> Option<Plan> {
-        let base = apply(m, [0.0, 0.0, z0]);
-        let top = apply(m, [0.0, 0.0, z0 + h]);
+    /// A cylinder or cone from its `[z0, h, r1, r2]`.
+    fn plan_cyl(&mut self, place: &Place, dims: [&Q; 4], radial: f64, along: f64) -> Option<Plan> {
+        let [z0, h, r1, r2] = dims;
+        let base_q = place.apply(&[Q::num(0.0), Q::num(0.0), z0.clone()]);
+        let top_q = place.apply(&[Q::num(0.0), Q::num(0.0), z0.add(h)]);
+        let base = base_q.clone().map(|q| q.v);
+        let top = top_q.clone().map(|q| q.v);
         let span = sub(top, base);
         let height = norm(span);
         let axis = unit(span)?;
-        let radius = |this: &Self, r: f64| -> String {
-            if same(radial, 1.0) {
-                this.links.length(r)
-            } else {
-                format!("{} mm", text(snap(r * radial)))
-            }
-        };
         let height_text = if same(along, 1.0) {
-            self.links.length(h)
+            self.length(h)
         } else {
             format!("{} mm", text(snap(height)))
         };
         let mut fields = Map::new();
-        if same(r1, r2) {
+        if same(r1.v, r2.v) {
             fields.insert("type".to_owned(), json!("cylinder"));
-            fields.insert("base".to_owned(), json!(snap3(base)));
+            let point = self.point(&base_q);
+            fields.insert("base".to_owned(), point);
             fields.insert("axis".to_owned(), json!(snap3(axis)));
-            fields.insert("radius".to_owned(), json!(radius(self, r1)));
+            let radius = self.length(&r1.scaled(radial));
+            fields.insert("radius".to_owned(), json!(radius));
             fields.insert("height".to_owned(), json!(height_text));
             return Some(Plan {
                 label: "Cylinder",
@@ -658,23 +739,23 @@ impl<'a> Emitter<'a> {
         }
         // SolidCraft's cone needs a positive radius at its base, so a point at the base stands
         // on the other end.
-        let (base, axis, wide, narrow) = if r1 <= 0.0 {
-            (top, scale(axis, -1.0), r2, r1)
+        let (base_q, axis, wide, narrow) = if r1.v <= 0.0 {
+            (top_q, scale(axis, -1.0), r2, r1)
         } else {
-            (base, axis, r1, r2)
+            (base_q, axis, r1, r2)
         };
         fields.insert("type".to_owned(), json!("cone"));
-        fields.insert("base".to_owned(), json!(snap3(base)));
+        let point = self.point(&base_q);
+        fields.insert("base".to_owned(), point);
         fields.insert("axis".to_owned(), json!(snap3(axis)));
-        fields.insert("radius".to_owned(), json!(radius(self, wide)));
-        fields.insert(
-            "top_radius".to_owned(),
-            json!(if narrow <= 0.0 {
-                "0 mm".to_owned()
-            } else {
-                radius(self, narrow)
-            }),
-        );
+        let radius = self.length(&wide.scaled(radial));
+        fields.insert("radius".to_owned(), json!(radius));
+        let top_radius = if narrow.v <= 0.0 {
+            "0 mm".to_owned()
+        } else {
+            self.length(&narrow.scaled(radial))
+        };
+        fields.insert("top_radius".to_owned(), json!(top_radius));
         fields.insert("height".to_owned(), json!(height_text));
         Some(Plan {
             label: "Cone",
@@ -687,10 +768,10 @@ impl<'a> Emitter<'a> {
 
     fn plan_prism(
         &mut self,
-        m: &M,
-        loops: &[Vec<[f64; 2]>],
-        z0: f64,
-        h: f64,
+        place: &Place,
+        loops: &[Vec<[Q; 2]>],
+        z0: &Q,
+        h: &Q,
         cols: (V, V, V),
     ) -> Option<Plan> {
         let (c1, c2, c3) = cols;
@@ -706,19 +787,47 @@ impl<'a> Emitter<'a> {
         }
         let x_dir = unit(c1)?;
         let y_dir = cross(normal, x_dir);
-        let plane_origin = apply(m, [0.0, 0.0, z0]);
-        let (curves, points, rings) = sketch_loops(loops, |p| {
-            let w = add(scale(c1, p[0]), scale(c2, p[1]));
-            [dot(w, x_dir), dot(w, y_dir)]
+        // Where the profile's plane starts. A plane's origin is a plain point, so what depends on
+        // the parameters along the plane moves the profile's points instead; what depends on
+        // them along the normal (a centered extrusion's start) stays a number.
+        let start = place.apply(&[Q::num(0.0), Q::num(0.0), z0.clone()]);
+        let mut origin_v = start.clone().map(|q| q.v);
+        let mut shift = (Q::num(0.0), Q::num(0.0));
+        let mut distance_follows = true;
+        if start.iter().any(Q::sym) {
+            let (u, v, n) = (
+                dot3(&start, x_dir),
+                dot3(&start, y_dir),
+                dot3(&start, normal),
+            );
+            origin_v = sub(origin_v, add(scale(x_dir, u.v), scale(y_dir, v.v)));
+            shift = (u, v);
+            if n.sym() {
+                self.unbound(&n, "where an extrusion starts along its direction");
+                distance_follows = false;
+            }
+        }
+        let (shift_u, shift_v) = shift;
+        let (xa, xb) = (dot(c1, x_dir), dot(c2, x_dir));
+        let (ya, yb) = (dot(c1, y_dir), dot(c2, y_dir));
+        let (curves, points, rings) = self.sketch_loops(loops, |p| {
+            [
+                p[0].scaled(xa).add(&p[1].scaled(xb)).add(&shift_u),
+                p[0].scaled(ya).add(&p[1].scaled(yb)).add(&shift_v),
+            ]
         });
-        let distance = if same(lift, 1.0) {
-            self.links.length(h)
+        let distance = if same(lift, 1.0) && distance_follows {
+            self.length(h)
         } else {
-            format!("{} mm", text(snap(h * lift)))
+            format!("{} mm", text(snap(h.v * lift)))
         };
+        let flat: Vec<Vec<[f64; 2]>> = loops
+            .iter()
+            .map(|ring| ring.iter().map(|p| [p[0].v, p[1].v]).collect())
+            .collect();
         let mut fields = Map::new();
         fields.insert("type".to_owned(), json!("extrude"));
-        fields.insert("profiles".to_owned(), selector(loops, &rings));
+        fields.insert("profiles".to_owned(), selector(&flat, &rings));
         fields.insert(
             "extent".to_owned(),
             json!({"direction": "positive", "distance": distance}),
@@ -727,7 +836,7 @@ impl<'a> Emitter<'a> {
             label: "Extrude",
             sketch: Some(json!({
                 "plane": {"type": "custom", "plane": {
-                    "origin": snap3(plane_origin), "x_dir": snap3(x_dir), "y_dir": snap3(y_dir)}},
+                    "origin": snap3(origin_v), "x_dir": snap3(x_dir), "y_dir": snap3(y_dir)}},
                 "sketch": {"points": points, "curves": curves, "constraints": []},
             })),
             fields,
@@ -740,6 +849,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         profile: &Profile,
         angle: f64,
+        place: &Place,
         cols: (V, V, V),
         t: V,
         lengths: (f64, f64, f64),
@@ -748,6 +858,9 @@ impl<'a> Emitter<'a> {
         let (l1, l2, l3) = lengths;
         if !(square(c1, c3) && square(c2, c3) && square(c1, c2) && same(l1, l2)) {
             self.sheared("a revolved profile");
+        }
+        for q in &place.t {
+            self.unbound(q, "where a rotate_extrude sits (its axis)");
         }
         let x_dir = unit(c1)?;
         let y_dir = unit(c3)?;
@@ -765,25 +878,35 @@ impl<'a> Emitter<'a> {
             format!("{} deg", text(snap(sign * angle)))
         };
         let (curves, points, rings) = match profile {
-            Profile::Loops(loops) => sketch_loops(loops, |p| [p[0] * l1, p[1] * l3]),
+            Profile::Loops(loops) => {
+                self.sketch_loops(loops, |p| [p[0].scaled(l1), p[1].scaled(l3)])
+            }
             Profile::Circle { center, r } => {
                 if !same(l1, l3) {
                     self.sheared("a revolved circle");
                 }
+                self.unbound(r, "the radius of a revolved circle");
+                let point = self.point2(
+                    "p1".to_owned(),
+                    &center[0].scaled(l1),
+                    &center[1].scaled(l3),
+                );
                 let points = vec![
                     json!({"id": "origin", "fixed": true, "pos": [0.0, 0.0]}),
-                    json!({"id": "p1", "fixed": false,
-                        "pos": [snap(center[0] * l1), snap(center[1] * l3)]}),
+                    point,
                 ];
                 let curves = vec![json!({
-                    "id": "c1", "construction": false, "type": "circle", "c": 1, "r": snap(r * l1)})];
+                    "id": "c1", "construction": false, "type": "circle", "c": 1, "r": snap(r.v * l1)})];
                 (curves, points, vec![vec!["c1".to_owned()]])
             }
         };
         let mut fields = Map::new();
         fields.insert("type".to_owned(), json!("revolve"));
         let flat: Vec<Vec<[f64; 2]>> = match profile {
-            Profile::Loops(loops) => loops.clone(),
+            Profile::Loops(loops) => loops
+                .iter()
+                .map(|ring| ring.iter().map(|p| [p[0].v, p[1].v]).collect())
+                .collect(),
             Profile::Circle { .. } => Vec::new(),
         };
         fields.insert("profiles".to_owned(), selector(&flat, &rings));
@@ -805,35 +928,77 @@ impl<'a> Emitter<'a> {
             seed: false,
         })
     }
+
+    /// A sketch point: where it is, and when its coordinates depend on the parameters, the
+    /// expressions that place it (a fixed point, put where they come to).
+    fn point2(&mut self, id: String, x: &Q, y: &Q) -> Value {
+        let (ex, ey) = (self.expression(x), self.expression(y));
+        let mut point = json!({"id": id, "fixed": false, "pos": [snap(x.v), snap(y.v)]});
+        if ex.is_some() || ey.is_some() {
+            let mut exprs = Map::new();
+            if let Some(written) = ex {
+                exprs.insert("x".to_owned(), json!(written));
+            }
+            if let Some(written) = ey {
+                exprs.insert("y".to_owned(), json!(written));
+            }
+            if let Some(fields) = point.as_object_mut() {
+                fields.insert("fixed".to_owned(), json!(true));
+                fields.insert("exprs".to_owned(), Value::Object(exprs));
+            }
+        }
+        point
+    }
+
+    /// The points, line curves and curve-id loops of closed polygons, each point given by `to`.
+    fn sketch_loops(
+        &mut self,
+        loops: &[Vec<[Q; 2]>],
+        to: impl Fn(&[Q; 2]) -> [Q; 2],
+    ) -> (Vec<Value>, Vec<Value>, Vec<Vec<String>>) {
+        let mut points = vec![json!({"id": "origin", "fixed": true, "pos": [0.0, 0.0]})];
+        let mut curves = Vec::new();
+        let mut rings = Vec::new();
+        for ring in loops {
+            let first = points.len();
+            for p in ring {
+                let [x, y] = to(p);
+                let id = format!("p{}", points.len());
+                let point = self.point2(id, &x, &y);
+                points.push(point);
+            }
+            let mut ids = Vec::new();
+            let count = ring.len();
+            for i in 0..count {
+                let id = format!("l{}", curves.len() + 1);
+                let a = first + i;
+                let b = first + (i + 1) % count;
+                curves
+                    .push(json!({"id": id, "construction": false, "type": "line", "a": a, "b": b}));
+                ids.push(id);
+            }
+            rings.push(ids);
+        }
+        (curves, points, rings)
+    }
 }
 
-/// The points, line curves and curve-id loops of closed polygons, each point given by `to`.
-fn sketch_loops(
-    loops: &[Vec<[f64; 2]>],
-    to: impl Fn([f64; 2]) -> [f64; 2],
-) -> (Vec<Value>, Vec<Value>, Vec<Vec<String>>) {
-    let mut points = vec![json!({"id": "origin", "fixed": true, "pos": [0.0, 0.0]})];
-    let mut curves = Vec::new();
-    let mut rings = Vec::new();
-    for ring in loops {
-        let first = points.len();
-        for p in ring {
-            let [x, y] = to(*p);
-            points.push(json!({"id": format!("p{}", points.len()), "fixed": false,
-                "pos": [snap(x), snap(y)]}));
-        }
-        let mut ids = Vec::new();
-        let count = ring.len();
-        for i in 0..count {
-            let id = format!("l{}", curves.len() + 1);
-            let a = first + i;
-            let b = first + (i + 1) % count;
-            curves.push(json!({"id": id, "construction": false, "type": "line", "a": a, "b": b}));
-            ids.push(id);
-        }
-        rings.push(ids);
-    }
-    (curves, points, rings)
+/// `q` scaled by each coordinate of `v`.
+fn scale3(q: &Q, v: V) -> [Q; 3] {
+    v.map(|c| q.scaled(c))
+}
+
+fn add3(a: &[Q; 3], b: &[Q; 3]) -> [Q; 3] {
+    let [a0, a1, a2] = a;
+    let [b0, b1, b2] = b;
+    [a0.add(b0), a1.add(b1), a2.add(b2)]
+}
+
+/// The dot product of a point's coordinates with a direction.
+fn dot3(q: &[Q; 3], d: V) -> Q {
+    q.iter()
+        .zip(d)
+        .fold(Q::num(0.0), |sum, (c, k)| sum.add(&c.scaled(k)))
 }
 
 /// Whether `p` is inside the polygon `ring` (crossing number).

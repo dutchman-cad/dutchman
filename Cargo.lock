@@ -5045,8 +5045,8 @@ dependencies = [
 
 [[package]]
 name = "solidcraft-scad"
-version = "0.52.0"
-source = "git+https://github.com/raykholo/solidcraft?rev=082501d163716e501bd0925cb04b172ab390754f#082501d163716e501bd0925cb04b172ab390754f"
+version = "0.1.0"
+source = "git+https://github.com/raykholo/solidcraft?rev=cb6e6fb37efcf3f7b0641a211911e1c62a2435a0#cb6e6fb37efcf3f7b0641a211911e1c62a2435a0"
 dependencies = [
  "serde",
 ]

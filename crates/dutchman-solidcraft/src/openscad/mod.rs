@@ -3,16 +3,18 @@
 //! extrusions, revolves, patterns and combines). Circles stay true circles; the reader records
 //! `$fn` but Dutchman does not turn it into facets.
 //!
-//! The reader's tree holds numbers, not the expressions that made them, so a feature dimension
-//! is tied to a parameter when exactly one parameter holds that value (or half of it). Editing
-//! such a parameter in SolidCraft rebuilds the feature; positions stay as the numbers they
-//! evaluated to.
+//! The reader keeps, for every argument of a call, the expression it was written as, rewritten
+//! over the script's top-level variables. A dimension, a translation, a polygon point or a loop
+//! count that depends on a parameter is written to the design as that expression, so editing
+//! the parameter in SolidCraft rebuilds the feature. What SolidCraft cannot take as an
+//! expression is written as its value and named as a loss.
 
 mod emit;
 mod flatten;
 mod geometry;
+mod sym;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use dutchman_core::{Check, Error, Mode, Model, Outcome, Report, Severity};
 use serde_json::{json, Value};
@@ -55,62 +57,12 @@ impl Notes {
     }
 }
 
-/// The written parameters' values, to tie a dimension to the parameter that holds it.
-#[derive(Default)]
-pub(crate) struct Links {
-    values: Vec<(f64, String)>,
-}
-
-impl Links {
-    fn names(&self, wanted: impl Fn(f64) -> bool) -> Vec<&str> {
-        self.values
-            .iter()
-            .filter(|(v, _)| wanted(*v))
-            .map(|(_, name)| name.as_str())
-            .collect()
-    }
-
-    /// A length as an expression: a parameter holding it, half or twice one, else the number.
-    pub(crate) fn length(&self, v: f64) -> String {
-        if v.is_finite() && v > 0.0 {
-            match self.names(|p| geometry::same(p, v)).as_slice() {
-                [name] => return (*name).to_owned(),
-                [] => {}
-                _ => return literal(v),
-            }
-            if let [name] = self.names(|p| geometry::same(p / 2.0, v)).as_slice() {
-                return format!("{name} / 2");
-            }
-            if let [name] = self.names(|p| geometry::same(p * 2.0, v)).as_slice() {
-                return format!("{name} * 2");
-            }
-        }
-        literal(v)
-    }
-
-    /// A count as an expression: the one parameter holding it, else the number.
-    pub(crate) fn count(&self, n: usize) -> String {
-        match self.names(|p| geometry::same(p, n as f64)).as_slice() {
-            [name] => (*name).to_owned(),
-            _ => n.to_string(),
-        }
-    }
-}
-
-fn literal(v: f64) -> String {
-    format!("{} mm", geometry::text(v))
-}
-
 const RESERVED: [&str; 40] = [
     "mm", "cm", "m", "um", "in", "inch", "ft", "yd", "km", "mil", "nm", "deg", "rad", "sin", "cos",
     "tan", "asin", "acos", "atan", "atan2", "sqrt", "abs", "min", "max", "floor", "ceil", "round",
     "exp", "ln", "log", "log10", "sign", "hypot", "pow", "trunc", "mod", "pi", "PI", "true",
     "false",
 ];
-
-/// Functions that read the same in SolidCraft's expressions and in OpenSCAD's (the trigonometric
-/// ones do not: OpenSCAD's work in degrees).
-const SHARED_FUNCTIONS: [&str; 8] = ["sqrt", "abs", "min", "max", "floor", "ceil", "round", "exp"];
 
 fn usable_name(name: &str, taken: &BTreeSet<String>) -> String {
     let mut base: String = name
@@ -138,66 +90,11 @@ fn usable_name(name: &str, taken: &BTreeSet<String>) -> String {
     candidate
 }
 
-/// The expression written for SolidCraft: numbers, arithmetic, other parameters and the
-/// functions both languages share; `None` for anything else.
-fn rewrite(expression: &str, names: &BTreeMap<String, String>) -> Option<String> {
-    if expression.len() > 4096 || expression.contains("//") || expression.contains("/*") {
-        return None;
-    }
-    let chars: Vec<char> = expression.chars().collect();
-    let at = |i: usize| chars.get(i).copied();
-    let mut out = String::new();
-    let mut i = 0;
-    while let Some(c) = at(i) {
-        if c.is_ascii_digit() || c == '.' {
-            let start = i;
-            while at(i).is_some_and(|d| d.is_ascii_digit() || d == '.') {
-                i += 1;
-            }
-            if at(i).is_some_and(|e| e == 'e' || e == 'E') {
-                let mut j = i + 1;
-                if at(j).is_some_and(|s| s == '+' || s == '-') {
-                    j += 1;
-                }
-                if at(j).is_some_and(|d| d.is_ascii_digit()) {
-                    while at(j).is_some_and(|d| d.is_ascii_digit()) {
-                        j += 1;
-                    }
-                    i = j;
-                }
-            }
-            out.extend(chars.get(start..i)?);
-        } else if c.is_ascii_alphabetic() || c == '_' {
-            let start = i;
-            while at(i).is_some_and(|d| d.is_ascii_alphanumeric() || d == '_') {
-                i += 1;
-            }
-            let word: String = chars.get(start..i)?.iter().collect();
-            if let Some(written) = names.get(&word) {
-                out.push_str(written);
-            } else if SHARED_FUNCTIONS.contains(&word.as_str()) {
-                out.push_str(&word);
-            } else if word == "PI" {
-                out.push_str("pi");
-            } else {
-                return None;
-            }
-        } else if "+-*/(), ".contains(c) {
-            out.push(c);
-            i += 1;
-        } else {
-            return None;
-        }
-    }
-    (!out.trim().is_empty()).then_some(out)
-}
-
-/// The design parameters and what ties a dimension to one.
-fn parameters(document: &Document, notes: &mut Notes) -> (Vec<Value>, Links) {
+/// The design parameters, and the names and values expressions are written over.
+fn parameters(document: &Document, notes: &mut Notes) -> (Vec<Value>, sym::Params) {
     let mut taken = BTreeSet::new();
-    let mut renamed: BTreeMap<String, String> = BTreeMap::new();
     let mut out = Vec::new();
-    let mut links = Links::default();
+    let mut params = sym::Params::default();
     let mut note_ranges = false;
     for parameter in &document.params {
         if parameter.name.starts_with('$') {
@@ -258,7 +155,10 @@ fn parameters(document: &Document, notes: &mut Notes) -> (Vec<Value>, Links) {
             .is_ok_and(|n| n.is_finite());
         let expr = if plain || matches!(parameter.value, ScadValue::Bool(_)) {
             geometry::text(value)
-        } else if let Some(text) = rewrite(&parameter.expression, &renamed) {
+        } else if let Some(text) = params
+            .translate(&parameter.expression)
+            .filter(|text| params.agrees(text, value))
+        {
             text
         } else {
             notes.push(
@@ -300,8 +200,7 @@ fn parameters(document: &Document, notes: &mut Notes) -> (Vec<Value>, Links) {
             comment.push(format!("OpenSCAD group: {group}"));
         }
         taken.insert(name.clone());
-        renamed.insert(parameter.name.clone(), name.clone());
-        links.values.push((value, name.clone()));
+        params.insert(&parameter.name, &name, value);
         let mut row = json!({"name": name, "expr": expr, "unit": "", "model": true});
         if let (false, Some(fields)) = (comment.is_empty(), row.as_object_mut()) {
             fields.insert("comment".to_owned(), json!(comment.join("; ")));
@@ -315,7 +214,7 @@ fn parameters(document: &Document, notes: &mut Notes) -> (Vec<Value>, Links) {
             "customizer ranges, choices and groups are kept in each parameter's comment: SolidCraft parameters have no slider".to_owned(),
         );
     }
-    (out, links)
+    (out, params)
 }
 
 fn color_row(rgba: [f64; 4]) -> Value {
@@ -338,7 +237,7 @@ impl SolidCraftWriter {
         report: &mut Report,
     ) -> Result<(), Error> {
         let mut notes = Notes::default();
-        let (params, links) = parameters(document, &mut notes);
+        let (params, expressions) = parameters(document, &mut notes);
         let target = self.resolved_version();
         if target.below_window() {
             // OpenSCAD mapping is new work: it targets only the current SolidCraft window. For
@@ -368,12 +267,15 @@ impl SolidCraftWriter {
         let root = {
             let mut flatten = flatten::Flatten {
                 notes: &mut notes,
+                params: &expressions,
+                step_child: false,
+                loop_refs: Vec::new(),
                 budget: emit::MAX_FEATURES,
             };
             let nodes: Vec<flatten::Expr> = document
                 .tree
                 .iter()
-                .filter_map(|node| flatten.node(node, &geometry::IDENTITY, None))
+                .filter_map(|node| flatten.node(node, &sym::Place::identity(), None))
                 .collect();
             (!nodes.is_empty()).then(|| flatten::union(nodes))
         };
@@ -384,7 +286,7 @@ impl SolidCraftWriter {
                 "none of the script's solids could be converted: {why}"
             )));
         };
-        let mut emitter = emit::Emitter::new(target, &links, &mut notes);
+        let mut emitter = emit::Emitter::new(target, &expressions, &mut notes);
         let made = emitter.solid(&root, &model.name);
         if emitter.too_big() {
             return Err(Error::Encode(format!(
@@ -489,55 +391,6 @@ impl SolidCraftWriter {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
-
-    fn names(list: &[&str]) -> BTreeMap<String, String> {
-        list.iter()
-            .map(|n| ((*n).to_owned(), (*n).to_owned()))
-            .collect()
-    }
-
-    #[test]
-    fn expressions_keep_only_what_both_languages_read_alike() {
-        let known = names(&["width"]);
-        assert_eq!(
-            rewrite("width / 2 + 1e-3", &known).as_deref(),
-            Some("width / 2 + 1e-3")
-        );
-        assert_eq!(
-            rewrite("max(width, 3)", &known).as_deref(),
-            Some("max(width, 3)")
-        );
-        assert_eq!(rewrite("PI * 2", &known).as_deref(), Some("pi * 2"));
-        for refused in [
-            "sin(30)",
-            "width % 3",
-            "[1, 2]",
-            "a ? 1 : 2",
-            "other * 2",
-            "\"x\"",
-            "1 // 2",
-        ] {
-            assert!(rewrite(refused, &known).is_none(), "{refused}");
-        }
-    }
-
-    #[test]
-    fn a_dimension_is_tied_only_to_a_parameter_that_holds_it_alone() {
-        let links = Links {
-            values: vec![
-                (20.0, "width".into()),
-                (3.0, "wall".into()),
-                (3.0, "rim".into()),
-                (8.0, "bore".into()),
-            ],
-        };
-        assert_eq!(links.length(20.0), "width");
-        assert_eq!(links.length(10.0), "width / 2");
-        assert_eq!(links.length(16.0), "bore * 2");
-        assert_eq!(links.length(3.0), "3 mm", "two parameters hold 3");
-        assert_eq!(links.length(7.5), "7.5 mm");
-        assert_eq!(links.count(20), "width");
-    }
 
     #[test]
     fn parameter_names_avoid_what_solidcraft_reads_as_something_else() {

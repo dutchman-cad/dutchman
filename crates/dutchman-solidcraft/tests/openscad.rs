@@ -1,7 +1,7 @@
 //! OpenSCAD scripts through the reader and the SolidCraft writer. With `SOLIDCRAFT_CLI` set,
 //! each design is replayed in SolidCraft and its volume and box are compared with the exact
 //! values worked out here; a parameter edit is made with SolidCraft's own `--param`.
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -451,4 +451,190 @@ fn a_target_inside_the_window_maps_features() {
         .unwrap();
     assert!(!codes(&report).contains(&"openscad/target-too-old".to_owned()));
     assert_eq!(feature_types(&document(&bytes)), ["cone", "cone"]);
+}
+
+/// Converts script text, requiring the conversion to succeed.
+fn convert_ok(name: &str, text: &str) -> (Vec<u8>, Report) {
+    let (bytes, report) = convert_text(name, text);
+    (bytes.unwrap(), report)
+}
+
+fn feature<'a>(doc: &'a Value, kind: &str) -> &'a Value {
+    doc["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["type"] == kind)
+        .unwrap_or_else(|| panic!("no {kind} in {:?}", feature_types(doc)))
+}
+
+#[test]
+fn a_module_argument_dimension_is_an_expression_over_the_parameter() {
+    let (bytes, report) = convert_ok(
+        "module_box.scad",
+        "width = 20;\nmodule box(w) { cube([w, w / 2, 3]); }\nbox(width);\n",
+    );
+    let doc = document(&bytes);
+    assert_eq!(feature_types(&doc), ["box"]);
+    let features = doc["features"].as_array().unwrap();
+    assert_eq!(features[0]["length"], "width");
+    assert_eq!(features[0]["width"], "width / 2");
+    assert_eq!(features[0]["height"], "3 mm");
+    assert!(
+        !codes(&report).contains(&"openscad/parameter-expression".to_owned()),
+        "{:?}",
+        codes(&report)
+    );
+    check_replayed(&report);
+    let Some(cli) = cli() else { return };
+    let base = eval(&cli, &bytes, &[]);
+    close(volume(&base), 20.0 * 10.0 * 3.0, "box at width 20");
+    let wider = eval(&cli, &bytes, &[("width", "40")]);
+    close(volume(&wider), 40.0 * 20.0 * 3.0, "box at width 40");
+    same_box(&wider, [0.0, 0.0, 0.0], [40.0, 20.0, 3.0]);
+}
+
+#[test]
+fn a_translate_driven_by_a_parameter_moves_with_it() {
+    let (bytes, report) = convert_ok(
+        "shifted.scad",
+        "shift = 15;\ngap = 2;\ntranslate([shift, gap * 2, 0]) cube(5);\n",
+    );
+    let doc = document(&bytes);
+    assert_eq!(feature_types(&doc), ["box"]);
+    assert_eq!(
+        doc["features"][0]["corner"],
+        serde_json::json!(["shift", "gap * 2", 0.0])
+    );
+    check_replayed(&report);
+    let Some(cli) = cli() else { return };
+    let base = eval(&cli, &bytes, &[]);
+    same_box(&base, [15.0, 4.0, 0.0], [20.0, 9.0, 5.0]);
+    let moved = eval(&cli, &bytes, &[("shift", "40"), ("gap", "5")]);
+    close(volume(&moved), 125.0, "the box keeps its size");
+    same_box(&moved, [40.0, 10.0, 0.0], [45.0, 15.0, 5.0]);
+}
+
+#[test]
+fn a_polygon_point_driven_by_a_parameter_follows_it() {
+    let (bytes, report) = convert_ok(
+        "wedge.scad",
+        "reach = 12;\nlinear_extrude(4) polygon([[0, 0], [reach, 0], [reach, 5], [0, 5]]);\n",
+    );
+    let doc = document(&bytes);
+    assert_eq!(feature_types(&doc), ["sketch", "extrude"]);
+    let points = doc["features"][0]["sketch"]["points"].as_array().unwrap();
+    let driven: Vec<_> = points
+        .iter()
+        .filter(|p| p.get("exprs").is_some())
+        .map(|p| p["exprs"].clone())
+        .collect();
+    assert_eq!(
+        driven,
+        [
+            serde_json::json!({"x": "reach"}),
+            serde_json::json!({"x": "reach"})
+        ]
+    );
+    check_replayed(&report);
+    let Some(cli) = cli() else { return };
+    let base = eval(&cli, &bytes, &[]);
+    close(volume(&base), 12.0 * 5.0 * 4.0, "plate at reach 12");
+    let longer = eval(&cli, &bytes, &[("reach", "20")]);
+    close(volume(&longer), 20.0 * 5.0 * 4.0, "plate at reach 20");
+    same_box(&longer, [0.0, 0.0, 0.0], [20.0, 5.0, 4.0]);
+}
+
+#[test]
+fn a_loop_count_driven_by_a_parameter_changes_the_number_of_copies() {
+    let (bytes, report) = convert_ok(
+        "row.scad",
+        "n = 4;\nfor (i = [0 : n - 1]) translate([i * 8, 0, 0]) cube(5);\n",
+    );
+    let doc = document(&bytes);
+    assert_eq!(feature(&doc, "pattern")["pattern"]["count1"], "n");
+    check_replayed(&report);
+    let Some(cli) = cli() else { return };
+    let base = eval(&cli, &bytes, &[]);
+    close(volume(&base), 4.0 * 125.0, "four cubes");
+    same_box(&base, [0.0, 0.0, 0.0], [29.0, 5.0, 5.0]);
+    let more = eval(&cli, &bytes, &[("n", "6")]);
+    close(volume(&more), 6.0 * 125.0, "six cubes");
+    same_box(&more, [0.0, 0.0, 0.0], [45.0, 5.0, 5.0]);
+    let fewer = eval(&cli, &bytes, &[("n", "2")]);
+    close(volume(&fewer), 2.0 * 125.0, "two cubes");
+}
+
+#[test]
+fn a_loop_spacing_that_depends_on_a_parameter_is_named_as_a_loss() {
+    let (bytes, report) = convert_ok(
+        "pitch.scad",
+        "n = 3;\npitch = 8;\nfor (i = [0 : n - 1]) translate([i * pitch, 0, 0]) cube(5);\n",
+    );
+    let doc = document(&bytes);
+    assert_eq!(feature(&doc, "pattern")["pattern"]["count1"], "n");
+    assert_eq!(feature(&doc, "pattern")["pattern"]["spacing1"], "8 mm");
+    let notes: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|l| l.code.as_deref() == Some("openscad/parameter-expression"))
+        .map(|l| l.detail.clone())
+        .collect();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("spacing") && n.contains("`pitch`")),
+        "{notes:?}"
+    );
+    check_replayed(&report);
+}
+
+#[test]
+fn an_expression_solidcraft_cannot_take_keeps_its_value_and_says_so() {
+    let (bytes, report) = convert_ok(
+        "untaken.scad",
+        "a = 5;\nfunction twice(x) = x * 2;\ncube([a % 3 + 10, twice(a), 4]);\n",
+    );
+    let doc = document(&bytes);
+    let features = doc["features"].as_array().unwrap();
+    assert_eq!(features[0]["length"], "12 mm");
+    assert_eq!(features[0]["width"], "10 mm");
+    assert_eq!(features[0]["height"], "4 mm");
+    let notes: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|l| l.code.as_deref() == Some("openscad/parameter-expression"))
+        .map(|l| l.detail.clone())
+        .collect();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("`a % 3 + 10`") && n.contains("`a`")),
+        "{notes:?}"
+    );
+    assert!(notes.iter().any(|n| n.contains("`twice(a)`")), "{notes:?}");
+    check_replayed(&report);
+}
+
+#[test]
+fn a_centered_box_and_a_scaled_cylinder_keep_their_parameters() {
+    let (bytes, report) = convert_ok(
+        "centered.scad",
+        "w = 10;\nr = 3;\ntranslate([3 * w, 0, 0]) cube([w, 4, 2], center = true);\nscale([2, 2, 1]) cylinder(h = 5, r = r);\n",
+    );
+    let doc = document(&bytes);
+    let boxed = feature(&doc, "box");
+    assert_eq!(boxed["length"], "w");
+    assert_eq!(boxed["corner"][0], "(3 * w) - w / 2");
+    let cylinder = feature(&doc, "cylinder");
+    assert_eq!(cylinder["radius"], "2 * r");
+    check_replayed(&report);
+    let Some(cli) = cli() else { return };
+    let base = eval(&cli, &bytes, &[]);
+    close(volume(&base), 80.0 + PI * 36.0 * 5.0, "box and cylinder");
+    same_box(&base, [-6.0, -6.0, -1.0], [35.0, 6.0, 5.0]);
+    let wider = eval(&cli, &bytes, &[("w", "20"), ("r", "4")]);
+    close(volume(&wider), 160.0 + PI * 64.0 * 5.0, "edited");
+    same_box(&wider, [-8.0, -8.0, -1.0], [70.0, 8.0, 5.0]);
 }

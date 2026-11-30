@@ -363,7 +363,10 @@ history and verification report says what the file kept. CLI `--quiet` hides the
 invitation; JSON and MCP reports never include it.
 
 OpenSCAD scripts (`.scad`) also convert: variables become design parameters and the solids
-become editable features with true circles. Constructs SolidCraft has no feature for (`hull`,
+become editable features with true circles; a dimension, translation, polygon point or loop
+count that depends on a variable is written as an expression over the parameters, so editing
+the parameter rebuilds the feature (what SolidCraft cannot take keeps its value and is named
+as `openscad/parameter-expression`). Constructs SolidCraft has no feature for (`hull`,
 `minkowski`, `polyhedron`, `projection`, libraries that are not in the script's folder) come
 back as losses with codes starting `openscad/`; read them from the report. `include` and `use`
 read only files inside the script's folder. See `docs/openscad.md`.

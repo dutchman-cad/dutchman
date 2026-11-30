@@ -17,7 +17,7 @@ feature must build, and the design must hold a body. The report says whether it 
 
 | In the script | In the SolidCraft design |
 |---|---|
-| Top-level numeric variables | Design parameters, in order, with the same names (a name SolidCraft cannot use is renamed and the report says so). An expression made of numbers, other variables, `+ - * /`, and `sqrt abs min max floor ceil round exp` stays an expression; anything else is kept as its value. |
+| Top-level numeric variables | Design parameters, in order, with the same names (a name SolidCraft cannot use is renamed and the report says so). An expression made of numbers, other variables, `+ - * /`, `PI` and `sqrt abs min max floor ceil round exp sin cos tan pow ln log` stays an expression; anything else is kept as its value. |
 | Customizer comments (`// [1:0.5:9]`, `// [a, b]`, `/* [Group] */`) | The parameter's comment. SolidCraft parameters have no slider. |
 | `cube` | A Box. Turned by a multiple of 90 degrees it is still one Box; turned by another angle it is a Box and a Move (SolidCraft 0.45 or newer). |
 | `cylinder` | A Cylinder, or a Cone when the two radii differ (SolidCraft 0.24 patch 1 or newer). A cone that ends in a point stands on its wide end. |
@@ -27,19 +27,52 @@ feature must build, and the design must hold a body. The report says whether it 
 | `union`, `difference`, `intersection`, and the implicit top-level union | Join, Cut and Intersect. One solid on its own body applies its operation directly; a nested boolean is built as its own body and joined with a Combine. |
 | `for` loops the reader recognizes as a pattern | A linear or circular Pattern. Anything else is written out copy by copy. |
 | `translate`, `rotate`, `mirror`, `scale`, `multmatrix` | The solid's placement. A scale that stretches a box is exact; a scale or skew that stretches a cylinder, cone or sphere unevenly keeps the closest round shape and says so. |
-| `color` | The body's color. |
+| `color` | The body's color (names such as `"red"`, `#rrggbb` and an alpha are read). |
+| `%` and `*` | Left out, as in OpenSCAD: they build no geometry. `#` keeps its geometry, and `!` keeps only its own subtree. |
 
 Circles are true circles. The reader records `$fn`, `$fa` and `$fs`, but Dutchman does not turn
 them into facets, so volumes differ from the polygons OpenSCAD itself would export.
 
 ### Parameters drive features
 
-The reader gives numbers, not the expressions that made them. Dutchman ties a feature's
-dimension to a parameter when exactly one parameter holds that value (or half or twice it):
-a `cube([width, 30, 10])` with `width = 20` becomes a Box whose length is `width`, and
-changing `width` in SolidCraft rebuilds the block. Two parameters with the same value tie to
-neither. Positions (the numbers in `translate`, the profile points of a polygon or a revolve)
-stay as the numbers they evaluated to.
+The reader keeps, for every argument of a call, the expression it was written as, rewritten over
+the script's top-level variables (through module arguments and `let` bindings). Dutchman writes
+that expression to the design, translated to SolidCraft's syntax, wherever the SolidCraft feature
+takes one, so editing the parameter in SolidCraft rebuilds the feature:
+
+```scad
+width = 20;
+module box(w) { cube([w, w / 2, 3]); }
+box(width);            // a Box: length `width`, width `width / 2`, height 3 mm
+```
+
+| Argument | Written as an expression |
+|---|---|
+| `cube`, `sphere`, `cylinder`, `square`, `circle` sizes and radii (also `d`, `d1`, `d2`) | The Box, Sphere, Cylinder or Cone dimensions. A scale multiplies the expression (`scale([2, 2, 1])` of `r` is `2 * r`); `center = true` is half of it. |
+| `linear_extrude` height | The Extrude distance (or the Box or Cylinder height). |
+| `translate` | The position of the Box, Cylinder, Cone and Sphere, and the Place move of a turned box, as in `shift + 4`. A translate carried through other transforms keeps its terms. |
+| `polygon` points | The sketch points of the Extrude or Revolve: a point whose coordinates depend on parameters is a fixed point with `exprs`, put where they come to. A `translate` in the plane of the profile moves the points the same way. |
+| `rotate_extrude` profile points | The sketch points of the Revolve. |
+| `for` loops the reader recognizes as a pattern | The Pattern's count, from the loop's range (`[0:n-1]` is `n`). Around a full turn the count follows its parameter; along an arc it does not, because the arc's angle depends on it. |
+
+An expression is checked before it is written: Dutchman evaluates it with the parameters' values
+and it must come to the number the reader computed. The functions that read the same in both
+languages are kept (`sqrt abs min max floor ceil round exp sin cos tan pow ln log`, with the
+trigonometric ones in degrees on both sides); `%`, `sign`, the inverse trigonometric functions,
+comparisons, `?:`, user functions, vectors and list operations are not translated.
+
+What is not written as an expression stays the number it evaluated to, and the report names it
+(`openscad/parameter-expression`, with the expression text and the parameters it depends on):
+
+- An argument SolidCraft's expressions cannot say, as above.
+- The arguments of `rotate`, `scale`, `mirror` and `multmatrix`: only a translation follows
+  parameters.
+- A loop's spacing that depends on a parameter (`translate([i * pitch, 0, 0])`): the count follows
+  its parameter, the spacing is its value.
+- A repeat that is written out copy by copy (a pattern SolidCraft cannot express, or one inside
+  `rotate_extrude`) has a fixed count.
+- The place along its own direction of an extrusion, the axis position of a `rotate_extrude`, and
+  the radius of a revolved circle: SolidCraft takes plain numbers there.
 
 ## What does not convert
 
@@ -63,7 +96,7 @@ Each of these is a named loss in the report (`code` in `dutchman convert --json`
 | `openscad/pattern-too-large` | Dropped | A pattern inside `rotate_extrude` has too many copies to write out. |
 | `openscad/target-too-old` | Dropped | The solid needs a newer SolidCraft than the target (a cone before 0.24 patch 1, a turned box before 0.45). |
 | `openscad/parameter-not-numeric` | Degraded | A variable holds text, a list, undef or a function, which SolidCraft parameters cannot. |
-| `openscad/parameter-expression` | Degraded | A variable's expression is kept as its value, because SolidCraft cannot read it. |
+| `openscad/parameter-expression` | Degraded | An expression is kept as its value, because SolidCraft cannot read it or has no place for it: a variable's expression, or an argument that depends on parameters (the message names the text and the parameters). |
 | `openscad/parameter-flag`, `openscad/parameter-renamed`, `openscad/special-variable`, `openscad/customizer-comment` | Info | A true/false variable written as 1 or 0; a renamed parameter; a `$` setting such as `$fn`, which is not a parameter; customizer details kept in a comment. |
 | `openscad/color-mixed` | Degraded | One solid has parts of different colors; SolidCraft colors a body, so the first color is used. |
 | `openscad/pattern-expanded` | Info | A repeat SolidCraft's patterns cannot express is written out copy by copy. |
@@ -86,5 +119,5 @@ A script is refused, never run without bounds. The limits are counters, not cloc
 - The file must be UTF-8 text.
 
 The reader is new and does not yet cover all of OpenSCAD: forward references between
-variables, named colors, some overloaded searches and the exact lexical scope of `use` are
+variables, some overloaded searches and the exact lexical scope of `use` are
 among the gaps its own README lists. A script that trips one fails with a line and column.

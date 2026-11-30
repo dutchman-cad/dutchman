@@ -27,7 +27,7 @@ and every expectation must match; missing files/expectations fail.
 
 `results.md` and `results.tsv` contain one row per file, sorted by id, plus totals;
 any failed row exits nonzero. Conversion uses exactly
-`dutchman convert input.scad --to output.sc --json`; raw JSON reports are saved,
+`dutchman convert input.scad output.sc --replace --json`; raw JSON reports are saved,
 with verification and history included in the table. Measurements use
 `solidcraft-cli eval` as in scripts/solidcraft-roundtrip.sh: sum body volumes and
 union body bounding boxes. Timeline errors fail. Analytic volume tolerance is
