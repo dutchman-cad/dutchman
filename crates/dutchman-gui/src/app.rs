@@ -6079,7 +6079,18 @@ mod tests {
                     theme::install(ui.ctx());
                     let p = *theme::palette(ui);
                     if matches!(
-                        row_ui(ui, &p, 0, &row, &row.view(), true, false, None, 1),
+                        row_ui(
+                            ui,
+                            &p,
+                            0,
+                            &row,
+                            &row.view(),
+                            true,
+                            false,
+                            None,
+                            1,
+                            crate::i18n::Locale::default(),
+                        ),
                         Some(Action::Pick(Pick::Models(Some(0))))
                     ) {
                         picked.set(true);
