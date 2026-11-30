@@ -23304,6 +23304,7 @@ fn drafted_same_side_spans_keep_their_refusal_on_052() {
     assert!(history_line(&report).contains("draft on a symmetric or two-sided extrude"));
 }
 
+#[test]
 fn translated_whole_cylinder_faces_require_a_matching_replay_and_052() {
     let Some(cli) = solidcraft() else { return };
     if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
