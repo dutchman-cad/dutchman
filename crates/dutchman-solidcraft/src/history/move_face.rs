@@ -6,37 +6,49 @@
 //! Its offset is a distance along the outward normal, which is the motion CADIR calls an offset.
 //! For current targets, the unique earlier named body in this part scopes the pick so an
 //! overlapping local face in another part cannot capture it. Ambiguous ownership is refused.
-//! SolidCraft `solid.offset_face` has only scalar `distance`, not a `translate` vector.
-//! Its `solid.move` command accepts `translate` but selects whole bodies, so neither face
-//! translations nor rotations can use it. Both are refused.
+//! SolidCraft 0.52 adds translation and rotation of one proven planar or whole cylindrical face.
 
 use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Value};
 
-use super::sketch::number;
+use super::sketch::{number, unit, v3};
 use super::{face_profile, name, Context};
 
+const TRANSLATE_REFUSAL: &str = "translating faces along a direction is not supported yet; only a move along the face normal is";
+const ROTATE_REFUSAL: &str = "rotating faces is not supported yet";
+
 pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
+    let refusal = match definition.pointer("/motion/kind").and_then(Value::as_str) {
+        Some("translate") => Some(TRANSLATE_REFUSAL),
+        Some("rotate") => Some(ROTATE_REFUSAL),
+        _ => None,
+    };
+    map_motion(feature, definition, ctx).map_err(|reason| refusal.map_or(reason, str::to_owned))
+}
+
+fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
     let motion = definition
         .get("motion")
         .ok_or("the motion of its faces is not given")?;
+    let kind = motion.get("kind").and_then(Value::as_str);
+    let affine = matches!(kind, Some("translate" | "rotate"))
+        && crate::VersionGate::TransformFace.supported(ctx.target_version);
     let distance = match motion.get("kind").and_then(Value::as_str) {
         Some("offset") => {
             number(motion.get("distance")).ok_or("the distance its faces move is not resolved")?
         }
-        Some("translate") => {
-            return Err(
-                "translating faces along a direction is not supported yet; only a move along \
-                 the face normal is"
-                    .to_owned(),
-            )
-        }
-        Some("rotate") => return Err("rotating faces is not supported yet".to_owned()),
+        Some("translate" | "rotate") if affine => 0.0,
+        Some("translate") => return Err(TRANSLATE_REFUSAL.to_owned()),
+        Some("rotate") => return Err(ROTATE_REFUSAL.to_owned()),
         _ => return Err("the motion of its faces is not resolved".to_owned()),
     };
     let selection = definition.get("faces").ok_or("its faces are not given")?;
     let points = match selection.get("kind").and_then(Value::as_str) {
+        Some("historical") if affine => {
+            let value = selection.get("value").unwrap_or(&Value::Null);
+            face_profile::transform_points(feature, value, ctx)?
+        }
         Some("historical") => face_profile::planar_points(
             feature,
             selection.get("value").unwrap_or(&Value::Null),
@@ -80,6 +92,64 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     } else {
         None
     };
+    if affine {
+        let [point] = points.as_slice() else {
+            return Err("transforming several faces is not supported yet".into());
+        };
+        let mut fields = Map::new();
+        fields.insert("translate".into(), json!(["0 mm", "0 mm", "0 mm"]));
+        fields.insert("rotate_axis".into(), json!([0.0, 0.0, 1.0]));
+        fields.insert("origin".into(), json!([0.0, 0.0, 0.0]));
+        fields.insert("angle".into(), json!("0 rad"));
+        if kind == Some("translate") {
+            let direction = v3(motion.get("direction"))
+                .and_then(unit)
+                .ok_or("the direction its faces move is not resolved")?;
+            let distance = number(motion.get("distance"))
+                .ok_or("the distance its faces move is not resolved")?;
+            let translate = direction.map(|v| v * distance);
+            if translate.iter().any(|v| !v.is_finite()) {
+                return Err("its face translation exceeds finite coordinates".into());
+            }
+            fields.insert(
+                "translate".into(),
+                json!(translate.map(|v| format!("{v} mm"))),
+            );
+        } else {
+            let axis = v3(motion.get("axis_dir"))
+                .and_then(unit)
+                .ok_or("its rotation axis is not resolved")?;
+            let origin =
+                v3(motion.get("axis_origin")).ok_or("its rotation pivot is not resolved")?;
+            let angle = number(motion.get("angle")).ok_or("its rotation angle is not resolved")?;
+            fields.insert("rotate_axis".into(), json!(axis));
+            fields.insert("origin".into(), json!(origin));
+            fields.insert("angle".into(), json!(format!("{angle} rad")));
+        }
+        face_profile::transform_proof(
+            feature,
+            selection.get("value").unwrap_or(&Value::Null),
+            ctx,
+            if kind == Some("rotate") {
+                ROTATE_REFUSAL
+            } else {
+                TRANSLATE_REFUSAL
+            },
+        )?;
+        let id = ctx.id();
+        fields.insert("id".into(), json!(id));
+        fields.insert("type".into(), json!("transform_face"));
+        fields.insert(
+            "name".into(),
+            json!(name(feature)
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("MoveFace{id}"))),
+        );
+        fields.insert("suppressed".into(), json!(false));
+        fields.insert("face".into(), json!(point));
+        fields.insert("body".into(), json!(body));
+        return Ok(Value::Object(fields));
+    }
     let id = ctx.id();
     let mut out = Map::new();
     out.insert("type".to_owned(), json!("offset_face"));
@@ -104,10 +174,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unresolved_face_transforms_keep_their_original_refusal() {
+        let model = json!({});
+        for (motion, expected) in [
+            (json!({"kind": "rotate", "axis_origin": {"x":0.0,"y":0.0,"z":0.0},
+                "axis_dir": {"x":0.0,"y":0.0,"z":1.0}, "angle":0.1}),
+                "rotating faces is not supported yet"),
+            (json!({"kind": "translate", "direction": {"x":1.0,"y":0.0,"z":0.0}, "distance":2.0}),
+                "translating faces along a direction is not supported yet; only a move along the face normal is"),
+        ] {
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = crate::SolidCraftVersion::V0_52_0;
+            let definition = json!({"motion": motion, "faces": {"kind": "native", "value": "synthetic"}});
+            assert_eq!(map(&json!({}), &definition, &mut ctx), Err(expected.to_owned()));
+        }
+    }
+
+    #[test]
     fn affine_face_moves_are_never_written_as_normal_offsets() {
-        // SolidCraft 0.43 has OffsetFace (normal distance), but no face
-        // translation or rotation. Preserve the refusal until a target can
-        // express those motions; a body Move would move unrelated faces too.
+        // A raw matrix has no decoded motion or pivot. Do not infer a normal
+        // offset or decompose the matrix here, even on a target with Transform Face.
+        // A body Move would move unrelated faces too.
         for transform in [
             json!([
                 [1.0, 2e-31, 0.0, -7.0],

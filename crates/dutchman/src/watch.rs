@@ -68,7 +68,7 @@ fn stamp(path: &Path) -> Result<Stamp, String> {
     })
 }
 
-fn hash(path: &Path) -> Result<String, String> {
+pub(crate) fn hash(path: &Path) -> Result<String, String> {
     let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut digest = Sha256::new();
     let mut buffer = [0; 64 * 1024];
@@ -101,9 +101,25 @@ fn ignored(path: &Path) -> bool {
 }
 
 fn atomic_json(path: &Path, value: &Value) -> Result<(), String> {
+    atomic_with(path, |file| {
+        serde_json::to_writer(file, value).map_err(|e| e.to_string())
+    })
+}
+
+/// Writes `path` whole or not at all: a temporary file in its folder, synced, then renamed.
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    atomic_with(path, |file| {
+        file.write_all(bytes).map_err(|e| e.to_string())
+    })
+}
+
+fn atomic_with(
+    path: &Path,
+    write: impl FnOnce(&mut tempfile::NamedTempFile) -> Result<(), String>,
+) -> Result<(), String> {
     let parent = path.parent().ok_or("destination has no parent folder")?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    serde_json::to_writer(&mut temporary, value).map_err(|e| e.to_string())?;
+    write(&mut temporary)?;
     temporary.flush().map_err(|e| e.to_string())?;
     temporary.as_file().sync_all().map_err(|e| e.to_string())?;
     temporary.persist(path).map_err(|e| e.to_string())?;

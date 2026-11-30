@@ -1,9 +1,13 @@
-# Optional modules
+# Modules
+
+The included electronics module reads Altium boards (`.PcbDoc`) and projects (`.PrjPcb`),
+and KiCad 9 and 10 boards (`.kicad_pcb`, file version 20241229 or later). Open older KiCad
+boards in KiCad 9 or 10 and save before converting.
 
 ## How Dutchman finds and runs a module
 
 A module is a separate program named `dutchman-<name>` (the electronics module is
-`dutchman-electronics`). Every installer bundles the electronics module beside the Dutchman executables.
+`dutchman-electronics`). Every Dutchman download since 0.4.0 bundles the electronics module beside the Dutchman executables.
 Dutchman compares the bundled and per-user copies using the SemVer version from `info --json`
 and uses the newer copy; equal versions use the bundled copy (build metadata does not break a tie).
 A copy whose info fails or whose version is not SemVer is skipped with a report note, allowing the
@@ -14,7 +18,7 @@ alongside Check for update and the update controls.
 The recommended modules folder survives updates: `~/Library/Application Support/Dutchman/modules`
 on macOS, `%LOCALAPPDATA%\Dutchman\modules` on Windows, and
 `$XDG_DATA_HOME/dutchman/modules` on Linux (default `~/.local/share/dutchman/modules`
-when unset or empty). Missing folders are skipped silently. Install it from
+when unset or empty). Missing folders are skipped silently. Source builds can get the module from
 https://github.com/dutchman-cad/dutchman-electronics/releases.
 
 Desktop Settings can update the electronics module from its release manifest. Updates go into the per-user modules folder. A newer copy with a supported interface wins over the included copy; the bundled program is never modified. Downloads are checked against the manifest SHA-256 before installation.
@@ -29,7 +33,7 @@ Dutchman talks to a module with three commands, each with `--json`:
    for that file. Dutchman runs it for a file whose extension `info` lists, and treats `no` as
    "not a board" with a note. Detection needs the extension as well as the contents, so a board
    renamed to another extension is not read.
-3. `read <file> --out <folder> [--copper all] [--accept-overlay <kind>]... --json` writes a placed-parts package (below) into a temporary
+3. `read <file> --out <folder> [--bodies standard|file] [--copper all] [--accept-overlay <kind>]... --json` writes a placed-parts package (below) into a temporary
    folder and prints the manifest. Dutchman reads the package and deletes the folder.
 
    Dutchman adds `--copper all` only when the person asks for inner copper layers (`--copper all` on the
@@ -159,3 +163,25 @@ The package is treated as untrusted. Dutchman refuses a whole package for a mani
 schema, more than 1,000 models, 100,000 parts or 64 overlays, or any model `file` that is absolute, uses `..`, or
 leaves the folder through a link. A STEP file that is missing, over 1 GiB, or that does not decode is a `Dropped`
 note naming the model, and every part that uses it is left out; the rest converts.
+
+Dutchman explicitly sends `--bodies standard|file` (default `file`) on each board read so results do not depend on the module version. File preserves the board models and fills only missing models with stand-ins per part. Standard selects Dutchman packages. Module 0.1.0/0.1.1 accept these values but default to file; 0.1.2 defaults to standard. Optional top-level `read_options` advertises options as objects with `values` arrays and optional `default` values. Dutchman consults known bodies, copper and accept_overlay values and ignores unknown options. When absent, the original bodies, copper and laminate values are accepted. A rejection of `--bodies` retries without that flag and records a note.
+
+Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`) selects a solder mask that follows copper (default), or a flat sheet. Advanced › Circuit boards offers Solder mask when the module advertises it. Older modules use their default if the option is rejected.
+
+After conversion, available variants appear on the result card. Choose Convert a variant… to convert one, or pass `--board-variant NAME` (MCP `board_variant`). The module must advertise variant support or list the selected name in its manifest. Reports add optional `board_mask` and `board_variant` strings naming the modes used, and `board_variants`, an array of available names.
+
+Electronics module 0.1.3 advertises its read options in `info --json`:
+
+```json
+{"bodies":{"values":["standard","file"],"default":"standard"},"copper":{"values":["outer","all"],"default":"outer"},"mask":{"values":["conformal","flat"],"default":"conformal"},"accept_overlay":{"values":["laminate"]}}
+```
+
+Dutchman forwards mask choices as `read INPUT --out DIR --json --mask conformal|flat`.
+Named variants use `--variant NAME`. A manifest `variants` array can contain names
+or objects with a `name` string. Info notes beginning `Available variants: ` supply
+a comma-separated list, ending before `; the base design was converted`. Dutchman
+offers these names when variant support is advertised or the manifest contains
+`variants`. When only the manifest advertises support, a base read discovers the
+available names before Dutchman requests a named variant.
+
+Dutchman passes a selected models folder as `read --models DIR`. Model resolution belongs to the electronics module. Optional bounded package fields `model_sources`, `missing_models`, `kicad_install_found` and `kicad_version_used` describe the result; see the JSON report documentation.

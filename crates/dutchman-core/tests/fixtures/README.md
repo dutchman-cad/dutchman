@@ -94,6 +94,11 @@ pinned cadmpeg encoders from `cadmpeg_ir::examples::unit_cube()`. Face names are
 as in cadmpeg's Rhino measured-geometry tests, because that writer does not carry face
 names. No generated interchange files are stored here.
 
+The circular extrude-extent tests in `dutchman-solidcraft/tests/history.rs` build
+CADIR in Rust on cadmpeg's example cube, adding generic circle/arc/line trims and
+rigid placements. Their engine replay cases construct disc and half-disc sketches.
+Dimensions and placements are synthetic and chosen in the test helpers.
+
 ### FreeCAD TechDraw pages
 
 `techdraw.FCStd` (4.9 KB) and `techdraw-pages.FCStd` (2.8 KB) were made by running FreeCAD
@@ -195,6 +200,9 @@ response to the fillet's new index. These in-memory bundles test the named froze
 refusal and preservation of the final STEP; they add no captured document data.
 `dutchman/tests/onshape.rs` uses a synthetic response client to capture and convert
 a sketch-only Part Studio without any STEP request or network connection.
+The plugin tests in `crates/dutchman-plugin/src/tests.rs` open
+`onshape-plate-fillet.onshape-bundle` and `onshape-unsupported.onshape-bundle`
+unchanged through File > Open; they add no new fixture.
 
 ### Onshape Derived two-studio bundle
 
@@ -302,3 +310,21 @@ These tests add no fixture files.
 | `fusion_tool_library_cc0.json`, `fusion_tool_library_cc0.tools` | One Fusion tool library of 11 tools (mills, drill, tap, thread mill, and four turning tools, millimetres and inches), as a `.json` export and as a `.tools` archive. | Made from scratch in Autodesk Fusion for Dutchman's tests, 2026-11-22; no tool copied from Autodesk's sample libraries; CC0 1.0. |
 
 `electronics-smoke.kicad_pcb` is a synthetic rectangular board in the KiCad 9 format, written for the packaging smoke check (CI and releases), with generic dimensions and no third-party design data.
+
+Progress hierarchy tests compose copies of `synthetic_cube.ipt` in memory into a
+nested assembly. The desktop progress screenshot test similarly composes the
+existing `design_history.FCStd` model and captures an actual mapping event; no
+additional native fixture is stored. English and German names are synthetic.
+
+The board model-source report fixture at `crates/dutchman-gui/tests/fixtures/board-models.json`
+is synthetic metadata written for presentation tests, with invented counts and generic labels.
+It contains no native CAD bytes or third-party geometry.
+
+`electronics-0.1.4.json` is the trimmed package manifest supplied by the owner from electronics PR #200 for `user-like.kicad_pcb`, a synthetic KiCad 10 board with stock footprints. Only model entries, part names/model sources and package model-source metadata are retained; no geometry or native board bytes are copied.
+
+`electronics-0.1.4-missing.json` is the same synthetic sample read by the supplied module in this lane with `--bodies file`, without a KiCad model library installed and without reproducible-run options. It retains only the same metadata fields; it exercises explicit null fallbacks (normalized to absent in reports), three stand-ins and four missing models. No geometry or native board bytes are copied.
+
+The GUI's Onshape STEP-save tests build temporary ZIP bundles in Rust
+(`crates/dutchman-gui/src/onshape.rs` and `src/app.rs`): a synthetic manifest and
+opaque synthetic STEP attachment bytes, with and without the attachment. No CAD
+file from another source is used or stored for these tests.

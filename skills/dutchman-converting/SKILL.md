@@ -99,6 +99,11 @@ their selected face; up-to-next ends require the stored construction proofs.
 A planar face at a slant to the sketch, for either a start or an end, needs
 SolidCraft 0.44 or newer as the target. Older targets keep a named loss and the
 final geometry. Symmetric non-blind bounds remain named losses.
+Planar up-to-face ends bounded by circles or mixed lines/arcs need SolidCraft
+0.52 or newer. Fusion also supports starts at those planar faces and resolved
+analytic curved ends at that version. If `history/extent-face-inferred` appears,
+review the inferred Fusion starting face in SolidCraft; a unique complete body
+and surface comparison confirmed it.
 Fillets and chamfers blend exactly the edges Onshape blended, which needs a SolidCraft 0.40 or newer target; an older target names
 that version in the loss. Variable expressions use earlier
 variables and bounded arithmetic with compatible units, and become SolidCraft parameters
@@ -165,6 +170,17 @@ show the same information, with a determinate bar when the design total is known
 `.f3z` updates show stage and elapsed time without a percentage; diagnostic member decode
 attempts can repeat and do not establish a unique design completion count. MCP and web conversions return only their final reports; no
 progress stream is available.
+
+Resolved assembly progress adds nullable `job` (design and weighted work counts) and
+`assembly` (local name and part counts) objects to `dutchman.progress/1`. Keep names
+private, like the existing running-part name. Unknown fields from older workers
+remain absent or null; do not infer completion from designs read.
+Desktop cards show separate job, current assembly, and current feature bars when
+the plan is known. The label separates input files (the footer's unit) from planned
+designs: "Job: file 1 of 1 · design 2 of 5", even with one input file.
+Under the Part bar the step omits the repeated part name, e.g. "Building history: 0 s";
+single-part cards and CLI steps keep their named wording. The job bar weights planned source features, falling back to one
+unit per design; CLI text puts job and assembly counts before the running step.
 
 Sketch point-to-line dimensions and parallel-line spacing retain their parameter expressions;
 point-on-curve coincidences also carry across. For a size edit, check the editable body's
@@ -357,6 +373,11 @@ After a refused conversion (except IGES and circuit boards) or a history that di
 map, the invitation links to test-file recipes at <https://dutchmancad.xyz/fixtures/> and offers private help:
 send the file and its STEP export to Dutchy in Discord.
 
+Every Dutchman download since 0.4.0 includes `dutchman-electronics` beside the program.
+It reads Altium `.PcbDoc` / `.PrjPcb` and KiCad 9 and 10 `.kicad_pcb` boards (file
+version 20241229 or later). Open older KiCad boards in KiCad 9 or 10 and save first.
+Settings can update the module into the per-user modules folder.
+
 What the installed build converts is what its `formats` says; check it rather than this
 list when unsure.
 
@@ -369,8 +390,11 @@ For anything else, don't try workarounds such as renaming the file. Tell the use
   refusal; do not invite the user to make IGES test files.
 - **SolidWorks assemblies (`.sldasm`)** convert placed parts and sub-assemblies. Keep part
   files beside the assembly, or use `project` / `search` (`--project` / `--search`). Missing
-  and unreadable occurrences are left out and reported. Unavailable referenced configurations
-  fall back to the saved active configuration with a Degraded loss. Suppressed and mirrored
+  and unreadable occurrences are left out and reported. Resolved configuration body memberships
+  select each occurrence’s geometry as separate components. Alternate states omit history with
+  an explanatory note until configuration overrides are supported by the writer. Unavailable referenced configurations
+  fall back to the saved active configuration with a Degraded loss per occurrence, naming
+  the requested configuration and the saved configuration when its identity is known. Suppressed and mirrored
   components follow cadmpeg's loss notes.
 - **Creo**: only the features cadmpeg resolves to a solid are read. When none do, the
   conversion fails with "no geometry could be read"; suggest exporting STEP from Creo and
@@ -505,9 +529,9 @@ A bend without its mapped attached plate remains blocked.
 - `solidcraft_version: "0.25.1"` (CLI `--solidcraft-version 0.25.1` on `convert`,
   `convert-all`, or `watch`) chooses the target release. It must be x.y.z and at least
   0.18.2. The default is the found CLI's version capped at newest known, else the newest known at build time
-  (currently 0.50), even with CLI `--no-verify` or MCP `verify: false`.
+  (currently 0.52), even with CLI `--no-verify` or MCP `verify: false`.
   Dutchman targets the current SolidCraft with a rolling 14-day window (currently
-  0.40–0.50); older targets get simplified features with a named reason.
+  0.43–0.52); older targets get simplified features with a named reason.
 - `preset: "fast"` when the user wants only the shape. `history: false` (also
   `import_only: true`) removes history while keeping the preset's reference sketches and
   joints. Leave `verify` at its default.
@@ -652,7 +676,9 @@ edges differently across SolidCraft releases while preserving the faces and shap
 Face counts merge adjacent pieces of one surface and periodic seams. Bodies with
 free-form or mesh surfaces skip merged totals, since equivalent pieces can have different
 surface records. Available analytic surface-kind counts (`analytic_faces`) must still
-match for planes, cylinders, cones and spheres; mesh bodies skip that check too. A mismatch
+match for planes, cylinders, cones and spheres. For sources with free-form faces,
+explicit analytic counts are minimums, allowing source B-splines to replay as analytic
+surfaces. Mesh bodies skip that check too. A mismatch
 retains the imported final shape, even when volume and area pass. Raw kernel counts remain
 informational.
 
@@ -1258,7 +1284,7 @@ See `docs/onshape.md` for the exact consistency, cache, and reference behavior.
 
 In the desktop app, paste copied files or paths with no text field focused to queue
 them like dropped files. Onshape links continue through Connect Onshape when needed;
-Save continues a waiting link, or focuses the account dialog’s Part Studio link field.
+Save continues a waiting link, or focuses the account dialog’s document link field.
 **Onshape connected ✓** reopens that dialog. Direct HTTPS CAD file links (including GitHub blob
 links) ask before downloading, with a 2 GB cap. See `docs/desktop.md` and `docs/onshape.md`.
 
@@ -1331,7 +1357,8 @@ Library planning outcomes used by preflight keep empty output ids with
 
 ### Y-up orientation
 
-A design is stood up by default when its source states Y-up; `--keep-axes` never
+A design is stood up by default when its source states Y-up, or when a SolidWorks
+part or assembly has no recorded axis and uses its Y-up convention; `--keep-axes` never
 rotates. Use `--stand-up` with `convert` or `convert-all` to always rotate a design +90°
 about +X, so its +Y axis becomes SolidCraft's +Z axis. For MCP `convert` and
 `convert_all`, use `stand_up: true` or `no_stand_up: true`; the two options
@@ -1415,3 +1442,39 @@ folder, with relative input path, output path, outcome, and first reason per
 file. Markdown totals beneath the heading keep all four outcome categories,
 including zeros; CSV contains only the header and one row per file. These local
 summaries contain names and paths; review before sharing.
+
+For circuit boards, `--board-bodies standard|file` (MCP `board_bodies`) selects board models (`file`, default), filling only missing models with stand-ins per part, or Dutchman packages (`standard`). The app offers Part bodies under Advanced › Circuit boards. Check the report for a fallback note with older modules.
+
+Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`) selects a solder mask that follows copper (default), or a flat sheet. Advanced › Circuit boards offers Solder mask when the module advertises it. Older modules use their default if the option is rejected.
+
+After conversion, available variants appear on the result card. Choose Convert a variant… to convert one, or pass `--board-variant NAME` (MCP `board_variant`). The module must advertise variant support or list the selected name in its manifest. Reports add optional `board_mask` and `board_variant` strings naming the modes used, and `board_variants`, an array of available names.
+
+Circuit board results say **Converted** in green and describe the layers and part count listed by the electronics module. They do not offer **Add matching STEP** or a feature-history warning.
+### SolidWorks orientation behavior change
+
+SolidWorks parts and assemblies with no recorded up axis now use the format's Y-up
+convention: SolidCraft output rotates +90 degrees about +X, taking +Y to +Z.
+A recorded source axis takes precedence when available from cadmpeg. Use
+`--keep-axes` (alias `--no-stand-up`), or MCP `no_stand_up: true`, to preserve
+source coordinates; `--stand-up` / MCP `stand_up: true` forces rotation.
+The report uses `up_axis.found: "y"` and `up_axis.origin: "format_convention"`
+for this fallback. This adds an origin value within the existing JSON schema;
+`mode` and `applied` retain their existing meanings. Inventor defaults are unchanged:
+the available fixtures do not establish an up direction.
+
+For circuit boards, pass `--models-dir DIR` to choose the KiCad model library, or set `DUTCHMAN_MODELS_DIR`. The desktop remembers Advanced > Circuit boards > 3D models folder. New module reports show model sources and missing references; older modules keep their existing cards.
+
+Circuit board bodies now default to `file`: preserve the board’s own models and use stand-ins only where models cannot be found. Restore the previous behavior with **Part bodies: Standard** or `--board-bodies standard` (MCP: `board_bodies: "standard"`). Cards lead with the total number of parts that have 3D models and their nonzero sources; stand-ins and missing parts are counted separately. Cards list stand-ins separately from parts left out because their models were not found, with their reference, footprint and expected model path. Each list shows up to five parts and the number remaining; the report retains the full lists. The library-copy hint and folder chooser appear only when no part used KiCad install models and at least one part is missing.
+
+For project-local models, place a `3dmodels` folder beside the `.kicad_pcb`, containing KiCad’s `.3dshapes` folders with their usual layout. The project root is the folder holding the `.kicad_pro`; model paths using `${KIPRJMOD}` resolve to that project root, as in KiCad.
+
+### Onshape STEP exports
+
+For an Onshape assembly, fetch accepts opt-in `--assembly-step` (MCP:
+`assembly_step: true`). Explain the 2-to-22-call range before enabling it.
+The resulting STEP is not converted; the bundle remains the conversion input.
+An `assembly_step_note` is a non-fatal optional export/save note.
+
+On desktop result cards, **Save STEP** saves the captured attachment without API
+calls and confirms replacement in the save dialog. The desktop also keeps a
+matching STEP beside fetched bundles, preserving any existing STEP file.

@@ -210,8 +210,8 @@ format provides the 0.18.2 compatibility floor. This stays `solidcraft/23` for 0
 targets too: its format 45 additions (nested Browser groups, point cloud properties and
 filters, and print faces) are not used by Dutchman. Feature mapping also respects the writer's
 target SolidCraft release: the found CLI's version capped at newest known, even with verification off, else
-`NEWEST_SOLIDCRAFT` (currently 0.50), unless an explicit target is supplied.
-`WINDOW_OLDEST` (currently 0.40.0) marks the oldest release in the rolling 14-day window;
+`NEWEST_SOLIDCRAFT` (currently 0.52), unless an explicit target is supplied.
+`WINDOW_OLDEST` (currently 0.43.0) marks the oldest release in the rolling 14-day window;
 older targets down to the floor remain accepted with the existing feature gates. The
 CLI's `--solidcraft-version x.y.z` selects a target on `convert`, `convert-all`, and `watch`.
 Sketch-profile helical sweeps require a target of 0.25 patch 1 or newer; older targets block them
@@ -456,8 +456,17 @@ may differ in volume by both their areas times that chord, and never less than 1
 volume is allowed; areas must agree within 1e-3. A mismatch retains the editable
 timeline, then a Remove of its bodies and the original final shape as one Import
 (`partial_history`, verification `partial`). A replay error that identifies a feature shortens the prefix before that
-feature; a final volume or area difference alone cannot identify a bad step, so the
-mapped timeline stays available for correction. Retained features are replayed
+feature. When a retained prefix fails its body comparison and source checkpoints exist,
+replay checkpoints in order with the stored-body comparison's tolerances. A checkpoint
+passes only on a positive match: every replayed body has a measured center and box, and each
+stored center has its own replayed body within tolerance (extra replayed bodies are allowed,
+as the source's list can leave bodies out). Keep the verified prefix and stop before the first
+differing feature, with “body differs from the source after this feature”. Missing
+checkpoints, an unverified replay or a replayed body without a center or box stop
+conservatively, with `history/checkpoint-unverified`.
+The shortened prefix still passes the final-shape guard: matching stored centers alone
+cannot prove that the correct sketch region was chosen. Without checkpoints, retain
+the existing geometry-difference fallback. Retained features are replayed
 separately from the original, without claiming that the unfinished result matches the
 source. If no editable prefix remains, the design falls back to the import with
 reference sketches. When no CLI is found (`--solidcraft PATH`, else `$SOLIDCRAFT_CLI`,
@@ -567,7 +576,7 @@ and synthetic files from cadmpeg's public test suite (provenance in
   gives physical materials (CADIR 0.6 carries appearances only).
 - More formats as cadmpeg's codecs mature. The state of each format and the upstream gaps that
   keep its history from replaying are tracked in [fusion.md](fusion.md),
-  [inventor.md](inventor.md) and [sldprt.md](sldprt.md).
+  [inventor.md](inventor.md), [sldprt.md](sldprt.md) and [solidedge.md](solidedge.md).
 - The SolidCraft plugin shim.
 
 ## Decisions
@@ -703,3 +712,14 @@ verification reference. Writers consume neutral references without reading REST 
 against SolidCraft's `craft:plugin` importer interface (no WASI). Its single ABI adapter
 streams host file capabilities into `dutchman_core::source`, then uses the normal SolidCraft
 writer. See [plugin architecture, contract and sandbox constraints](plugin.md).
+
+## Internal Sync rollout
+
+Sync is being landed in small slices. The single rollout reader is
+`dutchman::features::Settings::load()`: `sync` is false unless
+`DUTCHMAN_FEATURE_SYNC=1`. Keep this internal setting out of visible settings
+and help until acceptance. With it off, conversion neither snapshots sources
+for Sync nor writes link records or adds link report fields. With it on, the
+shared conversion path records source identity before conversion; isolated
+workers suppress their own records so the parent records the original input.
+See `SYNC-LANDING.md` for the sequence and acceptance requirements.

@@ -729,6 +729,7 @@ impl SolidCraftWriter {
                     mapping,
                     |_, _, _| Err(why.clone()),
                     |_, _| history::infer::Fit::Unknown,
+                    |_, _, _| history::infer::Fit::Unknown,
                 );
             }
         }
@@ -790,6 +791,35 @@ impl SolidCraftWriter {
             },
             |history, budget| {
                 self.bounded_profile_check(model, history, step, None, true, budget, progress)
+            },
+            |history, id, final_state| {
+                use history::infer::{Fit, Measure};
+                let Ok(cli) = self.selected_evaluator(&self.verification) else {
+                    return Fit::Unknown;
+                };
+                let prefix = through_last(history, &[id]);
+                let prefix = prefix.as_ref().unwrap_or(history);
+                if final_state {
+                    return self.profile_check(model, prefix, step, None, true, false, progress);
+                }
+                let Some(stored) = history.stored_bodies.get(&id) else {
+                    return Fit::Unknown;
+                };
+                let Ok(design) = self.history_design(model, prefix, step, Live::History, false)
+                else {
+                    return Fit::Unknown;
+                };
+                let (outcome, bodies) = verify::replay(cli.as_ref(), self.timeout, &design);
+                if matches!(outcome, verify::Outcome::Matches)
+                    && verify::bodies_match(Some(stored), bodies.as_deref())
+                {
+                    Fit::Matches(Measure {
+                        against: dutchman_core::InferredAgainst::StoredBodies,
+                        deviation: None,
+                    })
+                } else {
+                    Fit::Unknown
+                }
             },
         );
         match failure {
@@ -936,6 +966,8 @@ impl SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<Check, Error> {
+        let started = dutchman_core::time::Instant::now();
+        let mut checkpoint_verified = false;
         if let Some(why) = why {
             let error = why
                 .strip_prefix("replay differs (")
@@ -947,7 +979,29 @@ impl SolidCraftWriter {
             let measured = why.starts_with("replay differs (")
                 && !error.starts_with("the pattern instance set could not be verified:");
             if !identified && measured {
-                Self::stop_geometry_difference(mapping, why);
+                // Localize a complete replay mismatch before removing any history.
+                // Removing the first body here loses the checkpoints that can prove
+                // an earlier prefix and identify a later failing extent.
+                let stop = self
+                    .selected_evaluator(&self.verification)
+                    .ok()
+                    .and_then(|cli| {
+                        mapping.result.as_ref().ok().and_then(|history| {
+                            self.checkpoint_stop(
+                                model,
+                                history,
+                                step,
+                                cli.as_ref(),
+                                self.timeout.saturating_sub(started.elapsed()),
+                            )
+                        })
+                    });
+                if let Some(Some((source, reason))) = stop {
+                    history::shorten(mapping, source, reason);
+                    checkpoint_verified = true;
+                } else {
+                    Self::stop_geometry_difference(mapping, why);
+                }
             } else if !identified && !unconfirmed_stop(mapping) {
                 if let Ok(history) = &mut mapping.result {
                     history.stop = Some(why);
@@ -955,7 +1009,6 @@ impl SolidCraftWriter {
             }
         }
         let cli = self.selected_evaluator(&self.verification);
-        let started = dutchman_core::time::Instant::now();
         let _checking = progress.map(|p| {
             p.step(
                 dutchman_core::StepKind::CheckingPrefix,
@@ -1009,6 +1062,32 @@ impl SolidCraftWriter {
                     if !confirmed && unconfirmed_stop(mapping) {
                         continue;
                     }
+                    let Ok(history) = &mapping.result else { break };
+                    if !checkpoint_verified && (differs.is_some() || conflict.is_some()) {
+                        let budget = self.timeout.saturating_sub(started.elapsed());
+                        if let Some(stop) =
+                            self.checkpoint_stop(model, history, step, cli.as_ref(), budget)
+                        {
+                            checkpoint_verified = true;
+                            let Some((source, reason)) = stop else {
+                                continue;
+                            };
+                            // A checkpoint that couldn't be checked differs from nothing.
+                            let code = if reason.starts_with(CHECKPOINT_UNVERIFIED) {
+                                "history/checkpoint-unverified"
+                            } else {
+                                "history/body-mismatch"
+                            };
+                            report.push_coded(
+                                Severity::Degraded,
+                                model.name.as_str(),
+                                code,
+                                &reason,
+                            );
+                            history::shorten(mapping, source, reason);
+                            continue;
+                        }
+                    }
                     if let Some(why) = differs {
                         report.push_coded(
                             Severity::Degraded,
@@ -1057,6 +1136,67 @@ impl SolidCraftWriter {
             mapping.result = Err("retained history exceeded the replay repair limit".to_owned());
         }
         Ok(Check::Flattened("no replayable prefix remains".to_owned()))
+    }
+
+    /// Walk source checkpoints in order; never keep an edit across a missing or
+    /// unverified checkpoint. It uses the endpoint comparison's tolerances, but passes a
+    /// checkpoint only when every replayed body was measured.
+    /// Outer None means no usable checkpoints; inner None means every edit passed.
+    fn checkpoint_stop(
+        &self,
+        model: &Model,
+        history: &history::History,
+        step: &str,
+        cli: &(impl SolidCraftEvaluator + ?Sized),
+        budget: Duration,
+    ) -> Option<Option<(usize, String)>> {
+        if history.stored_bodies.is_empty() {
+            return None;
+        }
+        let started = dutchman_core::time::Instant::now();
+        for feature in &history.features {
+            if feature.get("type").and_then(Value::as_str) == Some("sketch") {
+                continue;
+            }
+            let id = feature.get("id")?.as_u64()?;
+            let source = *history.sources.get(&id)?;
+            let unverified = || (source, CHECKPOINT_UNVERIFIED.to_owned());
+            let Some(stored) = history.stored_bodies.get(&id) else {
+                return Some(Some(unverified()));
+            };
+            let Some(remaining) = budget.checked_sub(started.elapsed()) else {
+                return Some(Some(unverified()));
+            };
+            if self.memory_refusal().is_some() {
+                return Some(Some(unverified()));
+            }
+            let prefix = through_last(history, &[id]);
+            let design = self
+                .history_design(
+                    model,
+                    prefix.as_ref().unwrap_or(history),
+                    step,
+                    Live::History,
+                    false,
+                )
+                .ok()?;
+            let (outcome, bodies) = verify::replay(cli, remaining, &design);
+            if !matches!(outcome, verify::Outcome::Matches) || bodies.is_none() {
+                return Some(Some(unverified()));
+            }
+            // A checkpoint passes only on a positive match: a replayed body without a center
+            // or box is no proof, so it stops the walk unverified.
+            if let Some(why) = verify::bodies_differ(Some(stored), bodies.as_deref()) {
+                return Some(Some((
+                    source,
+                    format!("body differs from the source after this feature: {why}"),
+                )));
+            }
+            if !verify::bodies_match(Some(stored), bodies.as_deref()) {
+                return Some(Some(unverified()));
+            }
+        }
+        Some(None)
     }
 
     /// Why the replay of the retained `history` cannot be the state before the source features
@@ -1348,6 +1488,41 @@ pub(crate) struct Measuring<'a, 'p> {
 }
 
 impl history::infer::Host for Measuring<'_, '_> {
+    fn extent_fit(&mut self, prefix: &history::History, budget: Duration) -> history::infer::Fit {
+        use history::infer::{Fit, Measure};
+        let started = dutchman_core::time::Instant::now();
+        let Ok(cli) = self.writer.selected_evaluator(&self.writer.verification) else {
+            return Fit::Unknown;
+        };
+        let mut writer = self.writer.clone();
+        writer.timeout = writer.timeout.min(budget);
+        writer.evaluator = Some(std::sync::Arc::new(evaluator::Budgeted::new(cli, budget)));
+        let Ok(design) = writer.history_design(self.model, prefix, self.step, Live::History, false)
+        else {
+            return Fit::Unknown;
+        };
+        match writer.check_measurements(self.model, prefix, self.step, &design, self.progress, true)
+        {
+            Ok(verify::Outcome::Matches) => {}
+            Ok(verify::Outcome::Differs(why)) => return Fit::Differs(why),
+            _ => return Fit::Unknown,
+        }
+        let Some(remaining) = budget.checked_sub(started.elapsed()) else {
+            return Fit::Unknown;
+        };
+        let Ok(cli) = writer.selected_evaluator(&writer.verification) else {
+            return Fit::Unknown;
+        };
+        match verify::body_set_deviation(cli.as_ref(), remaining, &design, prefix.next_id) {
+            Some(Ok(deviation)) => Fit::Matches(Measure {
+                against: dutchman_core::InferredAgainst::OriginalShape,
+                deviation: Some(deviation),
+            }),
+            Some(Err(why)) => Fit::Differs(why),
+            None => Fit::Unknown,
+        }
+    }
+
     fn fit(
         &mut self,
         prefix: &history::History,
@@ -1452,7 +1627,10 @@ fn through_last(history: &history::History, after: &[u64]) -> Option<history::Hi
     Some(prefix)
 }
 
-/// Cuts the history before its first feature whose whole-sketch profile nothing confirmed.
+/// The reason a checkpoint walk stops at a feature whose checkpoint it could not check.
+const CHECKPOINT_UNVERIFIED: &str = "source checkpoint could not be verified after this feature";
+
+/// Cuts the history before its first selection needing complete replay confirmation.
 /// False when it has none.
 fn unconfirmed_stop(mapping: &mut history::Mapping) -> bool {
     let Some((source, why)) = mapping
@@ -1834,9 +2012,17 @@ impl Writer for SolidCraftWriter {
                 &model.name,
                 final_evaluator.as_ref(),
             );
-            return out
+            let result = out
                 .write_all(&bytes)
                 .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
+            if let Some(p) = progress {
+                // Keep the root design outstanding through final checks and output writing.
+                if result.is_ok() {
+                    p.finish_work((model.ir.model.features.len() as u64).max(1));
+                }
+                p.end_assembly();
+            }
+            return result;
         }
         if parameters_only(model) {
             let (params, _) = history::params::map(model, report);
@@ -2184,6 +2370,7 @@ pub fn mapped_history(model: &Model, report: &mut Report) -> MappedHistory {
         &mut mapping,
         |_, _, _| Err("only a SolidCraft design is replayed to find them".to_owned()),
         |_, _| history::infer::Fit::Unknown,
+        |_, _, _| history::infer::Fit::Unknown,
     );
     for feature in &mut mapping.features {
         feature.output = Default::default();
@@ -2365,6 +2552,7 @@ mod mesh_only_tests {
             source_file: Some("mesh.f3d".to_owned()),
             assembly: None,
             source_step: None,
+            configuration_geometry: Default::default(),
             merge_bodies: false,
         };
         let mut out = Vec::new();

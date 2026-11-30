@@ -11,6 +11,9 @@ sections and rails, circular pipes, and pattern placements decode for history ma
 More extrude profiles and face ends, fillet edge selections, body moves, and component
 placements resolve. Mapping still depends on the resolved operands each feature needs.
 Sketch names follow their timeline sketch features.
+Extrudes ending on a historical whole cylindrical face require SolidCraft 0.51.2
+or newer and a unique replay match of the carrier, area, and boundary. Curved
+starts remain not supported yet.
 Independent F3Z member decodes state their own document root, so minimum-reproduction
 checks validate each member as a complete document.
 
@@ -255,9 +258,9 @@ Fusion's own STEP export leaves hidden bodies out, so a STEP you export from Fus
 | A mesh body whose container cadmpeg cannot decode. | Leaves it out and reports it as an undecoded mesh body. |
 | Parameters, planar sketches with typed and native constraints. | Mapped, including point-on-curve coincidences, point-to-line distances, resolved finite-endpoint distances, and parallel-line spacing. Dimensions keep their parameter expressions, so user parameters drive the editable geometry. Native constraints without neutral operands are reported as not carried. |
 | Spatial (3D) sketches. | Mapped as SolidCraft 3D sketches at their solved positions (lines, arcs, circles, splines, points). On targets 0.44 and newer, neutral point joins, point distances, line lengths (including repeated lengths), principal-axis directions and line-to-line and line-to-arc endpoint tangencies carry across; dimensions keep their parameters. Meeting endpoints alone do not create relations. Sweep paths and rails follow their selected curves. Other constraints and links to model edges are reported as not carried. |
-| Cosmetic thread annotations with diameter, pitch, extent, and a resolved cylindrical face. | Writes a cosmetic ISO metric thread, including a blind length or the whole face. The designation supplies the nominal size (a Unified numbered size such as 2-56 UNC or #10-32 UNF is read by its gauge diameter, 0.060 + 0.013 x N inches); secondary diameter and pitch may agree at their stated decimal precision. An absent designation is derived exactly from diameter and pitch. Contradictions name both sizes; UNC/UNF cosmetic Thread output (written only on a SolidCraft release with Unified thread support, none yet), modeled threads, and unresolved faces remain reported losses. A thread whose stored face is slightly smaller than the nominal-size sketch circle that made it (the thread class's diameter, such as Ø9.85 for M10) is rebuilt as an offset-face feature that sets the cylinder to the stored size, then the cosmetic thread: a SolidCraft cosmetic thread cannot change the size itself. Unspecified construction keeps the annotation with a Degraded note. Historical face IDs without input surface geometry remain reported losses. |
+| Cosmetic thread annotations with diameter, pitch, extent, and a resolved cylindrical face. | Writes a cosmetic ISO metric thread, including a blind length or the whole face. The designation supplies the nominal size (a Unified numbered size such as 2-56 UNC or #10-32 UNF is read by its gauge diameter, 0.060 + 0.013 x N inches); secondary diameter and pitch may agree at their stated decimal precision. An absent designation is derived exactly from diameter and pitch. Contradictions name both sizes; UNC/UNF cosmetic Thread output (written only on a SolidCraft release with Unified thread support, none yet), modeled threads, and unresolved faces remain reported losses. A thread whose stored face is slightly smaller than the nominal-size sketch circle or revolved profile line that made it (the thread class's diameter, such as Ø9.85 for M10) is rebuilt as an offset-face feature that sets the cylinder to the stored size, then the cosmetic thread: a SolidCraft cosmetic thread cannot change the size itself. Unspecified construction keeps the annotation with a Degraded note. Historical face IDs without input surface geometry remain reported losses. |
 | Body Mirror and Remove steps. | A Mirror of bodies maps when its bodies are named by earlier features, are a body the final model leaves out that cadmpeg names by the extrude that made it, or are the only body in the Mirror's own input; it joins its copy to the body when Fusion did. A Remove of such bodies maps as a SolidCraft Remove on SolidCraft 0.40 and newer. |
-| Typed extrudes, revolves, fillets, chamfers and more, with selections often native. | Extrudes, revolves, lofts, sweeps, spheres, tori, coils and whole cylinders map, and whole cones on SolidCraft 0.24.1 and newer (see ARCHITECTURE.md for the cases); boxes map when their frame lies along the model axes; simple, counterbore and countersink holes drilled at a sketch's points map, on a face of the extrusion or box made just before them; constant-radius fillets and equal-setback chamfers map from proven feature input edge geometry, including on full circles such as a boss's top edge or a hole's rim, and unequal chamfers on straight edges and full circles with the face their distance runs along proven on the source's final body, matched on SolidCraft's own replay of the history before them; selections on several bodies become one independent blend per body, with one mapped source outcome (a fillet with a tangency weight of exactly 1 maps as a circular fillet, with an Info note; any other weight is refused); other blends and holes placed on unresolved faces wait on input geometry (see guide.md). |
+| Typed extrudes, revolves, fillets, chamfers and more, with selections often native. | Extrudes, revolves, lofts, sweeps, spheres, tori, coils and whole cylinders map, and whole cones on SolidCraft 0.24.1 and newer (see ARCHITECTURE.md for the cases); boxes map when their frame lies along the model axes; simple, counterbore and countersink holes drilled at a sketch's points map, on a face of the extrusion or box made just before them; constant-radius fillets and equal-setback chamfers map from proven feature input edge geometry, including on full circles such as a boss's top edge or a hole's rim, and unequal chamfers on straight edges and full circles with the face their distance runs along proven on the source's final body, matched on SolidCraft's own replay of the history before them; an edge that a later group of the same size repeats (for example through a selected face) is blended once; selections on several bodies become one independent blend per body, with one mapped source outcome (a fillet with a tangency weight of exactly 1 maps as a circular fillet, with an Info note; any other weight is refused); other blends and holes placed on unresolved faces wait on input geometry (see guide.md). |
 
 Fusion stores consumed Combine tools (with keep-tools off) and bodies removed by the
 timeline alongside its live bodies. For `.f3d`, designs inside `.f3z`, and component parts,
@@ -269,6 +272,14 @@ reported as a history blocker.
 User-hidden bodies that still belong to a component are kept, with an Info note. Hidden
 occurrences remain hidden; the current writer shows a part with both shown and hidden bodies
 whole, so its hidden members can appear visible in SolidCraft.
+
+Extrudes starting or ending at resolved planar faces bounded by circles or mixed
+lines and arcs map on SolidCraft 0.52 or newer. Resolved analytic curved end faces
+also map; curved starts, unresolved trims and planar faces with holes retain named
+blockers. A recovered circular starting face reports `history/extent-face-inferred`;
+review that inferred face in SolidCraft. Replay still compares the result with the
+source checkpoint. Older targets preserve the original geometry with a named
+version reason.
 
 Through-all holes omit the drill-point angle because no bottom forms, for every entry form and
 every target down to SolidCraft 0.18.2. This preserves the geometry without a loss note. Blind
@@ -512,7 +523,10 @@ regions SolidCraft finds in the written sketch (`sketch.inspect`) have no proven
 Their area centroids may lie outside their own regions; an annulus and its inner disc can share
 one. Dutchman refuses this fallback rather than omit a candidate and claim a unique match.
 Source-loop candidates retain their explicit boundaries, and deduplication uses those loop
-identities. At most 24 candidates and one 120 s budget per feature, covering region discovery,
+identities. When the loops bound one region and a native pick is read as that region, the extrude
+gets its own copy of the sketch with the curves crossing the loops made construction, so
+SolidCraft finds that one region, while the shared sketch keeps them for other features.
+At most 24 candidates and one 120 s budget per feature, covering region discovery,
 including `sketch.inspect`, mapping, source, replay and surface evaluations; late results are
 refused.
 Each candidate is mapped normally and replayed in
@@ -827,7 +841,10 @@ design (subject `inserted design <name>`) and one summary (subject `linked compo
 > Fusion Archive (.f3z) from Fusion's File > Export.
 
 The summary is also the `completeness.left_out` reason, the status line of the command line and the
-app, and the plugin's `missing_parts` reason. The design is never marked verified. Convert the
+app, the batch line, and the plugin's `missing_parts` reason; the JSON report counts the missing
+components in `missing_linked_components`. A design whose own bodies make no assembly, with every
+component inserted or linked, is still marked incomplete with the same sentence, on the card, in the
+report and in the batch summary. The design is never marked verified. Convert the
 export folder (or its zip) as below, or in Fusion use File > Export > Fusion Archive (`.f3z`), which
 carries the inserted designs inside it.
 
@@ -961,3 +978,10 @@ The release gate rejects these positions even when the written design matches th
 imported source. Exceptions must name each part and document the reason and tracking
 issue in the gate matrix's `unplaced_allowances` map; unmatched legacy loss
 explanations also need an explicit allowance key. There are no default exceptions.
+
+SolidCraft 0.52 and newer can retain symmetric and two-sided extrude drafts.
+Symmetric distance is the total thickness. Two-sided extrudes keep each side's
+draft angle, including an undrafted side and travel against the sketch normal.
+Older targets keep the original geometry with the named draft refusal.
+Drafted extents with both ends on the same side of the sketch, and inner wires
+specified to taper like the outer wire, remain unsupported.

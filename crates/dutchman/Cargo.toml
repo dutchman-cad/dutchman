@@ -20,12 +20,16 @@ name = "dutchman-mcp"
 path = "src/bin/dutchman-mcp.rs"
 
 [features]
+# Thread-local rollout scopes for acceptance tests.
+test-support = []
 default = ["freecad", "pilot"]
 pilot = ["dep:dutchman-pilot"]
 # FreeCAD documents (.FCStd); see dutchman-core's feature of the same name.
 freecad = ["dutchman-core/freecad"]
 
 [dependencies]
+log = "0.4"
+dutchman-telemetry = { path = "../dutchman-telemetry" }
 base64 = "0.22"
 httpdate = "1"
 ring = "0.17"
@@ -58,6 +62,8 @@ rustix = { version = "1.1.5", features = ["fs", "process"] }
 keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Existing locked Foundation bindings: MIT, MSRV 1.71; safe NSFileManager API.
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSURL"] }
 keyring = { version = "3.6", default-features = false, features = ["apple-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

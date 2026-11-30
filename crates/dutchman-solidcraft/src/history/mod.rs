@@ -114,10 +114,10 @@ pub(crate) struct History {
     /// profile. Which of them it takes isn't stated, so each is kept only when SolidCraft's
     /// check confirms the replay ([`History::first_unconfirmed`]).
     pub(crate) unconfirmed: BTreeSet<u64>,
-    /// Ids of features whose profile region Dutchman chose by measuring every candidate
-    /// ([`infer`]). A final shape that differs from the source suspects them as it suspects
+    /// What Dutchman inferred for each feature by measuring every candidate ([`infer`]).
+    /// A final shape that differs from the source suspects these features as it suspects
     /// unconfirmed profiles, so the timeline keeps no more than it would without them.
-    pub(crate) measured: BTreeSet<u64>,
+    pub(crate) measured: BTreeMap<u64, &'static str>,
     /// What each source row can do to the body's extent, by row, to tell whether the features
     /// after a stop can still make a retained prefix bigger ([`History::unreachable_prefix`]).
     pub(crate) growth: Vec<Growth>,
@@ -297,8 +297,8 @@ impl History {
             .map(Vec::as_slice)
     }
 
-    /// The source row of the first kept feature whose whole-sketch profile nothing has
-    /// confirmed, and why it can't stay unconfirmed.
+    /// The source row of the first kept feature whose selection needs confirmation,
+    /// and why it cannot stay unconfirmed.
     pub(crate) fn first_unconfirmed(&self) -> Option<(usize, String)> {
         self.features.iter().find_map(|feature| {
             let id = feature.get("id").and_then(Value::as_u64)?;
@@ -308,13 +308,12 @@ impl History {
                     "feature \"{name}\": its profile is the whole of a sketch with several \
                      profiles, and SolidCraft's check could not confirm which it takes"
                 )
-            } else if self.measured.contains(&id) {
+            } else {
+                let kind = self.measured.get(&id)?;
                 format!(
-                    "feature \"{name}\": its profile region was inferred by measurement, and \
+                    "feature \"{name}\": its {kind} was inferred by measurement, and \
                      the complete replay does not match the source"
                 )
-            } else {
-                return None;
             };
             Some((*self.sources.get(&id)?, why))
         })
@@ -801,6 +800,8 @@ struct Context<'a> {
     sheet_rules: Vec<sheet::SheetRule>,
     /// Blends, sweep paths and face profiles waiting for SolidCraft's replay to prove them.
     blends: Vec<blend::Pending>,
+    /// Terminal proofs acquire real feature/outcome indices only after mapping succeeds.
+    terminal_faces: Vec<face_profile::Proof>,
     /// Features the feature being mapped needs before it (a sketch of a face's boundary).
     extra: Vec<Value>,
     /// Whether exactly one feature of the timeline builds geometry, so the final model's
@@ -816,9 +817,9 @@ struct Context<'a> {
     final_body: bool,
     /// Set by the feature being mapped: a selection the source does not record was inferred.
     inferred: Option<dutchman_core::Inferred>,
-    /// Set by the feature being mapped: that selection was chosen by measuring every
-    /// candidate, so a final shape that differs suspects it first.
-    measured: bool,
+    /// The selection's label when it was chosen by measuring every candidate.
+    /// A final shape that differs suspects it first.
+    measured: Option<&'static str>,
 }
 
 impl<'a> Context<'a> {
@@ -868,6 +869,7 @@ impl<'a> Context<'a> {
             builds: false,
             sheet_rules: Vec::new(),
             blends: Vec::new(),
+            terminal_faces: Vec::new(),
             extra: Vec::new(),
             sole_builder: false,
             profile_unverified: false,
@@ -875,7 +877,7 @@ impl<'a> Context<'a> {
             reapplied: BTreeSet::new(),
             final_body: false,
             inferred: None,
-            measured: false,
+            measured: None,
         }
     }
 
@@ -1579,6 +1581,7 @@ fn map_into(
         let unnamed_bodies = ctx.unnamed_bodies;
         let before = history.features.len();
         let blends = ctx.blends.len();
+        let terminal_faces = ctx.terminal_faces.len();
         let inferred = infer::map(
             feature,
             &mut ctx,
@@ -1611,6 +1614,7 @@ fn map_into(
             ctx.unnamed_bodies = unnamed_bodies;
             ctx.extra.clear();
             ctx.blends.truncate(blends);
+            ctx.terminal_faces.truncate(terminal_faces);
             history.features.truncate(before);
             let imported = base::fallback(feature, &mut ctx).map_err(|why| {
                 format!(
@@ -1620,7 +1624,7 @@ fn map_into(
             ctx.profile_unverified = false;
             ctx.profile_mismatch = false;
             ctx.inferred = None;
-            ctx.measured = false;
+            ctx.measured = None;
             report.push_coded(
                 Severity::Degraded,
                 describe(feature),
@@ -1648,11 +1652,13 @@ fn map_into(
             }
             Ok(Mapped::Feature(mut mapped)) => {
                 if let Some(fields) = mapped.as_object_mut() {
-                    if fields.contains_key(extrude::BASE_FACE_RESULT) {
-                        fields.insert(
-                            extrude::BASE_FACE_RESULT.to_owned(),
-                            Value::Bool(last_builder == Some(position)),
-                        );
+                    for key in [extrude::BASE_FACE_RESULT, extrude::SHAPE_RESULT] {
+                        if fields.contains_key(key) {
+                            fields.insert(
+                                key.to_owned(),
+                                Value::Bool(last_builder == Some(position)),
+                            );
+                        }
                     }
                 }
                 history.mapped += 1;
@@ -1711,6 +1717,21 @@ fn map_into(
                     .is_some_and(|id| ctx.reapplied.contains(id));
                 out.push(kept);
                 let main = history.features.len().saturating_sub(1);
+                for proof in ctx.terminal_faces.drain(terminal_faces..) {
+                    ctx.blends.push(blend::Pending {
+                        feature: main,
+                        outcome: out.len().saturating_sub(1),
+                        subject: describe(feature),
+                        edges: Vec::new(),
+                        angle_chamfer: false,
+                        unequal: None,
+                        face: Some(proof),
+                        extra: None,
+                        trimmed: false,
+                        path: false,
+                    });
+                }
+
                 for pending in ctx.blends.iter_mut().skip(blends) {
                     pending.feature = pending
                         .extra
@@ -1725,7 +1746,7 @@ fn map_into(
                 ctx.profile_unverified = false;
                 ctx.final_body = false;
                 ctx.inferred = None;
-                ctx.measured = false;
+                ctx.measured = None;
                 if std::mem::take(&mut ctx.profile_mismatch) {
                     report.push_coded(
                         Severity::Degraded,
@@ -1737,15 +1758,16 @@ fn map_into(
                 ctx.extra.clear();
                 history.features.truncate(before);
                 ctx.blends.truncate(blends);
+                ctx.terminal_faces.truncate(terminal_faces);
                 blocked.get_or_insert_with(|| format!("{}: {reason}", describe(feature)));
                 out.push(outcome(FeatureStatus::Blocked, Some(reason)));
             }
         }
-        let measured = std::mem::take(&mut ctx.measured);
+        let measured = ctx.measured.take();
         for emitted in history.features.iter().skip(before) {
             if let Some(id) = emitted.get("id").and_then(Value::as_u64) {
-                if measured {
-                    history.measured.insert(id);
+                if let Some(kind) = measured {
+                    history.measured.insert(id, kind);
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
                 if let Some(centers) = out
@@ -2124,6 +2146,7 @@ pub(crate) fn prove_blends(
     mapping: &mut Mapping,
     mut replay: impl FnMut(&History, &[u64], bool) -> Replayed,
     mut measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
+    mut result: impl FnMut(&History, u64, bool) -> infer::Fit,
 ) {
     let Ok(history) = &mut mapping.result else {
         return;
@@ -2214,7 +2237,7 @@ pub(crate) fn prove_blends(
                         Some(face) => face_profile::prove(face, before).and_then(|mirrored| {
                             if let Some(direction) = face.entry_direction(mirrored)? {
                                 Ok(Proven::Hole(direction))
-                            } else if mirrored {
+                            } else if mirrored && face.transform_refusal.is_none() {
                                 face.sketch(true)
                                     .map(|(sketch, _)| Proven::Sketch(Some(sketch)))
                             } else {
@@ -2231,6 +2254,13 @@ pub(crate) fn prove_blends(
                 }
             }
         };
+        let proven = proven.map_err(|reason| {
+            pending
+                .face
+                .as_ref()
+                .and_then(|face| face.transform_refusal)
+                .map_or(reason, str::to_owned)
+        });
         // A last blend whose edges the proof cannot pin down: measure the nearby rebuilt edges.
         let proven = match proven {
             Err(reason) if pending.face.is_none() && reason.starts_with(blend::UNPROVEN) => {
@@ -2254,7 +2284,7 @@ pub(crate) fn prove_blends(
                                 .take(added.saturating_add(1))
                                 .filter_map(|feature| feature.get("id").and_then(Value::as_u64))
                             {
-                                history.measured.insert(id);
+                                history.measured.insert(id, "profile region");
                             }
                             if let Some(outcome) = mapping.features.get_mut(pending.outcome) {
                                 outcome.inferred = Some(inferred);
@@ -2364,6 +2394,36 @@ pub(crate) fn prove_blends(
             }
         }
         let at = pending.feature.saturating_add(inserted);
+        let shape_result = history
+            .features
+            .get_mut(at)
+            .and_then(Value::as_object_mut)
+            .and_then(|fields| fields.remove(extrude::SHAPE_RESULT))
+            .and_then(|v| v.as_bool());
+        if admitted {
+            if let Some(final_state) = shape_result {
+                let id = history
+                    .features
+                    .get(at)
+                    .and_then(|f| f.get("id"))
+                    .and_then(Value::as_u64);
+                let fit = id
+                    .map(|id| result(history, id, final_state && history.stop.is_none()))
+                    .unwrap_or(infer::Fit::Unknown);
+                let why = match fit {
+                    infer::Fit::Matches(_) => None,
+                    infer::Fit::Differs(why) => Some(format!("its reduced to-shape sweep differs from the source result: {why}")),
+                    infer::Fit::Unknown => Some("its reduced to-shape sweep needs a verified source checkpoint or final body".to_owned()),
+                };
+                if let Some(why) = why {
+                    if let Some(outcome) = mapping.features.get_mut(pending.outcome) {
+                        outcome.status = FeatureStatus::Blocked;
+                        outcome.reason = Some(why.clone());
+                    }
+                    first.get_or_insert((pending.outcome, why));
+                }
+            }
+        }
         let result_proof = history
             .features
             .get_mut(at)
@@ -3846,6 +3906,21 @@ mod tests {
         assert_eq!(source, 2);
         assert!(
             why.starts_with("feature \"Extrude 4\": its profile is the whole of a sketch"),
+            "{why}"
+        );
+        history.unconfirmed.clear();
+        history.measured.insert(3, "profile region");
+        let (source, why) = history.first_unconfirmed().unwrap();
+        assert_eq!(source, 2);
+        assert!(
+            why.contains("its profile region was inferred by measurement"),
+            "{why}"
+        );
+        history.measured.insert(2, "starting face");
+        let (source, why) = history.first_unconfirmed().unwrap();
+        assert_eq!(source, 1);
+        assert!(
+            why.contains("its starting face was inferred by measurement"),
             "{why}"
         );
     }

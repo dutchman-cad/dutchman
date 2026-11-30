@@ -79,7 +79,7 @@ is the reminder. Dutchman handles these clipboard contents in order:
 
 - Files or folders copied in Finder, Explorer, or your file manager: queued just like dropped files.
 - A local path, or several paths on separate lines (including `file://` URLs): queued the same way.
-- An Onshape Part Studio link: fetched and converted using your saved keys. If you have not
+- An Onshape Part Studio or assembly link: fetched and converted using your saved keys. If you have not
   connected yet, the connection dialog keeps the link and continues after **Save**.
 - A direct HTTPS link whose filename has a supported CAD input extension. GitHub `blob`
   links are changed to `raw.githubusercontent.com` links. Dutchman asks **Download <name>
@@ -94,7 +94,7 @@ Fusion and Google Drive share links are not supported yet. Download those files 
 Pasting into a focused text field edits that field normally.
 
 Once connected, **Onshape connected ✓** opens the account dialog with
-**Paste your Onshape Part Studio link** and **Open**. See
+**Paste your Onshape document link (Part Studio or assembly)** and **Open**. See
 [connecting your Onshape account](onshape.md#connect-your-onshape-account).
 
 ## Project inputs
@@ -267,7 +267,7 @@ Day or Night, and its **Output format** choice also offers a FreeCAD macro.
 The header’s SolidCraft status pill opens a small panel with **Target SolidCraft** and a
 notice explaining when the installed SolidCraft is newer than Dutchman knows, too old
 (before minor 0.18), or older and the selected target loses editable history. Only the last case suggests newer SolidCraft for more history;
-0.44 patch 1 through 0.50 currently need no such notice. The notice never blocks conversion.
+0.44 patch 1 through 0.52 currently need no such notice. The notice never blocks conversion.
 The pill shows the detected release, or **SolidCraft not found** with a download link in its
 panel. **Advanced > SolidCraft version…** opens the same panel. Narrow windows show only
 the version or **not found**, shorten **Update**, and put theme choices in a menu.
@@ -288,7 +288,7 @@ SolidCraft, or answers as a release older than 0.18.2, is refused with a message
 `solidcraft-cli` beside it. Without one, the panel says so: on Windows, the single-file SolidCraft
 download leaves it out, and the portable ZIP and the MSI installer include it.
 
-Choose the target with the **Target SolidCraft** selector: it defaults to the found CLI's version, else the built-in newest (currently 0.50), even when history checking is off. **Automatic** follows the detected installation; **0.25 and newer** keeps supported FreeCAD helices as editable coils.
+Choose the target with the **Target SolidCraft** selector: it defaults to the found CLI's version, else the built-in newest (currently 0.52), even when history checking is off. **Automatic** follows the detected installation; **0.25 and newer** keeps supported FreeCAD helices as editable coils.
 
 History checking stays on by default. Before a SolidCraft rebuild, Dutchman compares the
 memory needed for a second build with free memory, using what the design holds after
@@ -539,7 +539,9 @@ never check; only release-workflow builds enable this feature.
 
 ### Electronics module updates
 
-Settings groups update controls under **Updates** and the Donate and Discord toggles under **Header buttons**. In **Updates**, **Electronics module** shows the version in use and whether it is included or in your modules folder. Choose **Check for update**, then review “Version X.Y.Z is available.” above **Update electronics module** to install a newer compatible release. After installation, Settings confirms “Updated to vX.Y.Z.” Checks and downloads run in the background; failures appear in Settings.
+Settings groups update controls under **Updates** and the Donate and Discord toggles under **Header buttons**. **Updates** starts with the app: **Check for updates automatically**, **Check now**, and a line such as “Dutchman 0.4.0 is up to date.” When checks are disabled, the line instead gives the app version and the reason: “Update checks are off (source build).” or “Update checks are off (DUTCHMAN_UPDATE_CHECK=0).” Below it, after a little space, **Electronics module** has its own sub-heading with “Version X.Y.Z (included)” or “Version X.Y.Z (your modules folder)” showing the version in use and whether it is included or in your modules folder. Choose **Check for update**, then review “Version X.Y.Z is available.” above **Update electronics module** to install a newer compatible release. After installation, Settings confirms “Updated to X.Y.Z.” Checks and downloads run in the background; failures appear in Settings. The module's rows keep their space, so Settings does not change size as results appear.
+
+With **Check for updates automatically** on, the app also checks the electronics module once per start, under the same network rules as the app's check, and says nothing if it cannot reach the network. When a newer module is waiting, the **Settings** button shows a small dot (read aloud as “Settings, update available”). The dot goes once the module is updated or a later check finds nothing newer.
 
 ## Installing it
 
@@ -670,3 +672,26 @@ scene rows do not select placements; older decoders can omit the arena.
 
 Settings shows **Electronics module** with the program path, or “not found” and the
 search order: beside Dutchman, the per-user modules folder, then PATH. This text is read-only.
+
+On macOS, the replaced file goes to the Trash without asking for Finder access.
+If moving it to the Trash fails, or `DUTCHMAN_NO_TRASH` is set, it stays beside
+the new file as `name.replaced-<time>.sc`.
+
+Circuit board results say **Converted** in green and describe the layers and part count listed by the electronics module. They do not offer **Add matching STEP** or a feature-history warning.
+
+Onshape result cards also offer **Save STEP** beside **Show bundle**. This saves the
+STEP already captured in the bundle without contacting Onshape. The dialog starts
+beside the bundle and confirms replacement; sketch-only Part Studios have no STEP.
+
+In **Connect Onshape**, below the link field, select **Also fetch an assembly STEP for assembly
+links (uses 2 to 22 more API calls, depending on how long Onshape takes)**, initially off and
+remembered in GUI settings. **Open** starts fetching immediately. The option applies only when
+the fetched document is an assembly; its tooltip explains extra polling. This STEP stays beside
+the bundle and is not converted.
+
+Fetched Onshape sources already stay beside the converted output in this version:
+the GUI also keeps their captured STEP beside the bundle. Existing STEP files are
+preserved; use **Save STEP** to choose another location or confirm replacement.
+The Add files dialog lists formats from Dutchman’s format table and the installed
+electronics module, including KiCad and Altium boards. Its Drawings filter also
+includes FreeCAD documents containing TechDraw pages.

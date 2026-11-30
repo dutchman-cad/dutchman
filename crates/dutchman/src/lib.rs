@@ -21,10 +21,12 @@ pub mod diagnostics;
 pub mod doctor;
 pub mod drawings;
 pub mod dxf;
+pub mod features;
 pub mod formats;
 pub mod investigate;
 pub mod issue;
 pub mod json;
+pub mod link;
 pub mod mark;
 pub mod mcp;
 pub mod onshape;
@@ -38,9 +40,13 @@ pub mod saved_report;
 pub(crate) mod schedule;
 pub mod share_links;
 pub mod stop;
+pub mod sync;
+pub mod sync_state;
 pub mod tool_library;
 pub mod watch;
 pub mod worker;
+
+pub mod telemetry;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -155,6 +161,10 @@ impl Writer for OutputWriter {
 /// How a design is converted.
 #[derive(Clone, Debug, clap::Args)]
 pub struct ConvertOptions {
+    #[arg(skip)]
+    pub telemetry_entry: Option<telemetry::EntryPoint>,
+    #[arg(skip)]
+    pub telemetry_fusion_inputs: Vec<PathBuf>,
     /// Part positions: smart, last-shown, or first-placed.
     #[arg(long, value_name = "MODE", default_value_t = dutchman_core::PartPositions::Smart)]
     pub part_positions: dutchman_core::PartPositions,
@@ -214,6 +224,9 @@ pub struct ConvertOptions {
     /// rebuilds its history step by step, for `solidcraft-cli run`.
     #[arg(long)]
     pub write_replay: bool,
+    /// Internal worker opt-out for experimental Sync records.
+    #[arg(long, hide = true)]
+    pub no_link_record: bool,
     /// Check FreeCAD macro output by running FreeCAD headlessly.
     #[arg(long, conflicts_with = "no_verify")]
     pub verify: bool,
@@ -252,6 +265,21 @@ pub struct ConvertOptions {
     /// (inner copper layers too, when the electronics module supports `--copper all`).
     #[arg(long, value_name = "LAYERS", default_value_t = dutchman_core::CopperLayers::Outer)]
     pub copper: dutchman_core::CopperLayers,
+    /// Circuit board part bodies: board models (default) or Dutchman standard packages.
+    #[arg(long, value_name = "MODE", default_value_t = dutchman_core::BoardBodies::File)]
+    pub board_bodies: dutchman_core::BoardBodies,
+    /// Whether the desktop user explicitly selected a bodies mode.
+    #[arg(skip)]
+    pub board_bodies_explicit: bool,
+    /// Solder mask shape: conformal or flat.
+    #[arg(long, value_name = "MODE", default_value_t = dutchman_core::BoardMask::Conformal)]
+    pub board_mask: dutchman_core::BoardMask,
+    /// Convert a named circuit board variant.
+    #[arg(long, value_name = "NAME")]
+    pub board_variant: Option<String>,
+    /// Folder containing circuit board 3D models.
+    #[arg(long, value_name = "DIR")]
+    pub models_dir: Option<std::path::PathBuf>,
     /// Convert only this part of the design (set by `convert --part`).
     #[arg(skip)]
     pub part: Option<dutchman_core::PartSelection>,
@@ -260,6 +288,8 @@ pub struct ConvertOptions {
 impl Default for ConvertOptions {
     fn default() -> Self {
         Self {
+            telemetry_entry: None,
+            telemetry_fusion_inputs: Vec::new(),
             threads: 0,
             diagnostics: None,
             diagnostics_default: false,
@@ -277,6 +307,7 @@ impl Default for ConvertOptions {
             solidcraft_version: None,
             no_verify: false,
             write_replay: false,
+            no_link_record: false,
             verify: false,
             freecad_timeout: 300,
             replace: false,
@@ -287,6 +318,11 @@ impl Default for ConvertOptions {
             project: None,
             search: Vec::new(),
             copper: dutchman_core::CopperLayers::Outer,
+            board_bodies: Default::default(),
+            board_bodies_explicit: false,
+            board_mask: Default::default(),
+            board_variant: None,
+            models_dir: None,
             part: None,
         }
     }
@@ -377,6 +413,10 @@ impl ConvertOptions {
             project: self.project.clone(),
             also: self.search.clone(),
             copper: self.copper,
+            board_bodies: self.board_bodies,
+            board_mask: self.board_mask,
+            board_variant: self.board_variant.clone(),
+            models_dir: self.models_dir.clone(),
         }
     }
 
@@ -675,7 +715,7 @@ impl ConvertOptions {
 }
 
 /// Sends a file a conversion replaces to the trash or recycle bin with the system's own tool
-/// (`gio trash`, Finder, the Recycle Bin through PowerShell); where there is none, or it fails,
+/// (`gio trash`, NSFileManager on macOS, the Recycle Bin through PowerShell); if it fails,
 /// keeps the file beside the new one as `name.replaced-<time>.sc`. Set `DUTCHMAN_NO_TRASH` to
 /// always keep it beside. The file is never deleted.
 fn retire_to_trash(path: &Path) -> std::io::Result<()> {
@@ -685,18 +725,26 @@ fn retire_to_trash(path: &Path) -> std::io::Result<()> {
     dutchman_core::safe_output::keep_as_replaced(path)
 }
 
-/// Whether the system's trash took `path`. The path travels in an environment variable, so no
-/// quoting can change what is moved.
+/// Uses Foundation directly: no Apple Events or Finder Automation permission.
+#[cfg(target_os = "macos")]
+fn move_to_trash(path: &Path) -> bool {
+    use objc2_foundation::{NSFileManager, NSURL};
+    let Ok(path) = std::path::absolute(path) else {
+        return false;
+    };
+    let Some(url) = NSURL::from_file_path(path) else {
+        return false;
+    };
+    NSFileManager::defaultManager()
+        .trashItemAtURL_resultingItemURL_error(&url, None)
+        .is_ok()
+}
+
+/// Paths are passed as arguments or environment data, never interpolated into scripts.
+#[cfg(not(target_os = "macos"))]
 fn move_to_trash(path: &Path) -> bool {
     use std::process::{Command, Stdio};
-    let mut command = if cfg!(target_os = "macos") {
-        let mut command = Command::new("osascript");
-        command.args([
-            "-e",
-            "tell application \"Finder\" to delete (POSIX file (system attribute \"DUTCHMAN_TRASH_PATH\") as alias)",
-        ]);
-        command
-    } else if cfg!(windows) {
+    let mut command = if cfg!(windows) {
         let mut command = Command::new("powershell");
         command.args([
             "-NoProfile",
@@ -758,7 +806,9 @@ pub fn convert_options_with_progress(
     search: &PartSearch,
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Value {
-    convert_options_with_observer(input, output, options, replace, search, on_progress, None)
+    telemetry::conversion(input, telemetry::entry(input, options), || {
+        convert_options_with_observer(input, output, options, replace, search, on_progress, None)
+    })
 }
 
 pub(crate) fn convert_options_with_observer(
@@ -813,6 +863,7 @@ fn convert_prepared(
     progress: &dutchman_core::Progress<'_>,
     writer: PreparedWriter,
 ) -> Value {
+    let source = link::snapshot(input, options);
     dutchman_core::safe_output::set_retire(retire_to_trash);
     let converted = match options.part {
         Some(part) => dutchman_core::convert_part_with_progress(
@@ -833,6 +884,7 @@ fn convert_prepared(
         fields.insert("solidcraft".to_owned(), solidcraft);
     }
     json::conversion_choices(&mut report, input, options);
+    link::write_for_report(input, output, options, source.as_ref(), &mut report);
     drawings::attach(input, options, &mut report);
     report
 }
@@ -1201,3 +1253,15 @@ mod option_tests {
 #[cfg(test)]
 #[path = "../tests/support/net.rs"]
 mod test_support;
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_retirement_tests {
+    #[test]
+    fn missing_file_falls_back_without_creating_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing ' \" design.sc");
+        assert!(!super::move_to_trash(&path));
+        assert!(super::retire_to_trash(&path).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+}

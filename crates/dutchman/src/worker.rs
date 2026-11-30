@@ -398,6 +398,11 @@ impl ConvertOptions {
         }
         args.push("--part-positions".into());
         args.push(self.effective_part_positions().name().into());
+        args.extend(["--board-mask".into(), self.board_mask.name().into()]);
+        if let Some(name) = &self.board_variant {
+            args.extend(["--board-variant".into(), name.into()]);
+        }
+        args.extend(["--board-bodies".into(), self.board_bodies.name().into()]);
         if self.copper != dutchman_core::CopperLayers::Outer {
             args.push("--copper".into());
             args.push(self.copper.name().into());
@@ -409,6 +414,7 @@ impl ConvertOptions {
             (self.no_joints, "--no-joints"),
             (self.no_memory_check, "--no-memory-check"),
             (self.write_replay, "--write-replay"),
+            (self.no_link_record, "--no-link-record"),
         ] {
             if enabled {
                 args.push(flag.into());
@@ -446,6 +452,10 @@ impl ConvertOptions {
 /// The flags that look for a job's part files as `search` says.
 pub(crate) fn search_args(search: &PartSearch) -> Vec<OsString> {
     let mut args = Vec::new();
+    if let Some(folder) = &search.models_dir {
+        args.push("--models-dir".into());
+        args.push(folder.clone().into_os_string());
+    }
     if let Some(project) = &search.project {
         args.push("--project".into());
         args.push(project.clone().into_os_string());
@@ -549,6 +559,7 @@ fn convert_isolated_inner(
         ..limits.clone()
     };
     let limits = &set_limits;
+    let source = crate::link::snapshot(&job.input, options);
     #[cfg(debug_assertions)]
     let test_limits;
     #[cfg(debug_assertions)]
@@ -601,6 +612,13 @@ fn convert_isolated_inner(
     if !left_out.is_empty() {
         mark_left_out(&mut report, &job.input, &left_out, limits);
     }
+    crate::link::write_for_report(
+        &job.input,
+        &job.output,
+        options,
+        source.as_ref(),
+        &mut report,
+    );
     drop(copies);
     report
 }
@@ -783,6 +801,8 @@ fn convert_once(
 ) -> (Value, Option<Option<String>>) {
     let mut options = options.clone();
     options.replace = job.replace;
+    // The parent records the original source, rather than a private worker copy.
+    options.no_link_record = true;
     let mut command = Command::new(program);
     #[cfg(unix)]
     if shutdown.is_some() {
@@ -819,7 +839,7 @@ fn convert_once(
                     &format!("cannot start the converter: {err}"),
                 ),
                 None,
-            )
+            );
         }
     };
     // Dropped when this conversion ends, or with this process if it ends first.
@@ -2047,5 +2067,39 @@ mod output_kept_tests {
         let report = run(&program, &job(&input, &output), &limits(8000, Some(300)));
         assert_eq!(report["error"]["stage"], "write");
         assert_eq!(std::fs::read_to_string(&output).unwrap(), "finished");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod model_folder_tests {
+    #[test]
+    fn worker_preserves_model_folder_as_one_argument() {
+        let options = crate::ConvertOptions {
+            models_dir: Some("/tmp/demo/My models".into()),
+            ..Default::default()
+        };
+        let mut jobs = vec![crate::batch::Job {
+            project_files: None,
+            fallback: None,
+            input: "board.kicad_pcb".into(),
+            output: "board.solidcraft".into(),
+            replace: false,
+            requested: None,
+            search: Default::default(),
+        }];
+        crate::batch::prepare_options(&mut jobs, &options);
+        assert_eq!(jobs.first().unwrap().search.models_dir, options.models_dir);
+        let search = dutchman_core::PartSearch {
+            models_dir: Some("/tmp/demo/My models".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::search_args(&search),
+            vec![
+                std::ffi::OsString::from("--models-dir"),
+                std::ffi::OsString::from("/tmp/demo/My models")
+            ]
+        );
     }
 }
