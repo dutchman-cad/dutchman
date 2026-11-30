@@ -11,6 +11,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use super::agent::Agent;
+use crate::i18n::{self, Locale, Text};
 
 /// The name this program gives itself in a job (shown in the exporter's log).
 pub const REQUESTER: &str = "Dutchman Convert";
@@ -427,83 +428,44 @@ pub enum Next {
 /// A reason code in plain words, with what to do. A reason this program does not know is
 /// treated as `error`.
 pub fn reason_info(reason: &str, message: &str) -> (String, Next) {
-    let (text, next): (&str, Next) = match reason {
-        "invalid_job" => (
-            "The Fusion exporter did not accept Dutchman's request. This is a fault in Dutchman: please report it.",
-            Next::Report,
-        ),
-        "unsupported_protocol" => (
-            "This Fusion exporter does not understand Dutchman's requests. Update the Fusion exporter, then try again.",
-            Next::UpdateExporter,
-        ),
-        "folder_busy" => (
-            "Another export is using this export folder. Wait until it finishes, then try again.",
-            Next::TryAgain,
-        ),
-        "output_unusable" => (
-            "Fusion cannot write to Dutchman's export folder. Check that the folder's drive is connected and that you may write to it, then try again.",
-            Next::TryAgain,
-        ),
-        "not_found" => (
-            "A design you chose is no longer in your Fusion account. List your designs again and choose again.",
-            Next::ChooseAgain,
-        ),
-        "not_signed_in" => (
-            "Fusion is not signed in to your account. Sign in to Fusion, then try again.",
-            Next::TryAgain,
-        ),
-        "failing" => (
-            "Five designs in a row failed, usually because Fusion went offline or signed out. Check Fusion's sign-in, then try again; the export carries on where it stopped.",
-            Next::TryAgain,
-        ),
-        "disk_full" => (
-            "The disk is full. Free some space, then try again; the export carries on where it stopped.",
-            Next::TryAgain,
-        ),
-        "output_missing" => (
-            "The export folder went away, perhaps a disconnected drive. Reconnect it, then try again.",
-            Next::TryAgain,
-        ),
-        "output_unwritable" => (
-            "The export folder cannot be written to. Check its permissions, then try again.",
-            Next::TryAgain,
-        ),
-        "memory" => (
-            "Fusion ran short of memory and stopped between designs. Close Fusion and open it again (save your work first), then try again; the export carries on where it stopped.",
-            Next::TryAgain,
-        ),
-        "account_changed" => (
-            "A design changed in your Fusion account while it was being exported. Try again.",
-            Next::TryAgain,
-        ),
-        "interrupted" => (
-            "Fusion closed or crashed during the export. Open Fusion and try again; the export carries on where it stopped. If it keeps stopping, one design may be the cause.",
-            Next::TryAgain,
-        ),
-        "canceled" | "cancelled" => (
-            "The export was stopped. Everything finished so far is kept.",
-            Next::Nothing,
-        ),
+    reason_info_in(Locale::default(), reason, message)
+}
+
+/// [`reason_info`] in `locale`.
+pub(crate) fn reason_info_in(locale: Locale, reason: &str, message: &str) -> (String, Next) {
+    let (id, next) = match reason {
+        "invalid_job" => (Text::FusionExportInvalidJob, Next::Report),
+        "unsupported_protocol" => (Text::FusionExportUnsupportedProtocol, Next::UpdateExporter),
+        "folder_busy" => (Text::FusionExportFolderBusy, Next::TryAgain),
+        "output_unusable" => (Text::FusionExportOutputUnusable, Next::TryAgain),
+        "not_found" => (Text::FusionExportNotFound, Next::ChooseAgain),
+        "not_signed_in" => (Text::FusionExportNotSignedIn, Next::TryAgain),
+        "failing" => (Text::FusionExportFailing, Next::TryAgain),
+        "disk_full" => (Text::FusionExportDiskFull, Next::TryAgain),
+        "output_missing" => (Text::FusionExportOutputMissing, Next::TryAgain),
+        "output_unwritable" => (Text::FusionExportOutputUnwritable, Next::TryAgain),
+        "memory" => (Text::FusionExportMemory, Next::TryAgain),
+        "account_changed" => (Text::FusionExportAccountChanged, Next::TryAgain),
+        "interrupted" => (Text::FusionExportInterrupted, Next::TryAgain),
+        "canceled" | "cancelled" => (Text::FusionExportCanceled, Next::Nothing),
         // Found by Dutchman itself, not reported by the exporter.
-        "agent_gone" => (
-            "Fusion closed, or the Fusion exporter stopped, and did not come back within a minute. Open Fusion with the exporter switched on, then try again; the export carries on where it stopped.",
-            Next::TryAgain,
-        ),
-        "no_answer" => (
-            "The Fusion exporter did not take the request within two minutes. Check that Fusion is open with the exporter switched on, then try again.",
-            Next::TryAgain,
-        ),
+        "agent_gone" => (Text::FusionExportAgentGone, Next::TryAgain),
+        "no_answer" => (Text::FusionExportNoAnswer, Next::TryAgain),
         _ => {
             // The exporter's message names the error type, never a design or path.
             let text = if message.is_empty() {
-                "The Fusion exporter stopped with an unexpected error. Try again; if it happens again, report it.".to_owned()
+                i18n::text(locale, Text::FusionExportUnexpectedError).to_owned()
             } else {
-                format!("The Fusion exporter stopped with an unexpected error ({message}). Try again; if it happens again, report this error.")
+                i18n::format(
+                    locale,
+                    Text::FusionExportUnexpectedErrorNamed,
+                    &[("message", message)],
+                )
             };
             return (text, Next::TryAgain);
         }
     };
-    (text.to_owned(), next)
+    (i18n::text(locale, id).to_owned(), next)
 }
 
 /// A message from a job being followed.
@@ -564,4 +526,83 @@ pub fn follow(
             std::thread::sleep(poll);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every reason the exporter or Dutchman reports, with the English it read as before the
+    /// strings moved into the catalogs.
+    const REASONS: &[(&str, &str)] = &[
+        ("invalid_job", "The Fusion exporter did not accept Dutchman's request. This is a fault in Dutchman: please report it."),
+        ("unsupported_protocol", "This Fusion exporter does not understand Dutchman's requests. Update the Fusion exporter, then try again."),
+        ("folder_busy", "Another export is using this export folder. Wait until it finishes, then try again."),
+        ("output_unusable", "Fusion cannot write to Dutchman's export folder. Check that the folder's drive is connected and that you may write to it, then try again."),
+        ("not_found", "A design you chose is no longer in your Fusion account. List your designs again and choose again."),
+        ("not_signed_in", "Fusion is not signed in to your account. Sign in to Fusion, then try again."),
+        ("failing", "Five designs in a row failed, usually because Fusion went offline or signed out. Check Fusion's sign-in, then try again; the export carries on where it stopped."),
+        ("disk_full", "The disk is full. Free some space, then try again; the export carries on where it stopped."),
+        ("output_missing", "The export folder went away, perhaps a disconnected drive. Reconnect it, then try again."),
+        ("output_unwritable", "The export folder cannot be written to. Check its permissions, then try again."),
+        ("memory", "Fusion ran short of memory and stopped between designs. Close Fusion and open it again (save your work first), then try again; the export carries on where it stopped."),
+        ("account_changed", "A design changed in your Fusion account while it was being exported. Try again."),
+        ("interrupted", "Fusion closed or crashed during the export. Open Fusion and try again; the export carries on where it stopped. If it keeps stopping, one design may be the cause."),
+        ("canceled", "The export was stopped. Everything finished so far is kept."),
+        ("cancelled", "The export was stopped. Everything finished so far is kept."),
+        ("agent_gone", "Fusion closed, or the Fusion exporter stopped, and did not come back within a minute. Open Fusion with the exporter switched on, then try again; the export carries on where it stopped."),
+        ("no_answer", "The Fusion exporter did not take the request within two minutes. Check that Fusion is open with the exporter switched on, then try again."),
+    ];
+
+    #[test]
+    fn the_reasons_read_as_before_in_a_language_with_every_string_pending() {
+        for locale in [Locale::En, Locale::De] {
+            for (reason, english) in REASONS {
+                assert_eq!(
+                    reason_info_in(locale, reason, "OSError").0,
+                    *english,
+                    "{reason}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_default_language_gives_the_english_reasons_and_actions() {
+        for (reason, _) in REASONS {
+            assert_eq!(
+                reason_info(reason, "OSError"),
+                reason_info_in(Locale::En, reason, "OSError"),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_reason_reads_as_before_with_and_without_the_error_type() {
+        for locale in [Locale::En, Locale::De] {
+            assert_eq!(
+                reason_info_in(locale, "error", ""),
+                (
+                    "The Fusion exporter stopped with an unexpected error. Try again; if it happens again, report it.".to_owned(),
+                    Next::TryAgain
+                )
+            );
+            assert_eq!(
+                reason_info_in(locale, "error", "OSError"),
+                (
+                    "The Fusion exporter stopped with an unexpected error (OSError). Try again; if it happens again, report this error.".to_owned(),
+                    Next::TryAgain
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn an_error_type_with_braces_is_shown_as_is() {
+        assert_eq!(
+            reason_info("error", "{message}").0,
+            "The Fusion exporter stopped with an unexpected error ({message}). Try again; if it happens again, report this error."
+        );
+    }
 }
