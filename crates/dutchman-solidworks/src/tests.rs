@@ -1,0 +1,338 @@
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use std::collections::BTreeMap;
+
+use dutchman_core::{Error, Mode, Model, Report, Writer};
+use serde_json::{json, Value};
+
+use super::{generate, SolidWorksWriter};
+
+// Synthetic CADIR, following dutchman-freecad's tests. The B-rep is cadmpeg's generated cube;
+// the history is authored here to test macro text only.
+/// A synthetic part: a sketched circle extruded 5 mm, beside the unit cube's final shape.
+fn pad() -> Model {
+    let mut wire = serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
+    let arena = &mut wire["model"];
+    arena["sketches"] = json!([{
+        "id": "synthetic:test:sketch#1",
+        "name": "Profile",
+        "placement": {"kind": "resolved", "frame": {
+            "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+            "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}
+        }},
+        "profiles": [[{"entity": "synthetic:test:sketch-entity#1", "reversed": false}]]
+    }]);
+    arena["sketch_entities"] = json!([{"id": "synthetic:test:sketch-entity#1", "sketch": "synthetic:test:sketch#1", "construction": false, "geometry": {"kind": "circle", "center": {"u": 5.0, "v": 0.0}, "radius": 2.0}, "endpoint_refs": []}]);
+    arena["features"] = json!([
+        {"id": "synthetic:test:feature#1", "ordinal": 0, "name": "Profile", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": "synthetic:test:sketch#1"}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []},
+        {"id": "synthetic:test:feature#2", "ordinal": 1, "name": "Solid", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {"profile": {"kind":"planar", "value": {"kind": "sketch", "value": "synthetic:test:sketch#1"}}, "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"}, "extent": {"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 5.0}}}, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}
+    ]);
+    model(&wire)
+}
+
+fn model(wire: &Value) -> Model {
+    Model {
+        ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+        fidelity: None,
+        name: "Synthetic".to_owned(),
+        source_file: None,
+        source_step: None,
+        configuration_geometry: Default::default(),
+        merge_bodies: false,
+        assembly: None,
+    }
+}
+
+fn written(model: &Model) -> Result<(String, Report), Error> {
+    let mut bytes = Vec::new();
+    let mut report = Report::default();
+    SolidWorksWriter::new().write(model, &mut bytes, &mut report)?;
+    Ok((String::from_utf8(bytes).unwrap(), report))
+}
+
+fn refusal(model: &Model) -> String {
+    let error = written(model).err().expect("the writer refuses");
+    let message = error.to_string();
+    assert!(message.contains("not supported yet"), "{message}");
+    assert!(
+        !message.contains("corrupt") && !message.contains("invalid"),
+        "{message}"
+    );
+    message
+}
+
+/// Mapped rows as the history mapper writes them, for the generator alone.
+fn sketch_row(id: u64, name: &str, curves: Value, points: Value) -> Value {
+    json!({"type": "sketch", "id": id, "name": name, "suppressed": false,
+        "plane": {"type": "origin", "name": "XY"},
+        "sketch": {"points": points, "curves": curves, "constraints": []}})
+}
+
+fn extrude_row(id: u64, sketch: u64, name: &str, operation: &str, extent: Value) -> Value {
+    json!({"type": "extrude", "id": id, "sketch": sketch, "name": name, "suppressed": false,
+        "operation": operation, "profiles": {"type": "all"}, "extent": extent})
+}
+
+fn points(positions: &[[f64; 2]]) -> Value {
+    Value::Array(
+        positions
+            .iter()
+            .enumerate()
+            .map(|(index, pos)| json!({"id": format!("p{index}"), "fixed": index == 0, "pos": pos}))
+            .collect(),
+    )
+}
+
+/// A slot: a construction circle, two lines and two arcs, padded 10 mm and then extended 2 mm
+/// the other way by a parameter.
+fn slot_rows() -> Vec<Value> {
+    let curves = json!([
+        {"type": "line", "id": "c1", "a": 1, "b": 2, "construction": false},
+        {"type": "arc", "id": "c2", "a": 2, "b": 3, "c": 5, "construction": false},
+        {"type": "line", "id": "c3", "a": 3, "b": 4, "construction": false},
+        {"type": "arc", "id": "c4", "a": 4, "b": 1, "c": 6, "construction": false},
+        {"type": "circle", "id": "c5", "c": 0, "r": 1.25, "construction": true}
+    ]);
+    let points = points(&[
+        [0.0, 0.0],
+        [-10.0, -4.0],
+        [10.0, -4.0],
+        [10.0, 4.0],
+        [-10.0, 4.0],
+        [10.0, 0.0],
+        [-10.0, 0.0],
+    ]);
+    vec![
+        sketch_row(1, "Slot sketch", curves, points),
+        extrude_row(
+            2,
+            1,
+            "Slot",
+            "new_body",
+            json!({"direction": "positive", "distance": "10 mm"}),
+        ),
+        extrude_row(
+            3,
+            1,
+            "Slot back",
+            "join",
+            json!({"direction": "negative", "distance": "back"}),
+        ),
+    ]
+}
+
+fn generated(rows: &[Value]) -> Result<String, String> {
+    let parameters = BTreeMap::from([("back".to_owned(), "(0.2 cm)".to_owned())]);
+    generate::macro_text(rows, &parameters).map(|(script, _)| script)
+}
+
+#[test]
+fn synthetic_histories_match_macro_goldens() {
+    let (pad, report) = written(&pad()).unwrap();
+    assert_eq!(report.outcome().unwrap().mode, Mode::History);
+    assert_eq!(report.outcome().unwrap().features.len(), 2);
+    for (kind, script, golden) in [
+        ("pad", pad, include_str!("../tests/golden/pad.swb")),
+        (
+            "slot",
+            generated(&slot_rows()).unwrap(),
+            include_str!("../tests/golden/slot.swb"),
+        ),
+    ] {
+        if std::env::var_os("DUTCHMAN_SOLIDWORKS_BLESS").is_some() {
+            let path = format!("{}/tests/golden/{kind}.swb", env!("CARGO_MANIFEST_DIR"));
+            std::fs::write(path, &script).unwrap();
+            continue;
+        }
+        assert_eq!(script, golden, "{kind}");
+    }
+}
+
+#[test]
+fn unmapped_history_two_bodies_and_assemblies_are_refused() {
+    let mut wire = serde_json::to_value(pad().ir).unwrap();
+    wire["model"]["features"][1]["definition"] = json!({"kind": "operation", "value": {"kind": "native", "value": {"kind": "Synthetic unsupported feature", "parameters": {}}}});
+    refusal(&model(&wire));
+
+    let mut wire = serde_json::to_value(pad().ir).unwrap();
+    let mut second = wire["geometry"]["bodies"][0].clone();
+    second["id"] = json!("synthetic:test:body#2");
+    wire["geometry"]["bodies"]
+        .as_array_mut()
+        .unwrap()
+        .push(second);
+    assert!(refusal(&model(&wire)).contains("more than one body"));
+
+    let part = pad();
+    let assembly = Model {
+        assembly: Some(dutchman_core::Assembly {
+            own_part: None,
+            parts: vec![part.clone()],
+            placements: Vec::new(),
+            joints: Vec::new(),
+            left_out: Vec::new(),
+            held: Vec::new(),
+            joint_notes: Vec::new(),
+            stored_placements: Vec::new(),
+            identities: Vec::new(),
+            definitions: Vec::new(),
+        }),
+        ..part
+    };
+    assert!(refusal(&assembly).contains("assemblies"));
+}
+
+#[test]
+fn forms_beyond_the_first_slice_are_refused_by_name() {
+    let base = slot_rows();
+    let with = |index: usize, key: &str, value: Value| {
+        let mut rows = base.clone();
+        rows[index][key] = value;
+        generated(&rows).unwrap_err()
+    };
+    let extent = |extra: Value| {
+        let mut extent = json!({"direction": "positive", "distance": "10 mm"});
+        for (key, value) in extra.as_object().unwrap() {
+            extent[key] = value.clone();
+        }
+        extent
+    };
+    for (error, expected) in [
+        (with(1, "operation", json!("cut")), "cut extrusions"),
+        (
+            with(2, "operation", json!("intersect")),
+            "intersecting extrusions",
+        ),
+        (with(2, "operation", json!("new_body")), "second body"),
+        (
+            with(1, "extent", extent(json!({"direction": "symmetric"}))),
+            "symmetric",
+        ),
+        (
+            with(1, "extent", extent(json!({"distance2": "3 mm"}))),
+            "two-sided",
+        ),
+        (
+            with(1, "extent", extent(json!({"through_all": true}))),
+            "through-all",
+        ),
+        (
+            with(1, "extent", extent(json!({"taper": "1 deg"}))),
+            "tapered",
+        ),
+        (
+            with(1, "extent", extent(json!({"to": {"type": "face"}}))),
+            "up to a face",
+        ),
+        (
+            with(1, "extent", extent(json!({"start_offset": "1 mm"}))),
+            "start off",
+        ),
+        (
+            with(1, "profiles", json!({"type": "curves", "ids": ["c1"]})),
+            "selected sketch regions",
+        ),
+        (
+            with(0, "plane", json!({"type": "origin", "name": "XZ"})),
+            "off the XY plane",
+        ),
+        (with(0, "type", json!("revolve")), "revolve features"),
+        (
+            with(1, "extent", extent(json!({"distance": "1 furlong"}))),
+            "\"1 furlong\"",
+        ),
+    ] {
+        assert!(error.contains(expected), "{error}");
+        assert!(error.contains("not supported yet"), "{error}");
+    }
+    let mut rows = base.clone();
+    rows[0]["sketch"]["curves"][4] = json!({"type": "ellipse", "c": 0, "m": 5, "r": 2.0});
+    assert!(generated(&rows)
+        .unwrap_err()
+        .contains("ellipse sketch curves are not supported yet"));
+    let mut rows = base.clone();
+    rows[1]["name"] = json!("Slot sketch");
+    assert!(generated(&rows)
+        .unwrap_err()
+        .contains("duplicate feature names"));
+    assert!(generated(&[]).is_err());
+}
+
+#[test]
+fn a_frame_plane_equal_to_xy_is_the_front_plane() {
+    let mut rows = slot_rows();
+    rows[0]["plane"] = json!({"plane": {"origin": [0.0, 0.0, 0.0], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0]}});
+    assert_eq!(generated(&rows).unwrap(), generated(&slot_rows()).unwrap());
+    rows[0]["plane"]["plane"]["origin"] = json!([0.0, 0.0, 3.0]);
+    assert!(generated(&rows).unwrap_err().contains("off the XY plane"));
+}
+
+#[test]
+fn hostile_names_are_data_only() {
+    let mut rows = slot_rows();
+    let hostile = "x\"\r\nMsgBox \"owned\"\n' é ✓ 𝄞 \u{0} end";
+    rows[0]["name"] = json!(hostile);
+    let long = "A".repeat(5000);
+    rows[1]["name"] = json!(long);
+    let script = generated(&rows).unwrap();
+    assert!(script.lines().all(|line| line.len() < 300));
+    assert!(!script
+        .lines()
+        .any(|line| line.trim_start().starts_with("MsgBox \"owned")));
+    assert!(script.contains("    Title = \"x\"\"\" & ChrW(13) & \"\" & ChrW(10) & \"MsgBox \"\"owned\"\"\" & ChrW(10) & \"' \" & ChrW(233) & \" \" & ChrW(10003) & \" \" & ChrW(55348) & \"\" & ChrW(56606) & \" \" & ChrW(0) & \" end\"\n"));
+    // Names never reach comments, where they would be the rest of the line.
+    assert!(script
+        .lines()
+        .filter(|line| line.trim_start().starts_with('\''))
+        .all(|line| !line.contains("owned") && !line.contains("AAAA")));
+    assert_eq!(script.matches("    Title = Title & \"").count(), 5000 / 32);
+}
+
+#[test]
+fn sizes_resolve_parameters_and_units_in_meters() {
+    let parameters = BTreeMap::from([
+        ("width".to_owned(), "2 in".to_owned()),
+        ("half".to_owned(), "width / 2".to_owned()),
+        ("loop".to_owned(), "loop".to_owned()),
+    ]);
+    let mm = |value: &str| generate::quantity(value, &parameters, 0);
+    assert_eq!(mm("5 mm").unwrap(), 5.0);
+    assert_eq!(mm("1.5 cm").unwrap(), 15.0);
+    assert_eq!(mm("0.25 m").unwrap(), 250.0);
+    assert_eq!(mm("width").unwrap(), 50.8);
+    assert_eq!(mm("-(width)").unwrap(), -50.8);
+    assert_eq!(mm("half").unwrap(), 25.4);
+    assert!(mm("loop").unwrap_err().contains("not supported yet"));
+    assert!(mm("1 mm / 0 mm").unwrap_err().contains("divides by zero"));
+    assert!(mm("1 ft").unwrap_err().contains("not supported yet"));
+    assert_eq!(generate::meters(5.0).unwrap(), "0.005");
+    assert_eq!(generate::meters(-0.0).unwrap(), "0");
+    assert_eq!(generate::meters(-2.5).unwrap(), "-0.0025");
+    assert_eq!(generate::meters(1234.5678).unwrap(), "1.2345678");
+    assert!(generate::meters(f64::NAN).is_err());
+    assert!(generate::meters(1e30).is_err());
+}
+
+#[test]
+fn long_sketches_are_split_across_procedures_and_suppressed_rows_are_left_out() {
+    let positions: Vec<[f64; 2]> = (0..=450).map(|i| [f64::from(i), 0.0]).collect();
+    let curves: Vec<Value> = (1..450)
+        .map(|i| json!({"type": "line", "id": format!("c{i}"), "a": i, "b": i + 1, "construction": false}))
+        .collect();
+    let mut rows = vec![
+        sketch_row(1, "Long", Value::Array(curves), points(&positions)),
+        sketch_row(2, "Hidden", json!([]), points(&[[0.0, 0.0]])),
+    ];
+    rows[1]["suppressed"] = json!(true);
+    let (script, notes) = generate::macro_text(&rows, &BTreeMap::new()).unwrap();
+    assert_eq!(script.matches("AddLine ").count(), 449);
+    for chunk in 1..=3 {
+        assert!(script.contains(&format!("\n    Feature1Part{chunk}\n")));
+        assert!(script.contains(&format!("\nPrivate Sub Feature1Part{chunk}()\n")));
+    }
+    assert!(!script.contains("Feature1Part4"));
+    assert!(!script.contains("Feature2"));
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].1.contains("suppressed"));
+}

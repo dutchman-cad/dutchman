@@ -323,7 +323,8 @@ impl Run {
             crate::OutputFormat::Solidcraft => options.reported_solidcraft_version(),
             crate::OutputFormat::Freecad
             | crate::OutputFormat::Fcstd
-            | crate::OutputFormat::Dxf => None,
+            | crate::OutputFormat::Dxf
+            | crate::OutputFormat::Solidworks => None,
         };
         let solidcraft_search = (options.to == crate::OutputFormat::Solidcraft
             && solidcraft.is_none()
