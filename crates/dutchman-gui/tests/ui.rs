@@ -5030,7 +5030,7 @@ mod paste_inputs {
         h.run_steps(3);
         assert!(h.query_by_label_contains("of memory free").is_some());
         assert!(h
-            .query_by_label("Paste your Onshape Part Studio link")
+            .query_by_label("Paste your Onshape document link (Part Studio or assembly)")
             .is_some());
     }
 
@@ -5040,7 +5040,7 @@ mod paste_inputs {
         h.get_by_label("Onshape connected ✓").click_accesskit();
         h.run_steps(4);
         assert!(h.get_by_label("Open").accesskit_node().is_disabled());
-        let field = h.get_by_label("Paste your Onshape Part Studio link");
+        let field = h.get_by_label("Paste your Onshape document link (Part Studio or assembly)");
         assert_eq!(field.accesskit_node().value().unwrap_or_default(), "");
         field.focus();
         h.step();
@@ -5051,7 +5051,7 @@ mod paste_inputs {
         assert!(h.query_by_label(&error.message).is_some());
         assert!(h.query_by_label("Download file").is_none());
         // Replace the text through ordinary keyboard editing, preserving the focused field.
-        h.get_by_label("Paste your Onshape Part Studio link")
+        h.get_by_label("Paste your Onshape document link (Part Studio or assembly)")
             .click_accesskit();
         h.input_mut().events.push(egui::Event::Key {
             key: egui::Key::A,
@@ -5701,7 +5701,7 @@ mod paste_inputs {
             .set_clipboard_for_test(|| (vec![], LINK.into()));
         h.state_mut().preview_onshape_saved("Test designer");
         h.run_steps(4);
-        let field = h.get_by_label("Paste your Onshape Part Studio link");
+        let field = h.get_by_label("Paste your Onshape document link (Part Studio or assembly)");
         assert_eq!(field.accesskit_node().value().as_deref(), Some(LINK));
         assert!(field.accesskit_node().is_focused());
         assert!(h.query_by_label("Your Onshape API keys").is_none());
@@ -6441,13 +6441,13 @@ fn connected_onshape_keeps_results_in_their_own_column() {
         assert_eq!(h.state().rows().len(), 3);
         assert!(!h.state().page_scrolls());
         assert!(h
-            .query_by_label("Paste your Onshape Part Studio link")
+            .query_by_label("Paste your Onshape document link (Part Studio or assembly)")
             .is_none());
         let convert = h.get_by_label("Convert").rect();
         assert!(h.get_by_label("Preset").rect().bottom() <= convert.top());
         h.get_by_label("Onshape connected ✓").click_accesskit();
         h.run_steps(4);
-        h.get_by_label("Paste your Onshape Part Studio link");
+        h.get_by_label("Paste your Onshape document link (Part Studio or assembly)");
         assert!(!h.state().page_scrolls());
     }
 }
@@ -8867,7 +8867,7 @@ fn onshape_enterprise_screenshots() {
             }
             if let Some(link) = link {
                 assert_eq!(
-                    h.get_by_label("Paste your Onshape Part Studio link")
+                    h.get_by_label("Paste your Onshape document link (Part Studio or assembly)")
                         .accesskit_node()
                         .value()
                         .as_deref(),

@@ -79,7 +79,7 @@ is the reminder. Dutchman handles these clipboard contents in order:
 
 - Files or folders copied in Finder, Explorer, or your file manager: queued just like dropped files.
 - A local path, or several paths on separate lines (including `file://` URLs): queued the same way.
-- An Onshape Part Studio link: fetched and converted using your saved keys. If you have not
+- An Onshape Part Studio or assembly link: fetched and converted using your saved keys. If you have not
   connected yet, the connection dialog keeps the link and continues after **Save**.
 - A direct HTTPS link whose filename has a supported CAD input extension. GitHub `blob`
   links are changed to `raw.githubusercontent.com` links. Dutchman asks **Download <name>
@@ -94,7 +94,7 @@ Fusion and Google Drive share links are not supported yet. Download those files 
 Pasting into a focused text field edits that field normally.
 
 Once connected, **Onshape connected ✓** opens the account dialog with
-**Paste your Onshape Part Studio link** and **Open**. See
+**Paste your Onshape document link (Part Studio or assembly)** and **Open**. See
 [connecting your Onshape account](onshape.md#connect-your-onshape-account).
 
 ## Project inputs

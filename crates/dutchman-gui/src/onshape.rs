@@ -344,7 +344,7 @@ impl Panel {
                     if link_ui_host(
                         ui,
                         &mut self.link,
-                        "Paste your Onshape Part Studio link",
+                        "Paste your Onshape document link (Part Studio or assembly)",
                         focus,
                         can_open && !self.busy,
                         &mut self.assembly_step,
