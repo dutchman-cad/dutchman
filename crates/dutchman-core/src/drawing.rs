@@ -298,7 +298,6 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
         .iter()
         .filter(|d| d.kind == DrawingKind::Page)
         .collect();
-    pages.sort_by_key(|d| d.order);
     plan.sheets_read = pages.len();
     if pages.len() > MAX_SHEETS {
         report.push_coded(

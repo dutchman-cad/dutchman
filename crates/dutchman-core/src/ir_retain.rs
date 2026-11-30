@@ -134,8 +134,6 @@ model_arenas!(
     assembly_joints,
     drawings,
     semantic_annotations,
-    presentation_documents,
-    view_presentations,
     tessellations,
     appearances,
     appearance_bindings,

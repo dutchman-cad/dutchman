@@ -3839,7 +3839,6 @@ fn typed_part(
     let mut ir = cadmpeg_ir::CadIr::empty();
     // A component slice is a fragment: its document root can lie outside it.
     ir.fragment = true;
-    ir.repro.clone_from(&source.repro);
     ir.source.clone_from(&source.source);
     ir.tolerances = source.tolerances;
     // The design records of the rows kept: every other record of the design stays with the

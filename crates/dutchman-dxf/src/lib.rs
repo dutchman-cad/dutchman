@@ -7,7 +7,6 @@ mod geometry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::drawings::{CurveSource, CurveVisibility, Drawing, DrawingKind};
-use cadmpeg_ir::presentation::ViewPresentation;
 use dutchman_core::{Error, Model, Report, Severity, Stage};
 use entities::{Document, Entity};
 
@@ -73,7 +72,6 @@ pub fn pages(
     let drawings = &model.ir.model.drawings;
     if drawings.len() > 100_000
         || model.ir.model.semantic_annotations.len() > 100_000
-        || model.ir.model.view_presentations.len() > 100_000
         || drawings.iter().map(|d| d.curves.len()).sum::<usize>() > 100_000
         || drawings
             .iter()
@@ -88,7 +86,6 @@ pub fn pages(
         .iter()
         .filter(|d| d.kind == DrawingKind::Page)
         .collect();
-    source.sort_by_key(|d| d.order);
     if source.len() > 1000 {
         return Err(Error::Encode("drawing exceeds 1000 pages".into()));
     }
@@ -104,6 +101,11 @@ pub fn pages(
             selected.unwrap_or_default()
         )));
     }
+    let drawing_order: BTreeMap<_, _> = drawings
+        .iter()
+        .enumerate()
+        .map(|(order, drawing)| (drawing.id.as_str(), order))
+        .collect();
     let by_id: BTreeMap<_, _> = drawings.iter().map(|d| (d.id.as_str(), d)).collect();
     let mut objects = BTreeMap::new();
     for drawing in drawings {
@@ -119,12 +121,6 @@ pub fn pages(
         .iter()
         .map(|a| (a.object.as_str(), a))
         .collect();
-    let mut presentations: BTreeMap<&str, Vec<&ViewPresentation>> = BTreeMap::new();
-    for presentation in &model.ir.model.view_presentations {
-        if let Some(object) = presentation.object.as_ref().map(|object| object.as_str()) {
-            presentations.entry(object).or_default().push(presentation);
-        }
-    }
     let mut reached = BTreeSet::new();
     let mut result = Vec::new();
     let mut total_bytes = 0_usize;
@@ -175,35 +171,7 @@ pub fn pages(
                 );
                 continue;
             };
-            let providers = presentations
-                .get(drawing.object.as_str())
-                .map_or(&[][..], Vec::as_slice);
-            let gui_visible = gui_visibility(providers);
-            if providers.iter().any(|p| p.visible.is_some()) && gui_visible.is_none()
-                || drawing
-                    .visible
-                    .zip(gui_visible)
-                    .is_some_and(|(a, b)| a != b)
-            {
-                notes.push(Severity::Degraded, name(drawing), "conflicting visibility records: Drawing takes precedence, and an unresolved object is treated as shown");
-            }
-            if drawing.visible.is_none() && gui_visible.is_some() {
-                notes.push(Severity::Info, name(drawing), "kept resolved drawing visibility from ViewPresentation; page visibility is UI state and does not filter selected pages");
-            }
-            if providers.iter().any(|p| {
-                !p.properties.is_empty()
-                    || p.line_width.is_some()
-                    || p.point_size.is_some()
-                    || p.display_mode.is_some()
-                    || p.selection_style.is_some()
-            }) {
-                let properties: BTreeSet<_> = providers
-                    .iter()
-                    .flat_map(|p| p.properties.keys().map(|key| key.as_str()))
-                    .collect();
-                notes.push(Severity::Dropped, name(drawing), format!("GUI property metadata is not stored ({}); typed visibility is used when resolved, while display/selection modes and widths in display units are not mapped to DXF millimeters", properties.into_iter().collect::<Vec<_>>().join(", ")));
-            }
-            let visible = drawing.visible.or(gui_visible);
+            let visible = drawing.visible;
             // A page's or view collection's views are typed drawing ids, in source order.
             for view in drawing.views.iter().rev() {
                 let child_offset = if drawing.kind == DrawingKind::Projection {
@@ -259,7 +227,10 @@ pub fn pages(
             ) {
                 document.layers.insert(format!(
                     "VIEW_{}_{}",
-                    drawing.order,
+                    drawing_order
+                        .get(drawing.id.as_str())
+                        .copied()
+                        .unwrap_or_default(),
                     safe_name(name(drawing))
                 ));
             }
@@ -325,7 +296,10 @@ pub fn pages(
                         let hidden = curve.visibility == CurveVisibility::Hidden;
                         let layer = format!(
                             "VIEW_{}_{}{}{}",
-                            drawing.order,
+                            drawing_order
+                                .get(drawing.id.as_str())
+                                .copied()
+                                .unwrap_or_default(),
                             safe_name(name(drawing)),
                             suffix,
                             if hidden { "_HIDDEN" } else { "" }
@@ -460,7 +434,7 @@ pub fn pages(
                     name(drawing),
                     format!(
                         "{} drawing geometry is not supported yet",
-                        drawing.runtime_type
+                        drawing.runtime_type.as_deref().unwrap_or("unknown")
                     ),
                 ),
             }
@@ -530,12 +504,6 @@ pub fn pages(
     }
     report.push(Severity::Info, "drawing output", "DXF carries pages only; 3D model geometry, feature history, sketches, assembly structure and non-drawing data are outside drawing output");
     Ok(result)
-}
-
-fn gui_visibility(providers: &[&ViewPresentation]) -> Option<bool> {
-    let mut values = providers.iter().filter_map(|provider| provider.visible);
-    let first = values.next()?;
-    values.all(|value| value == first).then_some(first)
 }
 
 #[cfg(test)]
