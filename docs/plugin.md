@@ -453,3 +453,5 @@ error with no output after a good member. The real CLI verified and replayed P04
 with Stand up, preserving its geometry and rotating its bounds, and evaluated both hidden
 world names of a repeated part. The public fixtures include no `.f3z`. Browser execution
 remains unvalidated.
+
+Circuit board imports are not supported yet by the SolidCraft plugin. Use the desktop app or CLI for circuit boards. Their 3D models folder setting does not grant the plugin access to that folder.

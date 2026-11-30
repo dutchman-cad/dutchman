@@ -7825,7 +7825,7 @@ fn module_update_screenshots() {
 }
 
 #[test]
-fn part_bodies_control() {
+fn models_part_bodies_control() {
     let mut h = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .build_eframe(|cc| test_app(cc));
@@ -7839,20 +7839,23 @@ fn part_bodies_control() {
     h.get_by_label("Part bodies").scroll_to_me();
     h.run_steps(4);
     assert!(
-        h.get_by_label("Real STEP models are always kept; missing bodies get standard packages.")
-            .rect()
-            .right()
+        h.get_by_label(
+            "From file keeps the board’s models; only missing models get stand-in bodies."
+        )
+        .rect()
+        .right()
             < 680.0
     );
     h.get_by_label("Part bodies").click_accesskit();
     h.run_steps(4);
-    h.get_by_label("From file").click();
+    // Owner decision: From file is now the default; explicitly opt back into Standard.
+    h.get_by_label("Standard (realistic part bodies)").click();
     h.run_steps(4);
     assert_eq!(
         egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label("Part bodies"))
             .value()
             .as_deref(),
-        Some("From file")
+        Some("Standard (realistic part bodies)")
     );
 }
 
@@ -8869,6 +8872,192 @@ fn onshape_enterprise_screenshots() {
             h.render()
                 .unwrap()
                 .save(dir.join(format!("onshape-enterprise-{state}-{name}.png")))
+                .unwrap();
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots"]
+fn board_model_sources_screenshots() {
+    if std::env::var_os("DUTCHMAN_MODELS_SHOTS_LOCALE").is_none() {
+        let demo = PathBuf::from("/tmp/demo/board-models");
+        std::fs::create_dir_all(&demo).unwrap();
+        let checker = demo.join("solidcraft-cli");
+        #[cfg(unix)]
+        {
+            let original = std::env::var_os("SOLIDCRAFT_CLI")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    PathBuf::from(std::env::var_os("HOME").unwrap())
+                        .join(".local/bin/solidcraft-cli")
+                });
+            let _ = std::fs::remove_file(&checker);
+            std::os::unix::fs::symlink(original, &checker).unwrap();
+        }
+        for locale in ["en", "de-DE"] {
+            assert!(std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "board_model_sources_screenshots"])
+                .env("SOLIDCRAFT_CLI", &checker)
+                .env("HOME", &demo)
+                .env("XDG_CONFIG_HOME", demo.join("config"))
+                .env("XDG_DATA_HOME", demo.join("data"))
+                .env("XDG_CACHE_HOME", demo.join("cache"))
+                .env("DUTCHMAN_MODELS_SHOTS_LOCALE", locale)
+                .env("DUTCHMAN_LANGUAGE", locale)
+                .env(
+                    "LANG",
+                    if locale == "de-DE" {
+                        "de_DE.UTF-8"
+                    } else {
+                        "en_US.UTF-8"
+                    }
+                )
+                .status()
+                .unwrap()
+                .success());
+        }
+        return;
+    }
+    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let resolve = |path: PathBuf| {
+        if path.is_absolute() {
+            path
+        } else {
+            workspace.join(path)
+        }
+    };
+    let dir = resolve(PathBuf::from(
+        std::env::var("DUTCHMAN_GUI_SCREENSHOTS").unwrap(),
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (locale, theme, mode) in [
+        ("en", ThemePreference::Light, "day"),
+        ("en", ThemePreference::Dark, "night"),
+        ("de-DE", ThemePreference::Light, "day"),
+    ] {
+        if std::env::var("DUTCHMAN_MODELS_SHOTS_LOCALE").unwrap() != locale {
+            continue;
+        }
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| test_app(cc));
+        h.ctx.set_theme(theme);
+        h.state_mut().preview_solidcraft(Some("0.52.0"));
+        let board = PathBuf::from("/tmp/demo/board-models/Control board.kicad_pcb");
+        std::fs::copy(fixture("synthetic_cube.ipt"), &board).unwrap();
+        h.state_mut().add_inputs([board]);
+        h.get_by_label("Advanced").click_accesskit();
+        h.run_steps(8);
+        h.get_by_label(if locale == "de-DE" {
+            "Ordner für 3D-Modelle"
+        } else {
+            "3D models folder"
+        })
+        .scroll_to_me();
+        h.run_steps(4);
+        h.render()
+            .unwrap()
+            .save(dir.join(format!("models-settings-{locale}-{mode}.png")))
+            .unwrap();
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/board-models.json")).unwrap();
+        let converted = std::env::var_os("DUTCHMAN_CONVERTED_BOARD_JSON")
+            .and_then(|p| std::fs::read(resolve(PathBuf::from(p))).ok())
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .filter(|report| {
+                report.get("ok").and_then(serde_json::Value::as_bool) == Some(true)
+                    && dutchman::present::board_model_text(report).is_some()
+            });
+        let mut scenarios = vec!["mixed", "missing", "standins", "kicad", "module-missing"];
+        if converted.is_some() {
+            scenarios.push("converted");
+        }
+        for scenario in scenarios {
+            let missing = matches!(scenario, "missing" | "module-missing");
+            let mut report = serde_json::json!({"ok":true,"input":{"format":"module_board"},"board_model_sources":fixture["model_sources"],"board_missing_models":fixture["missing_models"],"kicad_install_found":!missing});
+            if scenario == "missing" {
+                report["board_model_sources"]["kicad"] = serde_json::json!(0);
+            }
+            if scenario == "mixed" {
+                report["board_missing_models"] = serde_json::json!([]);
+                report["board_model_sources"]["standard"] = serde_json::json!(0);
+                report["board_model_sources"]["missing"] = serde_json::json!(0);
+            }
+            if matches!(scenario, "kicad" | "module-missing") {
+                let sample: serde_json::Value = serde_json::from_str(if scenario == "kicad" {
+                    include_str!("../../dutchman-core/tests/fixtures/electronics-0.1.4.json")
+                } else {
+                    include_str!(
+                        "../../dutchman-core/tests/fixtures/electronics-0.1.4-missing.json"
+                    )
+                })
+                .unwrap();
+                report["board_model_sources"] = sample["model_sources"].clone();
+                report["board_missing_models"] = sample["missing_models"].clone();
+                report["kicad_install_found"] = sample["kicad_install_found"].clone();
+                if let Some(version) = sample.get("kicad_version_used") {
+                    report["kicad_version_used"] = version.clone();
+                }
+            }
+            if scenario == "converted" {
+                report = converted.clone().unwrap();
+            }
+            let needs_folder = dutchman::present::board_models_need_folder(&report);
+            let translations: serde_json::Value =
+                serde_json::from_str(include_str!("../locales/de.json")).unwrap();
+            let outcome = dutchman::present::board_model_text_with(&report, &|source| {
+                if locale == "de-DE" {
+                    translations
+                        .as_object()
+                        .unwrap()
+                        .values()
+                        .find_map(|entry| {
+                            (entry["source"].as_str() == Some(source))
+                                .then(|| entry["text"].as_str().unwrap().to_owned())
+                        })
+                        .unwrap_or_else(|| source.to_owned())
+                } else {
+                    source.to_owned()
+                }
+            })
+            .unwrap();
+            h.state_mut()
+                .preview_result_for_test(dutchman_gui::app::Row {
+                    input: PathBuf::from(
+                        if matches!(scenario, "kicad" | "module-missing" | "converted") {
+                            "/tmp/demo/user-like.kicad_pcb"
+                        } else {
+                            "/tmp/demo/Control board.kicad_pcb"
+                        },
+                    ),
+                    output: Some(PathBuf::from("/tmp/demo/Control board.sc")),
+                    status: Status::Converted,
+                    progress: None,
+                    job: None,
+                    size: None,
+                    report: Some(report),
+                });
+            h.run_steps(12);
+            h.get_by_label(outcome.lines().next().unwrap())
+                .scroll_to_me();
+            h.run_steps(4);
+            if needs_folder && scenario != "module-missing" {
+                h.get_by_label(if locale == "de-DE" {
+                    "Ordner für 3D-Modelle wählen…"
+                } else {
+                    "Choose a 3D models folder…"
+                })
+                .scroll_to_me();
+                h.run_steps(4);
+            }
+            h.render()
+                .unwrap()
+                .save(dir.join(format!("models-{}-{locale}-{mode}.png", scenario)))
                 .unwrap();
         }
     }

@@ -1,0 +1,1 @@
+`board-models.json` is a synthetic electronics-module package manifest written for the model-source card tests. It contains no native CAD data or third-party geometry. Counts and generic reference labels are invented; geometry is omitted because these tests exercise report presentation only.

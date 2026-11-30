@@ -308,6 +308,14 @@ nested assembly. The desktop progress screenshot test similarly composes the
 existing `design_history.FCStd` model and captures an actual mapping event; no
 additional native fixture is stored. English and German names are synthetic.
 
+The board model-source report fixture at `crates/dutchman-gui/tests/fixtures/board-models.json`
+is synthetic metadata written for presentation tests, with invented counts and generic labels.
+It contains no native CAD bytes or third-party geometry.
+
+`electronics-0.1.4.json` is the trimmed package manifest supplied by the owner from electronics PR #200 for `user-like.kicad_pcb`, a synthetic KiCad 10 board with stock footprints. Only model entries, part names/model sources and package model-source metadata are retained; no geometry or native board bytes are copied.
+
+`electronics-0.1.4-missing.json` is the same synthetic sample read by the supplied module in this lane with `--bodies file`, without a KiCad model library installed and without reproducible-run options. It retains only the same metadata fields; it exercises explicit null fallbacks (normalized to absent in reports), three stand-ins and four missing models. No geometry or native board bytes are copied.
+
 The GUI's Onshape STEP-save tests build temporary ZIP bundles in Rust
 (`crates/dutchman-gui/src/onshape.rs` and `src/app.rs`): a synthetic manifest and
 opaque synthetic STEP attachment bytes, with and without the attachment. No CAD
