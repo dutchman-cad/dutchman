@@ -55,6 +55,11 @@ be mapped. The solved sketch geometry remains; inspect these losses even when bo
 verification succeeds. Origin coincidences and midpoint construction carriers retain
 editable relations. See [Onshape bundles](onshape.md).
 
+Every sketch constraint loss, for any format, names the constraints it drops: `#N` is the
+constraint's position in the sketch, followed by its source name in double quotes when the
+source gives one (an Inventor dimension is named by its parameter, such as `#4 "d3"`). Use
+these to find the constraints to add again in SolidCraft.
+
 The desktop app also accepts pasted files, paths, Onshape links, and confirmed HTTPS
 downloads; see [pasting files and links](desktop.md#paste-files-and-links).
 **Onshape connected ✓** opens the account dialog with the document link field.
@@ -1321,3 +1326,13 @@ single placed assembly STEP. It is opt-in and costs 2 to 22 more API calls:
 submission, status polling and download (longer translations need more polls).
 The STEP is saved beside the bundle and is not converted. A failed optional STEP
 export leaves the bundle conversion available.
+
+Empty sketch placeholders carry an explanation in the history report and history
+notes. When cadmpeg supplies no drawable geometry or cause, Dutchman says so;
+it does not assume the original sketch was empty.
+
+On SolidCraft 0.52, sheet extrudes can retain whole-sketch curves and supported
+closed-profile selections as surface extrudes. Selected open-curve profiles and
+sheet boolean operations are not supported yet; the history reason names the
+limit and the original geometry is retained. Older targets retain the original
+geometry with a reason asking for SolidCraft 0.52 or newer.

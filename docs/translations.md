@@ -9,6 +9,10 @@ written in its code, including the Fusion exporter's install step. Text that com
 module updater, such as an error message, a folder plan or the answer to a send, stays English
 for now.
 
+The errors shown when a pasted or dropped download link can't be fetched, such as a host that
+can't be reached or a file over the 2 GB limit, use the catalogs too. Errors from Onshape links
+stay English for now.
+
 ## The files
 
 All catalogs are in `crates/dutchman-gui/locales/`:

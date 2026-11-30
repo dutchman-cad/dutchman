@@ -1154,7 +1154,12 @@ Sketch constraint losses keep the existing report fields and schema. Their `mess
 counts source constraints, for example `2 of 2 constraints not carried (angle difference:
 solver scalar identities have no sketch entity binding, scalar equality: solver scalar
 identities have no sketch entity binding); its geometry is exact`. Repeated reasons are
-counted with `×N`. Unsupported constraints are `Degraded` losses at `map`; they do not
+counted with `×N`. Each reason ends with the constraints it drops in square brackets, such
+as `[#1, #4 "d3"]`: `#N` is the constraint's position among the sketch's constraint rows
+(inactive ones included), followed by the source's name for it in double quotes when it
+has one (its own name, or the name of the parameter a dimension drives). After eight
+constraints the list ends with `and N more`. The Info note for a chain constraint names the
+constraint too: `a constraint on an exact spline chain is not carried (#3: ...)`. Unsupported constraints are `Degraded` losses at `map`; they do not
 change a mapped sketch's feature status. Inactive and disabled relations do not create a
 loss. Relations in virtual sketch space are counted separately because SolidCraft has no
 separate virtual solver space.
@@ -2311,3 +2316,11 @@ Bundle success is independent of this optional export.
 this fetch, when available. It is an attachment rather than a conversion input.
 Onshape fetch errors use `onshape/host-mismatch` when API keys belong to a different
 host from the link. The message names both hosts and `calls` is zero.
+
+A mapped sketch with no drawable points or curves carries a non-null
+`history.features[].reason` beginning `Empty sketch placeholder:`. This stable
+field explains the absence of geometry without claiming the original sketch was
+empty. A decoder loss scoped to that sketch supplies its known cause, when present.
+When the decoded model provides no cause, it explicitly says the cause is
+unknown. The same explanation appears in the CLI history row and the app's
+history notes. Consumers must not interpret a non-null reason as a blocked status.

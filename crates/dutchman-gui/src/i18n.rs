@@ -223,6 +223,19 @@ texts! {
     ReportConsentSendFilePrivately => "report_consent.send_file_privately",
     ReportConsentSendBundlePrivately => "report_consent.send_bundle_privately",
     ReportConsentDiscordUpdates => "report_consent.discord_updates",
+    // The link download errors, from paste.rs.
+    DownloadCannotOpen => "download.cannot_open",
+    DownloadUnreachable => "download.unreachable",
+    DownloadHttpsOnly => "download.https_only",
+    DownloadTooManyRedirects => "download.too_many_redirects",
+    DownloadBadRedirect => "download.bad_redirect",
+    DownloadHttpStatus => "download.http_status" [status],
+    DownloadNotFollowed => "download.not_followed",
+    DownloadTooLarge => "download.too_large",
+    DownloadCannotSave => "download.cannot_save",
+    DownloadStopped => "download.stopped",
+    DownloadNoFolder => "download.no_folder",
+    DownloadFetchStopped => "download.fetch_stopped",
     /// The Electronics module's line in Settings when no module is found.
     ModuleUpdateNotFound => "module_update.not_found",
     ModuleUpdateIncluded => "module_update.included" [version],
@@ -233,6 +246,19 @@ texts! {
     ModuleUpdateInstall => "module_update.install",
     ModuleUpdateUpdated => "module_update.updated" [version],
     ModuleUpdateFailed => "module_update.failed",
+    // Dutchman Sync's desktop notifications.
+    SyncNotifyUpdatedTitle => "sync_notify.updated_title",
+    SyncNotifyUpdatedBody => "sync_notify.updated_body" [name],
+    SyncNotifyFailedTitle => "sync_notify.failed_title",
+    /// `{reason}` is the converter's message, in English.
+    SyncNotifyFailedBody => "sync_notify.failed_body" [name, reason],
+    /// The reason when the converter gave none.
+    SyncNotifyFailedNoReason => "sync_notify.failed_no_reason",
+    SyncNotifyChangedTitle => "sync_notify.changed_title",
+    SyncNotifyChangedBody => "sync_notify.changed_body" [name],
+    SyncNotifyCannotWatchTitle => "sync_notify.cannot_watch_title",
+    /// `{reason}` is the engine's message, in English.
+    SyncNotifyCannotWatchBody => "sync_notify.cannot_watch_body" [folder, reason],
     /// The Sync tray menu's pause item while syncing; it names the next action.
     SyncTrayPause => "sync_tray.pause",
     SyncTrayResume => "sync_tray.resume",
