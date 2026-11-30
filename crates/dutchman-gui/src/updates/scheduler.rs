@@ -60,6 +60,19 @@ impl Scheduler {
             timeout: timeout.min(Duration::from_secs(60)),
         }
     }
+    pub(crate) fn wake_after(&self) -> Option<Duration> {
+        if !self.preferences.automatic || !crate::update::network_allowed() {
+            return None;
+        }
+        Some(if self.active.is_some() {
+            Duration::from_millis(250)
+        } else {
+            Duration::from_secs(self.next.saturating_sub(self.context.clock.now()).max(1))
+        })
+    }
+    pub(crate) fn context(&self) -> Context {
+        self.context.clone()
+    }
     pub fn persist(&self, directory: &std::path::Path) -> Result<(), String> {
         self.preferences.save(directory)?;
         let cache = self
@@ -139,6 +152,13 @@ impl Scheduler {
                         }
                         Checked::Silent(bytes) => {
                             working.silent.insert(id, bytes);
+                        }
+                        Checked::Electronics { installed, offer } => {
+                            working.electronics = Some(installed);
+                            working.module_updated = None;
+                            if let Some(offer) = offer {
+                                working.offers.insert(id, offer);
+                            }
                         }
                         Checked::Current => {}
                     }

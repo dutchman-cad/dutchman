@@ -7442,20 +7442,8 @@ fn settings_names_the_electronics_module() {
     let mut h = screenshot_harness(ThemePreference::Light);
     h.get_by_label("Settings").click_accesskit();
     h.run_steps(4);
-    h.get_by_label("Check for update");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while h.query_all_by_label_contains("Version ").count() == 0
-        && h.query_by_label("Electronics module: not found").is_none()
-        && Instant::now() < deadline
-    {
-        std::thread::sleep(Duration::from_millis(10));
-        h.run_steps(4);
-    }
-    assert_eq!(
-        h.query_all_by_label_contains("Version ").count()
-            + usize::from(h.query_by_label("Electronics module: not found").is_some()),
-        1
-    );
+    h.get_by_label("Electronics module");
+    h.get_by_label("Check now");
 }
 
 #[cfg(feature = "test-support")]
@@ -7566,49 +7554,24 @@ fn settings_names_the_electronics_module_controls() {
     let mut h = harness();
     h.state_mut().updater.preview_module(0);
     h.run_steps(8);
-    h.get_by_label("Version 0.1.0 (included)");
-    assert_eq!(
-        egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label("Check for update")).role(),
-        egui::accesskit::Role::Button
-    );
+    h.get_by_label("Electronics module");
+    h.get_by_label("Check now");
     h.state_mut().updater.preview_module(1);
     h.run_steps(8);
-    h.get_by_label("Update electronics module");
-    for heading in ["Updates", "Header buttons"] {
+    h.get_by_label("Version 0.1.0 (included)");
+    h.get_by_label("Version 0.2.0 is available.");
+    for heading in ["Updates", "Header buttons", "Electronics module"] {
         assert_eq!(
             egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label(heading)).role(),
             egui::accesskit::Role::Heading
         );
     }
-    let labels = [
-        "Updates",
-        "Check for updates automatically",
-        "Check now",
-        &format!(
-            "Dutchman {}. Update checks are off (source build).",
-            env!("CARGO_PKG_VERSION")
-        ),
-        "Electronics module",
-        "Version 0.1.0 (included)",
-        "Check for update",
-        "Version 0.2.0 is available.",
-        "Update electronics module",
-        "Header buttons",
-        "Show the Donate button",
-        "Show the Discord button",
-    ];
-    for pair in labels.windows(2) {
-        assert!(
-            h.get_by_label(pair[0]).rect().bottom() <= h.get_by_label(pair[1]).rect().top(),
-            "{} before {}",
-            pair[0],
-            pair[1]
-        );
-    }
+    h.get_by_label("0.1.0 → 0.2.0");
+    h.get_by_label("A newer electronics module is available.");
+    assert!(h.query_by_label("Check for update").is_none());
     h.state_mut().updater.preview_module(2);
     h.run_steps(8);
-    h.get_by_label("Updated to 0.2.0.");
-    assert!(h.query_by_label("Update electronics module").is_none());
+    assert!(h.query_by_label("0.1.0 → 0.2.0").is_none());
 }
 
 #[cfg(feature = "test-support")]
@@ -7643,7 +7606,7 @@ fn settings_pill_shows_a_dot_while_a_module_update_waits() {
         h.query_all_by_label("Settings, update available").count(),
         1
     );
-    h.get_by_label("Update electronics module");
+    h.get_by_label("Version 0.2.0 is available.");
     // Installed: the dot goes.
     h.state_mut().updater.preview_module(2);
     h.run_steps(8);

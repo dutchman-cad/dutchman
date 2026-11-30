@@ -25,6 +25,8 @@ pub struct Offer {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
+    pub electronics: Option<crate::module_update::Installed>,
+    pub module_updated: Option<String>,
     pub generation: u64,
     pub offers: BTreeMap<String, Offer>,
     pub errors: BTreeMap<String, String>,
@@ -35,6 +37,8 @@ pub struct Preferences {
     pub automatic: bool,
     skipped: BTreeSet<(String, String)>,
     reminders: BTreeMap<String, BTreeMap<String, u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacy_app_reminder: Option<u64>,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -42,10 +46,20 @@ impl Default for Preferences {
             automatic: true,
             skipped: BTreeSet::new(),
             reminders: BTreeMap::new(),
+            legacy_app_reminder: None,
         }
     }
 }
 impl Preferences {
+    /// Old settings stored only a deadline; bind it once an available version is known.
+    pub(crate) fn bind_legacy_app_reminder(&mut self, version: &str) {
+        if let Some(until) = self.legacy_app_reminder.take() {
+            self.reminders
+                .entry("app".into())
+                .or_default()
+                .insert(version.into(), until);
+        }
+    }
     pub fn save(&self, directory: &std::path::Path) -> Result<(), String> {
         super::cache::write_state(
             directory,
@@ -75,6 +89,9 @@ impl Preferences {
                 .ok_or("Update preferences could not be read.")?,
         )
         .map_err(|e| e.to_string())
+    }
+    pub fn is_skipped(&self, item: &str, version: &str) -> bool {
+        self.skipped.contains(&(item.into(), version.into()))
     }
     pub fn skip(&mut self, item: &str, version: &str) {
         self.skipped.insert((item.into(), version.into()));
@@ -109,6 +126,7 @@ impl Preferences {
             result.skip("app", v);
         }
         if let Some(until) = legacy.get("remind_at").and_then(|v| v.as_u64()) {
+            result.legacy_app_reminder = Some(until);
             result
                 .reminders
                 .entry("app".into())

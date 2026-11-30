@@ -1,11 +1,11 @@
 # Translating the desktop app
 
 The desktop app's text moves into catalogs one window at a time. The diagnosis window
-(**Diagnose this file**), the folder check page (**Check a folder**), the problem report
-review (**Send a problem report**) and the Electronics module's version line and buttons in
-Settings use them so far; the rest of the app is still written in its code. Text that comes
-from the converter, the report service or the module updater, such as an error message, a
-folder plan or the answer to a send, stays English for now.
+(**Diagnose this file**), the folder check page (**Check a folder**), problem-report
+review (**Send a problem report**), Onshape controls, the translated Electronics module
+version/status lines, and the combined update prompt and result rows use catalogs.
+The rest of the app is still written in its code. Converter, report-service and module-updater
+responses such as errors, folder plans and send responses stay English for now.
 
 ## The files
 

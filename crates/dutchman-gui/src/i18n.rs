@@ -47,6 +47,41 @@ macro_rules! texts {
 }
 
 texts! {
+    UpdatesPromptAppName => "updates.prompt_app_name",
+    UpdatesPromptElectronicsName => "updates.prompt_electronics_name",
+    UpdatesPromptFusionName => "updates.prompt_fusion_name",
+    UpdatesPromptSolidCraftName => "updates.prompt_solidcraft_name",
+    UpdatesSettingsAppName => "updates.settings_app_name",
+    UpdatesSettingsElectronicsName => "updates.settings_electronics_name",
+    UpdatesSettingsFusionName => "updates.settings_fusion_name",
+    UpdatesSettingsSolidCraftName => "updates.settings_solidcraft_name",
+    UpdatesProgressAppName => "updates.progress_app_name",
+    UpdatesProgressElectronicsName => "updates.progress_electronics_name",
+    UpdatesProgressFusionName => "updates.progress_fusion_name",
+    UpdatesProgressSolidCraftName => "updates.progress_solidcraft_name",
+    UpdatesPromptFallback => "updates.prompt_fallback",
+    UpdatesSettingsFallback => "updates.settings_fallback",
+    UpdatesPromptVersions => "updates.prompt_versions" [installed, version],
+    UpdatesSettingsVersions => "updates.settings_versions" [installed, version],
+    UpdatesInstalling => "updates.installing" [name],
+    UpdatesStopped => "updates.stopped",
+    UpdatesExportBusy => "updates.exportbusy",
+    UpdatesChooseModule => "updates.choosemodule",
+    UpdatesModuleDownload => "updates.moduledownload",
+    UpdatesModulePlatform => "updates.moduleplatform",
+    UpdatesModuleFolder => "updates.modulefolder",
+
+    UpdatesClose => "updates.close",
+    UpdatesTitle => "updates.title",
+    UpdatesRestart => "updates.restart",
+    UpdatesSolidCraftHint => "updates.solidcrafthint",
+    UpdatesUpdate => "updates.update",
+    UpdatesRemind => "updates.remind",
+    UpdatesSkip => "updates.skip",
+    UpdatesCheck => "updates.check",
+    UpdatesCurrent => "updates.current",
+    UpdatesUnchecked => "updates.unchecked",
+    UpdatesSkipped => "updates.skipped" [version],
     /// The title of the diagnosis window.
     DiagnoseTitle => "diagnose.title",
     DiagnoseWorksLocally => "diagnose.works_locally",
@@ -161,9 +196,13 @@ texts! {
     ModuleUpdateNotFound => "module_update.not_found",
     ModuleUpdateIncluded => "module_update.included" [version],
     ModuleUpdateModulesFolder => "module_update.modules_folder" [version],
+    // Retain main's catalog ID; the combined pass replaces this separate control.
+    #[allow(dead_code)]
     ModuleUpdateCheck => "module_update.check",
     ModuleUpdateUpToDate => "module_update.up_to_date",
     ModuleUpdateAvailable => "module_update.available" [version],
+    // Retain main's catalog ID; the combined pass replaces this separate control.
+    #[allow(dead_code)]
     ModuleUpdateInstall => "module_update.install",
     ModuleUpdateUpdated => "module_update.updated" [version],
     ModuleUpdateFailed => "module_update.failed",

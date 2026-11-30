@@ -29,9 +29,6 @@ pub const PIN: Pin = Pin {
     sha256: "3d6e826382254d54c4b4261778bc04e682563c1e164cdfe5200bf9739a47a2d7",
 };
 
-/// Where the exporter announces its newest release; only used to say a newer one exists.
-pub const LATEST_RELEASE_JSON: &str = "https://github.com/cad-lifeboat/fusion-bulk-export/releases/latest/download/FusionBulkExport-release.json";
-
 const STAGING_PREFIX: &str = ".FusionBulkExport-install-";
 /// The add-in's folder name.
 pub const ADDIN: &str = "FusionBulkExport";
@@ -551,31 +548,6 @@ fn unpack(zip: &[u8], dest: &Path, version: &str, cap: u64) -> Result<(), String
         file.flush().map_err(|e| e.to_string())?;
     }
     Ok(())
-}
-
-/// The newest release the exporter's project announces: `(version, zip_url)`.
-pub fn latest_release() -> Result<(String, String), String> {
-    latest_release_at(LATEST_RELEASE_JSON)
-}
-
-fn latest_release_at(url: &str) -> Result<(String, String), String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(CONNECT_TIMEOUT)
-        .timeout_read(STALL_TIMEOUT)
-        .build();
-    let response = agent.get(url).call().map_err(|e| short(&e.to_string()))?;
-    let mut bytes = Vec::new();
-    response
-        .into_reader()
-        .take(1 << 16)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    let value: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
-    match (text("version"), text("zip_url")) {
-        (Some(v), Some(u)) if version_parts(&v).is_some() => Ok((v, u)),
-        _ => Err("unreadable release information".into()),
-    }
 }
 
 #[cfg(test)]
@@ -1162,18 +1134,6 @@ mod tests {
         assert!(!is_newer("0.4.0", "0.4"));
         assert!(!is_newer("0.3.5", "0.4.0"));
         assert!(!is_newer("junk", "0.4.0"));
-    }
-
-    #[test]
-    fn the_newer_release_is_read_from_its_json() {
-        let json =
-            br#"{"version":"0.4.1","zip_url":"https://example/z.zip","sha256":"x","protocol":1}"#;
-        let url = serve(json.to_vec());
-        assert_eq!(
-            latest_release_at(&url).unwrap(),
-            ("0.4.1".into(), "https://example/z.zip".into())
-        );
-        assert!(latest_release_at(&serve(b"{}".to_vec())).is_err());
     }
 
     /// The real release's three files (a folder named by `DUTCHMAN_FX_RC_DIR`);

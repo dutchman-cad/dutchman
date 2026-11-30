@@ -33,7 +33,6 @@ enum Message {
     Installed(Option<String>),
     Step(Step),
     Finished(Result<Installed, Failure>),
-    Latest(String),
 }
 
 /// The install state: what is in Fusion's Add-Ins folder, what the install button is doing,
@@ -47,7 +46,6 @@ pub struct Installer {
     dev_copy: bool,
     /// No background reads (tests and screenshots).
     frozen: bool,
-    latest_asked: bool,
     sender: Sender<Message>,
     receiver: Receiver<Message>,
     stop: Option<Arc<AtomicBool>>,
@@ -69,7 +67,6 @@ impl Installer {
             options: None,
             dev_copy: false,
             frozen: false,
-            latest_asked: false,
             sender,
             receiver,
             stop: None,
@@ -101,16 +98,6 @@ impl Installer {
                 }
             }
         });
-        if !self.latest_asked && crate::update::network_allowed() {
-            self.latest_asked = true;
-            let (sender, ctx) = (self.sender.clone(), ctx.clone());
-            std::thread::spawn(move || {
-                if let Ok((version, _)) = install::latest_release() {
-                    let _ = sender.send(Message::Latest(version));
-                    ctx.request_repaint();
-                }
-            });
-        }
     }
 
     /// Stops reading the Add-Ins folder (the window closed).
@@ -133,7 +120,6 @@ impl Installer {
                     self.dev_copy = why == Failure::DevCopy;
                     self.install = Install::Failed(why.to_string());
                 }
-                Message::Latest(version) => self.latest = Some(version),
             }
         }
     }
@@ -360,7 +346,7 @@ impl Installer {
         self.install.clone()
     }
 
-    /// What the install button has done, as of the last frame (tests only).
+    /// Current installation state, including activity reserved by the install button.
     #[doc(hidden)]
     pub fn state(&self) -> &Install {
         &self.install

@@ -169,13 +169,6 @@ fn disabled_pass_and_platforms() {
 }
 
 #[test]
-fn flag_off_constructs_nothing() {
-    super::with_test_enabled(false, || {
-        assert!(super::start(|| panic!("must remain lazy")).is_none());
-    });
-}
-
-#[test]
 fn daily_eligibility_survives_restart() {
     let c = context();
     c.cache.lock().unwrap().due.insert("a".into(), 200);
@@ -347,19 +340,6 @@ fn migrates_validated_policy_and_cache_round_trips() {
     assert!(cache.save(directory.path()).is_err());
 }
 #[test]
-fn enabled_entry_point_constructs_engine() {
-    super::with_test_enabled(true, || {
-        assert!(super::start(|| Scheduler::new(
-            context(),
-            vec![],
-            Preferences::default(),
-            std::time::Duration::ZERO
-        ))
-        .is_some());
-    });
-}
-
-#[test]
 fn development_build_comparison_does_not_offer_older_stable_versions() {
     assert!(version("0.3.0") < installed_version("v0.4.0-rc.2+build"));
     assert_eq!(installed_version("0.4.0-rc.2"), Some((0, 4, 0)));
@@ -456,4 +436,16 @@ fn app_offer_waits_for_package_manager_and_matches_its_notes() {
     ));
     source.installed = "3.0.0-rc.1".into();
     assert!(matches!(source.check(&c).unwrap(), Checked::Current));
+}
+
+#[test]
+fn legacy_reminder_survives_restart_until_the_offered_version_is_known() {
+    let preferences = Preferences::migrate(&serde_json::json!({"remind_at":200}), "0.4.1");
+    let mut preferences: Preferences =
+        serde_json::from_slice(&serde_json::to_vec(&preferences).unwrap()).unwrap();
+    preferences.bind_legacy_app_reminder("v0.4.4");
+    assert!(!preferences.eligible("app", "v0.4.4", 199));
+    assert!(preferences.eligible("app", "v0.4.4", 200));
+    preferences.bind_legacy_app_reminder("v0.4.5");
+    assert!(preferences.eligible("app", "v0.4.5", 199));
 }

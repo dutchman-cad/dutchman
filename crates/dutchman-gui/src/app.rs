@@ -621,7 +621,10 @@ impl App {
             .is_some_and(|settings| restore_choices(&mut options, settings));
         App {
             board_mask_capability: None,
-            updater: crate::update::Updater::new(stored.as_ref().and_then(|v| v.get("update"))),
+            updater: crate::update::Updater::new_with_policy(
+                stored.as_ref().and_then(|v| v.get("update")),
+                stored.as_ref().and_then(|v| v.get("report_policy")),
+            ),
             inputs: Vec::new(),
             share_link: String::new(),
             pending_links: Vec::new(),
@@ -2395,8 +2398,45 @@ impl App {
                 self.diagnostic_stopped = true;
             }
         }
+        self.updater.activity =
+            self.running() || self.diagnosis.is_some() || self.fusion_export.update_busy();
+        self.updater
+            .combined
+            .scheduler
+            .snapshot
+            .offers
+            .remove("solidcraft");
+        if let Some(version) = self.found_version.as_ref() {
+            let mut parts = version.trim_start_matches('v').split('.');
+            if let (Some(major), Some(minor)) = (
+                parts.next().and_then(|v| v.parse().ok()),
+                parts.next().and_then(|v| v.parse().ok()),
+            ) {
+                use crate::updates::source::{Checked, Source};
+                let source = crate::updates::sources::solidcraft::SolidCraft {
+                    installed: Some([major, minor]),
+                };
+                if let Ok(Checked::Offer(offer)) = source.check(&self.updater.combined.context()) {
+                    self.updater
+                        .combined
+                        .scheduler
+                        .snapshot
+                        .offers
+                        .insert("solidcraft".into(), offer);
+                }
+            }
+        }
         self.updater.tick(ctx);
-        self.report_policy.tick(ctx, self.updater.automatic());
+        if let Some(policy) = self
+            .updater
+            .combined
+            .scheduler
+            .snapshot
+            .silent
+            .get("policy")
+        {
+            self.report_policy.accept(policy);
+        }
         self.receive(ctx);
         self.sync_tick(ctx);
         if self.diagnosis.as_mut().is_some_and(|wizard| wizard.ui(ctx)) {
@@ -2535,13 +2575,18 @@ impl App {
         {
             self.queue_link(crate::paste::Source::Onshape(link), ctx);
         }
-        if let Some(folder) = self.fusion_export.window(ctx, self.header_bottom) {
+        if let Some(folder) = (!self.updater.blocks_conversions())
+            .then(|| self.fusion_export.window(ctx, self.header_bottom))
+            .flatten()
+        {
             self.convert_export_folder(folder, ctx);
         }
         self.download_window(ctx);
         self.approval_window(ctx);
-        let can_restart =
-            !self.running() && (!self.updater.windows_package() || self.diagnosis.is_none());
+        let can_restart = !self.running()
+            && self.diagnosis.is_none()
+            && !self.fusion_export.update_busy()
+            && !self.updater.combined.installing();
         self.updater.windows(ctx, can_restart, self.header_bottom);
         self.refresh_estimates(ctx);
     }
@@ -2936,7 +2981,7 @@ impl App {
                     && self.updater.newer_known()
                     && ui.button("Update Dutchman").clicked()
                 {
-                    self.updater.open = true;
+                    self.updater.show_offers();
                 }
                 if matches!(report.pointer("/solidcraft/status").and_then(Value::as_str), Some("too_old" | "none_found")) {
                     ui.hyperlink_to("Download SolidCraft", dutchman::json::SOLIDCRAFT_DOWNLOAD);

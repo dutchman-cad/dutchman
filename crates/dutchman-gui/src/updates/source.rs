@@ -91,6 +91,10 @@ impl Context {
 }
 #[derive(Clone, Debug)]
 pub enum Checked {
+    Electronics {
+        installed: crate::module_update::Installed,
+        offer: Option<Offer>,
+    },
     Offer(Offer),
     Silent(Vec<u8>),
     Current,

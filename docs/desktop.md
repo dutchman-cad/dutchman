@@ -449,15 +449,25 @@ copy of your designs somewhere else, just in case." **More** opens this section.
 
 ## Updates
 
-Release builds check for updates at startup and every hour while open, reading GitHub's
-releases feed (the GitHub API is asked only if the feed cannot be read). Those background
-checks may reuse an earlier answer. A small **Update** button beside the theme switch appears
-when a newer release is known, and it never opens a window by itself. Pressing it, or
-**Check now** in Settings, always asks GitHub for the latest release at that moment and
-ignores earlier answers: the window shows **Checking for updates…**, then the newest version
-with its release notes, **Dutchman is up to date**, or why the check failed (no connection,
-GitHub limiting requests, or another error) with **Retry**. The notes are shown with their
-headings, bold text, `code` and bullet lists; links show as their text. **Download** opens the package for this platform (or the release page).
+Release builds run one combined update check at startup and hourly. One **Updates available**
+window lists Dutchman, the Electronics module, the Fusion exporter (Windows and macOS), and
+newer supported SolidCraft releases. Each row shows installed and available versions and a
+short release summary. All items start checked. **Update selected** installs modules and the
+exporter first, then opens Dutchman's package confirmation; the restart happens at the end.
+SolidCraft opens its releases page. Offers wait until conversions, diagnosis and Fusion exports
+finish. While installation runs, new conversions and exports wait. **Remind me later** waits three days; **Skip these versions** remembers each item and
+version separately. A newer version is eligible again.
+
+Closing the update prompt or pressing Escape dismisses it without skipping versions or
+setting a reminder. The offers remain available in Settings.
+
+**Settings > Updates** shows the same results, skipped versions and errors. **Check now**
+requests a combined pass. A source that cannot be reached does not hide other updates.
+
+Fusion exporter updates must support Dutchman's exporter protocol. Dutchman's daily policy
+can exclude releases with known problems; the built-in compatible exporter remains the
+fallback when a suitable newer release is unavailable.
+
 Homebrew and Scoop installations offer **Update with Homebrew** or **Update with Scoop**.
 Homebrew runs `brew update` followed by `brew upgrade --cask dutchman-cad/tap/dutchman-convert`
 (or `brew upgrade dutchman-cad/tap/dutchman` for the formula), with
@@ -539,9 +549,13 @@ never check; only release-workflow builds enable this feature.
 
 ### Electronics module updates
 
-Settings groups update controls under **Updates** and the Donate and Discord toggles under **Header buttons**. **Updates** starts with the app: **Check for updates automatically**, **Check now**, and a line such as “Dutchman 0.4.0 is up to date.” When checks are disabled, the line instead gives the app version and the reason: “Update checks are off (source build).” or “Update checks are off (DUTCHMAN_UPDATE_CHECK=0).” Below it, after a little space, **Electronics module** has its own sub-heading with “Version X.Y.Z (included)” or “Version X.Y.Z (your modules folder)” showing the version in use and whether it is included or in your modules folder. Choose **Check for update**, then review “Version X.Y.Z is available.” above **Update electronics module** to install a newer compatible release. After installation, Settings confirms “Updated to X.Y.Z.” Checks and downloads run in the background; failures appear in Settings. The module's rows keep their space, so Settings does not change size as results appear.
+Settings separates **Updates** from **Header buttons**. The Electronics row keeps its
+translated version and origin (included or your modules folder), availability and result
+text. The Settings availability dot follows the shared module offer.
 
-With **Check for updates automatically** on, the app also checks the electronics module once per start, under the same network rules as the app's check, and says nothing if it cannot reach the network. When a newer module is waiting, the **Settings** button shows a small dot (read aloud as “Settings, update available”). The dot goes once the module is updated or a later check finds nothing newer.
+The Electronics module is checked automatically under the same **Check for updates
+automatically** switch as Dutchman. Module replacements go to your modules folder, preserving
+the included copy. Downloads are verified before replacement. Errors appear in Settings.
 
 ## Installing it
 
@@ -565,18 +579,17 @@ desktop portal, reached through the system's libdbus, and dropping files works w
 
 ## What the update check sends
 
-For direct downloads, MSI installations, and portable Windows ZIP copies, each check sends an HTTPS GET to
+For the Dutchman item in direct downloads, MSI installations, and portable Windows ZIP
+copies, each pass sends an HTTPS GET to
 `https://github.com/dutchman-cad/dutchman/releases.atom` with
 `User-Agent: Dutchman-update-check/<version>` and, on repeat checks, `If-None-Match`
-containing the feed ETag GitHub returned. An unchanged feed (304) needs no API request.
-Only a newer stable `vX.Y.Z` release triggers one GET to
-`https://api.github.com/repos/dutchman-cad/dutchman/releases/latest` for package links;
-if the feed fails, one API request is tried instead, then the next automatic check is in
-an hour.
+containing that endpoint's saved ETag. A 304 response reuses the validated cached body.
+If the feed cannot be read, the check tries
+`https://api.github.com/repos/dutchman-cad/dutchman/releases/latest` instead.
+A newer version in a readable feed needs no API request during the check.
 
-For both Windows MSI and portable ZIP installations, the automatic and manual checks fetch
-exactly the Atom feed and, under the conditions above, the latest-release API. They fetch no
-package-manager metadata. Clicking **Install (closes Dutchman)** additionally fetches:
+The Windows app item fetches no package-manager metadata. The other items in the combined
+pass have their own public endpoints, listed below. Clicking **Install (closes Dutchman)** additionally fetches:
 
 - `https://github.com/dutchman-cad/dutchman/releases/download/vX.Y.Z/dutchman-X.Y.Z-x86_64-pc-windows-msvc.msi.sha256`
 - `https://github.com/dutchman-cad/dutchman/releases/download/vX.Y.Z/dutchman-X.Y.Z-x86_64-pc-windows-msvc.msi`
@@ -591,7 +604,7 @@ requests use the same User-Agent, without an ETag. Each download follows at most
 only over HTTPS to this repository's GitHub release-download path,
 `release-assets.githubusercontent.com`, or `objects.githubusercontent.com`. Checksums are
 limited to 4 KiB, packages to 512 MiB, and selected ZIP contents to 512 MiB across at most
-1,000 archive entries. No other URL is fetched by either Windows update path. Installing,
+1,000 archive entries. No other URL is fetched by these Windows app installation paths. Installing,
 swapping, cleanup, and **Restart now** make no additional update requests.
 
 For package-manager installations, the hourly check first sends an HTTPS GET to exactly one
@@ -602,17 +615,29 @@ header with that file's ETag:
 - Homebrew formula: `https://raw.githubusercontent.com/dutchman-cad/homebrew-tap/main/Formula/dutchman.rb`
 - Scoop: `https://raw.githubusercontent.com/dutchman-cad/scoop-bucket/main/bucket/dutchman.json`
 
-An unchanged package file (304) causes no further request. Only a package version newer than
-the version already known triggers a releases-feed request for that exact version's notes;
-no releases API request is needed. The pill appears only once the package has the newer
-stable version. If its feed entry is missing, the window links to the release page.
-Package metadata failures retry in an hour without offering a feed-only update.
+Package metadata and the release feed have separate conditional caches. The pass reads the
+package version and the feed, reusing validated bodies on 304 responses. It offers only a
+newer stable version available through that package manager and uses matching feed notes
+when present; otherwise the app confirmation links to the release page. Package metadata
+failures retry later without offering a feed-only app update.
+
+The same pass checks these release manifests where their items apply:
+
+- Electronics module: `https://github.com/dutchman-cad/dutchman-electronics/releases/latest/download/release.json`
+- Fusion exporter (Windows/macOS): `https://github.com/cad-lifeboat/fusion-bulk-export/releases/latest/download/FusionBulkExport-release.json`
+
+It also refreshes `https://dutchmancad.xyz/report-policy.json` when the daily refresh is due.
+These endpoints have separate conditional caches too. Selecting a module or exporter update
+additionally downloads its verified versioned release archive. SolidCraft comparison uses
+the locally detected version and Dutchman's built-in supported version; its item opens the
+public releases page instead of installing anything.
 
 These update-check requests send no cookies, identifiers, usage data, file names, paths, or
 file contents. Clicking **Update with Homebrew** or confirming **Update with Scoop** runs
 that package manager, which contacts its own configured package sources and download hosts
-using its own network and privacy settings. GitHub sees the connecting IP address, ordinary HTTPS request metadata,
-the app version in the User-Agent, and the public feed or package ETag. Clicking **Download** opens
+using its own network and privacy settings. The contacted servers see the connecting IP
+address, ordinary HTTPS request metadata, the app version in the User-Agent, and any ETag
+they returned earlier. Clicking **Download** opens
 the release asset or page in the default browser, under that browser's privacy settings.
 
 ## Diagnose a failed file
