@@ -690,3 +690,7 @@ If moving it to the Trash fails, or `DUTCHMAN_NO_TRASH` is set, it stays beside
 the new file as `name.replaced-<time>.sc`.
 
 Circuit board results say **Converted** in green and describe the layers and part count listed by the electronics module. They do not offer **Add matching STEP** or a feature-history warning.
+
+The Add files dialog lists formats from Dutchman’s format table and the installed
+electronics module, including KiCad and Altium boards. Its Drawings filter also
+includes FreeCAD documents containing TechDraw pages.

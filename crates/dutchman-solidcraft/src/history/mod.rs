@@ -2235,7 +2235,7 @@ pub(crate) fn prove_blends(
                         Some(face) => face_profile::prove(face, before).and_then(|mirrored| {
                             if let Some(direction) = face.entry_direction(mirrored)? {
                                 Ok(Proven::Hole(direction))
-                            } else if mirrored {
+                            } else if mirrored && face.transform_refusal.is_none() {
                                 face.sketch(true)
                                     .map(|(sketch, _)| Proven::Sketch(Some(sketch)))
                             } else {
@@ -2252,6 +2252,13 @@ pub(crate) fn prove_blends(
                 }
             }
         };
+        let proven = proven.map_err(|reason| {
+            pending
+                .face
+                .as_ref()
+                .and_then(|face| face.transform_refusal)
+                .map_or(reason, str::to_owned)
+        });
         // A last blend whose edges the proof cannot pin down: measure the nearby rebuilt edges.
         let proven = match proven {
             Err(reason) if pending.face.is_none() && reason.starts_with(blend::UNPROVEN) => {
