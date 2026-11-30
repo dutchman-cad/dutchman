@@ -501,11 +501,9 @@ impl Updater {
             });
         }
         self.poll();
-        let row = ui
-            .text_style_height(&egui::TextStyle::Body)
-            .max(ui.spacing().interact_size.y);
-        // The module's rows keep their height whether or not they have text yet, so the
-        // panel does not jump while the check runs.
+        let row = ui.text_style_height(&egui::TextStyle::Body);
+        // Reserve one text line per status while background checks have no text yet.
+        // Actions take their natural height instead of leaving empty rows between sections.
         ui.scope(|ui| {
             ui.set_min_height(row);
             ui.label(&self.label);
@@ -525,21 +523,19 @@ impl Updater {
             }
         });
         ui.scope(|ui| {
-            ui.set_min_height(row * 2.0 + ui.spacing().item_spacing.y);
-            if !self.status.is_empty() {
-                ui.label(&self.status);
-            }
-            if self.offer.is_some()
-                && ui
-                    .add_enabled(
-                        self.rx.is_none(),
-                        egui::Button::new(i18n::text(self.locale, Text::ModuleUpdateInstall)),
-                    )
-                    .clicked()
-            {
-                self.start(ui.ctx(), true);
-            }
+            ui.set_min_height(row);
+            ui.label(&self.status);
         });
+        if self.offer.is_some()
+            && ui
+                .add_enabled(
+                    self.rx.is_none(),
+                    egui::Button::new(i18n::text(self.locale, Text::ModuleUpdateInstall)),
+                )
+                .clicked()
+        {
+            self.start(ui.ctx(), true);
+        }
     }
 }
 

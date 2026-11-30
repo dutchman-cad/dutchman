@@ -7664,18 +7664,36 @@ fn settings_pill_shows_a_dot_while_a_module_update_waits() {
 
 #[cfg(feature = "test-support")]
 #[test]
-fn settings_panel_height_is_the_same_before_and_after_a_module_check() {
+fn settings_module_status_stays_put_without_empty_rows_between_sections() {
     let mut h = harness();
-    let mut bottoms = Vec::new();
-    for state in [3, 0, 1, 2, 3] {
+    h.state_mut().updater.preview_fusion(Default::default());
+    let mut status_tops = Vec::new();
+    for (state, text) in [
+        (3, None),
+        (0, Some("Electronics module is up to date.")),
+        (1, Some("Version 0.2.0 is available.")),
+        (2, Some("Updated to 0.2.0.")),
+        (0, Some("Electronics module is up to date.")),
+    ] {
         h.state_mut().updater.preview_module(state);
         h.run_steps(8);
-        bottoms.push(h.get_by_label("Show the Discord button").rect().bottom());
+        if let Some(text) = text {
+            status_tops.push(h.get_by_label(text).rect().top());
+            let last = h
+                .get_by_label(if state == 1 {
+                    "Update electronics module"
+                } else {
+                    text
+                })
+                .rect();
+            let gap = h.get_by_label("Fusion exporter").rect().top() - last.bottom();
+            assert!((12.0..=24.0).contains(&gap), "section gap: {gap}");
+        }
     }
-    for b in &bottoms {
+    for top in &status_tops {
         assert!(
-            (b - bottoms[0]).abs() < 0.5,
-            "panel jumped between states: {bottoms:?}"
+            (top - status_tops[0]).abs() < 0.5,
+            "status jumped: {status_tops:?}"
         );
     }
 }
@@ -8316,6 +8334,9 @@ fn fusion_latest_screenshots() {
     assert_eq!(release.version, "0.4.4");
     let mut index = String::new();
     for settings in [false, true] {
+        if !settings && std::env::var_os("DUTCHMAN_FUSION_SETTINGS_ONLY").is_some() {
+            continue;
+        }
         let mut h = Harness::builder()
             .with_size(egui::vec2(1280.0, 800.0))
             .build_eframe(|cc| test_app(cc));

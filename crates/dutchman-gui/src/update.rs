@@ -886,6 +886,11 @@ impl Updater {
                 });
                 ui.checkbox(&mut self.show_donate, "Show the Donate button");
                 ui.checkbox(&mut self.show_discord, "Show the Discord button");
+                // Keep the window steady when the module offers an action, with spare
+                // space at the bottom rather than between the update sections.
+                if !self.electronics.update_waiting() {
+                    ui.add_space(crate::theme::control_height(ui) + ui.spacing().item_spacing.y);
+                }
             });
         self.settings = settings;
         if !settings {
