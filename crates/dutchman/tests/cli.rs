@@ -3452,9 +3452,10 @@ fn an_unchecked_partial_history_names_no_verify_only_when_it_was_passed() {
     let missing = dir.path().join("no-solidcraft-cli");
     let run = |extra: &[&str]| {
         let output = dir.path().join("cut.sc");
+        let input = fixture("generated_unit_cube.f3d");
         let mut args = vec![
             "convert",
-            &fixture("generated_unit_cube.f3d"),
+            &input,
             "--part",
             "1",
             "--stop-at-feature",
