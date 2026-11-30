@@ -195,7 +195,7 @@ Folders and project ZIPs can be passed directly to `dutchman convert` or `conver
 The default output is a new `Project (SolidCraft)` folder beside the input. Project planning
 selects top-level Inventor and SolidWorks assemblies by their references, converts them
 with parts resolved inside the project, then converts parts no assembly uses. Same-name adjacent STEP exports are fallbacks
-for failed native conversions. See [Project inputs](command-line.md#project-inputs).
+for failed native conversions; the same holds for files passed by name (`convert-all *.SLDPRT`), in any letter case of `.step`/`.stp`, and a STEP passed along with its native file is not converted twice. See [Project inputs](command-line.md#project-inputs).
 
 Dutchman Convert turns native CAD files into [SolidCraft](https://github.com/tangency-labs/solidcraft)
 designs (`.sc`). This page takes you from install to an open design in four steps: install, convert, read the report, and open the result; the
