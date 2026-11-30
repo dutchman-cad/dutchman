@@ -101,6 +101,6 @@ Got a file that converts wrong? Please send it, with a STEP export of the exact 
 ## Per program
 
 What converts today, and what still stands in the way upstream:
-[Fusion](fusion.md), [Inventor](inventor.md), [SolidWorks](sldprt.md), and
-[FreeCAD](freecad.md). [cadmpeg](https://github.com/cadmpeg/cadmpeg) reads the native files,
+[Fusion](fusion.md), [Inventor](inventor.md), [SolidWorks](sldprt.md),
+[Solid Edge](solidedge.md), and [FreeCAD](freecad.md). [cadmpeg](https://github.com/cadmpeg/cadmpeg) reads the native files,
 so a format improves in Dutchman when it improves there.
