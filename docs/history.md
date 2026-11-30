@@ -644,3 +644,20 @@ existing profile-plane move (#1121) and all writer checks. No refusal is removed
 
 SolidCraft 0.52.0 saves design format 75 and drawing format 12. It opens earlier
 designs; Dutchman keeps its format 23 representation and existing writer checks.
+
+A `to_shape` extrude end that resolves to one face uses the same SolidCraft To Object
+pick and replay checks as a `to_face` end. A historical body or face set can also be
+reduced to one planar target face: the selected profile's sampled vertices and edge points
+must all first meet that same bounded face along the sweep direction, at a consistent
+distance. Samples use their resolved source sketch frame, including its origin and
+rotation. This reuses the existing profile sampler and face-position/direction tolerances.
+The input face must be found on replay, and the resulting body must positively match the
+source feature checkpoint or final body before the reduction is kept. Missing evidence or
+an inconclusive replay keeps the original geometry.
+
+Stepped targets whose profile rays end on multiple faces keep a named stop: SolidCraft has no extent for this yet (tangency-labs/solidcraft#24404).
+The one-sided reduction currently requires resolved historical planar target boundaries, a sampled
+planar sketch profile, no draft, and a profile-plane start (optionally offset). Native or
+unresolved selections remain named stops. CADIR's current shape termination has no offset
+or flip fields; face offsets continue to use `to_face`, and sweep reversal follows the
+source's explicit extrude direction.

@@ -2030,6 +2030,40 @@ pub(super) fn loop_regions(sketch: &Value, entities: &[&Value]) -> Option<Vec<Ve
 /// profile table) bound under even-odd nesting: material minus the holes inside it. Arcs and
 /// circles are followed as fine polygons. `None` when a loop cannot be followed, crosses itself,
 /// or touches or crosses another selected loop.
+/// Boundary ray origins for an extent proof, using the existing profile polygon sampler.
+pub(super) fn selected_samples(
+    sketch: &Value,
+    entities: &[&Value],
+    wanted: &[usize],
+) -> Option<Vec<P2>> {
+    let loops = loops(sketch);
+    if wanted.is_empty() || wanted.len() > MAX_LINES || loops.len() > MAX_LINES {
+        return None;
+    }
+    let rings = wanted
+        .iter()
+        .map(|&index| polygon(loops.get(index)?, entities))
+        .collect::<Option<Vec<_>>>()?;
+    let mut points = Vec::new();
+    for ring in rings {
+        for (a, b) in ring
+            .iter()
+            .zip(ring.iter().cycle().skip(1))
+            .take(ring.len())
+        {
+            points.push(*a);
+            points.push([
+                (a.first()? + b.first()?) * 0.5,
+                (a.get(1)? + b.get(1)?) * 0.5,
+            ]);
+            if points.len() > MAX_POINTS {
+                return None;
+            }
+        }
+    }
+    (!points.is_empty()).then_some(points)
+}
+
 pub(super) fn selected_area(sketch: &Value, entities: &[&Value], wanted: &[usize]) -> Option<f64> {
     let loops = loops(sketch);
     if wanted.is_empty() || wanted.len() > MAX_LINES || loops.len() > MAX_LINES {

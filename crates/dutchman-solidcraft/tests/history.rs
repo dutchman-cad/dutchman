@@ -11320,6 +11320,222 @@ fn plane_ended_extrudes_after_bodies_need_input_face_geometry() {
     }
 }
 
+/// To-shape uses the same resolved face selection as to-face on the current CADIR pin.
+fn shape_ended_extrude(target: Option<Value>) -> Model {
+    let mut model = face_ended_extrude(false, 0.0, true);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let termination = &mut wire["model"]["features"][2]["definition"]["value"]["value"]["extent"]
+        ["side"]["termination"];
+    let target = target.unwrap_or_else(|| termination["face"].clone());
+    *termination = json!({"kind": "to_shape", "target": target});
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    model
+}
+
+/// A synthetic box target; a second join sweeps down to its top and adds a cap.
+fn body_ended_extrude(stepped: bool) -> Model {
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let template = serde_json::to_value(&face_extrude(false, |_| {}).ir).unwrap();
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(template["model"]["features"][2].clone());
+    wire["model"]["feature_input_topologies"] =
+        template["model"]["feature_input_topologies"].clone();
+    // The input box is 10 x 10 x 8; the new join adds a 2 mm cap to match
+    // the source's final 10 mm cube, rather than merely rejoining the same solid.
+    wire["model"]["features"][1]["definition"]["value"]["value"]["extent"]["side"]["termination"]
+        ["length"] = json!(8.0);
+    let base = wire["model"]["features"][1]["definition"]["value"]["value"].clone();
+    let definition = &mut wire["model"]["features"][2]["definition"]["value"]["value"];
+    *definition = base;
+    definition["op"] = json!("join");
+    definition["start"] = json!({"kind":"offset_profile_plane","offset":10.0});
+    definition["direction"] = json!({"kind":"reversed_profile_normal"});
+    let z = if stepped { 4.0 } else { 8.0 };
+    let quads: Vec<Vec<[f64; 3]>> = vec![
+        vec![
+            [0.0, 0.0, 8.0],
+            [5.0, 0.0, 8.0],
+            [5.0, 10.0, 8.0],
+            [0.0, 10.0, 8.0],
+        ],
+        vec![
+            [5.0, 0.0, z],
+            [10.0, 0.0, z],
+            [10.0, 10.0, z],
+            [5.0, 10.0, z],
+        ],
+    ];
+    // The box control has one whole top face rather than a split cap.
+    let quads = if stepped {
+        quads
+    } else {
+        vec![
+            vec![
+                [0.0, 0.0, 8.0],
+                [10.0, 0.0, 8.0],
+                [10.0, 10.0, 8.0],
+                [0.0, 10.0, 8.0],
+            ],
+            vec![
+                [0.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+                [10.0, 10.0, 0.0],
+                [0.0, 10.0, 0.0],
+            ],
+        ]
+    };
+    let mut quads = quads;
+    if !stepped {
+        let corners = [
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+        ];
+        for i in 0..4 {
+            let a = corners[i];
+            let b = corners[(i + 1) % 4];
+            quads.push(vec![a, b, [b[0], b[1], 8.0], [a[0], a[1], 8.0]]);
+        }
+    }
+    let mut geometry = Vec::new();
+    let mut edges = Vec::new();
+    let mut faces = Vec::new();
+    for (i, quad) in quads.iter().enumerate() {
+        let face = format!("test:body:historical-face#{i}");
+        faces.push(face.clone());
+        for j in 0..4 {
+            let a = quad[j];
+            let b = quad[(j + 1) % 4];
+            let point = |p: [f64; 3]| json!({"x":p[0],"y":p[1],"z":p[2]});
+            let edge = format!("test:body:historical-edge#{i}-{j}");
+            edges.push(edge.clone());
+            let length = a
+                .iter()
+                .zip(b)
+                .map(|(a, b)| (b - a).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            geometry.push(json!({"edge":edge,"start":point(a),"end":point(b),"interior":point(std::array::from_fn(|k| (a[k]+b[k])*0.5)),"tangent":point(std::array::from_fn(|k| (b[k]-a[k])/length)),"supports":[],"faces":[face]}));
+        }
+    }
+    definition["extent"] = json!({"kind":"one_sided","side":{"termination":{"kind":"to_shape","target":{"kind":"historical","value":{"state":"test:face:feature-input#3","faces":faces,"native":"synthetic body"}}}}});
+    let input = &mut wire["model"]["feature_input_topologies"][0];
+    input["faces"] = json!(faces);
+    input["edges"] = json!(edges);
+    input["edge_geometry"] = json!(geometry);
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn a_stepped_shape_target_keeps_a_named_stop() {
+    let (_, report) = convert(
+        &body_ended_extrude(true),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("sweep ending on multiple faces"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn a_box_shape_target_requires_and_passes_a_result_replay() {
+    let Some(cli) = solidcraft() else { return };
+    let (document, report) = convert(
+        &body_ended_extrude(false),
+        &replaying(&cli).verification(Verification::With(cli.clone())),
+    );
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(document["features"][2]["extent"]["to"][2], 8.0);
+    let (_, off) = convert(
+        &body_ended_extrude(false),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(!history_line(&off).starts_with("3 of 3 features rebuilt"));
+}
+
+#[test]
+fn a_reduced_shape_target_with_a_different_result_is_refused() {
+    let Some(cli) = solidcraft() else { return };
+    let mut model = body_ended_extrude(false);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["model"]["features"][2]["definition"]["value"]["value"]["op"] = json!("new_body");
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    let (_, report) = convert(
+        &model,
+        &replaying(&cli).verification(Verification::With(cli.clone())),
+    );
+    assert!(
+        history_line(&report).contains("differs from the source result"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn shape_ended_extrudes_use_the_resolved_planar_face() {
+    let (document, report) = convert(
+        &shape_ended_extrude(None),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(document["features"][2]["extent"]["to"][2], 10.0);
+}
+
+#[test]
+fn shape_ended_extrudes_name_unresolved_targets() {
+    let (_, report) = convert(
+        &shape_ended_extrude(Some(json!({"kind": "unresolved"}))),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("to-shape face target is not supported yet"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn shape_ended_extrudes_refuse_multiple_target_faces() {
+    let (_, report) = convert(
+        &shape_ended_extrude(Some(json!({"kind": "faces", "value": [
+            "synthetic:cube:face#top", "synthetic:cube:face#bottom"
+        ]}))),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("to-shape target with multiple faces"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn solidcraft_rebuilds_shape_ended_extrudes() {
+    let Some(cli) = solidcraft() else { return };
+    let (bytes, report) = written(&shape_ended_extrude(None));
+    assert!(history_line(&report).starts_with("3 of 3 features rebuilt"));
+    let mut actual = volumes(&cli, &bytes);
+    actual.sort_by(f64::total_cmp);
+    assert_eq!(actual.len(), 2);
+    assert!((actual[0] - 200.0).abs() < 1e-4, "{actual:?}");
+    assert!((actual[1] - 1000.0).abs() < 1e-4, "{actual:?}");
+}
+
 #[test]
 fn resolved_face_ends_and_starts_use_solidcraft_picks() {
     for resolved in [false, true] {

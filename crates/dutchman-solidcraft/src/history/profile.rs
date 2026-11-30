@@ -386,6 +386,40 @@ pub(super) fn swept_area(profile: Option<&Value>, ctx: &Context) -> Option<f64> 
     super::crossing::selected_area(row, &entities, &wanted)
 }
 
+/// Selected boundary samples in the source sketch's resolved model-space frame.
+pub(super) fn sweep_samples(
+    profile: Option<&Value>,
+    ctx: &Context,
+) -> Option<Vec<super::sketch::V3>> {
+    let profile = profile?;
+    let value = profile.get("value")?;
+    let (sketch, wanted): (&str, Vec<usize>) = match profile.get("kind")?.as_str()? {
+        "sketch" => {
+            let sketch = value.as_str()?;
+            let count = profile_count(ctx, sketch);
+            if count > LOOP_LIMIT {
+                return None;
+            }
+            (sketch, (0..count).collect())
+        }
+        "sketch_profiles" => (
+            value.get("sketch")?.as_str()?,
+            value
+                .get("profiles")?
+                .as_array()
+                .filter(|profiles| profiles.len() <= LOOP_LIMIT)?
+                .iter()
+                .map(|index| index.as_u64().and_then(|i| usize::try_from(i).ok()))
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        _ => return None,
+    };
+    let row = ctx.row("sketches", sketch)?;
+    let entities = sketch_entities(ctx, sketch);
+    let points = super::crossing::selected_samples(row, &entities, &wanted)?;
+    super::sketch::source_points(row, &points)
+}
+
 /// The selected source loops as whole boundaries when some lie inside others: a loop inside
 /// one selected loop is its hole, as Fusion's even-odd profile nesting has it, so concentric
 /// circles are a ring, not a disc. `None` when nothing nests, a loop is not followed whole, or

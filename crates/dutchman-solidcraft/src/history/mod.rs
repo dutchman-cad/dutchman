@@ -1653,11 +1653,13 @@ fn map_into(
             }
             Ok(Mapped::Feature(mut mapped)) => {
                 if let Some(fields) = mapped.as_object_mut() {
-                    if fields.contains_key(extrude::BASE_FACE_RESULT) {
-                        fields.insert(
-                            extrude::BASE_FACE_RESULT.to_owned(),
-                            Value::Bool(last_builder == Some(position)),
-                        );
+                    for key in [extrude::BASE_FACE_RESULT, extrude::SHAPE_RESULT] {
+                        if fields.contains_key(key) {
+                            fields.insert(
+                                key.to_owned(),
+                                Value::Bool(last_builder == Some(position)),
+                            );
+                        }
                     }
                 }
                 history.mapped += 1;
@@ -2145,6 +2147,7 @@ pub(crate) fn prove_blends(
     mapping: &mut Mapping,
     mut replay: impl FnMut(&History, &[u64], bool) -> Replayed,
     mut measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
+    mut result: impl FnMut(&History, u64, bool) -> infer::Fit,
 ) {
     let Ok(history) = &mut mapping.result else {
         return;
@@ -2385,6 +2388,36 @@ pub(crate) fn prove_blends(
             }
         }
         let at = pending.feature.saturating_add(inserted);
+        let shape_result = history
+            .features
+            .get_mut(at)
+            .and_then(Value::as_object_mut)
+            .and_then(|fields| fields.remove(extrude::SHAPE_RESULT))
+            .and_then(|v| v.as_bool());
+        if admitted {
+            if let Some(final_state) = shape_result {
+                let id = history
+                    .features
+                    .get(at)
+                    .and_then(|f| f.get("id"))
+                    .and_then(Value::as_u64);
+                let fit = id
+                    .map(|id| result(history, id, final_state && history.stop.is_none()))
+                    .unwrap_or(infer::Fit::Unknown);
+                let why = match fit {
+                    infer::Fit::Matches(_) => None,
+                    infer::Fit::Differs(why) => Some(format!("its reduced to-shape sweep differs from the source result: {why}")),
+                    infer::Fit::Unknown => Some("its reduced to-shape sweep needs a verified source checkpoint or final body".to_owned()),
+                };
+                if let Some(why) = why {
+                    if let Some(outcome) = mapping.features.get_mut(pending.outcome) {
+                        outcome.status = FeatureStatus::Blocked;
+                        outcome.reason = Some(why.clone());
+                    }
+                    first.get_or_insert((pending.outcome, why));
+                }
+            }
+        }
         let result_proof = history
             .features
             .get_mut(at)
