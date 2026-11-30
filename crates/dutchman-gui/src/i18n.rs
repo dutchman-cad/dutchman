@@ -167,6 +167,15 @@ texts! {
     ModuleUpdateInstall => "module_update.install",
     ModuleUpdateUpdated => "module_update.updated" [version],
     ModuleUpdateFailed => "module_update.failed",
+    /// The Sync tray menu's pause item while syncing; it names the next action.
+    SyncTrayPause => "sync_tray.pause",
+    SyncTrayResume => "sync_tray.resume",
+    SyncTrayOpenSync => "sync_tray.open_sync",
+    SyncTrayAddFolder => "sync_tray.add_folder",
+    SyncTrayOpenApp => "sync_tray.open_app",
+    SyncTrayQuit => "sync_tray.quit",
+    /// The tray icon's tooltip, and its title on Linux.
+    SyncTrayTooltip => "sync_tray.tooltip",
 }
 
 /// A language the app has a catalog for.

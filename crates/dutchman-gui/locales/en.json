@@ -90,5 +90,12 @@
   "module_update.available": "Version {version} is available.",
   "module_update.install": "Update electronics module",
   "module_update.updated": "Updated to {version}.",
-  "module_update.failed": "The module update failed."
+  "module_update.failed": "The module update failed.",
+  "sync_tray.pause": "Pause",
+  "sync_tray.resume": "Resume",
+  "sync_tray.open_sync": "Open Sync",
+  "sync_tray.add_folder": "Add folder…",
+  "sync_tray.open_app": "Open Dutchman",
+  "sync_tray.quit": "Quit Dutchman Sync",
+  "sync_tray.tooltip": "Dutchman Sync"
 }
