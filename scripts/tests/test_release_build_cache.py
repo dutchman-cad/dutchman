@@ -58,7 +58,7 @@ class ReleaseBuildCacheTests(unittest.TestCase):
                 self.assertEqual(restored["shared-key"], "release-${{ matrix.target }}")
                 (saved,) = caches(nightly[name])
                 self.assertEqual(saved["shared-key"], restored["shared-key"])
-                self.assertEqual(saved["save-if"], "${{ github.ref == 'refs/heads/main' }}")
+                self.assertEqual(saved["save-if"], "${{ github.ref == 'refs/heads/main' && needs.probe.outputs.mode == 'pinned' }}")
                 # Same targets with the same compile jobs, and the same hashed variables.
                 self.assertTrue(targets(release_job))
                 self.assertEqual(targets(nightly[name]), targets(release_job))

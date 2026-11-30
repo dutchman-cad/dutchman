@@ -32,7 +32,7 @@ Release notes get a "Breaking changes" section whenever there is a breaking chan
 1. Refresh the SolidCraft window alongside the cadmpeg pin. `WINDOW_OLDEST` records the
    exact oldest release from the rolling 14-day window, never below the internal
    `OLDEST_SOLIDCRAFT` floor (0.18.2). `NEWEST_SOLIDCRAFT` names only the newest known
-   minor, currently `[0, 47]`; a patch release requires no Dutchman constant or docs update.
+   minor, currently `[0, 52]`; a patch release requires no Dutchman constant or docs update.
    Choose the oldest release and newest minor from SolidCraft's release dates, then run
    `GITHUB_TOKEN=... scripts/solidcraft-window.sh 0.40.0 0.50` with a read-only GitHub token.
    The script reads the authenticated GitHub releases list, selects the highest published
@@ -106,7 +106,10 @@ Release notes get a "Breaking changes" section whenever there is a breaking chan
    runs build both image architectures without logging in or pushing.
    Publishing also moves the `latest-release` branch to the release's commit (`release-branch.yml`), so
    a Nix flake or git dependency that follows `latest-release` gets the newest release. Candidates and
-   drafts never move it, and it only moves forward. To point it at a published tag by hand:
+   drafts never move it, and it only moves to a higher version number: a fix release for an older
+   line (say 0.3.1 after 0.4.0) leaves it where it is. Versions are compared as numbers, not by
+   history, so a release tagged on main replaces one tagged on a release branch that main never
+   merged. `scripts/release-branch.sh` makes the move. To point it at a published tag by hand:
    `gh workflow run release-branch.yml -f tag=vX.Y.Z`.
    The same run then builds the Arch Linux package: the `arch-package` job turns the draft's
    x86_64 archive into `dutchman-bin-X.Y.Z-x86_64.pkg.tar.zst` with `makepkg` in an
@@ -159,7 +162,7 @@ builds, since it publishes nothing.
 | Push to `main` | `ci.yml` only; it saves the debug Rust caches that pull requests restore |
 | Run by hand (`gh workflow run ci.yml --ref <branch>`) | Full queue matrix, including placements and release builds |
 | Run by hand (`gh workflow run release-build.yml --ref <branch>`) | Release builds only |
-| Nightly | Its own daily build of `main`; on `main` it saves the release Rust cache per target that the release builds restore |
+| Nightly | Its own daily build of `main`; on a night it builds the pinned cadmpeg it saves the release Rust cache per target that the release builds restore |
 
 On Linux each build job also runs `scripts/package-appimage.sh`, which makes
 `dutchman-X.Y.Z-<arch>.AppImage` (`<arch>` is `x86_64` or `aarch64`) and its `.zsync`, each with a
@@ -203,7 +206,8 @@ installs the MSI, upgrades it from a lower version and over a second build of th
 refuses a downgrade, installs as a standard user, uninstalls, and runs the release-mode updater
 tests. Rust caches are kept per target and profile for those checks and saved only by pushes to `main`. The full release builds (queue groups, candidate and stable tags, runs by hand) restore the
 release cache that the nightly saves on `main` for each target (`release-<target>`) and never
-save one, so a tag can't change what later builds start from. The cache holds only third-party
+save one. The nightly saves it only on a night its probe picked the pinned cadmpeg, the commit a
+release builds, so a tag can't change what later builds start from. The cache holds only third-party
 dependencies: Dutchman's own crates are always compiled from the tagged source. Its key covers
 `Cargo.lock`, the Rust toolchain and the `CARGO*`/`RUST*` variables, so the nightly's release
 build jobs set the same ones as `release-build.yml`; `scripts/tests/test_release_build_cache.py`
@@ -295,8 +299,18 @@ each day from Dutchman's `main` against cadmpeg's `main` (`scripts/use-cadmpeg-m
 `.github/workflows/nightly.yml`). Each build publishes the pre-release anew, so its date on the
 releases page is the build's. The stable release after the pin moves carries it.
 
+If cadmpeg's `main` does not resolve or build with Dutchman's `main` (a probe job runs
+`cargo check --workspace --tests` on it first), the nightly is built on the cadmpeg commit
+`Cargo.toml` pins instead. Its release notes name that commit, say that cadmpeg's `main` doesn't
+build with Dutchman's `main` yet, and quote the first error. Every test and the SolidCraft round
+trip still have to pass; a build whose tests failed is never published. The workflow keeps one
+issue, titled "Nightly build problem" with the label `nightly`: it opens or updates it when the
+fallback was used or no nightly could be published, and closes it when a nightly on cadmpeg's
+`main` succeeds again. The decisions live in `scripts/nightly-cadmpeg.py`, tested by
+`scripts/tests/test_nightly_cadmpeg.py`.
+
 Nightly and release macOS builds use the same release profile, target triples, packages, and
-default features. The nightly saves their Rust cache per target (`release-<target>`) on `main`;
+default features. The nightly saves their Rust cache per target (`release-<target>`) on `main`, on pinned-cadmpeg nights;
 release candidate builds restore it and save nothing.
 
 Regular releases build with the `release` profile: thin LTO and 16 codegen units. A major or

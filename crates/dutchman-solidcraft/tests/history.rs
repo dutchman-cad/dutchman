@@ -8081,6 +8081,133 @@ fn periodic_spline_profiles_keep_editable_history_and_profile_selections() {
     }
 }
 
+fn spline_annulus() -> Model {
+    let profile =
+        json!({"kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [0, 1]}});
+    let mut model = periodic_spline_profile(profile);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["model"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .push(circle(2, [0.0, 0.0], 25.0));
+    wire["model"]["sketches"][0]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!([{"entity": "f3d:model:sketch-entity#2", "reversed": false}]));
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn a_circle_keeps_its_closed_periodic_spline_hole() {
+    let model = spline_annulus();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert_eq!(report.outcome().unwrap().mode, Mode::History, "{report:?}");
+    assert_eq!(
+        document["features"][1]["profiles"],
+        json!({"type": "whole_boundaries", "profiles": [{"outer": ["c1"], "holes": [["s1"]]}]})
+    );
+    let Some(cli) = solidcraft() else { return };
+    let got = volumes(&cli, &written(&model).0);
+    let expected = (std::f64::consts::PI * 25.0_f64.powi(2) - (400.0 - 400.0 / 6.0)) * 10.0;
+    assert_eq!(got.len(), 1);
+    assert!((got[0] - expected).abs() / expected < 1e-3, "{got:?}");
+}
+
+#[test]
+fn a_clamped_nonperiodic_closed_spline_also_bounds_a_hole() {
+    let mut model = spline_annulus();
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let curve = &mut wire["model"]["sketch_entities"][0]["geometry"]["curve"];
+    curve["periodic"] = json!(false);
+    curve["knots"] = json!([0., 0., 0., 1., 2., 3., 4., 4., 4.]);
+    curve["poles"]["points"][0] = json!({"u": 0., "v": -10.});
+    curve["poles"]["points"][5] = json!({"u": 0., "v": -10.});
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert_eq!(report.outcome().unwrap().mode, Mode::History, "{report:?}");
+    assert_eq!(
+        document["features"][1]["profiles"]["type"],
+        "whole_boundaries"
+    );
+    assert_eq!(
+        document["features"][1]["profiles"]["profiles"][0]["holes"],
+        json!([["s1"]])
+    );
+}
+
+#[test]
+fn solidcraft_cuts_an_annulus_around_a_periodic_spline() {
+    let Some(cli) = solidcraft() else { return };
+    let mut model = spline_annulus();
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let m = &mut wire["model"];
+    let base_id = "f3d:model:sketch#annulus-base";
+    let mut base = m["sketches"][0].clone();
+    base["id"] = json!(base_id);
+    base["profiles"] = json!([[{"entity": "f3d:model:sketch-entity#3", "reversed": false}]]);
+    m["sketches"].as_array_mut().unwrap().push(base);
+    let mut boundary = circle(3, [0., 0.], 30.);
+    boundary["sketch"] = json!(base_id);
+    m["sketch_entities"].as_array_mut().unwrap().push(boundary);
+    let mut base_sketch = m["features"][0].clone();
+    base_sketch["id"] = json!("f3d:model:feature#3");
+    base_sketch["definition"]["value"]["value"]["sketch"]["sketch"] = json!(base_id);
+    let mut base_extrude = m["features"][1].clone();
+    base_extrude["id"] = json!("f3d:model:feature#4");
+    base_extrude["dependencies"] = json!(["f3d:model:feature#3"]);
+    base_extrude["definition"]["value"]["value"]["profile"]["value"] =
+        json!({"kind": "sketch", "value": base_id});
+    base_extrude["definition"]["value"]["value"]["extent"] =
+        json!({"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 12.}}});
+    let mut sketch = m["features"][0].clone();
+    sketch["ordinal"] = json!(2);
+    let mut cut = m["features"][1].clone();
+    cut["ordinal"] = json!(3);
+    cut["dependencies"] = json!(["f3d:model:feature#1", "f3d:model:feature#4"]);
+    cut["definition"]["value"]["value"]["op"] = json!("cut");
+    m["features"] = json!([base_sketch, base_extrude, sketch, cut]);
+    m["parameters"] = json!([]);
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    let got = volumes(&cli, &written(&model).0);
+    let expected = std::f64::consts::PI * (900. * 12. - 625. * 10.) + (400. - 400. / 6.) * 10.;
+    assert_eq!(got.len(), 1);
+    assert!((got[0] - expected).abs() / expected < 1e-3, "{got:?}");
+}
+
+#[test]
+fn opening_the_spline_does_not_infer_a_hole() {
+    let mut model = spline_annulus();
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let curve = &mut wire["model"]["sketch_entities"][0]["geometry"]["curve"];
+    curve["periodic"] = json!(false);
+    curve["knots"] = json!([0., 0., 0., 1., 2., 3., 4., 4., 4.]);
+    curve["poles"]["points"][5] = json!({"u": 12., "v": -10.});
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert_eq!(report.outcome().unwrap().mode, Mode::History, "{report:?}");
+    assert_ne!(
+        document["features"][1]["profiles"]["type"],
+        "whole_boundaries"
+    );
+    assert_eq!(
+        document["features"][0]["sketch"]["curves"][0]["pts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6
+    );
+}
+
 #[test]
 fn weighted_periodic_splines_name_solidcrafts_missing_weights() {
     let mut model = periodic_spline_profile(whole_sketch());
