@@ -150,7 +150,7 @@ builds, since it publishes nothing.
 
 | Trigger | Runs |
 |---|---|
-| Candidate tag `vX.Y.Z-rc.N` | Full build and packaging of that commit; files kept 30 days. Fails first if `X.Y.Z` differs from `Cargo.toml`'s version. A newer candidate cancels a running one. No Rust caches. |
+| Candidate tag `vX.Y.Z-rc.N` | Full build and packaging of that commit; files kept 30 days. Fails first if `X.Y.Z` differs from `Cargo.toml`'s version. A newer candidate cancels a running one. Restores the nightly's release Rust cache and saves none. |
 | Tag `v0.0.0-rc.dryrun*` | The same, without the version check (for measuring) |
 | Release tag `vX.Y.Z` | Full CI and release builds; independently, `release.yml` promotes the candidate's files into a draft release |
 | Tag `v0.0.0-dryrun*` | The same, but no release is created and the elapsed time is logged |
@@ -159,7 +159,7 @@ builds, since it publishes nothing.
 | Push to `main` | `ci.yml` only; it saves the debug Rust caches that pull requests restore |
 | Run by hand (`gh workflow run ci.yml --ref <branch>`) | Full queue matrix, including placements and release builds |
 | Run by hand (`gh workflow run release-build.yml --ref <branch>`) | Release builds only |
-| Nightly | Its own daily build of `main`, unchanged |
+| Nightly | Its own daily build of `main`; on `main` it saves the release Rust cache per target that the release builds restore |
 
 On Linux each build job also runs `scripts/package-appimage.sh`, which makes
 `dutchman-X.Y.Z-<arch>.AppImage` (`<arch>` is `x86_64` or `aarch64`) and its `.zsync`, each with a
@@ -201,7 +201,14 @@ archives. The per-chip Mac archives remain release assets for Homebrew. On Windo
 installs the MSI, upgrades it from a lower version and over a second build of the same version
 (`MajorUpgrade` allows same-version upgrades, so rc.2 installs over rc.1),
 refuses a downgrade, installs as a standard user, uninstalls, and runs the release-mode updater
-tests. Rust caches are kept per target and profile for those checks and saved only by pushes to `main`. The full release builds (queue groups, candidate and stable tags, runs by hand) restore and save no cache: what users download is always built from scratch.
+tests. Rust caches are kept per target and profile for those checks and saved only by pushes to `main`. The full release builds (queue groups, candidate and stable tags, runs by hand) restore the
+release cache that the nightly saves on `main` for each target (`release-<target>`) and never
+save one, so a tag can't change what later builds start from. The cache holds only third-party
+dependencies: Dutchman's own crates are always compiled from the tagged source. Its key covers
+`Cargo.lock`, the Rust toolchain and the `CARGO*`/`RUST*` variables, so the nightly's release
+build jobs set the same ones as `release-build.yml`; `scripts/tests/test_release_build_cache.py`
+checks they match. A build that finds no match (a new toolchain or lock file before the next
+nightly) starts from an older cache of the same toolchain, or from scratch, within the 300-minute cap.
 
 The `plan` job enables all release targets for every queue group, candidate or stable tag,
 and manual full run. It no longer filters packaging paths or reads PR labels. The queue
@@ -289,8 +296,8 @@ each day from Dutchman's `main` against cadmpeg's `main` (`scripts/use-cadmpeg-m
 releases page is the build's. The stable release after the pin moves carries it.
 
 Nightly and release macOS builds use the same release profile, target triples, packages, and
-default features. The nightly keeps its own Rust cache per target (`macos-release-<target>`);
-release candidate builds use no cache and build from scratch.
+default features. The nightly saves their Rust cache per target (`release-<target>`) on `main`;
+release candidate builds restore it and save nothing.
 
 Regular releases build with the `release` profile: thin LTO and 16 codegen units. A major or
 stable release, starting with 0.3.0, builds with a slower, fully optimized profile instead
