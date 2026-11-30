@@ -329,11 +329,25 @@ fn smooth_continuation(
             .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
             .cloned()
     };
-    let (first, second) = (selection(earlier)?, selection(later)?);
+    let (first, mut second) = (selection(earlier)?, selection(later)?);
     let state = |s: &Value| s.pointer("/value/state").cloned();
     if size(earlier) != size(later) || state(&first)? != state(&second)? {
         return None;
     }
+    // Only the later group's own edges can continue the earlier ones: an edge both list runs on
+    // into itself, and is left to `without_taken`.
+    let held = first.pointer("/value/edges").and_then(Value::as_array)?;
+    let own: Vec<Value> = second
+        .pointer("/value/edges")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter(|id| !held.contains(id))
+        .cloned()
+        .collect();
+    if own.is_empty() {
+        return None;
+    }
+    *second.pointer_mut("/value/edges")? = Value::Array(own);
     let (a, _) = historical(feature, &first, ctx, false).ok()?;
     let (b, _) = historical(feature, &second, ctx, false).ok()?;
     let ends = |input: &Input| -> Option<[(V3, V3); 2]> {
@@ -2908,6 +2922,15 @@ mod tests {
         );
         assert_eq!(
             map(json!([group(&["front"], 1.0), group(&["right"], 1.0)])).1,
+            1
+        );
+        // An edge the later group repeats does not run on into itself: the corner stays two.
+        assert_eq!(
+            map(json!([
+                group(&["front"], 1.0),
+                group(&["front", "right"], 1.0)
+            ]))
+            .1,
             1
         );
         // Only the group just before is folded into: a group of another size between keeps
