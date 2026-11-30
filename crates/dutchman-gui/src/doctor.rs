@@ -19,6 +19,7 @@ enum Message {
 pub(crate) struct Page {
     input: Option<PathBuf>,
     step: Option<PathBuf>,
+    _captured_step: Option<tempfile::TempPath>,
     jobs: usize,
     memory_mb: u64,
     running: bool,
@@ -35,13 +36,20 @@ pub(crate) struct Page {
 
 impl Page {
     pub(crate) fn new(input: Option<PathBuf>) -> Self {
-        let step = input
-            .as_deref()
-            .and_then(dutchman::diagnose::step::matching);
+        let captured = input.as_deref().and_then(crate::onshape::matching_step);
+        let step = captured
+            .as_ref()
+            .map(|path| path.to_path_buf())
+            .or_else(|| {
+                input
+                    .as_deref()
+                    .and_then(dutchman::diagnose::step::matching)
+            });
         let (sender, receiver) = channel();
         Self {
             input,
             step,
+            _captured_step: captured,
             jobs: 1,
             memory_mb: 8192,
             running: false,
@@ -625,5 +633,32 @@ mod tests {
             dutchman::diagnose::report_from(dir.path()).unwrap()["target_part"],
             2
         );
+    }
+}
+
+#[cfg(test)]
+mod captured_step_tests {
+    #[test]
+    fn onshape_attachment_is_selected_without_a_sidecar() {
+        use std::io::Write;
+        for present in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let input = dir.path().join("Sketch.onshape-bundle");
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&input).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file("manifest.json", options).unwrap();
+            zip.write_all(br#"{"root_element":"studio"}"#).unwrap();
+            if present {
+                zip.start_file("partstudios/studio/export.step", options)
+                    .unwrap();
+                zip.write_all(b"synthetic STEP").unwrap();
+            }
+            zip.finish().unwrap();
+            let page = super::Page::new(Some(input));
+            assert_eq!(page.step.is_some(), present);
+            if let Some(step) = page.step {
+                assert_eq!(std::fs::read(step).unwrap(), b"synthetic STEP");
+            }
+        }
     }
 }

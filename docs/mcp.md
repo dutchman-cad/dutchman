@@ -56,7 +56,7 @@ editable relations. See [Onshape bundles](onshape.md).
 
 The desktop app also accepts pasted files, paths, Onshape links, and confirmed HTTPS
 downloads; see [pasting files and links](desktop.md#paste-files-and-links).
-**Onshape connected ✓** opens the account dialog with the Part Studio link field.
+**Onshape connected ✓** opens the account dialog with the document link field.
 This adds no CLI flags, MCP tools, or report fields.
 
 Desktop Onshape jobs keep the `.onshape-bundle` beside the `.sc`; **Show bundle**
@@ -1478,3 +1478,8 @@ Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`
 After conversion, available variants appear on the result card. Choose Convert a variant… to convert one, or pass `--board-variant NAME` (MCP `board_variant`). The module must advertise variant support or list the selected name in its manifest. Reports add optional `board_mask` and `board_variant` strings naming the modes used, and `board_variants`, an array of available names.
 
 Circuit board results say **Converted** in green and describe the layers and part count listed by the electronics module. They do not offer **Add matching STEP** or a feature-history warning.
+
+`onshape_fetch` accepts optional `assembly_step: true` (default false). For assembly
+links this also captures a placed assembly STEP, costing 2 to 22 more API calls including
+polls. `assembly_step_note` in the fetch report explains an optional export/save failure;
+the bundle still converts. The STEP is an attachment, not a conversion input.

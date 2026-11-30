@@ -79,7 +79,7 @@ is the reminder. Dutchman handles these clipboard contents in order:
 
 - Files or folders copied in Finder, Explorer, or your file manager: queued just like dropped files.
 - A local path, or several paths on separate lines (including `file://` URLs): queued the same way.
-- An Onshape Part Studio link: fetched and converted using your saved keys. If you have not
+- An Onshape Part Studio or assembly link: fetched and converted using your saved keys. If you have not
   connected yet, the connection dialog keeps the link and continues after **Save**.
 - A direct HTTPS link whose filename has a supported CAD input extension. GitHub `blob`
   links are changed to `raw.githubusercontent.com` links. Dutchman asks **Download <name>
@@ -94,7 +94,7 @@ Fusion and Google Drive share links are not supported yet. Download those files 
 Pasting into a focused text field edits that field normally.
 
 Once connected, **Onshape connected ✓** opens the account dialog with
-**Paste your Onshape Part Studio link** and **Open**. See
+**Paste your Onshape document link (Part Studio or assembly)** and **Open**. See
 [connecting your Onshape account](onshape.md#connect-your-onshape-account).
 
 ## Project inputs
@@ -691,6 +691,19 @@ the new file as `name.replaced-<time>.sc`.
 
 Circuit board results say **Converted** in green and describe the layers and part count listed by the electronics module. They do not offer **Add matching STEP** or a feature-history warning.
 
+Onshape result cards also offer **Save STEP** beside **Show bundle**. This saves the
+STEP already captured in the bundle without contacting Onshape. The dialog starts
+beside the bundle and confirms replacement; sketch-only Part Studios have no STEP.
+
+In **Connect Onshape**, below the link field, select **Also fetch an assembly STEP for assembly
+links (uses 2 to 22 more API calls, depending on how long Onshape takes)**, initially off and
+remembered in GUI settings. **Open** starts fetching immediately. The option applies only when
+the fetched document is an assembly; its tooltip explains extra polling. This STEP stays beside
+the bundle and is not converted.
+
+Fetched Onshape sources already stay beside the converted output in this version:
+the GUI also keeps their captured STEP beside the bundle. Existing STEP files are
+preserved; use **Save STEP** to choose another location or confirm replacement.
 The Add files dialog lists formats from Dutchman’s format table and the installed
 electronics module, including KiCad and Altium boards. Its Drawings filter also
 includes FreeCAD documents containing TechDraw pages.
