@@ -17,7 +17,7 @@ use super::geometry::{
     unit, M, V,
 };
 use super::{Links, Notes};
-use crate::{SolidCraftVersion, VersionGate};
+use crate::SolidCraftVersion;
 
 /// The most features one script may write.
 pub(crate) const MAX_FEATURES: usize = 20_000;
@@ -655,10 +655,6 @@ impl<'a> Emitter<'a> {
                 moved: None,
                 seed: true,
             });
-        }
-        if !VersionGate::ConePrimitive.supported(self.target) {
-            self.old_target("a cone", "0.24 patch 1");
-            return None;
         }
         // SolidCraft's cone needs a positive radius at its base, so a point at the base stands
         // on the other end.

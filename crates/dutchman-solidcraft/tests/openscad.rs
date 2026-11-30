@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use dutchman_core::{Check, Format, Report, Writer};
-use dutchman_solidcraft::{SolidCraftWriter, CLI_ENV};
+use dutchman_solidcraft::{SolidCraftVersion, SolidCraftWriter, CLI_ENV};
 use serde_json::Value;
 
 const PI: f64 = std::f64::consts::PI;
@@ -421,4 +421,34 @@ fn a_script_with_nothing_convertible_says_why_it_was_refused() {
     assert!(message.contains("none of the script's solids"), "{message}");
     assert!(message.contains("text"), "{message}");
     assert!(codes(&report).contains(&"openscad/unsupported-dropped".to_owned()));
+}
+
+#[test]
+fn a_target_older_than_the_window_keeps_parameters_and_names_the_loss() {
+    let mut report = Report::default();
+    let model = dutchman_core::read(Format::OpenScad, &fixture("cones.scad"), &mut report).unwrap();
+    let mut bytes = Vec::new();
+    SolidCraftWriter::default()
+        .target_version(Some("0.18.2".parse().unwrap()))
+        .write(&model, &mut bytes, &mut report)
+        .unwrap();
+    assert!(codes(&report).contains(&"openscad/target-too-old".to_owned()));
+    let doc = document(&bytes);
+    assert!(feature_types(&doc).is_empty());
+    let Some(cli) = cli() else { return };
+    let result = eval(&cli, &bytes, &[]);
+    assert_eq!(bodies(&result), 0);
+}
+
+#[test]
+fn a_target_inside_the_window_maps_features() {
+    let mut report = Report::default();
+    let model = dutchman_core::read(Format::OpenScad, &fixture("cones.scad"), &mut report).unwrap();
+    let mut bytes = Vec::new();
+    SolidCraftWriter::default()
+        .target_version(Some(SolidCraftVersion::default()))
+        .write(&model, &mut bytes, &mut report)
+        .unwrap();
+    assert!(!codes(&report).contains(&"openscad/target-too-old".to_owned()));
+    assert_eq!(feature_types(&document(&bytes)), ["cone", "cone"]);
 }

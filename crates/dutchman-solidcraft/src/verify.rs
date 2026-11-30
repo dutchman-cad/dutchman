@@ -570,6 +570,11 @@ pub fn solidcraft_minor(line: &str) -> Option<String> {
 pub struct SolidCraftVersion([u64; 3]);
 
 impl SolidCraftVersion {
+    /// Whether this release is older than the oldest in the current target window.
+    pub(crate) fn below_window(self) -> bool {
+        self.0 < WINDOW_OLDEST
+    }
+
     /// First release with Transform Face and with symmetric and independent two-sided extrusion tapers.
     pub const V0_52_0: Self = Self([0, 52, 0]);
     /// First release with inch Unified (UNC, UNF) thread designations.
