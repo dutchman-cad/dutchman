@@ -629,6 +629,9 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
             .is_none_or(|counts| counts.unplaced_count() == 0)),
     );
     out.insert("input".to_owned(), input);
+    if let Some(details) = &report.board_model_details {
+        out.extend(details.clone());
+    }
     if let Some(summary) = &report.board_summary {
         out.insert("board_summary".to_owned(), json!(summary));
     }

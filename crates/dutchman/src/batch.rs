@@ -194,6 +194,7 @@ pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
             job.search.project.clone_from(&options.project);
         }
         job.search.also.clone_from(&options.search);
+        job.search.models_dir.clone_from(&options.models_dir);
         job.search.threads = options.threads;
         job.search.part_positions = options.effective_part_positions();
     }
@@ -587,7 +588,15 @@ pub fn full_log(report: &Value) -> String {
 
 /// One file's line of the text reports: what it became, or why it failed.
 pub fn line(result: &Value) -> String {
-    let base = line_of(result);
+    let mut base = line_of(result);
+    if result.get("ok").and_then(Value::as_bool) == Some(true)
+        && crate::present::is_board_report(result)
+    {
+        if let Some(models) = crate::present::board_model_text(result) {
+            base.push('\n');
+            base.push_str(&models);
+        }
+    }
     match result.pointer("/output/note").and_then(Value::as_str) {
         Some(note) => format!("{base}\n           {note}"),
         None => base,
@@ -851,6 +860,7 @@ fn plan_with_limit(
                     board_bodies: Default::default(),
                     board_mask: Default::default(),
                     board_variant: None,
+                    models_dir: None,
                 },
             });
         }

@@ -1,1 +1,86 @@
-{}
+{
+  "board_models.folder": {
+    "source": "3D models folder",
+    "text": "Ordner für 3D-Modelle"
+  },
+  "board_models.choose": {
+    "source": "Choose a 3D models folder…",
+    "text": "Ordner für 3D-Modelle wählen…"
+  },
+  "board_models.file_help": {
+    "source": "From file keeps the board’s models; only missing models get stand-in bodies.",
+    "text": "Aus Datei behält die Modelle der Platine bei; nur fehlende Modelle erhalten Ersatzkörper."
+  },
+  "board_models.kicad": {
+    "source": "parts used KiCad's own models",
+    "text": "Bauteile verwenden KiCads eigene Modelle"
+  },
+  "board_models.kicad_one": {
+    "source": "part used KiCad's own models",
+    "text": "Bauteil verwendet KiCads eigene Modelle"
+  },
+  "board_models.project": {
+    "source": "from your project",
+    "text": "aus Ihrem Projekt"
+  },
+  "board_models.embedded": {
+    "source": "from the board file",
+    "text": "aus der Platinendatei"
+  },
+  "board_models.user": {
+    "source": "from your models folder",
+    "text": "aus Ihrem Modellordner"
+  },
+  "board_models.board": {
+    "source": "drawn from the board",
+    "text": "aus der Platine erzeugt"
+  },
+  "board_models.missing": {
+    "source": "missing",
+    "text": "fehlend"
+  },
+  "board_models.standin_one": {
+    "source": "part uses a stand-in body because its 3D model wasn't found",
+    "text": "Bauteil verwendet einen Ersatzkörper, weil sein 3D-Modell nicht gefunden wurde"
+  },
+  "board_models.standin_many": {
+    "source": "parts use stand-in bodies because their 3D models weren't found",
+    "text": "Bauteile verwenden Ersatzkörper, weil ihre 3D-Modelle nicht gefunden wurden"
+  },
+  "board_models.fallback": {
+    "source": "stand-in body; KiCad model not found at",
+    "text": "Ersatzkörper; KiCad-Modell nicht gefunden unter"
+  },
+  "board_models.not_found": {
+    "source": "KiCad model not found at",
+    "text": "KiCad-Modell nicht gefunden unter"
+  },
+  "board_models.more": {
+    "source": "and {count} more",
+    "text": "und {count} weitere"
+  },
+  "board_models.library": {
+    "source": "This looks like a copy of the project without KiCad's 3D model library.",
+    "text": "Dies scheint eine Projektkopie ohne KiCads 3D-Modellbibliothek zu sein."
+  },
+  "board_models.help": {
+    "source": "Point it at the folder that holds your KiCad 3D models (KiCad shows it under Preferences > Configure Paths, as KICAD10_3DMODEL_DIR, KICAD9_3DMODEL_DIR or KICAD8_3DMODEL_DIR).",
+    "text": "Legen Sie die Modelle in einen Ordner namens 3dmodels neben der .kicad_pcb-Datei."
+  },
+  "board_models.dialog": {
+    "source": "Choose a 3D models folder",
+    "text": "Ordner für 3D-Modelle wählen"
+  },
+  "board_models.choose_short": {
+    "source": "Choose…",
+    "text": "Wählen…"
+  },
+  "board_models.circuit_boards": {
+    "source": "Circuit boards",
+    "text": "Leiterplatten"
+  },
+  "board_models.from_file": {
+    "source": "From file",
+    "text": "Aus Datei"
+  }
+}

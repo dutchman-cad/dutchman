@@ -227,7 +227,7 @@ fn option_properties() -> Map<String, Value> {
         "part_positions": {"type": "string", "enum": ["smart", "last-shown", "first-placed"], "default": "smart", "description": "Part positions: Smart, As last shown in the original program, or As first placed."},
         "board_mask": {"type": "string", "enum": ["conformal", "flat"], "default": "conformal"},
         "board_variant": {"type": "string", "description": "Named board variant"},
-        "board_bodies": {"type": "string", "enum": ["standard", "file"], "default": "standard", "description": "Circuit board part bodies: realistic standard packages or bodies as drawn in the file. Real STEP models are preserved."},
+        "board_bodies": {"type": "string", "enum": ["standard", "file"], "default": "file", "description": "Circuit board models: file (default) keeps the board models and fills missing models per part with standard stand-ins; standard selects Dutchman packages."},
         "copper": {"type": "string", "enum": ["outer", "all"], "default": "outer", "description": "Circuit boards: copper layers to read. Outer is the top and bottom faces; all adds each inner copper layer (needs an electronics module that supports it, else the outer layers are read and the report says so)."},
         "stored_placements": {"type": "boolean", "default": false, "description": "Place parts where they were first placed, ignoring later moves"},
         "no_memory_check": {"type": "boolean", "default": false, "description": "Run and check history even when estimated peak memory exceeds available memory; also disables Standard's history budget and history-check skipping."},
@@ -674,7 +674,7 @@ const OPTIONS: [&str; 25] = [
     "search",
 ];
 
-/// The `board_bodies` argument: `standard` (default) or `file`.
+/// The `board_bodies` argument: `file` (default) or `standard`.
 fn board_bodies(arguments: &Arguments) -> Result<dutchman_core::BoardBodies, String> {
     match arguments.get("board_bodies") {
         None | Some(Value::Null) => Ok(Default::default()),
@@ -721,6 +721,7 @@ fn part_search(arguments: &Arguments) -> Result<PartSearch, String> {
             Some(Value::String(value)) => value.parse()?,
             Some(_) => return Err("board_mask must be conformal or flat".to_owned()),
         },
+        models_dir: None,
         board_variant: arguments
             .get("board_variant")
             .map(|v| {
@@ -749,7 +750,7 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         None | Some(Value::Null) => None,
         Some(Value::String(version)) => Some(version.parse()?),
         Some(_) => {
-            return Err("solidcraft_version must be a version string such as 0.25.1".to_owned())
+            return Err("solidcraft_version must be a version string such as 0.25.1".to_owned());
         }
     };
     let threads = match arguments.get("threads") {
@@ -763,7 +764,7 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         None | Some(Value::Null) => dutchman_core::PartPositions::Smart,
         Some(Value::String(value)) => value.parse()?,
         Some(_) => {
-            return Err("part_positions must be smart, last-shown, or first-placed".to_owned())
+            return Err("part_positions must be smart, last-shown, or first-placed".to_owned());
         }
     };
     if flag(arguments, "stored_placements", false)?
@@ -828,8 +829,10 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         search: search.also,
         copper: search.copper,
         board_bodies: search.board_bodies,
+        board_bodies_explicit: false,
         board_mask: search.board_mask,
         board_variant: search.board_variant.clone(),
+        models_dir: search.models_dir.clone(),
         part: None,
     })
 }
@@ -974,7 +977,7 @@ fn convert_all(arguments: &Arguments) -> Result<Value, String> {
             key: optional("report_key")?.map(|key| crate::resolve_file(key, options.replace)),
         }),
         None if arguments.contains_key("report_salt") || arguments.contains_key("report_key") => {
-            return Err("report_salt and report_key need report_anon".to_owned())
+            return Err("report_salt and report_key need report_anon".to_owned());
         }
         None => None,
     };
