@@ -510,6 +510,11 @@ prints its bodies as JSON:
 solidcraft-cli eval cube.sc
 ```
 
+When source solids exist but SolidCraft cannot evaluate them or measure their volume,
+Dutchman keeps the original geometry and reports why the rebuild could not replace it.
+Matching bounds or area alone does not prove a solid matches. If no source solid is
+available, the rebuild remains explicitly unverified.
+
 Check that `body_count` is what you expect, that no `timeline` entry has an `error` or a
 meshing warning, and compare each body's box position, box bounds, `area_mm2`, and
 `volume_mm3` with the original design. History position and box checks allow
