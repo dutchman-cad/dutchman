@@ -24162,3 +24162,105 @@ fn sketch_only_without_timeline_keeps_sketches_and_parameters() {
         .unwrap_err();
     assert_eq!(error.kind(), "no_geometry");
 }
+
+#[test]
+fn sheet_extrudes_write_surface_features_only_for_new_targets() {
+    let model = changed_extrude(|d| d["solid"] = json!(false));
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (document, _) = convert(
+        &model,
+        &writer.target_version(Some("0.52.0".parse().unwrap())),
+    );
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "surface_extrude"));
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.18.2".parse().unwrap())),
+    );
+    assert!(history_line(&report).contains("sheet extrudes require SolidCraft 0.52"));
+}
+
+#[test]
+fn empty_sketch_placeholders_explain_the_missing_geometry() {
+    let model = cube_with_history(10.0, whole_sketch(), None);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["model"]["sketch_entities"] = json!([]);
+    wire["model"]["sketch_constraints"] = json!([]);
+    let model = Model {
+        ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+        ..model
+    };
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("Empty sketch placeholder")));
+    let row = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|row| row.kind == "sketch")
+        .unwrap();
+    assert!(row
+        .reason
+        .as_deref()
+        .unwrap()
+        .starts_with("Empty sketch placeholder:"));
+}
+
+#[test]
+fn solidcraft_replays_sheet_extrude_walls() {
+    let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::Auto)
+        < dutchman_solidcraft::SolidCraftVersion::V0_52_0
+    {
+        return;
+    }
+    let model = changed_extrude(|d| d["solid"] = json!(false));
+    let boxes = bounds(&cli, &written(&model).0);
+    assert_eq!(boxes.len(), 1);
+    for (actual, expected) in [
+        (boxes[0].0, [0.0, 0.0, 0.0]),
+        (boxes[0].1, [10.0, 10.0, 10.0]),
+    ] {
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert!((actual - expected).abs() < 1e-6, "{boxes:?}");
+        }
+    }
+}
+
+#[test]
+fn whole_sketch_sheet_extrudes_keep_open_curves() {
+    let model = changed_extrude(|d| d["solid"] = json!(false));
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["model"]["sketch_entities"] = json!([line(1, [0.0, 0.0], [10.0, 0.0])]);
+    wire["model"]["sketch_constraints"] = json!([]);
+    wire["model"]["sketches"][0]["profiles"] = json!([]);
+    let model = Model {
+        ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+        ..model
+    };
+    let (document, _) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.52.0".parse().unwrap())),
+    );
+    let surface = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["type"] == "surface_extrude")
+        .unwrap();
+    assert_eq!(surface["curves"].as_array().unwrap().len(), 1);
+    assert!(surface.get("profiles").is_none());
+}

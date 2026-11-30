@@ -383,6 +383,8 @@ impl ConvertOptions {
                     "dxf"
                 } else if self.to == crate::OutputFormat::Fcstd {
                     "fcstd"
+                } else if self.to == crate::OutputFormat::Solidworks {
+                    "solidworks"
                 } else {
                     "freecad"
                 }

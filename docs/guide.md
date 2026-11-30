@@ -1333,3 +1333,13 @@ editable history enabled. These designs have no bodies; when SolidCraft is avail
 Dutchman checks that they open and replay without creating a body.
 Undecoded native timeline operations are reported as partial history while the
 independent sketches remain editable.
+
+Empty sketch placeholders carry an explanation in the history report and history
+notes. When cadmpeg supplies no drawable geometry or cause, Dutchman says so;
+it does not assume the original sketch was empty.
+
+On SolidCraft 0.52, sheet extrudes can retain whole-sketch curves and supported
+closed-profile selections as surface extrudes. Selected open-curve profiles and
+sheet boolean operations are not supported yet; the history reason names the
+limit and the original geometry is retained. Older targets retain the original
+geometry with a reason asking for SolidCraft 0.52 or newer.

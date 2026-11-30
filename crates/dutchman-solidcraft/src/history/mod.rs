@@ -1091,11 +1091,39 @@ pub(crate) struct Mapping {
     keep_sketches: bool,
 }
 
+/// An empty mapped sketch is a retained placeholder, not evidence of source geometry.
+fn empty_sketch_reason(mapped: &Value) -> Option<String> {
+    if mapped.get("type").and_then(Value::as_str) != Some("sketch") {
+        return None;
+    }
+    let points_empty = mapped
+        .pointer("/sketch/points")
+        .and_then(Value::as_array)
+        .is_some_and(|points| {
+            points
+                .iter()
+                .all(|point| point.get("id").and_then(Value::as_str) == Some("origin"))
+        });
+    let curves_empty = mapped
+        .pointer("/sketch/curves")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty);
+    let text_empty = mapped
+        .pointer("/sketch/links")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty);
+    let empty = points_empty && curves_empty && text_empty;
+    empty.then(|| "Empty sketch placeholder: cadmpeg supplied no drawable sketch geometry; the decoded model does not identify whether this sketch was empty in the source or its curves were not read yet".to_owned())
+}
+
 /// Helper decisions remain useful even when other features flatten the history.
 pub(crate) fn helper_notes(report: &Report) -> Report {
     let mut kept = Report::default();
     for loss in report.losses().iter().filter(|loss| {
-        loss.severity == Severity::Info && loss.detail.starts_with("helper not converted:")
+        loss.severity == Severity::Info
+            && (loss.detail.starts_with("helper not converted:")
+                || (loss.subject == "history"
+                    && loss.detail.contains(": Empty sketch placeholder:")))
     }) {
         kept.push_at(
             loss.stage,
@@ -1700,8 +1728,31 @@ fn map_into(
                 if let Some(id) = feature.get("id").and_then(Value::as_str) {
                     ctx.feature_names.insert(id.to_owned(), name);
                 }
+                let empty_reason = empty_sketch_reason(&mapped).map(|fallback| {
+                    let sketch_id = operation(feature)
+                        .pointer("/sketch/sketch")
+                        .and_then(Value::as_str);
+                    source_losses
+                        .iter()
+                        .find(|loss| sketch_id.is_some_and(|id| loss.subject == id))
+                        .map(|loss| format!("Empty sketch placeholder: {}", loss.detail))
+                        .unwrap_or(fallback)
+                });
+                if let Some(reason) = &empty_reason {
+                    report.push(
+                        Severity::Info,
+                        "history",
+                        format!(
+                            "Sketch {}: {reason}",
+                            feature
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("(unnamed)")
+                        ),
+                    );
+                }
                 history.features.push(mapped);
-                let mut kept = outcome(FeatureStatus::Mapped, None);
+                let mut kept = outcome(FeatureStatus::Mapped, empty_reason);
                 kept.output.ids = history
                     .features
                     .iter()
