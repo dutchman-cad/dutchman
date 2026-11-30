@@ -326,6 +326,22 @@ fn freecad_section(input: &Path, options: &crate::ConvertOptions, report: &Value
                     "SolidCraft refused this view; it is left out",
                 );
             }
+            for (view, _sheet, why) in &written.fell_back {
+                notes.push_coded(
+                    Severity::Info,
+                    view,
+                    code::VIEW_WRITTEN_AS_BASE,
+                    format!("the view is written as a view of its own, not projected from its group's front view: SolidCraft did not project it ({why})"),
+                );
+            }
+            for (view, _sheet, why) in &written.scale_dropped {
+                notes.push_coded(
+                    Severity::Degraded,
+                    view,
+                    code::WRITE_REFUSED,
+                    format!("SolidCraft refused this view's own scale ({why}); it keeps its parent view's scale, so set the scale in SolidCraft if it matters"),
+                );
+            }
             let complete = written.sheets == plan.sheets_read
                 && written.views == plan.views_read
                 && plan.dimensions_read == 0
