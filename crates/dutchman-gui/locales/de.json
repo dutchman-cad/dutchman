@@ -1,1 +1,18 @@
-{}
+{
+  "onshape.save_step": {
+    "source": "Save STEP",
+    "text": "STEP speichern"
+  },
+  "onshape.no_step": {
+    "source": "No STEP file was captured. Sketch-only Part Studios have no solid shape. For assemblies, select the assembly STEP option before fetching.",
+    "text": "Es wurde keine STEP-Datei erfasst. Reine Skizzen-Part-Studios haben keinen Volumenkörper. Für Baugruppen: Vor dem Abrufen die Option für eine Baugruppen-STEP auswählen."
+  },
+  "onshape.assembly_step": {
+    "source": "Also fetch an assembly STEP for assembly links (uses 2 to 22 more API calls, depending on how long Onshape takes)",
+    "text": "Für Baugruppenlinks auch eine Baugruppen-STEP abrufen (2 bis 22 weitere API-Aufrufe, je nachdem, wie lange Onshape braucht)"
+  },
+  "onshape.assembly_step_help": {
+    "source": "For assembly links only. Submission and download use two calls; up to 20 status polls bring the total to 22. Bundle conversion continues if the STEP cannot be fetched.",
+    "text": "Nur für Baugruppenlinks. Start und Download benötigen zwei Aufrufe; bis zu 20 Statusabfragen erhöhen die Summe auf 22. Die Bundle-Konvertierung wird auch ohne STEP fortgesetzt."
+  }
+}

@@ -326,9 +326,7 @@ pub fn read_sizes(input: &Path) -> Option<Sizes> {
 }
 
 /// Open a zip only after bounding its directory and entry count.
-pub(crate) fn bounded_archive<R: std::io::Read + std::io::Seek>(
-    file: R,
-) -> Option<zip::ZipArchive<R>> {
+pub fn bounded_archive<R: std::io::Read + std::io::Seek>(file: R) -> Option<zip::ZipArchive<R>> {
     dutchman_serve::upload::bounded_archive(file, 10_000)
         .ok()
         .map(|(archive, _)| archive)

@@ -1279,7 +1279,7 @@ See `docs/onshape.md` for the exact consistency, cache, and reference behavior.
 
 In the desktop app, paste copied files or paths with no text field focused to queue
 them like dropped files. Onshape links continue through Connect Onshape when needed;
-Save continues a waiting link, or focuses the account dialog’s Part Studio link field.
+Save continues a waiting link, or focuses the account dialog’s document link field.
 **Onshape connected ✓** reopens that dialog. Direct HTTPS CAD file links (including GitHub blob
 links) ask before downloading, with a 2 GB cap. See `docs/desktop.md` and `docs/onshape.md`.
 
@@ -1456,3 +1456,14 @@ The report uses `up_axis.found: "y"` and `up_axis.origin: "format_convention"`
 for this fallback. This adds an origin value within the existing JSON schema;
 `mode` and `applied` retain their existing meanings. Inventor defaults are unchanged:
 the available fixtures do not establish an up direction.
+
+### Onshape STEP exports
+
+For an Onshape assembly, fetch accepts opt-in `--assembly-step` (MCP:
+`assembly_step: true`). Explain the 2-to-22-call range before enabling it.
+The resulting STEP is not converted; the bundle remains the conversion input.
+An `assembly_step_note` is a non-fatal optional export/save note.
+
+On desktop result cards, **Save STEP** saves the captured attachment without API
+calls and confirms replacement in the save dialog. The desktop also keeps a
+matching STEP beside fetched bundles, preserving any existing STEP file.
