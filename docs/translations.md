@@ -7,6 +7,10 @@ Settings use them so far; the rest of the app is still written in its code. Text
 from the converter, the report service or the module updater, such as an error message, a
 folder plan or the answer to a send, stays English for now.
 
+The errors shown when a pasted or dropped download link can't be fetched, such as a host that
+can't be reached or a file over the 2 GB limit, use the catalogs too. Errors from Onshape links
+stay English for now.
+
 ## The files
 
 All catalogs are in `crates/dutchman-gui/locales/`:
