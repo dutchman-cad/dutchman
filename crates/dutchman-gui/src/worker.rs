@@ -148,8 +148,11 @@ impl Run {
         program: Option<PathBuf>,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
+        let mut options = options.clone();
+        options
+            .telemetry_entry
+            .get_or_insert(dutchman::telemetry::EntryPoint::App);
         let writer = options.writer();
-        let options = options.clone();
         let flag = Arc::clone(&stop);
         std::thread::spawn(move || {
             let send = |message: Message| {
@@ -232,8 +235,11 @@ impl Run {
         // `job.replace` and `job.output` were settled by the window: the file this session wrote
         // at that name is replaced only while it is unchanged, else the job has a free name.
         let stop = Arc::new(AtomicBool::new(false));
+        let mut options = options.clone();
+        options
+            .telemetry_entry
+            .get_or_insert(dutchman::telemetry::EntryPoint::App);
         let writer = options.writer();
-        let options = options.clone();
         let flag = Arc::clone(&stop);
         let input = job.input.clone();
         let output = job.output.clone();

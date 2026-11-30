@@ -126,23 +126,7 @@ impl State {
 /// The folder the state file lives in: `dutchman` inside the platform's per-user config
 /// folder (`%APPDATA%` on Windows, `~/Library/Application Support` on macOS,
 /// `$XDG_CONFIG_HOME` or `~/.config` elsewhere). `None` when the platform names none.
-pub fn config_dir() -> Option<PathBuf> {
-    let var = |name: &str| {
-        std::env::var_os(name)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    let base = if cfg!(windows) {
-        var("APPDATA")?
-    } else if cfg!(target_os = "macos") {
-        var("HOME")?.join("Library").join("Application Support")
-    } else {
-        var("XDG_CONFIG_HOME")
-            .filter(|p| p.is_absolute())
-            .or_else(|| var("HOME").map(|home| home.join(".config")))?
-    };
-    Some(base.join("dutchman"))
-}
+pub use dutchman_telemetry::config_dir;
 
 /// The state file's path.
 pub fn path() -> Option<PathBuf> {

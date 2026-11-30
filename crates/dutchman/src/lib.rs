@@ -46,6 +46,8 @@ pub mod tool_library;
 pub mod watch;
 pub mod worker;
 
+pub mod telemetry;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -159,6 +161,10 @@ impl Writer for OutputWriter {
 /// How a design is converted.
 #[derive(Clone, Debug, clap::Args)]
 pub struct ConvertOptions {
+    #[arg(skip)]
+    pub telemetry_entry: Option<telemetry::EntryPoint>,
+    #[arg(skip)]
+    pub telemetry_fusion_inputs: Vec<PathBuf>,
     /// Part positions: smart, last-shown, or first-placed.
     #[arg(long, value_name = "MODE", default_value_t = dutchman_core::PartPositions::Smart)]
     pub part_positions: dutchman_core::PartPositions,
@@ -276,6 +282,8 @@ pub struct ConvertOptions {
 impl Default for ConvertOptions {
     fn default() -> Self {
         Self {
+            telemetry_entry: None,
+            telemetry_fusion_inputs: Vec::new(),
             threads: 0,
             diagnostics: None,
             diagnostics_default: false,
@@ -789,7 +797,9 @@ pub fn convert_options_with_progress(
     search: &PartSearch,
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Value {
-    convert_options_with_observer(input, output, options, replace, search, on_progress, None)
+    telemetry::conversion(input, telemetry::entry(input, options), || {
+        convert_options_with_observer(input, output, options, replace, search, on_progress, None)
+    })
 }
 
 pub(crate) fn convert_options_with_observer(

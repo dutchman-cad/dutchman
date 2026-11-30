@@ -60,7 +60,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  DUTCHMAN_RELEASE_BUILD: "1"
 
 jobs:
   # No macOS dependencies: a missing hosted runner must not affect the queue's required result.
@@ -150,6 +149,8 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - name: Build archive programs
+        env:
+          DUTCHMAN_RELEASE_BUILD: "1"
         shell: bash
         run: |
           packages=(-p dutchman -p dutchman-gui)
@@ -254,6 +255,8 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - name: Build archive programs
+        env:
+          DUTCHMAN_RELEASE_BUILD: "1"
         run: cargo build --release --locked -p dutchman -p dutchman-gui --target ${{ matrix.target }}
       - name: Package
         run: |

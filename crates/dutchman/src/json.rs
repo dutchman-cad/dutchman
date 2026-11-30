@@ -1460,6 +1460,7 @@ pub fn memory_failure(
             fields.insert("results".to_owned(), json!([single]));
         }
     }
+    crate::telemetry::admission(path, crate::telemetry::entry(path, options), &report);
     report
 }
 

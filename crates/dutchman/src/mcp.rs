@@ -786,6 +786,8 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         return Err("stand_up and no_stand_up cannot be combined; choose one orientation".into());
     }
     Ok(ConvertOptions {
+        telemetry_entry: None,
+        telemetry_fusion_inputs: Vec::new(),
         threads,
         diagnostics_default,
         diagnostics: match arguments.get("diagnostics") {
