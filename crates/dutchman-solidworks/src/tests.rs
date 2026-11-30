@@ -52,7 +52,7 @@ fn written(model: &Model) -> Result<(String, Report), Error> {
 }
 
 fn refusal(model: &Model) -> String {
-    let error = written(model).err().expect("the writer refuses");
+    let error = written(model).expect_err("the writer refuses");
     let message = error.to_string();
     assert!(message.contains("not supported yet"), "{message}");
     assert!(
