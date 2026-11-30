@@ -56,7 +56,7 @@ editable relations. See [Onshape bundles](onshape.md).
 
 The desktop app also accepts pasted files, paths, Onshape links, and confirmed HTTPS
 downloads; see [pasting files and links](desktop.md#paste-files-and-links).
-**Onshape connected ✓** opens the account dialog with the Part Studio link field.
+**Onshape connected ✓** opens the account dialog with the document link field.
 This adds no CLI flags, MCP tools, or report fields.
 
 Desktop Onshape jobs keep the `.onshape-bundle` beside the `.sc`; **Show bundle**
@@ -1482,3 +1482,8 @@ Circuit board results say **Converted** in green and describe the layers and par
 Circuit board bodies now default to `file`: preserve the board’s own models and use stand-ins only where models cannot be found. Restore the previous behavior with **Part bodies: Standard** or `--board-bodies standard` (MCP: `board_bodies: "standard"`). Cards list stand-ins with their reference, footprint and expected model path.
 
 For project-local models, place a `3dmodels` folder beside the `.kicad_pcb`, containing KiCad’s `.3dshapes` folders with their usual layout. The project root is the folder holding the `.kicad_pro`; model paths using `${KIPRJMOD}` resolve to that project root, as in KiCad.
+
+`onshape_fetch` accepts optional `assembly_step: true` (default false). For assembly
+links this also captures a placed assembly STEP, costing 2 to 22 more API calls including
+polls. `assembly_step_note` in the fetch report explains an optional export/save failure;
+the bundle still converts. The STEP is an attachment, not a conversion input.

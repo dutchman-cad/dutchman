@@ -1279,7 +1279,7 @@ See `docs/onshape.md` for the exact consistency, cache, and reference behavior.
 
 In the desktop app, paste copied files or paths with no text field focused to queue
 them like dropped files. Onshape links continue through Connect Onshape when needed;
-Save continues a waiting link, or focuses the account dialog’s Part Studio link field.
+Save continues a waiting link, or focuses the account dialog’s document link field.
 **Onshape connected ✓** reopens that dialog. Direct HTTPS CAD file links (including GitHub blob
 links) ask before downloading, with a 2 GB cap. See `docs/desktop.md` and `docs/onshape.md`.
 
@@ -1462,3 +1462,14 @@ For circuit boards, pass `--models-dir DIR` to choose the KiCad model library, o
 Circuit board bodies now default to `file`: preserve the board’s own models and use stand-ins only where models cannot be found. Restore the previous behavior with **Part bodies: Standard** or `--board-bodies standard` (MCP: `board_bodies: "standard"`). Cards lead with the total number of parts that have 3D models and their nonzero sources; stand-ins and missing parts are counted separately. Cards list stand-ins separately from parts left out because their models were not found, with their reference, footprint and expected model path. Each list shows up to five parts and the number remaining; the report retains the full lists. The library-copy hint and folder chooser appear only when no part used KiCad install models and at least one part is missing.
 
 For project-local models, place a `3dmodels` folder beside the `.kicad_pcb`, containing KiCad’s `.3dshapes` folders with their usual layout. The project root is the folder holding the `.kicad_pro`; model paths using `${KIPRJMOD}` resolve to that project root, as in KiCad.
+
+### Onshape STEP exports
+
+For an Onshape assembly, fetch accepts opt-in `--assembly-step` (MCP:
+`assembly_step: true`). Explain the 2-to-22-call range before enabling it.
+The resulting STEP is not converted; the bundle remains the conversion input.
+An `assembly_step_note` is a non-fatal optional export/save note.
+
+On desktop result cards, **Save STEP** saves the captured attachment without API
+calls and confirms replacement in the save dialog. The desktop also keeps a
+matching STEP beside fetched bundles, preserving any existing STEP file.

@@ -1641,7 +1641,7 @@ pub fn onshape_fetch(result: &crate::onshape::Result<crate::onshape::FetchReport
     match result {
         Ok(report) => {
             json!({"schema": crate::onshape::SCHEMA, "ok": true, "output": report.output.display().to_string(),
-            "title": report.title,
+            "title": report.title, "assembly_step_note": report.assembly_step_note, "assembly_step": report.assembly_step.as_ref().map(|path| path.display().to_string()),
             "microversion": report.microversion, "calls": report.calls, "cache_hits": report.cache_hits})
         }
         Err(error) => {

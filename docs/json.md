@@ -38,7 +38,7 @@ those sides is not supported yet, so the final STEP geometry remains.
 
 The desktop app also accepts pasted files, paths, Onshape links, and confirmed HTTPS
 downloads; see [pasting files and links](desktop.md#paste-files-and-links).
-**Onshape connected ✓** opens the account dialog with the Part Studio link field.
+**Onshape connected ✓** opens the account dialog with the document link field.
 This adds no CLI flags, MCP tools, or report fields.
 
 Onshape bundles add the format identifier `onshape_bundle` and extension
@@ -2288,5 +2288,11 @@ Circuit board bodies now default to `file`: preserve the board’s own models an
 
 A module’s `missing_models[].fallback: null` is accepted as an absent fallback and omitted from `board_missing_models`. Other fallback values must be `"standard"`.
 
+
+Onshape fetch reports additionally include `assembly_step_note` (string or null):
+a plain explanation when the optional assembly STEP could not be fetched or saved.
+Bundle success is independent of this optional export.
+`assembly_step` (path string or null) identifies the assembly STEP sidecar written by
+this fetch, when available. It is an attachment rather than a conversion input.
 Onshape fetch errors use `onshape/host-mismatch` when API keys belong to a different
 host from the link. The message names both hosts and `calls` is zero.
