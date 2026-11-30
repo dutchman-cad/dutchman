@@ -3483,6 +3483,44 @@ fn convert_cuts_a_history_at_the_feature_asked_for() {
 }
 
 #[test]
+#[cfg(feature = "freecad")]
+fn an_unchecked_partial_history_names_no_verify_only_when_it_was_passed() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("no-solidcraft-cli");
+    let run = |extra: &[&str]| {
+        let output = dir.path().join("cut.sc");
+        let input = fixture("design_history.FCStd");
+        let mut args = vec![
+            "convert",
+            &input,
+            "--part",
+            "1",
+            "--stop-at-feature",
+            "3",
+            "-o",
+            output.to_str().unwrap(),
+            "--replace",
+        ];
+        args.extend_from_slice(extra);
+        let out = dutchman(&args);
+        let said = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+        said
+    };
+    let off = run(&["--no-verify"]);
+    assert!(off.contains("run again without --no-verify"), "{off}");
+    // Checking asked for (no SolidCraft to run it here): the advice never says to drop it.
+    let on = run(&["--solidcraft", missing.to_str().unwrap()]);
+    assert!(on.contains("SolidCraft checking was on"), "{on}");
+    assert!(
+        on.contains("STEP export of the same design beside the file"),
+        "{on}"
+    );
+    assert!(!on.contains("--no-verify"), "{on}");
+}
+
+#[test]
 fn a_design_that_converts_has_nothing_to_narrow() {
     let dir = tempfile::tempdir().unwrap();
     let out = narrow(&fixture("generated_unit_cube.f3d"), dir.path(), &[], &[]);
@@ -4475,4 +4513,75 @@ fn board_bodies_flag_is_documented() {
     let help = String::from_utf8_lossy(&output.stdout);
     assert!(help.contains("--board-bodies <MODE>"), "{help}");
     assert!(help.contains("standard"), "{help}");
+}
+
+/// Owner-supplied synthetic KiCad 10 board and PR #200 module, kept outside the repository.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs the supplied module build, synthetic board and installed KiCad library"]
+fn models_supplied_module_conversion() {
+    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let sample = PathBuf::from(std::env::var_os("DUTCHMAN_SAMPLE_ROOT").unwrap());
+    let sample = if sample.is_absolute() {
+        sample
+    } else {
+        workspace.join(sample)
+    };
+    let output = workspace.join("out");
+    std::fs::create_dir_all(&output).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let bin = data.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let cli = bin.join("dutchman");
+    {
+        let _publication = EXECUTABLE_PUBLICATION.lock().unwrap();
+        std::fs::copy(
+            sample.join("dutchman-electronics-linux-x86_64"),
+            bin.join("dutchman-electronics"),
+        )
+        .unwrap();
+        std::fs::copy(env!("CARGO_BIN_EXE_dutchman"), &cli).unwrap();
+    }
+    let models_dir = std::env::var_os("DUTCHMAN_SAMPLE_MODELS_DIR");
+    let mut command = Command::new(cli);
+    command.env_remove("DUTCHMAN_MODELS_DIR").args([
+        "convert",
+        "--json",
+        "--quiet",
+        "--no-verify",
+        "--no-memory-check",
+        "--solidcraft-version",
+        "0.52.0",
+        "--replace",
+    ]);
+    if let Some(folder) = &models_dir {
+        command.arg("--models-dir").arg(folder);
+    }
+    let converted = command
+        .arg(sample.join("user-like.kicad_pcb"))
+        .arg(output.join("user-like.solidcraft"))
+        .test_output()
+        .unwrap();
+    std::fs::write(output.join("user-like.json"), &converted.stdout).unwrap();
+    assert!(
+        converted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&converted.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&converted.stdout).unwrap();
+    assert_eq!(report["board_bodies"], "file");
+    assert_eq!(
+        report["board_model_sources"][if models_dir.is_some() {
+            "user"
+        } else {
+            "kicad"
+        }],
+        7
+    );
+    assert_eq!(report["board_model_sources"]["standard"], 0);
+    assert_eq!(report["board_model_sources"]["missing"], 0);
+    assert!(output.join("user-like.solidcraft").is_file());
 }

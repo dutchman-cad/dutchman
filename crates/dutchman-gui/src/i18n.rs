@@ -47,6 +47,36 @@ macro_rules! texts {
 }
 
 texts! {
+    BoardLeftOutMany => "board_models.left_out_many",
+    BoardLeftOutOne => "board_models.left_out_one",
+    BoardFromFile => "board_models.from_file",
+    BoardCircuitBoards => "board_models.circuit_boards",
+    BoardChooseShort => "board_models.choose_short",
+    BoardDialog => "board_models.dialog",
+    BoardFolder => "board_models.folder",
+    BoardChoose => "board_models.choose",
+    BoardFileHelp => "board_models.file_help",
+    BoardKicad => "board_models.kicad",
+    BoardModelsOne => "board_models.models_one",
+    BoardModelsMany => "board_models.models_many",
+    BoardProject => "board_models.project",
+    BoardEmbedded => "board_models.embedded",
+    BoardUser => "board_models.user",
+    BoardBoard => "board_models.board",
+    BoardMissing => "board_models.missing",
+    BoardStandinOne => "board_models.standin_one",
+    BoardStandinMany => "board_models.standin_many",
+    BoardFallback => "board_models.fallback",
+    BoardNotFound => "board_models.not_found",
+    BoardMore => "board_models.more" [count],
+    BoardLibrary => "board_models.library",
+    BoardHelp => "board_models.help",
+
+    OnshapeAssemblyStep => "onshape.assembly_step",
+    OnshapeAssemblyStepHelp => "onshape.assembly_step_help",
+
+    OnshapeSaveStep => "onshape.save_step",
+    OnshapeNoStep => "onshape.no_step",
     /// The title of the diagnosis window.
     DiagnoseTitle => "diagnose.title",
     DiagnoseWorksLocally => "diagnose.works_locally",
@@ -174,9 +204,7 @@ texts! {
 pub(crate) enum Locale {
     #[default]
     En,
-    /// Not chosen anywhere yet: the language setting comes with the first translated windows,
-    /// so the app stays all English until then.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// German; board controls use the explicit app language override.
     De,
 }
 
@@ -284,6 +312,51 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
     out
 }
 
+/// Explicit app language override; LANG does not select Dutchman's UI language.
+pub(crate) fn current_locale() -> Locale {
+    if std::env::var("DUTCHMAN_LANGUAGE").is_ok_and(|v| v == "de" || v == "de-DE") {
+        Locale::De
+    } else {
+        Locale::En
+    }
+}
+
+pub(crate) fn board_text(source: &str) -> String {
+    board_text_in(current_locale(), source)
+}
+
+fn board_text_in(locale: Locale, source: &str) -> String {
+    let ids = [
+        Text::BoardLeftOutMany,
+        Text::BoardLeftOutOne,
+        Text::BoardFromFile,
+        Text::BoardCircuitBoards,
+        Text::BoardChooseShort,
+        Text::BoardDialog,
+        Text::BoardFolder,
+        Text::BoardChoose,
+        Text::BoardFileHelp,
+        Text::BoardKicad,
+        Text::BoardModelsOne,
+        Text::BoardModelsMany,
+        Text::BoardProject,
+        Text::BoardEmbedded,
+        Text::BoardUser,
+        Text::BoardBoard,
+        Text::BoardMissing,
+        Text::BoardStandinOne,
+        Text::BoardStandinMany,
+        Text::BoardFallback,
+        Text::BoardNotFound,
+        Text::BoardMore,
+        Text::BoardLibrary,
+        Text::BoardHelp,
+    ];
+    ids.iter()
+        .find_map(|id| (text(Locale::En, *id) == source).then(|| text(locale, *id).to_owned()))
+        .unwrap_or_else(|| source.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
@@ -299,6 +372,45 @@ mod tests {
     /// Each language other than English, with its translations and its pending file.
     fn translations() -> Vec<(Locale, &'static str, &'static str)> {
         vec![(Locale::De, DE, DE_PENDING)]
+    }
+
+    #[test]
+    fn german_model_source_summary_has_a_subject_for_every_mix() {
+        for (sources, expected) in [
+            (serde_json::json!({"project":2,"embedded":1,"user":1}), "4 Bauteile haben 3D-Modelle: 2 aus Ihrem Projekt, 1 aus der Platinendatei, 1 aus Ihrem Modellordner."),
+            (serde_json::json!({"kicad":2}), "2 Bauteile haben 3D-Modelle: 2 aus KiCads eigener Bibliothek."),
+            (serde_json::json!({"kicad":2,"project":2,"file":1,"user":1}), "6 Bauteile haben 3D-Modelle: 2 aus KiCads eigener Bibliothek, 2 aus Ihrem Projekt, 1 aus der Platinendatei, 1 aus Ihrem Modellordner."),
+            (serde_json::json!({"user":1}), "1 Bauteil hat ein 3D-Modell: 1 aus Ihrem Modellordner."),
+        ] {
+            let report = serde_json::json!({"board_model_sources":sources});
+            assert_eq!(dutchman::present::board_model_text_with(&report, &|source| board_text_in(Locale::De, source)).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn german_board_card_translates_messages_and_preserves_model_paths() {
+        let report = serde_json::json!({
+            "board_model_sources": {"standard": 2, "missing": 2},
+            "board_missing_models": [{"designator":"U1", "footprint":"QFN", "link":"${KIPRJMOD}/3dmodels/chip.step", "fallback":"standard"}]
+        });
+        let card = dutchman::present::board_model_text_with(&report, &|source| {
+            board_text_in(Locale::De, source)
+        })
+        .unwrap();
+        assert!(card.starts_with("2 Bauteile verwenden Ersatzkörper"));
+        assert!(card.contains("\n    U1 (QFN): Ersatzkörper; KiCad-Modell nicht gefunden unter ${KIPRJMOD}/3dmodels/chip.step"));
+        assert!(card
+            .contains("2 Bauteile wurden weggelassen, weil ihre 3D-Modelle nicht gefunden wurden"));
+        let singular = serde_json::json!({"board_model_sources":{"missing":1}});
+        assert_eq!(
+            dutchman::present::board_model_text_with(&singular, &|source| board_text_in(
+                Locale::De,
+                source
+            ))
+            .unwrap(),
+            "1 Bauteil wurde weggelassen, weil sein 3D-Modell nicht gefunden wurde"
+        );
+        assert!(!card.contains("stand-in"));
     }
 
     #[test]

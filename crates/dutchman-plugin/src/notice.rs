@@ -117,7 +117,14 @@ pub(crate) fn plain(text: &str) -> String {
                             .trim_matches(['\'', '"', ':', ',', ';'])
                             .to_ascii_lowercase();
                         [
-                            ".f3d", ".f3z", ".ipt", ".iam", ".sldprt", ".sldasm", ".fcstd",
+                            ".f3d",
+                            ".f3z",
+                            ".ipt",
+                            ".iam",
+                            ".sldprt",
+                            ".sldasm",
+                            ".fcstd",
+                            ".onshape-bundle",
                         ]
                         .iter()
                         .any(|extension| lower.ends_with(extension))

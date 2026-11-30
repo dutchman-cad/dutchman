@@ -743,6 +743,7 @@ impl SolidCraftWriter {
                     mapping,
                     |_, _, _| Err(why.clone()),
                     |_, _| history::infer::Fit::Unknown,
+                    |_, _, _| history::infer::Fit::Unknown,
                 );
             }
         }
@@ -804,6 +805,35 @@ impl SolidCraftWriter {
             },
             |history, budget| {
                 self.bounded_profile_check(model, history, step, None, true, budget, progress)
+            },
+            |history, id, final_state| {
+                use history::infer::{Fit, Measure};
+                let Ok(cli) = self.selected_evaluator(&self.verification) else {
+                    return Fit::Unknown;
+                };
+                let prefix = through_last(history, &[id]);
+                let prefix = prefix.as_ref().unwrap_or(history);
+                if final_state {
+                    return self.profile_check(model, prefix, step, None, true, false, progress);
+                }
+                let Some(stored) = history.stored_bodies.get(&id) else {
+                    return Fit::Unknown;
+                };
+                let Ok(design) = self.history_design(model, prefix, step, Live::History, false)
+                else {
+                    return Fit::Unknown;
+                };
+                let (outcome, bodies) = verify::replay(cli.as_ref(), self.timeout, &design);
+                if matches!(outcome, verify::Outcome::Matches)
+                    && verify::bodies_match(Some(stored), bodies.as_deref())
+                {
+                    Fit::Matches(Measure {
+                        against: dutchman_core::InferredAgainst::StoredBodies,
+                        deviation: None,
+                    })
+                } else {
+                    Fit::Unknown
+                }
             },
         );
         match failure {
@@ -2300,6 +2330,7 @@ pub fn mapped_history(model: &Model, report: &mut Report) -> MappedHistory {
         &mut mapping,
         |_, _, _| Err("only a SolidCraft design is replayed to find them".to_owned()),
         |_, _| history::infer::Fit::Unknown,
+        |_, _, _| history::infer::Fit::Unknown,
     );
     for feature in &mut mapping.features {
         feature.output = Default::default();

@@ -43,7 +43,7 @@ pub fn converts(format: Format) -> &'static str {
             "geometry and components; feature history and joints when they map"
         }
         Format::SolidWorksPart => {
-            "geometry; feature history waits on cadmpeg binding sketches and extrude profiles"
+            "geometry; feature history editable up to the first feature that doesn't map yet"
         }
         Format::CreoPart => "geometry; solids and surfaces SolidCraft can import",
         _ => "geometry through STEP; solids and surfaces SolidCraft can import",
