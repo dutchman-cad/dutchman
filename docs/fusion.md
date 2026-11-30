@@ -967,3 +967,10 @@ The release gate rejects these positions even when the written design matches th
 imported source. Exceptions must name each part and document the reason and tracking
 issue in the gate matrix's `unplaced_allowances` map; unmatched legacy loss
 explanations also need an explicit allowance key. There are no default exceptions.
+
+SolidCraft 0.52 and newer can retain symmetric and two-sided extrude drafts.
+Symmetric distance is the total thickness. Two-sided extrudes keep each side's
+draft angle, including an undrafted side and travel against the sketch normal.
+Older targets keep the original geometry with the named draft refusal.
+Drafted extents with both ends on the same side of the sketch, and inner wires
+specified to taper like the outer wire, remain unsupported.
