@@ -273,6 +273,14 @@ User-hidden bodies that still belong to a component are kept, with an Info note.
 occurrences remain hidden; the current writer shows a part with both shown and hidden bodies
 whole, so its hidden members can appear visible in SolidCraft.
 
+Extrudes starting or ending at resolved planar faces bounded by circles or mixed
+lines and arcs map on SolidCraft 0.52 or newer. Resolved analytic curved end faces
+also map; curved starts, unresolved trims and planar faces with holes retain named
+blockers. A recovered circular starting face reports `history/extent-face-inferred`;
+review that inferred face in SolidCraft. Replay still compares the result with the
+source checkpoint. Older targets preserve the original geometry with a named
+version reason.
+
 Through-all holes omit the drill-point angle because no bottom forms, for every entry form and
 every target down to SolidCraft 0.18.2. This preserves the geometry without a loss note. Blind
 and to-face counterbores, countersinks, and chamfered entries retain their point on SolidCraft

@@ -644,3 +644,33 @@ existing profile-plane move (#1121) and all writer checks. No refusal is removed
 
 SolidCraft 0.52.0 saves design format 75 and drawing format 12. It opens earlier
 designs; Dutchman keeps its format 23 representation and existing writer checks.
+
+On SolidCraft 0.52 or newer, planar extrude start and end face selections can use
+circular boundaries or mixed line and circular boundaries. Dutchman evaluates the
+trim to choose an interior SolidCraft face pick and retains the source checkpoint
+comparison during replay.
+Analytic cylindrical, conical, spherical and toroidal terminating faces can also
+use a resolved interior trim pick on SolidCraft 0.52 or newer. Curved starting
+faces, unresolved trims, planar faces with holes and other surface kinds retain
+a named unsupported reason. SolidCraft 0.52 starts at a level on a curved starting
+face rather than following its surface. Straight polygon selections retain their
+existing picks.
+Older targets preserve the original geometry with a named version reason.
+
+For a final new-body blind extrude starting from a circular planar face, a decoded
+start reference can disagree with the source checkpoint. Dutchman then measures
+at most eight parallel faces of the same earlier body. A replacement is accepted
+only when exactly one candidate matches the complete source result: every body's
+finite volume, area, bounds and placement, plus a direct surface comparison and
+both face counts. All discovery, mapping and measurements share a 120 s deadline.
+Unknown candidates, ties and missing measurements retain a named refusal.
+`history/extent-face-inferred` reports a recovered start as Degraded and names the
+feature; it is an inference from the source result rather than an exact reading
+of the saved face reference. The final replay check still runs.
+
+When a complete replay differs from the source, Dutchman walks the stored feature
+checkpoints before discarding body-building history. It retains the earlier
+checkpoint-confirmed prefix and reports the failing feature. A decoded face
+reference that contradicts its checkpoint remains stopped there when no uniquely
+proved replacement is available. Dutchman does not compensate by guessing another
+face or changing the recorded distance.

@@ -99,6 +99,11 @@ their selected face; up-to-next ends require the stored construction proofs.
 A planar face at a slant to the sketch, for either a start or an end, needs
 SolidCraft 0.44 or newer as the target. Older targets keep a named loss and the
 final geometry. Symmetric non-blind bounds remain named losses.
+Planar up-to-face ends bounded by circles or mixed lines/arcs need SolidCraft
+0.52 or newer. Fusion also supports starts at those planar faces and resolved
+analytic curved ends at that version. If `history/extent-face-inferred` appears,
+review the inferred Fusion starting face in SolidCraft; a unique complete body
+and surface comparison confirmed it.
 Fillets and chamfers blend exactly the edges Onshape blended, which needs a SolidCraft 0.40 or newer target; an older target names
 that version in the loss. Variable expressions use earlier
 variables and bounded arithmetic with compatible units, and become SolidCraft parameters

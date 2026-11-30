@@ -513,6 +513,15 @@ Slanted face starts and ends require a target of SolidCraft 0.44 or newer; older
 targets report the release requirement in `history.features[].reason` and retain
 the final geometry. No report fields or schema versions change.
 
+`history/extent-face-inferred` has level `Degraded` and names the extrude in
+`subject`. On SolidCraft 0.52 or newer, a final new-body blind extrude whose
+circular starting-face reference disagrees with its source checkpoint can retain
+a uniquely confirmed parallel face of the same earlier body. Every candidate
+must be measured within one 120 s deadline; complete body measurements and direct
+surface comparisons confirm the unique replacement. Unknown measurements and
+ties keep a named blocker. This code identifies the inferred start; it adds no
+report fields and does not use the profile/edge `inferred` object.
+
 `history/body-scope-confirmed` has level `Info`, names the extrude in `subject`,
 and says that the source body check confirmed its selected target bodies. It is
 emitted only for SolidCraft targets from 0.44, at the final body-building feature

@@ -94,6 +94,11 @@ pinned cadmpeg encoders from `cadmpeg_ir::examples::unit_cube()`. Face names are
 as in cadmpeg's Rhino measured-geometry tests, because that writer does not carry face
 names. No generated interchange files are stored here.
 
+The circular extrude-extent tests in `dutchman-solidcraft/tests/history.rs` build
+CADIR in Rust on cadmpeg's example cube, adding generic circle/arc/line trims and
+rigid placements. Their engine replay cases construct disc and half-disc sketches.
+Dimensions and placements are synthetic and chosen in the test helpers.
+
 ### FreeCAD TechDraw pages
 
 `techdraw.FCStd` (4.9 KB) and `techdraw-pages.FCStd` (2.8 KB) were made by running FreeCAD

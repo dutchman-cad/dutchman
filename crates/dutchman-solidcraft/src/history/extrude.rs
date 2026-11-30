@@ -523,14 +523,14 @@ fn side(
         Some("through_all") => Ok(Side::ThroughAll),
         Some("to_face") => {
             let selection = termination.get("face");
-            let point = match super::faces::pick(
+            let point = match super::faces::end_pick(
                 ctx,
                 feature,
                 selection,
                 normal,
                 crate::VersionGate::SlantedFaceExtent.supported(ctx.target_version),
             ) {
-                Ok((point, _)) => point,
+                Ok(point) => point,
                 Err(why) => {
                     let value = selection
                         .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))

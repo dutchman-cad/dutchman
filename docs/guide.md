@@ -84,6 +84,10 @@ Up-to-face extrudes retain their selected planar input face. A face
 at a slant to the sketch needs SolidCraft 0.44 or newer as the target. Older targets
 retain a named loss and the final geometry. Unresolved selections and unsupported
 expressions retain named losses.
+Planar up-to-face ends with circular or mixed line/arc boundaries need SolidCraft
+0.52 or newer. Fusion also supports starts at those planar faces and resolved
+analytic curved ends at that version. A recovered Fusion circular start reports
+`history/extent-face-inferred`; review that inferred face in SolidCraft.
 Ellipses and elliptical arcs keep editable geometry. Variables keep their units and
 expressions, including when conversion falls back to STEP with no usable sketch.
 Thin walls map from stored thicknesses, side and direction controls, and a proved
