@@ -104,8 +104,8 @@ It runs only in Fusion, so the entry appears on Windows and macOS.
    beside it. It never installs while the exporter is exporting, and never puts an older version
    over a newer one. Release checks are cached in Dutchman's cache folder for 24 hours.
    A failed check or no compatible release falls back to the built-in 0.4.3 release and checksum.
-   Settings > Updates also shows the installed exporter version and offers **Update to v0.4.3**
-   when the installed version is older than Dutchman's pin. Restart the add-in after updating.
+   Settings > Updates also shows the installed exporter version and offers **Update**
+   when a newer compatible release is available. Restart the add-in after updating.
 3. Switch it on once in Fusion. No program can do this for you: press Shift+S (Utilities,
    Add-Ins, Scripts and Add-Ins), find FusionBulkExport, tick **Run on Startup**, then switch
    **Run** on. Dutchman keeps waiting and updates when the add-in starts. Fusion keeps the
@@ -518,7 +518,10 @@ regions SolidCraft finds in the written sketch (`sketch.inspect`) have no proven
 Their area centroids may lie outside their own regions; an annulus and its inner disc can share
 one. Dutchman refuses this fallback rather than omit a candidate and claim a unique match.
 Source-loop candidates retain their explicit boundaries, and deduplication uses those loop
-identities. At most 24 candidates and one 120 s budget per feature, covering region discovery,
+identities. When the loops bound one region and a native pick is read as that region, the extrude
+gets its own copy of the sketch with the curves crossing the loops made construction, so
+SolidCraft finds that one region, while the shared sketch keeps them for other features.
+At most 24 candidates and one 120 s budget per feature, covering region discovery,
 including `sketch.inspect`, mapping, source, replay and surface evaluations; late results are
 refused.
 Each candidate is mapped normally and replayed in

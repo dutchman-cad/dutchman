@@ -43,7 +43,7 @@ pub const FOOTER_MORE: &str = "More";
 
 /// The version beside the app's name in its top row.
 pub fn version_label() -> String {
-    format!("v{}", dutchman::BUILD_VERSION)
+    dutchman::BUILD_VERSION.to_owned()
 }
 
 /// The desktop window's title, including the version of this build.

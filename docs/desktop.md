@@ -267,7 +267,7 @@ Day or Night, and its **Output format** choice also offers a FreeCAD macro.
 The header’s SolidCraft status pill opens a small panel with **Target SolidCraft** and a
 notice explaining when the installed SolidCraft is newer than Dutchman knows, too old
 (before minor 0.18), or older and the selected target loses editable history. Only the last case suggests newer SolidCraft for more history;
-0.44 patch 1 through 0.51 currently need no such notice. The notice never blocks conversion.
+0.44 patch 1 through 0.52 currently need no such notice. The notice never blocks conversion.
 The pill shows the detected release, or **SolidCraft not found** with a download link in its
 panel. **Advanced > SolidCraft version…** opens the same panel. Narrow windows show only
 the version or **not found**, shorten **Update**, and put theme choices in a menu.
@@ -288,7 +288,7 @@ SolidCraft, or answers as a release older than 0.18.2, is refused with a message
 `solidcraft-cli` beside it. Without one, the panel says so: on Windows, the single-file SolidCraft
 download leaves it out, and the portable ZIP and the MSI installer include it.
 
-Choose the target with the **Target SolidCraft** selector: it defaults to the found CLI's version, else the built-in newest (currently 0.51), even when history checking is off. **Automatic** follows the detected installation; **0.25 and newer** keeps supported FreeCAD helices as editable coils.
+Choose the target with the **Target SolidCraft** selector: it defaults to the found CLI's version, else the built-in newest (currently 0.52), even when history checking is off. **Automatic** follows the detected installation; **0.25 and newer** keeps supported FreeCAD helices as editable coils.
 
 History checking stays on by default. Before a SolidCraft rebuild, Dutchman compares the
 memory needed for a second build with free memory, using what the design holds after
@@ -539,7 +539,9 @@ never check; only release-workflow builds enable this feature.
 
 ### Electronics module updates
 
-Settings groups update controls under **Updates** and the Donate and Discord toggles under **Header buttons**. In **Updates**, **Electronics module** shows the version in use and whether it is included or in your modules folder. Choose **Check for update**, then review “Version X.Y.Z is available.” above **Update electronics module** to install a newer compatible release. After installation, Settings confirms “Updated to vX.Y.Z.” Checks and downloads run in the background; failures appear in Settings.
+Settings groups update controls under **Updates** and the Donate and Discord toggles under **Header buttons**. **Updates** starts with the app: **Check for updates automatically**, **Check now**, and a line such as “Dutchman 0.4.0 is up to date.” When checks are disabled, the line instead gives the app version and the reason: “Update checks are off (source build).” or “Update checks are off (DUTCHMAN_UPDATE_CHECK=0).” Below it, after a little space, **Electronics module** has its own sub-heading with “Version X.Y.Z (included)” or “Version X.Y.Z (your modules folder)” showing the version in use and whether it is included or in your modules folder. Choose **Check for update**, then review “Version X.Y.Z is available.” above **Update electronics module** to install a newer compatible release. After installation, Settings confirms “Updated to X.Y.Z.” Checks and downloads run in the background; failures appear in Settings. The module's rows keep their space, so Settings does not change size as results appear.
+
+With **Check for updates automatically** on, the app also checks the electronics module once per start, under the same network rules as the app's check, and says nothing if it cannot reach the network. When a newer module is waiting, the **Settings** button shows a small dot (read aloud as “Settings, update available”). The dot goes once the module is updated or a later check finds nothing newer.
 
 ## Installing it
 
@@ -673,8 +675,8 @@ search order: beside Dutchman, the per-user modules folder, then PATH. This text
 
 ### Fusion exporter updates
 
-On Windows and macOS, Settings > Updates shows **Fusion exporter: vX.Y.Z installed**.
-Settings also shows the latest compatible version. **Update to vX.Y.Z** uses the same checksum-verified
+On Windows and macOS, Settings > Updates shows a **Fusion exporter** block with **Version X.Y.Z installed**.
+Settings also shows the latest compatible version. Displayed versions omit the “v” prefix. **Update** uses the same checksum-verified
 installer as Export from Fusion. An active export prevents replacement; failures appear
 in Settings. After updating, restart the add-in in Fusion. Dutchman checks releases at most once per day and selects the newest stable release supporting
 protocol 1, excluding versions marked as known bad by Dutchman. If none is compatible or the check fails, it uses the

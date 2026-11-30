@@ -196,46 +196,58 @@ impl Installer {
         }
         self.start(ui.ctx());
         self.drain();
-        ui.label(match &self.installed {
-            Some(version) => format!("Fusion exporter: v{version} installed"),
-            None => "Fusion exporter: not installed".into(),
+        ui.add_space(12.0);
+        let heading = ui.label(
+            RichText::new("Fusion exporter")
+                .text_style(egui::TextStyle::Heading)
+                .size(15.0),
+        );
+        heading.ctx.accesskit_node_builder(heading.id, |node| {
+            node.set_role(egui::accesskit::Role::Heading);
+            node.set_label("Fusion exporter");
         });
-        if let Install::Running(step) = &self.install {
-            ui.spinner();
-            ui.label(match step {
-                Step::Downloading => "Downloading the Fusion exporter…",
-                Step::Checking => "Checking the download…",
-                Step::Installing => "Installing the Fusion exporter…",
-            });
-            return;
-        }
-        match &self.install {
-            Install::Failed(why) => {
-                ui.label(why);
+        ui.label(match &self.installed {
+            Some(version) => format!("Version {version} installed"),
+            None => "Not installed".into(),
+        });
+        ui.scope(|ui| {
+            // Reserve the same status row while idle, checking, or offering an update.
+            ui.set_min_height(ui.spacing().interact_size.y);
+            match &self.install {
+                Install::Running(step) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(match step {
+                            Step::Downloading => "Downloading the Fusion exporter…",
+                            Step::Checking => "Checking the download…",
+                            Step::Installing => "Installing the Fusion exporter…",
+                        });
+                    });
+                }
+                Install::Failed(why) => {
+                    ui.label(why);
+                }
+                Install::Done(version) => {
+                    ui.label(format!(
+                        "Updated to {version}. Restart the add-in in Fusion."
+                    ));
+                }
+                _ if self.update_available() => {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("Version {} is available.", self.release.version));
+                        if ui.button("Update").clicked() {
+                            self.start_install(
+                                ui.ctx(),
+                                agent::cad_export_dir(),
+                                agent::pid_alive_system,
+                                install::Mode::Install,
+                            );
+                        }
+                    });
+                }
+                _ => {}
             }
-            Install::Done(version) => {
-                ui.label(format!(
-                    "Updated to v{version}. Restart the add-in in Fusion."
-                ));
-            }
-            _ => {}
-        }
-        ui.label(format!(
-            "Latest compatible Fusion exporter: v{}",
-            self.release.version
-        ));
-        if self.update_available()
-            && ui
-                .button(format!("Update to v{}", self.release.version))
-                .clicked()
-        {
-            self.start_install(
-                ui.ctx(),
-                agent::cad_export_dir(),
-                agent::pid_alive_system,
-                install::Mode::Install,
-            );
-        }
+        });
     }
 
     fn update_available(&self) -> bool {
@@ -603,9 +615,9 @@ mod tests {
             installer,
         );
         h.run_steps(4);
-        h.get_by_label("Fusion exporter: v0.4.1 installed");
-        h.get_by_label("Latest compatible Fusion exporter: v0.4.4");
-        h.get_by_label("Update to v0.4.4");
+        h.get_by_label("Version 0.4.1 installed");
+        h.get_by_label("Version 0.4.4 is available.");
+        h.get_by_label("Update");
     }
 
     /// A one-answer-per-connection server answering every request with `reply`.

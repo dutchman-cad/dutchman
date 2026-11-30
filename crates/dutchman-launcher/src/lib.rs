@@ -198,7 +198,9 @@ pub fn installed_tools() -> Vec<Tool> {
             let Some(name) = filename.strip_prefix("dutchman-") else {
                 continue;
             };
-            if name != "launcher" && valid_name(name) && executable(&entry.path()) {
+            // The launcher and the Sync tray helper (`dutchman-sync`) are programs, not tools.
+            if !matches!(name, "launcher" | "sync") && valid_name(name) && executable(&entry.path())
+            {
                 tools.entry(name.to_owned()).or_insert_with(|| entry.path());
             }
         }
