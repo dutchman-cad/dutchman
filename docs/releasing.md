@@ -288,6 +288,16 @@ each day from Dutchman's `main` against cadmpeg's `main` (`scripts/use-cadmpeg-m
 `.github/workflows/nightly.yml`). Each build publishes the pre-release anew, so its date on the
 releases page is the build's. The stable release after the pin moves carries it.
 
+If cadmpeg's `main` does not resolve or build with Dutchman's `main` (a probe job runs
+`cargo check --workspace --tests` on it first), the nightly is built on the cadmpeg commit
+`Cargo.toml` pins instead. Its release notes name that commit, say that cadmpeg's `main` doesn't
+build with Dutchman's `main` yet, and quote the first error. Every test and the SolidCraft round
+trip still have to pass; a build whose tests failed is never published. The workflow keeps one
+issue, titled "Nightly build problem" with the label `nightly`: it opens or updates it when the
+fallback was used or no nightly could be published, and closes it when a nightly on cadmpeg's
+`main` succeeds again. The decisions live in `scripts/nightly-cadmpeg.py`, tested by
+`scripts/tests/test_nightly_cadmpeg.py`.
+
 Nightly and release macOS builds use the same release profile, target triples, packages, and
 default features. The nightly keeps its own Rust cache per target (`macos-release-<target>`);
 release candidate builds use no cache and build from scratch.
