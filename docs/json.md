@@ -2316,3 +2316,11 @@ Bundle success is independent of this optional export.
 this fetch, when available. It is an attachment rather than a conversion input.
 Onshape fetch errors use `onshape/host-mismatch` when API keys belong to a different
 host from the link. The message names both hosts and `calls` is zero.
+
+A mapped sketch with no drawable points or curves carries a non-null
+`history.features[].reason` beginning `Empty sketch placeholder:`. This stable
+field explains the absence of geometry without claiming the original sketch was
+empty. A decoder loss scoped to that sketch supplies its known cause, when present.
+When the decoded model provides no cause, it explicitly says the cause is
+unknown. The same explanation appears in the CLI history row and the app's
+history notes. Consumers must not interpret a non-null reason as a blocked status.
