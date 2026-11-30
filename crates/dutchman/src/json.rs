@@ -734,6 +734,12 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
     if let Some(completeness) = report.completeness() {
         out.insert("completeness".to_owned(), completeness_json(completeness));
     }
+    if let Some((count, message)) = report.missing_links() {
+        out.insert(
+            "missing_linked_components".to_owned(),
+            json!({"count": count, "message": message}),
+        );
+    }
     if let Some(message) = report
         .completeness()
         .and_then(Completeness::unplaced_message)
@@ -799,6 +805,18 @@ pub fn inserted_designs_message(report: &Value) -> Option<String> {
         .filter_map(|cause| cause.get("reason")?.as_str())
         .find(|reason| reason.contains(" from other Fusion designs that this .f3d doesn't contain"))
         .map(str::to_owned)
+}
+
+/// The sentence saying the design places linked or inserted components the file doesn't
+/// contain, when it does: from `missing_linked_components`, or for a report saved before that
+/// field, from the inserted designs `completeness` left out.
+pub fn missing_links_message(report: &Value) -> Option<String> {
+    report
+        .get("missing_linked_components")
+        .filter(|field| field.get("count").and_then(Value::as_u64).unwrap_or(0) > 0)
+        .and_then(|field| field.get("message")?.as_str())
+        .map(str::to_owned)
+        .or_else(|| inserted_designs_message(report))
 }
 
 /// Plain explanation shared by CLI and app results.
@@ -877,7 +895,8 @@ const CAUSES_SHOWN: usize = 10;
 /// 2 left out:`, then a line per cause, `  pin.ipt ×2: not found …`.
 pub fn completeness_lines(report: &Value) -> Vec<String> {
     let Some(completeness) = report.get("completeness") else {
-        return Vec::new();
+        // Linked components can be missing from a design whose own bodies make no assembly.
+        return missing_links_message(report).into_iter().collect();
     };
     let count = |key: &str| completeness.get(key).and_then(Value::as_u64).unwrap_or(0);
     let (placed, placements) = (count("placed"), count("placements"));
@@ -1493,6 +1512,7 @@ pub fn memory_failure(
             fields.insert("results".to_owned(), json!([single]));
         }
     }
+    crate::telemetry::admission(path, crate::telemetry::entry(path, options), &report);
     report
 }
 
@@ -2060,6 +2080,8 @@ mod tests {
             .unwrap()
             .starts_with(sentence));
         assert_eq!(report["completeness"]["left_out"][0]["reason"], sentence);
+        assert_eq!(report["missing_linked_components"]["count"], 2);
+        assert!(crate::batch::line(&report).contains(sentence));
         assert!(completeness_lines(&report)
             .iter()
             .any(|line| line.contains(sentence)));
@@ -2069,6 +2091,47 @@ mod tests {
         assert!(view
             .outcome
             .contains("export the assembly as a Fusion Archive (.f3z)"));
+    }
+
+    #[test]
+    fn missing_links_without_an_assembly_are_counted_and_never_complete() {
+        // The design's own bodies make no assembly, so there is no completeness to carry
+        // the missing components: the count and sentence still reach every summary.
+        let mut source = Report::default();
+        source.record_missing_links(&["Pin".into(), "Bracket".into()]);
+        let report = Value::Object(success(CONVERT, json!({"path":"assembly.f3z"}), &source));
+        let sentence = "2 linked components aren't in this file (Pin, Bracket). In Fusion, \
+                        export the assembly as .f3z, or put the linked designs' .f3d files \
+                        next to it";
+        assert!(report.get("completeness").is_none());
+        assert_eq!(
+            report["missing_linked_components"],
+            json!({"count": 2, "message": sentence})
+        );
+        assert_eq!(missing_links_message(&report).as_deref(), Some(sentence));
+        assert_eq!(completeness_lines(&report), [sentence]);
+        assert!(crate::present::incomplete(&report));
+        let line = crate::batch::line(&report);
+        assert!(line.starts_with("incomplete"), "{line}");
+        assert!(line.ends_with(sentence), "{line}");
+        let view = crate::present::FileView::from_report(&report);
+        assert_eq!(view.status_word, "Incomplete");
+        assert_eq!(
+            view.outcome.matches(sentence).count(),
+            1,
+            "{}",
+            view.outcome
+        );
+
+        let clean = Value::Object(success(
+            CONVERT,
+            json!({"path":"part.f3d"}),
+            &Report::default(),
+        ));
+        assert!(clean.get("missing_linked_components").is_none());
+        assert!(missing_links_message(&clean).is_none());
+        assert!(!crate::present::incomplete(&clean));
+        assert!(crate::batch::line(&clean).starts_with("converted"));
     }
 
     #[test]

@@ -134,13 +134,30 @@ pub fn installed() -> bool {
 /// A module program as it was when asked: path, modification time and size.
 type Stamp = (PathBuf, Option<std::time::SystemTime>, u64);
 type Cache = Mutex<HashMap<Stamp, Info>>;
+static INFO_CACHE: OnceLock<Cache> = OnceLock::new();
+
+/// Latest already-discovered installed electronics release, without starting a module.
+/// Only the release string leaves the discovery cache.
+pub fn cached_version() -> Option<String> {
+    let cache = INFO_CACHE.get()?.lock().ok()?;
+    cache
+        .iter()
+        .filter(|((path, modified, size), info)| {
+            info.interface == INTERFACE
+                && std::fs::metadata(path)
+                    .ok()
+                    .is_some_and(|m| m.len() == *size && m.modified().ok() == *modified)
+        })
+        .filter_map(|(_, info)| semver::Version::parse(&info.version).ok())
+        .max()
+        .map(|v| v.to_string())
+}
 
 /// Asks a module what it reads. Answers are remembered per program file as it is now (path,
 /// modification time and size), so an upgraded module is asked again. A failure is never
 /// remembered: the next call tries again.
 pub fn info(program: &Path, limits: &Limits) -> Result<Info, Error> {
-    static CACHE: OnceLock<Cache> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
+    let cache = INFO_CACHE.get_or_init(Default::default);
     let stamp = std::fs::metadata(program)
         .ok()
         .map(|meta| (program.to_path_buf(), meta.modified().ok(), meta.len()));
@@ -1417,6 +1434,9 @@ cat "$out/manifest.json""#
             .set_modified(later)
             .unwrap();
         assert_eq!(info(&program, &limits).unwrap().version, "2.0.0");
+        // Cached metadata remains available without executing the installed program.
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(cached_version().is_some());
     }
 
     #[test]

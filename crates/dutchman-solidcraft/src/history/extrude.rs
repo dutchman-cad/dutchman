@@ -9,6 +9,9 @@ use super::{name, Context};
 /// How close to the sketch normal (as a cosine) an explicit direction must be.
 const ALONG_NORMAL: f64 = 1.0 - 1e-9;
 
+/// A reduced body/face-set termination needs its own positive source-result replay.
+pub(super) const SHAPE_RESULT: &str = "_shape_result";
+
 /// A face on an imported base needs a result proof as well as an input-face proof.
 pub(super) const BASE_FACE_RESULT: &str = "_base_face_result";
 
@@ -86,6 +89,75 @@ pub(crate) fn map(
         .ok_or("its sketch is not an earlier mapped sketch")?;
     let sketch_feature = profile_sketch.unwrap_or(sketch.feature);
     let forward = forward(definition.get("direction"), sketch.normal)?;
+    let mut reduced_definition = definition.clone();
+    let mut reduced = false;
+    if let Some(target) = definition
+        .pointer("/extent/side/termination/target")
+        .filter(|_| {
+            definition
+                .pointer("/extent/side/termination/kind")
+                .and_then(Value::as_str)
+                == Some("to_shape")
+        })
+    {
+        if target.get("kind").and_then(Value::as_str) == Some("historical")
+            && target
+                .pointer("/value/faces")
+                .and_then(Value::as_array)
+                .is_some_and(|faces| faces.len() > 1)
+        {
+            if face_profile
+                || number(definition.pointer("/extent/side/draft"))
+                    .is_some_and(|draft| draft != 0.0)
+                || thin.is_some()
+                || definition.pointer("/extent/kind").and_then(Value::as_str) != Some("one_sided")
+                || !matches!(
+                    definition.pointer("/start/kind").and_then(Value::as_str),
+                    None | Some("profile_plane" | "offset_profile_plane")
+                )
+            {
+                return Err(
+                    "a to-shape sweep from this profile or start is not supported yet".to_owned(),
+                );
+            }
+            let samples = super::profile::sweep_samples(reference, ctx)
+                .ok_or("a to-shape sweep needs resolved profile boundary samples")?;
+            let offset = start_offset(definition.get("start"))?.unwrap_or(0.0);
+            let origins = samples
+                .into_iter()
+                .map(|mut point| {
+                    for (coordinate, normal) in point.iter_mut().zip(sketch.normal) {
+                        *coordinate += normal * offset;
+                    }
+                    point
+                })
+                .collect::<Vec<_>>();
+            let travel = if forward {
+                sketch.normal
+            } else {
+                sketch.normal.map(|v| -v)
+            };
+            let (one, proof) = super::face_profile::sweep_target(
+                feature,
+                target.get("value").unwrap_or(&Value::Null),
+                ctx,
+                &origins,
+                travel,
+            )?;
+            if let Some(fields) = reduced_definition
+                .pointer_mut("/extent/side/termination")
+                .and_then(Value::as_object_mut)
+            {
+                fields.insert(
+                    "target".to_owned(),
+                    json!({"kind":"historical", "value":one}),
+                );
+            }
+            ctx.blends.push(proof.existing());
+            reduced = true;
+        }
+    }
+    let definition = &reduced_definition;
     let mut extent = extent(
         feature,
         definition.get("extent"),
@@ -276,6 +348,11 @@ pub(crate) fn map(
         "extent": extent,
         "operation": operation,
     });
+    if reduced {
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert(SHAPE_RESULT.to_owned(), Value::Bool(true));
+        }
+    }
     if face_profile
         && preceding
             .iter()
@@ -545,17 +622,39 @@ fn side(
             .map(Side::Blind)
             .ok_or_else(|| "its blind length is malformed".to_owned()),
         Some("through_all") => Ok(Side::ThroughAll),
-        Some("to_face") => {
-            let selection = termination.get("face");
-            let point = match super::faces::pick(
+        Some("to_face" | "to_shape") => {
+            let shape = termination.get("kind").and_then(Value::as_str) == Some("to_shape");
+            let selection = termination.get(if shape { "target" } else { "face" });
+            if shape {
+                let faces = selection.and_then(|selection| {
+                    match selection.get("kind").and_then(Value::as_str) {
+                        Some("faces") => selection.get("value"),
+                        Some("resolved" | "historical") => selection.pointer("/value/faces"),
+                        _ => None,
+                    }
+                    .and_then(Value::as_array)
+                });
+                if faces.is_some_and(|faces| faces.len() > 1) {
+                    return Err(
+                        "a to-shape target with multiple faces is not supported yet: SolidCraft To Object needs one face; a body or face-set termination has no matching extent"
+                            .to_owned(),
+                    );
+                }
+            }
+            let point = match super::faces::end_pick(
                 ctx,
                 feature,
                 selection,
                 normal,
                 crate::VersionGate::SlantedFaceExtent.supported(ctx.target_version),
             ) {
-                Ok((point, _)) => point,
+                Ok(point) => point,
                 Err(why) => {
+                    let why = if shape {
+                        format!("its to-shape face target is not supported yet: {why}")
+                    } else {
+                        why
+                    };
                     let value = selection
                         .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
                         .and_then(|s| s.get("value"))
@@ -564,6 +663,8 @@ fn side(
                     super::face_profile::cylinder_end(feature, value, ctx, travel)?
                 }
             };
+            // ToShape carries only a face selection in CADIR; it has no offset or flip.
+            // Keep the same face proof and replay checks as a ToFace termination.
             Ok(Side::ToObject(point, number(termination.get("offset"))))
         }
         Some("to_plane") => {

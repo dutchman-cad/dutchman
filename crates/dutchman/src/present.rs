@@ -644,9 +644,10 @@ impl RunView {
     }
 }
 
-/// Whether an assembly converted with placements left out or placed empty.
+/// Whether an assembly converted with placements left out or placed empty, or with linked
+/// components the file doesn't contain.
 pub fn incomplete(report: &Value) -> bool {
-    if json::unplaced_message(report).is_some() {
+    if json::unplaced_message(report).is_some() || json::missing_links_message(report).is_some() {
         return true;
     }
     report
@@ -720,8 +721,10 @@ pub fn outcome(report: &Value) -> String {
         return crate::tool_library::outcome(report);
     }
     let mut text = outcome_without_memory_note(report);
-    if let Some(message) = json::inserted_designs_message(report) {
-        text.push_str(&format!(" {message}"));
+    if let Some(message) = json::missing_links_message(report) {
+        if !text.contains(&message) {
+            text.push_str(&format!(" {message}"));
+        }
     }
     if let Some(message) = json::unplaced_message(report) {
         text.push_str(&format!(" {message}"));
