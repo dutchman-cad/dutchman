@@ -1740,7 +1740,6 @@ pub fn board_model_text_with(report: &Value, tr: &dyn Fn(&str) -> String) -> Opt
         ("file", "from the board file"),
         ("user", "from your models folder"),
         ("board", "drawn from the board"),
-        ("missing", "missing"),
     ] {
         let n = sources.get(key).and_then(Value::as_u64).unwrap_or(0);
         if n > 0 {
@@ -1753,17 +1752,55 @@ pub fn board_model_text_with(report: &Value, tr: &dyn Fn(&str) -> String) -> Opt
         }
     }
     let mut text = groups.join(", ");
-    let standins = sources.get("standard").and_then(Value::as_u64).unwrap_or(0);
-    if standins > 0 {
+    let rows = report.get("board_missing_models").and_then(Value::as_array);
+    for (key, fallback, singular, plural, detail) in [
+        (
+            "standard",
+            Some("standard"),
+            "part uses a stand-in body because its 3D model wasn't found",
+            "parts use stand-in bodies because their 3D models weren't found",
+            "stand-in body; KiCad model not found at",
+        ),
+        (
+            "missing",
+            None,
+            "part was left out because its 3D model wasn't found",
+            "parts were left out because their 3D models weren't found",
+            "KiCad model not found at",
+        ),
+    ] {
+        let count = sources.get(key).and_then(Value::as_u64).unwrap_or(0);
+        if count == 0 {
+            continue;
+        }
         if !text.is_empty() {
             text.push('\n');
         }
-        let parts = if standins == 1 {
-            "part uses a stand-in body because its 3D model wasn't found"
-        } else {
-            "parts use stand-in bodies because their 3D models weren't found"
-        };
-        text.push_str(&format!("{standins} {}", tr(parts)));
+        text.push_str(&format!(
+            "{count} {}",
+            tr(if count == 1 { singular } else { plural })
+        ));
+        if let Some(rows) = rows {
+            let matching = rows
+                .iter()
+                .filter(|row| row.get("fallback").and_then(Value::as_str) == fallback);
+            for row in matching.clone().take(5) {
+                text.push_str(&format!(
+                    "\n    {} ({}): {} {}",
+                    row.get("designator").and_then(Value::as_str).unwrap_or(""),
+                    row.get("footprint").and_then(Value::as_str).unwrap_or(""),
+                    tr(detail),
+                    row.get("link").and_then(Value::as_str).unwrap_or("")
+                ));
+            }
+            let remaining = matching.count().saturating_sub(5);
+            if remaining > 0 {
+                text.push_str(&format!(
+                    "\n    {}",
+                    tr("and {count} more").replace("{count}", &remaining.to_string())
+                ));
+            }
+        }
     }
     if text.is_empty() {
         text = report
@@ -1771,37 +1808,6 @@ pub fn board_model_text_with(report: &Value, tr: &dyn Fn(&str) -> String) -> Opt
             .and_then(Value::as_str)
             .unwrap_or("Circuit board converted.")
             .to_owned();
-    }
-    let missing = report.get("board_missing_models").and_then(Value::as_array);
-    if let Some(rows) = missing {
-        let ordered = rows
-            .iter()
-            .filter(|r| r.get("fallback").and_then(Value::as_str) == Some("standard"))
-            .chain(
-                rows.iter()
-                    .filter(|r| r.get("fallback").and_then(Value::as_str) != Some("standard")),
-            );
-        for row in ordered.take(5) {
-            let body = if row.get("fallback").and_then(Value::as_str) == Some("standard") {
-                "stand-in body; KiCad model not found at"
-            } else {
-                "KiCad model not found at"
-            };
-            text.push_str(&format!(
-                "\n    {} ({}): {} {}",
-                row.get("designator").and_then(Value::as_str).unwrap_or(""),
-                row.get("footprint").and_then(Value::as_str).unwrap_or(""),
-                tr(body),
-                row.get("link").and_then(Value::as_str).unwrap_or("")
-            ));
-        }
-        if rows.len() > 5 {
-            text.push_str(&format!(
-                "\n    {}",
-                tr("and {count} more")
-                    .replace("{count}", &rows.len().saturating_sub(5).to_string())
-            ));
-        }
     }
 
     if board_models_need_folder(report) {
@@ -1816,24 +1822,15 @@ pub fn board_model_text_with(report: &Value, tr: &dyn Fn(&str) -> String) -> Opt
 }
 
 pub fn board_models_need_folder(report: &Value) -> bool {
-    report.get("kicad_install_found").and_then(Value::as_bool) == Some(false)
-        && (report
+    report
+        .pointer("/board_model_sources/kicad")
+        .and_then(Value::as_u64)
+        == Some(0)
+        && report
             .pointer("/board_model_sources/missing")
             .and_then(Value::as_u64)
             .unwrap_or(0)
             > 0
-            || report
-                .pointer("/board_model_sources/standard")
-                .and_then(Value::as_u64)
-                .unwrap_or(0)
-                > 0
-            || report
-                .get("board_missing_models")
-                .and_then(Value::as_array)
-                .is_some_and(|rows| {
-                    rows.iter()
-                        .any(|r| r.get("fallback").and_then(Value::as_str) == Some("standard"))
-                }))
 }
 
 #[cfg(test)]
@@ -1868,17 +1865,64 @@ mod board_models_tests {
         assert!(board_models_need_folder(&report));
     }
     #[test]
+    fn library_hint_requires_zero_kicad_models_and_missing_parts() {
+        for (kicad, missing, standard, expected) in [
+            (0, 1, 1, true),
+            (3, 1, 1, false),
+            (0, 0, 1, false),
+            (0, 0, 0, false),
+        ] {
+            for found in [true, false] {
+                let report = serde_json::json!({"board_model_sources":{"kicad":kicad,"missing":missing,"standard":standard},"kicad_install_found":found});
+                assert_eq!(board_models_need_folder(&report), expected);
+                assert_eq!(
+                    board_model_text(&report)
+                        .unwrap()
+                        .contains(BOARD_MODELS_HELP),
+                    expected
+                );
+            }
+        }
+        assert!(!board_models_need_folder(&serde_json::json!({})));
+    }
+
+    #[test]
+    fn standins_and_left_out_parts_have_separate_lists_and_caps() {
+        let mut report = serde_json::json!({"board_model_sources":{"kicad":3,"standard":1,"missing":1},"board_missing_models":[
+            {"designator":"J1","footprint":"Connector","link":"connector.step"},
+            {"designator":"U1","footprint":"QFN","link":"chip.step","fallback":"standard"}
+        ]});
+        let card = board_model_text(&report).unwrap();
+        assert!(card.contains("1 part uses a stand-in body because its 3D model wasn't found\n    U1 (QFN): stand-in body; KiCad model not found at chip.step\n1 part was left out because its 3D model wasn't found\n    J1 (Connector): KiCad model not found at connector.step"));
+        let standin = report["board_missing_models"][1].clone();
+        let omitted = report["board_missing_models"][0].clone();
+        let mut rows = vec![standin; 7];
+        rows.extend(vec![omitted; 8]);
+        report["board_missing_models"] = serde_json::json!(rows);
+        report["board_model_sources"]["standard"] = serde_json::json!(7);
+        report["board_model_sources"]["missing"] = serde_json::json!(8);
+        let card = board_model_text(&report).unwrap();
+        assert!(card.contains("7 parts use stand-in bodies because their 3D models weren't found"));
+        assert!(card.contains("8 parts were left out because their 3D models weren't found"));
+        assert_eq!(card.matches("    U1 (QFN):").count(), 5);
+        assert_eq!(card.matches("    J1 (Connector):").count(), 5);
+        assert!(card.contains("    and 2 more\n8 parts were left out"));
+        assert!(card.ends_with("    and 3 more"));
+        assert_eq!(report["board_missing_models"].as_array().unwrap().len(), 15);
+    }
+
+    #[test]
     fn old_and_mixed_cards() {
         assert!(board_model_text(&serde_json::json!({})).is_none());
         let report = serde_json::json!({"board_model_sources":{"kicad":2,"project":1,"standard":1,"missing":1},"board_missing_models":[{"designator":"U1","footprint":"QFN","link":"${KIPRJMOD}/3dmodels/Generic.3dshapes/chip.step","fallback":"standard"}],"kicad_install_found":false});
         let text = board_model_text(&report).unwrap();
-        assert!(text.starts_with("2 parts used KiCad's own models, 1 from your project, 1 missing"));
+        assert!(text.starts_with("2 parts used KiCad's own models, 1 from your project"));
         assert!(text.contains("    U1 (QFN): stand-in body; KiCad model not found at ${KIPRJMOD}/3dmodels/Generic.3dshapes/chip.step"));
-        assert!(text.contains(BOARD_MODELS_HELP));
+        assert!(!text.contains(BOARD_MODELS_HELP));
         assert!(text.contains("1 part uses a stand-in body because its 3D model wasn't found"));
         let no_standins = serde_json::json!({"board_model_sources":{"kicad":2,"standard":0}});
         assert!(!board_model_text(&no_standins).unwrap().contains("stand-in"));
-        assert!(board_models_need_folder(&report));
+        assert!(!board_models_need_folder(&report));
         let mut capped = report.clone();
         capped["board_missing_models"] =
             serde_json::json!(vec![report["board_missing_models"][0].clone(); 7]);

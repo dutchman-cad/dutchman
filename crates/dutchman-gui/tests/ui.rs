@@ -8996,6 +8996,9 @@ fn board_model_sources_screenshots() {
         for scenario in scenarios {
             let missing = matches!(scenario, "missing" | "module-missing");
             let mut report = serde_json::json!({"ok":true,"input":{"format":"module_board"},"board_model_sources":fixture["model_sources"],"board_missing_models":fixture["missing_models"],"kicad_install_found":!missing});
+            if scenario == "missing" {
+                report["board_model_sources"]["kicad"] = serde_json::json!(0);
+            }
             if scenario == "mixed" {
                 report["board_missing_models"] = serde_json::json!([]);
                 report["board_model_sources"]["standard"] = serde_json::json!(0);
@@ -9020,6 +9023,7 @@ fn board_model_sources_screenshots() {
             if scenario == "converted" {
                 report = converted.clone().unwrap();
             }
+            let needs_folder = dutchman::present::board_models_need_folder(&report);
             let translations: serde_json::Value =
                 serde_json::from_str(include_str!("../locales/de.json")).unwrap();
             let outcome = dutchman::present::board_model_text_with(&report, &|source| {
@@ -9058,7 +9062,7 @@ fn board_model_sources_screenshots() {
             h.get_by_label(outcome.lines().next().unwrap())
                 .scroll_to_me();
             h.run_steps(4);
-            if missing {
+            if needs_folder && scenario != "module-missing" {
                 h.get_by_label(if locale == "de-DE" {
                     "Ordner für 3D-Modelle wählen…"
                 } else {

@@ -111,5 +111,7 @@
   "module_update.available": "Version {version} is available.",
   "module_update.install": "Update electronics module",
   "module_update.updated": "Updated to {version}.",
-  "module_update.failed": "The module update failed."
+  "module_update.failed": "The module update failed.",
+  "board_models.left_out_one": "part was left out because its 3D model wasn't found",
+  "board_models.left_out_many": "parts were left out because their 3D models weren't found"
 }

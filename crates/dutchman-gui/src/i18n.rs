@@ -47,6 +47,8 @@ macro_rules! texts {
 }
 
 texts! {
+    BoardLeftOutMany => "board_models.left_out_many",
+    BoardLeftOutOne => "board_models.left_out_one",
     BoardFromFile => "board_models.from_file",
     BoardCircuitBoards => "board_models.circuit_boards",
     BoardChooseShort => "board_models.choose_short",
@@ -318,6 +320,8 @@ pub(crate) fn board_text(source: &str) -> String {
 
 fn board_text_in(locale: Locale, source: &str) -> String {
     let ids = [
+        Text::BoardLeftOutMany,
+        Text::BoardLeftOutOne,
         Text::BoardFromFile,
         Text::BoardCircuitBoards,
         Text::BoardChooseShort,
@@ -365,7 +369,7 @@ mod tests {
     #[test]
     fn german_board_card_translates_messages_and_preserves_model_paths() {
         let report = serde_json::json!({
-            "board_model_sources": {"standard": 2},
+            "board_model_sources": {"standard": 2, "missing": 2},
             "board_missing_models": [{"designator":"U1", "footprint":"QFN", "link":"${KIPRJMOD}/3dmodels/chip.step", "fallback":"standard"}]
         });
         let card = dutchman::present::board_model_text_with(&report, &|source| {
@@ -374,6 +378,17 @@ mod tests {
         .unwrap();
         assert!(card.starts_with("2 Bauteile verwenden Ersatzkörper"));
         assert!(card.contains("\n    U1 (QFN): Ersatzkörper; KiCad-Modell nicht gefunden unter ${KIPRJMOD}/3dmodels/chip.step"));
+        assert!(card
+            .contains("2 Bauteile wurden weggelassen, weil ihre 3D-Modelle nicht gefunden wurden"));
+        let singular = serde_json::json!({"board_model_sources":{"missing":1}});
+        assert_eq!(
+            dutchman::present::board_model_text_with(&singular, &|source| board_text_in(
+                Locale::De,
+                source
+            ))
+            .unwrap(),
+            "1 Bauteil wurde weggelassen, weil sein 3D-Modell nicht gefunden wurde"
+        );
         assert!(!card.contains("stand-in"));
     }
 

@@ -82,5 +82,13 @@
   "board_models.from_file": {
     "source": "From file",
     "text": "Aus Datei"
+  },
+  "board_models.left_out_one": {
+    "source": "part was left out because its 3D model wasn't found",
+    "text": "Bauteil wurde weggelassen, weil sein 3D-Modell nicht gefunden wurde"
+  },
+  "board_models.left_out_many": {
+    "source": "parts were left out because their 3D models weren't found",
+    "text": "Bauteile wurden weggelassen, weil ihre 3D-Modelle nicht gefunden wurden"
   }
 }

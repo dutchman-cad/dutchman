@@ -5935,36 +5935,44 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let fixture: Value =
             serde_json::from_str(include_str!("../tests/fixtures/board-models.json")).unwrap();
-        let row = Row {
-            input: "/tmp/demo/board.kicad_pcb".into(),
-            output: Some("/tmp/demo/board.solidcraft".into()),
-            status: Status::Converted,
-            progress: None,
-            job: None,
-            size: None,
-            report: Some(
-                serde_json::json!({"ok":true,"input":{"format":"module_board"},"board_model_sources":fixture["model_sources"],"board_missing_models":fixture["missing_models"],"kicad_install_found":false}),
-            ),
-        };
-        let picked = std::rc::Rc::new(std::cell::Cell::new(false));
-        let observed = picked.clone();
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(1000.0, 800.0))
-            .build_ui(move |ui| {
-                theme::install(ui.ctx());
-                let p = *theme::palette(ui);
-                if matches!(
-                    row_ui(ui, &p, 0, &row, &row.view(), true, false, None, 1),
-                    Some(Action::Pick(Pick::Models(Some(0))))
-                ) {
-                    picked.set(true);
-                }
-            });
-        h.run_steps(8);
-        h.get_by_label(&crate::i18n::board_text("Choose a 3D models folder…"))
-            .click_accesskit();
-        h.run_steps(4);
-        assert!(observed.get());
+        for kicad in [0, 3] {
+            let mut row = Row {
+                input: "/tmp/demo/board.kicad_pcb".into(),
+                output: Some("/tmp/demo/board.solidcraft".into()),
+                status: Status::Converted,
+                progress: None,
+                job: None,
+                size: None,
+                report: Some(
+                    serde_json::json!({"ok":true,"input":{"format":"module_board"},"board_model_sources":fixture["model_sources"],"board_missing_models":fixture["missing_models"],"kicad_install_found":false}),
+                ),
+            };
+            row.report.as_mut().unwrap()["board_model_sources"]["kicad"] = serde_json::json!(kicad);
+            let picked = std::rc::Rc::new(std::cell::Cell::new(false));
+            let observed = picked.clone();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1000.0, 800.0))
+                .build_ui(move |ui| {
+                    theme::install(ui.ctx());
+                    let p = *theme::palette(ui);
+                    if matches!(
+                        row_ui(ui, &p, 0, &row, &row.view(), true, false, None, 1),
+                        Some(Action::Pick(Pick::Models(Some(0))))
+                    ) {
+                        picked.set(true);
+                    }
+                });
+            h.run_steps(8);
+            let label = crate::i18n::board_text("Choose a 3D models folder…");
+            if kicad == 0 {
+                h.get_by_label(&label).click_accesskit();
+                h.run_steps(4);
+                assert!(observed.get());
+            } else {
+                assert!(h.query_by_label(&label).is_none());
+                assert!(!observed.get());
+            }
+        }
     }
 
     #[test]
