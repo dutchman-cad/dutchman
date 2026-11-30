@@ -210,6 +210,15 @@ texts! {
     SyncNotifyCannotWatchTitle => "sync_notify.cannot_watch_title",
     /// `{reason}` is the engine's message, in English.
     SyncNotifyCannotWatchBody => "sync_notify.cannot_watch_body" [folder, reason],
+    /// The Sync tray menu's pause item while syncing; it names the next action.
+    SyncTrayPause => "sync_tray.pause",
+    SyncTrayResume => "sync_tray.resume",
+    SyncTrayOpenSync => "sync_tray.open_sync",
+    SyncTrayAddFolder => "sync_tray.add_folder",
+    SyncTrayOpenApp => "sync_tray.open_app",
+    SyncTrayQuit => "sync_tray.quit",
+    /// The tray icon's tooltip, and its title on Linux.
+    SyncTrayTooltip => "sync_tray.tooltip",
     /// Why a Fusion export or design list stopped, by the exporter's reason code.
     FusionExportInvalidJob => "fusion_export.invalid_job",
     FusionExportUnsupportedProtocol => "fusion_export.unsupported_protocol",

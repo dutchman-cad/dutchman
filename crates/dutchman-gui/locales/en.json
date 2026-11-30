@@ -145,5 +145,12 @@
   "sync_notify.changed_title": "Source changed",
   "sync_notify.changed_body": "The source of {name} changed. Auto-update is off, so it was not converted.",
   "sync_notify.cannot_watch_title": "Dutchman Sync cannot watch a folder",
-  "sync_notify.cannot_watch_body": "{folder}: {reason}"
+  "sync_notify.cannot_watch_body": "{folder}: {reason}",
+  "sync_tray.pause": "Pause",
+  "sync_tray.resume": "Resume",
+  "sync_tray.open_sync": "Open Sync",
+  "sync_tray.add_folder": "Add folder…",
+  "sync_tray.open_app": "Open Dutchman",
+  "sync_tray.quit": "Quit Dutchman Sync",
+  "sync_tray.tooltip": "Dutchman Sync"
 }

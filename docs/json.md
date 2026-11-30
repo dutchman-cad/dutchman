@@ -711,7 +711,9 @@ A history using these edge paths stays hidden beside the
 original unless the full comparison succeeds. This also applies when checking is off
 or the original cannot be measured soundly. The original position and shape remain
 visible, and the report explains the unverified check. Other histories keep their
-existing verification behavior.
+existing verification behavior. A failed source evaluation or unusable source-solid volume
+now produces `flattened` with a visible reason, preserving the original geometry. When
+no source body is available, the rebuilt history remains `unverified`.
 
 For FreeCAD fillets and chamfers, `history.features[].reason` reports missing stored input
 edge geometry or a failed replay proof. Resolved edges without proven membership in an
