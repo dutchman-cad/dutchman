@@ -217,9 +217,8 @@ fn body_check(want: &Measured, got: &Measured, source: &Value, written: &Value) 
                             .is_some_and(|(source, written)| written >= source)
                     })
             } else {
-                let cylinder_counts = |counts: &Value| {
-                    counts.get("cylinder").and_then(Value::as_u64).unwrap_or(0)
-                };
+                let cylinder_counts =
+                    |counts: &Value| counts.get("cylinder").and_then(Value::as_u64).unwrap_or(0);
                 let (want, got) = (cylinder_counts(&a), cylinder_counts(&b));
                 let cylinders_within_detail = want == got
                     || (want.max(got) > 0

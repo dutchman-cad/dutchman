@@ -1058,17 +1058,15 @@ impl<'a> Context<'a> {
         self.sheet_rule_of(thickness, None, None)
     }
 
-    /// The name of the sheet rule of `thickness` mm with the given bend radius and K-factor
-    /// (SolidCraft's defaults where `None`), made the first time it is asked for.
     /// A source parameter of `name` as a length in mm, when the source gives it one.
     fn source_length(&self, name: &str) -> Option<f64> {
         let model = self.source?;
         for parameter in &model.ir.model.parameters {
             if parameter.name == name {
                 return match parameter.value.as_ref() {
-                    Some(cadmpeg_ir::features::parameters::ParameterValue::Length(
-                        length,
-                    )) => Some(length.get()),
+                    Some(cadmpeg_ir::features::parameters::ParameterValue::Length(length)) => {
+                        Some(length.get())
+                    }
                     _ => None,
                 };
             }
@@ -1076,6 +1074,8 @@ impl<'a> Context<'a> {
         None
     }
 
+    /// The name of the sheet rule of `thickness` mm with the given bend radius and K-factor
+    /// (SolidCraft's defaults where `None`), made the first time it is asked for.
     fn sheet_rule_of(
         &mut self,
         thickness: f64,
