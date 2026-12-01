@@ -1,13 +1,13 @@
-//! Local requester for Lifeboat job protocol 1. No Onshape requests are made here: Dutchman
-//! writes a job file, reads the status file Lifeboat keeps, and may start the Lifeboat program.
+//! Local requester for CAD Lifeboat job protocol 1. No Onshape requests are made here: Dutchman
+//! writes a job file, reads the status file CAD Lifeboat keeps, and may start the CAD Lifeboat program.
 use crate::fusion_export::{agent, job};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-/// Where to get Lifeboat. Used nowhere else.
+/// Where to get CAD Lifeboat. Used nowhere else.
 pub const LIFEBOAT_DOWNLOAD_URL: &str = "https://github.com/cad-lifeboat/lifeboat/releases/latest";
 
-/// Lifeboat's agent file and job folder, under `~/.cad-export`.
+/// CAD Lifeboat's agent file and job folder, under `~/.cad-export`.
 const AGENT_FILE: &str = "agents/lifeboat-onshape.json";
 const JOBS: &str = "onshape-jobs";
 
@@ -27,7 +27,7 @@ pub fn source(link: &str) -> Result<(String, Option<String>), String> {
     Ok((parsed.document, has_element.then_some(parsed.element)))
 }
 
-/// Whether Lifeboat is open: a fresh agent file (updated under 60 s ago), or an older one
+/// Whether CAD Lifeboat is open: a fresh agent file (updated under 60 s ago), or an older one
 /// whose process still runs.
 pub fn present(cad: &Path) -> bool {
     present_at(cad, agent::now_secs(), &agent::pid_alive_system)
@@ -123,9 +123,11 @@ impl Reason {
 
     fn words(self) -> &'static str {
         match self {
-            Self::InvalidJob => "Lifeboat could not use this link.",
-            Self::UnsupportedProtocol => "This Lifeboat is too old or too new. Update both apps.",
-            Self::OutputUnwritable => "Lifeboat could not save into that folder.",
+            Self::InvalidJob => "CAD Lifeboat could not use this link.",
+            Self::UnsupportedProtocol => {
+                "This CAD Lifeboat is too old or too new. Update both apps."
+            }
+            Self::OutputUnwritable => "CAD Lifeboat could not save into that folder.",
             Self::Error => "The export did not finish.",
             Self::Canceled => "The export was stopped.",
         }
@@ -141,7 +143,7 @@ pub struct Status {
     pub done: u64,
     pub total: Option<u64>,
     /// When a paused export carries on, as a clock time on this computer.
-    /// While paused: when Lifeboat carries on by itself (Unix time).
+    /// While paused: when CAD Lifeboat carries on by itself (Unix time).
     pub resumes: Option<i64>,
     pub saved: Vec<PathBuf>,
 }
@@ -152,22 +154,23 @@ impl Status {
             || v.get("id").and_then(Value::as_str) != Some(id)
         {
             return Err(
-                "Lifeboat returned an unsupported status. Update Lifeboat and try again.".into(),
+                "CAD Lifeboat returned an unsupported status. Update CAD Lifeboat and try again."
+                    .into(),
             );
         }
-        let state = match v.get("state").and_then(Value::as_str) {
-            Some("queued") => State::Queued,
-            Some("running") => State::Running,
-            Some("paused") => State::Paused,
-            Some("done") => State::Done,
-            Some("failed") => State::Failed,
-            Some("canceled") => State::Canceled,
-            _ => {
-                return Err(
-                    "Lifeboat returned an unknown state. Update Lifeboat and try again.".into(),
-                )
-            }
-        };
+        let state =
+            match v.get("state").and_then(Value::as_str) {
+                Some("queued") => State::Queued,
+                Some("running") => State::Running,
+                Some("paused") => State::Paused,
+                Some("done") => State::Done,
+                Some("failed") => State::Failed,
+                Some("canceled") => State::Canceled,
+                _ => return Err(
+                    "CAD Lifeboat returned an unknown state. Update CAD Lifeboat and try again."
+                        .into(),
+                ),
+            };
         let reason = if state == State::Canceled && v.get("reason").is_none_or(Value::is_null) {
             Reason::Canceled
         } else {
@@ -215,14 +218,14 @@ impl Status {
             None => format!("{}", self.done),
         };
         match self.state {
-            State::Queued => "Waiting for Lifeboat to start your export.".into(),
+            State::Queued => "Waiting for CAD Lifeboat to start your export.".into(),
             State::Running => format!("Exporting: {progress} Part Studios done."),
             State::Paused => match self.resumes {
                 Some(at) => format!(
-                    "Onshape asked Lifeboat to slow down. It carries on by itself {}.",
+                    "Onshape asked CAD Lifeboat to slow down. It carries on by itself {}.",
                     wait_words(at, unix_now())
                 ),
-                None => "Onshape asked Lifeboat to slow down. It carries on by itself.".into(),
+                None => "Onshape asked CAD Lifeboat to slow down. It carries on by itself.".into(),
             },
             State::Done => "Done. Your export is saved.".into(),
             State::Failed => {
@@ -277,12 +280,12 @@ pub struct Request {
     pub pending: Option<PathBuf>,
     finished: bool,
     pub launch_failed: bool,
-    /// Starts Lifeboat; `None` runs the real program. Tests set their own.
+    /// Starts CAD Lifeboat; `None` runs the real program. Tests set their own.
     pub starter: Option<fn() -> std::io::Result<()>>,
 }
 
 impl Request {
-    /// A request that keeps Lifeboat's files under `cad` instead of the home folder.
+    /// A request that keeps CAD Lifeboat's files under `cad` instead of the home folder.
     #[cfg(feature = "test-support")]
     pub fn in_folder(cad: PathBuf) -> Self {
         Self {
@@ -295,7 +298,7 @@ impl Request {
         self.id.is_some() && !self.finished
     }
 
-    /// Whether Lifeboat is open, by its agent file.
+    /// Whether CAD Lifeboat is open, by its agent file.
     fn lifeboat_open(&self) -> bool {
         self.cad
             .clone()
@@ -304,13 +307,13 @@ impl Request {
             .is_some_and(present)
     }
 
-    /// Tries to start Lifeboat; a failure shows the download link.
+    /// Tries to start CAD Lifeboat; a failure shows the download link.
     pub fn start_lifeboat(&mut self) {
         let start = self.starter.unwrap_or(start);
         self.launch_failed = start().is_err();
     }
 
-    /// Writes the job, which can wait for Lifeboat, and starts Lifeboat when it is not open.
+    /// Writes the job, which can wait for CAD Lifeboat, and starts CAD Lifeboat when it is not open.
     pub fn begin(&mut self, link: &str, root: &Path) -> Result<(), String> {
         self.submit(link, root)?;
         if !self.lifeboat_open() {
@@ -323,7 +326,7 @@ impl Request {
     }
 
     /// Takes back the job after a failed start, so a retry leaves one job: removes
-    /// `<id>.json` when Lifeboat has not claimed it, else asks to cancel it.
+    /// `<id>.json` when CAD Lifeboat has not claimed it, else asks to cancel it.
     fn withdraw(&mut self) {
         let (Some(cad), Some(id)) = (&self.cad, self.id.take()) else {
             return;
@@ -336,7 +339,7 @@ impl Request {
         }
     }
 
-    /// Whether the job can still be stopped: queued (also while waiting for Lifeboat to open),
+    /// Whether the job can still be stopped: queued (also while waiting for CAD Lifeboat to open),
     /// running or paused.
     pub fn stoppable(&self) -> bool {
         self.active()
@@ -354,7 +357,7 @@ impl Request {
             .cad
             .clone()
             .or_else(agent::cad_export_dir)
-            .ok_or("Set your home folder to use Lifeboat.")?;
+            .ok_or("Set your home folder to use CAD Lifeboat.")?;
         let dir = cad.join(JOBS);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let id = uuid_v4()?;
@@ -448,11 +451,11 @@ impl Request {
 
     pub fn ui(&mut self, ui: &mut eframe::egui::Ui) {
         if self.id.is_some() && self.status.is_none() && !self.lifeboat_open() && !self.finished {
-            ui.label("Waiting for Lifeboat to open.");
+            ui.label("Waiting for CAD Lifeboat to open.");
         }
         if self.launch_failed {
-            ui.label("Lifeboat could not be started. Is it installed?");
-            ui.hyperlink_to("Download Lifeboat", LIFEBOAT_DOWNLOAD_URL);
+            ui.label("CAD Lifeboat could not be started. Is it installed?");
+            ui.hyperlink_to("Download CAD Lifeboat", LIFEBOAT_DOWNLOAD_URL);
         }
         if let Some(status) = &self.status {
             ui.label(status.headline());
@@ -601,7 +604,7 @@ mod tests {
         assert!(r.launch_failed && !r.active() && !r.stoppable());
         let files = std::fs::read_dir(temp.path().join(JOBS)).unwrap().count();
         assert_eq!(files, 0);
-        // A job Lifeboat already claimed is canceled instead.
+        // A job CAD Lifeboat already claimed is canceled instead.
         let mut r = request(temp.path(), LINK);
         r.starter = Some(|| Err(std::io::Error::other("no")));
         write_status(
@@ -623,7 +626,7 @@ mod tests {
         let mut r = request(temp.path(), LINK);
         let id = r.id.clone().unwrap();
         for (state, finished, words) in [
-            ("queued", false, "Waiting for Lifeboat"),
+            ("queued", false, "Waiting for CAD Lifeboat"),
             ("running", false, "Exporting: 3 of 7 Part Studios done."),
             ("paused", false, "carries on by itself"),
             ("done", true, "Done."),

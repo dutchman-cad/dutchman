@@ -9116,9 +9116,9 @@ mod lifeboat {
     use super::*;
 
     pub(super) const LINK: &str = "https://acme.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa/w/bbbbbbbbbbbbbbbbbbbbbbbb/e/cccccccccccccccccccccccc";
-    pub(super) const BUTTON: &str = "Open with Lifeboat (no API key)";
+    pub(super) const BUTTON: &str = "Open with CAD Lifeboat (no API key)";
 
-    /// The panel with no saved keys, on `link`, with Lifeboat's files and the output folder in
+    /// The panel with no saved keys, on `link`, with CAD Lifeboat's files and the output folder in
     /// `home` (a folder of this test, never the real home).
     pub(super) fn window(link: &str, home: &Path) -> Harness<'static, App> {
         let mut h = Harness::builder()
@@ -9173,18 +9173,18 @@ fn onshape_lifeboat_button_needs_a_document_link_and_done_opens_the_bundle() {
 
     let mut h = window(LINK, home.path());
     assert!(!h.get_by_label(BUTTON).accesskit_node().is_disabled());
-    assert!(h.query_by_label("Download Lifeboat").is_none());
+    assert!(h.query_by_label("Download CAD Lifeboat").is_none());
     assert!(h
-        .query_by_label("Lifeboat could not be started. Is it installed?")
+        .query_by_label("CAD Lifeboat could not be started. Is it installed?")
         .is_none());
     h.state_mut().set_onshape_lifeboat_starter(|| Ok(()));
     h.get_by_label(BUTTON).click_accesskit();
     h.run_steps(4);
-    // Lifeboat was started but is not open yet: the job waits and can be stopped.
-    h.get_by_label("Waiting for Lifeboat to open.");
+    // CAD Lifeboat was started but is not open yet: the job waits and can be stopped.
+    h.get_by_label("Waiting for CAD Lifeboat to open.");
     h.get_by_label("Stop");
-    assert!(h.query_by_label("Download Lifeboat").is_none());
-    assert!(h.query_by_label("Open Lifeboat").is_none());
+    assert!(h.query_by_label("Download CAD Lifeboat").is_none());
+    assert!(h.query_by_label("Open CAD Lifeboat").is_none());
     let id = job_id(home.path());
     assert!(home
         .path()
@@ -9198,7 +9198,7 @@ fn onshape_lifeboat_button_needs_a_document_link_and_done_opens_the_bundle() {
     h.run_steps(4);
     h.get_by_label("Exporting: 3 of 7 Part Studios done.");
     h.get_by_label("Stop");
-    assert!(h.query_by_label("Download Lifeboat").is_none());
+    assert!(h.query_by_label("Download CAD Lifeboat").is_none());
     assert!(h.state().inputs_for_test().is_empty());
 
     let bundle = home
@@ -9223,11 +9223,13 @@ fn onshape_lifeboat_failed_start_withdraws_the_job_and_allows_a_retry() {
     // The injected starter fails.
     h.get_by_label(BUTTON).click_accesskit();
     h.run_steps(4);
-    h.get_by_label("Lifeboat could not be started. Is it installed?");
-    h.get_by_label("Download Lifeboat");
+    h.get_by_label("CAD Lifeboat could not be started. Is it installed?");
+    h.get_by_label("Download CAD Lifeboat");
     assert!(!h.get_by_label(BUTTON).accesskit_node().is_disabled());
     assert!(h.query_by_label("Stop").is_none());
-    assert!(h.query_by_label("Waiting for Lifeboat to open.").is_none());
+    assert!(h
+        .query_by_label("Waiting for CAD Lifeboat to open.")
+        .is_none());
     let jobs = home.path().join(".cad-export/onshape-jobs");
     assert_eq!(std::fs::read_dir(&jobs).unwrap().count(), 0);
     // A retry leaves one job file, not two.
@@ -9236,7 +9238,7 @@ fn onshape_lifeboat_failed_start_withdraws_the_job_and_allows_a_retry() {
     assert_eq!(std::fs::read_dir(&jobs).unwrap().count(), 0);
 }
 
-/// `secs` seconds from now as an ISO 8601 UTC time, as Lifeboat writes `paused_until`.
+/// `secs` seconds from now as an ISO 8601 UTC time, as CAD Lifeboat writes `paused_until`.
 #[cfg(feature = "test-support")]
 fn iso_in(secs: i64) -> String {
     let t = std::time::SystemTime::now()
@@ -9332,7 +9334,7 @@ fn onshape_lifeboat_screenshots() {
                     out.join("Frame assembly.onshape-bundle")]}),
                 ),
                 "failed" => Some(
-                    serde_json::json!({"state": "failed", "reason": "error", "message": "Onshape did not accept the sign-in. Open Lifeboat and sign in again.", "progress": {"done": 1, "total": 7}}),
+                    serde_json::json!({"state": "failed", "reason": "error", "message": "Onshape did not accept the sign-in. Open CAD Lifeboat and sign in again.", "progress": {"done": 1, "total": 7}}),
                 ),
                 _ => None,
             };
@@ -9345,20 +9347,22 @@ fn onshape_lifeboat_screenshots() {
                     use egui_kittest::kittest::NodeT;
                     assert!(!h.get_by_label(BUTTON).accesskit_node().is_disabled());
                     assert_eq!(h.query_all_by_label(BUTTON).count(), 1);
-                    assert!(h.query_by_label("Open Lifeboat").is_none());
+                    assert!(h.query_by_label("Open CAD Lifeboat").is_none());
                     assert!(h.query_by_label("Stop").is_none());
-                    assert!(h.query_by_label("Download Lifeboat").is_none());
+                    assert!(h.query_by_label("Download CAD Lifeboat").is_none());
                     assert!(h
-                        .query_by_label("Lifeboat could not be started. Is it installed?")
+                        .query_by_label("CAD Lifeboat could not be started. Is it installed?")
                         .is_none());
                 }
                 "start-failed" => {
                     use egui_kittest::kittest::NodeT;
-                    h.get_by_label("Lifeboat could not be started. Is it installed?");
-                    h.get_by_label("Download Lifeboat");
+                    h.get_by_label("CAD Lifeboat could not be started. Is it installed?");
+                    h.get_by_label("Download CAD Lifeboat");
                     assert!(!h.get_by_label(BUTTON).accesskit_node().is_disabled());
                     assert!(h.query_by_label("Stop").is_none());
-                    assert!(h.query_by_label("Waiting for Lifeboat to open.").is_none());
+                    assert!(h
+                        .query_by_label("Waiting for CAD Lifeboat to open.")
+                        .is_none());
                 }
                 "running" => {
                     h.get_by_label("Exporting: 3 of 7 Part Studios done.");

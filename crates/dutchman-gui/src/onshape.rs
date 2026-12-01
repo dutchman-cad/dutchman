@@ -23,7 +23,7 @@ pub(crate) struct Panel {
     pub(crate) assembly_step: bool,
     pub(crate) locale: crate::i18n::Locale,
     pub(crate) lifeboat: lifeboat::Request,
-    /// The app's output folder, where API fetches save; Lifeboat exports go there too.
+    /// The app's output folder, where API fetches save; CAD Lifeboat exports go there too.
     pub(crate) output_dir: Option<std::path::PathBuf>,
     connected: bool,
     bearer: bool,
@@ -335,7 +335,10 @@ impl Panel {
         ui.separator();
         let ready = can_open && !self.lifeboat.active() && lifeboat::source(&self.link).is_ok();
         if ui
-            .add_enabled(ready, egui::Button::new("Open with Lifeboat (no API key)"))
+            .add_enabled(
+                ready,
+                egui::Button::new("Open with CAD Lifeboat (no API key)"),
+            )
             .clicked()
         {
             // Like an API fetch: save into the output folder when there is one, else ask
@@ -495,7 +498,7 @@ impl Panel {
         self.secret = "x".repeat(48);
     }
 
-    /// Opens the panel without keys on `link`, with Lifeboat's files under `cad`.
+    /// Opens the panel without keys on `link`, with CAD Lifeboat's files under `cad`.
     #[cfg(feature = "test-support")]
     pub(crate) fn preview_lifeboat(&mut self, link: &str, cad: std::path::PathBuf) {
         self.preview(None);
@@ -506,7 +509,7 @@ impl Panel {
         self.lifeboat.starter = Some(|| Err(std::io::Error::other("not started in tests")));
     }
 
-    /// Replaces the function that starts Lifeboat (UI tests only).
+    /// Replaces the function that starts CAD Lifeboat (UI tests only).
     #[cfg(feature = "test-support")]
     pub(crate) fn set_lifeboat_starter(&mut self, starter: fn() -> std::io::Result<()>) {
         self.lifeboat.starter = Some(starter);

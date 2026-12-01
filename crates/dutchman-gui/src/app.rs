@@ -878,7 +878,7 @@ impl App {
             .preview_install(offered, presence, installed, step);
     }
 
-    /// Opens the Onshape panel without keys on `link`, with Lifeboat's files under `cad` (UI
+    /// Opens the Onshape panel without keys on `link`, with CAD Lifeboat's files under `cad` (UI
     /// tests and screenshots only).
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
@@ -886,7 +886,7 @@ impl App {
         self.onshape.preview_lifeboat(link, cad);
     }
 
-    /// Replaces the function that starts Lifeboat (UI tests only).
+    /// Replaces the function that starts CAD Lifeboat (UI tests only).
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn set_onshape_lifeboat_starter(&mut self, starter: fn() -> std::io::Result<()>) {
