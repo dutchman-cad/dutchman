@@ -30,7 +30,7 @@ freecad = ["dutchman-core/freecad"]
 [dependencies]
 log = "0.4"
 dutchman-telemetry = { path = "../dutchman-telemetry" }
-base64 = "0.22"
+base64 = "0.23"
 httpdate = "1"
 ring = "0.17"
 url = "2"

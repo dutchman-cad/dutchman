@@ -971,7 +971,14 @@ fn part_studio_parts_are_one_design_but_moved_parts_stay_placed() {
     let mut model = two_part_studio(0.0);
     part_studio_bodies(&mut model);
     assert!(model.ir.model.occurrences.is_empty());
-    assert_eq!(model.ir.model.product_definitions.len(), 2);
+    // The root definition stays and owns every part's bodies: the document must state one.
+    assert_eq!(model.ir.model.product_definitions.len(), 1);
+    assert!(model.ir.model.product_definitions[0].is_root());
+    assert_eq!(
+        model.ir.model.product_definitions[0].bodies.len(),
+        model.ir.geometry.bodies.len()
+    );
+    assert!(thin::owner(&model.ir).is_ok());
     assert!(crate::local_assembly(&model).unwrap().is_none());
     assert_eq!(model.ir.geometry.bodies[0].name.as_deref(), Some("Part 1"));
 
@@ -2558,4 +2565,52 @@ fn optional_sketch_information_preserves_existing_default_plane_output() {
         super::review::wire(&updated)
     );
     super::review::validate(updated);
+}
+
+/// The fixture with its manifest's `schema` replaced by `schema`.
+fn with_schema(schema: &str) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(FIXTURE)).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..archive.len() {
+        let mut member = archive.by_index(i).unwrap();
+        let name = member.name().unwrap().into_owned();
+        let mut bytes = Vec::new();
+        member.read_to_end(&mut bytes).unwrap();
+        if name == "manifest.json" {
+            let mut manifest: Value = serde_json::from_slice(&bytes).unwrap();
+            manifest["schema"] = json!(schema);
+            bytes = serde_json::to_vec(&manifest).unwrap();
+        }
+        output
+            .start_file(name.as_str(), zip::write::SimpleFileOptions::default())
+            .unwrap();
+        output.write_all(&bytes).unwrap();
+    }
+    output.finish().unwrap().into_inner()
+}
+
+#[test]
+fn the_neutral_bundle_schema_opens_like_the_dutchman_spelling() {
+    let (old, _) = read(&with_schema("dutchman.onshape-bundle/1"));
+    let (neutral, _) = read(&with_schema("onshape-bundle/1"));
+    assert_eq!(old, neutral);
+}
+
+#[test]
+fn an_unknown_bundle_schema_is_still_refused() {
+    for schema in ["onshape-bundle/2", "dutchman.onshape-bundle/2", "other/1"] {
+        let mut report = Report::default();
+        let error = crate::read_bytes(
+            Format::OnshapeBundle,
+            std::path::Path::new("synthetic.onshape-bundle"),
+            &with_schema(schema),
+            &mut report,
+        )
+        .err()
+        .unwrap();
+        assert!(
+            error.to_string().contains("schema is not supported"),
+            "{schema}"
+        );
+    }
 }

@@ -1403,7 +1403,9 @@ Reason codes: `drawing.format.not_decoded`, `drawing.format.content_mismatch`,
 `drawing.view.scale_fitted`, `drawing.view.rotation_dropped`, `drawing.view.up_assumed`,
 `drawing.view.source_whole_model`, `drawing.dimension.unsupported`,
 `drawing.annotation.unsupported`, `drawing.template.not_carried`, `drawing.write.unavailable`,
-`drawing.write.refused`, `drawing.write.no_design`, `drawing.limit`. A `message` is one
+`drawing.write.refused`, `drawing.write.no_design`, `drawing.limit`,
+`drawing.view.written_as_base` (Info: a projection group's view is written as a view of its
+own, not projected from its group's front view). A `message` is one
 line with no path and no sheet or view name; names go in `item`.
 
 `views.by_kind.other` and `model.source` are present for every report; for the formats

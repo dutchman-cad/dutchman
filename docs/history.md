@@ -43,7 +43,9 @@ history, with no flattened-history warning.
   - move face, as SolidCraft's offset face: planar faces cadmpeg resolves in the feature's own
     input topology and moves along their normal, each written as a point inside the face with
     the signed distance. For SolidCraft 0.45 or newer, the selection also names the unique
-    earlier body in the part’s history. Ambiguous body ownership is refused. Circular trims
+    earlier body in the part’s history. When the input state holds several bodies, the body that
+    owns every selected face is the one moved; faces of two bodies, or faces with no recorded
+    owner, are refused. Circular trims
     use interior candidates with clearance from both outer boundaries and holes, accounting
     for the exact curves beyond their sampled chords. Older targets keep the previous
     point-only representation. SolidCraft 0.52 or newer also supports translation and rotation

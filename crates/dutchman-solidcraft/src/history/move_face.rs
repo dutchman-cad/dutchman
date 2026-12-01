@@ -44,6 +44,11 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
         _ => return Err("the motion of its faces is not resolved".to_owned()),
     };
     let selection = definition.get("faces").ok_or("its faces are not given")?;
+    let owner = if ctx.target_version >= crate::SolidCraftVersion::V0_45_0 {
+        owner_body(feature, selection, ctx)?
+    } else {
+        None
+    };
     let points = match selection.get("kind").and_then(Value::as_str) {
         Some("historical") if affine => {
             let value = selection.get("value").unwrap_or(&Value::Null);
@@ -66,28 +71,22 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
     // the pick to its live historical body, never to a body inferred from the point
     // or the feature's final output. Older targets retain their existing encoding.
     let body = if ctx.target_version >= crate::SolidCraftVersion::V0_45_0 {
-        if selection
-            .pointer("/value/state")
-            .and_then(Value::as_str)
-            .and_then(|state| ctx.row("feature_input_topologies", state))
-            .and_then(|state| state.get("bodies"))
-            .and_then(Value::as_array)
-            .is_some_and(|bodies| bodies.len() > 1)
-        {
-            return Err("its offset face input topology holds several bodies without face ownership; this is not supported yet".to_owned());
-        }
-        // Import and historical source IDs can name the same live written body.
-        // Keep those aliases for identity resolution, but count each body once.
-        let live: BTreeSet<_> = ctx
-            .named_bodies
-            .iter()
-            .map(|(_, name)| name)
-            .chain(ctx.generated_bodies.iter().map(|(_, name)| name))
-            .collect();
-        let mut live = live.into_iter();
-        match (live.next(), live.next()) {
+        if owner.is_some() {
+            owner
+        } else {
+            // Import and historical source IDs can name the same live written body.
+            // Keep those aliases for identity resolution, but count each body once.
+            let live: BTreeSet<_> = ctx
+                .named_bodies
+                .iter()
+                .map(|(_, name)| name)
+                .chain(ctx.generated_bodies.iter().map(|(_, name)| name))
+                .collect();
+            let mut live = live.into_iter();
+            match (live.next(), live.next()) {
             (Some(name), None) => Some(name.clone()),
             _ => return Err("its offset face target is not a unique earlier named body; selecting among several input bodies is not supported yet".to_owned()),
+        }
         }
     } else {
         None
@@ -167,6 +166,60 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
             .unwrap_or_else(|| format!("MoveFace{id}"))),
     );
     Ok(Value::Object(out))
+}
+
+/// The written body that owns every selected face, when the input state holds several bodies.
+/// `None` for a state of one body or none. The state's `face_owners` bind each face to one body;
+/// faces of two bodies, an unowned face, or a body that is not one named earlier refuse.
+fn owner_body(feature: &Value, selection: &Value, ctx: &Context) -> Result<Option<String>, String> {
+    let Some(state) = selection
+        .pointer("/value/state")
+        .and_then(Value::as_str)
+        .and_then(|state| ctx.row("feature_input_topologies", state))
+    else {
+        return Ok(None);
+    };
+    let held = state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if held.len() < 2 {
+        return Ok(None);
+    }
+    let faces = selection
+        .pointer("/value/faces")
+        .and_then(Value::as_array)
+        .filter(|faces| !faces.is_empty())
+        .ok_or("its face selection is empty")?;
+    let owners = state
+        .get("face_owners")
+        .and_then(Value::as_array)
+        .filter(|owners| !owners.is_empty())
+        .ok_or("its offset face input topology holds several bodies without face ownership; this is not supported yet")?;
+    let mut owner: Option<&Value> = None;
+    for face in faces {
+        let mut found = owners
+            .iter()
+            .filter(|row| row.get("face") == Some(face))
+            .filter_map(|row| row.get("body"));
+        let (Some(body), None) = (found.next(), found.next()) else {
+            return Err("one of its faces has no single owner body in its input topology; this is not supported yet".to_owned());
+        };
+        if owner.is_some_and(|known| known != body) {
+            return Err("its faces belong to several bodies; moving faces of several bodies is not supported yet".to_owned());
+        }
+        owner = Some(body);
+    }
+    let owner = owner.ok_or("its face selection is empty")?;
+    let chosen = json!({"value": {"bodies": [owner]}});
+    let names = super::modify::slot_bodies(feature, held, &chosen, ctx).ok_or(
+        "its faces' owner body is not one body an earlier feature named; this is not supported yet",
+    )?;
+    match names.as_slice() {
+        [(_, name)] => Ok(Some(name.clone())),
+        _ => Err("its faces' owner body is not one body an earlier feature named; this is not supported yet".to_owned()),
+    }
 }
 
 #[cfg(test)]

@@ -1338,6 +1338,9 @@ submission, status polling and download (longer translations need more polls).
 The STEP is saved beside the bundle and is not converted. A failed optional STEP
 export leaves the bundle conversion available.
 
+Onshape documents can also be opened without API keys through the local CAD Lifeboat app;
+see [Without an API key: CAD Lifeboat](onshape.md#without-an-api-key-cad-lifeboat).
+
 Designs containing only sketches can be converted to SolidCraft with editable sketches
 and parameters even when the source has no sketch timeline rows. Keep sketches and
 editable history enabled. These designs have no bodies; when SolidCraft is available,
