@@ -2323,6 +2323,20 @@ this fetch, when available. It is an attachment rather than a conversion input.
 Onshape fetch errors use `onshape/host-mismatch` when API keys belong to a different
 host from the link. The message names both hosts and `calls` is zero.
 
+When all decode check errors are geometric consistency findings in stored history-body
+nests, Dutchman leaves out only those stored states. Each affected history step gets a
+`Degraded` loss at stage `project`, with the feature identity as `subject` and the total
+number of affected steps in `message` ("N history steps' stored states left out"). These
+notes have no loss code. History checks needing those states are skipped; final-model
+check failures still refuse the design.
+
+When decoded Fusion CADIR contains CAM setups, operations or tools, conversion reports
+`f3d/cam-not-converted`: CAM setups, toolpaths and the design's tool library were not
+converted. The loss detail includes decoded record counts for each kind; these are
+record counts, not proof of complete toolpath decoding. No new JSON fields are added.
+
+Independent source sketch features retained outside a part’s body timeline contribute to assembly history counts. Their output links identify the emitted sketch features; suppressed or unwritten sketches do not gain mapped counts.
+
 A mapped sketch with no drawable points or curves carries a non-null
 `history.features[].reason` beginning `Empty sketch placeholder:`. This stable
 field explains the absence of geometry without claiming the original sketch was
