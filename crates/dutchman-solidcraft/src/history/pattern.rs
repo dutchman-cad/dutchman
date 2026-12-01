@@ -98,6 +98,7 @@ pub(crate) fn map(
                     .and_then(Value::as_str)
                     .is_some_and(|name| features.iter().any(|seed| seed == name))
         });
+    let unnamed_before = ctx.unnamed_bodies;
     if copies_bodies {
         ctx.unnamed_bodies = true;
     }
@@ -160,11 +161,346 @@ pub(crate) fn map(
         "pattern": layout,
     });
     if !bodies.is_empty() {
+        let copies = match copy_names(feature, seeds, &bodies, &layout, unnamed_before, ctx) {
+            Ok(copies) => copies,
+            Err(why) => {
+                if let Some(id) = feature.get("id").and_then(Value::as_str) {
+                    ctx.unnamed_copies.insert(id.to_owned(), why.to_owned());
+                }
+                None
+            }
+        };
         if let Some(fields) = out.as_object_mut() {
             fields.insert("bodies".to_owned(), json!(bodies));
+            if let Some(names) = &copies {
+                fields.insert("body_names".to_owned(), json!(names));
+            }
+        }
+        if copies.is_some() {
+            ctx.unnamed_bodies = unnamed_before;
         }
     }
     Ok(out)
+}
+
+/// How far a copy's stored center may lie from its seed's center turned about the axis,
+/// relative to the seed's distance from the axis (at least 1 mm). The stored centers are the
+/// centers of axis-aligned boxes, which turn with the body only when it is point-symmetric
+/// or the turn is a quarter turn about a coordinate axis; then they agree to rounding
+/// (1e-15 mm on a 6 mm radius in the Fusion file measured). Any other body's box center moves
+/// off the turned one, and the pick is refused rather than matched loosely.
+const COPY_CENTER: f64 = 1e-6;
+
+/// Why a later feature's pick of one copy can't be followed.
+const COPIES_UNMEASURED: &str =
+    "picking one copy of a body pattern is not supported yet when the source stores no complete center for each copy";
+const COPIES_UNMATCHED: &str =
+    "picking one copy of a body pattern is not supported yet when the copies' stored box centers are not the seed's turned about the axis";
+const COPIES_SHARE_CENTRE: &str =
+    "picking one copy of a body pattern is not supported yet when two copies share a center: which one it selects is unknown";
+const COPIES_SEED: &str =
+    "picking one copy of a body pattern is not supported yet when more than one body could be its seed";
+const COPIES_AFTER_UNNAMED: &str =
+    "picking one copy of a body pattern is not supported yet after an earlier feature made bodies the history could not name";
+const COPIES_NAMES: &str =
+    "picking one copy of a body pattern is not supported yet when no free name is left for its copies";
+
+/// Names for the copies of a circular body pattern of one body, when a later feature selects
+/// one of them by the pattern's result identity. Copy `k` of SolidCraft's layout is the seed
+/// turned right-handed about the axis by `(k + 1)` steps; each result body of the source is
+/// matched to its copy by its stored center, and every copy must match exactly one body. The
+/// names are registered as the pattern's generated bodies, so a Combine can select them.
+/// `Ok(None)` leaves SolidCraft to name the copies, as before; `Err` says why a later pick of
+/// a copy can't be followed.
+///
+/// A pattern of two instances is left alone: its one copy is the producer's sole result body,
+/// which a later pick already resolves through the producer's output. When an earlier feature
+/// made bodies the history could not name (`unnamed_before`), SolidCraft may already hold a
+/// name chosen here, and would rename the copy, so the pick is refused.
+fn copy_names(
+    feature: &Value,
+    sources: &[Value],
+    seeds: &[String],
+    layout: &Value,
+    unnamed_before: bool,
+    ctx: &mut Context,
+) -> Result<Option<Vec<String>>, &'static str> {
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let [seed] = seeds else {
+        return Ok(None);
+    };
+    if layout.get("type").and_then(Value::as_str) != Some("circular")
+        || !selected_later(feature, ctx)
+    {
+        return Ok(None);
+    }
+    let Some((origin, axis, count, step)) = circular(layout) else {
+        return Ok(None);
+    };
+    if count < 3 {
+        return Ok(None);
+    }
+    if unnamed_before {
+        return Err(COPIES_AFTER_UNNAMED);
+    }
+    let states: Vec<&Value> = ctx
+        .arena("feature_result_topologies")
+        .iter()
+        .filter(|row| row.get("output_of").and_then(Value::as_str) == Some(id))
+        .collect();
+    let [state] = states.as_slice() else {
+        return Err(COPIES_UNMEASURED);
+    };
+    let locals: Vec<&str> = state
+        .get("members")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|member| member.get("kind").and_then(Value::as_str) == Some("body"))
+        .filter_map(|member| member.get("id").and_then(Value::as_str))
+        .collect();
+    if locals.len() != count - 1 {
+        return Err(COPIES_UNMEASURED);
+    }
+    let centers = centers_by_id(feature).ok_or(COPIES_UNMEASURED)?;
+    let center = |local: &str| centers.iter().find(|(id, _)| id == local).map(|(_, c)| *c);
+    let copies: Vec<[f64; 3]> = locals
+        .iter()
+        .map(|local| center(local))
+        .collect::<Option<_>>()
+        .ok_or(COPIES_UNMEASURED)?;
+    // The seed is the body its generated selection names, when it is one in this state;
+    // otherwise the one other stored body whose turned copies land on the result bodies.
+    let named = seed_local(sources).filter(|local| centers.iter().any(|(id, _)| id == local));
+    let mut found = Vec::new();
+    let mut shared = false;
+    for (candidate, at) in &centers {
+        if locals.contains(&candidate.as_str())
+            || named.is_some_and(|local| local != candidate.as_str())
+        {
+            continue;
+        }
+        match match_copies(*at, &copies, origin, axis, step) {
+            Ok(Some(slots)) => found.push(slots),
+            Ok(None) => {}
+            Err(_) => shared = true,
+        }
+    }
+    let slots = match found.len() {
+        1 => found.pop().ok_or(COPIES_UNMATCHED)?,
+        0 if shared => return Err(COPIES_SHARE_CENTRE),
+        0 => return Err(COPIES_UNMATCHED),
+        _ => return Err(COPIES_SEED),
+    };
+    let mut slots: Vec<(usize, &str)> = slots.into_iter().zip(locals.iter().copied()).collect();
+    // Numbered in copy order, whatever order the source lists its result bodies in.
+    slots.sort_unstable();
+    let mut names = vec![String::new(); count - 1];
+    let mut registered = Vec::with_capacity(count - 1);
+    for (slot, local) in slots {
+        let name = (2..)
+            .take(MAX_SEEDS + count)
+            .map(|n| format!("{seed} ({n})"))
+            .find(|candidate| {
+                !ctx.body_name_taken(candidate) && !names.contains(candidate) && candidate != seed
+            })
+            .ok_or(COPIES_NAMES)?;
+        let entry = names.get_mut(slot).ok_or(COPIES_UNMATCHED)?;
+        entry.clone_from(&name);
+        registered.push(((id.to_owned(), local.to_owned()), name));
+    }
+    ctx.generated_bodies.extend(registered);
+    Ok(Some(names))
+}
+
+/// The axis point, unit axis, instance count and step angle (radians) of a mapped circular
+/// layout, as SolidCraft spaces it: a full turn in `count` steps, else the span in
+/// `count - 1`.
+fn circular(layout: &Value) -> Option<([f64; 3], [f64; 3], usize, f64)> {
+    let point = |value: Option<&Value>| -> Option<[f64; 3]> {
+        let rows = value?.as_array()?;
+        let [x, y, z] = rows.as_slice() else {
+            return None;
+        };
+        Some([x.as_f64()?, y.as_f64()?, z.as_f64()?])
+    };
+    let origin = point(layout.get("origin"))?;
+    let axis = point(layout.get("axis")).and_then(unit)?;
+    let count: usize = layout.get("count")?.as_str()?.parse().ok()?;
+    let degrees: f64 = layout
+        .get("angle")?
+        .as_str()?
+        .strip_suffix(" deg")?
+        .parse()
+        .ok()?;
+    if !(2..=MAX_INSTANCES as usize).contains(&count) || !degrees.is_finite() {
+        return None;
+    }
+    let step = if (degrees - 360.0).abs() <= f64::EPSILON {
+        degrees.to_radians() / count as f64
+    } else {
+        degrees.to_radians() / (count - 1) as f64
+    };
+    Some((origin, axis, count, step))
+}
+
+/// For each copy center, the copy `k` of the seed at `seed` turned by `(k + 1) * step` that
+/// it is. `Ok(None)` when some copy matches no turned seed, so this seed is not the one.
+/// Two turned positions, or two copies, that a center can't tell apart are an error.
+fn match_copies(
+    seed: [f64; 3],
+    copies: &[[f64; 3]],
+    origin: [f64; 3],
+    axis: [f64; 3],
+    step: f64,
+) -> Result<Option<Vec<usize>>, &'static str> {
+    let offset = [
+        seed[0] - origin[0],
+        seed[1] - origin[1],
+        seed[2] - origin[2],
+    ];
+    let along = dot(offset, axis);
+    let radial = [
+        offset[0] - axis[0] * along,
+        offset[1] - axis[1] * along,
+        offset[2] - axis[2] * along,
+    ];
+    let radius = dot(radial, radial).sqrt();
+    let tolerance = COPY_CENTER * radius.max(1.0);
+    let turned = cross(axis, radial);
+    let predicted: Vec<[f64; 3]> = (1..=copies.len())
+        .map(|k| {
+            let (sin, cos) = (step * k as f64).sin_cos();
+            [
+                origin[0] + axis[0] * along + radial[0] * cos + turned[0] * sin,
+                origin[1] + axis[1] * along + radial[1] * cos + turned[1] * sin,
+                origin[2] + axis[2] * along + radial[2] * cos + turned[2] * sin,
+            ]
+        })
+        .collect();
+    let apart = |a: &[f64; 3], b: &[f64; 3]| {
+        let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        dot(d, d).sqrt()
+    };
+    let mut slots = Vec::with_capacity(copies.len());
+    for copy in copies {
+        let near: Vec<usize> = predicted
+            .iter()
+            .enumerate()
+            .filter(|(_, at)| apart(at, copy) <= 2.0 * tolerance)
+            .map(|(slot, _)| slot)
+            .collect();
+        match near.as_slice() {
+            [] => return Ok(None),
+            [slot]
+                if predicted
+                    .get(*slot)
+                    .is_some_and(|at| apart(at, copy) <= tolerance) =>
+            {
+                if slots.contains(slot) {
+                    return Err(COPIES_SHARE_CENTRE);
+                }
+                slots.push(*slot);
+            }
+            [_] => return Ok(None),
+            _ => return Err(COPIES_SHARE_CENTRE),
+        }
+    }
+    Ok(Some(slots))
+}
+
+/// The stored center of each body in the state after `feature`, by its id. `None` when the
+/// source has none, an entry can't be read, or any center rests on incomplete evidence.
+fn centers_by_id(feature: &Value) -> Option<Vec<(String, [f64; 3])>> {
+    let property = |name: &str| {
+        feature
+            .pointer(&format!("/source_properties/{name}"))
+            .and_then(Value::as_str)
+    };
+    if property("body_centers_incomplete")
+        .is_some_and(|ids| ids.split(';').any(|id| !id.trim().is_empty()))
+    {
+        return None;
+    }
+    property("body_centers")?
+        .split(';')
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let (id, point) = entry.split_once(':')?;
+            let point: Vec<f64> = point
+                .split(',')
+                .map(|value| value.trim().parse::<f64>().ok().filter(|v| v.is_finite()))
+                .collect::<Option<_>>()?;
+            Some((id.trim().to_owned(), <[f64; 3]>::try_from(point).ok()?))
+        })
+        .collect()
+}
+
+/// The source body slot of a pattern's one seed, when it selects a generated body.
+fn seed_local(sources: &[Value]) -> Option<&str> {
+    let [source] = sources else {
+        return None;
+    };
+    let selection = source.get("value")?;
+    if selection.get("kind").and_then(Value::as_str) != Some("generated") {
+        return None;
+    }
+    let [body] = selection.pointer("/value/bodies")?.as_array()?.as_slice() else {
+        return None;
+    };
+    body.get("local_id").and_then(Value::as_str)
+}
+
+/// Whether a feature that is not suppressed and comes after `pattern` selects one of its
+/// result bodies by its identity.
+fn selected_later(pattern: &Value, ctx: &Context) -> bool {
+    let Some(producer) = pattern.get("id").and_then(Value::as_str) else {
+        return false;
+    };
+    let ordinal = pattern.get("ordinal").and_then(Value::as_u64);
+    let suppressed = |row: &Value| {
+        let flag = row.get("suppressed");
+        flag.and_then(Value::as_bool)
+            .or_else(|| {
+                flag.and_then(|flag| flag.get("value"))
+                    .and_then(Value::as_bool)
+            })
+            .unwrap_or(false)
+    };
+    fn selects(value: &Value, producer: &str) -> bool {
+        match value {
+            Value::Object(fields) => {
+                (fields.get("kind").and_then(Value::as_str) == Some("generated")
+                    && fields
+                        .get("value")
+                        .and_then(|value| value.get("bodies"))
+                        .and_then(Value::as_array)
+                        .is_some_and(|bodies| {
+                            bodies.iter().any(|body| {
+                                body.get("feature").and_then(Value::as_str) == Some(producer)
+                            })
+                        }))
+                    || fields.values().any(|value| selects(value, producer))
+            }
+            Value::Array(rows) => rows.iter().any(|value| selects(value, producer)),
+            _ => false,
+        }
+    }
+    ctx.arena("features")
+        .iter()
+        .filter(|row| row.get("id").and_then(Value::as_str) != Some(producer) && !suppressed(row))
+        .filter(
+            |row| match (ordinal, row.get("ordinal").and_then(Value::as_u64)) {
+                (Some(pattern), Some(later)) => later > pattern,
+                _ => true,
+            },
+        )
+        .any(|row| {
+            row.get("definition")
+                .is_some_and(|definition| selects(definition, producer))
+        })
 }
 
 /// Each stage adds copies of the whole instance set produced so far. A pattern feature
