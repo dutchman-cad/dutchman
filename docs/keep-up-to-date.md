@@ -175,6 +175,12 @@ A missing or unreadable file reads as no folders. Sync reads the file about once
 folder turned on or off elsewhere takes effect at once. The status window lists every design
 and offers **Update** and **Update all changed**.
 
+Folders are matched by the folder they name, not by how the path is spelled. A path that goes
+through a symbolic link, such as `/tmp/demo/Converted` on a Mac where `/tmp` points to
+`/private/tmp`, is the same folder as the resolved path the folder dialog returns, so the app's
+switch and Sync always agree. Sync stores the resolved path; a state file written earlier with
+another spelling still matches and keeps its settings.
+
 ## The SolidCraft plugin (once SolidCraft linked imports exist)
 
 When SolidCraft can link an imported design to its source file

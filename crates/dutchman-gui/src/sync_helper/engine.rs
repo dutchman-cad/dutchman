@@ -81,7 +81,7 @@ impl Observer for Forward<'_> {
         sync_state::read()
             .folders
             .iter()
-            .find(|f| f.output == self.folder)
+            .find(|f| sync_state::same_folder(&f.output, self.folder))
             .is_some_and(|f| {
                 f.designs
                     .iter()
