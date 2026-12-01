@@ -414,11 +414,11 @@ pub fn chosen_cli(chosen: &Path) -> Result<PathBuf, String> {
 pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 
 /// The newest minor known at build time. Patch releases need no constant update.
-pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 52];
+pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 53];
 
 /// The oldest SolidCraft release published in the 14 days before the tag, never below
 /// OLDEST_SOLIDCRAFT. Update alongside NEWEST_SOLIDCRAFT and the CI roundtrip pins at release time.
-pub const WINDOW_OLDEST: [u64; 3] = [0, 43, 0];
+pub const WINDOW_OLDEST: [u64; 3] = [0, 44, 0];
 
 /// Writer capabilities whose output depends on the target release.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2158,6 +2158,17 @@ fn evaluate(
     parse(&value).map(Evaluation::Done)
 }
 
+// SolidCraft 0.53 requires command scripts to have a .json extension.
+// Native designs retain their existing extension, including zip containers.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn evaluator_extension(design: &[u8]) -> &'static str {
+    if design.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'[') {
+        "json"
+    } else {
+        "solidcraft"
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn evaluate_json(
     cli: &Path,
@@ -2166,7 +2177,8 @@ pub(crate) fn evaluate_json(
     name: &str,
     design: &[u8],
 ) -> Result<Value, String> {
-    let input = dir.join(format!("{name}.solidcraft"));
+    let extension = evaluator_extension(design);
+    let input = dir.join(format!("{name}.{extension}"));
     let output = dir.join(format!("{name}.json"));
     std::fs::write(&input, design).map_err(|err| format!("cannot stage the design: {err}"))?;
     // Like every other run of the CLI, retry while the system says it is busy being written.
@@ -4108,6 +4120,32 @@ mod cli_tests {
     }
 
     #[test]
+    fn base_imports_need_a_volume_even_when_their_faces_and_area_are_measured() {
+        // Synthetic imported box: face and area measurements survive an open import,
+        // but cannot establish that it still bounds the source solid.
+        let imported = |volume: Value, closed: bool| {
+            format!(
+                "echo '{}'",
+                serde_json::json!({
+                    "bodies": [{"volume_mm3": volume, "closed": closed,
+                        "faces": 6, "area_mm2": 600.0,
+                        "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
+                    "timeline": [{"name": "Base Feature", "type": "import", "error": null}]
+                })
+            )
+        };
+        let solid = imported(serde_json::json!(1000.0), true);
+        assert_eq!(run(&solid, DEFAULT_TIMEOUT), Outcome::Matches);
+        let open = imported(Value::Null, false);
+        for history in [&open, &solid] {
+            assert!(matches!(
+                run(&by_design(&open, history), DEFAULT_TIMEOUT),
+                Outcome::Differs(why) if why.contains("keeping the original geometry")
+            ));
+        }
+    }
+
+    #[test]
     fn no_source_solid_keeps_the_rebuild_explicitly_unverified() {
         assert!(matches!(
             super::unavailable_source(Expected::default(), "no measurement".to_owned()),
@@ -4736,6 +4774,31 @@ mod version_tests {
     }
 
     #[test]
+    fn target_053_keeps_052_writer_capabilities() {
+        let target: SolidCraftVersion = "0.53.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.52.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!target_loses_history(target));
+    }
+
+    #[test]
     fn minor_status_preserves_patch_sensitive_writer_rules() {
         for (found, status) in [
             ("0.27.0", "current"),
@@ -4763,7 +4826,9 @@ mod version_tests {
             ("0.51.9", "current"),
             ("0.52.0", "current"),
             ("0.52.9", "current"),
-            ("0.53.0", "newer"),
+            ("0.53.0", "current"),
+            ("0.53.9", "current"),
+            ("0.54.0", "newer"),
             ("0.17.99", "too_old"),
         ] {
             assert_eq!(

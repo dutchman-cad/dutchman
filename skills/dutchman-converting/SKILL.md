@@ -529,9 +529,9 @@ A bend without its mapped attached plate remains blocked.
 - `solidcraft_version: "0.25.1"` (CLI `--solidcraft-version 0.25.1` on `convert`,
   `convert-all`, or `watch`) chooses the target release. It must be x.y.z and at least
   0.18.2. The default is the found CLI's version capped at newest known, else the newest known at build time
-  (currently 0.52), even with CLI `--no-verify` or MCP `verify: false`.
+  (currently 0.53), even with CLI `--no-verify` or MCP `verify: false`.
   Dutchman targets the current SolidCraft with a rolling 14-day window (currently
-  0.43–0.52); older targets get simplified features with a named reason.
+  0.43–0.53); older targets get simplified features with a named reason.
 - `preset: "fast"` when the user wants only the shape. `history: false` (also
   `import_only: true`) removes history while keeping the preset's reference sketches and
   joints. Leave `verify` at its default.
@@ -814,6 +814,7 @@ history statuses, counts and report fields are unchanged.
 
 Constant-radius fillets and equal-setback chamfers map when the feature's own input edge
 geometry proves which edge each one acts on in SolidCraft's replay before the blend.
+A Fusion chord-length fillet maps on the same terms, as SolidCraft's chord fillet.
 Picks on several bodies become one independent blend per body with numbered source names;
 the report still has one mapped feature outcome for the source feature.
 Unused FreeCAD binders and datum helpers are `not_needed`, with the Info note

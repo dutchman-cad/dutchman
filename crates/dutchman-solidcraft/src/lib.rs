@@ -472,7 +472,13 @@ impl SolidCraftWriter {
             return self.convertible(&flat);
         }
         match &model.assembly {
-            Some(assembly) if any_part(assembly) || assembly.placements.is_empty() => Ok(()),
+            Some(assembly)
+                if any_part(assembly)
+                    || assembly.placements.is_empty()
+                    || geometry_free_assembly(model) =>
+            {
+                Ok(())
+            }
             Some(_) => {
                 Err("none of the assembly's parts has geometry SolidCraft can import".to_owned())
             }
@@ -1723,6 +1729,7 @@ fn no_decoded_history(features: &[FeatureOutcome]) -> Option<String> {
 /// as a design of parameters alone.
 fn parameters_only(model: &Model) -> bool {
     model.assembly.is_none()
+        && model.ir.model.sketches.is_empty()
         && !model.ir.model.parameters.is_empty()
         && model.ir.model.features.is_empty()
         && matches!(step::restatable(model), Err(Error::NoGeometry(_)))
@@ -1736,18 +1743,16 @@ fn sketches_only(model: &Model) -> bool {
         && model.ir.geometry.bodies.is_empty()
         && model.ir.geometry.faces.is_empty()
         && !model.ir.model.sketches.is_empty()
-        && model.ir.model.features.iter().any(|feature| {
-            feature.suppressed != Some(true)
-                && matches!(
-                    feature.evaluation.definition().operation(),
-                    FeatureOperation::Sketch { .. }
-                )
-        })
         && model.ir.model.features.iter().all(|feature| {
             feature.suppressed == Some(true)
                 || matches!(
                     feature.evaluation.definition().operation(),
-                    FeatureOperation::Sketch { .. } | FeatureOperation::TreeNode { .. }
+                    FeatureOperation::Sketch { .. }
+                        | FeatureOperation::TreeNode { .. }
+                        | FeatureOperation::DatumPrincipalPlane { .. }
+                        | FeatureOperation::DatumPlane { .. }
+                        | FeatureOperation::DatumOffsetPlane { .. }
+                        | FeatureOperation::Native { .. }
                 )
         })
 }
@@ -1758,6 +1763,17 @@ fn any_part(assembly: &dutchman_core::Assembly) -> bool {
         Some(sub) => any_part(sub),
         None => step::restatable(part).is_ok(),
     })
+}
+
+/// A placement-only design may deliberately retain unavailable linked components.
+fn geometry_free_assembly(model: &Model) -> bool {
+    model.ir.geometry.bodies.is_empty()
+        && model.assembly.as_ref().is_some_and(|assembly| {
+            assembly.parts.iter().all(|part| {
+                part.ir.geometry.bodies.is_empty()
+                    && (part.assembly.is_none() || geometry_free_assembly(part))
+            })
+        })
 }
 
 /// What the report says when an assembly is written as one part by [`flattened_assembly`].
@@ -2047,11 +2063,12 @@ impl Writer for SolidCraftWriter {
             }
             let mapping = history::map_with_sketches(model, report, self.resolved_version(), true);
             let history = mapping.result.map_err(Error::Encode)?;
-            if let Some(reason) = &history.stop {
-                return Err(Error::Encode(format!(
-                    "cannot write the sketch-only design: {reason}"
-                )));
-            }
+            report.push(
+                Severity::Info,
+                GEOMETRY,
+                "the design contains sketches and no bodies",
+            );
+            report.push(Severity::Info, HISTORY, self.history_summary(&history));
             let bytes = self.history_design_report(
                 model,
                 &history,
@@ -2061,8 +2078,22 @@ impl Writer for SolidCraftWriter {
                 report,
             )?;
             report.set_outcome(Outcome {
-                mode: Mode::History,
-                check: self.check_sketches(&bytes, final_evaluator.as_ref()),
+                mode: if history.stop.is_some() {
+                    Mode::PartialHistory
+                } else {
+                    Mode::History
+                },
+                check: match &history.stop {
+                    Some(reason) => {
+                        let replay = match self.check_sketches(&bytes, final_evaluator.as_ref()) {
+                            Check::Verified => "sketches replayed without errors or bodies".to_owned(),
+                            Check::Partial(why) | Check::Differs(why) | Check::Unverified(why)
+                            | Check::Flattened(why) | Check::NotApplicable(why) => why,
+                        };
+                        Check::Partial(format!("sketches retained; source history not supported yet: {reason}; {replay}"))
+                    },
+                    None => self.check_sketches(&bytes, final_evaluator.as_ref()),
+                },
                 features: mapping.features,
             });
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;

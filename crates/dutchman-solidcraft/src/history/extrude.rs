@@ -22,6 +22,10 @@ pub(crate) fn map(
     ctx: &mut Context,
     preceding: &[Value],
 ) -> Result<Value, String> {
+    let surface = definition.get("solid").and_then(Value::as_bool) == Some(false);
+    if surface && ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
+        return Err("sheet extrudes require SolidCraft 0.52 or newer; choose a newer target to keep this feature editable".to_owned());
+    }
     let thin = super::thin::map(feature, definition, ctx)?;
     let reference = definition.get("profile").map(super::profile::planar);
     let face_profile = reference
@@ -75,9 +79,15 @@ pub(crate) fn map(
             None,
         )?
     } else {
-        profile(reference, ctx)?
+        profile(reference, ctx).map_err(|why| {
+            if surface {
+                format!("sheet extrude profile is not supported yet: {why}")
+            } else {
+                why
+            }
+        })?
     };
-    let profile_sketch = if face_profile || thin.is_some() {
+    let profile_sketch = if surface || face_profile || thin.is_some() {
         None
     } else {
         super::profile::whole_region_sketch(feature, &sketch_id, ctx, preceding)
@@ -302,8 +312,11 @@ pub(crate) fn map(
                 .to_owned(),
         );
     }
-    if definition.get("solid").and_then(Value::as_bool) == Some(false) {
-        return Err("sheet extrudes are not mapped yet".to_owned());
+    if surface && (thin.is_some() || extent.contains_key("taper") || face_profile) {
+        return Err(
+            "sheet extrudes with thin walls, draft, or a body-face profile are not supported yet"
+                .to_owned(),
+        );
     }
     let operation = match operation(definition.get("op"))? {
         // A join before any feature built a body has nothing to join: it makes the first body,
@@ -319,8 +332,11 @@ pub(crate) fn map(
     }
     let end = end_of_sweep(definition, &extent, &sketch, start_height, forward)
         .filter(|_| !slanted_start);
+    if surface && operation != "new_body" {
+        return Err("sheet extrude boolean operations are not supported yet".to_owned());
+    }
     let body_names = body_names(feature, ctx, operation);
-    if !face_profile && thin.is_none() {
+    if !surface && !face_profile && thin.is_none() {
         let proven = match (operation, end) {
             ("new_body", Some(end)) if ctx.sole_builder => {
                 match super::cap::check(reference, ctx, &end) {
@@ -341,13 +357,49 @@ pub(crate) fn map(
     let mut out = json!({
         "id": id,
         "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Extrude{id}")),
-        "type": "extrude",
+        "type": if surface { "surface_extrude" } else { "extrude" },
         "suppressed": false,
         "sketch": sketch_feature,
         "profiles": profiles,
         "extent": extent,
         "operation": operation,
     });
+    if surface {
+        if let Some(fields) = out.as_object_mut() {
+            fields.remove("operation");
+        }
+    }
+    if surface
+        && (reference
+            .and_then(|r| r.get("kind"))
+            .and_then(Value::as_str)
+            == Some("sketch")
+            || super::profile::profile_count(ctx, &sketch_id) == 0)
+    {
+        if reference
+            .and_then(|r| r.get("kind"))
+            .and_then(Value::as_str)
+            != Some("sketch")
+        {
+            return Err("sheet extrudes of selected open curves are not supported yet; the decoded profile must identify the whole sketch".to_owned());
+        }
+        let curves: Vec<String> = ctx
+            .arena("sketch_entities")
+            .iter()
+            .filter(|row| row.get("sketch").and_then(Value::as_str) == Some(sketch_id.as_str()))
+            .filter(|row| row.get("construction").and_then(Value::as_bool) != Some(true))
+            .filter_map(|row| row.get("id").and_then(Value::as_str))
+            .filter_map(|id| sketch.curve(id))
+            .flat_map(|curve| curve.ids())
+            .collect();
+        if curves.is_empty() {
+            return Err("sheet extrude has no decoded drawable profile curves; reading its source curves is not supported yet".to_owned());
+        }
+        if let Some(fields) = out.as_object_mut() {
+            fields.remove("profiles");
+            fields.insert("curves".to_owned(), json!(curves));
+        }
+    }
     if reduced {
         if let Some(fields) = out.as_object_mut() {
             fields.insert(SHAPE_RESULT.to_owned(), Value::Bool(true));

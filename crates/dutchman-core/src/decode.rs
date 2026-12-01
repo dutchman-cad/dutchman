@@ -529,16 +529,11 @@ fn decode_unguarded(
     {
         return Err(error);
     }
-    if let Some(error) = linked_components_error(format, &ir, &decode_report.losses)
-        .filter(|_| !drawings && !decode_report.geometry_transferred())
-    {
-        return Err(error);
-    }
-    // An assembly's geometry is in its parts' files, read afterwards.
+    // Assemblies may carry only placements; their geometry lives in linked designs.
     if !drawings
         && !decode_report.geometry_transferred()
         && !format.is_assembly()
-        && !(format == Format::FreeCadDocument && !ir.model.occurrences.is_empty())
+        && !has_assembly_content(&ir, &decode_report.losses)
     {
         if format == Format::Step && step_holds_no_shapes(bytes) {
             return Err(Error::EmptyExport(EMPTY_STEP_MESSAGE.to_owned()));
@@ -808,24 +803,21 @@ fn undecoded_mesh_only_error(
 /// cadmpeg's loss for a Fusion design whose components live in other files.
 const COMPONENTS_EXTERNAL: (&str, &str) = ("f3d", "assembly.components-external");
 
-/// Name a single Fusion .f3d whose bodies are all in linked components that are not inside the
-/// file. The .f3z archive carries them.
-fn linked_components_error(
-    format: Format,
+/// A decoder can identify linked components even when their designs are unavailable.
+fn has_assembly_content(
     ir: &cadmpeg_ir::CadIr,
     losses: &[cadmpeg_ir::report::loss::LossNote],
-) -> Option<Error> {
-    if format != Format::FusionArchive || !ir.geometry.bodies.is_empty() {
-        return None;
-    }
+) -> bool {
     let (namespace, code) = COMPONENTS_EXTERNAL;
-    losses
-        .iter()
-        .any(|note| note.code.namespace() == namespace && note.code.local_code() == code)
-        .then(|| Error::Assembly(LINKED_COMPONENTS_MESSAGE.to_owned()))
+    let has_loss = |code: &str| {
+        losses
+            .iter()
+            .any(|note| note.code.namespace() == namespace && note.code.local_code() == code)
+    };
+    // Missing local body ownership is a decoder gap, not an external-only assembly.
+    has_loss(code)
+        || (!ir.model.occurrences.is_empty() && !has_loss("assembly.local-occurrence-unplaced"))
 }
-
-const LINKED_COMPONENTS_MESSAGE: &str = "this Fusion design links its components from other files, and they aren't inside this .f3d. Export it from Fusion as .f3z (File > Export > Fusion Archive), which carries the linked components";
 
 /// Visit independent F3Z members through cadmpeg's bounded session API. Models are released
 /// after the callback; the caller may retain the first matching member. This is local only.
@@ -1712,30 +1704,48 @@ mod tests {
     }
 
     #[test]
-    fn linked_components_only_fusion_design_is_named() {
+    fn external_components_without_brep_pass_the_decode_gate() {
         let mut model = cube();
+        model.ir.geometry.bodies.clear();
+        assert!(!has_assembly_content(&model.ir, &[]));
         let losses = vec![mesh_only_untransferred(
             "f3d",
             "assembly.components-external",
         )];
-        // A design with B-rep bodies keeps its conversion.
-        assert!(linked_components_error(Format::FusionArchive, &model.ir, &losses).is_none());
-        model.ir.geometry.bodies.clear();
-        let error = linked_components_error(Format::FusionArchive, &model.ir, &losses).unwrap();
-        assert_eq!(error.kind(), "assembly");
-        assert_eq!(error.stage(), Stage::Input);
-        assert_eq!(error.upstream(), None);
-        assert!(error
-            .to_string()
-            .starts_with("cannot read this design: this Fusion design links its components"));
-        assert!(error.to_string().contains("Export it from Fusion as .f3z"));
-        // An archive already is the .f3z, and other losses keep the generic message.
-        assert!(linked_components_error(Format::FusionMultiDocument, &model.ir, &losses).is_none());
+        assert!(has_assembly_content(&model.ir, &losses));
         let other = vec![mesh_only_untransferred(
             "f3d",
             "design.mesh-only-untransferred",
         )];
-        assert!(linked_components_error(Format::FusionArchive, &model.ir, &other).is_none());
+        assert!(!has_assembly_content(&model.ir, &other));
+    }
+
+    #[test]
+    fn missing_local_body_ownership_keeps_the_geometry_refusal() {
+        let model = cube();
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        wire["model"]["product_definitions"] = serde_json::json!([
+            {"id":"f3d:model:component#empty", "kind":"part", "bodies":[], "bom_properties":{}, "sketches":[]}
+        ]);
+        wire["model"]["occurrences"] = serde_json::json!([{
+            "id":"f3d:model:occurrence#empty",
+            "prototype":{"kind":"local", "definition":"f3d:model:component#empty"},
+            "parent":{"kind":"root"}, "ordinal":0,
+            "transform":[[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0]],
+            "scale":[1.0,1.0,1.0]
+        }]);
+        let ir = crate::test_products::read(&wire);
+        assert!(has_assembly_content(&ir, &[]));
+        let mut losses = vec![mesh_only_untransferred(
+            "f3d",
+            "assembly.local-occurrence-unplaced",
+        )];
+        assert!(!has_assembly_content(&ir, &losses));
+        losses.push(mesh_only_untransferred(
+            "f3d",
+            "assembly.components-external",
+        ));
+        assert!(has_assembly_content(&ir, &losses));
     }
 
     #[test]

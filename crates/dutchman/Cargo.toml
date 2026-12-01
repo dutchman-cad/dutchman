@@ -46,6 +46,7 @@ dutchman-serve = { path = "../dutchman-serve" }
 dutchman-core = { workspace = true, features = ["formats"] }
 dutchman-dxf.workspace = true
 dutchman-freecad.workspace = true
+dutchman-solidworks.workspace = true
 dutchman-pilot = { workspace = true, optional = true }
 dutchman-solidcraft = { workspace = true, features = ["onshape"] }
 getrandom.workspace = true
