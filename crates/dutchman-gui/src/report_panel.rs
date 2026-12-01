@@ -283,6 +283,21 @@ mod tests {
     }
 
     #[test]
+    fn an_incomplete_file_names_its_reason_not_unknown() {
+        let policy = ReportPolicy::bundled();
+        let mut report = serde_json::json!({"ok": false, "missing_linked_components":
+            {"count": 42, "message": "42 linked components aren't in this file."}});
+        dutchman::json::ensure_reason(&mut report);
+        let facts = MessageFacts {
+            code: dutchman::present::error_code(&report),
+            ..facts("0123456789abcdef")
+        };
+        let text = dm_message(policy, &facts, false, None);
+        assert!(text.contains("Error: missing_linked_components."), "{text}");
+        assert!(!text.contains("Error: unknown"), "{text}");
+    }
+
+    #[test]
     fn a_converted_file_says_so_and_leaves_a_line_for_the_problem() {
         let policy = ReportPolicy::bundled();
         let text = dm_message(policy, &facts("0123456789abcdef"), true, Some("run.jsonl"));

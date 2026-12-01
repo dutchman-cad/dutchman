@@ -563,6 +563,7 @@ pub fn ensure_reason(report: &mut Value) {
         return;
     }
     let unplaced = unplaced_message(report);
+    let missing = missing_links_message(report);
     let Some(fields) = report.as_object_mut() else {
         return;
     };
@@ -572,6 +573,20 @@ pub fn ensure_reason(report: &mut Value) {
             .is_none_or(|s| s.trim().is_empty())
     };
     if !fields.contains_key("error") {
+        if let Some(why) = missing {
+            // Linked components absent from the file are the cause; its sentence already
+            // carries the count and what to do.
+            let message = match unplaced {
+                Some(unplaced) => format!("{why} {unplaced}"),
+                None => why,
+            };
+            fields.insert(
+                "reason".into(),
+                json!({"stage": "project", "kind": "incomplete",
+                       "code": "missing_linked_components", "message": message}),
+            );
+            return;
+        }
         if let Some(mut message) = unplaced {
             let count = |key: &str| {
                 fields
