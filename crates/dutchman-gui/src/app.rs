@@ -923,6 +923,7 @@ impl App {
     /// it becomes an input and the conversion starts unless one is already running. The
     /// manifest reader will replace the body of this function.
     pub fn convert_export_folder(&mut self, dir: PathBuf, ctx: &egui::Context) {
+        self.options.telemetry_fusion_inputs.push(dir.clone());
         self.add_inputs([dir]);
         if self.running() {
             self.notice = Some(
@@ -3645,6 +3646,7 @@ impl App {
                 dutchman::OutputFormat::Freecad => "FreeCAD macro (experimental)",
                 dutchman::OutputFormat::Fcstd => "FreeCAD document (experimental)",
                 dutchman::OutputFormat::Dxf => "DXF (convert command only)",
+                dutchman::OutputFormat::Solidworks => "SolidWorks macro (not supported yet)",
             })
             .show_ui(ui, |ui| {
                 ui.selectable_value(

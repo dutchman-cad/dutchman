@@ -28,7 +28,9 @@ pilot = ["dep:dutchman-pilot"]
 freecad = ["dutchman-core/freecad"]
 
 [dependencies]
-base64 = "0.22"
+log = "0.4"
+dutchman-telemetry = { path = "../dutchman-telemetry" }
+base64 = "0.23"
 httpdate = "1"
 ring = "0.17"
 url = "2"
@@ -44,6 +46,7 @@ dutchman-serve = { path = "../dutchman-serve" }
 dutchman-core = { workspace = true, features = ["formats"] }
 dutchman-dxf.workspace = true
 dutchman-freecad.workspace = true
+dutchman-solidworks.workspace = true
 dutchman-pilot = { workspace = true, optional = true }
 dutchman-solidcraft = { workspace = true, features = ["onshape"] }
 getrandom.workspace = true

@@ -33,6 +33,11 @@ Onshape installation is used by this reader.
 dutchman convert bracket.onshape-bundle bracket.sc
 ```
 
+The [SolidCraft plugin](solidcraft-plugin.md) opens the same bundle with **File > Open**, with
+the same reader and the same report. It stays offline too: the plugin asks for no network
+access, and making a bundle (`dutchman onshape fetch` or the app) still happens outside
+SolidCraft.
+
 The ZIP follows `dutchman.onshape-bundle/1`: `manifest.json`,
 `partstudios/<eid>/features.json`, `bodydetails/index.json` and the required
 `bodydetails/<i>.json` responses, plus `export.step` when the Part Studio has bodies.
@@ -46,7 +51,7 @@ name its root with `root_element`; conversion starts with that studio.
 A Part Studio with several parts converts as one design holding every part as a
 body, with one shared history, as in Onshape. Its STEP export lists each part as a
 product of its own; when every part sits once in the Part Studio's own frame, those
-products are not written as an assembly. Each part keeps its name and color when
+products are not written as an assembly: the design's root product holds every part's bodies. Each part keeps its name and color when
 the bundle proves which feature made it: exactly one named part appears across that
 feature, and exactly one body in the STEP export has that name. Otherwise SolidCraft
 names the part, its color is left out, and the conversion says how many parts were

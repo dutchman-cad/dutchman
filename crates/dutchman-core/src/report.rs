@@ -1143,6 +1143,14 @@ impl Report {
         self.missing_links.as_ref().map(|(_, why)| why.as_str())
     }
 
+    /// How many linked or inserted components the file places but doesn't contain, with the
+    /// sentence saying so, when some are missing.
+    pub fn missing_links(&self) -> Option<(u64, &str)> {
+        self.missing_links
+            .as_ref()
+            .map(|(count, why)| (*count, why.as_str()))
+    }
+
     /// What the writer made of the design, when it said.
     pub fn outcome(&self) -> Option<&Outcome> {
         self.outcome.as_ref()

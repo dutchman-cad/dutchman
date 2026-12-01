@@ -116,7 +116,8 @@ fn loss(report: &mut Report, subject: &str, reason: &str, has_step: bool, code: 
 /// A Part Studio is one design: its parts share one feature list and one frame. Its STEP
 /// export still states each part as a root product of its own, which would convert as an
 /// assembly whose parts hold none of that history. Parts that are each placed once, at the
-/// identity, become the design's own bodies, unless anything else names those placements.
+/// identity, become the design's own bodies, held by the root definition, unless anything
+/// else names those placements.
 fn part_studio_bodies(model: &mut Model) {
     use cadmpeg_ir::products::Storage;
     let rows = &model.ir.model;
@@ -175,23 +176,20 @@ fn part_studio_bodies(model: &mut Model) {
         .iter()
         .any(|occurrence| named(occurrence.id.as_str()) != 2)
         || named(root.id.as_str()) != 1
+        || placed.iter().any(|id| named(id) != 2)
     {
         return;
     }
+    // The decode's root file is the design's one product: it takes over every part's bodies,
+    // sketches and tessellations, so the document keeps the root definition it must state
+    // and the design stays one product scope. The STEP export names each part on its
+    // product. A body that is its product's only body and has no name of its own takes the
+    // part's name, which the written body keeps.
     let root_id = root.id.clone();
-    model.ir.model.occurrences.clear();
-    model
-        .ir
-        .model
-        .product_definitions
-        .retain(|definition| definition.id != root_id);
-    // The STEP export names each part on its product. A body that is its product's only
-    // body and has no name of its own takes the part's name, which the written body keeps.
-    let names: std::collections::BTreeMap<String, String> = model
-        .ir
-        .model
+    let names: std::collections::BTreeMap<String, String> = rows
         .product_definitions
         .iter()
+        .filter(|definition| definition.id != root_id)
         .filter_map(|definition| {
             let [body] = definition.bodies.as_slice() else {
                 return None;
@@ -204,6 +202,32 @@ fn part_studio_bodies(model: &mut Model) {
             Some((body.as_str().to_owned(), name.clone()))
         })
         .collect();
+    let mut bodies = Vec::new();
+    let mut sketches = Vec::new();
+    let mut tessellations = Vec::new();
+    for definition in model
+        .ir
+        .model
+        .product_definitions
+        .iter()
+        .filter(|definition| definition.id != root_id)
+    {
+        bodies.extend(definition.bodies.iter().cloned());
+        sketches.extend(definition.sketches.iter().cloned());
+        tessellations.extend(definition.tessellations.iter().cloned());
+    }
+    model.ir.model.occurrences.clear();
+    model
+        .ir
+        .model
+        .product_definitions
+        .retain(|definition| definition.id == root_id);
+    if let Some(root) = model.ir.model.product_definitions.first_mut() {
+        root.occurrences.clear();
+        root.bodies.extend(bodies);
+        root.sketches.extend(sketches);
+        root.tessellations.extend(tessellations);
+    }
     for body in &mut model.ir.geometry.bodies {
         if body.name.as_ref().is_none_or(|name| name.trim().is_empty()) {
             if let Some(name) = names.get(body.id.as_str()) {

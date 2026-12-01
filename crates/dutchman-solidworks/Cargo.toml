@@ -1,0 +1,20 @@
+[package]
+name = "dutchman-solidworks"
+description = "SolidWorks macro writer for Dutchman"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+dutchman-core.workspace = true
+dutchman-solidcraft = { workspace = true, features = ["onshape"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+cadmpeg-ir = { workspace = true, features = ["examples"] }
+
+[lints]
+workspace = true

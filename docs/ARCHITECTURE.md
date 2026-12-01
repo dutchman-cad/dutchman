@@ -210,7 +210,7 @@ format provides the 0.18.2 compatibility floor. This stays `solidcraft/23` for 0
 targets too: its format 45 additions (nested Browser groups, point cloud properties and
 filters, and print faces) are not used by Dutchman. Feature mapping also respects the writer's
 target SolidCraft release: the found CLI's version capped at newest known, even with verification off, else
-`NEWEST_SOLIDCRAFT` (currently 0.52), unless an explicit target is supplied.
+`NEWEST_SOLIDCRAFT` (currently 0.53), unless an explicit target is supplied.
 `WINDOW_OLDEST` (currently 0.43.0) marks the oldest release in the rolling 14-day window;
 older targets down to the floor remain accepted with the existing feature gates. The
 CLI's `--solidcraft-version x.y.z` selects a target on `convert`, `convert-all`, and `watch`.
@@ -576,7 +576,7 @@ and synthetic files from cadmpeg's public test suite (provenance in
   gives physical materials (CADIR 0.6 carries appearances only).
 - More formats as cadmpeg's codecs mature. The state of each format and the upstream gaps that
   keep its history from replaying are tracked in [fusion.md](fusion.md),
-  [inventor.md](inventor.md) and [sldprt.md](sldprt.md).
+  [inventor.md](inventor.md), [sldprt.md](sldprt.md) and [solidedge.md](solidedge.md).
 - The SolidCraft plugin shim.
 
 ## Decisions

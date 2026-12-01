@@ -1,11 +1,17 @@
 # Translating the desktop app
 
 The desktop app's text moves into catalogs one window at a time. The diagnosis window
-(**Diagnose this file**), the folder check page (**Check a folder**), problem-report
-review (**Send a problem report**), Onshape controls, the translated Electronics module
-version/status lines, and the combined update prompt and result rows use catalogs.
-The rest of the app is still written in its code. Converter, report-service and module-updater
-responses such as errors, folder plans and send responses stay English for now.
+(**Diagnose this file**), the folder check page (**Check a folder**), the problem report
+review (**Send a problem report**), Onshape controls, the Electronics module's version line and
+buttons in Settings, the **Export from Fusion** window's design list, progress, buttons and the
+reasons it gives when an export or design list stops, and the combined update prompt and result
+rows use them so far; the rest of the app is still written in its code, including the Fusion
+exporter's install step. Text that comes from the converter, the report service or the module
+updater, such as an error message, a folder plan or the answer to a send, stays English for now.
+
+The errors shown when a pasted or dropped download link can't be fetched, such as a host that
+can't be reached or a file over the 2 GB limit, use the catalogs too. Errors from Onshape links
+stay English for now.
 
 ## The files
 

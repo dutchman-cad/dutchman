@@ -64,7 +64,8 @@ impl SolidCraftEvaluator for CliEvaluator {
     ) -> Result<Vec<Value>, String> {
         let deadline = std::time::Instant::now() + timeout;
         let dir = tempfile::tempdir().map_err(|err| format!("no scratch folder: {err}"))?;
-        let input = dir.path().join("history.solidcraft");
+        let extension = crate::verify::evaluator_extension(design);
+        let input = dir.path().join(format!("history.{extension}"));
         std::fs::write(&input, design).map_err(|err| format!("cannot stage the design: {err}"))?;
         crate::verify::run_script(&self.path, deadline, dir.path(), label, &input, commands)
     }

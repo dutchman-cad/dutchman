@@ -123,6 +123,42 @@ texts! {
 
     OnshapeSaveStep => "onshape.save_step",
     OnshapeNoStep => "onshape.no_step",
+
+    // The Export from Fusion window.
+    FusionWindowTitle => "fusion_window.title",
+    FusionWindowListFailed => "fusion_window.list_failed",
+    FusionWindowTryAgain => "fusion_window.try_again",
+    FusionWindowReadingList => "fusion_window.reading_list",
+    FusionWindowListing => "fusion_window.listing",
+    FusionWindowAsking => "fusion_window.asking",
+    FusionWindowStopping => "fusion_window.stopping",
+    FusionWindowStop => "fusion_window.stop",
+    FusionWindowStopWaiting => "fusion_window.stop_waiting",
+    FusionWindowStopWaitingHelp => "fusion_window.stop_waiting_help",
+    FusionWindowNoDesigns => "fusion_window.no_designs",
+    FusionWindowChoose => "fusion_window.choose",
+    FusionWindowSearch => "fusion_window.search",
+    FusionWindowSearchHint => "fusion_window.search_hint",
+    FusionWindowSelectAllShown => "fusion_window.select_all_shown",
+    FusionWindowClear => "fusion_window.clear",
+    FusionWindowShown => "fusion_window.shown" [shown, total],
+    FusionWindowUnreadable => "fusion_window.unreadable" [count],
+    FusionWindowListStopped => "fusion_window.list_stopped",
+    FusionWindowExportOne => "fusion_window.export_one",
+    FusionWindowExportMany => "fusion_window.export_many" [count],
+    FusionWindowListAgain => "fusion_window.list_again",
+    FusionWindowDesignOf => "fusion_window.design_of" [number, total],
+    FusionWindowDesign => "fusion_window.design" [number],
+    FusionWindowDone => "fusion_window.done" [count],
+    FusionWindowFailedSoFar => "fusion_window.failed_so_far" [count],
+    FusionWindowWaiting => "fusion_window.waiting",
+    FusionWindowStoppingAfter => "fusion_window.stopping_after",
+    FusionWindowSomeFailed => "fusion_window.some_failed" [failed, exported],
+    FusionWindowTryFailedAgain => "fusion_window.try_failed_again",
+    FusionWindowConvert => "fusion_window.convert",
+    FusionWindowChooseOther => "fusion_window.choose_other",
+    FusionWindowContinue => "fusion_window.continue",
+
     /// The title of the diagnosis window.
     DiagnoseTitle => "diagnose.title",
     DiagnoseWorksLocally => "diagnose.works_locally",
@@ -233,6 +269,19 @@ texts! {
     ReportConsentSendFilePrivately => "report_consent.send_file_privately",
     ReportConsentSendBundlePrivately => "report_consent.send_bundle_privately",
     ReportConsentDiscordUpdates => "report_consent.discord_updates",
+    // The link download errors, from paste.rs.
+    DownloadCannotOpen => "download.cannot_open",
+    DownloadUnreachable => "download.unreachable",
+    DownloadHttpsOnly => "download.https_only",
+    DownloadTooManyRedirects => "download.too_many_redirects",
+    DownloadBadRedirect => "download.bad_redirect",
+    DownloadHttpStatus => "download.http_status" [status],
+    DownloadNotFollowed => "download.not_followed",
+    DownloadTooLarge => "download.too_large",
+    DownloadCannotSave => "download.cannot_save",
+    DownloadStopped => "download.stopped",
+    DownloadNoFolder => "download.no_folder",
+    DownloadFetchStopped => "download.fetch_stopped",
     /// The Electronics module's line in Settings when no module is found.
     ModuleUpdateNotFound => "module_update.not_found",
     ModuleUpdateIncluded => "module_update.included" [version],
@@ -250,6 +299,51 @@ texts! {
     #[allow(dead_code)] // Retained catalog id for the translated module panel.
     ModuleUpdateUpdated => "module_update.updated" [version],
     ModuleUpdateFailed => "module_update.failed",
+    // Dutchman Sync's desktop notifications.
+    SyncNotifyUpdatedTitle => "sync_notify.updated_title",
+    SyncNotifyUpdatedBody => "sync_notify.updated_body" [name],
+    SyncNotifyFailedTitle => "sync_notify.failed_title",
+    /// `{reason}` is the converter's message, in English.
+    SyncNotifyFailedBody => "sync_notify.failed_body" [name, reason],
+    /// The reason when the converter gave none.
+    SyncNotifyFailedNoReason => "sync_notify.failed_no_reason",
+    SyncNotifyChangedTitle => "sync_notify.changed_title",
+    SyncNotifyChangedBody => "sync_notify.changed_body" [name],
+    SyncNotifyCannotWatchTitle => "sync_notify.cannot_watch_title",
+    /// `{reason}` is the engine's message, in English.
+    SyncNotifyCannotWatchBody => "sync_notify.cannot_watch_body" [folder, reason],
+    /// The Sync tray menu's pause item while syncing; it names the next action.
+    SyncTrayPause => "sync_tray.pause",
+    SyncTrayResume => "sync_tray.resume",
+    SyncTrayOpenSync => "sync_tray.open_sync",
+    SyncTrayAddFolder => "sync_tray.add_folder",
+    SyncTrayOpenApp => "sync_tray.open_app",
+    SyncTrayQuit => "sync_tray.quit",
+    /// The tray icon's tooltip, and its title on Linux.
+    SyncTrayTooltip => "sync_tray.tooltip",
+    /// Why a Fusion export or design list stopped, by the exporter's reason code.
+    FusionExportInvalidJob => "fusion_export.invalid_job",
+    FusionExportUnsupportedProtocol => "fusion_export.unsupported_protocol",
+    FusionExportFolderBusy => "fusion_export.folder_busy",
+    FusionExportOutputUnusable => "fusion_export.output_unusable",
+    FusionExportNotFound => "fusion_export.not_found",
+    FusionExportNotSignedIn => "fusion_export.not_signed_in",
+    FusionExportFailing => "fusion_export.failing",
+    FusionExportDiskFull => "fusion_export.disk_full",
+    FusionExportOutputMissing => "fusion_export.output_missing",
+    FusionExportOutputUnwritable => "fusion_export.output_unwritable",
+    FusionExportMemory => "fusion_export.memory",
+    FusionExportAccountChanged => "fusion_export.account_changed",
+    FusionExportInterrupted => "fusion_export.interrupted",
+    FusionExportCanceled => "fusion_export.canceled",
+    /// Found by Dutchman itself: the exporter went away during a job.
+    FusionExportAgentGone => "fusion_export.agent_gone",
+    /// Found by Dutchman itself: the exporter never took the job.
+    FusionExportNoAnswer => "fusion_export.no_answer",
+    /// A reason code this version doesn't know, with no error name from the exporter.
+    FusionExportUnexpectedError => "fusion_export.unexpected_error",
+    /// The same, with the error name the exporter gave (never a design or path).
+    FusionExportUnexpectedErrorNamed => "fusion_export.unexpected_error_named" [message],
 }
 
 /// A language the app has a catalog for.

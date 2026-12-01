@@ -99,6 +99,11 @@ their selected face; up-to-next ends require the stored construction proofs.
 A planar face at a slant to the sketch, for either a start or an end, needs
 SolidCraft 0.44 or newer as the target. Older targets keep a named loss and the
 final geometry. Symmetric non-blind bounds remain named losses.
+Planar up-to-face ends bounded by circles or mixed lines/arcs need SolidCraft
+0.52 or newer. Fusion also supports starts at those planar faces and resolved
+analytic curved ends at that version. If `history/extent-face-inferred` appears,
+review the inferred Fusion starting face in SolidCraft; a unique complete body
+and surface comparison confirmed it.
 Fillets and chamfers blend exactly the edges Onshape blended, which needs a SolidCraft 0.40 or newer target; an older target names
 that version in the loss. Variable expressions use earlier
 variables and bounded arithmetic with compatible units, and become SolidCraft parameters
@@ -524,9 +529,9 @@ A bend without its mapped attached plate remains blocked.
 - `solidcraft_version: "0.25.1"` (CLI `--solidcraft-version 0.25.1` on `convert`,
   `convert-all`, or `watch`) chooses the target release. It must be x.y.z and at least
   0.18.2. The default is the found CLI's version capped at newest known, else the newest known at build time
-  (currently 0.52), even with CLI `--no-verify` or MCP `verify: false`.
+  (currently 0.53), even with CLI `--no-verify` or MCP `verify: false`.
   Dutchman targets the current SolidCraft with a rolling 14-day window (currently
-  0.43–0.52); older targets get simplified features with a named reason.
+  0.43–0.53); older targets get simplified features with a named reason.
 - `preset: "fast"` when the user wants only the shape. `history: false` (also
   `import_only: true`) removes history while keeping the preset's reference sketches and
   joints. Leave `verify` at its default.
@@ -753,7 +758,8 @@ magnitudes at their solved positions. Their signed parameters and expressions re
 available; a dependent magnitude parameter drives each negative distance in SolidCraft.
 
 When a sketch reports `constraints not carried`, translate the count and reason as lost
-editability: the solved geometry remains exact. Coordinate, intersection, coradial,
+editability: the solved geometry remains exact. The bracketed `#N` labels (with a quoted
+source name, such as `#4 "d3"`, when there is one) say which constraints to add again. Coordinate, intersection, coradial,
 endpoint tangency, curvature, point symmetry, regular polygon, and repeated dimensions can
 now carry across. Static patterns keep point and radius associations, but driving count
 or span parameters still need a loss. Bounded parabolas and hyperbolas, elliptical arcs
@@ -808,6 +814,7 @@ history statuses, counts and report fields are unchanged.
 
 Constant-radius fillets and equal-setback chamfers map when the feature's own input edge
 geometry proves which edge each one acts on in SolidCraft's replay before the blend.
+A Fusion chord-length fillet maps on the same terms, as SolidCraft's chord fillet.
 Picks on several bodies become one independent blend per body with numbered source names;
 the report still has one mapped feature outcome for the source feature.
 Unused FreeCAD binders and datum helpers are `not_needed`, with the Info note

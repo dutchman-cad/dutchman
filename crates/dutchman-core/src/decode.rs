@@ -488,11 +488,23 @@ fn decode_unguarded(
             sink,
             bytes: bytes.len() as u64,
             started: Default::default(),
+            compose: true,
         })
     });
-    let decoded = match &members {
-        Some(observer) => cadmpeg_codec_f3d::observe_f3z_members(observer.clone(), decode),
-        None => decode(),
+    let parallel = format == Format::FusionMultiDocument
+        && depth == DecodeDepth::Full
+        && planning.is_none()
+        && !drawings
+        && parallel_archive_enabled();
+    let decoded = match parallel
+        .then(|| decode_archive_parallel(bytes, &options, None, members.as_ref()))
+        .flatten()
+    {
+        Some(decoded) => decoded,
+        None => match &members {
+            Some(observer) => cadmpeg_codec_f3d::observe_f3z_members(observer.clone(), decode),
+            None => decode(),
+        },
     };
     // Also closes preparation on a refusal before the first member callback.
     drop(members);
@@ -521,16 +533,11 @@ fn decode_unguarded(
     {
         return Err(error);
     }
-    if let Some(error) = linked_components_error(format, &ir, &decode_report.losses)
-        .filter(|_| !drawings && !decode_report.geometry_transferred())
-    {
-        return Err(error);
-    }
-    // An assembly's geometry is in its parts' files, read afterwards.
+    // Assemblies may carry only placements; their geometry lives in linked designs.
     if !drawings
         && !decode_report.geometry_transferred()
         && !format.is_assembly()
-        && !(format == Format::FreeCadDocument && !ir.model.occurrences.is_empty())
+        && !has_assembly_content(&ir, &decode_report.losses)
     {
         if format == Format::Step && step_holds_no_shapes(bytes) {
             return Err(Error::EmptyExport(EMPTY_STEP_MESSAGE.to_owned()));
@@ -799,24 +806,21 @@ fn undecoded_mesh_only_error(
 /// cadmpeg's loss for a Fusion design whose components live in other files.
 const COMPONENTS_EXTERNAL: (&str, &str) = ("f3d", "assembly.components-external");
 
-/// Name a single Fusion .f3d whose bodies are all in linked components that are not inside the
-/// file. The .f3z archive carries them.
-fn linked_components_error(
-    format: Format,
+/// A decoder can identify linked components even when their designs are unavailable.
+fn has_assembly_content(
     ir: &cadmpeg_ir::CadIr,
     losses: &[cadmpeg_ir::report::loss::LossNote],
-) -> Option<Error> {
-    if format != Format::FusionArchive || !ir.geometry.bodies.is_empty() {
-        return None;
-    }
+) -> bool {
     let (namespace, code) = COMPONENTS_EXTERNAL;
-    losses
-        .iter()
-        .any(|note| note.code.namespace() == namespace && note.code.local_code() == code)
-        .then(|| Error::Assembly(LINKED_COMPONENTS_MESSAGE.to_owned()))
+    let has_loss = |code: &str| {
+        losses
+            .iter()
+            .any(|note| note.code.namespace() == namespace && note.code.local_code() == code)
+    };
+    // Missing local body ownership is a decoder gap, not an external-only assembly.
+    has_loss(code)
+        || (!ir.model.occurrences.is_empty() && !has_loss("assembly.local-occurrence-unplaced"))
 }
-
-const LINKED_COMPONENTS_MESSAGE: &str = "this Fusion design links its components from other files, and they aren't inside this .f3d. Export it from Fusion as .f3z (File > Export > Fusion Archive), which carries the linked components";
 
 /// Visit independent F3Z members through cadmpeg's bounded session API. Models are released
 /// after the callback; the caller may retain the first matching member. This is local only.
@@ -885,6 +889,150 @@ pub fn repro_members(
     })
 }
 
+/// Whether to read a Fusion archive's designs in parallel. Off by default and not yet a
+/// documented setting: parallel reading holds every design's result until they are put
+/// together, and its memory use on large archives is still being measured.
+fn parallel_archive_enabled() -> bool {
+    std::env::var("DUTCHMAN_PARALLEL_ARCHIVE").as_deref() == Ok("1")
+}
+
+/// Stack for each archive design worker, matching the command line's decode thread.
+const ARCHIVE_WORKER_STACK: usize = 64 << 20;
+
+/// One design's working estimate times this covers its parsed records and output.
+const ARCHIVE_MEMBER_PEAK_FACTOR: u64 = 16;
+
+/// The least memory set aside for each archive design worker.
+const ARCHIVE_MEMBER_PEAK_FLOOR: u64 = 512 << 20;
+
+/// Workers for an archive's designs: none past the CPUs, the designs, or the memory one
+/// design's peak leaves free. Automatic work stays at two workers at most, as for parts.
+fn archive_workers(
+    members: &[cadmpeg_codec_f3d::F3zMember],
+    largest_estimate: Option<u64>,
+    available: Option<u64>,
+) -> usize {
+    // An estimate that overflows is a design too large to share memory with another.
+    let Some(largest) = largest_estimate else {
+        return 1;
+    };
+    let designs = members
+        .iter()
+        .filter(|member| {
+            matches!(
+                member.kind(),
+                cadmpeg_codec_f3d::F3zMemberKind::Design
+                    | cadmpeg_codec_f3d::F3zMemberKind::PlacementOnly
+            )
+        })
+        .count();
+    let peak = largest
+        .saturating_mul(ARCHIVE_MEMBER_PEAK_FACTOR)
+        .max(ARCHIVE_MEMBER_PEAK_FLOOR);
+    crate::parallel::workers_with_memory(0, designs, peak, available)
+}
+
+/// Reads a Fusion archive's designs on several workers, then puts them together on this
+/// thread in the archive's own order, giving the same result as cadmpeg's serial read.
+/// `None` asks for the serial read: the bytes are not an archive session, one worker is
+/// all that fits, or a design's worker panicked or could not start (the serial read then
+/// decides whether that design matters to the result). `workers` overrides the automatic
+/// count.
+fn decode_archive_parallel(
+    bytes: &[u8],
+    options: &DecodeOptions,
+    workers: Option<usize>,
+    members: Option<&std::rc::Rc<Members>>,
+) -> Option<Result<cadmpeg_ir::codec::DecodeResult, DecodeFailure>> {
+    use cadmpeg_codec_f3d::observe_f3z_members;
+    let available = crate::available_memory();
+    // Without room for two workers at the smallest peak, skip opening the archive here:
+    // the serial read would only open it again.
+    if workers.is_none()
+        && crate::parallel::workers_with_memory(0, 2, ARCHIVE_MEMBER_PEAK_FLOOR, available) < 2
+    {
+        return None;
+    }
+    let arena = DecodeArena::new();
+    let (ctx, root) = DecodeContext::read_root(
+        &mut Cursor::new(bytes),
+        &arena,
+        &options.policy,
+        options.depth,
+    )
+    .ok()?;
+    let open = || cadmpeg_codec_f3d::F3dCodec.open_archive(&ctx, root);
+    let session = match members {
+        Some(observer) => observe_f3z_members(observer.clone(), open),
+        None => open(),
+    };
+    let session = match session {
+        Ok(session) => session,
+        Err(CodecError::WrongFormat(_)) => return None,
+        Err(error) => return Some(Err(error.into())),
+    };
+    let workers = match workers {
+        Some(workers) => workers.max(1),
+        None => {
+            let workers = archive_workers(
+                session.members(),
+                session.largest_member_working_bytes_estimate(),
+                available,
+            );
+            if workers < 2 {
+                return None;
+            }
+            workers
+        }
+    };
+    let ids: Vec<&str> = session
+        .members()
+        .iter()
+        .map(cadmpeg_codec_f3d::F3zMember::id)
+        .collect();
+    if let Some(observer) = members {
+        observer.phase.borrow_mut().take();
+    }
+    let sink = members.map(|observer| observer.sink.clone());
+    let source_bytes = bytes.len() as u64;
+    let decoded = crate::parallel::prepare_ordered_on_stack(
+        &ids,
+        workers,
+        Some(ARCHIVE_WORKER_STACK),
+        |id| {
+            let decode = || session.decode_member(id);
+            match &sink {
+                // The member observer is per thread, so each worker reports through its own.
+                Some(sink) => observe_f3z_members(
+                    std::rc::Rc::new(Members {
+                        phase: Default::default(),
+                        step: Default::default(),
+                        bytes: source_bytes,
+                        sink: sink.clone(),
+                        started: Default::default(),
+                        compose: false,
+                    }),
+                    decode,
+                ),
+                None => decode(),
+            }
+        },
+    );
+    let decoded = decoded.into_iter().collect::<Option<Vec<_>>>()?;
+    let compose = || session.compose(decoded);
+    Some(match members {
+        Some(observer) => {
+            *observer.phase.borrow_mut() = Some(Phase::new(
+                Some(observer.sink.clone()),
+                "container_compose",
+                source_bytes,
+            ));
+            observe_f3z_members(observer.clone(), compose)
+        }
+        None => compose(),
+    })
+}
+
 /// Scoped phase records survive error returns and caught decoder panics.
 struct Phase {
     sink: Option<std::sync::Arc<dyn crate::MemberObserver>>,
@@ -931,6 +1079,9 @@ struct Members {
     bytes: u64,
     sink: std::sync::Arc<dyn crate::MemberObserver>,
     started: std::cell::RefCell<std::collections::BTreeMap<String, crate::time::Instant>>,
+    /// Whether a finished member opens the composition phase. A parallel design worker
+    /// leaves composition to the thread that puts the designs together.
+    compose: bool,
 }
 
 impl cadmpeg_codec_f3d::F3zMemberObserver for Members {
@@ -994,11 +1145,28 @@ impl cadmpeg_codec_f3d::F3zMemberObserver for Members {
             Err(error) => (crate::MemberEvent::Fail, Some(member_error_code(error))),
         };
         self.sink.member_event(path, event, ms, code);
-        *self.phase.borrow_mut() = Some(Phase::new(
-            Some(self.sink.clone()),
-            "container_compose",
-            self.bytes,
-        ));
+        if self.compose {
+            *self.phase.borrow_mut() = Some(Phase::new(
+                Some(self.sink.clone()),
+                "container_compose",
+                self.bytes,
+            ));
+        }
+    }
+}
+
+impl Drop for Members {
+    /// A parallel design worker that panicked ends its design for the stuck-design clock; the
+    /// serial read that follows decides what the panic means for the file.
+    fn drop(&mut self) {
+        if self.compose || !std::thread::panicking() {
+            return;
+        }
+        for (path, start) in std::mem::take(self.started.get_mut()) {
+            let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+            self.sink
+                .member_event(&path, crate::MemberEvent::Fail, ms, Some("other"));
+        }
     }
 }
 
@@ -1646,30 +1814,48 @@ mod tests {
     }
 
     #[test]
-    fn linked_components_only_fusion_design_is_named() {
+    fn external_components_without_brep_pass_the_decode_gate() {
         let mut model = cube();
+        model.ir.geometry.bodies.clear();
+        assert!(!has_assembly_content(&model.ir, &[]));
         let losses = vec![mesh_only_untransferred(
             "f3d",
             "assembly.components-external",
         )];
-        // A design with B-rep bodies keeps its conversion.
-        assert!(linked_components_error(Format::FusionArchive, &model.ir, &losses).is_none());
-        model.ir.geometry.bodies.clear();
-        let error = linked_components_error(Format::FusionArchive, &model.ir, &losses).unwrap();
-        assert_eq!(error.kind(), "assembly");
-        assert_eq!(error.stage(), Stage::Input);
-        assert_eq!(error.upstream(), None);
-        assert!(error
-            .to_string()
-            .starts_with("cannot read this design: this Fusion design links its components"));
-        assert!(error.to_string().contains("Export it from Fusion as .f3z"));
-        // An archive already is the .f3z, and other losses keep the generic message.
-        assert!(linked_components_error(Format::FusionMultiDocument, &model.ir, &losses).is_none());
+        assert!(has_assembly_content(&model.ir, &losses));
         let other = vec![mesh_only_untransferred(
             "f3d",
             "design.mesh-only-untransferred",
         )];
-        assert!(linked_components_error(Format::FusionArchive, &model.ir, &other).is_none());
+        assert!(!has_assembly_content(&model.ir, &other));
+    }
+
+    #[test]
+    fn missing_local_body_ownership_keeps_the_geometry_refusal() {
+        let model = cube();
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        wire["model"]["product_definitions"] = serde_json::json!([
+            {"id":"f3d:model:component#empty", "kind":"part", "bodies":[], "bom_properties":{}, "sketches":[]}
+        ]);
+        wire["model"]["occurrences"] = serde_json::json!([{
+            "id":"f3d:model:occurrence#empty",
+            "prototype":{"kind":"local", "definition":"f3d:model:component#empty"},
+            "parent":{"kind":"root"}, "ordinal":0,
+            "transform":[[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0]],
+            "scale":[1.0,1.0,1.0]
+        }]);
+        let ir = crate::test_products::read(&wire);
+        assert!(has_assembly_content(&ir, &[]));
+        let mut losses = vec![mesh_only_untransferred(
+            "f3d",
+            "assembly.local-occurrence-unplaced",
+        )];
+        assert!(!has_assembly_content(&ir, &losses));
+        losses.push(mesh_only_untransferred(
+            "f3d",
+            "assembly.components-external",
+        ));
+        assert!(has_assembly_content(&ir, &losses));
     }
 
     #[test]
@@ -2227,6 +2413,7 @@ mod tests {
             bytes: 42,
             sink: events.clone(),
             started: Default::default(),
+            compose: true,
         };
         drop(make()); // No member callback on a container refusal.
         let members = make();
@@ -2270,6 +2457,7 @@ mod tests {
             bytes: 100,
             sink: events.clone(),
             started: Default::default(),
+            compose: true,
         };
         observer.member_started("ZebraWidget.f3d");
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -2289,5 +2477,217 @@ mod tests {
         assert_eq!(events[3].1, MemberEvent::Finish);
         assert_eq!(events[3].3, None);
         assert!(observer.started.borrow().is_empty());
+    }
+
+    /// A synthetic Fusion archive: copies of `generated_unit_cube.f3d` under made-up names,
+    /// with cadmpeg's public F3Z recipe (a `Manifest.json` naming the root and an empty
+    /// `DesignDescription.json`).
+    fn archive(root: &str, members: &[(&str, &[u8])], method: zip::CompressionMethod) -> Vec<u8> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default().compression_method(method);
+        for (name, bytes) in members {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.start_file("Manifest.json", options).unwrap();
+        zip.write_all(format!(r#"{{"root":"{root}"}}"#).as_bytes())
+            .unwrap();
+        zip.start_file("DesignDescription.json", options).unwrap();
+        zip.write_all(b"{}").unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn unit_cube() -> Vec<u8> {
+        std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/generated_unit_cube.f3d"
+        ))
+        .unwrap()
+    }
+
+    /// The same model, report and source fidelity, or the same refusal.
+    fn assert_same_read(
+        serial: &Result<cadmpeg_ir::codec::DecodeResult, DecodeFailure>,
+        parallel: &Result<cadmpeg_ir::codec::DecodeResult, DecodeFailure>,
+    ) {
+        match (serial, parallel) {
+            (Ok(serial), Ok(parallel)) => {
+                assert_eq!(
+                    serde_json::to_vec(serial.ir()).unwrap(),
+                    serde_json::to_vec(parallel.ir()).unwrap()
+                );
+                assert_eq!(
+                    serde_json::to_vec(serial.report()).unwrap(),
+                    serde_json::to_vec(parallel.report()).unwrap()
+                );
+                assert!(serial == parallel, "source fidelity differs");
+            }
+            (Err(serial), Err(parallel)) => assert_eq!(serial.to_string(), parallel.to_string()),
+            _ => panic!("serial and parallel reads differ: {serial:?}, {parallel:?}"),
+        }
+    }
+
+    #[test]
+    fn parallel_archive_reading_matches_the_serial_read() {
+        let cube = unit_cube();
+        let other: &[u8] = b"not a Fusion design";
+        let spares: [(&str, &[u8]); 4] = [
+            ("Root.f3d", &cube),
+            ("Spare A.f3d", &cube),
+            ("Spare B.f3d", &cube),
+            ("Unreadable.f3d", other),
+        ];
+        let archives = [
+            (
+                true,
+                archive("Root.f3d", &spares, zip::CompressionMethod::Stored),
+            ),
+            (
+                true,
+                archive("Root.f3d", &spares, zip::CompressionMethod::Deflated),
+            ),
+            (
+                false,
+                archive("Unreadable.f3d", &spares, zip::CompressionMethod::Deflated),
+            ),
+        ];
+        let options = DecodeOptions {
+            depth: DecodeDepth::Full,
+            policy: policy(),
+        };
+        for (reads, bytes) in &archives {
+            let serial = cadmpeg_codec_f3d::F3dCodec.decode(&mut Cursor::new(bytes), &options);
+            assert_eq!(serial.is_ok(), *reads, "{serial:?}");
+            for workers in [1, 2, 4] {
+                for _ in 0..2 {
+                    let parallel = decode_archive_parallel(bytes, &options, Some(workers), None)
+                        .expect("an archive session");
+                    assert_same_read(&serial, &parallel);
+                }
+            }
+        }
+        // A single design is not an archive session; the serial read takes it.
+        assert!(decode_archive_parallel(&cube, &options, Some(2), None).is_none());
+    }
+
+    #[test]
+    fn parallel_archive_phases_stay_paired_with_one_composition() {
+        use crate::{MemberEvent, MemberObserver};
+        use std::sync::{Arc, Mutex};
+        #[derive(Debug, Clone, PartialEq)]
+        enum Event {
+            Phase(&'static str, MemberEvent),
+            Member(String, MemberEvent),
+        }
+        #[derive(Default)]
+        struct Events(Mutex<Vec<Event>>);
+        impl MemberObserver for Events {
+            fn phase_event(&self, phase: &'static str, event: MemberEvent, _: u64, _: u64) {
+                self.0.lock().unwrap().push(Event::Phase(phase, event));
+            }
+            fn member_event(
+                &self,
+                path: &str,
+                event: MemberEvent,
+                _: u64,
+                _: Option<&'static str>,
+            ) {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(Event::Member(path.into(), event));
+            }
+        }
+        let cube = unit_cube();
+        let bytes = archive(
+            "Root.f3d",
+            &[
+                ("Root.f3d", &cube),
+                ("Spare A.f3d", &cube),
+                ("Spare B.f3d", &cube),
+            ],
+            zip::CompressionMethod::Deflated,
+        );
+        let events = Arc::new(Events::default());
+        let members = std::rc::Rc::new(Members {
+            phase: std::cell::RefCell::new(Some(Phase::new(
+                Some(events.clone()),
+                "container_prepare",
+                bytes.len() as u64,
+            ))),
+            step: Default::default(),
+            bytes: bytes.len() as u64,
+            sink: events.clone(),
+            started: Default::default(),
+            compose: true,
+        });
+        let options = DecodeOptions {
+            depth: DecodeDepth::Full,
+            policy: policy(),
+        };
+        let read = decode_archive_parallel(&bytes, &options, Some(3), Some(&members));
+        assert!(matches!(read, Some(Ok(_))), "{read:?}");
+        drop(members);
+        let events = events.0.lock().unwrap();
+        let position = |wanted: &Event| events.iter().position(|event| event == wanted).unwrap();
+        let prepared = position(&Event::Phase("container_prepare", MemberEvent::Finish));
+        let composing = position(&Event::Phase("container_compose", MemberEvent::Start));
+        for name in ["Root.f3d", "Spare A.f3d", "Spare B.f3d"] {
+            let start = position(&Event::Member(name.into(), MemberEvent::Start));
+            let finish = position(&Event::Member(name.into(), MemberEvent::Finish));
+            assert!(
+                prepared < start && start < finish && finish < composing,
+                "{events:?}"
+            );
+        }
+        for phase in ["container_prepare", "container_compose"] {
+            let count = |event| {
+                events
+                    .iter()
+                    .filter(|seen| **seen == Event::Phase(phase, event))
+                    .count()
+            };
+            assert_eq!(count(MemberEvent::Start), 1, "{events:?}");
+            assert_eq!(count(MemberEvent::Finish), 1, "{events:?}");
+        }
+        assert_eq!(
+            events.last(),
+            Some(&Event::Phase("container_compose", MemberEvent::Finish))
+        );
+    }
+
+    #[test]
+    fn archive_workers_follow_designs_and_memory() {
+        const GIB: u64 = 1 << 30;
+        let cube = unit_cube();
+        let other: &[u8] = b"not a Fusion design";
+        let bytes = archive(
+            "Root.f3d",
+            &[
+                ("Root.f3d", &cube),
+                ("Spare.f3d", &cube),
+                ("Unreadable.f3d", other),
+            ],
+            zip::CompressionMethod::Stored,
+        );
+        let arena = DecodeArena::new();
+        let policy = policy();
+        let (ctx, root) = DecodeContext::from_root_bytes(&bytes, &arena, &policy).unwrap();
+        let session = cadmpeg_codec_f3d::F3dCodec
+            .open_archive(&ctx, root)
+            .unwrap();
+        let members = session.members();
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        // At most two automatic workers, and never more than the readable designs.
+        assert_eq!(
+            archive_workers(members, Some(1), Some(64 * GIB)),
+            cpus.min(2)
+        );
+        assert_eq!(archive_workers(members, Some(1), None), cpus.min(2));
+        // A design too large to estimate, or too large for two peaks, reads serially.
+        assert_eq!(archive_workers(members, None, Some(64 * GIB)), 1);
+        assert_eq!(archive_workers(members, Some(GIB), Some(16 * GIB)), 1);
+        assert_eq!(archive_workers(&members[..1], Some(1), Some(64 * GIB)), 1);
     }
 }
