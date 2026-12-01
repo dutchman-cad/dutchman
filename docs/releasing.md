@@ -12,7 +12,7 @@ merge queue runs the full matrix once per group. Pushes to `main` keep their exi
 - The CAD Lifeboat download link, `LIFEBOAT_DOWNLOAD_URL` in
   `crates/dutchman-gui/src/onshape/lifeboat.rs`, today
   `https://github.com/cad-lifeboat/lifeboat/releases/latest`. The app shows it when CAD Lifeboat
-  cannot be started. It must be public before 0.5.0 ships.
+  cannot be started. Open it signed out and check that it shows a release.
 
 ## Choosing the version
 
