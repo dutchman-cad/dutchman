@@ -52,6 +52,12 @@ and requested reports.
 | `history: …; unverified: no solidcraft-cli found …` | Dutchman looked for `solidcraft-cli` in `SOLIDCRAFT_CLI`, `PATH`, beside `dutchman` and the SolidCraft install folders and found none. `SOLIDCRAFT_CLI` is an environment variable holding the full path of the `solidcraft-cli` to use; the search order is in [How Dutchman finds SolidCraft](desktop.md#how-dutchman-finds-solidcraft). The JSON report's `solidcraft.search` lists each place tried. |
 | `history: flattened: replay differs (…)` | Not an error: the history did not rebuild the same shape in SolidCraft. The editable features that did replay are kept, followed by a Remove of their bodies and one Import of the rest of the design, when possible. `--no-verify` keeps the history, unchecked. |
 
+## Windows: "VCRUNTIME140.dll was not found"
+
+Dutchman 0.4.0 on Windows needs Microsoft's Visual C++ runtime. Install the free
+[Visual C++ Redistributable 2015-2022 (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
+and start Dutchman again. See [Windows: the installer](install.md#vcruntime140dll-was-not-found).
+
 ## A large file takes hours, runs out of memory, or fails in one part
 
 Run `dutchman diagnose big.f3z --out findings`. It converts the design part by part on your
