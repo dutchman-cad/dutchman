@@ -10,7 +10,7 @@ A Fusion tool library (`.tools`, or the `.json` export of one) converts to CamCr
 `Converted, some tools left out` with how many tools were written, and the only button on the
 card is **Show in folder**. The report panel asks about missing tools or wrong sizes, and its third step asks for the
 same library exported the other way (`.tools` for a `.json`, `.json` for a `.tools`). The
-Designs list shows each entry's name, with the full path in its tooltip.
+Designs list shows each entry's name, with the full path in its tooltip. On macOS, **Show in folder** selects the file in Finder with `open -R`, without asking Finder for Automation access.
 
 ## Ask your AI about this file
 
@@ -478,6 +478,23 @@ app was installed (`.msi` or `-setup.exe` on Windows, `.dmg` on macOS, `.deb` or
 on Linux), checks it against the release's `SHA256SUMS`, and runs it: the Windows installers
 run on their own, the AppImage is replaced beside the old file, and the macOS disk image and
 the Linux package open in Finder or your software installer for you to finish.
+
+### Export from Fusion and CAD Lifeboat
+
+**Export from Fusion…** works through the Fusion exporter, an add-in inside Fusion that the CAD
+Lifeboat app sets up. While no exporter is running, the window says so and offers:
+
+- **Install CAD Lifeboat** when the app is not installed. It downloads the installer for your
+  computer from CAD Lifeboat's latest release, checks it against the release's `SHA256SUMS`,
+  runs it, and opens CAD Lifeboat. On macOS it opens the disk image for you to drag the app to
+  Applications. The window shows progress and any failure, with a link to CAD Lifeboat's
+  download page.
+- **Open CAD Lifeboat** when it is installed. CAD Lifeboat has no way to open at its Fusion page
+  yet, so it opens as it does from your applications menu.
+
+Dutchman no longer downloads or installs the exporter, and Settings > Updates has no exporter
+row. An exporter you put in Fusion's Add-Ins folder by hand still works for exports. See
+[Fusion conversion](fusion.md#set-up-export-from-fusion-with-cad-lifeboat).
 
 Homebrew and Scoop installations offer **Update with Homebrew** or **Update with Scoop**.
 Homebrew runs `brew update` followed by `brew upgrade --cask dutchman-cad/tap/dutchman-convert`

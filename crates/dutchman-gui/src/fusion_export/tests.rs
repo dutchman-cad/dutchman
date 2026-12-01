@@ -1012,26 +1012,47 @@ fn step_until(h: &mut Harness<'static, Panel>, what: &str, ready: impl Fn(&Panel
     h.run_steps(2);
 }
 
+/// Steps the window until a label is on screen.
+fn step_to_label(h: &mut Harness<'static, Panel>, label: &str) {
+    let started = Instant::now();
+    while h.query_by_label(label).is_none() {
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "timed out waiting for {label}"
+        );
+        std::thread::sleep(FAST);
+        h.step();
+    }
+}
+
+/// What this computer says about CAD Lifeboat in tests: not installed, and never started.
+fn no_app() -> super::installer::Hooks {
+    super::installer::Hooks {
+        app_installed: || false,
+        open_app: || Err(std::io::Error::other("not installed")),
+        install_app: || Err("no download in tests".into()),
+    }
+}
+
 #[test]
-fn without_an_exporter_the_window_offers_the_install_and_goes_on_when_it_appears() {
+fn without_an_exporter_the_window_offers_the_app_and_goes_on_when_it_appears() {
     let (dir, addin) = setup();
     std::fs::remove_file(agent::agent_file(&addin.cad)).unwrap();
     let (mut panel, _) = panel_for(dir.path());
     panel.open = true;
+    panel.installer_mut().set_hooks(no_app());
     let mut h = window_of(panel);
     step_until(&mut h, "a first look", |p| p.last_agent_check.is_some());
     assert_eq!(h.state().stage(), Stage::NoAgent);
-    h.get_by_label("Install the Fusion exporter");
-    h.get_by_label("The Fusion exporter was not found");
+    step_to_label(&mut h, "Install CAD Lifeboat");
+    h.get_by_label("CAD Lifeboat is not installed");
     assert_eq!(jobs_left(&addin), 0, "nothing is asked of Fusion yet");
     // Fusion starts with the exporter on: the window carries on with the list by itself.
     addin.announce(FEATURES, None);
     let _service = Service::spawn(addin.clone(), sample_inventory(false), Ending::done(), FAST);
     step_until(&mut h, "the list", |p| p.stage() == Stage::Picking);
-    assert!(h.query_by_label("Install the Fusion exporter").is_none());
-    assert!(h
-        .query_by_label("The Fusion exporter was not found")
-        .is_none());
+    assert!(h.query_by_label("Install CAD Lifeboat").is_none());
+    assert!(h.query_by_label("CAD Lifeboat is not installed").is_none());
     h.get_by_label("Search");
 }
 
@@ -1051,7 +1072,7 @@ fn fusion_busy_is_waited_for_and_no_job_is_written_until_it_answers() {
     h.run_steps(3);
     assert_eq!(h.state().stage(), Stage::NoAgent);
     h.get_by_label("Fusion is busy");
-    assert!(h.query_by_label("Install the Fusion exporter").is_none());
+    assert!(h.query_by_label("Install CAD Lifeboat").is_none());
     assert_eq!(jobs_left(&addin), 0);
     // The heartbeat comes back.
     addin.announce(FEATURES, None);
@@ -1071,60 +1092,53 @@ fn an_agent_file_that_cannot_be_used_is_said_in_the_window_beside_the_install() 
     std::fs::write(&file, agent_json.to_string()).unwrap();
     let (mut panel, _) = panel_for(dir.path());
     panel.open = true;
+    panel.installer_mut().set_hooks(no_app());
     let mut h = window_of(panel);
     step_until(&mut h, "a first look", |p| p.agent_problem.is_some());
     h.get_by_label_contains("outside your .cad-export");
-    h.get_by_label("Install the Fusion exporter");
+    step_to_label(&mut h, "Install CAD Lifeboat");
     assert_eq!(h.state().stage(), Stage::NoAgent);
 }
 
 #[test]
-fn a_missing_download_in_the_window_says_so_plainly_and_nothing_hangs() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let mut stream = stream;
-            let mut buf = [0u8; 2048];
-            let _ = std::io::Read::read(&mut stream, &mut buf);
-            let _ = std::io::Write::write_all(
-                &mut stream,
-                b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found",
-            );
-        }
-    });
+fn a_failed_app_install_in_the_window_says_so_plainly_and_nothing_hangs() {
     let (dir, addin) = setup();
     std::fs::remove_file(agent::agent_file(&addin.cad)).unwrap();
-    let addins = tempfile::tempdir().unwrap();
     let (mut panel, _) = panel_for(dir.path());
     panel.open = true;
-    panel
-        .installer_mut()
-        .set_install_options(super::install::Options {
-            version: "0.4.0".into(),
-            zip_url: format!("http://127.0.0.1:{port}/FusionBulkExport-0.4.0.zip"),
-            sha256: "00".repeat(32),
-            addins: addins.path().to_path_buf(),
-            connect_timeout: Duration::from_secs(2),
-            stall_timeout: Duration::from_secs(2),
-            deadline: Duration::from_secs(20),
-            allow_http: true,
-            mode: super::install::Mode::Install,
-        });
+    panel.installer_mut().set_hooks(super::installer::Hooks {
+        app_installed: || false,
+        open_app: || panic!("a failed install opens nothing"),
+        install_app: || Err("The CAD Lifeboat download is not published yet.".into()),
+    });
     let mut h = window_of(panel);
-    step_until(&mut h, "a first look", |p| p.last_agent_check.is_some());
-    h.get_by_label("Install the Fusion exporter").click();
+    step_to_label(&mut h, "Install CAD Lifeboat");
+    h.get_by_label("Install CAD Lifeboat").click();
     step_until(&mut h, "the answer", |p| {
-        !matches!(
-            p.installer.state(),
-            super::installer::Install::Idle | super::installer::Install::Running(_)
-        )
+        matches!(p.installer.state(), super::installer::Install::Failed(_))
     });
     h.get_by_label_contains("not published yet");
-    h.get_by_label_contains("project page");
-    h.get_by_label("Install the Fusion exporter");
+    h.get_by_label("Install CAD Lifeboat");
     assert_eq!(h.state().stage(), Stage::NoAgent);
-    assert_eq!(std::fs::read_dir(addins.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn an_exporter_installed_by_hand_still_exports_and_the_window_offers_no_app() {
+    let (dir, addin) = setup();
+    // The exporter announces itself as before; nothing about CAD Lifeboat is asked.
+    addin.announce(FEATURES, None);
+    let _service = Service::spawn(addin.clone(), sample_inventory(false), Ending::done(), FAST);
+    let (mut panel, _) = panel_for(dir.path());
+    panel.open = true;
+    panel.installer_mut().set_hooks(super::installer::Hooks {
+        app_installed: || false,
+        open_app: || panic!("the app is not opened"),
+        install_app: || panic!("the app is not installed"),
+    });
+    let mut h = window_of(panel);
+    step_until(&mut h, "the list", |p| p.stage() == Stage::Picking);
+    assert!(h.query_by_label("Install CAD Lifeboat").is_none());
+    assert!(h.query_by_label("Open CAD Lifeboat").is_none());
 }
 
 #[test]

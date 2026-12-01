@@ -81,39 +81,38 @@ producer has one declared result body and one named output. Ambiguous generated
 results, historical selections and native body references remain blockers.
 Targets before 0.44 keep the previous output.
 
-## Install the Fusion exporter
+## Set up Export from Fusion with CAD Lifeboat
 
 Export from Fusion in the desktop app asks an add-in, the Fusion exporter, to export designs
-from inside your Fusion. The add-in is [CAD Lifeboat's Fusion exporter](https://github.com/cad-lifeboat/fusion-bulk-export).
-It runs only in Fusion, so the entry appears on Windows and macOS.
+from inside your Fusion. The [CAD Lifeboat](https://github.com/cad-lifeboat/lifeboat) app sets
+that add-in up in Fusion and keeps it current, so Dutchman does not install the exporter
+itself. The exporter runs only in Fusion, so the entry appears on Windows and macOS.
 
 1. Open **Export from Fusion**. Dutchman looks for the running add-in every few seconds. It
    reads the small file the add-in keeps in `.cad-export/agents` in your home folder, and
    counts the add-in as running while that file was updated in the last minute. A stale file with
    Fusion's process still alive shows "Fusion is busy" and keeps waiting (Fusion can take
    minutes over one large design); a stale file with the process gone means Fusion closed.
-2. If it is not found, choose **Install the Fusion exporter**. Dutchman downloads the latest compatible
-   stable release (protocol 1, excluding versions marked as known bad by Dutchman), checks its
-   published SHA-256 before writing anything, and puts it in Fusion's Add-Ins folder
-   (macOS: `~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/AddIns`; Windows:
-   `%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns`). An older `FusionBulkExport` folder is
-   never deleted: it is renamed to `FusionBulkExport.previous-<version>` (the two newest of those
-   are kept) and put back if the install fails. The same version is left alone unless you choose
-   **Repair**. A `FusionBulkExport` folder the installer did not make, such as a development
-   copy, is not touched; Dutchman says so and offers to install the release and keep your folder
-   beside it. It never installs while the exporter is exporting, and never puts an older version
-   over a newer one. Release checks are cached in Dutchman's cache folder for 24 hours.
-   A failed check or no compatible release falls back to the built-in 0.4.3 release and checksum.
-   Settings > Updates also shows the installed exporter version and offers **Update**
-   when a newer compatible release is available. Restart the add-in after updating.
-3. Switch it on once in Fusion. No program can do this for you: press Shift+S (Utilities,
-   Add-Ins, Scripts and Add-Ins), find FusionBulkExport, tick **Run on Startup**, then switch
-   **Run** on. Dutchman keeps waiting and updates when the add-in starts. Fusion keeps the
-   setting when the folder is replaced by a newer version, which takes effect when Fusion next
+2. If the add-in is not found and CAD Lifeboat is not installed, the window says that CAD
+   Lifeboat sets up the Fusion add-in and offers **Install CAD Lifeboat**. Dutchman downloads
+   the installer for your computer from CAD Lifeboat's latest release, checks it against the
+   release's `SHA256SUMS` before running anything, runs it (on macOS it opens the disk image;
+   drag CAD Lifeboat to Applications), and then opens CAD Lifeboat. If the download or the
+   check fails, the window says so and links to CAD Lifeboat's download page.
+3. If CAD Lifeboat is installed, the window offers **Open CAD Lifeboat**. CAD Lifeboat has no
+   way to open at its Fusion page yet, so it opens as it does from your applications menu; its
+   Fusion section installs or updates the add-in and shows the one step you do yourself.
+4. Switch the add-in on once in Fusion. No program can do this for you: press Shift+S
+   (Utilities, Add-Ins, Scripts and Add-Ins), find FusionBulkExport, tick **Run on Startup**,
+   then switch **Run** on. Dutchman keeps waiting and carries on by itself when the add-in
    starts.
 
-When the exporter's project has published a newer release than the one Dutchman installs, the
-window says so and links to it; Dutchman never installs that one by itself.
+An exporter you installed by hand (a `FusionBulkExport` folder in Fusion's Add-Ins folder) keeps
+working: Dutchman uses whichever exporter announces itself, whatever installed it. If that
+folder holds an exporter that is not switched on, the window shows its version and the
+switch-on steps instead of offering CAD Lifeboat. Dutchman does not download, replace or
+update the exporter, and Settings > Updates shows no exporter row; CAD Lifeboat's own row there
+covers the app.
 
 ## Public Fusion shares
 
@@ -147,11 +146,9 @@ running (open Fusion with the exporter switched on). Choose **Export from Fusion
 4. When it ends, the export folder is converted like a folder you dropped on the window, and
    the results appear as usual.
 
-If the window cannot find the exporter, it says so and offers **Install the Fusion exporter**,
-which downloads the release Dutchman was tested with, checks it and puts it in Fusion's
-Add-Ins folder; then it shows the one step you do yourself in Fusion (switch the add-in on).
-If the download is not available, the window says so in plain words and points to the
-exporter's project page; you can try again later. The window keeps waiting, and carries on
+If the window cannot find the exporter, it says so and offers **Install CAD Lifeboat** (or
+**Open CAD Lifeboat** when it is installed); see [Set up Export from Fusion with CAD
+Lifeboat](#set-up-export-from-fusion-with-cad-lifeboat). The window keeps waiting, and carries on
 with the list of your designs by itself as soon as the exporter is running. While Fusion is busy with a large
 design it says so and waits.
 

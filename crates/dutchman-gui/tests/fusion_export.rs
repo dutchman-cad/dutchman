@@ -121,7 +121,7 @@ fn without_the_exporter_the_window_waits_for_it() {
     h.run_steps(5);
     assert_eq!(h.state().fusion_export_stage(), Stage::NoAgent);
     assert!(h
-        .query_by_label_contains("Waiting for the Fusion exporter")
+        .query_by_label_contains("Waiting for the Fusion add-in")
         .is_some());
 }
 

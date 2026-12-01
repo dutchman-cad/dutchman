@@ -8,6 +8,22 @@ use std::process::Command;
 /// The largest installer accepted; the real ones are under 100 MB.
 const MAX_INSTALLER: u64 = 512 * 1024 * 1024;
 
+/// Installs the app on a computer that does not have it: its latest release's installer for
+/// this kind of computer, checked against the release's SHA256SUMS, then run or opened.
+pub(crate) fn install_latest() -> Result<(), String> {
+    use super::source::{Context, Http, SystemClock};
+    use std::sync::{Arc, Mutex};
+    let context = Context {
+        clock: Arc::new(SystemClock),
+        generation: None,
+        transport: Arc::new(Http),
+        cache: Arc::new(Mutex::new(super::cache::Cache::default())),
+    };
+    let offer = lifeboat::latest_offer(&context, "", &lifeboat::Package::first_install(), false)?
+        .ok_or("This CAD Lifeboat release is not supported yet.")?;
+    install(&offer)
+}
+
 pub(crate) fn install(offer: &Offer) -> Result<(), String> {
     install_with(offer, &crate::update::package::download)
 }

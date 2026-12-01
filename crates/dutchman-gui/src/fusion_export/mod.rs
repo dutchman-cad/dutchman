@@ -3,8 +3,8 @@
 //! the export folder like any other input.
 //!
 //! One window, one [`Panel`]. While no exporter has announced itself (Stage::NoAgent) it shows
-//! the find-and-install part ([`installer`]): what is missing, a one-click install, and the one
-//! step the person does in Fusion. Once the exporter announces itself it carries on with the
+//! the find-and-set-up part ([`installer`]): it installs or opens the CAD Lifeboat app, which sets up
+//! the exporter, and tells the one step the person does in Fusion. Once the exporter announces itself it carries on with the
 //! job side: the inventory job and the design picker, the export job and its progress, Stop,
 //! cleanup and the plain-words errors. The protocol is in the exporter's `docs/job-protocol.md`.
 pub mod agent;
@@ -16,12 +16,6 @@ pub mod installer;
 pub mod inventory;
 pub mod job;
 mod view;
-
-/// The one place in Dutchman's public text that names the exporter's project; everywhere else it
-/// is "the Fusion exporter".
-pub const PROJECT_NAME: &str = "CAD Lifeboat's Fusion exporter";
-/// The exporter's project page.
-pub const PROJECT_URL: &str = "https://github.com/cad-lifeboat/fusion-bulk-export";
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -201,7 +195,7 @@ impl Panel {
     /// screenshots only).
     pub(crate) fn preview(&mut self, env: Env) {
         let mut installer = Installer::new();
-        installer.preview(None, installer::Install::Idle);
+        installer.preview(None, false, installer::Install::Idle);
         *self = Self {
             env,
             offered: true,
@@ -217,13 +211,14 @@ impl Panel {
         offered: bool,
         presence: Presence,
         installed: Option<&str>,
+        app: bool,
         step: installer::Install,
     ) {
         self.open = true;
         self.offered = offered;
         self.stage = Stage::NoAgent;
         self.presence = presence;
-        self.installer.preview(installed, step);
+        self.installer.preview(installed, app, step);
         // Looking at the real agent folder would replace the state shown.
         self.last_agent_check = Some(Instant::now() + Duration::from_secs(3600));
     }
@@ -261,7 +256,7 @@ impl Panel {
         self.installer.drain();
         let presence = self.look();
         self.running.is_some()
-            || matches!(self.installer.state(), installer::Install::Running(_))
+            || matches!(self.installer.state(), installer::Install::Running)
             || matches!(presence, Presence::Unresponsive(_))
             || matches!(presence, Presence::Running(ref a) if a.busy.is_some())
     }

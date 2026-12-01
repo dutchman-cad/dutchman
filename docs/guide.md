@@ -629,6 +629,12 @@ This page used to hold everything. Each part now has its own page:
 
 [Desktop app](desktop.md)
 
+**Export from Fusion…** works through CAD Lifeboat, which sets up the Fusion add-in. When the
+add-in is missing, the window offers **Install CAD Lifeboat** (its installer is downloaded from
+its latest release and checked against the release's checksums) or **Open CAD Lifeboat**, and
+a hand-installed exporter keeps working.
+See [Export from Fusion and CAD Lifeboat](desktop.md#export-from-fusion-and-cad-lifeboat).
+
 ### Options
 
 [Options](command-line.md#options)

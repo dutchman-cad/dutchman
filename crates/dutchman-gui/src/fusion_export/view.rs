@@ -45,14 +45,7 @@ impl Panel {
 
     /// No exporter has announced itself: what is missing, and the one-click install.
     fn no_agent_ui(&mut self, ui: &mut egui::Ui) {
-        let cad_dir = self.env.cad_dir.clone();
-        self.installer.ui(
-            ui,
-            self.offered,
-            &self.presence,
-            cad_dir,
-            self.env.pid_alive,
-        );
+        self.installer.ui(ui, self.offered, &self.presence);
     }
 
     fn list_failed_ui(&mut self, ui: &mut egui::Ui) {
@@ -167,9 +160,6 @@ impl Panel {
                 self.list_designs();
             }
         });
-        if let Some(agent) = &self.agent {
-            self.installer.newer_note(ui, &agent.version);
-        }
         if self.inventory.is_none() {
             self.inventory = Some(inventory);
         }

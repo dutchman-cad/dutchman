@@ -878,10 +878,11 @@ impl App {
         offered: bool,
         presence: crate::fusion_export::agent::Presence,
         installed: Option<&str>,
+        app: bool,
         step: crate::fusion_export::installer::Install,
     ) {
         self.fusion_export
-            .preview_install(offered, presence, installed, step);
+            .preview_install(offered, presence, installed, app, step);
     }
 
     /// Opens the Onshape panel without keys on `link`, with CAD Lifeboat's files under `cad` (UI

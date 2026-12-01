@@ -587,79 +587,79 @@ fn header_version_screenshots() {
     std::fs::write(dir.join("header-version.md"), index).unwrap();
 }
 
-/// The Export from Fusion window's first half at 1280x800, Day and Night. No name a person
-/// chose appears in these screens (only the exporter's own text and version numbers), so there
-/// is no long-German-name set; the app has no translations.
+/// The Export from Fusion window's first half at 1280x800: CAD Lifeboat not installed,
+/// installing, and installed. Nothing here is a name a person chose. Run it with
+/// `DUTCHMAN_GUI_SCREENSHOTS=<folder>`; it re-runs itself once per language with a neutral HOME.
 #[cfg(feature = "test-support")]
 #[test]
 #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
 fn fusion_install_screenshots() {
-    use dutchman_gui::fusion_export::agent::{Agent, Presence};
-    use dutchman_gui::fusion_export::install::Step;
+    use dutchman_gui::fusion_export::agent::Presence;
     use dutchman_gui::fusion_export::installer::Install;
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
-    let mut index = String::new();
-    let agent = || Agent {
-        jobs_dir: "/Users/someone/.cad-export/jobs".into(),
-        features: vec!["export".into(), "cancel".into()],
-        version: "0.4.0".into(),
-        busy: None,
-        job: None,
-        fusion_version: Some("2.0.21508".into()),
-        pid: Some(41237),
-        updated: None,
+    let dir = std::fs::canonicalize(dir).unwrap();
+    let Some(language) = std::env::var_os("DUTCHMAN_FUSION_SHOT_LANGUAGE") else {
+        std::fs::create_dir_all("/tmp/demo").unwrap();
+        for language in ["en", "de"] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "fusion_install_screenshots"])
+                .env("DUTCHMAN_FUSION_SHOT_LANGUAGE", language)
+                .env("DUTCHMAN_LANGUAGE", language)
+                .env("DUTCHMAN_GUI_SCREENSHOTS", &dir)
+                .env("HOME", "/tmp/demo")
+                .env("XDG_CONFIG_HOME", "/tmp/demo/config")
+                .env("XDG_CACHE_HOME", "/tmp/demo/cache")
+                .env("XDG_STATE_HOME", "/tmp/demo/state")
+                .current_dir("/tmp/demo")
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        return;
     };
+    let language = language.to_string_lossy().into_owned();
+    let mut index = String::new();
     let cases = [
         (
-            "fusion-1-not-found",
-            Presence::Absent,
+            "1-app-not-installed",
+            false,
             Install::Idle,
-            "The exporter was not found: one button installs it.",
+            "CAD Lifeboat is not installed: the window offers to install it and says why.",
         ),
         (
-            "fusion-2-installing",
-            Presence::Absent,
-            Install::Running(Step::Downloading),
-            "Installing: downloading the pinned release.",
+            "2-installing",
+            false,
+            Install::Running,
+            "Installing: downloading, checking and installing CAD Lifeboat.",
         ),
         (
-            "fusion-3-switch-on",
-            Presence::Absent,
-            Install::Done("0.4.0".into()),
-            "Installed: the steps to switch it on once in Fusion, while Dutchman keeps waiting.",
-        ),
-        (
-            "fusion-4-running",
-            Presence::Running(agent()),
+            "3-app-installed",
+            true,
             Install::Idle,
-            "The exporter is running in Fusion.",
-        ),
-        (
-            "fusion-5-busy",
-            Presence::Unresponsive(agent()),
-            Install::Idle,
-            "Fusion is busy: the heartbeat is stale but Fusion is still running.",
+            "CAD Lifeboat is installed: the window opens it.",
         ),
     ];
-    for (theme, name) in [
-        (ThemePreference::Light, "day"),
-        (ThemePreference::Dark, "night"),
-    ] {
-        for (state, presence, step, description) in &cases {
-            let mut harness = Harness::builder()
-                .with_size(egui::vec2(1280.0, 800.0))
-                .build_eframe(|cc| test_app(cc));
-            harness.ctx.set_theme(theme);
-            harness.state_mut().preview_solidcraft(Some("0.47.0"));
-            harness
-                .state_mut()
-                .preview_fusion(true, presence.clone(), None, step.clone());
-            harness.run_steps(8);
-            shot(&mut harness, &dir, &mut index, state, name, description);
-        }
+    for (state, app, step, description) in cases {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| test_app(cc));
+        harness.ctx.set_theme(ThemePreference::Light);
+        harness.state_mut().preview_solidcraft(Some("0.47.0"));
+        harness
+            .state_mut()
+            .preview_fusion(true, Presence::Absent, None, app, step);
+        harness.run_steps(8);
+        shot(
+            &mut harness,
+            &dir,
+            &mut index,
+            &format!("fusion-{state}-{language}"),
+            "day",
+            description,
+        );
     }
-    std::fs::write(dir.join("fusion-install.md"), index).unwrap();
+    std::fs::write(dir.join(format!("index-{language}.md")), index).unwrap();
 }
 
 #[test]

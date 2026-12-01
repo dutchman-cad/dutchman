@@ -512,7 +512,9 @@ fn windows_exes(local_app_data: &Path) -> [PathBuf; 2] {
     ]
 }
 
-fn start() -> std::io::Result<()> {
+/// Opens the CAD Lifeboat app. It has no documented way to open at one page, so it opens as it
+/// does when started from the system's menu.
+pub(crate) fn start() -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     {
         // `open` waits only for the launch request and exits non-zero when no such app is

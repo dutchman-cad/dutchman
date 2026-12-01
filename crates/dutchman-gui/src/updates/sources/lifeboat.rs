@@ -108,41 +108,75 @@ impl Source for Lifeboat {
         if version(&found.version).is_none() {
             return Ok(Checked::CurrentVersion(String::new()));
         }
-        let bytes = c.fetch(self.id(), LATEST, |b| release(b).map(|_| ()))?;
-        let release = release(&bytes)?;
-        let tag = release.tag_name.trim_start_matches('v').to_owned();
-        if !newer(&tag, &found.version) {
-            return Ok(Checked::CurrentVersion(found.version.clone()));
+        match latest_offer(c, &found.version, &found.package, true)? {
+            Some(offer) => Ok(Checked::Offer(offer)),
+            None => Ok(Checked::CurrentVersion(found.version.clone())),
         }
-        let name = found.package.asset(&tag);
-        if !release.assets.iter().any(|a| a.name == name) {
-            return Err("This CAD Lifeboat release has no installer for this computer yet.".into());
-        }
-        let sums_url = format!("{DOWNLOADS}{}/SHA256SUMS", release.tag_name);
-        let sums = c.fetch(self.id(), &sums_url, |b| {
-            std::str::from_utf8(b)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-        })?;
-        let sha256 = checksum(&sums, &name)
-            .ok_or("The CAD Lifeboat checksum list does not name its installer.")?;
-        let summary = release
-            .body
-            .as_deref()
-            .and_then(super::notes::first_line)
-            .or_else(|| release.name.as_deref().and_then(super::notes::first_line))
-            .unwrap_or_default();
-        Ok(Checked::Offer(Offer {
-            item: self.id().into(),
-            installed: found.version.clone(),
-            summary,
-            action: Action::Install {
-                url: format!("{DOWNLOADS}{}/{name}", release.tag_name),
-                sha256,
-            },
-            version: tag,
-        }))
     }
+}
+
+impl Package {
+    /// The installer to offer on a computer that does not have the app yet.
+    pub fn first_install() -> Self {
+        if cfg!(windows) {
+            Package::Setup
+        } else if cfg!(target_os = "macos") {
+            Package::Dmg
+        } else {
+            Package::Deb
+        }
+    }
+}
+
+/// The installer offer for the app's latest release and this kind of installation, with its
+/// SHA256SUMS digest. `only_newer` is for an installed copy of version `installed`: it gets
+/// `None` when it is not older. A computer without the app passes `false`.
+pub(crate) fn latest_offer(
+    c: &Context,
+    installed: &str,
+    package: &Package,
+    only_newer: bool,
+) -> Result<Option<Offer>, String> {
+    let id = "lifeboat";
+    let bytes = c.fetch(id, LATEST, |b| release(b).map(|_| ()))?;
+    let release = release(&bytes)?;
+    let tag = release.tag_name.trim_start_matches('v').to_owned();
+    if only_newer && !newer(&tag, installed) {
+        return Ok(None);
+    }
+    let name = package.asset(&tag);
+    if !release.assets.iter().any(|a| a.name == name) {
+        return Err("This CAD Lifeboat release has no installer for this computer yet.".into());
+    }
+    let sums_url = format!("{DOWNLOADS}{}/SHA256SUMS", release.tag_name);
+    let sums = c.fetch(id, &sums_url, |b| {
+        std::str::from_utf8(b)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })?;
+    let sha256 = checksum(&sums, &name)
+        .ok_or("The CAD Lifeboat checksum list does not name its installer.")?;
+    let summary = release
+        .body
+        .as_deref()
+        .and_then(super::notes::first_line)
+        .or_else(|| release.name.as_deref().and_then(super::notes::first_line))
+        .unwrap_or_default();
+    Ok(Some(Offer {
+        item: id.into(),
+        installed: installed.into(),
+        summary,
+        action: Action::Install {
+            url: format!("{DOWNLOADS}{}/{name}", release.tag_name),
+            sha256,
+        },
+        version: tag,
+    }))
+}
+
+/// Whether the app is installed on this computer.
+pub fn installed() -> bool {
+    detect().is_some()
 }
 
 /// The version in a macOS `Info.plist` (XML form). A binary plist has none we can read.
@@ -347,6 +381,28 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn a_computer_without_the_app_gets_the_latest_installer_checked_against_the_sums() {
+        for package in [Package::Setup, Package::Dmg, Package::first_install()] {
+            let file = package.asset("0.2.0");
+            let offer = latest_offer(&context(), "", &package, false)
+                .unwrap()
+                .unwrap();
+            assert_eq!(offer.version, "0.2.0");
+            assert_eq!(
+                offer.action,
+                Action::Install {
+                    url: format!("{DOWNLOADS}v0.2.0/{file}"),
+                    sha256: HASH.into()
+                }
+            );
+        }
+        // An installed copy that is current gets no offer; a first install always does.
+        assert!(latest_offer(&context(), "0.2.0", &Package::Deb, true)
+            .unwrap()
+            .is_none());
     }
 
     #[test]
