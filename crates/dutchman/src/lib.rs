@@ -68,6 +68,9 @@ pub enum OutputFormat {
     Fcstd,
     /// FreeCAD TechDraw pages as ASCII DXF (convert command).
     Dxf,
+    /// A SolidWorks rebuild macro (`.swb`). Not supported yet.
+    #[value(hide = true)]
+    Solidworks,
 }
 
 impl OutputFormat {
@@ -77,6 +80,7 @@ impl OutputFormat {
             Self::Freecad => "FCMacro",
             Self::Fcstd => "FCStd",
             Self::Dxf => "dxf",
+            Self::Solidworks => "swb",
         }
     }
 }
@@ -94,6 +98,7 @@ pub enum OutputWriter {
     SolidCraft(SolidCraftWriter),
     FreeCad(dutchman_freecad::run::FreeCadRunner),
     Dxf,
+    SolidWorks(dutchman_solidworks::SolidWorksWriter),
 }
 
 impl Writer for OutputWriter {
@@ -106,6 +111,7 @@ impl Writer for OutputWriter {
             Self::SolidCraft(writer) => writer.companion_files(encoded),
             Self::FreeCad(writer) => writer.companion_files(encoded),
             Self::Dxf => Ok(Vec::new()),
+            Self::SolidWorks(writer) => writer.companion_files(encoded),
         }
     }
 
@@ -115,6 +121,7 @@ impl Writer for OutputWriter {
             Self::SolidCraft(writer) => writer.extension(),
             Self::FreeCad(writer) => writer.extension(),
             Self::Dxf => "dxf",
+            Self::SolidWorks(writer) => writer.extension(),
         }
     }
 
@@ -124,6 +131,7 @@ impl Writer for OutputWriter {
             Self::SolidCraft(writer) => writer.accepts_extension(extension),
             Self::FreeCad(writer) => writer.accepts_extension(extension),
             Self::Dxf => extension.eq_ignore_ascii_case(self.extension()),
+            Self::SolidWorks(writer) => writer.accepts_extension(extension),
         }
     }
 
@@ -154,6 +162,12 @@ impl Writer for OutputWriter {
             Self::SolidCraft(writer) => writer.write_with_progress(model, out, report, progress),
             Self::FreeCad(writer) => writer.write_with_progress(model, out, report, progress),
             Self::Dxf => Err(Error::Encode("DXF page output uses dutchman convert --to dxf; convert-all and the single-file Writer are not supported yet".into())),
+            Self::SolidWorks(writer) => {
+                if !crate::features::solidworks_macro() {
+                    return Err(Error::Encode("SolidWorks macro output is not supported yet; convert to SolidCraft or FreeCAD instead".into()));
+                }
+                writer.write_with_progress(model, out, report, progress)
+            }
         }
     }
 }
@@ -431,6 +445,9 @@ impl ConvertOptions {
     fn output_writer(&self) -> OutputWriter {
         match self.to {
             OutputFormat::Dxf => OutputWriter::Dxf,
+            OutputFormat::Solidworks => {
+                OutputWriter::SolidWorks(dutchman_solidworks::SolidWorksWriter::new())
+            }
             OutputFormat::Solidcraft => OutputWriter::SolidCraft(
                 SolidCraftWriter::new()
                     .threads(self.threads)
@@ -969,6 +986,12 @@ pub fn convert_success(input: &Path, output: &Path, report: &Report) -> Value {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("FCStd"))
     {
         dutchman_freecad::run::DOCUMENT_FORMAT
+    } else if output
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("swb"))
+    {
+        dutchman_solidworks::FORMAT
     } else {
         dutchman_solidcraft::FORMAT
     };
@@ -1247,6 +1270,50 @@ mod option_tests {
         assert!(full.memory_stop && full.without_history.is_none());
         let fast = writer(choices::Preset::Fast);
         assert!(!fast.memory_stop && fast.without_history.is_none());
+    }
+
+    #[test]
+    fn solidworks_output_stays_hidden_and_off_until_enabled() {
+        use clap::ValueEnum;
+        let hidden = OutputFormat::Solidworks.to_possible_value().unwrap();
+        assert!(hidden.is_hide_set());
+        assert_eq!(
+            OutputFormat::from_str("solidworks", true),
+            Ok(OutputFormat::Solidworks)
+        );
+        let model = Model {
+            ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+            fidelity: None,
+            name: "Synthetic".to_owned(),
+            source_file: None,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            merge_bodies: false,
+            assembly: None,
+        };
+        let writer = ConvertOptions {
+            to: OutputFormat::Solidworks,
+            ..Default::default()
+        }
+        .writer();
+        assert_eq!(writer.extension(), "swb");
+        let gate = "SolidWorks macro output is not supported yet";
+        let write = || {
+            let mut out = Vec::new();
+            writer.write(&model, &mut out, &mut Report::default())
+        };
+        let off = crate::features::with_solidworks_macro(false, write).unwrap_err();
+        assert!(off.to_string().contains(gate), "{off}");
+        // Enabled, the writer itself runs: the cube has no history for it to rebuild.
+        let on = crate::features::with_solidworks_macro(true, write).unwrap_err();
+        assert!(!on.to_string().contains(gate), "{on}");
+        assert!(on.to_string().contains("SolidWorks"), "{on}");
+        let report = convert_success(
+            Path::new("in.f3d"),
+            Path::new("out.swb"),
+            &Report::default(),
+        );
+        assert_eq!(report["output"]["format"], dutchman_solidworks::FORMAT);
     }
 }
 

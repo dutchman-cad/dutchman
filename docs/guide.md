@@ -55,6 +55,11 @@ be mapped. The solved sketch geometry remains; inspect these losses even when bo
 verification succeeds. Origin coincidences and midpoint construction carriers retain
 editable relations. See [Onshape bundles](onshape.md).
 
+Every sketch constraint loss, for any format, names the constraints it drops: `#N` is the
+constraint's position in the sketch, followed by its source name in double quotes when the
+source gives one (an Inventor dimension is named by its parameter, such as `#4 "d3"`). Use
+these to find the constraints to add again in SolidCraft.
+
 The desktop app also accepts pasted files, paths, Onshape links, and confirmed HTTPS
 downloads; see [pasting files and links](desktop.md#paste-files-and-links).
 **Onshape connected ✓** opens the account dialog with the document link field.
@@ -223,7 +228,7 @@ A design stores its geometry compressed, so a large assembly stays small: SolidC
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. The supported SolidCraft window is currently 0.43–0.52.
+converted history. The supported SolidCraft window is currently 0.43–0.53.
 
 ## Your first conversion
 
@@ -370,6 +375,10 @@ A design that places linked components it doesn't contain (a Fusion `.f3d` expor
 without its linked designs) is Incomplete too, even when only its own bodies convert: the
 card, the report and the batch line say how many are missing and to export the design
 from Fusion as `.f3z` (File > Export > Fusion Archive) so they come along.
+Designs with only linked components still convert as assemblies: components embedded in
+the archive supply their geometry. When the design has no geometry of its own, unavailable
+designs remain empty occurrences with a loss explaining how to include them. Designs that
+already contain geometry keep their existing placements and report unavailable links.
 Each empty leaf adds a Degraded line naming its anonymous part number, as used by
 `diagnose` and `--part`. An assembly holder of children is not an empty leaf.
 When a solid region becomes an open sheet, a Degraded geometry line counts the
@@ -1323,4 +1332,21 @@ The STEP is saved beside the bundle and is not converted. A failed optional STEP
 export leaves the bundle conversion available.
 
 Onshape documents can also be opened without API keys through the local CAD Lifeboat app;
-see [Without an API key: CAD Lifeboat](onshape.md#without-an-api-key-lifeboat).
+see [Without an API key: CAD Lifeboat](onshape.md#without-an-api-key-cad-lifeboat).
+
+Designs containing only sketches can be converted to SolidCraft with editable sketches
+and parameters even when the source has no sketch timeline rows. Keep sketches and
+editable history enabled. These designs have no bodies; when SolidCraft is available,
+Dutchman checks that they open and replay without creating a body.
+Undecoded native timeline operations are reported as partial history while the
+independent sketches remain editable.
+
+Empty sketch placeholders carry an explanation in the history report and history
+notes. When cadmpeg supplies no drawable geometry or cause, Dutchman says so;
+it does not assume the original sketch was empty.
+
+On SolidCraft 0.52, sheet extrudes can retain whole-sketch curves and supported
+closed-profile selections as surface extrudes. Selected open-curve profiles and
+sheet boolean operations are not supported yet; the history reason names the
+limit and the original geometry is retained. Older targets retain the original
+geometry with a reason asking for SolidCraft 0.52 or newer.

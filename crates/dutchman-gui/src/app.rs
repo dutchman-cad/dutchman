@@ -3615,6 +3615,7 @@ impl App {
                 dutchman::OutputFormat::Freecad => "FreeCAD macro (experimental)",
                 dutchman::OutputFormat::Fcstd => "FreeCAD document (experimental)",
                 dutchman::OutputFormat::Dxf => "DXF (convert command only)",
+                dutchman::OutputFormat::Solidworks => "SolidWorks macro (not supported yet)",
             })
             .show_ui(ui, |ui| {
                 ui.selectable_value(

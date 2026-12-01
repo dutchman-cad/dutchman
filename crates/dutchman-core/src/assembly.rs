@@ -879,14 +879,29 @@ fn local_components_in_document(
     // its other designs) is an external occurrence holding local ones: it is placed as a
     // sub-assembly of them.
     let all = arena("occurrences");
-    let holds_local = |row: &Value| {
-        let id = row.get("id").and_then(Value::as_str);
-        id.is_some()
-            && all.iter().any(|child| {
-                scope(child) == Some("local")
-                    && child.pointer("/parent/occurrence").and_then(Value::as_str) == id
+    if all.len() > MAX_PLACEMENTS {
+        return Err(format!("it places over {MAX_PLACEMENTS} components"));
+    }
+    let keep_empty_links = model.ir.geometry.bodies.is_empty();
+    for row in all.iter().filter(|row| {
+        matches!(scope(row), Some("external" | "unresolved"))
+            && row.get("id").and_then(Value::as_str).is_some_and(|id| {
+                !external.contains_key(id)
+                    && !all.iter().any(|child| {
+                        child.pointer("/parent/occurrence").and_then(Value::as_str) == Some(id)
+                    })
             })
-    };
+    }) {
+        report.push(
+            Severity::Dropped,
+            row.get("name").and_then(Value::as_str).unwrap_or("linked component"),
+            if keep_empty_links {
+                "the referenced design is not in this file; its empty occurrence is kept. Export a Fusion .f3z containing the linked design to include its geometry"
+            } else {
+                "the referenced design is not in this file; its occurrence is left out. Export a Fusion .f3z containing the linked design to include its geometry"
+            },
+        );
+    }
     let mut occurrences: Vec<&Value> = all
         .iter()
         .filter(|row| {
@@ -896,8 +911,18 @@ fn local_components_in_document(
                 .is_some_and(|id| external.contains_key(id));
             match scope(row) {
                 Some("local") => true,
-                Some("external") => holds_local(row) || filled,
-                // An insertion the file doesn't hold, filled from another file.
+                Some("external") => {
+                    keep_empty_links
+                        || filled
+                        || row.get("id").and_then(Value::as_str).is_some_and(|id| {
+                            all.iter().any(|child| {
+                                scope(child) == Some("local")
+                                    && child.pointer("/parent/occurrence").and_then(Value::as_str)
+                                        == Some(id)
+                            })
+                        })
+                }
+                Some("unresolved") => keep_empty_links || filled,
                 _ => filled,
             }
         })
@@ -3163,7 +3188,7 @@ impl<'a> Tree<'a> {
         let definition =
             definition_key(occurrence).ok_or("a component placement names no component")?;
         let id = occurrence.get("id").and_then(Value::as_str).unwrap_or("");
-        let external = scope(occurrence) == Some("external");
+        let external = matches!(scope(occurrence), Some("external" | "unresolved"));
         let inner: Vec<&'a Value> = self.children.get(id).cloned().unwrap_or_default();
         for child in &inner {
             transform(child)?;
@@ -3215,7 +3240,7 @@ impl<'a> Tree<'a> {
             name
         };
         let model = if inner.is_empty() {
-            if bodies.is_empty() && self.all_owned {
+            if bodies.is_empty() && (self.all_owned || external) {
                 self.sliced(Slice::Empty, &[], name)?
             } else if bodies.is_empty() && self.some_owned {
                 self.unattributed.push(name.clone());
@@ -5980,6 +6005,81 @@ mod tests {
             (2, 1, 3)
         );
         assert!(!counts.is_complete());
+    }
+
+    #[test]
+    fn external_occurrences_without_brep_stay_placed() {
+        for kind in ["external", "unresolved"] {
+            let mut occurrence = placed(0, "frame", root(), 25.0);
+            occurrence["prototype"] = json!({"kind": kind});
+            let (part, mut wire) = nested_wire(false, Some(json!([occurrence])));
+            for rows in wire["geometry"].as_object_mut().unwrap().values_mut() {
+                if rows.is_array() {
+                    *rows = json!([]);
+                }
+            }
+            wire["model"]["product_definitions"] = json!([]);
+            let mut model = Model {
+                ir: crate::test_products::read(&wire),
+                ..part
+            };
+            let mut report = Report::default();
+            crate::local_components(&mut model, 1, crate::PartPositions::Smart, &mut report);
+            let assembly = model
+                .assembly
+                .as_ref()
+                .expect("external occurrence becomes an assembly");
+            assert_eq!(assembly.placements.len(), 1);
+            assert_eq!(assembly.placements[0].transform[0][3], 25.0);
+            assert!(assembly.parts[0].ir.geometry.bodies.is_empty());
+            assert!(!assembly.completeness().is_complete());
+            assert!(report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("linked") || loss.detail.contains("referenced")));
+        }
+    }
+
+    #[test]
+    fn unavailable_links_do_not_change_an_assembly_with_geometry() {
+        let original = local_components(&nested(false, None)).unwrap().unwrap().0;
+        for kind in ["external", "unresolved"] {
+            let mut missing = placed(3, "missing", root(), 25.0);
+            missing["prototype"] = json!({"kind": kind});
+            let model = nested(
+                false,
+                Some(json!([
+                    placed(0, "frame", root(), 100.0),
+                    placed(1, "block", inside(0), 0.0),
+                    placed(2, "block", inside(0), 30.0),
+                    missing,
+                ])),
+            );
+            let mut report = Report::default();
+            let (assembly, _) = local_components_with_threads(
+                &model,
+                &BTreeMap::new(),
+                1,
+                crate::PartPositions::Smart,
+                &mut report,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(assembly.placements.len(), original.placements.len());
+            assert_eq!(assembly.parts.len(), original.parts.len());
+            assert_eq!(
+                assembly.placements[0].transform,
+                original.placements[0].transform
+            );
+            assert_eq!(
+                assembly.completeness().placed_empty,
+                original.completeness().placed_empty
+            );
+            assert!(report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("occurrence is left out")));
+        }
     }
 
     /// cadmpeg's example cube, owned by component `Block`, placed twice inside a `Frame`
