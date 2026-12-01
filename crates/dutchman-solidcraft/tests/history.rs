@@ -9529,7 +9529,7 @@ fn a_sketch_with_no_timeline_row_is_written_before_the_extrude_that_uses_it() {
 /// `model` with the sketch feature named `name` binding a sketch the source states no plane or
 /// 3D curves for, as a Fusion sketch on a non-planar face reads.
 fn with_unresolved_sketch(model: &Model, name: &str) -> Model {
-    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let feature = wire["model"]["features"]
         .as_array_mut()
         .unwrap()
@@ -9539,7 +9539,7 @@ fn with_unresolved_sketch(model: &Model, name: &str) -> Model {
     feature["definition"] = json!({"kind": "operation", "value": {"kind": "sketch",
         "value": {"sketch": {"kind": "unresolved"}}}});
     Model {
-        ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
         ..model.clone()
     }
 }
@@ -9648,7 +9648,7 @@ fn before_0_44_a_sweep_along_an_unresolved_sketch_keeps_the_original_geometry() 
 #[test]
 fn an_unresolved_sketch_keeps_an_unused_3d_sketch_as_reference_geometry() {
     let mut model = with_unresolved_sketch(&spatial_sweep_history(|_, _| {}), "Rail sketch");
-    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["spatial_sketches"]
         .as_array_mut()
         .unwrap()
@@ -9659,7 +9659,7 @@ fn an_unresolved_sketch_keeps_an_unused_3d_sketch_as_reference_geometry() {
         .push(json!({"id": "f3d:model:spatial-sketch-entity#9", "sketch": "f3d:model:spatial-sketch#2",
             "construction": false, "endpoint_refs": [],
             "geometry": {"kind": "line", "start": xyz([0.0, 0.0, 0.0]), "end": xyz([5.0, 5.0, 5.0])}}));
-    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     let (document, _) = convert(
         &model,
         &SolidCraftWriter::new()
@@ -18277,7 +18277,7 @@ fn offset_faces_refuse_input_topology_without_unique_body_ownership() {
 /// A two-body input state whose selected faces belong to the body the first feature made.
 fn two_body_face_move(owners: &[(&str, &str)], faces: &[&str]) -> Model {
     let mut model = face_move(json!({"kind": "offset", "distance": 2.0}));
-    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["features"][1]["source_properties"] = json!({"affected_bodies": "1"});
     let state = &mut wire["model"]["feature_input_topologies"][0];
     state["bodies"] = json!(["test:face:historical-body:1", "test:face:historical-body:2"]);
@@ -18293,7 +18293,7 @@ fn two_body_face_move(owners: &[(&str, &str)], faces: &[&str]) -> Model {
             .iter()
             .map(|face| format!("test:face:historical-face#{face}"))
             .collect::<Vec<_>>());
-    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -24572,11 +24572,13 @@ fn extrude_output_consumed_by_a_later_join_keeps_its_history_binding_and_replays
         3,
         "{report:?}"
     );
-    assert_eq!(
-        report.outcome().unwrap().check,
-        Check::Verified,
-        "{report:?}"
-    );
+    if solidcraft().is_some() {
+        assert_eq!(
+            report.outcome().unwrap().check,
+            Check::Verified,
+            "{report:?}"
+        );
+    }
 }
 
 #[test]
