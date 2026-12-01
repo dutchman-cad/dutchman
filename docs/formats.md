@@ -70,7 +70,7 @@ only its suffix.
 
 | Drawing | Files | Level today |
 |---|---|---|
-| FreeCAD TechDraw | pages inside `.FCStd` | Sheets (paper size) and views (direction, scale, place) are written as a SolidCraft drawing inside the converted `.sc`, drawn from that model. Dimensions, notes, balloons, section and detail views are reported as not written. |
+| FreeCAD TechDraw | pages inside `.FCStd` | Sheets (paper size) and views (direction, scale, place) are written as a SolidCraft drawing inside the converted `.sc`, drawn from that model. Projection groups are written as projected views of their front view, with the drawing's first- or third-angle projection. Dimensions, notes, balloons, section and detail views are reported as not written. |
 | Inventor | `.idw` | Accepted and identified; sheets and views are not decoded yet (`drawing.format.not_decoded`). |
 | SolidWorks | `.slddrw` | Accepted and identified; not decoded yet. |
 | Fusion | `.f2d`, and drawings inside `.f3z` | Accepted and identified; not decoded yet. |

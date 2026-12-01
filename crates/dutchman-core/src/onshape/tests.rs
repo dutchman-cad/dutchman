@@ -976,7 +976,14 @@ fn part_studio_parts_are_one_design_but_moved_parts_stay_placed() {
     let mut model = two_part_studio(0.0);
     part_studio_bodies(&mut model);
     assert!(model.ir.model.occurrences.is_empty());
-    assert_eq!(model.ir.model.product_definitions.len(), 2);
+    // The root definition stays and owns every part's bodies: the document must state one.
+    assert_eq!(model.ir.model.product_definitions.len(), 1);
+    assert!(model.ir.model.product_definitions[0].is_root());
+    assert_eq!(
+        model.ir.model.product_definitions[0].bodies.len(),
+        model.ir.geometry.bodies.len()
+    );
+    assert!(thin::owner(&model.ir).is_ok());
     assert!(crate::local_assembly(&model).unwrap().is_none());
     assert_eq!(model.ir.geometry.bodies[0].name.as_deref(), Some("Part 1"));
 

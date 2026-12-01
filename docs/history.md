@@ -56,7 +56,8 @@ history, with no flattened-history warning.
     retain their original motion refusal and stop the history there;
   - constant-radius fillets and equal-setback chamfers, on edges proven on SolidCraft's own
     replay of the history before them (so they need `solidcraft-cli`); a Fusion fillet with a
-    tangency weight of exactly 1 maps as a circular fillet.
+    tangency weight of exactly 1 maps as a circular fillet, and a chord-length fillet maps as
+    SolidCraft's chord fillet.
 
   The sections below have the detail, and what stops a history.
 - A blocker keeps the editable prefix and resolved sketches live in the part's timeline, then
@@ -278,7 +279,9 @@ in a batch (two base runs and an optional circular-carrier pass within the check
 starts after, and reads the edges each blend starts from. If the picks span several
 bodies, each body gets its own blend with the same parameters, in the order its edges
 first appear. Names share the source name with numbered suffixes, as for radius groups;
-the report still records one mapped source feature. Later feature patterns and mirrors
+the report still records one mapped source feature. A chord-length fillet (Fusion's chord
+length) is written as SolidCraft's chord fillet, whose width between the two contact lines is
+the source's chord, whatever angle the faces meet at. Later feature patterns and mirrors
 select every emitted part of the blend. Later blends replay the expanded
 history before their edges are proven. Without `solidcraft-cli`, or when the replay fails or runs out
 of time, blends are refused, saying why. SolidCraft reports each edge's ends, midpoint and
@@ -569,7 +572,7 @@ When a partial history is checked against the source's stored bodies, each kept 
 sit where the source has it: within the larger of 1 mm and 2% of its box diagonal when the
 source's position is approximate, or 0.5 mm and 1% when it is exact.
 
-Dutchman targets SolidCraft 0.52 by default with the writer capabilities available in 0.50 and
+Dutchman targets SolidCraft 0.53 by default with the writer capabilities available in 0.50 and
 keeps design format 23, as for earlier targets. SolidCraft 0.50 opens every earlier
 design format. Saving in SolidCraft 0.50 upgrades a design to format 69 (drawing format 8);
 SolidCraft 0.49 warns about a design saved in 0.50, opens what it can read and keeps the rest.
@@ -708,3 +711,7 @@ checkpoint-confirmed prefix and reports the failing feature. A decoded face
 reference that contradicts its checkpoint remains stopped there when no uniquely
 proved replacement is available. Dutchman does not compensate by guessing another
 face or changing the recorded distance.
+
+SolidCraft 0.53.0 saves design format 76 and drawing format 13. Dutchman keeps
+writing format 23 for every target, with all existing writer checks. Linked
+subassemblies and the new surface and sheet-metal tools do not change this output.
