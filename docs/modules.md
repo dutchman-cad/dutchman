@@ -10,6 +10,9 @@ A module is a separate program named `dutchman-<name>` (the electronics module i
 `dutchman-electronics`). Every Dutchman download since 0.4.0 bundles the electronics module beside the Dutchman executables.
 Dutchman compares the bundled and per-user copies using the SemVer version from `info --json`
 and uses the newer copy; equal versions use the bundled copy (build metadata does not break a tie).
+A Dutchman release candidate may bundle a release candidate of the module (for example 0.2.0-rc.2);
+a final Dutchman release bundles a final module. A candidate module sorts below its final version,
+so the final module replaces it when it is published.
 A copy whose info fails or whose version is not SemVer is skipped with a report note, allowing the
 other copy to run. PATH is used only when neither copy exists, even if both copies fail info.
 Non-module companion programs keep the order: beside the program, per-user folder, then PATH.
