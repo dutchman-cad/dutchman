@@ -131,6 +131,33 @@ fn no_thanks_turns_sharing_off_and_the_notice_does_not_come_back() {
 }
 
 #[test]
+fn closing_the_notice_with_its_x_counts_as_no_thanks() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = window(dir.path(), (None, None), false, egui::vec2(1280.0, 800.0));
+    assert!(h.query_by_label(NOTICE).is_some());
+    // The window's own close button, as a person clicks it.
+    h.get_by_label("Close window").click_accesskit();
+    h.run_steps(6);
+    assert!(h.query_by_label(NOTICE).is_none());
+    assert!(std::fs::read_to_string(telemetry_file(dir.path()))
+        .unwrap()
+        .contains("\"off\""));
+    env(dir.path())
+        .record(dutchman_telemetry::Conversion {
+            format: "onshape",
+            entry_point: dutchman_telemetry::EntryPoint::App,
+            outcome: dutchman_telemetry::Outcome::Partial,
+            loss_codes: vec![],
+            size: None,
+            elapsed: None,
+        })
+        .unwrap();
+    assert!(env(dir.path()).pending_days().unwrap().is_empty());
+    let h2 = window(dir.path(), (None, None), false, egui::vec2(1280.0, 800.0));
+    assert!(h2.query_by_label(NOTICE).is_none(), "not asked again");
+}
+
+#[test]
 fn settings_from_the_notice_opens_privacy_and_leaves_it_pending() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = window(dir.path(), (None, None), false, egui::vec2(1280.0, 800.0));

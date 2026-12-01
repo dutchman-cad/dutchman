@@ -20,7 +20,7 @@ starts, it asks:
 
 **Send daily conversion counts** turns sharing on, **No thanks** keeps it off for good, and
 **Settings** opens **Settings > Privacy**. Nothing is counted or sent before you say yes.
-Closing the window, or choosing Settings, leaves the question for the next start. Everyone who
+Closing the notice with its X counts as **No thanks**. Choosing Settings leaves the question for the next start. Everyone who
 used Dutchman before this feature is asked too. The command line and scripts never ask: with
 no answer, nothing is counted.
 
@@ -74,7 +74,7 @@ Dutchman quits, never retries at once, and gives up on a request after five seco
 send keeps the counts for a later one. Dutchman Sync sends under the same rules while it runs,
 using the same consent and the same local file.
 
-**Where it goes.** An HTTPS POST to `https://dutchmancad.xyz/telemetry/v1/report`, Dutchman's
+**Where it goes.** An HTTPS POST to `dutchmancad.xyz/telemetry/v1/report`, Dutchman's
 own service on Cloudflare, with no cookies and no credentials. If the service cannot be reached
 or does not accept the report, nothing is shown, nothing is retried at once, and the counts wait
 for a later send (for up to seven days). The server keeps the latest report for each ID and day for 30
@@ -114,7 +114,7 @@ pending counts and hides the first-start notice. Settings > Privacy says which o
 | Onshape | `cad.onshape.com`, with your own Onshape sign-in | Only when you fetch an Onshape document | Do not fetch; disconnect your account in the Onshape window |
 | SolidCraft | The SolidCraft release links; finding a local SolidCraft is offline | A link opens only when you click it | Do not click it |
 | Report sending | Dutchman's report inbox, or Discord or GitHub in your browser | Only after you review a report and choose **Send** | Do not send |
-| Usage statistics | `https://dutchmancad.xyz/telemetry/v1/report` | Only if you said yes, as described above | See [How to stop it](#usage-statistics) |
+| Usage statistics | `dutchmancad.xyz/telemetry/v1/report` | Only if you said yes, as described above | See [How to stop it](#usage-statistics) |
 
 Links Dutchman only opens (Download, Donate, Discord) open in your default browser, under
 that browser's privacy settings. Package managers you start from Dutchman (Homebrew or Scoop

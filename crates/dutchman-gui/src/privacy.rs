@@ -3,8 +3,8 @@
 //! and [`crate::telemetry_send`]; this module is only what the reader sees and chooses.
 //!
 //! Sharing is opt-in: nothing is counted or sent until the reader chooses "Send daily conversion
-//! counts". Closing the notice, or choosing Settings from it, leaves it pending for the next
-//! start; "No thanks" or turning sharing off dismisses it for good.
+//! counts". Choosing Settings from the notice leaves it pending for the next start; "No thanks",
+//! closing the notice with its X, or turning sharing off dismisses it for good.
 
 use crate::i18n::{self, Locale, Text};
 use crate::telemetry_send::Uploader;
@@ -39,7 +39,7 @@ pub(crate) struct Privacy {
     locale: Locale,
     view: View,
     loaded: Option<Instant>,
-    /// Closed or sent to Settings in this run; it comes back at the next start.
+    /// Sent to Settings in this run; it comes back at the next start.
     notice_hidden: bool,
     viewer_open: bool,
     uploader: Uploader,
@@ -139,7 +139,7 @@ impl Privacy {
         }
         self.reload();
     }
-    /// The notice's own close button and Settings both leave it pending for the next start.
+    /// Choosing Settings from the notice leaves it pending for the next start.
     pub(crate) fn hide_notice_for_now(&mut self) {
         self.notice_hidden = true;
     }
@@ -162,7 +162,8 @@ impl Privacy {
         self.locale = locale;
     }
 
-    /// The first-start notice. Settings and closing leave it pending for the next start.
+    /// The first-start notice. Settings leaves it pending for the next start; closing it with
+    /// its X counts as "No thanks".
     pub(crate) fn notice(&mut self, ctx: &egui::Context) -> Option<NoticeAnswer> {
         self.refresh();
         if !self.notice_pending() {
@@ -182,20 +183,20 @@ impl Privacy {
                 ui.label(i18n::text(locale, Text::PrivacyNotice));
                 ui.add_space(crate::theme::SPACE_2);
                 ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(i18n::text(locale, Text::PrivacyNoticeYes))
-                                .fill(ui.visuals().selection.bg_fill),
-                        )
-                        .clicked()
-                    {
-                        choice = Some(true);
-                    }
+                    // No nudge: the two answers are identical plain buttons of the same size,
+                    // and "No thanks" comes first, so the sharing answer is not the first,
+                    // highlighted or default one.
                     if ui
                         .button(i18n::text(locale, Text::PrivacyNoticeNo))
                         .clicked()
                     {
                         choice = Some(false);
+                    }
+                    if ui
+                        .button(i18n::text(locale, Text::PrivacyNoticeYes))
+                        .clicked()
+                    {
+                        choice = Some(true);
                     }
                     if ui
                         .button(i18n::text(locale, Text::PrivacyNoticeSettings))
@@ -208,7 +209,10 @@ impl Privacy {
         match choice {
             Some(true) => self.accept(),
             Some(false) => self.decline(),
-            None if answer.is_some() || !open => self.hide_notice_for_now(),
+            // Closing the notice with its X is "No thanks": nothing is sent, sharing stays off
+            // and the question is not asked again.
+            None if !open => self.decline(),
+            None if answer.is_some() => self.hide_notice_for_now(),
             None => {}
         }
         answer
@@ -389,14 +393,14 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_counted_before_yes_and_closing_leaves_the_notice_pending() {
+    fn nothing_is_counted_before_yes_and_settings_leaves_the_notice_pending() {
         let dir = tempfile::tempdir().unwrap();
         let (mut p, _) = privacy(dir.path());
         assert!(p.notice_pending());
         count(dir.path());
         assert!(p.pending().is_empty());
         assert!(!dir.path().join("config").exists());
-        // Closing it hides it for this run only: a new start shows it again.
+        // Going to Settings hides it for this run only: a new start shows it again.
         p.hide_notice_for_now();
         assert!(!p.notice_pending());
         assert!(!dir.path().join("config").exists());
