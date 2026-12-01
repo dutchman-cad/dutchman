@@ -19,7 +19,7 @@ mod view;
 
 /// The one place in Dutchman's public text that names the exporter's project; everywhere else it
 /// is "the Fusion exporter".
-pub const PROJECT_NAME: &str = "Lifeboat's Fusion exporter";
+pub const PROJECT_NAME: &str = "CAD Lifeboat's Fusion exporter";
 /// The exporter's project page.
 pub const PROJECT_URL: &str = "https://github.com/cad-lifeboat/fusion-bulk-export";
 

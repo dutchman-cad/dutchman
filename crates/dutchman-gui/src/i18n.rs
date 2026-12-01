@@ -50,6 +50,7 @@ texts! {
     UpdatesPromptAppName => "updates.prompt_app_name",
     UpdatesPromptElectronicsName => "updates.prompt_electronics_name",
     UpdatesPromptFusionName => "updates.prompt_fusion_name",
+    UpdatesFusionNote => "updates.fusion_note",
     UpdatesPromptSolidCraftName => "updates.prompt_solidcraft_name",
     UpdatesSettingsAppName => "updates.settings_app_name",
     UpdatesSettingsElectronicsName => "updates.settings_electronics_name",

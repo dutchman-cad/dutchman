@@ -73,6 +73,7 @@ pub(crate) fn show(
                         (
                             name(id, locale, NamePlace::Settings).to_owned(),
                             versions_text(id),
+                            super::prompt::note_text(id, locale).to_owned(),
                         )
                     }),
                     0.0,
@@ -104,6 +105,7 @@ pub(crate) fn show(
                             node.set_role(egui::accesskit::Role::Heading);
                             node.set_label(name(id, locale, NamePlace::Settings));
                         });
+                        super::prompt::note_label(ui, id, locale, 0.0);
                         let version = ui.label(versions_text(id));
                         if id == "electronics" {
                             if let Some(origin) = &snapshot.electronics {
@@ -297,7 +299,7 @@ mod tests {
         for (id, source) in [
             ("app", "Dutchman"),
             ("electronics", "Electronics module"),
-            ("fusion", "Fusion exporter"),
+            ("fusion", "CAD Lifeboat"),
         ] {
             let y = h
                 .get_by_label(name(id, Locale::En, NamePlace::Settings))

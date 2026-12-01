@@ -166,6 +166,7 @@ impl Prompt {
                                 Text::UpdatesPromptVersions,
                                 &[("installed", &offer.installed), ("version", &offer.version)],
                             ),
+                            note_text(id, locale).to_owned(),
                         )
                     }),
                     ui.spacing().icon_width + ui.spacing().item_spacing.x,
@@ -200,8 +201,10 @@ impl Prompt {
                                     self.selected.remove(id);
                                 }
                             }
+                            let indent = ui.spacing().icon_width + ui.spacing().item_spacing.x;
+                            note_label(ui, id, locale, indent);
                             ui.horizontal(|ui| {
-                                ui.add_space(ui.spacing().icon_width + ui.spacing().item_spacing.x);
+                                ui.add_space(indent);
                                 ui.label(i18n::format(
                                     locale,
                                     Text::UpdatesPromptVersions,
@@ -245,6 +248,28 @@ impl Prompt {
     }
 }
 
+/// The smaller grey note under a row's name, for the one row that needs it (the Fusion and
+/// Onshape exporter, "CAD Lifeboat").
+pub(super) fn note_label(ui: &mut egui::Ui, id: &str, locale: Locale, indent: f32) {
+    let note = note_text(id, locale);
+    if note.is_empty() {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.add_space(indent);
+        ui.label(egui::RichText::new(note).small().weak());
+    });
+}
+
+/// The note's text; empty for every row but the exporter's.
+pub(super) fn note_text(id: &str, locale: Locale) -> &str {
+    if id == "fusion" {
+        i18n::text(locale, Text::UpdatesFusionNote)
+    } else {
+        ""
+    }
+}
+
 /// The release-note summary in full, wrapped over as many lines as it needs. The complete notes
 /// are on hover when they say more.
 pub(super) fn summary_label(ui: &mut egui::Ui, summary: &str, notes: &str) {
@@ -262,7 +287,7 @@ pub(super) fn summary_label(ui: &mut egui::Ui, summary: &str, notes: &str) {
 pub(super) fn left_column_width(
     ui: &egui::Ui,
     total: f32,
-    lines: impl Iterator<Item = (String, String)>,
+    lines: impl Iterator<Item = (String, String, String)>,
     name_indent: f32,
 ) -> f32 {
     let measure = |text: String, size: f32| {
@@ -276,9 +301,10 @@ pub(super) fn left_column_width(
         })
     };
     let widest = lines
-        .map(|(name, versions)| {
+        .map(|(name, versions, note)| {
             (measure(name, 15.0) + 8.0 + name_indent)
                 .max(measure(versions, ui.text_style_height(&egui::TextStyle::Body)) + name_indent)
+                .max(measure(note, ui.text_style_height(&egui::TextStyle::Small)) + name_indent)
         })
         .fold(0.0, f32::max);
     widest.clamp(96.0, (total * 0.4).max(96.0))
@@ -381,6 +407,44 @@ mod tests {
             snapshot.offers.get_mut("app").unwrap().version = "0.5.0".into();
             h.state_mut().refresh(&snapshot, &preferences, 101, false);
             assert!(h.state().open);
+        }
+    }
+
+    #[test]
+    fn exporter_row_is_cad_lifeboat_with_its_note_in_both_places() {
+        use egui_kittest::kittest::Queryable;
+        for locale in [Locale::En, Locale::De] {
+            let snapshot = snapshot(&["app", "electronics", "fusion"]);
+            let prefs = Preferences::default();
+            let mut prompt = Prompt::default();
+            prompt.refresh(&snapshot, &prefs, 0, false);
+            let mut window = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1280.0, 800.0))
+                .build_state(
+                    move |ctx, prompt: &mut Prompt| {
+                        prompt.window(ctx, false, locale);
+                    },
+                    prompt,
+                );
+            window.run_steps(4);
+            window.get_by_label("CAD Lifeboat");
+            window.get_by_label("Fusion and Onshape export");
+            assert!(window.query_by_label("Fusion exporter").is_none());
+            let mut settings = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1280.0, 800.0))
+                .build_ui(move |ui| {
+                    super::super::settings::show(ui, &snapshot, &prefs, true, false, locale);
+                });
+            settings.run_steps(3);
+            settings.get_by_label("CAD Lifeboat");
+            settings.get_by_label("Fusion and Onshape export");
+            assert!(settings.query_by_label("Fusion exporter").is_none());
+            // The note widens the shared name column; the buttons stay lined up and visible.
+            let skip = |source: &str| settings.get_by_label(&format!("Skip {source}")).rect();
+            assert!(
+                (skip("CAD Lifeboat").right() - skip("Dutchman").right()).abs() < 1.0,
+                "{locale:?}: buttons line up in every row"
+            );
         }
     }
 
