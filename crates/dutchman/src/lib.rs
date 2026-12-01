@@ -4,12 +4,9 @@
 //!
 //! This is the front ends' shared code, not a stable library API.
 
-/// The version of this build as the apps show it: the package version, or a nightly's own
-/// version when the nightly workflow sets `DUTCHMAN_NIGHTLY_VERSION`.
-pub const BUILD_VERSION: &str = match option_env!("DUTCHMAN_NIGHTLY_VERSION") {
-    Some(version) => version,
-    None => env!("CARGO_PKG_VERSION"),
-};
+/// The version of this build as the apps show and compare it (`X.Y.Z`, `X.Y.Z-rc.N` for a release
+/// candidate, a nightly's own version): see [`dutchman_launcher::BUILD_VERSION`].
+pub use dutchman_launcher::BUILD_VERSION;
 
 pub mod anon;
 pub mod batch;

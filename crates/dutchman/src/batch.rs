@@ -20,7 +20,7 @@ use crate::{ConvertOptions, PartSearch};
 pub const SCHEMA: &str = "dutchman.convert-all/1";
 
 /// This Dutchman's version, which a journal's records must match.
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION: &str = crate::BUILD_VERSION;
 
 /// The journal's own format. A report recorded in an older one may lack what this version
 /// records (the names an anonymous report takes out, among others), so its file is converted

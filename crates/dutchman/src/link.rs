@@ -166,7 +166,7 @@ pub fn record(
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .ok_or("the output has no file name")?;
-    let mut dutchman = json!({"version": env!("CARGO_PKG_VERSION")});
+    let mut dutchman = json!({"version": crate::BUILD_VERSION});
     if let (Some(commit), Some(fields)) = (option_env!("DUTCHMAN_COMMIT"), dutchman.as_object_mut())
     {
         fields.insert("commit".to_owned(), json!(commit));

@@ -148,7 +148,7 @@ fn check(
     etag: Option<&str>,
     fresh: bool,
 ) -> Result<Checked, String> {
-    let current = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let current = format!("v{}", dutchman::BUILD_VERSION);
     let (known, etag) = if fresh {
         (current.as_str(), None)
     } else {
@@ -164,7 +164,7 @@ fn check(
         Ok(Response::Body { bytes, etag }) => {
             if let Ok(top) = parse_feed(&bytes) {
                 let newer = top
-                    .filter(|r| version(&r.tag) > version(known))
+                    .filter(|r| dutchman_launcher::is_newer(&r.tag, known))
                     .map(|mut release| {
                         release.download = download_url(&release.tag);
                         release
@@ -241,7 +241,7 @@ fn check_api(
             .then(|| url.to_owned())
         })
         .unwrap_or_else(|| download_url(tag));
-    let newer = version(tag) > version(known);
+    let newer = dutchman_launcher::is_newer(tag, known);
     Ok(Checked {
         release: newer.then(|| Release {
             fixes_reports: {
@@ -291,7 +291,7 @@ fn check_package(
         });
     };
     let tag = package::parse_version(install, &bytes)?;
-    if version(&tag) <= version(current) {
+    if !dutchman_launcher::is_newer(&tag, current) {
         return Ok(Checked {
             release: None,
             etag,
@@ -410,7 +410,7 @@ pub(crate) fn fetch_with(
     let agent = agent(timeouts, 5);
     let mut request = agent.get(url).set(
         "User-Agent",
-        concat!("Dutchman-update-check/", env!("CARGO_PKG_VERSION")),
+        &format!("Dutchman-update-check/{}", dutchman::BUILD_VERSION),
     );
     if let Some(etag) = etag {
         request = request.set("If-None-Match", etag);
@@ -864,7 +864,7 @@ impl Updater {
                 if !self.allowed {
                     ui.label(format!(
                         "Dutchman {}. Update checks are off ({}).",
-                        env!("CARGO_PKG_VERSION"),
+                        dutchman::BUILD_VERSION,
                         self.off_reason
                     ));
                 }

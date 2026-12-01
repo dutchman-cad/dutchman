@@ -59,7 +59,7 @@ pub(crate) fn repro_anonymous(
         16_777_216..=268_435_455 => "16_to_256_mib",
         _ => "256_mib_or_more",
     });
-    json!({"schema": REPRO, "versions": {"dutchman": env!("CARGO_PKG_VERSION"), "cadmpeg": crate::anon::CADMPEG_VERSION},
+    json!({"schema": REPRO, "versions": {"dutchman": crate::BUILD_VERSION, "cadmpeg": crate::anon::CADMPEG_VERSION},
         "input": {"format": Format::from_path(input).map(|f| f.id()), "size_class": size_class},
         "status": if failure.is_null() { "no_failure_to_reproduce" } else { "failure" },
         "failure": failure, "narrowing": narrowing, "retained_unit_kinds": kinds})

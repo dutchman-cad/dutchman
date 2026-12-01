@@ -61,18 +61,16 @@ impl Manifest {
         {
             return Err("This module update needs another version of Dutchman.".into());
         }
-        let next =
-            version(&self.version).ok_or("The module release version is not supported yet.")?;
-        Ok(current.is_empty()
-            || next
-                > version(
-                    current
-                        .trim_start_matches('v')
-                        .split(['-', '+'])
-                        .next()
-                        .unwrap_or(current),
-                )
-                .ok_or("The installed module version is not supported yet.")?)
+        // Only a plain release version is offered: a candidate (`0.2.0-rc.1`) is refused, as no
+        // channel opts anyone into candidates. The installed module may be one, and sorts below.
+        version(&self.version).ok_or("The module release version is not supported yet.")?;
+        if current.is_empty() {
+            return Ok(true);
+        }
+        if dutchman_launcher::parse_version(current).is_none() {
+            return Err("The installed module version is not supported yet.".into());
+        }
+        Ok(dutchman_launcher::is_newer(&self.version, current))
     }
     pub(crate) fn asset(&self, target: &str) -> Result<&Asset, String> {
         let a = self
@@ -385,6 +383,10 @@ mod tests {
         for v in ["0.3.0-rc.1", "0.3.0+build", "v0.3.0"] {
             assert!(m.newer(v).unwrap());
         }
+        // the installed module is a candidate of the very release on offer: that release replaces it
+        assert!(m.newer("0.4.0-rc.1").unwrap());
+        assert!(m.newer("v0.4.0-rc.2+build").unwrap());
+        assert!(!m.newer("0.4.0+build").unwrap());
         for v in ["v0.4.0", "0.4.0-rc.1", "0.4.0+build", "+0.4.0", "0.4"] {
             m.version = v.into();
             assert!(m.newer("").is_err());
@@ -441,6 +443,23 @@ mod tests {
         assert!(!m.newer("0.10.0").unwrap());
         m.interface = 2;
         assert!(m.newer("0.1.0").is_err());
+    }
+    #[test]
+    fn module_updates_order_candidates_below_their_final_release() {
+        // 0.2.0-rc.1 < 0.2.0-rc.2 < 0.2.0 < 0.2.1
+        let mut m = manifest();
+        m.version = "0.2.0".into();
+        assert!(m.newer("0.2.0-rc.1").unwrap());
+        assert!(m.newer("0.2.0-rc.2").unwrap());
+        assert!(!m.newer("0.2.0").unwrap());
+        assert!(!m.newer("0.2.1").unwrap());
+        m.version = "0.2.1".into();
+        assert!(m.newer("0.2.0").unwrap());
+        assert!(m.newer("0.2.0-rc.2").unwrap());
+        // a final module is never offered a candidate, and a candidate manifest is refused
+        m.version = "0.2.0-rc.2".into();
+        assert!(m.newer("0.2.0").is_err());
+        assert!(m.newer("").is_err());
     }
     #[test]
     fn assets_follow_the_manifest_and_platform() {

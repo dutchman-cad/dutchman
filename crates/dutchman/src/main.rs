@@ -18,7 +18,7 @@ mod share_scratch;
 #[derive(Parser)]
 #[command(
     name = "dutchman",
-    version,
+    version = dutchman::BUILD_VERSION,
     about,
     allow_external_subcommands = true,
     after_help = "Examples:\n  dutchman part.f3d\n  dutchman part.f3d out.sc\n  dutchman convert part.f3d out.sc"

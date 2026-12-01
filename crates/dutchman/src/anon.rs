@@ -183,7 +183,7 @@ pub fn report(
     out.insert(
         "versions".to_owned(),
         json!({
-            "dutchman": env!("CARGO_PKG_VERSION"),
+            "dutchman": crate::BUILD_VERSION,
             "cadmpeg": CADMPEG_VERSION,
             "solidcraft": run.solidcraft.as_deref().map(version_only),
             "solidcraft_search": run.solidcraft_search,
