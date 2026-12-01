@@ -17968,6 +17968,96 @@ fn offset_faces_refuse_input_topology_without_unique_body_ownership() {
         .any(|f| f["type"] == "offset_face"));
 }
 
+/// A two-body input state whose selected faces belong to the body the first feature made.
+fn two_body_face_move(owners: &[(&str, &str)], faces: &[&str]) -> Model {
+    let mut model = face_move(json!({"kind": "offset", "distance": 2.0}));
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["model"]["features"][1]["source_properties"] = json!({"affected_bodies": "1"});
+    let state = &mut wire["model"]["feature_input_topologies"][0];
+    state["bodies"] = json!(["test:face:historical-body:1", "test:face:historical-body:2"]);
+    state["face_owners"] = json!(owners
+        .iter()
+        .map(
+            |(face, body)| json!({"face": format!("test:face:historical-face#{face}"),
+            "body": format!("test:face:historical-body:{body}")})
+        )
+        .collect::<Vec<_>>());
+    wire["model"]["features"][2]["definition"]["value"]["value"]["faces"]["value"]["faces"] =
+        json!(faces
+            .iter()
+            .map(|face| format!("test:face:historical-face#{face}"))
+            .collect::<Vec<_>>());
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn offset_faces_move_on_the_one_body_that_owns_them_in_a_several_body_input() {
+    let model = two_body_face_move(&[("target", "1"), ("side0", "2")], &["target"]);
+    let writer = SolidCraftWriter::new()
+        .target_version(Some("0.52.0".parse().unwrap()))
+        .verification(Verification::Off);
+    let (doc, report) = convert(&model, &writer);
+    let features = doc["features"].as_array().unwrap();
+    let offset = features
+        .iter()
+        .find(|f| f["type"] == "offset_face")
+        .unwrap_or_else(|| panic!("{}", history_line(&report)));
+    let extrude = features.iter().find(|f| f["type"] == "extrude").unwrap();
+    assert_eq!(offset["body"], extrude["body_names"][0]);
+    if let Some(cli) = solidcraft() {
+        let writer = writer.replay(Verification::With(cli.clone()));
+        let (bytes, report) = written_with(&model, &writer);
+        assert!(
+            history_line(&report).contains("features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        let volumes = volumes(&cli, &bytes);
+        assert_eq!(volumes.len(), 1, "{volumes:?}");
+        assert!((volumes[0] - 1200.0).abs() < 1e-3, "{volumes:?}");
+    }
+}
+
+#[test]
+fn offset_faces_refuse_faces_of_several_bodies_or_without_an_owner() {
+    for (owners, faces, reason) in [
+        (
+            vec![("target", "1"), ("side0", "2")],
+            vec!["target", "side0"],
+            "its faces belong to several bodies",
+        ),
+        (
+            vec![("target", "1")],
+            vec!["target", "side0"],
+            "has no single owner body",
+        ),
+        (
+            vec![],
+            vec!["target"],
+            "several bodies without face ownership",
+        ),
+    ] {
+        let model = two_body_face_move(&owners, &faces);
+        let (doc, report) = convert(
+            &model,
+            &SolidCraftWriter::new()
+                .target_version(Some("0.52.0".parse().unwrap()))
+                .verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).contains(reason),
+            "{reason}: {}",
+            history_line(&report)
+        );
+        assert!(!doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "offset_face"));
+    }
+}
+
 #[test]
 fn solidcraft_offsets_coincident_local_faces_on_their_own_bodies() {
     let Some(cli) = solidcraft() else { return };
