@@ -196,3 +196,57 @@ pub fn newer(candidate: &str, installed: &str) -> bool {
     next > current
         || (next == current && installed.split('+').next().is_some_and(|v| v.contains('-')))
 }
+
+/// Longest first paragraph that is shown whole.
+const SHORT_PARAGRAPH: usize = 320;
+
+/// The sentence(s) a window shows for release notes: the first sentence, or the whole first
+/// paragraph when that is short. It always ends where a sentence ends; nothing is cut.
+pub fn summary(notes: &str) -> String {
+    let mut paragraph = String::new();
+    for line in notes.lines().map(str::trim) {
+        let line = line.trim_start_matches(['#', '*', '-', '>']).trim();
+        if line.is_empty() || line.chars().all(|c| matches!(c, '=' | '_')) {
+            if paragraph.is_empty() {
+                continue;
+            }
+            break;
+        }
+        if !paragraph.is_empty() {
+            paragraph.push(' ');
+        }
+        paragraph.push_str(line);
+    }
+    if paragraph.chars().count() <= SHORT_PARAGRAPH {
+        return paragraph;
+    }
+    let chars: Vec<(usize, char)> = paragraph.char_indices().collect();
+    for (i, &(at, c)) in chars.iter().enumerate() {
+        if matches!(c, '.' | '!' | '?' | '。')
+            && chars
+                .get(i + 1)
+                .is_none_or(|&(_, next)| next.is_whitespace())
+        {
+            return paragraph[..at + c.len_utf8()].to_owned();
+        }
+    }
+    paragraph
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::summary;
+    #[test]
+    fn short_paragraph_is_whole_and_long_one_stops_at_its_first_sentence() {
+        assert_eq!(
+            summary("\n# Title\nOne. Two.\nThree.\n\nMore."),
+            "Title One. Two. Three."
+        );
+        assert_eq!(summary("Keep v0.4.0 names."), "Keep v0.4.0 names.");
+        let long = format!("First sentence here. {}", "Filler words. ".repeat(40));
+        assert_eq!(summary(&long), "First sentence here.");
+        let unfinished = "word ".repeat(80);
+        assert_eq!(summary(&unfinished), unfinished.trim_end());
+        assert_eq!(summary(" \n "), "");
+    }
+}

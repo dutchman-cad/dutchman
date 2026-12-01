@@ -8,11 +8,10 @@ struct Notes {
     #[serde(default)]
     name: Option<String>,
 }
+/// The whole note, trimmed. Windows show its summary and keep the rest for hover.
 pub(super) fn first_line(text: &str) -> Option<String> {
-    text.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map(str::to_owned)
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.chars().take(4000).collect())
 }
 /// Display-only fields never affect release eligibility or verified asset metadata.
 pub(super) fn inline(bytes: &[u8], keys: &[&str]) -> Option<String> {
@@ -65,12 +64,12 @@ mod tests {
         }
     }
     #[test]
-    fn release_notes_use_first_nonempty_line_then_title_and_allow_missing_notes() {
+    fn release_notes_keep_the_whole_text_then_title_and_allow_missing_notes() {
         for (bytes, expected) in [
             (
                 br#"{"body":"\nKeep board placements.\nFull notes.","name":"Release title"}"#
                     .as_slice(),
-                Some("Keep board placements."),
+                Some("Keep board placements.\nFull notes."),
             ),
             (
                 br#"{"body":" ","name":"Resume interrupted exports."}"#.as_slice(),
@@ -144,7 +143,10 @@ mod tests {
             let Checked::Offer(offer) = source.check(&context).unwrap() else {
                 panic!("missing offer");
             };
-            assert_eq!(offer.summary, "Keep board and component names.");
+            assert_eq!(
+                offer.summary,
+                "Keep board and component names.\nFull release notes."
+            );
         }
     }
 }

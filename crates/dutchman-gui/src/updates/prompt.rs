@@ -123,7 +123,7 @@ impl Prompt {
                     .fill(ctx.style().visuals.window_fill().to_opaque()),
             )
             .show(ctx, |ui| {
-                ui.set_width(520.0);
+                ui.set_width(520.0_f32.min(ctx.content_rect().width() - 48.0).max(200.0));
                 ui.horizontal(|ui| {
                     ui.heading(i18n::text(locale, Text::UpdatesTitle));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -154,38 +154,64 @@ impl Prompt {
                     });
                 });
                 ui.separator();
+                let total = ui.available_width();
+                let left_width = left_column_width(
+                    ui,
+                    total,
+                    self.offers.iter().map(|(id, offer)| {
+                        (
+                            name(id, locale, NamePlace::Prompt).to_owned(),
+                            i18n::format(
+                                locale,
+                                Text::UpdatesPromptVersions,
+                                &[("installed", &offer.installed), ("version", &offer.version)],
+                            ),
+                        )
+                    }),
+                    ui.spacing().icon_width + ui.spacing().item_spacing.x,
+                );
                 for (id, offer) in &self.offers {
-                    ui.horizontal_wrapped(|ui| {
-                        let mut checked = self.selected.contains(id);
-                        if ui
-                            .checkbox(
-                                &mut checked,
-                                egui::RichText::new(name(id, locale, NamePlace::Prompt))
-                                    .heading()
-                                    .size(15.0)
-                                    .strong(),
-                            )
-                            .changed()
-                        {
-                            if checked {
-                                self.selected.insert(id.clone());
-                            } else {
-                                self.selected.remove(id);
+                    let notes = offer.summary.trim();
+                    let summary = super::model::summary(notes);
+                    let summary = if summary.is_empty() {
+                        i18n::text(locale, Text::UpdatesPromptFallback).to_owned()
+                    } else {
+                        summary
+                    };
+                    columns(
+                        ui,
+                        left_width,
+                        0.0,
+                        |ui| {
+                            let mut checked = self.selected.contains(id);
+                            if ui
+                                .checkbox(
+                                    &mut checked,
+                                    egui::RichText::new(name(id, locale, NamePlace::Prompt))
+                                        .heading()
+                                        .size(15.0)
+                                        .strong(),
+                                )
+                                .changed()
+                            {
+                                if checked {
+                                    self.selected.insert(id.clone());
+                                } else {
+                                    self.selected.remove(id);
+                                }
                             }
-                        }
-                        ui.label(i18n::format(
-                            locale,
-                            Text::UpdatesPromptVersions,
-                            &[("installed", &offer.installed), ("version", &offer.version)],
-                        ));
-                        let summary = offer
-                            .summary
-                            .lines()
-                            .map(str::trim)
-                            .find(|line| !line.is_empty())
-                            .unwrap_or(i18n::text(locale, Text::UpdatesPromptFallback));
-                        summary_label(ui, summary, 0.0);
-                    });
+                            ui.horizontal(|ui| {
+                                ui.add_space(ui.spacing().icon_width + ui.spacing().item_spacing.x);
+                                ui.label(i18n::format(
+                                    locale,
+                                    Text::UpdatesPromptVersions,
+                                    &[("installed", &offer.installed), ("version", &offer.version)],
+                                ));
+                            });
+                        },
+                        |ui| summary_label(ui, &summary, notes),
+                        |_| {},
+                    );
                     ui.separator();
                 }
                 if self.selected.contains("app") {
@@ -219,20 +245,81 @@ impl Prompt {
     }
 }
 
-/// A compact summary; reserve the trailing controls and show its full text on hover.
-pub(super) fn summary_label(ui: &mut egui::Ui, summary: &str, tail: f32) {
-    let spacing = ui.spacing().item_spacing.x;
-    let available = ui.available_size_before_wrap().x - tail - spacing;
-    let width = if available >= 80.0 {
-        available
-    } else {
-        (ui.max_rect().width() - tail - spacing).max(80.0)
+/// The release-note summary in full, wrapped over as many lines as it needs. The complete notes
+/// are on hover when they say more.
+pub(super) fn summary_label(ui: &mut egui::Ui, summary: &str, notes: &str) {
+    // Level the first line with the checkbox or button beside it.
+    let line = ui.spacing().interact_size.y;
+    let text = ui.text_style_height(&egui::TextStyle::Body);
+    ui.add_space(((line - text) / 2.0).max(0.0));
+    let response = ui.add(egui::Label::new(summary).wrap());
+    if notes != summary {
+        response.on_hover_text(notes);
+    }
+}
+
+/// Width for the name/version column: the widest name or version line, at most 40% of the row.
+pub(super) fn left_column_width(
+    ui: &egui::Ui,
+    total: f32,
+    lines: impl Iterator<Item = (String, String)>,
+    name_indent: f32,
+) -> f32 {
+    let measure = |text: String, size: f32| {
+        ui.fonts_mut(|fonts| {
+            let mut font = egui::TextStyle::Body.resolve(ui.style());
+            font.size = size;
+            fonts
+                .layout_no_wrap(text, font, ui.visuals().text_color())
+                .size()
+                .x
+        })
     };
-    ui.add_sized(
-        egui::vec2(width, ui.spacing().interact_size.y),
-        egui::Label::new(summary).truncate(),
-    )
-    .on_hover_text(summary);
+    let widest = lines
+        .map(|(name, versions)| {
+            (measure(name, 15.0) + 8.0 + name_indent)
+                .max(measure(versions, ui.text_style_height(&egui::TextStyle::Body)) + name_indent)
+        })
+        .fold(0.0, f32::max);
+    widest.clamp(96.0, (total * 0.4).max(96.0))
+}
+
+/// One top-aligned row: a left column, a middle column that takes the rest and wraps, and an
+/// optional right column of fixed width (zero for none).
+pub(super) fn columns(
+    ui: &mut egui::Ui,
+    left_width: f32,
+    right_width: f32,
+    left: impl FnOnce(&mut egui::Ui),
+    middle: impl FnOnce(&mut egui::Ui),
+    right: impl FnOnce(&mut egui::Ui),
+) {
+    let gap = ui.spacing().item_spacing.x;
+    let used = left_width
+        + gap
+        + if right_width > 0.0 {
+            right_width + gap
+        } else {
+            0.0
+        };
+    let middle_width = (ui.available_width() - used).max(48.0);
+    fn column(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(width);
+                add(ui);
+            },
+        );
+    }
+    ui.horizontal_top(|ui| {
+        column(ui, left_width, left);
+        column(ui, middle_width, middle);
+        if right_width > 0.0 {
+            column(ui, right_width, right);
+        }
+    });
 }
 
 pub(crate) enum NamePlace {
@@ -348,6 +435,91 @@ mod tests {
         h.get_by_label("Dutchman").click_accesskit();
         h.run_steps(3);
         h.get_by_label(restart);
+    }
+
+    const LONG: &str =
+        "Updates now arrive together in one window, so you choose what to install once. \
+Each source keeps its own version and release notes. Nothing installs until you press Update.";
+
+    fn long_snapshot() -> Snapshot {
+        let mut snapshot = snapshot(&["app", "electronics", "fusion"]);
+        for offer in snapshot.offers.values_mut() {
+            offer.summary = format!("{LONG}\n\nFull notes follow here.");
+        }
+        snapshot
+    }
+
+    fn overlap(a: egui::Rect, b: egui::Rect) -> bool {
+        a.shrink(0.5).intersects(b.shrink(0.5))
+    }
+
+    /// Nothing is shortened, clipped or covered at 1280x800 or at the smallest window.
+    #[test]
+    fn long_summaries_show_whole_without_clipping_or_overlap() {
+        use egui_kittest::kittest::Queryable;
+        for locale in [Locale::En, Locale::De] {
+            for size in [egui::vec2(1280.0, 800.0), egui::vec2(520.0, 420.0)] {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+                // The window.
+                let mut prompt = Prompt::default();
+                prompt.refresh(&long_snapshot(), &Preferences::default(), 0, false);
+                let mut h = egui_kittest::Harness::builder()
+                    .with_size(size)
+                    .build_state(
+                        move |ctx, prompt: &mut Prompt| {
+                            prompt.window(ctx, false, locale);
+                        },
+                        prompt,
+                    );
+                h.run_steps(4);
+                assert_eq!(h.query_all_by_label_contains("…").count(), 0);
+                let sentences: Vec<_> = h.query_all_by_label(LONG).map(|n| n.rect()).collect();
+                assert_eq!(sentences.len(), 3, "{locale:?} {size:?}");
+                for (i, rect) in sentences.iter().enumerate() {
+                    assert!(rect.height() > 30.0, "wrapped over several lines");
+                    assert!(screen.contains_rect(*rect), "text clipped: {rect:?}");
+                    for other in &sentences[i + 1..] {
+                        assert!(!overlap(*rect, *other), "rows overlap");
+                    }
+                }
+                for button in ["Update selected", "Remind me later", "Skip these versions"] {
+                    let rect = h.get_by_label(button).rect();
+                    assert!(screen.contains_rect(rect), "{button} not visible: {rect:?}");
+                }
+                // Settings.
+                let snapshot = long_snapshot();
+                let prefs = Preferences::default();
+                let mut h = egui_kittest::Harness::builder()
+                    .with_size(size)
+                    .build_ui(move |ui| {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            super::super::settings::show(
+                                ui, &snapshot, &prefs, true, false, locale,
+                            );
+                        });
+                    });
+                h.run_steps(4);
+                assert_eq!(h.query_all_by_label_contains("…").count(), 0);
+                let sentences: Vec<_> = h.query_all_by_label(LONG).map(|n| n.rect()).collect();
+                assert_eq!(sentences.len(), 3, "{locale:?} {size:?}");
+                let buttons: Vec<_> = h
+                    .query_all_by_label_contains("Update ")
+                    .chain(h.query_all_by_label_contains("Skip "))
+                    .map(|n| n.rect())
+                    .collect();
+                assert_eq!(buttons.len(), 6);
+                for text in &sentences {
+                    assert!(screen.contains_rect(*text), "text clipped: {text:?}");
+                    for button in &buttons {
+                        assert!(!overlap(*text, *button), "button covers text");
+                    }
+                }
+                for button in &buttons {
+                    assert!(button.right() <= size.x && button.left() >= 0.0);
+                    assert!(button.top() >= 0.0);
+                }
+            }
+        }
     }
 
     fn snapshot(ids: &[&str]) -> Snapshot {
@@ -475,7 +647,7 @@ mod screenshots {
                                 version: match id { "app" => "0.5.0", "electronics" => "0.1.4", _ => "0.4.4" }.into(),
                                 summary: match id {
                                     "app" => "Choose and install desktop updates together in one window.",
-                                    "electronics" => "Keep component names and board placements when exporting assemblies.",
+                                    "electronics" => "Keep component names and board placements when exporting assemblies. Circuit boards now keep their models in the finished design. Nothing changes for designs without boards.",
                                     _ => "Resume interrupted exports without repeating completed designs.",
                                 }.into(),
                                 action: Action::Releases("https://example.test/releases".into()),

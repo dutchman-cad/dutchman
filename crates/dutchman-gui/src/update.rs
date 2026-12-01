@@ -690,7 +690,7 @@ impl Updater {
             self.release = Some(Release {
                 fixes_reports: self.combined.app_fixes(&offer.version),
                 tag: offer.version.clone(),
-                notes: offer.summary,
+                notes: crate::updates::model::summary(&offer.summary),
                 download: download_url(&offer.version),
             });
             self.open = true;

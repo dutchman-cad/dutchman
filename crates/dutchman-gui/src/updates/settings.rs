@@ -29,10 +29,35 @@ pub(crate) fn show(
     locale: Locale,
 ) -> Option<Action> {
     let mut action = None;
-    for id in ["app", "electronics", "fusion", "solidcraft"] {
-        if !snapshot.applicable(id) {
-            continue;
-        }
+    let ids: Vec<&str> = ["app", "electronics", "fusion", "solidcraft"]
+        .into_iter()
+        .filter(|id| snapshot.applicable(id))
+        .collect();
+    let versions_text = |id: &str| match snapshot.offers.get(id) {
+        Some(offer) => i18n::format(
+            locale,
+            Text::UpdatesSettingsVersions,
+            &[
+                ("installed", snapshot.installed(id)),
+                ("version", &offer.version),
+            ],
+        ),
+        None => snapshot.installed(id).to_owned(),
+    };
+    let update = i18n::text(locale, Text::UpdatesRowUpdate);
+    let skip = i18n::text(locale, Text::UpdatesRowSkip);
+    let button_width = |ui: &egui::Ui, label: &str| {
+        ui.fonts_mut(|fonts| {
+            fonts.layout_no_wrap(
+                label.into(),
+                egui::TextStyle::Button.resolve(ui.style()),
+                ui.visuals().text_color(),
+            )
+        })
+        .size()
+        .x + 2.0 * ui.spacing().button_padding.x
+    };
+    for id in ids.iter().copied() {
         ui.push_id(id, |ui| {
             let frame = egui::Frame::group(ui.style());
             let width = (ui.available_width() - frame.total_margin().sum().x).max(0.0);
@@ -41,103 +66,115 @@ pub(crate) fn show(
                 ui.set_min_height(
                     crate::theme::control_height(ui).max(ui.spacing().interact_size.y),
                 );
-                ui.horizontal_wrapped(|ui| {
-                    let heading = ui.label(
-                        egui::RichText::new(name(id, locale, NamePlace::Settings))
-                            .heading()
-                            .size(15.0)
-                            .strong(),
-                    );
-                    heading.ctx.accesskit_node_builder(heading.id, |node| {
-                        node.set_role(egui::accesskit::Role::Heading);
-                        node.set_label(name(id, locale, NamePlace::Settings));
-                    });
-                    let versions = if let Some(offer) = snapshot.offers.get(id) {
-                        i18n::format(
-                            locale,
-                            Text::UpdatesSettingsVersions,
-                            &[
-                                ("installed", snapshot.installed(id)),
-                                ("version", &offer.version),
-                            ],
+                let left_width = super::prompt::left_column_width(
+                    ui,
+                    width,
+                    ids.iter().map(|id| {
+                        (
+                            name(id, locale, NamePlace::Settings).to_owned(),
+                            versions_text(id),
                         )
-                    } else {
-                        snapshot.installed(id).to_owned()
-                    };
-                    let version = ui.label(versions);
-                    if id == "electronics" {
-                        if let Some(origin) = &snapshot.electronics {
-                            version.on_hover_text(origin.label(locale));
-                        }
-                    }
-                    if let Some(error) = snapshot.errors.get(id) {
-                        ui.label(if id == "electronics" && error.trim().is_empty() {
-                            i18n::text(locale, Text::ModuleUpdateFailed)
-                        } else {
-                            error
-                        });
-                    } else if let Some(offer) = snapshot.offers.get(id) {
-                        let summary = offer
-                            .summary
-                            .lines()
-                            .map(str::trim)
-                            .find(|line| !line.is_empty())
-                            .unwrap_or(i18n::text(locale, Text::UpdatesSettingsFallback));
-                        let update = i18n::text(locale, Text::UpdatesRowUpdate);
-                        let skip = i18n::text(locale, Text::UpdatesRowSkip);
-                        let tail = [update, skip]
-                            .into_iter()
-                            .map(|label| {
-                                ui.fonts_mut(|fonts| {
-                                    fonts.layout_no_wrap(
-                                        label.into(),
-                                        egui::TextStyle::Button.resolve(ui.style()),
-                                        ui.visuals().text_color(),
-                                    )
-                                })
-                                .size()
-                                .x + 2.0 * ui.spacing().button_padding.x
-                                    + ui.spacing().item_spacing.x
-                            })
-                            .sum();
-                        super::prompt::summary_label(ui, summary, tail);
-                        if action_button(
-                            ui,
-                            allowed && preferences.automatic && !busy,
-                            locale,
-                            Text::UpdatesRowUpdate,
-                            Text::UpdatesRowUpdateAccessible,
-                            id,
-                        )
-                        .clicked()
-                        {
-                            action = Some(Action::Update(id.into()));
-                        }
-                        let skipped = preferences.is_skipped(id, &offer.version);
-                        let response = action_button(
-                            ui,
-                            !skipped,
-                            locale,
-                            Text::UpdatesRowSkip,
-                            Text::UpdatesRowSkipAccessible,
-                            id,
+                    }),
+                    0.0,
+                );
+                let offer = snapshot.offers.get(id);
+                let gap = ui.spacing().item_spacing.x;
+                let (update_width, skip_width) = (button_width(ui, update), button_width(ui, skip));
+                // Side by side while they leave the text room; stacked in narrow windows.
+                let stacked = update_width + skip_width + gap > width * 0.32;
+                let right_width = if snapshot.errors.contains_key(id) || offer.is_none() {
+                    0.0
+                } else if stacked {
+                    update_width.max(skip_width)
+                } else {
+                    update_width + skip_width + gap
+                };
+                super::prompt::columns(
+                    ui,
+                    left_width,
+                    right_width,
+                    |ui| {
+                        let heading = ui.label(
+                            egui::RichText::new(name(id, locale, NamePlace::Settings))
+                                .heading()
+                                .size(15.0)
+                                .strong(),
                         );
-                        if response.clicked() {
-                            action = Some(Action::Skip(id.into()));
+                        heading.ctx.accesskit_node_builder(heading.id, |node| {
+                            node.set_role(egui::accesskit::Role::Heading);
+                            node.set_label(name(id, locale, NamePlace::Settings));
+                        });
+                        let version = ui.label(versions_text(id));
+                        if id == "electronics" {
+                            if let Some(origin) = &snapshot.electronics {
+                                version.on_hover_text(origin.label(locale));
+                            }
                         }
-                        if skipped {
-                            response.on_disabled_hover_text(i18n::format(
+                    },
+                    |ui| {
+                        if let Some(error) = snapshot.errors.get(id) {
+                            ui.label(if id == "electronics" && error.trim().is_empty() {
+                                i18n::text(locale, Text::ModuleUpdateFailed)
+                            } else {
+                                error
+                            });
+                        } else if let Some(offer) = offer {
+                            let notes = offer.summary.trim();
+                            let summary = super::model::summary(notes);
+                            let summary = if summary.is_empty() {
+                                i18n::text(locale, Text::UpdatesSettingsFallback).to_owned()
+                            } else {
+                                summary
+                            };
+                            super::prompt::summary_label(ui, &summary, notes);
+                        } else if snapshot.generation > 0 && (id != "app" || allowed) {
+                            ui.label(i18n::text(locale, Text::UpdatesCurrent));
+                        } else {
+                            ui.label(i18n::text(locale, Text::UpdatesUnchecked));
+                        }
+                    },
+                    |ui| {
+                        let Some(offer) = offer else { return };
+                        let mut buttons = |ui: &mut egui::Ui| {
+                            if action_button(
+                                ui,
+                                allowed && preferences.automatic && !busy,
                                 locale,
-                                Text::UpdatesSkipped,
-                                &[("version", &offer.version)],
-                            ));
+                                Text::UpdatesRowUpdate,
+                                Text::UpdatesRowUpdateAccessible,
+                                id,
+                            )
+                            .clicked()
+                            {
+                                action = Some(Action::Update(id.into()));
+                            }
+                            let skipped = preferences.is_skipped(id, &offer.version);
+                            let response = action_button(
+                                ui,
+                                !skipped,
+                                locale,
+                                Text::UpdatesRowSkip,
+                                Text::UpdatesRowSkipAccessible,
+                                id,
+                            );
+                            if response.clicked() {
+                                action = Some(Action::Skip(id.into()));
+                            }
+                            if skipped {
+                                response.on_disabled_hover_text(i18n::format(
+                                    locale,
+                                    Text::UpdatesSkipped,
+                                    &[("version", &offer.version)],
+                                ));
+                            }
+                        };
+                        if stacked {
+                            buttons(ui);
+                        } else {
+                            ui.horizontal_top(buttons);
                         }
-                    } else if snapshot.generation > 0 && (id != "app" || allowed) {
-                        ui.label(i18n::text(locale, Text::UpdatesCurrent));
-                    } else {
-                        ui.label(i18n::text(locale, Text::UpdatesUnchecked));
-                    }
-                });
+                    },
+                );
             });
         });
     }
@@ -230,19 +267,32 @@ mod tests {
                 .rect()
                 .center()
                 .y;
-            for item in ["0.1.3 → 0.1.4", "Preserve names when exporting assemblies."] {
-                let other = h
-                    .query_all_by_label(item)
-                    .nth(index)
-                    .unwrap()
-                    .rect()
-                    .center()
-                    .y;
-                assert!(
-                    (other - y).abs() < 4.0,
-                    "{id}: {item} wrapped at normal width (name y={y}, item y={other})"
-                );
-            }
+            let version = h
+                .query_all_by_label("0.1.3 → 0.1.4")
+                .nth(index)
+                .unwrap()
+                .rect();
+            let name = h
+                .get_by_label(name(id, Locale::En, NamePlace::Settings))
+                .rect();
+            assert!(
+                version.top() >= name.bottom() - 1.0,
+                "{id}: version sits under the name"
+            );
+            assert!((version.left() - name.left()).abs() < 4.0);
+            let summary = h
+                .query_all_by_label("Preserve names when exporting assemblies.")
+                .nth(index)
+                .unwrap()
+                .rect();
+            assert!(
+                (summary.center().y - y).abs() < 6.0,
+                "{id}: text starts level with the name"
+            );
+            assert!(
+                summary.left() > version.right(),
+                "{id}: text is its own column"
+            );
         }
         for (id, source) in [
             ("app", "Dutchman"),
