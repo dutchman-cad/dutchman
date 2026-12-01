@@ -4232,6 +4232,32 @@ fn the_default_size_fits_the_main_screen_without_scrolling() {
     }
 }
 
+/// First start, nothing added yet: the default window shows the inputs on the left and the
+/// fixed RESULTS column on the right, on the default size, on a 1440 by 900 laptop and at the
+/// narrowest width that still has two columns; one column only below that.
+#[test]
+fn the_first_start_window_shows_the_results_column_beside_the_inputs() {
+    assert_eq!(dutchman_gui::fit_size([1440.0, 900.0]), [1280.0, 800.0]);
+    for size in [
+        dutchman_gui::FIT_SIZE,
+        dutchman_gui::fit_size([1440.0, 900.0]),
+        dutchman_gui::fit_size([1280.0, 720.0]),
+        [dutchman_gui::WIDE_BREAKPOINT, 800.0],
+    ] {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(size[0], size[1]))
+            .build_eframe(|cc| test_app(cc));
+        h.run_steps(8);
+        let designs = h.get_by_label("1. ADD YOUR DESIGNS").rect();
+        let results = h.get_by_label("RESULTS").rect();
+        assert!(
+            results.left() > designs.right(),
+            "{size:?}: Results is not beside the inputs ({results:?} vs {designs:?})"
+        );
+        assert!(results.right() <= size[0], "{size:?}: Results is cut off");
+    }
+}
+
 /// People use a square or wider window, so the window never opens taller than wide, on any
 /// landscape monitor and at the smallest size the app allows.
 #[test]
@@ -4534,6 +4560,66 @@ fn fit_screenshots() {
             }
         }
     }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders the first-start window with a GPU; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn first_start_window_screenshots() {
+    // Isolate settings and paths so no image shows the owner's home folder.
+    if std::env::var_os("DUTCHMAN_FIT_CHILD").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "first_start_window_screenshots",
+                "--nocapture",
+            ])
+            .env("DUTCHMAN_FIT_CHILD", "1")
+            .env("HOME", home.path())
+            .env("LOCALAPPDATA", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join("config"))
+            .env("XDG_CACHE_HOME", home.path().join("cache"))
+            .env("XDG_DATA_HOME", home.path().join("data"))
+            .env("XDG_STATE_HOME", home.path().join("state"))
+            .status()
+            .unwrap();
+        assert!(status.success(), "screenshot child failed: {status}");
+        return;
+    }
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut index = String::from(
+        "# First-start window, before and after\n\nEnglish, day theme, nothing added yet, rendered by the GUI's synthetic renderer (`first_start_window_screenshots`).\n\n| Image | Window size (points) | Layout |\n|---|---|---|\n",
+    );
+    for (name, size, note) in [
+        (
+            "before-760x680-en-day",
+            [760.0, 680.0],
+            "the old default: one column, no Results",
+        ),
+        (
+            "after-1280x800-en-day",
+            dutchman_gui::FIT_SIZE,
+            "the new default: inputs left, fixed RESULTS column right",
+        ),
+    ] {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(size[0], size[1]))
+            .build_eframe(|cc| test_app(cc));
+        h.ctx.set_theme(ThemePreference::Light);
+        h.run_steps(8);
+        h.render()
+            .unwrap()
+            .save(dir.join(format!("{name}.png")))
+            .unwrap();
+        index.push_str(&format!(
+            "| [{name}.png]({name}.png) | {} x {} | {note} |\n",
+            size[0], size[1]
+        ));
+    }
+    std::fs::write(dir.join("index.md"), index).unwrap();
 }
 
 #[cfg(feature = "test-support")]

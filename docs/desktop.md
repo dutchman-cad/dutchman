@@ -1,6 +1,6 @@
 # The desktop app
 
-The window opens wider than tall (1180 by 800 points, or 90% of a smaller monitor) and
+The window opens wider than tall (1280 by 800 points, or 90% of a smaller monitor) and
 never smaller than 520 by 420.
 
 ## Fusion tool libraries
@@ -307,7 +307,12 @@ Small imports avoid extra preparation workers.
 The window opens where and at the size it was last closed. A saved size smaller than the
 app's minimum, 520 by 420 points, is ignored, and the window opens at its default size instead.
 
-With no saved size, the window opens centerd at 1180 by 800 points, or 90% of the screen where
+Versions up to 0.4.0 opened at 760 by 680 points, which shows one column with no **Results**, and
+restored that size on every start. Dutchman marks the saved window state it writes with
+`window_layout`. A saved state with no mark and a width under 1100 points is the old default, so
+the window opens at the default size once, and keeps any size you choose after that.
+
+With no saved size, the window opens centered at 1280 by 800 points, or 90% of the screen where
 that is smaller, which fits the whole main screen with the **Advanced** choices open and nothing
 scrolled. From 1100 points wide, steps 1 to 3 stand in a left column, with
 **Is there a problem? Is something missing?** in the room under them, and **Results** in a right

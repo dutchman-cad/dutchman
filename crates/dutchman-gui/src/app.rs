@@ -4962,6 +4962,8 @@ impl eframe::App for App {
             }
         }
         storage.set_string(SETTINGS_KEY, settings.to_string());
+        // From now on a saved window size is kept as it is (see `forget_one_column_window`).
+        storage.set_string(crate::WINDOW_LAYOUT_KEY, crate::WINDOW_LAYOUT.into());
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
