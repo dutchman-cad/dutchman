@@ -465,7 +465,7 @@ setting a reminder. The offers remain available in Settings.
 **Settings > Updates** shows the same results, skipped versions and errors. **Check now**
 requests a combined pass. A source that cannot be reached does not hide other updates.
 
-The **CAD Lifeboat** row (with the grey note "Fusion and Onshape export") is the CAD Lifeboat
+The **CAD Lifeboat** row (with the gray note "Fusion and Onshape export") is the CAD Lifeboat
 app, not its Fusion add-in: the app installs and updates the add-in itself, so Dutchman never
 updates the add-in from this window. The row appears only where the app is installed, and its
 version and release notes come from the app's own GitHub releases. Dutchman finds the
