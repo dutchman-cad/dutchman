@@ -701,6 +701,11 @@ impl Updater {
         self.offered(now())
     }
     pub fn header(&mut self, ui: &mut egui::Ui, narrow: bool) {
+        self.update_pill(ui, narrow);
+        self.settings_button(ui);
+    }
+    /// The Update pill alone, for a header whose own controls open the settings elsewhere.
+    pub fn update_pill(&mut self, ui: &mut egui::Ui, narrow: bool) {
         if self.offered(now()) {
             let label = if narrow {
                 "Update".into()
@@ -717,6 +722,12 @@ impl Updater {
                 self.press(ui.ctx());
             }
         }
+    }
+    /// Opens the settings window the header's Settings pill opens.
+    pub fn open_settings(&mut self) {
+        self.settings = true;
+    }
+    fn settings_button(&mut self, ui: &mut egui::Ui) {
         let waiting = self
             .combined
             .scheduler
