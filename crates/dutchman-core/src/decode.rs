@@ -500,7 +500,7 @@ fn decode_unguarded(
         })
     });
     let parallel = format == Format::FusionMultiDocument
-        && depth == DecodeDepth::Full
+        && depth == DecodeDepth::Design
         && planning.is_none()
         && !drawings
         && parallel_archive_enabled();
@@ -1028,7 +1028,8 @@ fn decode_archive_parallel(
         },
     );
     let decoded = decoded.into_iter().collect::<Option<Vec<_>>>()?;
-    let compose = || session.compose(decoded);
+    let strictness = cadmpeg_ir::report::strictness::Strictness::default();
+    let compose = || session.compose(decoded, &strictness);
     Some(match members {
         Some(observer) => {
             *observer.phase.borrow_mut() = Some(Phase::new(
@@ -2712,8 +2713,9 @@ mod tests {
             ),
         ];
         let options = DecodeOptions {
-            depth: DecodeDepth::Full,
+            depth: DecodeDepth::Design,
             policy: policy(),
+            strictness: cadmpeg_ir::report::strictness::Strictness::default(),
         };
         for (reads, bytes) in &archives {
             let serial = cadmpeg_codec_f3d::F3dCodec.decode(&mut Cursor::new(bytes), &options);
@@ -2782,8 +2784,9 @@ mod tests {
             compose: true,
         });
         let options = DecodeOptions {
-            depth: DecodeDepth::Full,
+            depth: DecodeDepth::Design,
             policy: policy(),
+            strictness: cadmpeg_ir::report::strictness::Strictness::default(),
         };
         let read = decode_archive_parallel(&bytes, &options, Some(3), Some(&members));
         assert!(matches!(read, Some(Ok(_))), "{read:?}");

@@ -201,7 +201,6 @@ fn part_studio_bodies(model: &mut Model) {
         .collect();
     let mut bodies = Vec::new();
     let mut sketches = Vec::new();
-    let mut tessellations = Vec::new();
     for definition in model
         .ir
         .model
@@ -211,9 +210,18 @@ fn part_studio_bodies(model: &mut Model) {
     {
         bodies.extend(definition.bodies.iter().cloned());
         sketches.extend(definition.sketches.iter().cloned());
-        tessellations.extend(definition.tessellations.iter().cloned());
     }
     model.ir.model.occurrences.clear();
+    // A mesh names the definition it shows or is; the parts' meshes now belong to the root.
+    for mesh in &mut model.ir.model.tessellations {
+        match &mut mesh.of {
+            cadmpeg_ir::tessellation::Meshed::Display { definition }
+            | cadmpeg_ir::tessellation::Meshed::Definition { definition, .. } => {
+                *definition = root_id.clone();
+            }
+            _ => {}
+        }
+    }
     model
         .ir
         .model
@@ -223,7 +231,6 @@ fn part_studio_bodies(model: &mut Model) {
         root.occurrences.clear();
         root.bodies.extend(bodies);
         root.sketches.extend(sketches);
-        root.tessellations.extend(tessellations);
     }
     for body in &mut model.ir.geometry.bodies {
         if body.name.as_ref().is_none_or(|name| name.trim().is_empty()) {
