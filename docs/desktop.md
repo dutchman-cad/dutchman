@@ -598,6 +598,27 @@ The Electronics module is checked automatically under the same **Check for updat
 automatically** switch as Dutchman. Module replacements go to your modules folder, preserving
 the included copy. Downloads are verified before replacement. Errors appear in Settings.
 
+## Privacy
+
+The first time the app starts it asks whether to send daily conversion counts: formats and
+outcomes with rough sizes and times. The question says that Dutchman never sends your files,
+file names, paths or design content. Sharing is off unless you choose **Send daily conversion
+counts**; **No thanks** keeps it off for good, and **Settings** opens **Settings > Privacy**.
+Nothing is counted or sent before you say yes, and closing the question leaves it for the next
+start.
+
+**Settings > Privacy** has the **Send daily conversion counts** switch, **Show the pending
+report** (the exact JSON Dutchman would send next) and **Reset ID** (a new random ID, and the
+counts not sent yet are deleted). Turning the switch off stops sending at once and deletes the
+counts not sent yet. When `DO_NOT_TRACK`, `DUTCHMAN_NO_TELEMETRY` or an administrator's policy
+file turns sharing off, the switch is greyed out and says which one. Counts are sent after the
+day's first conversions, then at most every six hours, never while something is converting
+and never when Dutchman quits; **Check for updates automatically** off or `DUTCHMAN_UPDATE_CHECK=0`
+stops the sending. If Dutchman's service cannot be reached, nothing is shown and the counts
+wait for a later send. Builds from source never count or send. [Privacy and network
+traffic](privacy.md) lists every field that is sent, where it goes, how long it is kept, and
+everything else Dutchman sends or fetches.
+
 ## Installing it
 
 On macOS it comes as **Dutchman Convert.app** in a disk image: open it and drag it onto Applications in the window that appears (see
