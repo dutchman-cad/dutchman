@@ -12,6 +12,7 @@
   "tags": ["fusion", "inventor", "solidworks", "freecad", "import"],
   "permissions": ["input_folder"],
   "files": [
-    { "asset": "dutchman-plugin-0.4.1.zip", "role": "package" }
+    { "asset": "dutchman-plugin-0.4.1.zip", "role": "package" },
+    { "path": "docs/workshop/workshop-card.png", "role": "image" }
   ]
 }
