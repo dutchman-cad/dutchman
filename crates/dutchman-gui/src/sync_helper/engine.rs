@@ -13,6 +13,8 @@ use std::time::{Duration, Instant, SystemTime};
 use dutchman::sync::{Observed, Observer, Status, WatchSettings};
 use dutchman::sync_state::{self, Folder, State};
 
+use crate::i18n::{self, Locale, Text};
+
 /// What an engine tells the supervisor about a folder.
 pub enum Event {
     /// A design's outcome.
@@ -174,35 +176,53 @@ impl Engine for RealEngine {
 }
 
 /// The notification for a design's outcome, if it deserves one: its title and body.
-pub fn describe(observed: &Observed) -> Option<(String, String)> {
+pub(crate) fn describe(locale: Locale, observed: &Observed) -> Option<(String, String)> {
     let name = observed
         .design
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let name = name.as_str();
     match observed.status {
         Status::Updated => Some((
-            "Design updated".to_owned(),
-            format!("{name} was converted again."),
+            i18n::text(locale, Text::SyncNotifyUpdatedTitle).to_owned(),
+            i18n::format(locale, Text::SyncNotifyUpdatedBody, &[("name", name)]),
         )),
         Status::Failed => Some((
-            "Update failed".to_owned(),
-            format!(
-                "{name}: {}. The previous design is kept.",
-                first_line(&observed.message)
+            i18n::text(locale, Text::SyncNotifyFailedTitle).to_owned(),
+            i18n::format(
+                locale,
+                Text::SyncNotifyFailedBody,
+                &[
+                    ("name", name),
+                    ("reason", first_line(locale, &observed.message)),
+                ],
             ),
         )),
         Status::Changed => Some((
-            "Source changed".to_owned(),
-            format!("The source of {name} changed. Auto-update is off, so it was not converted."),
+            i18n::text(locale, Text::SyncNotifyChangedTitle).to_owned(),
+            i18n::format(locale, Text::SyncNotifyChangedBody, &[("name", name)]),
         )),
         Status::Unchanged | Status::SourceMissing | Status::Onshape => None,
     }
 }
 
-fn first_line(message: &str) -> &str {
+/// The notification for a folder the engine cannot watch: its title and body.
+fn cannot_watch(locale: Locale, folder: &Path, why: &str) -> (String, String) {
+    let folder = folder.display().to_string();
+    (
+        i18n::text(locale, Text::SyncNotifyCannotWatchTitle).to_owned(),
+        i18n::format(
+            locale,
+            Text::SyncNotifyCannotWatchBody,
+            &[("folder", folder.as_str()), ("reason", why)],
+        ),
+    )
+}
+
+fn first_line(locale: Locale, message: &str) -> &str {
     let line = message.lines().next().unwrap_or_default().trim();
     line.strip_suffix('.').unwrap_or(if line.is_empty() {
-        "the conversion failed"
+        i18n::text(locale, Text::SyncNotifyFailedNoReason)
     } else {
         line
     })
@@ -244,6 +264,8 @@ pub struct Supervisor {
     notifier: Arc<dyn Notifier>,
     state_path: Option<PathBuf>,
     running: BTreeMap<PathBuf, Running>,
+    /// English until the app has a language setting.
+    locale: Locale,
 }
 
 impl Supervisor {
@@ -258,6 +280,7 @@ impl Supervisor {
             notifier,
             state_path,
             running: BTreeMap::new(),
+            locale: Locale::default(),
         }
     }
 
@@ -305,11 +328,12 @@ impl Supervisor {
         let (engine, notifier) = (Arc::clone(&self.engine), Arc::clone(&self.notifier));
         let (stop_flag, auto_flag) = (Arc::clone(&stop), Arc::clone(&auto_update));
         let (folder, state_path) = (folder.clone(), self.state_path.clone());
+        let locale = self.locale;
         let join = std::thread::spawn(move || {
             let checked = Mutex::new(None::<Instant>);
             let mut events = |event: Event| match event {
                 Event::Design(observed) => {
-                    if let Some((title, body)) = describe(&observed) {
+                    if let Some((title, body)) = describe(locale, &observed) {
                         notifier.notify(&title, &body);
                     }
                     if let Some(path) = &state_path {
@@ -318,10 +342,10 @@ impl Supervisor {
                     record_checked(&state_path, &folder.output, &checked, true);
                 }
                 Event::Scanned => record_checked(&state_path, &folder.output, &checked, false),
-                Event::Broken(why) => notifier.notify(
-                    "Dutchman Sync cannot watch a folder",
-                    &format!("{}: {why}", folder.output.display()),
-                ),
+                Event::Broken(why) => {
+                    let (title, body) = cannot_watch(locale, &folder.output, &why);
+                    notifier.notify(&title, &body);
+                }
             };
             engine.prepare(&folder, &stop_flag, &mut events);
             if !stop_flag.load(Ordering::Relaxed) {
@@ -485,6 +509,7 @@ fn record_checked(
 
 #[cfg(test)]
 pub mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
     use std::sync::mpsc::{channel, Sender};
 
@@ -750,6 +775,53 @@ pub mod tests {
         assert!(changed.1.contains("Auto-update is off"));
         rig.supervisor.stop_all();
         assert!(rig.notes.try_recv().is_err());
+    }
+
+    #[test]
+    fn notifications_come_from_the_catalog_and_stay_english_while_german_is_pending() {
+        let english = |status, message| describe(Locale::En, &observed("a.sc", status, message));
+        assert_eq!(
+            english(Status::Updated, ""),
+            Some((
+                "Design updated".to_owned(),
+                "a.sc was converted again.".to_owned()
+            ))
+        );
+        assert_eq!(
+            english(Status::Failed, ""),
+            Some((
+                "Update failed".to_owned(),
+                "a.sc: the conversion failed. The previous design is kept.".to_owned()
+            ))
+        );
+        assert_eq!(
+            english(Status::Changed, ""),
+            Some((
+                "Source changed".to_owned(),
+                "The source of a.sc changed. Auto-update is off, so it was not converted."
+                    .to_owned()
+            ))
+        );
+        assert_eq!(
+            cannot_watch(Locale::En, Path::new("/out"), "no such folder"),
+            (
+                "Dutchman Sync cannot watch a folder".to_owned(),
+                format!("{}: no such folder", Path::new("/out").display())
+            )
+        );
+        for status in [
+            Status::Updated,
+            Status::Failed,
+            Status::Changed,
+            Status::Unchanged,
+        ] {
+            let note = observed("a.sc", status, "cannot read the source.");
+            assert_eq!(describe(Locale::De, &note), describe(Locale::En, &note));
+        }
+        assert_eq!(
+            cannot_watch(Locale::De, Path::new("/out"), "x"),
+            cannot_watch(Locale::En, Path::new("/out"), "x")
+        );
     }
 
     #[test]

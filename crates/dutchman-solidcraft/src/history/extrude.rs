@@ -9,6 +9,9 @@ use super::{name, Context};
 /// How close to the sketch normal (as a cosine) an explicit direction must be.
 const ALONG_NORMAL: f64 = 1.0 - 1e-9;
 
+/// A reduced body/face-set termination needs its own positive source-result replay.
+pub(super) const SHAPE_RESULT: &str = "_shape_result";
+
 /// A face on an imported base needs a result proof as well as an input-face proof.
 pub(super) const BASE_FACE_RESULT: &str = "_base_face_result";
 
@@ -19,6 +22,10 @@ pub(crate) fn map(
     ctx: &mut Context,
     preceding: &[Value],
 ) -> Result<Value, String> {
+    let surface = definition.get("solid").and_then(Value::as_bool) == Some(false);
+    if surface && ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
+        return Err("sheet extrudes require SolidCraft 0.52 or newer; choose a newer target to keep this feature editable".to_owned());
+    }
     let thin = super::thin::map(feature, definition, ctx)?;
     let reference = definition.get("profile").map(super::profile::planar);
     let face_profile = reference
@@ -72,9 +79,15 @@ pub(crate) fn map(
             None,
         )?
     } else {
-        profile(reference, ctx)?
+        profile(reference, ctx).map_err(|why| {
+            if surface {
+                format!("sheet extrude profile is not supported yet: {why}")
+            } else {
+                why
+            }
+        })?
     };
-    let profile_sketch = if face_profile || thin.is_some() {
+    let profile_sketch = if surface || face_profile || thin.is_some() {
         None
     } else {
         super::profile::whole_region_sketch(feature, &sketch_id, ctx, preceding)
@@ -82,9 +95,79 @@ pub(crate) fn map(
     let sketch = ctx
         .sketches
         .get(&sketch_id)
+        .cloned()
         .ok_or("its sketch is not an earlier mapped sketch")?;
     let sketch_feature = profile_sketch.unwrap_or(sketch.feature);
     let forward = forward(definition.get("direction"), sketch.normal)?;
+    let mut reduced_definition = definition.clone();
+    let mut reduced = false;
+    if let Some(target) = definition
+        .pointer("/extent/side/termination/target")
+        .filter(|_| {
+            definition
+                .pointer("/extent/side/termination/kind")
+                .and_then(Value::as_str)
+                == Some("to_shape")
+        })
+    {
+        if target.get("kind").and_then(Value::as_str) == Some("historical")
+            && target
+                .pointer("/value/faces")
+                .and_then(Value::as_array)
+                .is_some_and(|faces| faces.len() > 1)
+        {
+            if face_profile
+                || number(definition.pointer("/extent/side/draft"))
+                    .is_some_and(|draft| draft != 0.0)
+                || thin.is_some()
+                || definition.pointer("/extent/kind").and_then(Value::as_str) != Some("one_sided")
+                || !matches!(
+                    definition.pointer("/start/kind").and_then(Value::as_str),
+                    None | Some("profile_plane" | "offset_profile_plane")
+                )
+            {
+                return Err(
+                    "a to-shape sweep from this profile or start is not supported yet".to_owned(),
+                );
+            }
+            let samples = super::profile::sweep_samples(reference, ctx)
+                .ok_or("a to-shape sweep needs resolved profile boundary samples")?;
+            let offset = start_offset(definition.get("start"))?.unwrap_or(0.0);
+            let origins = samples
+                .into_iter()
+                .map(|mut point| {
+                    for (coordinate, normal) in point.iter_mut().zip(sketch.normal) {
+                        *coordinate += normal * offset;
+                    }
+                    point
+                })
+                .collect::<Vec<_>>();
+            let travel = if forward {
+                sketch.normal
+            } else {
+                sketch.normal.map(|v| -v)
+            };
+            let (one, proof) = super::face_profile::sweep_target(
+                feature,
+                target.get("value").unwrap_or(&Value::Null),
+                ctx,
+                &origins,
+                travel,
+            )?;
+            if let Some(fields) = reduced_definition
+                .pointer_mut("/extent/side/termination")
+                .and_then(Value::as_object_mut)
+            {
+                fields.insert(
+                    "target".to_owned(),
+                    json!({"kind":"historical", "value":one}),
+                );
+            }
+            ctx.blends.push(proof.existing());
+            reduced = true;
+        }
+    }
+    let definition = &reduced_definition;
     let mut extent = extent(
         feature,
         definition.get("extent"),
@@ -229,8 +312,11 @@ pub(crate) fn map(
                 .to_owned(),
         );
     }
-    if definition.get("solid").and_then(Value::as_bool) == Some(false) {
-        return Err("sheet extrudes are not mapped yet".to_owned());
+    if surface && (thin.is_some() || extent.contains_key("taper") || face_profile) {
+        return Err(
+            "sheet extrudes with thin walls, draft, or a body-face profile are not supported yet"
+                .to_owned(),
+        );
     }
     let operation = match operation(definition.get("op"))? {
         // A join before any feature built a body has nothing to join: it makes the first body,
@@ -244,10 +330,13 @@ pub(crate) fn map(
     {
         return Err("its through-all cut has no earlier named body; resolve its body-producing feature first".to_owned());
     }
-    let end =
-        end_of_sweep(definition, &extent, sketch, start_height, forward).filter(|_| !slanted_start);
+    let end = end_of_sweep(definition, &extent, &sketch, start_height, forward)
+        .filter(|_| !slanted_start);
+    if surface && operation != "new_body" {
+        return Err("sheet extrude boolean operations are not supported yet".to_owned());
+    }
     let body_names = body_names(feature, ctx, operation);
-    if !face_profile && thin.is_none() {
+    if !surface && !face_profile && thin.is_none() {
         let proven = match (operation, end) {
             ("new_body", Some(end)) if ctx.sole_builder => {
                 match super::cap::check(reference, ctx, &end) {
@@ -268,13 +357,54 @@ pub(crate) fn map(
     let mut out = json!({
         "id": id,
         "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Extrude{id}")),
-        "type": "extrude",
+        "type": if surface { "surface_extrude" } else { "extrude" },
         "suppressed": false,
         "sketch": sketch_feature,
         "profiles": profiles,
         "extent": extent,
         "operation": operation,
     });
+    if surface {
+        if let Some(fields) = out.as_object_mut() {
+            fields.remove("operation");
+        }
+    }
+    if surface
+        && (reference
+            .and_then(|r| r.get("kind"))
+            .and_then(Value::as_str)
+            == Some("sketch")
+            || super::profile::profile_count(ctx, &sketch_id) == 0)
+    {
+        if reference
+            .and_then(|r| r.get("kind"))
+            .and_then(Value::as_str)
+            != Some("sketch")
+        {
+            return Err("sheet extrudes of selected open curves are not supported yet; the decoded profile must identify the whole sketch".to_owned());
+        }
+        let curves: Vec<String> = ctx
+            .arena("sketch_entities")
+            .iter()
+            .filter(|row| row.get("sketch").and_then(Value::as_str) == Some(sketch_id.as_str()))
+            .filter(|row| row.get("construction").and_then(Value::as_bool) != Some(true))
+            .filter_map(|row| row.get("id").and_then(Value::as_str))
+            .filter_map(|id| sketch.curve(id))
+            .flat_map(|curve| curve.ids())
+            .collect();
+        if curves.is_empty() {
+            return Err("sheet extrude has no decoded drawable profile curves; reading its source curves is not supported yet".to_owned());
+        }
+        if let Some(fields) = out.as_object_mut() {
+            fields.remove("profiles");
+            fields.insert("curves".to_owned(), json!(curves));
+        }
+    }
+    if reduced {
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert(SHAPE_RESULT.to_owned(), Value::Bool(true));
+        }
+    }
     if face_profile
         && preceding
             .iter()
@@ -357,20 +487,21 @@ fn extent(
     feature: &Value,
     extent: Option<&Value>,
     forward: bool,
-    ctx: &Context,
+    ctx: &mut Context,
     normal: [f64; 3],
 ) -> Result<Map<String, Value>, String> {
     let extent = extent.ok_or("it has no extent")?;
     let way = if forward { "positive" } else { "negative" };
     let mut out = Map::new();
+    let travel = if forward { normal } else { normal.map(|v| -v) };
     match extent.get("kind").and_then(Value::as_str) {
         Some("one_sided") => {
-            let side = side(feature, extent.get("side"), ctx, normal)?;
+            let side = side(feature, extent.get("side"), ctx, normal, travel)?;
             out.insert("direction".to_owned(), json!(way));
             put(&mut out, side, "distance");
         }
         Some("symmetric") => {
-            let side = side(feature, extent.get("side"), ctx, normal)?;
+            let side = side(feature, extent.get("side"), ctx, normal, travel)?;
             if matches!(side, Side::ToObject(..)) {
                 return Err("a symmetric extrude to an object is not supported yet".to_owned());
             }
@@ -389,8 +520,14 @@ fn extent(
             out.insert("distance".to_owned(), json!(mm(high - low)));
         }
         Some("two_sided") => {
-            let first = side(feature, extent.get("first"), ctx, normal)?;
-            let second = side(feature, extent.get("second"), ctx, normal)?;
+            let first = side(feature, extent.get("first"), ctx, normal, travel)?;
+            let second = side(
+                feature,
+                extent.get("second"),
+                ctx,
+                normal,
+                travel.map(|v| -v),
+            )?;
             // SolidCraft stores distance2 against the normal, regardless of direction.
             let (positive, negative) = if forward {
                 (first, second)
@@ -430,21 +567,45 @@ fn extent(
         Some(other) => return Err(format!("its extent is {other}")),
         None => return Err("its extent is malformed".to_owned()),
     }
-    for side in ["side", "first", "second"]
-        .iter()
-        .filter_map(|key| extent.get(*key))
-    {
-        if let Some(draft) = number(side.get("draft")).filter(|draft| *draft != 0.0) {
-            if extent.get("kind").and_then(Value::as_str) != Some("one_sided") {
-                return Err(
-                    "draft on a symmetric or two-sided extrude is not supported yet".to_owned(),
-                );
-            }
-            // Both angles are measured outward along travel. SolidCraft's positive
-            // taper grows the section, including when travel opposes the normal.
+    let draft = |key: &str| {
+        extent
+            .get(key)
+            .and_then(|side| number(side.get("draft")))
+            .unwrap_or(0.0)
+    };
+    let kind = extent.get("kind").and_then(Value::as_str);
+    let (first, second) = if kind == Some("two_sided") {
+        (draft("first"), draft("second"))
+    } else {
+        (draft("side"), 0.0)
+    };
+    if first != 0.0 || second != 0.0 {
+        if kind != Some("one_sided")
+            && (!crate::VersionGate::MultiSideTaper.supported(ctx.target_version)
+                || same_side_span(Some(extent), forward)?.is_some())
+        {
+            return Err(
+                "draft on a symmetric or two-sided extrude is not supported yet".to_owned(),
+            );
+        }
+        // Both angles are outward along their own travel, even against the normal.
+        // A missing source draft is zero; write taper2 explicitly so SolidCraft's
+        // default (the first taper) cannot introduce draft on an undrafted side.
+        let (first, second) = if kind == Some("two_sided")
+            && ((out.get("direction").and_then(Value::as_str) == Some("positive")) != forward)
+        {
+            (second, first)
+        } else {
+            (first, second)
+        };
+        out.insert(
+            "taper".to_owned(),
+            json!(format!("{} deg", first.to_degrees())),
+        );
+        if kind == Some("two_sided") {
             out.insert(
-                "taper".to_owned(),
-                json!(format!("{} deg", draft.to_degrees())),
+                "taper2".to_owned(),
+                json!(format!("{} deg", second.to_degrees())),
             );
         }
     }
@@ -501,8 +662,9 @@ enum Side {
 fn side(
     feature: &Value,
     side: Option<&Value>,
-    ctx: &Context,
+    ctx: &mut Context,
     normal: [f64; 3],
+    travel: [f64; 3],
 ) -> Result<Side, String> {
     let side = side.ok_or("its extent has no side")?;
     let termination = side.get("termination").unwrap_or(&Value::Null);
@@ -512,17 +674,51 @@ fn side(
             .map(Side::Blind)
             .ok_or_else(|| "its blind length is malformed".to_owned()),
         Some("through_all") => Ok(Side::ThroughAll),
-        Some("to_face") => Ok(Side::ToObject(
-            super::faces::pick(
+        Some("to_face" | "to_shape") => {
+            let shape = termination.get("kind").and_then(Value::as_str) == Some("to_shape");
+            let selection = termination.get(if shape { "target" } else { "face" });
+            if shape {
+                let faces = selection.and_then(|selection| {
+                    match selection.get("kind").and_then(Value::as_str) {
+                        Some("faces") => selection.get("value"),
+                        Some("resolved" | "historical") => selection.pointer("/value/faces"),
+                        _ => None,
+                    }
+                    .and_then(Value::as_array)
+                });
+                if faces.is_some_and(|faces| faces.len() > 1) {
+                    return Err(
+                        "a to-shape target with multiple faces is not supported yet: SolidCraft To Object needs one face; a body or face-set termination has no matching extent"
+                            .to_owned(),
+                    );
+                }
+            }
+            let point = match super::faces::end_pick(
                 ctx,
                 feature,
-                termination.get("face"),
+                selection,
                 normal,
                 crate::VersionGate::SlantedFaceExtent.supported(ctx.target_version),
-            )?
-            .0,
-            number(termination.get("offset")),
-        )),
+            ) {
+                Ok(point) => point,
+                Err(why) => {
+                    let why = if shape {
+                        format!("its to-shape face target is not supported yet: {why}")
+                    } else {
+                        why
+                    };
+                    let value = selection
+                        .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
+                        .and_then(|s| s.get("value"))
+                        .filter(|value| super::face_profile::is_cylinder_end(feature, value, ctx))
+                        .ok_or(why)?;
+                    super::face_profile::cylinder_end(feature, value, ctx, travel)?
+                }
+            };
+            // ToShape carries only a face selection in CADIR; it has no offset or flip.
+            // Keep the same face proof and replay checks as a ToFace termination.
+            Ok(Side::ToObject(point, number(termination.get("offset"))))
+        }
         Some("to_plane") => {
             let plane = termination.get("plane").ok_or("its terminating plane is missing")?;
             let plane_normal = v3(plane.get("normal"))
@@ -679,7 +875,7 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     };
     let rows: Vec<Option<&Value>> = outputs
         .iter()
-        .map(|id| Some(ctx.row("bodies", id.as_str()?)))
+        .map(|id| Some(ctx.output_body(feature, id.as_str()?)))
         .collect::<Option<_>>()?;
     // An output ID alone cannot prove a consumed body's identity. A single output
     // and a single history body from this producer establish the correspondence;
@@ -770,7 +966,7 @@ mod tests {
             &Value::Null,
             extent,
             forward,
-            &Context::testing(&Value::Null),
+            &mut Context::testing(&Value::Null),
             [0.0, 0.0, 1.0],
         )
     }

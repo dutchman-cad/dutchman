@@ -5,7 +5,7 @@ broke. You convert everything on your own machine and choose what, if anything, 
 an **anonymous report**, which says what converted and what did not, by cause, with no file
 names, paths, part names or geometry in it, or a report you review and send from the app.
 
-If you used 0.1.3's report-anon.json, re-run with 0.1.4 before sharing it.
+If you have a report-anon.json from an older release, re-run with the newest release before sharing it.
 
 Fusion (`.f3d`, `.f3z`) libraries are the main target. Inventor (`.ipt`, `.iam`) and
 SolidWorks (`.sldprt`) and FreeCAD (`.FCStd`) files are welcome too,
@@ -46,7 +46,7 @@ sending anything anywhere. The button only copies text; nothing is sent.
    `dutchman` command inside it, which the guide shows how to put on your `PATH`); elsewhere, the release archive. Check that `dutchman --version`
    prints the version.
 2. Optional, recommended: install a current SolidCraft (any release from the last
-   two weeks, currently 0.42–0.51). Older targets down to 0.18.2 get simplified features. With it, Dutchman checks every converted design
+   two weeks, currently 0.43–0.53). Older targets down to 0.18.2 get simplified features. With it, Dutchman checks every converted design
    in SolidCraft: whether a feature history replays to the same shape, and whether the
    geometry shows whole, with a volume. Dutchman finds the command-line tool inside an
    installed SolidCraft app (`SolidCraft.app` on macOS, under Program Files on Windows). If

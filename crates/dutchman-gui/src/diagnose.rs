@@ -6,6 +6,8 @@ use dutchman::diagnose::{narrow, Settings};
 use eframe::egui;
 use serde_json::Value;
 
+use crate::i18n::{text, Locale, Text};
+
 enum Message {
     Progress(String),
     Finished(Result<Value, String>),
@@ -16,6 +18,7 @@ enum Message {
 /// State retained while the wizard works off the UI thread.
 pub(crate) struct Wizard {
     input: PathBuf,
+    _captured_step: Option<tempfile::TempPath>,
     out: PathBuf,
     settings: narrow::NarrowSettings,
     receiver: Option<Receiver<Message>>,
@@ -25,6 +28,8 @@ pub(crate) struct Wizard {
     small: Option<PathBuf>,
     checked: bool,
     report_ready: bool,
+    /// The language the window's own text is shown in.
+    locale: Locale,
     /// Where the window opens, so it stays clear of the app's top row.
     pub(crate) top: f32,
 }
@@ -61,12 +66,16 @@ impl Wizard {
     pub(crate) fn new(input: PathBuf, options: dutchman::ConvertOptions) -> Self {
         let name = input.file_name().unwrap_or_default().to_string_lossy();
         let out = input.with_file_name(format!("{name}.diagnosis"));
+        let captured = crate::onshape::matching_step(&input);
+        let step_path = captured.as_ref().map(|path| path.to_path_buf());
         Self {
+            _captured_step: captured,
             input,
             out,
             settings: narrow::NarrowSettings::new(
                 Settings {
                     options,
+                    step_path,
                     ..Default::default()
                 },
                 None,
@@ -78,6 +87,7 @@ impl Wizard {
             small: None,
             checked: false,
             report_ready: false,
+            locale: Locale::default(),
             top: 80.0,
         }
     }
@@ -85,7 +95,7 @@ impl Wizard {
     pub(crate) fn start(&mut self, ctx: &egui::Context) {
         let (send, receive) = channel();
         self.receiver = Some(receive);
-        self.progress = "Starting or resuming the local diagnosis…".into();
+        self.progress = text(self.locale, Text::DiagnoseStarting).into();
         self.checked = false;
         self.report_ready = false;
         let (input, out, settings, ctx) = (
@@ -110,12 +120,10 @@ impl Wizard {
         self.checked = false;
         self.report_ready = false;
         let (out, settings, ctx) = (self.out.clone(), self.settings.clone(), ctx.clone());
+        let title = text(self.locale, Text::DiagnoseChooseSmallFile);
         std::thread::spawn(move || {
-            let picked = pollster::block_on(
-                rfd::AsyncFileDialog::new()
-                    .set_title("Choose your small rebuilt file")
-                    .pick_file(),
-            );
+            let picked =
+                pollster::block_on(rfd::AsyncFileDialog::new().set_title(title).pick_file());
             if let Some(file) = picked {
                 let small = file.path().to_path_buf();
                 let result = narrow::same_failure(&small, &out, &settings, &|progress| {
@@ -197,39 +205,65 @@ impl Wizard {
         }
         let busy = self.receiver.is_some();
         let mut close = false;
-        egui::Window::new("Diagnose this file")
+        let locale = self.locale;
+        let t = |id| text(locale, id);
+        egui::Window::new(t(Text::DiagnoseTitle))
             .default_width(660.0)
             .default_pos(egui::pos2(24.0, self.top))
             .show(ctx, |ui| {
-            ui.label("Works locally. Keep the original and local-key.json private.");
-            ui.label("A stopped run resumes from its checkpoint when you choose Diagnose this file again.");
-            if busy { ui.spinner(); ui.label(&self.progress); }
-            ui.label(&self.summary);
-            egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
-                for line in recipe_lines(&self.recipe) {
-                    match line {
-                        RecipeLine::Heading(text) => {
-                            ui.label(egui::RichText::new(text).strong());
+                ui.label(t(Text::DiagnoseWorksLocally));
+                ui.label(t(Text::DiagnoseResumesFromCheckpoint));
+                if busy {
+                    ui.spinner();
+                    ui.label(&self.progress);
+                }
+                ui.label(&self.summary);
+                egui::ScrollArea::vertical()
+                    .max_height(380.0)
+                    .show(ui, |ui| {
+                        for line in recipe_lines(&self.recipe) {
+                            match line {
+                                RecipeLine::Heading(text) => {
+                                    ui.label(egui::RichText::new(text).strong());
+                                }
+                                RecipeLine::Text(text) => {
+                                    ui.label(text);
+                                }
+                            }
                         }
-                        RecipeLine::Text(text) => {
-                            ui.label(text);
+                    });
+                ui.add_enabled_ui(!busy, |ui| {
+                    if ui.button(t(Text::DiagnoseResume)).clicked() {
+                        self.start(ctx);
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.recipe.is_empty(),
+                            egui::Button::new(t(Text::DiagnoseCheckSmallFile)),
+                        )
+                        .clicked()
+                    {
+                        self.check(ctx);
+                    }
+                    if ui
+                        .add_enabled(self.checked, egui::Button::new(t(Text::DiagnoseMakeReport)))
+                        .clicked()
+                    {
+                        self.report(ctx);
+                    }
+                    if self.report_ready {
+                        ui.label(t(Text::DiagnoseReportReady));
+                    }
+                    if ui.button(t(Text::DiagnoseOpenFolder)).clicked() {
+                        if let Err(message) = crate::platform::reveal(&self.out) {
+                            self.summary = message;
                         }
                     }
-                }
+                    if ui.button(t(Text::DiagnoseClose)).clicked() {
+                        close = true;
+                    }
+                });
             });
-            ui.add_enabled_ui(!busy, |ui| {
-                if ui.button("Resume diagnosis").clicked() { self.start(ctx); }
-                if ui.add_enabled(!self.recipe.is_empty(), egui::Button::new("Check my small file")).clicked() { self.check(ctx); }
-                if ui.add_enabled(self.checked, egui::Button::new("Make the report")).clicked() { self.report(ctx); }
-                if self.report_ready {
-                    ui.label("The ZIP contains the small file's geometry. Review it before choosing where to send it. Nothing was sent.");
-                }
-                if ui.button("Open diagnosis folder").clicked() {
-                    if let Err(message) = crate::platform::reveal(&self.out) { self.summary = message; }
-                }
-                if ui.button("Close").clicked() { close = true; }
-            });
-        });
         close
     }
 }
@@ -283,5 +317,27 @@ mod tests {
         harness.get_by_label("Close").click();
         harness.run_steps(2);
         assert!(harness.state().receiver.is_none());
+    }
+
+    #[test]
+    fn a_language_with_every_string_pending_shows_the_english_window() {
+        let mut wizard = Wizard::new(PathBuf::from("synthetic.f3d"), Default::default());
+        wizard.locale = Locale::De;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 800.0))
+            .build_state(
+                |ctx, wizard: &mut Wizard| {
+                    wizard.ui(ctx);
+                },
+                wizard,
+            );
+        harness.run_steps(2);
+        harness.get_by_label("Diagnose this file");
+        harness.get_by_label("Works locally. Keep the original and local-key.json private.");
+        harness.get_by_label("Resume diagnosis");
+        harness.get_by_label("Check my small file");
+        harness.get_by_label("Make the report");
+        harness.get_by_label("Open diagnosis folder");
+        harness.get_by_label("Close");
     }
 }

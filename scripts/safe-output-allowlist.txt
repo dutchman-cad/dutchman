@@ -31,7 +31,7 @@ crates/dutchman/src/investigate.rs	2	the investigation folder Dutchman made, pri
 crates/dutchman/src/investigate/compare.rs	4	the investigation folder Dutchman made, private to it
 crates/dutchman/src/onshape/auth.rs	3	Onshape bundle cache and credentials Dutchman owns
 crates/dutchman/src/onshape/export.rs	1	Onshape bundle cache and credentials Dutchman owns
-crates/dutchman/src/onshape/mod.rs	5	Onshape bundle cache and credentials Dutchman owns
+crates/dutchman/src/onshape/mod.rs	7	Onshape bundle cache and credentials Dutchman owns, and the STEP it extracts beside a bundle Dutchman fetched (written atomically, never replacing an existing file)
 crates/dutchman/src/onshape/store.rs	5	Onshape bundle cache and credentials Dutchman owns
 crates/dutchman/src/report_send.rs	1	private local report copy (exclusive create)
 crates/dutchman/src/repro.rs	3	a new reproduction kit folder (exclusive create)
@@ -43,3 +43,30 @@ crates/dutchman/src/worker.rs	1	a private temporary copy of an archive the conve
 crates/dutchman-gui/src/sync_helper/app.rs	1	the one-byte "show" signal file beside Sync's own state file, asking the running window to come to the front
 crates/dutchman-gui/src/sync_helper/notify.rs	3	Sync's own notification handoff file in its state folder (written to a pending name, renamed, removed once shown)
 crates/dutchman-gui/src/sync_helper/window.rs	1	removes the "show" signal file beside Sync's own state file once the window is raised
+crates/dutchman-core/src/companion.rs	1	companion staging: exclusive create, never over an edited file
+crates/dutchman-core/src/module.rs	6	module cache Dutchman owns; fake module programs its tests write
+crates/dutchman-freecad/src/run.rs	1	FreeCAD run scratch folder Dutchman made
+crates/dutchman-gui/src/app.rs	1	a file the user chose in a save dialog (audit)
+crates/dutchman-gui/src/lib.rs	1	settings, pasted-file and platform state Dutchman owns (audit)
+crates/dutchman-gui/src/paste.rs	2	settings, pasted-file and platform state Dutchman owns (audit)
+crates/dutchman-gui/src/platform.rs	1	settings, pasted-file and platform state Dutchman owns (audit)
+crates/dutchman-gui/src/update/package/appimage.rs	1	updater downloads and package staging Dutchman owns (audit)
+crates/dutchman-gui/src/update/package/msi.rs	5	updater downloads and package staging Dutchman owns (audit)
+crates/dutchman-gui/src/update/package/scoop.rs	5	updater downloads and package staging Dutchman owns (audit)
+crates/dutchman-serve/src/upload.rs	2	upload staging in a job folder Dutchman made
+crates/dutchman-solidcraft/src/compare.rs	1	SolidCraft check scratch and version cache Dutchman owns
+crates/dutchman-solidcraft/src/evaluator.rs	1	SolidCraft check scratch and version cache Dutchman owns
+crates/dutchman-solidcraft/src/version_cache.rs	1	SolidCraft check scratch and version cache Dutchman owns
+crates/dutchman-solidcraft/src/verify.rs	3	SolidCraft check scratch files staged in a temporary folder Dutchman made (the count was hidden by an early test-only module)
+crates/dutchman-web/src/lib.rs	5	web job folders (fresh) and the numbered save into the output folder (audit: move onto safe_output)
+crates/dutchman-web/src/save.rs	2	web job folders (fresh) and the numbered save into the output folder (audit: move onto safe_output)
+crates/dutchman-gui/src/fusion_export/job.rs	5	Fusion exporter job folder Dutchman owns (its own atomic job, status and cancel files)
+crates/dutchman-gui/src/fusion_export/mod.rs	1	Fusion export inventory folder Dutchman owns (clears its own stale inventory.json)
+crates/dutchman-gui/src/onshape/lifeboat.rs	1	CAD Lifeboat job folder entry Dutchman wrote itself: withdraws its own unclaimed <id>.json after a failed start
+crates/dutchman/src/sync_state.rs	1	the Sync settings file Dutchman owns, written atomically (temp file renamed over it)
+crates/dutchman-gui/src/sync_helper/engine.rs	2	atomic failure reports and cleanup in Dutchman-owned sync-reports beside shared state, never in the design folder
+crates/dutchman-gui/src/updates/cache.rs	1	the combined update cache Dutchman owns (validated feed bodies and ETags), written atomically
+crates/dutchman-gui/src/sync_helper/instance.rs	5	the helper single-instance lock file Dutchman owns
+crates/dutchman-gui/src/updates/desktop.rs	3	saves the combined update preferences and cache Dutchman owns (skips, reminders, feed cache) through the scheduler, written atomically
+crates/dutchman-gui/src/updates/lifeboat_install.rs	4	the CAD Lifeboat installer download in Dutchman's own scratch folder, and the app's AppImage replaced beside the old one the user installed
+crates/dutchman-telemetry/src/lib.rs	2	the telemetry.json Dutchman owns in its per-user config folder (consent, install id, pending counts), written atomically under a lock

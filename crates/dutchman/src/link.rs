@@ -218,6 +218,7 @@ fn options_json(options: &ConvertOptions, _report: &Value, folder: &Path) -> Res
             OutputFormat::Freecad => "freecad",
             OutputFormat::Fcstd => "fcstd",
             OutputFormat::Dxf => "dxf",
+            OutputFormat::Solidworks => "solidworks",
         },
         "preset": options.preset.name(),
         "history": choices.history,
@@ -248,6 +249,7 @@ pub fn options_from_record(record: &Value, folder: &Path) -> Result<ConvertOptio
             Some("solidcraft") | None => OutputFormat::Solidcraft,
             Some("freecad") => OutputFormat::Freecad,
             Some("fcstd") => OutputFormat::Fcstd,
+            Some("solidworks") => OutputFormat::Solidworks,
             Some("dxf") => return Err("DXF pages cannot be kept up to date".to_owned()),
             Some(other) => return Err(format!("unknown output format {other:?} in the record")),
         },
@@ -271,6 +273,7 @@ pub fn options_from_record(record: &Value, folder: &Path) -> Result<ConvertOptio
         None => {}
     }
     if let Some(version) = text("solidcraft_version") {
+        // Older default conversions recorded the report's display minor, without a patch.
         options.solidcraft_version = Some(
             if version.split('.').count() == 2 {
                 format!("{version}.0")

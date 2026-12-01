@@ -323,7 +323,8 @@ impl Run {
             crate::OutputFormat::Solidcraft => options.reported_solidcraft_version(),
             crate::OutputFormat::Freecad
             | crate::OutputFormat::Fcstd
-            | crate::OutputFormat::Dxf => None,
+            | crate::OutputFormat::Dxf
+            | crate::OutputFormat::Solidworks => None,
         };
         let solidcraft_search = (options.to == crate::OutputFormat::Solidcraft
             && solidcraft.is_none()
@@ -1211,6 +1212,10 @@ mod tests {
                 "B-rep topology (body/region/shell/face) was not built",
             ),
             ("3 of 5 constraints not carried", "3 of 5 constraints not carried"),
+            (
+                "2 of 5 constraints not carried (angle ×2 [#1, #4 \"Bolt Gap\"])",
+                "2 of 5 constraints not carried (angle ×2 [#1, #4 \"<name>\"])",
+            ),
             (
                 "the assembly's part 'Gear Shaft:1' is unplaced, as is \u{2018}Cam\u{2019}",
                 "the assembly's part '<name>' is unplaced, as is \u{2018}<name>\u{2019}",

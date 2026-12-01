@@ -153,8 +153,11 @@ impl Run {
         program: Option<PathBuf>,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
+        let mut options = options.clone();
+        options
+            .telemetry_entry
+            .get_or_insert(dutchman::telemetry::EntryPoint::App);
         let writer = options.writer();
-        let options = options.clone();
         let flag = Arc::clone(&stop);
         std::thread::spawn(move || {
             let send = |message: Message| {
@@ -237,8 +240,11 @@ impl Run {
         // `job.replace` and `job.output` were settled by the window: the file this session wrote
         // at that name is replaced only while it is unchanged, else the job has a free name.
         let stop = Arc::new(AtomicBool::new(false));
+        let mut options = options.clone();
+        options
+            .telemetry_entry
+            .get_or_insert(dutchman::telemetry::EntryPoint::App);
         let writer = options.writer();
-        let options = options.clone();
         let flag = Arc::clone(&stop);
         let input = job.input.clone();
         let output = job.output.clone();
@@ -414,21 +420,8 @@ pub fn pick(kind: Pick, messages: Sender<Message>, ctx: egui::Context) {
             match kind {
                 Pick::Files => dialog
                     .set_title("Add designs")
-                    .add_filter(
-                        "CAD designs",
-                        &[
-                            "f3d", "f3z", "ipt", "iam", "sldprt", "sldasm", "FCStd", "fcstd",
-                            "CATPart", "catpart", "prt", "pvz", "3dm", "sat", "sab", "smt", "smb",
-                            "step", "stp", "igs", "iges", "zip", "idw", "slddrw", "f2d", "dft",
-                            "dwg", "dxf",
-                        ],
-                    )
-                    .add_filter(
-                        "Drawings",
-                        &[
-                            "idw", "slddrw", "f2d", "dft", "dwg", "dxf", "FCStd", "fcstd",
-                        ],
-                    )
+                    .add_filter("CAD designs", &crate::file_filters::cad_designs())
+                    .add_filter("Drawings", &crate::file_filters::drawings())
                     .add_filter("Fusion tool libraries", &["tools", "json"])
                     .pick_files()
                     .await
@@ -440,6 +433,12 @@ pub fn pick(kind: Pick, messages: Sender<Message>, ctx: egui::Context) {
                     .unwrap_or_default(),
                 Pick::Output => dialog
                     .set_title("Choose the output folder")
+                    .pick_folder()
+                    .await
+                    .into_iter()
+                    .collect(),
+                Pick::Models(_) => dialog
+                    .set_title(crate::i18n::board_text("Choose a 3D models folder"))
                     .pick_folder()
                     .await
                     .into_iter()
@@ -472,7 +471,13 @@ pub fn pick(kind: Pick, messages: Sender<Message>, ctx: egui::Context) {
                     .collect(),
                 Pick::SearchFile(_) => dialog
                     .set_title("Find a missing part file")
-                    .add_filter("Inventor parts and assemblies", &["ipt", "iam"])
+                    .add_filter(
+                        "Inventor parts and assemblies",
+                        &crate::file_filters::extensions([
+                            dutchman_core::Format::InventorPart,
+                            dutchman_core::Format::InventorAssembly,
+                        ]),
+                    )
                     .pick_file()
                     .await
                     .into_iter()
@@ -497,6 +502,7 @@ pub enum Pick {
     Output,
     /// The project folder an assembly's part files are searched in.
     Project,
+    Models(Option<usize>),
     /// The `solidcraft-cli` that checks histories.
     SolidCraftCli,
     /// A folder to search for the part files the result row at this index is missing.

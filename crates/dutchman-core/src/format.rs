@@ -369,6 +369,11 @@ impl Format {
         if ext.eq_ignore_ascii_case("prt") || Self::part_revision(path).is_some() {
             return Some(crate::decode::detect_part(path).unwrap_or(Self::UnclassifiedPart));
         }
+        // SolidCraft's plugin manifest cannot register a hyphen, so an Onshape bundle can also be
+        // named `.onshapebundle`; the bytes are the same.
+        if ext.eq_ignore_ascii_case("onshapebundle") {
+            return Some(Self::OnshapeBundle);
+        }
         Self::ALL
             .into_iter()
             .find(|f| {

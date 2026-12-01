@@ -182,8 +182,14 @@ pub mod update;
 
 mod diagnose;
 
+mod i18n;
+
 mod module_update;
 
 pub mod send_to_app;
 
 pub mod desktop_instance;
+
+mod file_filters;
+#[doc(hidden)]
+pub mod updates;

@@ -221,6 +221,10 @@ fn external_links_use_search_folders_and_case_insensitive_filenames() {
             project: Some(project.clone()),
             also: vec![library],
             copper: Default::default(),
+            board_bodies: Default::default(),
+            board_mask: Default::default(),
+            board_variant: None,
+            models_dir: None,
         },
         &mut Report::default(),
     )

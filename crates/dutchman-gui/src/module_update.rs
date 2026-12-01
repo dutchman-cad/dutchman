@@ -1,23 +1,23 @@
 //! Electronics updates own only the executable in the per-user modules folder.
+use crate::i18n::{self, Locale, Text};
 #[cfg(test)]
 use crate::update::package::replace;
 use crate::update::package::{download, verify};
-use eframe::egui;
 use serde::Deserialize;
-use std::{collections::BTreeMap, io::Read, path::Path, sync::mpsc};
+use std::{collections::BTreeMap, io::Read, path::Path};
 
 const RELEASES: &str = "https://github.com/dutchman-cad/dutchman-electronics/releases";
 const LIMIT: u64 = 256 << 20;
 
 #[derive(Clone, Debug, Deserialize)]
-struct Asset {
-    file: String,
-    sha256: String,
+pub(crate) struct Asset {
+    pub(crate) file: String,
+    pub(crate) sha256: String,
 }
 #[derive(Clone, Deserialize)]
-struct Manifest {
+pub(crate) struct Manifest {
     name: String,
-    version: String,
+    pub(crate) version: String,
     interface: u64,
     assets: BTreeMap<String, Asset>,
 }
@@ -45,7 +45,7 @@ fn target(os: &str, arch: &str, env: &str) -> Option<&'static str> {
         _ => None,
     }
 }
-fn platform() -> Option<&'static str> {
+pub(crate) fn platform() -> Option<&'static str> {
     let env = if cfg!(target_env = "gnu") {
         "gnu"
     } else if cfg!(target_env = "msvc") {
@@ -56,7 +56,7 @@ fn platform() -> Option<&'static str> {
     target(std::env::consts::OS, std::env::consts::ARCH, env)
 }
 impl Manifest {
-    fn newer(&self, current: &str) -> Result<bool, String> {
+    pub(crate) fn newer(&self, current: &str) -> Result<bool, String> {
         if self.name != "dutchman-electronics" || self.interface != dutchman_core::module::INTERFACE
         {
             return Err("This module update needs another version of Dutchman.".into());
@@ -74,7 +74,7 @@ impl Manifest {
                 )
                 .ok_or("The installed module version is not supported yet.")?)
     }
-    fn asset(&self, target: &str) -> Result<&Asset, String> {
+    pub(crate) fn asset(&self, target: &str) -> Result<&Asset, String> {
         let a = self
             .assets
             .get(target)
@@ -93,42 +93,56 @@ impl Manifest {
         Ok(a)
     }
 }
-fn current() -> Result<(String, String), String> {
+/// The module the app found, and where it came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Installed {
+    NotFound,
+    Included(String),
+    ModulesFolder(String),
+}
+impl Installed {
+    pub(crate) fn version(&self) -> &str {
+        match self {
+            Installed::NotFound => "",
+            Installed::Included(version) | Installed::ModulesFolder(version) => version,
+        }
+    }
+    pub(crate) fn label(&self, locale: Locale) -> String {
+        match self {
+            Installed::NotFound => i18n::text(locale, Text::ModuleUpdateNotFound).into(),
+            Installed::Included(version) => {
+                i18n::format(locale, Text::ModuleUpdateIncluded, &[("version", version)])
+            }
+            Installed::ModulesFolder(version) => i18n::format(
+                locale,
+                Text::ModuleUpdateModulesFolder,
+                &[("version", version)],
+            ),
+        }
+    }
+}
+pub(crate) fn current() -> Result<Installed, String> {
     let Some(p) = dutchman_core::module::find() else {
-        return Ok((String::new(), "Electronics module: not found".into()));
+        return Ok(Installed::NotFound);
     };
     let info = dutchman_core::module::info(&p, &Default::default())
         .map_err(|_| "The installed module could not be run. Check for an update to repair it.")?;
-    let source = if dutchman_launcher::modules_folder().is_some_and(|d| p.starts_with(d)) {
-        "your modules folder"
-    } else {
-        "included"
-    };
-    Ok((
-        info.version.clone(),
-        format!("Electronics module: v{} ({source})", info.version),
-    ))
+    Ok(
+        if dutchman_launcher::modules_folder().is_some_and(|d| p.starts_with(d)) {
+            Installed::ModulesFolder(info.version)
+        } else {
+            Installed::Included(info.version)
+        },
+    )
 }
-fn check() -> Result<Option<Manifest>, String> {
-    let t = platform().ok_or("no update for this platform")?;
-    let mut bytes = Vec::new();
-    download(
-        &format!("{RELEASES}/latest/download/release.json"),
-        64 << 10,
-        &mut bytes,
-    )?;
-    let m: Manifest = serde_json::from_slice(&bytes)
-        .map_err(|_| "The module release manifest could not be read.")?;
-    m.asset(t)?;
-    offer(m, current(), t)
-}
+#[cfg(test)]
 fn offer(
     m: Manifest,
-    installed: Result<(String, String), String>,
+    installed: Result<String, String>,
     t: &str,
 ) -> Result<Option<Manifest>, String> {
     m.asset(t)?;
-    let current = installed.map(|(v, _)| v).unwrap_or_default();
+    let current = installed.unwrap_or_default();
     Ok(m.newer(&current)?.then_some(m))
 }
 fn downloaded_info(path: &Path) -> Result<dutchman_core::module::Info, String> {
@@ -212,14 +226,30 @@ fn extract(archive: &Path, expected: &str, zip: bool) -> Result<Vec<u8>, String>
     Err("The module archive has too many entries.".into())
 }
 fn install(m: &Manifest, folder: &Path) -> Result<(), String> {
-    if !m.newer(&current().map(|(v, _)| v).unwrap_or_default())? {
+    if !m.newer(current().as_ref().map_or("", Installed::version))? {
         return Err("The electronics module is already up to date.".into());
     }
     let t = platform().ok_or("no update for this platform")?;
-    install_with(m, folder, t, &download)
+    install_checked(
+        m,
+        folder,
+        t,
+        &download,
+        &crate::updates::desktop::fusion_busy,
+    )
 }
 type Fetch<'a> = dyn Fn(&str, u64, &mut dyn std::io::Write) -> Result<(), String> + 'a;
+#[cfg(test)]
 fn install_with(m: &Manifest, folder: &Path, t: &str, fetch: &Fetch<'_>) -> Result<(), String> {
+    install_checked(m, folder, t, fetch, &|| false)
+}
+fn install_checked(
+    m: &Manifest,
+    folder: &Path,
+    t: &str,
+    fetch: &Fetch<'_>,
+    busy: &dyn Fn() -> bool,
+) -> Result<(), String> {
     m.newer("")?;
     let a = m.asset(t)?;
     let program = if t.contains("windows") {
@@ -274,6 +304,13 @@ fn install_with(m: &Manifest, folder: &Path, t: &str, fetch: &Fetch<'_>) -> Resu
     if info.version != m.version || info.interface != dutchman_core::module::INTERFACE {
         return Err("The downloaded module does not match its release.".into());
     }
+    if busy() {
+        return Err(crate::i18n::text(
+            crate::i18n::Locale::default(),
+            crate::i18n::Text::UpdatesExportBusy,
+        )
+        .into());
+    }
     unpacked.persist(&target).map_err(|_| {
         "The module could not be replaced. Close other programs using it and try again.".into()
     })
@@ -318,149 +355,6 @@ fn owned_target(
     Ok(target)
 }
 
-enum Event {
-    Status(String),
-    Checked(Option<Manifest>),
-    Installed { label: String, version: String },
-}
-#[derive(Default)]
-pub(crate) struct Updater {
-    label: String,
-    status: String,
-    offer: Option<Manifest>,
-    rx: Option<mpsc::Receiver<Result<Event, String>>>,
-}
-impl Updater {
-    #[cfg(feature = "test-support")]
-    pub(crate) fn preview(&mut self, state: u8) {
-        self.rx = None;
-        self.label = format!(
-            "Electronics module: v{} ({})",
-            if state == 2 { "0.2.0" } else { "0.1.0" },
-            if state == 2 {
-                "your modules folder"
-            } else {
-                "included"
-            }
-        );
-        self.status = if state == 1 {
-            "Version 0.2.0 is available."
-        } else if state == 2 {
-            "Updated to v0.2.0."
-        } else {
-            "Electronics module is up to date."
-        }
-        .into();
-        self.offer = (state == 1)
-            .then(|| {
-                serde_json::from_value(serde_json::json!({
-                    "name":"dutchman-electronics","version":"0.2.0","interface":1,"assets":{}
-                }))
-                .ok()
-            })
-            .flatten();
-    }
-
-    fn start(&mut self, ctx: &egui::Context, install_offer: bool) {
-        let offer = if install_offer {
-            self.offer.take()
-        } else {
-            self.offer = None;
-            None
-        };
-        let (tx, rx) = mpsc::channel();
-        self.rx = Some(rx);
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let result = if let Some(m) = offer {
-                dutchman_launcher::modules_folder()
-                    .ok_or("Your modules folder could not be found.".into())
-                    .and_then(|folder| install(&m, &folder))
-                    .map(|()| Event::Installed {
-                        label: format!("Electronics module: v{} (your modules folder)", m.version),
-                        version: m.version.to_string(),
-                    })
-            } else {
-                check().map(Event::Checked)
-            };
-            let _ = tx.send(result);
-            ctx.request_repaint();
-        });
-    }
-    fn receive(&mut self) -> Option<Result<Event, String>> {
-        match self.rx.as_ref()?.try_recv() {
-            Ok(event) => Some(event),
-            Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                self.rx = None;
-                Some(Err("The update check stopped unexpectedly.".into()))
-            }
-        }
-    }
-    pub(crate) fn ui(&mut self, ui: &mut egui::Ui) {
-        if self.label.is_empty() && self.rx.is_none() {
-            let (tx, rx) = mpsc::channel();
-            self.rx = Some(rx);
-            let ctx = ui.ctx().clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(current().map(|(_, label)| Event::Status(label)));
-                ctx.request_repaint();
-            });
-        }
-        if let Some(result) = self.receive() {
-            self.rx = None;
-            match result {
-                Ok(Event::Status(label)) => self.label = label,
-                Ok(Event::Installed { label, version }) => {
-                    self.label = label;
-                    self.offer = None;
-                    self.status = format!("Updated to v{version}.");
-                }
-                Ok(Event::Checked(m)) => {
-                    self.status = m.as_ref().map_or_else(
-                        || "Electronics module is up to date.".into(),
-                        |manifest| format!("Version {} is available.", manifest.version),
-                    );
-                    self.offer = m;
-                }
-                Err(e) => {
-                    self.status = e
-                        .lines()
-                        .next()
-                        .unwrap_or("The module update failed.")
-                        .into();
-                    if self.label.is_empty() {
-                        self.label = "Electronics module: not found".into();
-                    }
-                }
-            }
-        }
-        ui.label(&self.label);
-        if ui
-            .add_enabled(self.rx.is_none(), egui::Button::new("Check for update"))
-            .clicked()
-        {
-            self.start(ui.ctx(), false);
-        }
-        if !self.status.is_empty() {
-            ui.label(&self.status);
-        }
-        if self.offer.is_some()
-            && ui
-                .add_enabled(
-                    self.rx.is_none(),
-                    egui::Button::new("Update electronics module"),
-                )
-                .clicked()
-        {
-            self.start(ui.ctx(), true);
-        }
-        if self.rx.is_some() {
-            ui.spinner();
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,20 +367,6 @@ mod tests {
             }}
         }))
         .unwrap()
-    }
-    #[test]
-    fn disconnected_worker_stops_waiting() {
-        let (tx, rx) = mpsc::channel();
-        let mut updater = Updater {
-            rx: Some(rx),
-            ..Default::default()
-        };
-        assert!(updater.receive().is_none());
-        drop(tx);
-        assert!(
-            matches!(updater.receive(), Some(Err(e)) if e == "The update check stopped unexpectedly.")
-        );
-        assert!(updater.rx.is_none());
     }
     #[test]
     fn failed_installed_info_offers_repair() {
@@ -628,6 +508,88 @@ mod tests {
         assert!(replace(&dir.path().join("missing"), &user).is_err());
         assert_eq!(std::fs::read(&user).unwrap(), b"new module");
     }
+
+    #[test]
+    fn the_module_lines_read_as_before_in_a_language_with_every_string_pending() {
+        for (installed, label) in [
+            (Installed::NotFound, "Electronics module: not found"),
+            (
+                Installed::Included("0.1.0".into()),
+                "Version 0.1.0 (included)",
+            ),
+            (
+                Installed::ModulesFolder("0.2.0".into()),
+                "Version 0.2.0 (your modules folder)",
+            ),
+        ] {
+            assert_eq!(installed.label(Locale::De), label);
+        }
+        assert_eq!(
+            i18n::format(
+                Locale::De,
+                Text::ModuleUpdateAvailable,
+                &[("version", "0.2.0")]
+            ),
+            "Version 0.2.0 is available."
+        );
+        assert_eq!(
+            i18n::format(
+                Locale::De,
+                Text::ModuleUpdateUpdated,
+                &[("version", "0.2.0")]
+            ),
+            "Updated to 0.2.0."
+        );
+        assert_eq!(
+            i18n::text(Locale::De, Text::ModuleUpdateUpToDate),
+            "Electronics module is up to date."
+        );
+        assert_eq!(
+            i18n::text(Locale::De, Text::ModuleUpdateFailed),
+            "The module update failed."
+        );
+    }
+
+    #[test]
+    fn the_module_panel_shows_its_english_buttons_in_a_language_with_every_string_pending() {
+        use crate::updates::model::*;
+        use egui_kittest::{kittest::Queryable, Harness};
+        let mut snapshot = Snapshot {
+            generation: 1,
+            electronics: Some(Installed::Included("0.1.0".into())),
+            ..Default::default()
+        };
+        snapshot.offers.insert(
+            "electronics".into(),
+            Offer {
+                item: "electronics".into(),
+                installed: "0.1.0".into(),
+                version: "0.2.0".into(),
+                summary: "A newer electronics module is available.".into(),
+                action: Action::Releases(RELEASES.into()),
+            },
+        );
+        let mut h = Harness::builder().build_ui(move |ui| {
+            crate::updates::settings::check(ui, true, true, Locale::De);
+            crate::updates::settings::show(
+                ui,
+                &snapshot,
+                &Preferences::default(),
+                true,
+                false,
+                Locale::De,
+            );
+        });
+        h.run_steps(3);
+        for label in [
+            "0.1.0 → 0.2.0",
+            "Check now",
+            "Update Electronics module",
+            "Skip Electronics module",
+        ] {
+            h.get_by_label(label);
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -693,6 +655,15 @@ mod install_tests {
             );
             out.write_all(&archive).map_err(|e| e.to_string())
         };
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(user.join("dutchman-electronics"), b"previous copy").unwrap();
+        let error = install_checked(&m, &user, target, &fetch, &|| true).unwrap_err();
+        assert!(error.contains("Finish the Fusion export"));
+        assert_eq!(
+            std::fs::read(user.join("dutchman-electronics")).unwrap(),
+            b"previous copy"
+        );
+        assert_eq!(std::fs::read(&bundle).unwrap(), b"bundle");
         install_with(&m, &user, target, &fetch).unwrap();
         assert_eq!(
             std::fs::read(user.join("dutchman-electronics")).unwrap(),
@@ -707,4 +678,39 @@ mod install_tests {
         );
         assert_eq!(std::fs::read(&bundle).unwrap(), b"bundle");
     }
+}
+
+pub(crate) fn install_offer(offer: &crate::updates::model::Offer) -> Result<(), String> {
+    let crate::updates::model::Action::Install { url, sha256 } = &offer.action else {
+        return Err(crate::i18n::text(
+            crate::i18n::Locale::default(),
+            crate::i18n::Text::UpdatesChooseModule,
+        )
+        .into());
+    };
+    let target = platform().ok_or(crate::i18n::text(
+        crate::i18n::Locale::default(),
+        crate::i18n::Text::UpdatesModulePlatform,
+    ))?;
+    let file = url.rsplit('/').next().ok_or(crate::i18n::text(
+        crate::i18n::Locale::default(),
+        crate::i18n::Text::UpdatesModuleDownload,
+    ))?;
+    let manifest = Manifest {
+        name: "dutchman-electronics".into(),
+        version: offer.version.clone(),
+        interface: dutchman_core::module::INTERFACE,
+        assets: BTreeMap::from([(
+            target.into(),
+            Asset {
+                file: file.into(),
+                sha256: sha256.clone(),
+            },
+        )]),
+    };
+    let folder = dutchman_launcher::modules_folder().ok_or(crate::i18n::text(
+        crate::i18n::Locale::default(),
+        crate::i18n::Text::UpdatesModuleFolder,
+    ))?;
+    install(&manifest, &folder)
 }

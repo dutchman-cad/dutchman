@@ -210,8 +210,9 @@ fn load(record_path: &Path) -> Result<Design, String> {
             "The link record is too large. Convert the source again to create a new record.".into(),
         );
     }
-    let record: Value =
-        serde_json::from_slice(&bytes).map_err(|e| format!("the record is not valid JSON: {e}"))?;
+    let record: Value = serde_json::from_slice(&bytes).map_err(|e| {
+        format!("The link record could not be read as JSON; convert the source again: {e}")
+    })?;
     if record
         .get("schema")
         .and_then(Value::as_str)
@@ -490,7 +491,20 @@ fn reconvert(
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Result<Value, (String, Option<Value>)> {
     let fail = |message: String| (message, None);
+    if std::fs::symlink_metadata(&design.output).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(fail(
+            "The output is a symbolic link. Choose another output or convert again explicitly."
+                .into(),
+        ));
+    }
+    if !matches!(
+        crate::mark::slot(&design.output, &design.source),
+        crate::mark::Slot::Ours | crate::mark::Slot::Free
+    ) {
+        return Err(fail("The output has been edited or belongs to another source. Choose another output or convert again explicitly.".into()));
+    }
     let mut options = link::options_from_record(&design.record, &design.folder).map_err(fail)?;
+    options.telemetry_entry = Some(crate::telemetry::EntryPoint::Sync);
     options.no_verify = context.no_verify;
     options.solidcraft.clone_from(&context.solidcraft);
     // The record names the published design, so it is written after publishing.
@@ -515,25 +529,30 @@ fn reconvert(
     batch::prepare(std::slice::from_mut(&mut job), &options);
     job.output.clone_from(&staged);
     job.replace = false;
-    let report = match (&context.program, options.part) {
-        (None, _) => crate::convert_options_with_progress(
-            &job.input,
-            &job.output,
-            &options,
-            false,
-            &job.search,
-            on_progress,
-        ),
-        (Some(program), Some(part)) => convert_part(program, &job, &options, part, on_progress),
-        (Some(program), None) => batch::convert_isolated_job_with_progress(
-            program,
-            &job,
-            &options,
-            &context.limits,
-            stop,
-            on_progress,
-        ),
-    };
+    let report =
+        crate::telemetry::conversion(&job.input, crate::telemetry::EntryPoint::Sync, || {
+            match (&context.program, options.part) {
+                (None, _) => crate::convert_options_with_progress(
+                    &job.input,
+                    &job.output,
+                    &options,
+                    false,
+                    &job.search,
+                    on_progress,
+                ),
+                (Some(program), Some(part)) => {
+                    convert_part(program, &job, &options, part, on_progress)
+                }
+                (Some(program), None) => batch::convert_isolated_job_with_progress(
+                    program,
+                    &job,
+                    &options,
+                    &context.limits,
+                    stop,
+                    on_progress,
+                ),
+            }
+        });
     if report.get("ok").and_then(Value::as_bool) != Some(true) {
         let message = report
             .pointer("/error/message")
@@ -545,12 +564,14 @@ fn reconvert(
     if !staged.is_file() {
         return Err(("the conversion wrote no design".to_owned(), Some(report)));
     }
-    std::fs::rename(&staged, &design.output).map_err(|e| {
-        (
-            format!("cannot replace {}: {e}", design.output.display()),
-            Some(report.clone()),
-        )
-    })?;
+    std::fs::read(&staged)
+        .and_then(|bytes| dutchman_core::safe_output::write_own(&design.output, &bytes))
+        .map_err(|e| {
+            (
+                format!("cannot replace {}: {e}", design.output.display()),
+                Some(report.clone()),
+            )
+        })?;
     let written = link::record(&design.source, &design.output, &options, &report, source)
         .and_then(|record| link::write_file(&link::path_for(&design.output), &record));
     let mut report = report;
@@ -583,6 +604,7 @@ fn convert_part(
         )
     };
     let mut command = std::process::Command::new(program);
+    command.env("DUTCHMAN_INTERNAL_TELEMETRY_PARENT", "1");
     command.args(["convert", "--json"]);
     command.args(options.to_args());
     command.args(worker::search_args(&job.search));
@@ -836,8 +858,10 @@ fn watch_folder(
                         let _ = tx.send(event);
                     })
                 });
+                let mut percent = 0;
                 for event in rx {
-                    sink.updating(&design.output, progress_percent(event.stage));
+                    percent = percent.max(progress_percent(event.stage));
+                    sink.updating(&design.output, percent);
                 }
                 worker.join().unwrap_or_else(|_| {
                     Outcome::new(

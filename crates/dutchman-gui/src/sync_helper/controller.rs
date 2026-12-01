@@ -80,6 +80,7 @@ pub fn run(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
     use super::super::engine::tests::{Call, Fake, Recorder};
     use super::super::engine::Supervisor;
     use super::*;

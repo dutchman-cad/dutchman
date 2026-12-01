@@ -108,10 +108,20 @@ fn ask(port: u16, request: &str) -> bool {
 }
 
 /// The port a lock file names, once it is filled in.
+fn lock_text(lock: &Path) -> Option<String> {
+    let mut text = String::new();
+    std::fs::File::open(lock)
+        .ok()?
+        .take(128)
+        .read_to_string(&mut text)
+        .ok()?;
+    Some(text)
+}
+
 fn locked_port(lock: &Path) -> Option<u16> {
     let deadline = std::time::Instant::now() + PATIENCE;
     loop {
-        let text = std::fs::read_to_string(lock).ok()?;
+        let text = lock_text(lock)?;
         if let Some(port) = text
             .lines()
             .next()
@@ -158,14 +168,14 @@ pub fn launch_request(dir: &Path, name: &str, request: &str) -> std::io::Result<
                 return Ok(Launch::First(Guard { lock, listener }));
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let seen = std::fs::read_to_string(&lock).ok();
+                let seen = lock_text(&lock);
                 if locked_port(&lock).is_some_and(|port| ask(port, request)) {
                     return Ok(Launch::Running);
                 }
                 // Nobody answers: the copy that took the lock is gone. Remove its file, but
                 // only if it is still the one that was seen not to answer (a copy that
                 // started in the meantime has written another).
-                if std::fs::read_to_string(&lock).ok() == seen {
+                if lock_text(&lock) == seen {
                     let _ = std::fs::remove_file(&lock);
                 }
             }
@@ -179,6 +189,7 @@ pub fn launch_request(dir: &Path, name: &str, request: &str) -> std::io::Result<
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
     use super::*;
     use std::sync::mpsc::channel;
 

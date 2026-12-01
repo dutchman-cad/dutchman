@@ -164,6 +164,7 @@ fn close_window(window: &mut Option<Child>) {
 
 #[cfg(all(test, unix))]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
     use super::*;
     #[test]
     fn quitting_reaps_the_window_child() {

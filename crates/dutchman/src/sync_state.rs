@@ -130,23 +130,7 @@ impl State {
 /// The folder the state file lives in: `dutchman` inside the platform's per-user config
 /// folder (`%APPDATA%` on Windows, `~/Library/Application Support` on macOS,
 /// `$XDG_CONFIG_HOME` or `~/.config` elsewhere). `None` when the platform names none.
-pub fn config_dir() -> Option<PathBuf> {
-    let var = |name: &str| {
-        std::env::var_os(name)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    let base = if cfg!(windows) {
-        var("APPDATA")?
-    } else if cfg!(target_os = "macos") {
-        var("HOME")?.join("Library").join("Application Support")
-    } else {
-        var("XDG_CONFIG_HOME")
-            .filter(|p| p.is_absolute())
-            .or_else(|| var("HOME").map(|home| home.join(".config")))?
-    };
-    Some(base.join("dutchman"))
-}
+pub use dutchman_telemetry::config_dir;
 
 /// The state file's path.
 pub fn path() -> Option<PathBuf> {
@@ -510,5 +494,28 @@ mod app_tests {
         assert!(state.folder(&output).unwrap().source.is_some());
         update_at(&path, State::disable_all).unwrap();
         assert!(!read_from(&path).is_enabled(&output));
+    }
+}
+
+#[cfg(test)]
+mod concurrency_tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_updates_keep_every_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        std::thread::scope(|scope| {
+            for i in 0..16 {
+                let path = &path;
+                scope.spawn(move || {
+                    update_at(path, |state| {
+                        state.add_folder(PathBuf::from(format!("/output-{i}")), None);
+                    })
+                    .unwrap();
+                });
+            }
+        });
+        assert_eq!(read_from(&path).folders.len(), 16);
     }
 }

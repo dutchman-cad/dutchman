@@ -18,7 +18,7 @@ path = "src/bin/dutchman-sync.rs"
 
 [features]
 # Inject memory decisions and report transport for headless UI tests.
-test-support = []
+test-support = ["dutchman/test-support"]
 default = ["freecad"]
 # FreeCAD documents (.FCStd); see dutchman-core's feature of the same name.
 freecad = ["dutchman/freecad"]
@@ -41,6 +41,7 @@ serde_json.workspace = true
 sha2.workspace = true
 dutchman-launcher.workspace = true
 flate2 = "1"
+getrandom.workspace = true
 tempfile.workspace = true
 zip.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -61,6 +62,7 @@ tray-icon = { version = "0.26", default-features = false }
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
 
 [dev-dependencies]
+dutchman = { workspace = true, features = ["test-support"] }
 ron = "0.12"
 egui_kittest = { version = "0.33", features = ["eframe", "wgpu"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
