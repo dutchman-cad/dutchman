@@ -430,7 +430,8 @@ Large batches:
   geometry. See [Testing Dutchman on your library](testing-your-library.md) and
   [the report's fields](report-anon.md).
 
-Everything runs on your machine: Dutchman makes no network connections.
+Everything runs on your machine: Dutchman makes no network connections. The command line
+never sends usage statistics; see [Privacy](privacy.md).
 
 FreeCAD assemblies can link Bodies and Parts in sibling `.FCStd` documents. Dutchman
 tries the assembly's folder first, then the same project and `--search` folders used for

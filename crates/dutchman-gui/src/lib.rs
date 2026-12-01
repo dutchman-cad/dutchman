@@ -190,6 +190,10 @@ pub mod send_to_app;
 
 pub mod desktop_instance;
 
+mod privacy;
+
+mod telemetry_send;
+
 mod file_filters;
 #[doc(hidden)]
 pub mod updates;

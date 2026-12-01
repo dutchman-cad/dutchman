@@ -135,7 +135,21 @@ pub(crate) fn show(
                         } else if id == "lifeboat" && snapshot.installed(id) == "—" {
                             ui.label(i18n::text(locale, Text::UpdatesLifeboatUnknown));
                         } else if snapshot.generation > 0 && (id != "app" || allowed) {
-                            ui.label(i18n::text(locale, Text::UpdatesCurrent));
+                            let recommended = (id == "solidcraft")
+                                .then(|| {
+                                    super::sources::solidcraft::recommended_for(
+                                        snapshot.installed(id),
+                                    )
+                                })
+                                .flatten();
+                            ui.label(match recommended {
+                                Some([major, minor]) => i18n::format(
+                                    locale,
+                                    Text::UpdatesCurrentRecommended,
+                                    &[("version", &format!("{major}.{minor}"))],
+                                ),
+                                None => i18n::text(locale, Text::UpdatesCurrent).to_owned(),
+                            });
                         } else {
                             ui.label(i18n::text(locale, Text::UpdatesUnchecked));
                         }
@@ -381,5 +395,27 @@ mod tests {
         }
         let skip = h.query_all_by_label_contains("Skip ").nth(2).unwrap();
         assert!(skip.accesskit_node().is_disabled());
+    }
+    #[test]
+    fn solidcraft_on_the_recommended_minor_reads_up_to_date_with_that_number() {
+        let [dm, dn] = dutchman_solidcraft::DEFAULT_SOLIDCRAFT;
+        let behind =
+            dutchman_solidcraft::DEFAULT_SOLIDCRAFT < dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+        for locale in [Locale::En, Locale::De] {
+            let snapshot = Snapshot {
+                generation: 1,
+                installed: [("solidcraft".to_owned(), format!("{dm}.{dn}.7"))].into(),
+                ..Default::default()
+            };
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(800.0, 800.0))
+                .build_ui(move |ui| {
+                    show(ui, &snapshot, &Preferences::default(), true, false, locale);
+                });
+            h.run_steps(3);
+            let note = format!("Up to date ({dm}.{dn} is the recommended version)");
+            assert_eq!(h.query_all_by_label(&note).count(), usize::from(behind));
+            assert_eq!(h.query_all_by_label_contains("Update ").count(), 0);
+        }
     }
 }

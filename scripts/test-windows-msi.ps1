@@ -46,6 +46,11 @@ function Check-Installed([string]$ExpectedVersion) {
         Assert-True (Test-Path (Join-Path $install $relative)) "Missing installed skill resource: $relative"
     }
     Assert-True (Test-Path $shortcut) 'Missing Start menu shortcut'
+    # The programs link the C runtime statically, so a clean Windows starts them without the
+    # Visual C++ redistributable (a VCRUNTIME140.dll import would not).
+    $programs = @('dutchman.exe', 'dutchman-gui.exe', 'dutchman-mcp.exe') | ForEach-Object { Join-Path $install $_ }
+    & python scripts/check-pe-imports.py @programs
+    Assert-True ($LASTEXITCODE -eq 0) 'An installed program imports the Visual C++ runtime'
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
     Assert-True ($link.TargetPath -ieq (Join-Path $install 'dutchman-gui.exe')) 'Wrong shortcut target'
     Assert-True (Test-Path $syncShortcut) 'Missing Dutchman Sync Start menu shortcut'

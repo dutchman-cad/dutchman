@@ -2305,8 +2305,7 @@ impl App {
                 Message::Done => {
                     self.sync.wanted = true;
                     self.run = None;
-                    // A run writes or replaces link records, so the list is looked at again.
-                    self.sync.wanted = true;
+                    self.updater.telemetry_batch_finished();
                     self.batch_report_key = None;
                     self.batch_report_finished = self.inputs.iter().any(|path| path.is_dir())
                         && self.rows.iter().any(|row| row.report.is_some());
@@ -2719,6 +2718,15 @@ impl App {
             && !self.fusion_export.update_busy()
             && !self.updater.combined.installing();
         self.updater.windows(ctx, can_restart, self.header_bottom);
+        // Usage statistics go out only while every kind of work is idle.
+        let idle = !self.running()
+            && self.diagnosis.is_none()
+            && !self.sync.checking
+            && !matches!(
+                self.fusion_export.stage(),
+                crate::fusion_export::Stage::Listing | crate::fusion_export::Stage::Exporting
+            );
+        self.updater.telemetry_poll(idle);
         self.refresh_estimates(ctx);
     }
 
@@ -4227,7 +4235,9 @@ impl App {
                     self.start(ctx);
                 }
                 if !ready {
-                    let why = if self.updater.blocks_conversions() {
+                    let why = if self.updater.telemetry_uploading() {
+                        "Sharing usage statistics; this takes a moment."
+                    } else if self.updater.blocks_conversions() {
                         "Finish updating before starting another conversion."
                     } else if self.inputs.is_empty() {
                         "Add designs to convert."
