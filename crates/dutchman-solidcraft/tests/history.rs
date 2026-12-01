@@ -6331,6 +6331,11 @@ fn nested_native_profile(radii: &[f64]) -> Model {
     let profile = json!({"kind": "sketch_selection", "value": {
         "sketch": SKETCH, "selections": ["inventor:native:profile-selection#1"],
     }});
+    nested_circles(radii, profile)
+}
+
+/// Concentric circles under the given profile reference.
+fn nested_circles(radii: &[f64], profile: Value) -> Model {
     let mut model = cube_with_history(10.0, profile, None);
     let mut wire = serde_json::to_value(&model.ir).unwrap();
     let m = &mut wire["model"];
@@ -6390,6 +6395,23 @@ fn native_selections_resolve_one_even_odd_region() {
             .iter()
             .any(|loss| loss.code.as_deref() == Some("history/profile-region-inferred")));
     }
+}
+
+/// A ring whose width is 2% of its disc, picked as two listed profiles, is one annulus: the
+/// loops are a gap apart, not touching, so the inner one is a hole, not a second disc.
+#[test]
+fn listed_concentric_profiles_with_a_thin_gap_are_one_annulus() {
+    let profile =
+        json!({"kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [0, 1]}});
+    let (document, report) = convert(
+        &nested_circles(&[157.675, 154.5], profile),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(history_line(&report).starts_with("2 of 2 features rebuilt"));
+    assert_eq!(
+        document["features"][1]["profiles"],
+        json!({"type": "whole_boundaries", "profiles": [{"outer": ["c1"], "holes": [["c2"]]}]})
+    );
 }
 
 #[test]
