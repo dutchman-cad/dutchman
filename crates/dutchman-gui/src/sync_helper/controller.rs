@@ -55,6 +55,8 @@ pub fn run(
         shell.show_window();
     }
     supervisor.reconcile(&state);
+    // Usage statistics under the app's consent and shared file; inert in source builds.
+    let mut telemetry = crate::telemetry_send::Uploader::production();
     loop {
         match messages.recv_timeout(POLL) {
             Ok(Msg::Quit) | Err(RecvTimeoutError::Disconnected) => {
@@ -75,6 +77,13 @@ pub fn run(
             shell.show_paused(latest.paused);
         }
         supervisor.reconcile(&latest);
+        if supervisor.take_regenerated() {
+            telemetry.batch_finished();
+        }
+        telemetry.poll(
+            supervisor.idle(&latest),
+            crate::telemetry_send::updates_allowed(true),
+        );
         state = latest;
     }
     shell.finished();

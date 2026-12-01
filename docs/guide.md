@@ -566,6 +566,11 @@ The desktop app uses one combined update check and prompt for Dutchman, the Elec
 module and the CAD Lifeboat app. Electronics updates are checked automatically under the same
 automatic-update switch. See [Desktop updates](desktop.md#updates).
 
+**Settings > Privacy** has the one switch for the optional daily conversion counts, which are
+off unless you say yes when the app first asks. Turning it off stops sending at once and deletes
+the counts not sent yet; **Show the pending report** shows exactly what would be sent. See
+[Privacy and network traffic](privacy.md).
+
 ## Where next
 
 - [The desktop app](desktop.md): presets, estimates, the SolidCraft version, and updates.

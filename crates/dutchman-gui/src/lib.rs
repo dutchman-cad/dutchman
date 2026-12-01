@@ -185,6 +185,10 @@ mod i18n;
 
 mod module_update;
 
+mod privacy;
+
+mod telemetry_send;
+
 #[doc(hidden)]
 pub mod sync_helper;
 
