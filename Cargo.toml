@@ -26,12 +26,12 @@ aho-corasick = "1.1"
 # ocpistol-bec/cadmpeg at the tip of the Inventor sheet-metal branch (raykholo/cadmpeg
 # PR "Inventor: project perimeter flanges, modern cuts and sheet-metal corners"); move it
 # with that merge back to a shared branch.
-cadmpeg-codec-f3d = { git = "https://github.com/ocpistol-bec/cadmpeg", rev = "fd88517c62d129805c367d08bf37cde691f21657" }
-cadmpeg-core = { git = "https://github.com/ocpistol-bec/cadmpeg", rev = "fd88517c62d129805c367d08bf37cde691f21657" }
-cadmpeg-ir = { git = "https://github.com/ocpistol-bec/cadmpeg", rev = "fd88517c62d129805c367d08bf37cde691f21657" }
+cadmpeg-codec-f3d = { git = "https://github.com/ocpistol-bec/cadmpeg", rev = "aa8c8d2fe6744f3f7872f950ffdc088fb621e5f3" }
+cadmpeg-core = { git = "https://github.com/ocpistol-bec/cadmpeg", rev = "aa8c8d2fe6744f3f7872f950ffdc088fb621e5f3" }
+cadmpeg-ir = { git = "https://github.com/ocpistol-bec/cadmpeg", rev = "aa8c8d2fe6744f3f7872f950ffdc088fb621e5f3" }
 # Each crate turns on the cadmpeg codecs it needs: dutchman-core per input format (its
 # `formats` feature for all of them), dutchman-solidcraft the STEP writer.
-cadmpeg-registry = { git = "https://github.com/ocpistol-bec/cadmpeg", rev = "fd88517c62d129805c367d08bf37cde691f21657", default-features = false }
+cadmpeg-registry = { git = "https://github.com/ocpistol-bec/cadmpeg", rev = "aa8c8d2fe6744f3f7872f950ffdc088fb621e5f3", default-features = false }
 getrandom = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
