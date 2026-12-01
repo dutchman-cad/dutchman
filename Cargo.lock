@@ -1801,6 +1801,7 @@ dependencies = [
  "egui_extras",
  "egui_kittest",
  "flate2",
+ "getrandom 0.4.3",
  "image",
  "ksni",
  "percent-encoding",

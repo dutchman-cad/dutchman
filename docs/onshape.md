@@ -646,3 +646,20 @@ When a bundle carries a captured STEP, the desktop uses it automatically for
 local matching-STEP checks. The result card hides **Add matching STEP** and the
 report panel omits the request for a STEP export. Sketch-only bundles keep those
 prompts. This uses the existing attachment without contacting Onshape.
+
+## Without an API key: CAD Lifeboat
+
+Install and open the CAD Lifeboat app on the same computer. In Dutchman's Onshape panel,
+paste a document link and choose **Open with CAD Lifeboat (no API key)**. Company Onshape
+links work too. Sign in inside CAD Lifeboat. Dutchman saves the export in its output folder,
+as an API fetch does, in a folder named after the document; when no output folder is
+set yet, it asks for one. Dutchman sends the request through local files and does not
+contact Onshape for this path. You can send a request before CAD Lifeboat is open: Dutchman
+says so and offers **Open CAD Lifeboat**, or a download link when CAD Lifeboat is not installed.
+
+Dutchman shows progress and offers **Stop**. If Onshape asks CAD Lifeboat to slow down,
+Dutchman shows the time on this computer when it carries on by itself. When finished,
+Dutchman opens the saved bundle that matches the tab in your link, or the first saved
+bundle. Any other saved bundles get their own **Open** buttons. Saved files stay on your
+computer even when you stop an export. With saved API keys, the API fetch stays the
+default and the CAD Lifeboat button is a small secondary choice.

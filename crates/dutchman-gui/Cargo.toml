@@ -41,6 +41,7 @@ serde_json.workspace = true
 sha2.workspace = true
 dutchman-launcher.workspace = true
 flate2 = "1"
+getrandom.workspace = true
 tempfile.workspace = true
 zip.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
