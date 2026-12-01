@@ -277,9 +277,46 @@ impl State {
     }
 }
 
+/// The one spelling of a folder that the app and Sync compare: the path with
+/// symbolic links resolved (`/tmp/x` and `/private/tmp/x` on macOS are the same folder). A
+/// folder that cannot be resolved, such as one that does not exist yet, keeps the path as
+/// given, made absolute when possible. On Windows the `\\?\` prefix that resolving adds is
+/// removed when the plain path means the same thing.
+pub fn canonical_folder(path: &Path) -> PathBuf {
+    match std::fs::canonicalize(path) {
+        Ok(resolved) => plain(resolved),
+        Err(_) => std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
+    }
+}
+
+#[cfg(windows)]
+fn plain(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        // Only a drive path (`C:\...`) is safe to shorten.
+        Some(rest) if rest.as_bytes().get(1..3) == Some(b":\\".as_slice()) => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
+#[cfg(not(windows))]
+fn plain(path: PathBuf) -> PathBuf {
+    path
+}
+
+/// Whether two spellings name the same folder.
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b
+        || canonical_folder(a)
+            .components()
+            .eq(canonical_folder(b).components())
+}
+
 fn same(a: &Path, b: &Path) -> bool {
-    let clean = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-    clean(a).components().eq(clean(b).components())
+    same_folder(a, b)
 }
 
 /// App-compatible explicit state path.
@@ -421,6 +458,36 @@ mod app_tests {
         assert!(state.paused);
         assert!(state.is_enabled(Path::new("/ok")));
         assert_eq!(state.folders.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_spelling_of_a_folder_is_the_same_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("private").join("Converted");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = dir.path().join("tmp");
+        std::os::unix::fs::symlink(dir.path().join("private"), &link).unwrap();
+        let stored = link.join("Converted");
+        let chosen = std::fs::canonicalize(&real).unwrap();
+        assert_ne!(stored, chosen);
+        let path = dir.path().join(FILE_NAME);
+        update_at(&path, |state| state.add_folder(stored.clone(), None)).unwrap();
+        let state = read_from(&path);
+        assert!(state.is_enabled(&chosen) && state.is_enabled(&stored));
+        update_at(&path, |state| state.set_enabled(&chosen, false)).unwrap();
+        let state = read_from(&path);
+        assert_eq!(state.folders.len(), 1);
+        assert!(!state.is_enabled(&stored));
+        // A file written by an older version, with the link spelling, still matches.
+        let old = State {
+            folders: vec![Folder::new(stored.clone())],
+            ..State::default()
+        };
+        assert!(old.is_enabled(&chosen));
+        // A folder that does not exist keeps its given spelling.
+        let missing = dir.path().join("nope");
+        assert_eq!(canonical_folder(&missing), missing);
     }
 
     #[test]
