@@ -441,7 +441,8 @@ their union, and the point lies outside both.
 A feature that takes a whole sketch, or a list of its profile loops, treats loops inside loops
 as holes (even-odd nesting), as Fusion does: two concentric circles are a ring, not a disc. The
 selection is written as whole boundaries (outer loop and its holes). Loops that touch or cross
-keep the previous selection. When a selection names a loop together with loops inside it, as
+keep the previous selection. Loops of lines, circles and arcs count as touching only within
+their own sampling error, so a ring a few millimeters wide on a large disc is still a ring. When a selection names a loop together with loops inside it, as
 well as that whole loop on its own, the whole loop is not a region of the sketch (the loops
 inside divide it), so it is written as the ring around them plus the disc of each: the same
 material, in regions SolidCraft knows.
