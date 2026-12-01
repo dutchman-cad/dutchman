@@ -59,7 +59,7 @@ const APP_ID: &str = "dutchman";
 const MIN_INNER_SIZE: [f32; 2] = [520.0, 420.0];
 /// The smallest window the three-column pipeline page fits in. That page never reflows, so
 /// while `DUTCHMAN_UI_V2` is on the window may not be made smaller than this.
-const MIN_V2_INNER_SIZE: [f32; 2] = [1160.0, 700.0];
+const MIN_V2_INNER_SIZE: [f32; 2] = [1000.0, 620.0];
 
 /// Whether to show the three-column pipeline page: off by default, on with `DUTCHMAN_UI_V2`
 /// set to 1 or true. The redesign lands behind this switch; see the ui/pipeline-redesign work.

@@ -147,6 +147,29 @@ fn running_file_line(rows: &[Row]) -> Option<String> {
     ))
 }
 
+/// What the foot's run button was asked to do when it was clicked, carried out once the
+/// row that holds it has been drawn and the app can be borrowed again.
+#[derive(Clone, Copy)]
+enum RunPress {
+    Start,
+    StopRun,
+    StopFetch,
+}
+
+/// What the run button should show, read from the app before its row is drawn so both
+/// ends of the pipeline foot's row can draw at once.
+struct RunControls {
+    running: bool,
+    /// The button's text while a run goes on: "Stop", or that it is stopping.
+    stop_label: &'static str,
+    stop_enabled: bool,
+    /// What clicking Stop does; none when nothing is left to stop.
+    stop: Option<RunPress>,
+    /// Whether Convert is ready to start a run, and what is missing when it is not.
+    ready: bool,
+    why: Option<&'static str>,
+}
+
 /// Whether `path` is a file Dutchman converts by itself: a design in a known format, or a Fusion
 /// tool library (written as CamCraft's `.camtools`).
 fn is_known_file(path: &Path) -> bool {
@@ -4795,8 +4818,9 @@ impl App {
     }
 
     /// The foot of the window: what starts or stops the run, the status line, Formats and the
-    /// Fusion export. `convert_right` puts the run button at the right end, where the pipeline
-    /// mockup stands it, instead of at the head as the current page keeps it.
+    /// Fusion export. `convert_right` is the pipeline mockup's arrangement — the status,
+    /// Formats and the Fusion button at the left end of one row, and the run button at its
+    /// right — while the current page keeps the run button at the head.
     fn actions_layout(
         &mut self,
         ui: &mut egui::Ui,
@@ -4806,14 +4830,25 @@ impl App {
     ) {
         let p = *theme::palette(ui);
         if convert_right {
-            // Right to left: the run button outermost, then Formats and the rest.
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                self.convert_control_ui(ui, ctx, &p);
-                self.fusion_export_ui(ui);
-                Self::formats_menu_ui(ui);
-                self.batch_report_button(ui);
-                self.run_summary_ui(ui, &p, summary);
-            });
+            let c = self.run_controls();
+            let mut press = None;
+            egui::Sides::new().shrink_left().wrap().height(40.0).show(
+                ui,
+                |ui| {
+                    self.run_summary_ui(ui, &p, summary);
+                    self.batch_report_button(ui);
+                    Self::formats_menu_ui(ui);
+                    self.fusion_export_ui(ui);
+                },
+                |ui| {
+                    // Reads the frame's state but not the app, so the borrow checker lets
+                    // the row's two ends draw at once; the click is carried out below.
+                    press = Self::convert_button_ui(ui, &p, &c);
+                },
+            );
+            if let Some(press) = press {
+                self.apply_run_press(press, ctx);
+            }
         } else {
             ui.horizontal(|ui| {
                 self.convert_control_ui(ui, ctx, &p);
@@ -4839,56 +4874,99 @@ impl App {
     /// The foot's run controls: Stop while a run goes on, Convert waiting until the designs
     /// and the output folder are ready, and next to it what is still missing.
     fn convert_control_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Palette) {
+        let c = self.run_controls();
+        if let Some(press) = Self::convert_button_ui(ui, p, &c) {
+            self.apply_run_press(press, ctx);
+        }
+    }
+
+    /// Reads what the run button should show, without drawing it, so the pipeline foot can
+    /// draw both ends of its row while only one of them talks to the app.
+    fn run_controls(&self) -> RunControls {
         if self.running() {
             let fetching = self.run.is_none() && self.intake.active && self.intake.stop_onshape;
             let fetch_stopping = self.intake.stop.load(std::sync::atomic::Ordering::SeqCst);
             let stopping = self.diagnostic_stopped || (fetching && fetch_stopping);
-            let label = if stopping {
-                report_panel::STOPPING_BUTTON
-            } else {
-                "Stop"
-            };
-            if ui
-                .add_enabled(
-                    (self.run.is_some() || fetching) && !stopping,
-                    egui::Button::new(label),
-                )
+            RunControls {
+                running: true,
+                stop_label: if stopping {
+                    report_panel::STOPPING_BUTTON
+                } else {
+                    "Stop"
+                },
+                stop_enabled: (self.run.is_some() || fetching) && !stopping,
+                stop: if self.run.is_some() {
+                    Some(RunPress::StopRun)
+                } else if fetching {
+                    Some(RunPress::StopFetch)
+                } else {
+                    None
+                },
+                ready: false,
+                why: None,
+            }
+        } else {
+            RunControls {
+                running: false,
+                stop_label: "Stop",
+                stop_enabled: false,
+                stop: None,
+                ready: !self.updater.blocks_conversions()
+                    && !self.inputs.is_empty()
+                    && self.out_dir.is_some(),
+                why: if self.updater.blocks_conversions() {
+                    Some("Finish updating before starting another conversion.")
+                } else if self.inputs.is_empty() {
+                    Some("Add designs to convert.")
+                } else {
+                    Some("Choose an output folder.")
+                },
+            }
+        }
+    }
+
+    /// Draws the run button from what `run_controls` read, and returns what the click asked
+    /// for so the caller can carry it out when the app can be borrowed again.
+    fn convert_button_ui(ui: &mut egui::Ui, p: &Palette, c: &RunControls) -> Option<RunPress> {
+        if c.running {
+            ui.add_enabled(c.stop_enabled, egui::Button::new(c.stop_label))
                 .clicked()
-            {
+                .then_some(c.stop)
+                .flatten()
+        } else {
+            let convert = egui::Button::new(
+                RichText::new("Convert")
+                    .color(if c.ready { p.on_spectre } else { p.tide })
+                    .text_style(TextStyle::Button),
+            )
+            .fill(if c.ready { p.spectre } else { p.surface_2 })
+            .stroke(Stroke::NONE)
+            .min_size(egui::vec2(120.0, 34.0));
+            let pressed = ui.add_enabled(c.ready, convert).clicked();
+            if !c.ready {
+                if let Some(why) = c.why {
+                    ui.label(RichText::new(why).small().color(p.tide));
+                }
+            }
+            pressed.then_some(RunPress::Start)
+        }
+    }
+
+    /// Carries out the click `convert_button_ui` reported.
+    fn apply_run_press(&mut self, press: RunPress, ctx: &egui::Context) {
+        match press {
+            RunPress::Start => self.start(ctx),
+            RunPress::StopRun => {
                 if let Some(run) = &self.run {
                     run.stop();
                     self.diagnostic_stopped = true;
-                } else if fetching {
-                    // The fetch ends before its next call and keeps what it fetched.
-                    self.intake
-                        .stop
-                        .store(true, std::sync::atomic::Ordering::SeqCst);
                 }
             }
-        } else {
-            let ready = !self.updater.blocks_conversions()
-                && !self.inputs.is_empty()
-                && self.out_dir.is_some();
-            let convert = egui::Button::new(
-                RichText::new("Convert")
-                    .color(if ready { p.on_spectre } else { p.tide })
-                    .text_style(TextStyle::Button),
-            )
-            .fill(if ready { p.spectre } else { p.surface_2 })
-            .stroke(Stroke::NONE)
-            .min_size(egui::vec2(120.0, 34.0));
-            if ui.add_enabled(ready, convert).clicked() {
-                self.start(ctx);
-            }
-            if !ready {
-                let why = if self.updater.blocks_conversions() {
-                    "Finish updating before starting another conversion."
-                } else if self.inputs.is_empty() {
-                    "Add designs to convert."
-                } else {
-                    "Choose an output folder."
-                };
-                ui.label(RichText::new(why).small().color(p.tide));
+            RunPress::StopFetch => {
+                // The fetch ends before its next call and keeps what it fetched.
+                self.intake
+                    .stop
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
             }
         }
     }

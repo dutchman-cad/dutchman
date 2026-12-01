@@ -149,7 +149,7 @@ fn the_header_holds_only_the_mockup_pills() {
 fn the_page_keeps_its_three_columns_at_the_smallest_window() {
     // The prototype does not reflow: at the pipeline minimum size it stays three columns,
     // and below the old narrow breakpoint it never falls back to the one-column page.
-    let mut harness = pipeline_harness(1160.0, 700.0);
+    let mut harness = pipeline_harness(1000.0, 620.0);
     harness.run_steps(8);
     harness.get_by_label("1 · INPUT");
     harness.get_by_label("2 · SETTINGS");
@@ -159,10 +159,17 @@ fn the_page_keeps_its_three_columns_at_the_smallest_window() {
     harness.get_by_label("Convert");
     // The full-height cards fit the smallest window: the folder check under the INPUT card
     // and the Convert button in the foot both stay inside it.
-    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1160.0, 700.0));
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 620.0));
     let folder_check = harness.get_by_label("Check a folder").rect();
     assert!(window.contains_rect(folder_check));
-    assert!(window.contains_rect(harness.get_by_label("Convert").rect()));
+    let convert = harness.get_by_label("Convert").rect();
+    assert!(window.contains_rect(convert));
+    // As in the mockup, Convert stands at the right end of the foot, while Formats is at
+    // the left end of the same row.
+    assert!(convert.min.x > window.max.x - 320.0, "{convert:?}");
+    let formats = harness.get_by_label("Formats").rect();
+    assert!(window.contains_rect(formats));
+    assert!(formats.min.x < window.max.x / 2.0, "{formats:?}");
     assert!(harness.query_by_label("1. ADD YOUR DESIGNS").is_none());
 }
 
