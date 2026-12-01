@@ -9547,6 +9547,156 @@ fn a_sketch_with_no_timeline_row_is_written_before_the_extrude_that_uses_it() {
     assert!(sketch < extrude, "{kinds:?}");
 }
 
+/// `model` with the sketch feature named `name` binding a sketch the source states no plane or
+/// 3D curves for, as a Fusion sketch on a non-planar face reads.
+fn with_unresolved_sketch(model: &Model, name: &str) -> Model {
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let feature = wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["name"] == name)
+        .unwrap();
+    feature["definition"] = json!({"kind": "operation", "value": {"kind": "sketch",
+        "value": {"sketch": {"kind": "unresolved"}}}});
+    Model {
+        ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+        ..model.clone()
+    }
+}
+
+#[test]
+fn an_unresolved_sketch_is_a_named_loss_and_the_extrude_using_its_curves_still_maps() {
+    let model = with_unresolved_sketch(
+        &cube_with_history(10.0, first_profile(), None),
+        "Base sketch",
+    );
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let outcome = report.outcome().unwrap();
+    let status = |name: &str| {
+        outcome
+            .features
+            .iter()
+            .find(|f| f.name.as_deref() == Some(name))
+            .unwrap()
+            .status
+    };
+    assert_eq!(
+        status("Block"),
+        dutchman_core::FeatureStatus::Mapped,
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(status("Base sketch"), dutchman_core::FeatureStatus::LeftOut);
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.subject.contains("Base sketch")
+                && loss.code.as_deref() == Some("history/sketch-unresolved")
+                && loss.detail.contains("not supported yet")),
+        "{report:?}"
+    );
+    let kinds: Vec<&str> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["type"].as_str())
+        .collect();
+    let sketch = kinds.iter().position(|kind| *kind == "sketch").unwrap();
+    let extrude = kinds.iter().position(|kind| *kind == "extrude").unwrap();
+    assert!(sketch < extrude, "{kinds:?}");
+}
+
+#[test]
+fn a_sweep_along_the_3d_curves_of_an_unresolved_sketch_still_maps() {
+    let model = with_unresolved_sketch(&spatial_sweep_history(|_, _| {}), "Rail sketch");
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.44.0".parse().unwrap())),
+    );
+    let features = document["features"].as_array().unwrap();
+    let rail = features.iter().find(|f| f["name"] == "Rail").unwrap();
+    assert_eq!(rail["sketch"]["view"]["three_d"], true);
+    let sweep = features.iter().find(|f| f["type"] == "sweep").unwrap();
+    assert_eq!(
+        sweep["path_sketch"],
+        rail["id"],
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(sweep["path"], json!(["w1", "w2", "w3"]));
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some("history/sketch-unresolved")));
+}
+
+#[test]
+fn before_0_44_a_sweep_along_an_unresolved_sketch_keeps_the_original_geometry() {
+    let model = with_unresolved_sketch(&spatial_sweep_history(|_, _| {}), "Rail sketch");
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.43.0".parse().unwrap())),
+    );
+    let features = document["features"].as_array().unwrap();
+    assert!(
+        features.iter().all(|f| f["type"] != "sweep"),
+        "{features:?}"
+    );
+    assert!(
+        features.iter().any(|f| f["type"] == "import"),
+        "{features:?}"
+    );
+    let block = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Block"))
+        .unwrap();
+    assert_eq!(block.status, dutchman_core::FeatureStatus::Blocked);
+    assert!(block.reason.is_some(), "{block:?}");
+}
+
+#[test]
+fn an_unresolved_sketch_keeps_an_unused_3d_sketch_as_reference_geometry() {
+    let mut model = with_unresolved_sketch(&spatial_sweep_history(|_, _| {}), "Rail sketch");
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["model"]["spatial_sketches"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "f3d:model:spatial-sketch#2", "name": "Guide", "profiles": []}));
+    wire["model"]["spatial_sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "f3d:model:spatial-sketch-entity#9", "sketch": "f3d:model:spatial-sketch#2",
+            "construction": false, "endpoint_refs": [],
+            "geometry": {"kind": "line", "start": xyz([0.0, 0.0, 0.0]), "end": xyz([5.0, 5.0, 5.0])}}));
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    let (document, _) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.44.0".parse().unwrap())),
+    );
+    let guide = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "Guide")
+        .unwrap();
+    assert_eq!(guide["sketch"]["view"]["three_d"], true);
+    assert_eq!(guide["sketch"]["wires"].as_array().unwrap().len(), 1);
+}
+
 #[test]
 fn a_base_feature_proven_to_hold_no_bodies_builds_nothing() {
     // A second base feature the source proves empty, after the one holding the cube.

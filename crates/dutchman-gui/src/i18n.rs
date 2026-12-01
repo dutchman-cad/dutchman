@@ -127,6 +127,40 @@ texts! {
     DiagnoseReportReady => "diagnose.report_ready",
     DiagnoseOpenFolder => "diagnose.open_folder",
     DiagnoseClose => "diagnose.close",
+    /// The "Is there a problem?" panel's heading, also pinned at the top while it scrolls away.
+    ReportPanelQuestion => "report_panel.question",
+    /// The file the panel is about, by name.
+    ReportPanelAbout => "report_panel.about" [name],
+    /// Under the heading before any file has been converted.
+    ReportPanelNoFileIntro => "report_panel.no_file_intro",
+    /// Under the heading while the file it is about is still converting.
+    ReportPanelRunningIntro => "report_panel.running_intro",
+    /// The private file or bundle the panel's steps would send.
+    ReportPanelPrivateAttachment => "report_panel.private_attachment" [name],
+    /// The STEP card's advice when no finished file is chosen.
+    ReportPanelStepHint => "report_panel.step_hint",
+    /// The DM card's hint when no finished file is chosen.
+    ReportPanelDmGeneral => "report_panel.dm_general",
+    /// Shown on the Discord card once its invite has opened.
+    ReportPanelJoinDone => "report_panel.join_done",
+    /// Shown on the DM card once its message is copied, for a file dragged into the DM.
+    ReportPanelDmDoneDrag => "report_panel.dm_done_drag",
+    /// Shown on the DM card once its message is copied, for a file sent by upload link.
+    ReportPanelDmDoneLink => "report_panel.dm_done_link",
+    /// Shown on the DM card once its message is copied, with no file to send.
+    ReportPanelDmDone => "report_panel.dm_done",
+    /// Shown under the GitHub link once the blank form opened.
+    ReportPanelGithubOpened => "report_panel.github_opened",
+    /// The muted label that starts the row of report buttons.
+    ReportPanelNotOnDiscord => "report_panel.not_on_discord",
+    /// The button that reviews a report, then sends it.
+    ReportPanelCloudReport => "report_panel.cloud_report",
+    /// Why that button is disabled while the file is still converting.
+    ReportPanelCloudReportWait => "report_panel.cloud_report_wait",
+    /// The folded section with the anonymous summary, the prompt and Diagnose.
+    ReportPanelMore => "report_panel.more",
+    /// Shown in the report review once a claim code is copied for updates on a sent report.
+    ReportPanelUpdatesCopied => "report_panel.updates_copied",
     /// The heading of the folder check page.
     DoctorTitle => "doctor.title",
     /// The title of the folder dialog.
