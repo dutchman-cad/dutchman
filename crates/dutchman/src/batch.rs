@@ -1096,6 +1096,14 @@ pub fn default_output(input: &Path) -> PathBuf {
     }
     .unwrap_or_default()
     .to_string_lossy();
+    // `board.circuit.json` is the board `board`.
+    let is_json = input
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+    let name = match name.strip_suffix(".circuit") {
+        Some(board) if is_json && !board.is_empty() => board.to_owned(),
+        _ => name.into_owned(),
+    };
     let base = input.with_file_name(format!("{name} (SolidCraft)"));
     if !base.exists() {
         return base;
@@ -2768,6 +2776,19 @@ mod tests {
         assert_eq!(
             default_output(&input),
             dir.path().join("project (SolidCraft 2)")
+        );
+    }
+
+    #[test]
+    fn a_circuit_json_names_its_output_for_the_board() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            default_output(&dir.path().join("amp.circuit.json")),
+            dir.path().join("amp (SolidCraft)")
+        );
+        assert_eq!(
+            default_output(&dir.path().join("amp.circuit.txt")),
+            dir.path().join("amp.circuit (SolidCraft)")
         );
     }
 

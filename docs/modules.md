@@ -2,7 +2,8 @@
 
 The included electronics module reads Altium boards (`.PcbDoc`) and projects (`.PrjPcb`),
 and KiCad 9 and 10 boards (`.kicad_pcb`, file version 20241229 or later). Open older KiCad
-boards in KiCad 9 or 10 and save before converting.
+boards in KiCad 9 or 10 and save before converting. It also reads tscircuit boards (see
+[tscircuit boards](#tscircuit-boards)).
 
 ## How Dutchman finds and runs a module
 
@@ -49,15 +50,43 @@ Dutchman talks to a module with three commands, each with `--json`:
 
 The conversion then goes on like any other: Results card, report, `--json`.
 
-- **Missing module.** A file with a known board extension (`.PcbDoc`) is recognized and the
+- **Missing module.** A file with a known board extension (`.PcbDoc`, `.circuit.json`) is recognized and the
   message says to install the electronics module. It is never reported as an unknown file.
 - **Module cannot run.** If the module is found but `info` fails, a board file gets "the electronics module is installed but could not be run: <reason>".
 - **Failure.** A non-zero exit, or `{"ok": false, "message": ...}`, is an error that shows the
   module's own message, or its stderr; its stderr also goes into the report as a note. A
   module that finishes without writing `manifest.json` is an error too.
-- **Limits.** `read` is stopped after 10 minutes; the module may leave at most 4 GiB and
+- **Limits.** `read` is stopped after 10 minutes (at least 330 seconds for a tscircuit file); the module may leave at most 4 GiB and
   100,000 files in its folder, and Dutchman keeps at most 16 MiB of its output on stdout and
   64 KiB on stderr. The package itself is limited as described below.
+
+## tscircuit boards
+
+The electronics module reads [tscircuit](https://tscircuit.com) boards from two kinds of file:
+
+- A `.circuit.json`, or the `circuit.json` that `tsci build` saves as `dist/<entry>/circuit.json`.
+  Dutchman matches the end of the file name, without regard to case, so `board.circuit.json`
+  and `circuit.json` both count. It takes the suffixes from the module's own `info --json`
+  (`circuit.json` and `tsx` today), not from a list of its own.
+- A `.tsx` board file. Dutchman passes the file, never a folder; the module finds the project
+  root and uses the saved build, or runs `tsci export` itself. This needs the tscircuit CLI
+  (`tsci`) installed. Without it the module fails with a message that says to install the CLI or
+  export a `.circuit.json`, and Dutchman shows that message as it is.
+
+A plain `.json` file is not guessed from its name. When the module reads tscircuit, Dutchman asks
+`dutchman-electronics detect <file> --json` and treats the file as a board only when the answer is
+`yes`; `maybe_by_name` counts only for a `.circuit.json` or `.tsx` name. Every other `.json` file
+is skipped as before. The question is bounded to five seconds, and a missing module, a timeout or
+a failure all mean "not a board". Folder scans ask once per file.
+
+Building a project can take up to 300 seconds (the module's own limit). Dutchman does not stop a
+tscircuit read before 330 seconds, even when the module's default limit has been lowered. Downloads
+of linked models follow `--no-downloads` (`DUTCHMAN_NO_DOWNLOADS`) like any board.
+
+Re-import: the module's `manifest.json` carries `circuit_json_source` (`mode`, `path`) and
+`source_inputs` (project-relative paths with SHA-256). Dutchman's change detection for a board
+still hashes only the one file you chose, so a change in another file of a `.tsx` project is not
+noticed until that file changes.
 
 ## The placed-parts package
 
