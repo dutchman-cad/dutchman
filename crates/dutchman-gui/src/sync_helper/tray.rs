@@ -210,9 +210,10 @@ mod backend {
             .map_err(|e| format!("cannot start the event loop: {e}"))?;
         let proxy = event_loop.create_proxy();
         let forward = event_loop.create_proxy();
-        MenuEvent::set_event_handler(Some(move |event| {
+        // muda 0.22 shares one handler between menus, so it takes an `Arc`.
+        MenuEvent::set_event_handler(Some(Arc::new(move |event| {
             let _ = forward.send_event(UserEvent::Menu(event));
-        }));
+        })));
         // A click on the icon opens the window; on macOS the click opens the menu instead.
         #[cfg(target_os = "windows")]
         {
