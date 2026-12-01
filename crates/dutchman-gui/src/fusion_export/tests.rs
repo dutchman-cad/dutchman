@@ -1045,14 +1045,14 @@ fn without_an_exporter_the_window_offers_the_app_and_goes_on_when_it_appears() {
     step_until(&mut h, "a first look", |p| p.last_agent_check.is_some());
     assert_eq!(h.state().stage(), Stage::NoAgent);
     step_to_label(&mut h, "Install CAD Lifeboat");
-    h.get_by_label("CAD Lifeboat is not installed");
+    h.get_by_label("CAD Lifeboat is not installed.");
     assert_eq!(jobs_left(&addin), 0, "nothing is asked of Fusion yet");
     // Fusion starts with the exporter on: the window carries on with the list by itself.
     addin.announce(FEATURES, None);
     let _service = Service::spawn(addin.clone(), sample_inventory(false), Ending::done(), FAST);
     step_until(&mut h, "the list", |p| p.stage() == Stage::Picking);
     assert!(h.query_by_label("Install CAD Lifeboat").is_none());
-    assert!(h.query_by_label("CAD Lifeboat is not installed").is_none());
+    assert!(h.query_by_label("CAD Lifeboat is not installed.").is_none());
     h.get_by_label("Search");
 }
 

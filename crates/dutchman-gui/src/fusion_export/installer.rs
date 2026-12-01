@@ -69,6 +69,8 @@ pub struct Installer {
     install: Install,
     /// The last attempt to open the app failed.
     open_failed: bool,
+    /// The app was started from this window, so the add-in may come up on its own.
+    app_started: bool,
     hooks: Hooks,
     /// No background reads (tests and screenshots).
     frozen: bool,
@@ -91,6 +93,7 @@ impl Installer {
             app: None,
             install: Install::Idle,
             open_failed: false,
+            app_started: false,
             hooks: Hooks::default(),
             frozen: false,
             sender,
@@ -167,6 +170,9 @@ impl Installer {
 
     fn open_app(&mut self) {
         self.open_failed = (self.hooks.open_app)().is_err();
+        if !self.open_failed {
+            self.app_started = true;
+        }
     }
 
     /// The content while no exporter is there to take a job. `offered` is whether this
@@ -257,12 +263,7 @@ impl Installer {
         }
         match self.app {
             // The first look has not finished.
-            None => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(tr(Text::FusionWindowAppWaiting));
-                });
-            }
+            None => {}
             Some(true) => {
                 ui.label(RichText::new(tr(Text::FusionWindowAppInstalledTitle)).strong());
                 ui.label(tr(Text::FusionWindowAppInstalledBody));
@@ -275,7 +276,10 @@ impl Installer {
                         RichText::new(tr(Text::FusionWindowAppOpenFailed)).color(palette.danger),
                     );
                 }
-                self.waiting(ui);
+                // Waiting only makes sense once the app has been started.
+                if self.app_started {
+                    self.waiting(ui);
+                }
             }
             Some(false) => {
                 ui.label(RichText::new(tr(Text::FusionWindowAppMissingTitle)).strong());
@@ -288,7 +292,6 @@ impl Installer {
                     ui.label(tr(Text::FusionWindowAppInstallNote));
                     ui.hyperlink_to(tr(Text::FusionWindowAppReleases), LIFEBOAT_DOWNLOAD_URL);
                 });
-                self.waiting(ui);
             }
         }
     }
@@ -309,6 +312,7 @@ impl Installer {
         self.frozen = true;
         self.installed = installed.map(str::to_owned);
         self.app = Some(app);
+        self.app_started = false;
         self.install = step;
     }
 
@@ -436,9 +440,8 @@ mod tests {
         let mut h = harness(state(true, Presence::Absent, None, false, Install::Idle));
         h.run_steps(4);
         h.get_by_label("Install CAD Lifeboat");
-        h.get_by_label("CAD Lifeboat is not installed");
+        h.get_by_label("CAD Lifeboat is not installed.");
         h.get_by_label_contains("sets up the Fusion add-in");
-        h.get_by_label_contains("carries on by itself");
         assert!(h.query_by_label("Open CAD Lifeboat").is_none());
         assert!(h.query_by_label("Install the Fusion exporter").is_none());
         let mut h = harness(state(false, Presence::Gone, None, false, Install::Idle));
@@ -452,7 +455,7 @@ mod tests {
         let mut h = harness(state(true, Presence::Absent, None, true, Install::Idle));
         h.run_steps(4);
         h.get_by_label("Open CAD Lifeboat");
-        h.get_by_label("CAD Lifeboat is installed");
+        h.get_by_label("CAD Lifeboat is installed.");
         assert!(h.query_by_label("Install CAD Lifeboat").is_none());
     }
 
@@ -532,7 +535,7 @@ mod tests {
             Install::Done(true),
         ));
         h.run_steps(4);
-        h.get_by_label("CAD Lifeboat is installed and open");
+        h.get_by_label("CAD Lifeboat is installed and open.");
         let mut h = harness(state(
             true,
             Presence::Absent,
@@ -541,7 +544,7 @@ mod tests {
             Install::Done(false),
         ));
         h.run_steps(4);
-        h.get_by_label("CAD Lifeboat's installer is open");
+        h.get_by_label("CAD Lifeboat's installer is open.");
     }
 
     fn click_install(h: &mut Harness<'static, State>) {
@@ -588,7 +591,7 @@ mod tests {
             ),
             (1, 1)
         );
-        h.get_by_label("CAD Lifeboat is installed and open");
+        h.get_by_label("CAD Lifeboat is installed and open.");
     }
 
     #[test]
@@ -628,8 +631,39 @@ mod tests {
         });
         let mut h = harness(s);
         h.run_steps(4);
+        assert!(
+            h.query_by_label(WAITING).is_none(),
+            "no waiting before the app is started"
+        );
         h.get_by_label("Open CAD Lifeboat").click();
         h.run_steps(4);
         assert_eq!(OPENS.load(Ordering::SeqCst), 1);
+        h.get_by_label(WAITING);
+    }
+
+    const WAITING: &str =
+        "Waiting for the Fusion add-in. This window carries on by itself when it starts.";
+
+    #[test]
+    fn no_waiting_spinner_while_the_app_is_not_installed() {
+        let s = state(true, Presence::Absent, None, false, Install::Idle);
+        let mut h = harness(s);
+        h.run_steps(4);
+        h.get_by_label("CAD Lifeboat is not installed.");
+        h.get_by_label("Install CAD Lifeboat");
+        assert!(h.query_by_label(WAITING).is_none());
+    }
+
+    #[test]
+    fn the_waiting_spinner_shows_once_the_installer_has_run() {
+        let mut s = state(true, Presence::Absent, None, false, Install::Idle);
+        s.installer.set_hooks(Hooks {
+            app_installed: || false,
+            open_app: || Ok(()),
+            install_app: || Ok(()),
+        });
+        let mut h = harness(s);
+        click_install(&mut h);
+        h.get_by_label(WAITING);
     }
 }

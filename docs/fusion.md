@@ -101,6 +101,9 @@ itself. The exporter runs only in Fusion, so the entry appears on Windows and ma
    check fails, the window says so and links to CAD Lifeboat's download page.
 3. If CAD Lifeboat is installed, the window offers **Open CAD Lifeboat**. Its Fusion section
    installs or updates the add-in and shows the one step you do yourself.
+   The "Waiting for the Fusion add-in" spinner appears only after **Install CAD Lifeboat** or
+   **Open CAD Lifeboat** has started the app (or its installer); before that the window shows
+   only the status and the button.
 4. Switch the add-in on once in Fusion. No program can do this for you: press Shift+S
    (Utilities, Add-Ins, Scripts and Add-Ins), find FusionBulkExport, tick **Run on Startup**,
    then switch **Run** on. Dutchman keeps waiting and carries on by itself when the add-in
