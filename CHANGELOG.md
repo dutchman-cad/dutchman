@@ -8,6 +8,12 @@ Unreleased changes live in [changelog.d/](changelog.d/).
 
 [Semantic Versioning]: https://semver.org/spec/v2.0.0.html
 
+## 0.4.1 (2026-12-01)
+
+### Command line and install
+
+- Dutchman starts on a Windows PC without Microsoft's Visual C++ runtime installed; 0.4.0 stopped there with "VCRUNTIME140.dll was not found".
+
 ## 0.3.0 (2026-11-20)
 
 ### Known issues

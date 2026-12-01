@@ -8,3 +8,11 @@
 # same ceiling the SolidCraft host and the component harness use.
 rustflags = ["-C", "opt-level=z", "-C", "lto=fat", "-C", "embed-bitcode=yes", "-C", "codegen-units=1", "-C", "strip=symbols",
   "-C", "link-arg=--max-memory=2147483648", "-C", "link-arg=-zstack-size=16777216"]
+
+# Link the C runtime statically on Windows so Dutchman starts on a PC without Microsoft's Visual
+# C++ runtime installed ("VCRUNTIME140.dll was not found").
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
