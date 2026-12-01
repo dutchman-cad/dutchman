@@ -99,9 +99,8 @@ itself. The exporter runs only in Fusion, so the entry appears on Windows and ma
    release's `SHA256SUMS` before running anything, runs it (on macOS it opens the disk image;
    drag CAD Lifeboat to Applications), and then opens CAD Lifeboat. If the download or the
    check fails, the window says so and links to CAD Lifeboat's download page.
-3. If CAD Lifeboat is installed, the window offers **Open CAD Lifeboat**. CAD Lifeboat has no
-   way to open at its Fusion page yet, so it opens as it does from your applications menu; its
-   Fusion section installs or updates the add-in and shows the one step you do yourself.
+3. If CAD Lifeboat is installed, the window offers **Open CAD Lifeboat**. Its Fusion section
+   installs or updates the add-in and shows the one step you do yourself.
 4. Switch the add-in on once in Fusion. No program can do this for you: press Shift+S
    (Utilities, Add-Ins, Scripts and Add-Ins), find FusionBulkExport, tick **Run on Startup**,
    then switch **Run** on. Dutchman keeps waiting and carries on by itself when the add-in

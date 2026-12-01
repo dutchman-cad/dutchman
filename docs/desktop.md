@@ -489,8 +489,7 @@ Lifeboat app sets up. While no exporter is running, the window says so and offer
   runs it, and opens CAD Lifeboat. On macOS it opens the disk image for you to drag the app to
   Applications. The window shows progress and any failure, with a link to CAD Lifeboat's
   download page.
-- **Open CAD Lifeboat** when it is installed. CAD Lifeboat has no way to open at its Fusion page
-  yet, so it opens as it does from your applications menu.
+- **Open CAD Lifeboat** when it is installed. Its Fusion section sets up the add-in.
 
 Dutchman no longer downloads or installs the exporter, and Settings > Updates has no exporter
 row. An exporter you put in Fusion's Add-Ins folder by hand still works for exports. See
