@@ -597,6 +597,25 @@ fn plane(sketch: &Value) -> Result<(Value, Frame), String> {
     ))
 }
 
+/// Convert native sketch samples to model space before any emitted-plane rotation.
+/// `follow_plane` may turn the written axes and coordinates together; native UV samples
+/// must keep the original resolved frame when they are used for geometric ray proofs.
+pub(super) fn source_points(sketch: &Value, points: &[P2]) -> Option<Vec<V3>> {
+    let (_, Frame { origin, x, y, .. }) = plane(sketch).ok()?;
+    Some(
+        points
+            .iter()
+            .map(|&[u, v]| {
+                let mut point = origin;
+                for ((coordinate, x), y) in point.iter_mut().zip(x).zip(y) {
+                    *coordinate += u * x + v * y;
+                }
+                point
+            })
+            .collect(),
+    )
+}
+
 /// What a source sketch entity became.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Shape {
@@ -1879,6 +1898,15 @@ mod tests {
                 .fold(f64::INFINITY, f64::min);
             assert!(distance_to_boundary <= error);
         }
+    }
+
+    #[test]
+    fn ray_samples_keep_the_native_frame_and_origin() {
+        let sketch = frame([2.0, 3.0, 7.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+        assert_eq!(
+            source_points(&sketch, &[[4.0, 5.0], [0.0, 0.0]]),
+            Some(vec![[-3.0, 7.0, 7.0], [2.0, 3.0, 7.0]])
+        );
     }
 
     #[test]

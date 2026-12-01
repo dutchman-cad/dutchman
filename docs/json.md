@@ -407,7 +407,7 @@ Explicit output paths keep their given extension. The container format stays `so
 | `input.words` | Reader status: `reads geometry`, `opens, no geometry yet`, `recognized, not read yet`, or `open it in SolidCraft directly` (IGES); `null` for an unknown format. Present on successes and failures, including batch results and MCP reports. The conversion's history and verification describe what this file kept. |
 | `input.program`, `input.extension` | Program or format family, and the input's actual suffix without a dot, used for status text (`prt.12` for a numbered save). Unknown programs are `null`. |
 | `output.format` | The SolidCraft design format written. |
-| `mode` | `history`: editable feature history, with the original geometry kept beside it, suppressed. `partial_history`: the retained editable features, a Remove of the bodies they make, then one Import of the rest of the design (the history object's `rest_imported_from` names the first feature not converted). `import`: geometry, possibly with reference sketches. |
+| `mode` | `history`: editable feature history, with the original geometry kept beside it, suppressed. A sketch-only design also uses `history`, with sketches and parameters and no bodies or STEP fallback; sketches need no source timeline row. When undecoded native timeline operations remain, sketch-only output uses `partial_history` with `verification.status: partial`; its reason states whether the retained sketches replayed, and no STEP Import is written because there are no source bodies. Its `verification.status` is `verified` when SolidCraft replays it without errors and creates no bodies, or `not_applicable` with a reason when replay is unavailable. `partial_history`: the retained editable features, a Remove of the bodies they make, then one Import of the rest of the design (the history object's `rest_imported_from` names the first feature not converted). `import`: geometry, possibly with reference sketches. |
 | `retried_after_low_memory` | Present and `true` when a batch file stopped for low memory alongside other files and was converted again alone at the end of the batch. The report is of that second try: if it converted, an Info line under `memory` says so; if not, `error` holds the memory stop. |
 | `verification_tolerances` | Present when a SolidCraft history check ran: the history verified, partly kept (`partial`), or rebuilt and found to differ (`flattened` with a reason beginning `replay differs`). Absent when the check did not run (`unverified`, `not_applicable`, `--no-verify`), for geometry-only output, and for other output formats. The same object in the CLI's `--json`, the MCP tools and batch results. `version` is `1`. `replay`: `volume_relative` (1e-4), `area_relative` (1e-3), `position_min_mm` (0.01) and `position_diagonal_relative` (2e-4) for the box center and corners, `mesh_chord_relative` (5e-5) and `mesh_chord_floor_mm` (1e-4) for the measuring mesh's allowance in volume, and the text fields `bodies`, `face_count` and `center` saying what is and is not compared. `stored_bodies`: `exact_box_min_mm` (0.5), `exact_box_diagonal_relative` (0.01), `sampled_box_min_mm` (1.0), `sampled_box_diagonal_relative` (0.02). `import`: `no_volume_mm3` (1e-6). `edge_proof`: `position_mm` (1e-6), `direction` (1e-6), `blame_distance_mm` (0.01). `face_proof`: `position_mm` (1e-5), `direction` (1e-5), `area_relative_straight` (1e-4), `area_relative_curved` (0.02), `plane_mm` (1e-4), `line_cover_relative` (1e-4), `arc_radius_relative` (1e-3), `turn_rad` (2e-3). `cap_proof`: `area_min_mm2` (1.0), `area_relative` (0.03), `plane_mm` (1e-4). What each compares is in [How a history is checked](history.md#verification-tolerances). Fields are only added within `version`. |
 | `history_check_skipped` | Present only when a requested SolidCraft history/geometry check was skipped for memory. Object with `needed_bytes` (estimated extra memory), `available_bytes` (free memory at the decision), and `reason`: `History check skipped: needs about N GB, M GB free`. The conversion can still have `ok: true`; retained history stays unverified or partial and the original shape remains usable. Absent when checking is explicitly off, forced, or not skipped. Applies to batch result objects and MCP as well. |
@@ -422,6 +422,7 @@ Explicit output paths keep their given extension. The container format stays `so
 | `history.features[].source`, `category`, `upstream`, `reason_raw` | Present only on a feature SolidCraft itself refused when it replayed the history. `source` is `solidcraft`; `reason` then reads `SolidCraft refused feature "X": ...` without SolidCraft's internal site number, and `reason_raw` keeps the original text. `category` is `solidcraft-refused` for a refusal not yet recognized, or a specific name such as `fillet-overflows-neighboring-face` (the blend is larger than the neighboring faces; older reports spell it `fillet-overflows-neighbouring-face`). `upstream` is the link to the SolidCraft issue that tracks a known category, else `null`. Absent for Dutchman's own mapping limits. |
 | `history.parts` | For an assembly written as SolidCraft components: each part's history, in the order written. `name`; `status` and `reason` as in `verification` (`not_applicable` when the part has no source features, else `flattened` with its first blocker, `partial`, `unverified` or `verified`); `mapped`, `total`, `rebuilt`, `needing` and `reapplied` as in `history`. A part placed several times is listed once. Absent for a single part. |
 | `completeness` | For an assembly or a single design with unreadable local occurrence positions: `placed` counts placements with geometry and assembly holders of children; `placed_empty` counts placements of leaf parts with no bodies. Empty leaves no longer inflate `placed`. `unplaced` maps part names to occurrence counts whose positions were assumed or could not be decoded, including children that depend on such a parent. These do not count in `placed` or `placed_empty`. `placements` is `placed + placed_empty + sum(unplaced values) + sum(left_out.count)`. Such conversions use `verification.status: "partial"` with a plain explanation; `ok` is `false` when parts are unplaced, even though output was written. Counts include every recorded placement through placed sub-assemblies, each as often as placed. `left_out` lists those not placed by cause, most first: `file` (the file placed, or `null`), `reason`, `stage` and `count`. Absent for a single part without unreadable local occurrences. For a flattened single design, overlapping reader counts use the largest count under `Local components with unreadable positions`; this is a conservative count because the reader cannot bind those carriers to distinct occurrences. Decoded bodies absent from every written component occurrence appear in `left_out` at stage `map`, counted once per body, with loss code `dutchman/assembly.bodies-without-occurrences`. |
+| `missing_linked_components` | Present only when the design places linked or inserted components whose designs the file doesn't contain: `count` (how many) and `message`, the same sentence as the Dropped `linked components` loss, such as "2 linked components aren't in this file (Pin, Bracket). In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it". It is set even when the design's own bodies make no assembly and `completeness` is absent; such a result is never `verified`, and the command line, the app card and the batch line call it incomplete. |
 | `joints` | For an assembly whose joints were written: how many of each kind, `{"revolute": 5, "rigid": 1}` (kinds `revolute`, `slider`, `rigid`). Grounded joints count as `rigid`, fixing their occurrence to the design at its stored placement. Absent when none were. |
 | `names` | Every name the conversion met, sorted: the paths and folders it read from, and the names the design gives its parts, components, bodies, features, sketches, parameters and properties. For tools that take names out of a report before it is shared (the anonymous report does); absent when there were none. |
 | `losses` | What did not survive intact. `level` is `Info` (no effect on geometry), `Degraded` (carried in a weaker form) or `Dropped` (left out). `code` is a stable cadmpeg or Dutchman loss code when available, else `null`; `subject` says what was affected; `message` is for people. `stage` and `upstream` say where it arose (below). `summary` is one plain sentence for the person who opens the design: what is missing or different and, when there is something to do, what to do; for a note without a plain sentence it is the `message`. `shown_by_default` is `false` for notes that change nothing the person sees (records STEP has no place for, a placement statistic or any other count of nothing); the app, plugin and command line leave those out of their default view, and the app's Details, and keep them in the saved full log or behind `--verbose`. Every note stays in `losses`, and `code`, `subject` and `message` are unchanged. |
@@ -515,6 +516,15 @@ Slanted face starts and ends require a target of SolidCraft 0.44 or newer; older
 targets report the release requirement in `history.features[].reason` and retain
 the final geometry. No report fields or schema versions change.
 
+`history/extent-face-inferred` has level `Degraded` and names the extrude in
+`subject`. On SolidCraft 0.52 or newer, a final new-body blind extrude whose
+circular starting-face reference disagrees with its source checkpoint can retain
+a uniquely confirmed parallel face of the same earlier body. Every candidate
+must be measured within one 120 s deadline; complete body measurements and direct
+surface comparisons confirm the unique replacement. Unknown measurements and
+ties keep a named blocker. This code identifies the inferred start; it adds no
+report fields and does not use the profile/edge `inferred` object.
+
 `history/body-scope-confirmed` has level `Info`, names the extrude in `subject`,
 and says that the source body check confirmed its selected target bodies. It is
 emitted only for SolidCraft targets from 0.44, at the final body-building feature
@@ -587,7 +597,7 @@ change replay order: the neutral ordinal controls it.
 SolidCraft version presentation uses minors: `solidcraft.target` and
 `solidcraft.known_newest` now contain `x.y` strings (for example, `"0.50"`), changing their
 previous `x.y.z` representation. `solidcraft.found` keeps the full CLI release (for example,
-`"0.44.0"`). Status comparisons use minors, so all 0.52 patches are current; 0.53 is newer
+`"0.44.0"`). Status comparisons use minors, so all 0.53 patches are current; 0.54 is newer
 and 0.17 is too old. Patch-sensitive writer gates and the internal 0.18.2 verification
 floor remain unchanged. Explicit `solidcraft_version` inputs still accept `x.y.z` for
 precise gate control.
@@ -701,7 +711,9 @@ A history using these edge paths stays hidden beside the
 original unless the full comparison succeeds. This also applies when checking is off
 or the original cannot be measured soundly. The original position and shape remain
 visible, and the report explains the unverified check. Other histories keep their
-existing verification behavior.
+existing verification behavior. A failed source evaluation or unusable source-solid volume
+now produces `flattened` with a visible reason, preserving the original geometry. When
+no source body is available, the rebuilt history remains `unverified`.
 
 For FreeCAD fillets and chamfers, `history.features[].reason` reports missing stored input
 edge geometry or a failed replay proof. Resolved edges without proven membership in an
@@ -720,7 +732,7 @@ For older targets, `history.features[].reason` says
 line explains the blocker. `--solidcraft-version x.y.z` selects the target on `convert`,
 `convert-all`, and `watch`; it must be at least 0.18.2. By default the found verification
 CLI's version is used, even with `--no-verify`, else the newest release known at build
-time (currently 0.52). The supported rolling 14-day window is currently 0.43–0.52;
+time (currently 0.53). The supported rolling 14-day window is currently 0.43–0.53;
 older targets down to 0.18.2 retain the existing feature simplifications.
 When a written coil or flat entry-recess tip uses the newer mapping, the history line
 includes the actual target, such as `target SolidCraft 0.25 patch 1`. No new report fields are added. Counterbore and countersink holes use an explicit flat tip
@@ -1142,7 +1154,12 @@ Sketch constraint losses keep the existing report fields and schema. Their `mess
 counts source constraints, for example `2 of 2 constraints not carried (angle difference:
 solver scalar identities have no sketch entity binding, scalar equality: solver scalar
 identities have no sketch entity binding); its geometry is exact`. Repeated reasons are
-counted with `×N`. Unsupported constraints are `Degraded` losses at `map`; they do not
+counted with `×N`. Each reason ends with the constraints it drops in square brackets, such
+as `[#1, #4 "d3"]`: `#N` is the constraint's position among the sketch's constraint rows
+(inactive ones included), followed by the source's name for it in double quotes when it
+has one (its own name, or the name of the parameter a dimension drives). After eight
+constraints the list ends with `and N more`. The Info note for a chain constraint names the
+constraint too: `a constraint on an exact spline chain is not carried (#3: ...)`. Unsupported constraints are `Degraded` losses at `map`; they do not
 change a mapped sketch's feature status. Inactive and disabled relations do not create a
 loss. Relations in virtual sketch space are counted separately because SolidCraft has no
 separate virtual solver space.
@@ -1386,7 +1403,9 @@ Reason codes: `drawing.format.not_decoded`, `drawing.format.content_mismatch`,
 `drawing.view.scale_fitted`, `drawing.view.rotation_dropped`, `drawing.view.up_assumed`,
 `drawing.view.source_whole_model`, `drawing.dimension.unsupported`,
 `drawing.annotation.unsupported`, `drawing.template.not_carried`, `drawing.write.unavailable`,
-`drawing.write.refused`, `drawing.write.no_design`, `drawing.limit`. A `message` is one
+`drawing.write.refused`, `drawing.write.no_design`, `drawing.limit`,
+`drawing.view.written_as_base` (Info: a projection group's view is written as a view of its
+own, not projected from its group's front view). A `message` is one
 line with no path and no sheet or view name; names go in `item`.
 
 `views.by_kind.other` and `model.source` are present for every report; for the formats
@@ -2207,13 +2226,14 @@ nonzero exit without named failed features is unavailable verification: output i
 with `verification.status: "unverified"` and the reason. Disabled verification remains
 unverified.
 Linked components the file places but doesn't contain are reported as a Dropped `linked components`
-loss naming them, counted under `completeness.left_out`, and the design is `unverified`: its parts are
-not all there, whatever the replay says.
+loss naming them, counted under `completeness.left_out` (when the design makes an assembly) and in
+`missing_linked_components`, and the design is `unverified`: its parts are not all there, whatever
+the replay says.
 For a Fusion `.f3d` whose inserted components come from designs the file doesn't contain, each is a Dropped
 `inserted design <name>` loss and the summary reads "N inserted components come from other Fusion designs
 that this .f3d doesn't contain; convert the whole export folder (or its zip) so the inserted designs come
 along, or export the assembly as a Fusion Archive (.f3z) from Fusion's File > Export." (see
-[fusion.md](fusion.md)). No field is added.
+[fusion.md](fusion.md)). Its count and summary are also in `missing_linked_components`.
 The final opening check has its own time, at least 15 minutes, not what earlier checks left.
 Opening and geometry checks share a successful evaluation only for identical written bytes with the same SolidCraft evaluator; repaired designs are evaluated again.
 When SolidCraft doesn't finish it, verification is `unverified` with the reason "Not verified:
@@ -2298,3 +2318,11 @@ Bundle success is independent of this optional export.
 this fetch, when available. It is an attachment rather than a conversion input.
 Onshape fetch errors use `onshape/host-mismatch` when API keys belong to a different
 host from the link. The message names both hosts and `calls` is zero.
+
+A mapped sketch with no drawable points or curves carries a non-null
+`history.features[].reason` beginning `Empty sketch placeholder:`. This stable
+field explains the absence of geometry without claiming the original sketch was
+empty. A decoder loss scoped to that sketch supplies its known cause, when present.
+When the decoded model provides no cause, it explicitly says the cause is
+unknown. The same explanation appears in the CLI history row and the app's
+history notes. Consumers must not interpret a non-null reason as a blocked status.

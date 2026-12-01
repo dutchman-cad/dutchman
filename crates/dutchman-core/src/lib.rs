@@ -1314,6 +1314,42 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn missing_links_beside_root_bodies_alone_are_still_counted() {
+        // The design keeps its own bodies at the root and places only linked components it
+        // doesn't contain: no local component makes an assembly. All identities are synthetic.
+        let mut model = read(
+            Format::FusionArchive,
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/generated_unit_cube.f3d"),
+            &mut Report::default(),
+        )
+        .unwrap();
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        wire["model"]["product_definitions"] = json!([]);
+        wire["model"]["occurrences"] = json!([1, 2, 3].map(|key| json!({
+            "id": format!("synthetic:assembly:occurrence#{key}"), "ordinal": key,
+            "name": format!("Linked {key}"), "parent": {"kind": "root"},
+            "prototype": format!("synthetic:assembly:occurrence#{key}/unresolved"),
+            "transform": [[1,0,0,0],[0,1,0,0],[0,0,1,0]], "scale": [1,1,1]
+        })));
+        model.ir = crate::test_products::read(&wire);
+        let mut report = Report::default();
+        local_components(&mut model, 1, PartPositions::LastShown, &mut report);
+        assert!(model.assembly.is_none());
+        let (count, why) = report.missing_links().unwrap();
+        assert_eq!(count, 3);
+        assert!(why.starts_with("3 inserted components come from other Fusion designs"));
+        report.set_outcome(Outcome {
+            mode: Mode::History,
+            check: Check::Verified,
+            features: Vec::new(),
+        });
+        assert!(matches!(
+            report.outcome().unwrap().check,
+            Check::Unverified(_)
+        ));
+    }
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@ use eframe::egui::{self, RichText};
 use super::inventory::{Folder, Hub, Project};
 use super::job::Next;
 use super::{Panel, Stage};
+use crate::i18n::{self, Locale, Text};
 use crate::theme;
 
 impl Panel {
@@ -19,7 +20,7 @@ impl Panel {
         let mut open = true;
         let mut convert = None;
         let height = (ctx.content_rect().height() - top - 40.0).max(240.0);
-        egui::Window::new("Export from Fusion")
+        egui::Window::new(tr(Text::FusionWindowTitle))
             .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-24.0, top + 8.0))
             .open(&mut open)
             .collapsible(false)
@@ -59,9 +60,9 @@ impl Panel {
         let why = self
             .list_error
             .clone()
-            .unwrap_or_else(|| "Your Fusion designs could not be listed.".to_owned());
+            .unwrap_or_else(|| tr(Text::FusionWindowListFailed).to_owned());
         ui.label(RichText::new(why).color(p.danger));
-        if ui.button("Try again").clicked() {
+        if ui.button(tr(Text::FusionWindowTryAgain)).clicked() {
             self.list_designs();
         }
     }
@@ -71,9 +72,9 @@ impl Panel {
         ui.horizontal(|ui| {
             ui.spinner();
             let text = match self.running.as_ref().and_then(|r| r.status.as_ref()) {
-                _ if reading => "Reading the list of your designs…",
-                Some(status) if status.state == "running" => "Listing your Fusion designs…",
-                _ => "Asking Fusion for the list of your designs…",
+                _ if reading => tr(Text::FusionWindowReadingList),
+                Some(status) if status.state == "running" => tr(Text::FusionWindowListing),
+                _ => tr(Text::FusionWindowAsking),
             };
             ui.label(text);
         });
@@ -87,13 +88,13 @@ impl Panel {
         let stopping = self.running.as_ref().is_some_and(|r| r.stopping);
         ui.horizontal(|ui| {
             if stopping {
-                ui.label("Stopping…");
-            } else if ui.button("Stop").clicked() {
+                ui.label(tr(Text::FusionWindowStopping));
+            } else if ui.button(tr(Text::FusionWindowStop)).clicked() {
                 self.stop();
             }
             if ui
-                .button("Stop waiting")
-                .on_hover_text("Leave this step without waiting for Fusion")
+                .button(tr(Text::FusionWindowStopWaiting))
+                .on_hover_text(tr(Text::FusionWindowStopWaitingHelp))
                 .clicked()
             {
                 self.stop_waiting();
@@ -107,13 +108,13 @@ impl Panel {
         };
         let total = inventory.count();
         if total == 0 {
-            ui.label("Fusion lists no designs in your account.");
+            ui.label(tr(Text::FusionWindowNoDesigns));
         } else {
-            ui.label("Choose the designs to export. Everything they insert is exported with them.");
-            let search = ui.label("Search");
+            ui.label(tr(Text::FusionWindowChoose));
+            let search = ui.label(tr(Text::FusionWindowSearch));
             ui.add(
                 egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Part of a hub, project, folder or design name")
+                    .hint_text(tr(Text::FusionWindowSearchHint))
                     .desired_width(f32::INFINITY),
             )
             .labelled_by(search.id);
@@ -123,13 +124,13 @@ impl Panel {
             }
             let shown = self.shown.len();
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Select all shown").clicked() {
+                if ui.button(tr(Text::FusionWindowSelectAllShown)).clicked() {
                     self.picked.extend(self.shown.iter().cloned());
                 }
-                if ui.button("Clear").clicked() {
+                if ui.button(tr(Text::FusionWindowClear)).clicked() {
                     self.picked.clear();
                 }
-                ui.label(format!("{} of {} designs shown", shown, total));
+                ui.label(shown_text(Locale::default(), shown, total));
             });
             let query = self.query.trim().to_lowercase();
             egui::ScrollArea::vertical()
@@ -144,36 +145,25 @@ impl Panel {
         if inventory.unreadable > 0 {
             let p = theme::palette(ui);
             ui.label(
-                RichText::new(format!(
-                    "Fusion could not list {} places in your account; designs there are missing.",
-                    inventory.unreadable
-                ))
-                .color(p.lantern_text),
+                RichText::new(unreadable_text(Locale::default(), inventory.unreadable))
+                    .color(p.lantern_text),
             );
         }
         if inventory.stopped {
             let p = theme::palette(ui);
-            ui.label(
-                RichText::new(
-                    "The list is incomplete: it was stopped before every project was listed.",
-                )
-                .color(p.lantern_text),
-            );
+            ui.label(RichText::new(tr(Text::FusionWindowListStopped)).color(p.lantern_text));
         }
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             let count = self.picked.len();
-            let label = match count {
-                1 => "Export 1 design".to_owned(),
-                n => format!("Export {n} designs"),
-            };
+            let label = export_label(Locale::default(), count);
             if ui
                 .add_enabled(count > 0, egui::Button::new(label))
                 .clicked()
             {
                 self.export_picked();
             }
-            if ui.button("List my designs again").clicked() {
+            if ui.button(tr(Text::FusionWindowListAgain)).clicked() {
                 self.list_designs();
             }
         });
@@ -194,11 +184,12 @@ impl Panel {
                 } else {
                     0.0
                 };
-                let text = match (status.current_number, status.total) {
-                    (Some(n), Some(total)) => format!("Design {n} of {total}"),
-                    (Some(n), None) => format!("Design {n}"),
-                    _ => format!("{} done", status.done),
-                };
+                let text = progress_text(
+                    Locale::default(),
+                    status.current_number,
+                    status.total,
+                    status.done,
+                );
                 ui.add(egui::ProgressBar::new(fraction).text(text));
                 if !status.message.is_empty() {
                     ui.label(&status.message);
@@ -206,7 +197,7 @@ impl Panel {
                 if status.failed > 0 {
                     let p = theme::palette(ui);
                     ui.label(
-                        RichText::new(format!("{} failed so far", status.failed))
+                        RichText::new(failed_so_far_text(Locale::default(), status.failed))
                             .color(p.lantern_text),
                     );
                 }
@@ -214,7 +205,7 @@ impl Panel {
             _ => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Waiting for Fusion to take your export…");
+                    ui.label(tr(Text::FusionWindowWaiting));
                 });
                 if let Some(status) = status.filter(|s| !s.message.is_empty()) {
                     ui.label(status.message);
@@ -222,7 +213,7 @@ impl Panel {
             }
         }
         if stopping {
-            ui.label("Stopping after the design in progress. What is finished is kept.");
+            ui.label(tr(Text::FusionWindowStoppingAfter));
         }
         self.stop_buttons(ui);
     }
@@ -238,17 +229,14 @@ impl Panel {
         match status.state.as_str() {
             "done" => {
                 ui.label(
-                    RichText::new(format!(
-                        "{} of your designs failed to export; {} exported.",
-                        status.failed, kept
-                    ))
-                    .color(p.lantern_text),
+                    RichText::new(some_failed_text(Locale::default(), status.failed, kept))
+                        .color(p.lantern_text),
                 );
-                ui.label("Try again to export the failed ones; the rest are kept.");
+                ui.label(tr(Text::FusionWindowTryFailedAgain));
                 ui.horizontal_wrapped(|ui| {
-                    again = ui.button("Try again").clicked();
-                    convert = kept > 0 && ui.button("Convert what exported").clicked();
-                    choose = ui.button("Choose other designs").clicked();
+                    again = ui.button(tr(Text::FusionWindowTryAgain)).clicked();
+                    convert = kept > 0 && ui.button(tr(Text::FusionWindowConvert)).clicked();
+                    choose = ui.button(tr(Text::FusionWindowChooseOther)).clicked();
                 });
             }
             state => {
@@ -266,19 +254,23 @@ impl Panel {
                 ui.label(RichText::new(text).color(color));
                 ui.horizontal_wrapped(|ui| {
                     match next {
-                        Next::TryAgain => again = ui.button("Try again").clicked(),
+                        Next::TryAgain => {
+                            again = ui.button(tr(Text::FusionWindowTryAgain)).clicked()
+                        }
                         _ if state == "canceled" => {
-                            again = ui.button("Continue the export").clicked();
+                            again = ui.button(tr(Text::FusionWindowContinue)).clicked();
                         }
                         _ => {}
                     }
-                    if next == Next::ChooseAgain && ui.button("List my designs again").clicked() {
+                    if next == Next::ChooseAgain
+                        && ui.button(tr(Text::FusionWindowListAgain)).clicked()
+                    {
                         self.back_to_picking();
                         self.list_designs();
                     }
-                    convert = kept > 0 && ui.button("Convert what exported").clicked();
+                    convert = kept > 0 && ui.button(tr(Text::FusionWindowConvert)).clicked();
                     if state != "failed" || next != Next::ChooseAgain {
-                        choose = ui.button("Choose other designs").clicked();
+                        choose = ui.button(tr(Text::FusionWindowChooseOther)).clicked();
                     }
                 });
             }
@@ -403,6 +395,181 @@ fn body(
             } else {
                 picked.remove(&design.id);
             }
+        }
+    }
+}
+
+/// A string of this window in the app's language.
+fn tr(text: Text) -> &'static str {
+    i18n::text(Locale::default(), text)
+}
+
+/// How many designs the search shows, out of all of them.
+fn shown_text(locale: Locale, shown: usize, total: usize) -> String {
+    i18n::format(
+        locale,
+        Text::FusionWindowShown,
+        &[("shown", &shown.to_string()), ("total", &total.to_string())],
+    )
+}
+
+/// How many places in the account Fusion could not list.
+fn unreadable_text(locale: Locale, count: usize) -> String {
+    i18n::format(
+        locale,
+        Text::FusionWindowUnreadable,
+        &[("count", &count.to_string())],
+    )
+}
+
+/// The export button, with how many designs are picked.
+fn export_label(locale: Locale, count: usize) -> String {
+    match count {
+        1 => i18n::text(locale, Text::FusionWindowExportOne).to_owned(),
+        n => i18n::format(
+            locale,
+            Text::FusionWindowExportMany,
+            &[("count", &n.to_string())],
+        ),
+    }
+}
+
+/// The progress bar's text: the design in progress, or how many are done.
+fn progress_text(locale: Locale, current: Option<u64>, total: Option<u64>, done: u64) -> String {
+    match (current, total) {
+        (Some(n), Some(total)) => i18n::format(
+            locale,
+            Text::FusionWindowDesignOf,
+            &[("number", &n.to_string()), ("total", &total.to_string())],
+        ),
+        (Some(n), None) => i18n::format(
+            locale,
+            Text::FusionWindowDesign,
+            &[("number", &n.to_string())],
+        ),
+        _ => i18n::format(
+            locale,
+            Text::FusionWindowDone,
+            &[("count", &done.to_string())],
+        ),
+    }
+}
+
+/// How many designs failed while the export is still running.
+fn failed_so_far_text(locale: Locale, failed: u64) -> String {
+    i18n::format(
+        locale,
+        Text::FusionWindowFailedSoFar,
+        &[("count", &failed.to_string())],
+    )
+}
+
+/// How a finished export with failures ended.
+fn some_failed_text(locale: Locale, failed: u64, exported: u64) -> String {
+    i18n::format(
+        locale,
+        Text::FusionWindowSomeFailed,
+        &[
+            ("failed", &failed.to_string()),
+            ("exported", &exported.to_string()),
+        ],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each string of the window with the English it had before it moved to the catalogs.
+    const PLAIN: &[(Text, &str)] = &[
+        (Text::FusionWindowTitle, "Export from Fusion"),
+        (
+            Text::FusionWindowListFailed,
+            "Your Fusion designs could not be listed.",
+        ),
+        (Text::FusionWindowTryAgain, "Try again"),
+        (
+            Text::FusionWindowReadingList,
+            "Reading the list of your designs…",
+        ),
+        (Text::FusionWindowListing, "Listing your Fusion designs…"),
+        (
+            Text::FusionWindowAsking,
+            "Asking Fusion for the list of your designs…",
+        ),
+        (Text::FusionWindowStopping, "Stopping…"),
+        (Text::FusionWindowStop, "Stop"),
+        (Text::FusionWindowStopWaiting, "Stop waiting"),
+        (
+            Text::FusionWindowStopWaitingHelp,
+            "Leave this step without waiting for Fusion",
+        ),
+        (
+            Text::FusionWindowNoDesigns,
+            "Fusion lists no designs in your account.",
+        ),
+        (
+            Text::FusionWindowChoose,
+            "Choose the designs to export. Everything they insert is exported with them.",
+        ),
+        (Text::FusionWindowSearch, "Search"),
+        (
+            Text::FusionWindowSearchHint,
+            "Part of a hub, project, folder or design name",
+        ),
+        (Text::FusionWindowSelectAllShown, "Select all shown"),
+        (Text::FusionWindowClear, "Clear"),
+        (
+            Text::FusionWindowListStopped,
+            "The list is incomplete: it was stopped before every project was listed.",
+        ),
+        (Text::FusionWindowListAgain, "List my designs again"),
+        (
+            Text::FusionWindowWaiting,
+            "Waiting for Fusion to take your export…",
+        ),
+        (
+            Text::FusionWindowStoppingAfter,
+            "Stopping after the design in progress. What is finished is kept.",
+        ),
+        (
+            Text::FusionWindowTryFailedAgain,
+            "Try again to export the failed ones; the rest are kept.",
+        ),
+        (Text::FusionWindowConvert, "Convert what exported"),
+        (Text::FusionWindowChooseOther, "Choose other designs"),
+        (Text::FusionWindowContinue, "Continue the export"),
+    ];
+
+    #[test]
+    fn the_window_reads_as_before_in_a_language_with_every_string_pending() {
+        for locale in [Locale::En, Locale::De] {
+            for (text, english) in PLAIN {
+                assert_eq!(i18n::text(locale, *text), *english, "{text:?}");
+            }
+            assert_eq!(shown_text(locale, 1, 4), "1 of 4 designs shown");
+            assert_eq!(
+                unreadable_text(locale, 2),
+                "Fusion could not list 2 places in your account; designs there are missing."
+            );
+            assert_eq!(export_label(locale, 0), "Export 0 designs");
+            assert_eq!(export_label(locale, 1), "Export 1 design");
+            assert_eq!(export_label(locale, 3), "Export 3 designs");
+            assert_eq!(progress_text(locale, Some(2), Some(5), 1), "Design 2 of 5");
+            assert_eq!(progress_text(locale, Some(2), None, 1), "Design 2");
+            assert_eq!(progress_text(locale, None, Some(5), 1), "1 done");
+            assert_eq!(failed_so_far_text(locale, 3), "3 failed so far");
+            assert_eq!(
+                some_failed_text(locale, 2, 7),
+                "2 of your designs failed to export; 7 exported."
+            );
+        }
+    }
+
+    #[test]
+    fn the_app_language_gives_the_english_window() {
+        for (text, english) in PLAIN {
+            assert_eq!(tr(*text), *english, "{text:?}");
         }
     }
 }

@@ -85,8 +85,9 @@ def prepare(args):
     write_json(manifest, dict(files=safe_rows(rows)))
     snapshot_sha256 = hashlib.sha256(manifest.read_bytes()).hexdigest()
     lock = tomllib.loads((args.source / 'Cargo.lock').read_text())
+    # The pin may name cadmpeg's own repository or a fork of it.
     revisions = {p['source'].rsplit('#', 1)[1] for p in lock['package']
-                 if p.get('source', '').startswith('git+https://github.com/cadmpeg/cadmpeg')}
+                 if re.match(r'git\+https://github\.com/[^/]+/cadmpeg[?#]', p.get('source', ''))}
     if len(revisions) != 1:
         raise ValueError('Cargo.lock must contain one cadmpeg revision')
     commit = subprocess.check_output(['git', '-C', str(args.source), 'rev-parse', 'HEAD'], text=True).strip()

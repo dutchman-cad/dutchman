@@ -883,6 +883,21 @@ impl App {
         self.fusion_export.installer_mut().set_release(release);
     }
 
+    /// Opens the Onshape panel without keys on `link`, with CAD Lifeboat's files under `cad` (UI
+    /// tests and screenshots only).
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn preview_onshape_lifeboat(&mut self, link: &str, cad: PathBuf) {
+        self.onshape.preview_lifeboat(link, cad);
+    }
+
+    /// Replaces the function that starts CAD Lifeboat (UI tests only).
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn set_onshape_lifeboat_starter(&mut self, starter: fn() -> std::io::Result<()>) {
+        self.onshape.set_lifeboat_starter(starter);
+    }
+
     /// Supplies a saved account for UI previews without contacting Onshape.
     #[doc(hidden)]
     pub fn preview_onshape(&mut self, user: Option<&str>) {
@@ -925,6 +940,7 @@ impl App {
     /// it becomes an input and the conversion starts unless one is already running. The
     /// manifest reader will replace the body of this function.
     pub fn convert_export_folder(&mut self, dir: PathBuf, ctx: &egui::Context) {
+        self.options.telemetry_fusion_inputs.push(dir.clone());
         self.add_inputs([dir]);
         if self.running() {
             self.notice = Some(
@@ -2461,6 +2477,11 @@ impl App {
         if self.diagnosis.as_mut().is_some_and(|wizard| wizard.ui(ctx)) {
             self.diagnosis = None;
         }
+        self.onshape.output_dir = self.out_dir.clone();
+        self.onshape.lifeboat.poll();
+        if let Some(path) = self.onshape.lifeboat.pending.take() {
+            self.add_inputs([path]);
+        }
         let onshape_link = self.onshape.poll();
         self.intake.bearer_token_file = self.onshape.bearer_token_file.clone();
         if let Some(link) = onshape_link {
@@ -3599,6 +3620,7 @@ impl App {
                 dutchman::OutputFormat::Freecad => "FreeCAD macro (experimental)",
                 dutchman::OutputFormat::Fcstd => "FreeCAD document (experimental)",
                 dutchman::OutputFormat::Dxf => "DXF (convert command only)",
+                dutchman::OutputFormat::Solidworks => "SolidWorks macro (not supported yet)",
             })
             .show_ui(ui, |ui| {
                 ui.selectable_value(
@@ -3747,7 +3769,7 @@ impl App {
                             ui.label("Save to");
                         },
                     );
-                    match self.out_dir.as_deref().map(display) {
+                    match self.out_dir.as_deref().map(display_home) {
                         Some(path) => {
                             let width = ui.available_width();
                             let shown = middle_ellipsis(ui, &path, width - 12.0);
@@ -5815,6 +5837,18 @@ fn file_name(path: &Path) -> String {
 
 fn display(path: &Path) -> String {
     path.display().to_string()
+}
+
+/// The path with the home folder written as `~`.
+fn display_home(path: &Path) -> String {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .filter(|h| !h.as_os_str().is_empty());
+    match home.and_then(|h| path.strip_prefix(h).ok().map(Path::to_path_buf)) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()).replace('\\', "/"),
+        None => display(path),
+    }
 }
 
 fn preset_description(preset: Preset) -> &'static str {

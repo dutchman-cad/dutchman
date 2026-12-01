@@ -11363,6 +11363,345 @@ fn face_ended_extrude(from_face: bool, offset: f64, resolved: bool) -> Model {
     model
 }
 
+fn trim_extent_writer() -> SolidCraftWriter {
+    SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.52.0".parse().unwrap()))
+}
+
+// Synthetic trim charts, with generic dimensions independent of private saves.
+fn circular_extent_face(from: bool, mixed: bool) -> Model {
+    let mut model = face_ended_extrude(from, 0.0, false);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let g = &mut wire["geometry"];
+    let face = g["faces"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["id"] == "synthetic:cube:face#top")
+        .unwrap();
+    face["loops"] = json!({"kind":"unspecified", "loops":["synthetic:extent:loop#0"]});
+    let end = if mixed {
+        std::f64::consts::PI
+    } else {
+        std::f64::consts::TAU
+    };
+    g["curves"].as_array_mut().unwrap().push(json!({"id":"synthetic:extent:curve#0",
+        "geometry":{"kind":"solved","value":{"kind":"circle", "center":{"x":5.0,"y":5.0,"z":10.0},
+        "axis":{"x":0.0,"y":0.0,"z":1.0},"ref_direction":{"x":1.0,"y":0.0,"z":0.0},"radius":3.0}}}));
+    g["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"synthetic:extent:edge#0",
+        "carrier":{"curve":"synthetic:extent:curve#0","param_range":[0.0,end]}}));
+    g["coedges"].as_array_mut().unwrap().push(
+        json!({"id":"synthetic:extent:coedge#0","edge":"synthetic:extent:edge#0","sense":"forward","owner_loop":"synthetic:extent:loop#0","radial_next":"synthetic:extent:coedge#0","pcurves":[]}),
+    );
+    let mut boundary = vec![json!("synthetic:extent:coedge#0")];
+    if mixed {
+        for (n, x) in [(0, 8.0), (1, 2.0)] {
+            g["points"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":format!("synthetic:extent:point#{n}"),
+                "position":{"x":x,"y":5.0,"z":10.0}}));
+            g["vertices"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":format!("synthetic:extent:vertex#{n}"),
+                "point":format!("synthetic:extent:point#{n}")}));
+        }
+        g["edges"].as_array_mut().unwrap().last_mut().unwrap()["ends"] =
+            json!({"start":"synthetic:extent:vertex#0","end":"synthetic:extent:vertex#1"});
+        g["curves"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"synthetic:extent:curve#1",
+            "geometry":{"kind":"solved","value":{"kind":"line","origin":{"x":2.0,"y":5.0,"z":10.0},
+            "direction":{"x":1.0,"y":0.0,"z":0.0}}}}));
+        g["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"synthetic:extent:edge#1",
+            "carrier":{"curve":"synthetic:extent:curve#1","param_range":[0.0,6.0]},"ends":{"start":"synthetic:extent:vertex#1","end":"synthetic:extent:vertex#0"}}));
+        g["coedges"].as_array_mut().unwrap().push(json!({"id":"synthetic:extent:coedge#1","edge":"synthetic:extent:edge#1","sense":"forward","owner_loop":"synthetic:extent:loop#0","radial_next":"synthetic:extent:coedge#1","pcurves":[]}));
+        boundary.push(json!("synthetic:extent:coedge#1"));
+    }
+    g["loops"].as_array_mut().unwrap().push(
+        json!({"id":"synthetic:extent:loop#0","face":"synthetic:cube:face#top","boundary":{"kind":"ring","coedges":boundary,"vertex_uses":[]}}),
+    );
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    model
+}
+
+fn curved_terminal_face() -> Model {
+    let mut model = circular_extent_face(false, false);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let g = &mut wire["geometry"];
+    let face = g["faces"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["id"] == "synthetic:cube:face#top")
+        .unwrap();
+    let surface = face["surface"].clone();
+    face["loops"]["loops"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("synthetic:extent:loop#1"));
+    g["surfaces"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["id"] == surface)
+        .unwrap()["geometry"] = json!({"kind":"solved","value":{"kind":"cylinder", "origin":{"x":5.0,"y":5.0,"z":0.0},
+        "axis":{"x":0.0,"y":0.0,"z":1.0},"ref_direction":{"x":1.0,"y":0.0,"z":0.0},"radius":3.0}});
+    g["coedges"].as_array_mut().unwrap().last_mut().unwrap()["sense"] = json!("reversed");
+    let mut circle = g["curves"].as_array().unwrap().last().unwrap().clone();
+    circle["id"] = json!("synthetic:extent:curve#2");
+    circle["geometry"]["value"]["center"]["z"] = json!(0.0);
+    g["curves"].as_array_mut().unwrap().push(circle);
+    g["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"synthetic:extent:edge#2", "carrier":{
+        "curve":"synthetic:extent:curve#2","param_range":[0.0,std::f64::consts::TAU]}}));
+    g["coedges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"synthetic:extent:coedge#2",
+        "owner_loop":"synthetic:extent:loop#1","radial_next":"synthetic:extent:coedge#2",
+        "edge":"synthetic:extent:edge#2","sense":"forward","pcurves":[]}));
+    g["loops"].as_array_mut().unwrap().push(json!({"id":"synthetic:extent:loop#1",
+        "face":"synthetic:cube:face#top", "boundary":{"kind":"ring","coedges":["synthetic:extent:coedge#2"],"vertex_uses":[]}}));
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn resolved_curved_ends_use_interior_surface_picks_and_keep_the_version_gate() {
+    let (document, report) = convert(&curved_terminal_face(), &trim_extent_writer());
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let p = &document["features"][2]["extent"]["to"];
+    let x = p[0].as_f64().unwrap() - 5.0;
+    let y = p[1].as_f64().unwrap() - 5.0;
+    let z = p[2].as_f64().unwrap();
+    assert!(
+        (x.hypot(y) - 3.0).abs() < 1e-8 && z > 0.0 && z < 10.0,
+        "{p}"
+    );
+    let (_, report) = convert(
+        &curved_terminal_face(),
+        &trim_extent_writer().target_version(Some("0.51.2".parse().unwrap())),
+    );
+    assert!(
+        history_line(&report).contains("curved extrude terminating face needs SolidCraft 0.52"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn planar_circular_and_mixed_boundaries_supply_extent_picks() {
+    for from in [false, true] {
+        for mixed in [false, true] {
+            let (document, report) =
+                convert(&circular_extent_face(from, mixed), &trim_extent_writer());
+            assert!(
+                history_line(&report).starts_with("3 of 3 features rebuilt"),
+                "{}",
+                history_line(&report)
+            );
+            let p = &document["features"][2]["extent"][if from { "from" } else { "to" }];
+            let x = p[0].as_f64().unwrap() - 5.0;
+            let y = p[1].as_f64().unwrap() - 5.0;
+            assert!(x * x + y * y < 9.0, "{p}");
+            if mixed {
+                assert!(y > 0.0, "{p}");
+            }
+        }
+    }
+}
+
+#[test]
+fn solidcraft_rebuilds_circular_and_mixed_face_extents() {
+    let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < dutchman_solidcraft::SolidCraftVersion::V0_52_0
+    {
+        eprintln!("skipped: circular face extent round trips target SolidCraft 0.52 or newer");
+        return;
+    }
+    for from in [false, true] {
+        for mixed in [false, true] {
+            let mut model = circular_extent_face(from, mixed);
+            let mut wire = serde_json::to_value(&model.ir).unwrap();
+            // Make the replayed base's cap match the selected synthetic trim:
+            // a disc, or a half-disc bounded by an arc and its diameter.
+            let geometry = if mixed {
+                json!({"kind":"arc", "center":{"u":5.0,"v":5.0}, "radius":3.0,
+                    "start_angle":0.0,"end_angle":std::f64::consts::PI})
+            } else {
+                json!({"kind":"circle", "center":{"u":5.0,"v":5.0}, "radius":3.0})
+            };
+            let mut entities = vec![entity(1, geometry)];
+            let mut profile = vec![json!({"entity":"f3d:model:sketch-entity#1","reversed":false})];
+            if mixed {
+                entities.push(line(2, [2.0, 5.0], [8.0, 5.0]));
+                profile.push(json!({"entity":"f3d:model:sketch-entity#2","reversed":false}));
+            }
+            wire["model"]["sketch_entities"] = json!(entities);
+            wire["model"]["sketch_constraints"] = json!([]);
+            wire["model"]["sketches"][0]["profiles"] = json!([profile]);
+            model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+            let (bytes, report) = written_with(&model, &trim_extent_writer());
+            assert!(
+                history_line(&report).starts_with("3 of 3 features rebuilt"),
+                "{}",
+                history_line(&report)
+            );
+            let mut actual = volumes(&cli, &bytes);
+            actual.sort_by(f64::total_cmp);
+            let area = 9.0 * std::f64::consts::PI * if mixed { 0.5 } else { 1.0 };
+            assert_eq!(actual.len(), 2, "{actual:?}");
+            assert!((actual[0] - 2.0 * area).abs() < 1e-4, "{actual:?}");
+            assert!((actual[1] - 10.0 * area).abs() < 1e-4, "{actual:?}");
+        }
+    }
+}
+
+#[test]
+fn circular_extent_faces_use_the_earlier_bodys_placement() {
+    for from in [false, true] {
+        for mixed in [false, true] {
+            let mut model = circular_extent_face(from, mixed);
+            let mut wire = serde_json::to_value(&model.ir).unwrap();
+            // Generic rigid placement: translate, then rotate the local Z normal
+            // onto world -Y. The sketch and the source body share this frame.
+            wire["geometry"]["bodies"][0]["transform"] = json!([
+                [1.0, 0.0, 0.0, 11.0],
+                [0.0, 0.0, -1.0, 13.0],
+                [0.0, 1.0, 0.0, 17.0]
+            ]);
+            wire["model"]["sketches"][0]["placement"]["frame"] = json!({
+                "origin":{"x":11.0,"y":13.0,"z":17.0},
+                "normal":{"x":0.0,"y":-1.0,"z":0.0},
+                "u_axis":{"x":1.0,"y":0.0,"z":0.0}
+            });
+            model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+            let (document, report) = convert(&model, &trim_extent_writer());
+            assert!(
+                history_line(&report).starts_with("3 of 3 features rebuilt"),
+                "{}",
+                history_line(&report)
+            );
+            let p = &document["features"][2]["extent"][if from { "from" } else { "to" }];
+            assert!((p[1].as_f64().unwrap() - 3.0).abs() < 1e-8, "{p}");
+            let x = p[0].as_f64().unwrap() - 16.0;
+            let z = p[2].as_f64().unwrap() - 22.0;
+            assert!(x * x + z * z < 9.0, "{p}");
+            if mixed {
+                assert!(z > 0.0, "{p}");
+            }
+        }
+    }
+}
+
+#[test]
+fn classified_circular_extent_faces_use_the_outer_trim() {
+    for mixed in [false, true] {
+        let mut model = circular_extent_face(false, mixed);
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        wire["geometry"]["faces"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["id"] == "synthetic:cube:face#top")
+            .unwrap()["loops"] =
+            json!({"kind":"classified","outer":"synthetic:extent:loop#0","inner":[]});
+        model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+        let (document, report) = convert(&model, &trim_extent_writer());
+        assert!(
+            history_line(&report).starts_with("3 of 3 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        assert_eq!(document["features"][2]["extent"]["to"][2], 10.0);
+    }
+}
+
+#[test]
+fn circular_extent_faces_preserve_geometry_on_older_targets() {
+    for target in ["0.18.2", "0.51.2"] {
+        let (document, report) = convert(
+            &circular_extent_face(false, false),
+            &trim_extent_writer().target_version(Some(target.parse().unwrap())),
+        );
+        assert!(
+            history_line(&report).contains("circular extrude face boundary needs SolidCraft 0.52"),
+            "{}",
+            history_line(&report)
+        );
+        assert_partial(&document, &report, 1);
+    }
+}
+
+#[test]
+fn unresolved_circular_trims_keep_a_named_reason() {
+    let mut model = circular_extent_face(false, false);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let removed = wire["geometry"]["edges"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap()["carrier"]
+        .as_object_mut()
+        .unwrap()
+        .remove("param_range");
+    assert!(removed.is_some());
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    let (_, report) = convert(&model, &trim_extent_writer());
+    assert!(
+        history_line(&report)
+            .contains("circular face boundary has no resolved planar interior point"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn nonplanar_extent_starts_keep_a_named_reason() {
+    let mut model = face_ended_extrude(true, 0.0, false);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let surface = wire["geometry"]["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "synthetic:cube:face#top")
+        .unwrap()["surface"]
+        .clone();
+    wire["geometry"]["surfaces"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["id"] == surface)
+        .unwrap()["geometry"] = json!({"kind":"solved","value":{
+            "kind":"cylinder","origin":{"x":0.0,"y":0.0,"z":0.0},
+            "axis":{"x":0.0,"y":0.0,"z":1.0},"ref_direction":{"x":1.0,"y":0.0,"z":0.0},"radius":3.0}});
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    let (_, report) = convert(&model, &trim_extent_writer());
+    assert!(
+        history_line(&report)
+            .contains("nonplanar extrude terminating or starting face is not supported yet"),
+        "{}",
+        history_line(&report)
+    );
+}
+
 /// [`face_ended_extrude`] with its second extrude ending at a plane at height `z`, whose
 /// source (`face_surface`, `work_plane`, ...) is `source`.
 fn extrude_ending_at_plane(z: f64, source: Option<&str>) -> Model {
@@ -11445,6 +11784,240 @@ fn plane_ended_extrudes_after_bodies_need_input_face_geometry() {
         );
         assert_partial(&document, &report, 1);
     }
+}
+
+/// To-shape uses the same resolved face selection as to-face on the current CADIR pin.
+fn shape_ended_extrude(target: Option<Value>) -> Model {
+    let mut model = face_ended_extrude(false, 0.0, true);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let termination = &mut wire["model"]["features"][2]["definition"]["value"]["value"]["extent"]
+        ["side"]["termination"];
+    let target = target.unwrap_or_else(|| termination["face"].clone());
+    *termination = json!({"kind": "to_shape", "target": target});
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    model
+}
+
+/// A synthetic box target; a second join sweeps down to its top and adds a cap.
+fn body_ended_extrude(stepped: bool) -> Model {
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let template = serde_json::to_value(&face_extrude(false, |_| {}).ir).unwrap();
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(template["model"]["features"][2].clone());
+    wire["model"]["feature_input_topologies"] =
+        template["model"]["feature_input_topologies"].clone();
+    // The input box is 10 x 10 x 8; the new join adds a 2 mm cap to match
+    // the source's final 10 mm cube, rather than merely rejoining the same solid.
+    wire["model"]["features"][1]["definition"]["value"]["value"]["extent"]["side"]["termination"]
+        ["length"] = json!(8.0);
+    let base = wire["model"]["features"][1]["definition"]["value"]["value"].clone();
+    let definition = &mut wire["model"]["features"][2]["definition"]["value"]["value"];
+    *definition = base;
+    definition["op"] = json!("join");
+    definition["start"] = json!({"kind":"offset_profile_plane","offset":10.0});
+    definition["direction"] = json!({"kind":"reversed_profile_normal"});
+    let z = if stepped { 4.0 } else { 8.0 };
+    let quads: Vec<Vec<[f64; 3]>> = vec![
+        vec![
+            [0.0, 0.0, 8.0],
+            [5.0, 0.0, 8.0],
+            [5.0, 10.0, 8.0],
+            [0.0, 10.0, 8.0],
+        ],
+        vec![
+            [5.0, 0.0, z],
+            [10.0, 0.0, z],
+            [10.0, 10.0, z],
+            [5.0, 10.0, z],
+        ],
+    ];
+    // The box control has one whole top face rather than a split cap.
+    let quads = if stepped {
+        quads
+    } else {
+        vec![
+            vec![
+                [0.0, 0.0, 8.0],
+                [10.0, 0.0, 8.0],
+                [10.0, 10.0, 8.0],
+                [0.0, 10.0, 8.0],
+            ],
+            vec![
+                [0.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+                [10.0, 10.0, 0.0],
+                [0.0, 10.0, 0.0],
+            ],
+        ]
+    };
+    let mut quads = quads;
+    if !stepped {
+        let corners = [
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+        ];
+        for i in 0..4 {
+            let a = corners[i];
+            let b = corners[(i + 1) % 4];
+            quads.push(vec![a, b, [b[0], b[1], 8.0], [a[0], a[1], 8.0]]);
+        }
+    }
+    let mut geometry = Vec::new();
+    let mut edges = Vec::new();
+    let mut faces = Vec::new();
+    for (i, quad) in quads.iter().enumerate() {
+        let face = format!("test:body:historical-face#{i}");
+        faces.push(face.clone());
+        for j in 0..4 {
+            let a = quad[j];
+            let b = quad[(j + 1) % 4];
+            let point = |p: [f64; 3]| json!({"x":p[0],"y":p[1],"z":p[2]});
+            let edge = format!("test:body:historical-edge#{i}-{j}");
+            edges.push(edge.clone());
+            let length = a
+                .iter()
+                .zip(b)
+                .map(|(a, b)| (b - a).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            geometry.push(json!({"edge":edge,"start":point(a),"end":point(b),"interior":point(std::array::from_fn(|k| (a[k]+b[k])*0.5)),"tangent":point(std::array::from_fn(|k| (b[k]-a[k])/length)),"supports":[],"faces":[face]}));
+        }
+    }
+    definition["extent"] = json!({"kind":"one_sided","side":{"termination":{"kind":"to_shape","target":{"kind":"historical","value":{"state":"test:face:feature-input#3","faces":faces,"native":"synthetic body"}}}}});
+    let input = &mut wire["model"]["feature_input_topologies"][0];
+    input["faces"] = json!(faces);
+    input["edges"] = json!(edges);
+    input["edge_geometry"] = json!(geometry);
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn a_stepped_shape_target_keeps_a_named_stop() {
+    let (_, report) = convert(
+        &body_ended_extrude(true),
+        &SolidCraftWriter::new()
+            .target_version(Some("0.52.0".parse().unwrap()))
+            .verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("sweep ending on multiple faces"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn a_box_shape_target_requires_and_passes_a_result_replay() {
+    let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < "0.52.0".parse().unwrap()
+    {
+        return;
+    }
+    let (document, report) = convert(
+        &body_ended_extrude(false),
+        &replaying(&cli)
+            .target_version(Some("0.52.0".parse().unwrap()))
+            .verification(Verification::With(cli.clone())),
+    );
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(document["features"][2]["extent"]["to"][2], 8.0);
+    let (_, off) = convert(
+        &body_ended_extrude(false),
+        &SolidCraftWriter::new()
+            .target_version(Some("0.52.0".parse().unwrap()))
+            .verification(Verification::Off),
+    );
+    assert!(!history_line(&off).starts_with("3 of 3 features rebuilt"));
+}
+
+#[test]
+fn a_reduced_shape_target_with_a_different_result_is_refused() {
+    let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < "0.52.0".parse().unwrap()
+    {
+        return;
+    }
+    let mut model = body_ended_extrude(false);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["model"]["features"][2]["definition"]["value"]["value"]["op"] = json!("new_body");
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    let (_, report) = convert(
+        &model,
+        &replaying(&cli)
+            .target_version(Some("0.52.0".parse().unwrap()))
+            .verification(Verification::With(cli.clone())),
+    );
+    assert!(
+        history_line(&report).contains("differs from the source result"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn shape_ended_extrudes_use_the_resolved_planar_face() {
+    let (document, report) = convert(
+        &shape_ended_extrude(None),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(document["features"][2]["extent"]["to"][2], 10.0);
+}
+
+#[test]
+fn shape_ended_extrudes_name_unresolved_targets() {
+    let (_, report) = convert(
+        &shape_ended_extrude(Some(json!({"kind": "unresolved"}))),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("to-shape face target is not supported yet"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn shape_ended_extrudes_refuse_multiple_target_faces() {
+    let (_, report) = convert(
+        &shape_ended_extrude(Some(json!({"kind": "faces", "value": [
+            "synthetic:cube:face#top", "synthetic:cube:face#bottom"
+        ]}))),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("to-shape target with multiple faces"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn solidcraft_rebuilds_shape_ended_extrudes() {
+    let Some(cli) = solidcraft() else { return };
+    let (bytes, report) = written(&shape_ended_extrude(None));
+    assert!(history_line(&report).starts_with("3 of 3 features rebuilt"));
+    let mut actual = volumes(&cli, &bytes);
+    actual.sort_by(f64::total_cmp);
+    assert_eq!(actual.len(), 2);
+    assert!((actual[0] - 200.0).abs() < 1e-4, "{actual:?}");
+    assert!((actual[1] - 1000.0).abs() < 1e-4, "{actual:?}");
 }
 
 #[test]
@@ -13976,6 +14549,94 @@ fn solidcraft_replays_closed_circle_work_with_a_connected_straight_edge_chain() 
     assert_eq!(actual["faces"], expected["faces"]);
 }
 
+/// [`input_blend`]'s 2 mm round of the vertical edge at the origin, then a 1 mm fillet whose two
+/// edge groups of the same size run on smoothly into each other along the top: the front edge,
+/// then the corner round's top arc and the left edge.
+fn smooth_groups_blend() -> Model {
+    let base = input_blend("fillet", json!({"kind": "constant", "radius": 2.0}), false);
+    let mut wire = serde_json::to_value(&base.ir).unwrap();
+    let m = &mut wire["model"];
+    let state = "synthetic:smooth:feature-input-topology#0";
+    let group = |edges: &[&str]| {
+        json!({"edges": {"kind": "historical", "value": {"state": state, "edges": edges,
+            "native": "synthetic edge set"}}, "radius": {"kind": "constant", "radius": 1.0}})
+    };
+    m["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "synthetic:smooth:feature#0",
+        "ordinal": 3, "name": "Top round", "suppressed": false,
+        "dependencies": ["f3d:model:feature#3"], "outputs": ["synthetic:cube:body#0"],
+        "definition": {"kind": "operation", "value": {"kind": "fillet", "value": {"groups": [
+            group(&["front"]), group(&["arc", "left"])]}}},
+        "source_properties": {}, "source_content": []}));
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let p = |x: f64, y: f64| json!({"x": x, "y": y, "z": 10.0});
+    let edge = |id: &str, start: Value, end: Value, interior: Value, tangent: Value| {
+        json!({"edge": id, "start": start, "end": end, "interior": interior,
+            "tangent": tangent, "supports": [], "faces": []})
+    };
+    m["feature_input_topologies"].as_array_mut().unwrap().push(json!({"id": state,
+        "input_of": "synthetic:smooth:feature#0", "edges": ["front", "arc", "left"],
+        "faces": [], "bodies": [], "face_owners": [], "vertices": [],
+        "edge_geometry": [
+            edge("front", p(2.0, 0.0), p(10.0, 0.0), p(6.0, 0.0), json!({"x": 1.0, "y": 0.0, "z": 0.0})),
+            edge("arc", p(2.0, 0.0), p(0.0, 2.0), p(2.0 - 2.0 * h, 2.0 - 2.0 * h),
+                json!({"x": -h, "y": h, "z": 0.0})),
+            edge("left", p(0.0, 2.0), p(0.0, 10.0), p(0.0, 6.0), json!({"x": 0.0, "y": 1.0, "z": 0.0})),
+        ]}));
+    Model {
+        ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+        ..base
+    }
+}
+
+/// Two same-size groups that run on into each other are one SolidCraft fillet: as two, the
+/// first would round the second group's edges with it and leave the second nothing to pick.
+#[test]
+fn solidcraft_blends_same_size_groups_that_run_on_smoothly_as_one() {
+    let Some(cli) = solidcraft() else { return };
+    let model = smooth_groups_blend();
+    let (document, report) = convert(&model, &replaying(&cli));
+    let features = document["features"].as_array().unwrap();
+    let fillets: Vec<_> = features.iter().filter(|f| f["type"] == "fillet").collect();
+    assert_eq!(fillets.len(), 2, "{report:?}");
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    assert_eq!(
+        fillets[1]["edges"],
+        json!([
+            [6.0, 0.0, 10.0],
+            [2.0 - 2.0 * h, 2.0 - 2.0 * h, 10.0],
+            [0.0, 6.0, 10.0]
+        ]),
+        "{report:?}"
+    );
+    assert_eq!(fillets[1]["radius"], "1 mm");
+    let (bytes, _) = written_with(&model, &replaying(&cli));
+    let dir = tempfile::tempdir().unwrap();
+    let actual_path = dir.path().join("actual.sc");
+    std::fs::write(&actual_path, bytes).unwrap();
+    let actual = blend_measurement(&cli, &actual_path, &dir.path().join("actual.json"));
+    let script = json!([
+        {"command": "solid.box", "params": {"length": "10 mm", "width": "10 mm", "height": "10 mm", "body_name": "Reference"}},
+        {"command": "solid.fillet", "params": {"edges": [[0,0,5]], "radius": "2 mm", "body": "Reference"}},
+        {"command": "solid.fillet", "params": {"edges": [[6,0,10],[2.0 - 2.0 * h, 2.0 - 2.0 * h, 10],[0,6,10]], "radius": "1 mm", "body": "Reference"}}
+    ]);
+    let expected_path = dir.path().join("expected.json");
+    std::fs::write(&expected_path, script.to_string()).unwrap();
+    let expected = blend_measurement(
+        &cli,
+        &expected_path,
+        &dir.path().join("expected-measured.json"),
+    );
+    assert!(
+        (actual["volume_mm3"].as_f64().unwrap() - expected["volume_mm3"].as_f64().unwrap()).abs()
+            < 1e-5,
+        "{actual} {expected}"
+    );
+    assert_eq!(actual["faces"], expected["faces"]);
+}
+
 /// Synthetic prisms on opposite sides of one sketch, kept as separate bodies. Their
 /// stored example B-rep is deliberately unchanged, as in `input_blend`: the input
 /// topology and SolidCraft's replay, never that final B-rep, select the blend edges.
@@ -14102,11 +14763,6 @@ fn multibody_blends_keep_unsupported_dimensions_refused() {
             json!({"kind": "variable", "points": [
             {"parameter": 0.0, "radius": 1.0}, {"parameter": 1.0, "radius": 2.0}]}),
             "proven chain direction",
-        ),
-        (
-            "fillet",
-            json!({"kind": "chordal", "chord_length": 1.0}),
-            "other than constant-radius",
         ),
         (
             "fillet",
@@ -15336,6 +15992,47 @@ fn solidcraft_blends_the_input_edge_and_matches_the_expected_body() {
     }
 }
 
+/// A chord-length fillet on the cube's square edge, replayed in SolidCraft, against a circular
+/// fillet made directly in SolidCraft with the radius that chord gives at a right angle, c/sqrt(2).
+#[test]
+fn solidcraft_rounds_a_chord_length_fillet_to_the_chord_s_radius() {
+    let Some(cli) = solidcraft() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let chord = 2.0_f64;
+    let radius = chord / std::f64::consts::SQRT_2;
+    let model = input_blend(
+        "fillet",
+        json!({"kind": "chordal", "chord_length": chord}),
+        false,
+    );
+    let (bytes, report) = written_with(&model, &replaying(&cli));
+    assert!(
+        !history_line(&report).starts_with("flattened"),
+        "{report:?}"
+    );
+    let actual_path = dir.path().join("actual.solidcraft");
+    std::fs::write(&actual_path, bytes).unwrap();
+    let actual = blend_measurement(&cli, &actual_path, &dir.path().join("actual.json"));
+    let script = json!([
+        {"command": "solid.box", "params": {"length": "10 mm", "width": "10 mm",
+            "height": "10 mm", "corner": [0, 0, 0], "body_name": "Reference"}},
+        {"command": "solid.fillet", "params": {"edges": [[0.0, 0.0, 5.0]], "body": "Reference",
+            "radius": format!("{radius} mm")}},
+    ]);
+    let expected_path = dir.path().join("expected-script.json");
+    std::fs::write(&expected_path, script.to_string()).unwrap();
+    let expected = blend_measurement(&cli, &expected_path, &dir.path().join("expected.json"));
+    let volume = actual["volume_mm3"].as_f64().unwrap();
+    let wanted = expected["volume_mm3"].as_f64().unwrap();
+    assert!(
+        (volume - wanted).abs() / wanted < dutchman_solidcraft::VOLUME_TOLERANCE,
+        "{actual} {expected}"
+    );
+    let analytic = 1000.0 - 10.0 * radius * radius * (1.0 - std::f64::consts::FRAC_PI_4);
+    assert!((volume - analytic).abs() < 0.05, "{actual}");
+    assert_eq!(actual["faces"].as_u64().unwrap(), 7);
+}
+
 /// Two bodies where the cube is, made by extruding its profile twice: SolidCraft's replay
 /// gives each the edge the blend's midpoint is on, so the blend is refused.
 #[test]
@@ -15425,6 +16122,42 @@ fn a_fillet_of_tangency_weight_one_maps_as_a_circular_fillet() {
             );
             assert!(!noted, "{report:?}");
         }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chord_length_fillet_maps_to_solidcraft_s_chord_style() {
+    let base = input_blend(
+        "fillet",
+        json!({"kind": "chordal", "chord_length": 2.0}),
+        false,
+    );
+    let square = fake_cli(&[("unit cube", prism_edges(&SQUARE, 0.0, 10.0))], 0);
+    let mut wire = serde_json::to_value(&base.ir).unwrap();
+    // A parallelogram keeps the selected vertical edge but makes its faces meet obliquely:
+    // the chord is still the width between the contact lines, so it maps the same way.
+    let entities = &mut wire["model"]["sketch_entities"];
+    entities[1]["geometry"]["end"]["u"] = json!(20.0);
+    entities[2]["geometry"]["start"]["u"] = json!(20.0);
+    entities[2]["geometry"]["end"]["u"] = json!(10.0);
+    entities[3]["geometry"]["start"]["u"] = json!(10.0);
+    wire["model"]["sketch_constraints"] = json!([]);
+    let oblique = Model {
+        ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+        ..base.clone()
+    };
+    let parallelogram = [[0.0, 0.0], [10.0, 0.0], [20.0, 10.0], [10.0, 10.0]];
+    let slanted = fake_cli(&[("unit cube", prism_edges(&parallelogram, 0.0, 10.0))], 0);
+    for (model, cli) in [(&base, &square), (&oblique, &slanted)] {
+        let (document, report) = convert(model, &replaying(&cli.path));
+        assert!(
+            !history_line(&report).starts_with("flattened"),
+            "{report:?}"
+        );
+        assert_eq!(document["features"][2]["type"], "fillet", "{report:?}");
+        assert_eq!(document["features"][2]["radius"], "2 mm");
+        assert_eq!(document["features"][2]["style"], json!({"type": "chord"}));
     }
 }
 
@@ -23302,4 +24035,304 @@ fn drafted_same_side_spans_keep_their_refusal_on_052() {
         .target_version(Some("0.52.0".parse().unwrap()));
     let (_, report) = convert(&model, &writer);
     assert!(history_line(&report).contains("draft on a symmetric or two-sided extrude"));
+}
+
+#[test]
+fn translated_whole_cylinder_faces_require_a_matching_replay_and_052() {
+    let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < "0.52.0".parse().unwrap()
+    {
+        return;
+    }
+    // Synthetic circular extrusion, with its wall recorded in the input topology.
+    // Final geometry verification is off: this test exercises the selection proof.
+    let model = face_move(
+        json!({"kind":"translate", "direction":{"x":1.0,"y":0.0,"z":0.0},"distance":1.0}),
+    );
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["model"]["sketch_entities"] = json!([circle(1, [0.0, 0.0], 3.0)]);
+    wire["model"]["sketches"][0]["profiles"] =
+        json!([[{"entity":"f3d:model:sketch-entity#1","reversed":false}]]);
+    let wall = "test:face:historical-face#target";
+    let mut rows: Vec<Value> = [0.0, 10.0]
+        .into_iter()
+        .enumerate()
+        .map(|(i, z)| {
+            json!({"edge":format!("ring{i}"),"faces":[wall],"supports":[],
+            "start":{"x":3.0,"y":0.0,"z":z},"end":{"x":3.0,"y":0.0,"z":z},
+            "interior":{"x":-3.0,"y":0.0,"z":z},"tangent":{"x":0.0,"y":1.0,"z":0.0}})
+        })
+        .collect();
+    rows.push(json!({"edge":"seam","faces":[wall],"supports":[],
+        "start":{"x":3.0,"y":0.0,"z":0.0},"end":{"x":3.0,"y":0.0,"z":10.0},
+        "interior":{"x":3.0,"y":0.0,"z":5.0},"tangent":{"x":0.0,"y":0.0,"z":1.0}}));
+    wire["model"]["feature_input_topologies"][0]["edges"] = json!(["ring0", "ring1", "seam"]);
+    wire["model"]["feature_input_topologies"][0]["faces"] = json!([wall]);
+    wire["model"]["feature_input_topologies"][0]["edge_geometry"] = json!(rows);
+    for (target, replay, mismatch, seam, expected) in [
+        ("0.52.0", true, false, true, true),
+        ("0.52.0", true, false, false, true),
+        ("0.52.0", false, false, false, false),
+        ("0.52.0", true, true, false, false),
+        ("0.51.2", true, false, false, false),
+    ] {
+        let mut input = wire.clone();
+        if !seam {
+            input["model"]["feature_input_topologies"][0]["edges"] = json!(["ring0", "ring1"]);
+            input["model"]["feature_input_topologies"][0]["edge_geometry"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|edge| edge["edge"] != "seam");
+        }
+        if mismatch {
+            for row in input["model"]["feature_input_topologies"][0]["edge_geometry"]
+                .as_array_mut()
+                .unwrap()
+            {
+                for key in ["start", "end", "interior"] {
+                    row[key]["x"] = json!(row[key]["x"].as_f64().unwrap() * 2.0);
+                }
+            }
+        }
+        let model = Model {
+            ir: cadmpeg_ir::CadIr::from_json(&input.to_string()).unwrap(),
+            ..model.clone()
+        };
+        let writer = SolidCraftWriter::new()
+            .target_version(Some(target.parse().unwrap()))
+            .verification(Verification::Off)
+            .replay(if replay {
+                Verification::With(cli.clone())
+            } else {
+                Verification::Off
+            });
+        let (document, report) = convert(&model, &writer);
+        assert_eq!(
+            document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["type"] == "transform_face"),
+            expected,
+            "target={target} replay={replay} mismatch={mismatch}: {report:?}"
+        );
+        if expected {
+            let (bytes, _) = written_with(&model, &writer);
+            let measured = volumes(&cli, &bytes);
+            assert_eq!(measured.len(), 1);
+            assert!(
+                (measured[0] - 90.0 * std::f64::consts::PI).abs() < 1e-5,
+                "{measured:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_complete_replay_difference_checks_checkpoints_before_discarding_the_prefix() {
+    let mut model = partial_history_model();
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let template = feature_row(&mut wire, "f3d:model:feature#4").clone();
+    let rows = wire["model"]["features"].as_array_mut().unwrap();
+    rows.retain(|row| row["id"] == "f3d:model:feature#1");
+    for n in 0..4 {
+        let mut row = template.clone();
+        row["id"] = json!(format!("f3d:model:feature#{}", 20 + n));
+        row["ordinal"] = json!(n + 1);
+        row["name"] = json!(format!("Checkpoint edit {}", n + 1));
+        row["source_properties"] = json!({
+            "body_centers": if n == 3 { "1:5,5,12" } else { "1:5,5,5" },
+            "body_centers_exact": "1"
+        });
+        rows.push(row);
+    }
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator {
+        different_history: true,
+        ..RecordedEvaluator::default()
+    }));
+    let (document, report) = convert(&model, &writer);
+    assert_eq!(
+        document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["type"] == "extrude")
+            .count(),
+        3,
+        "{report:?}"
+    );
+    assert!(
+        history_line(&report).contains("body differs from the source after this feature"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn sketch_only_without_timeline_keeps_sketches_and_parameters() {
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    model.ir.geometry = Default::default();
+    model.ir.model.features.clear();
+    // A construction plane can accompany the sketch without building a body.
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["model"]["features"] = json!([{
+        "id": "f3d:model:feature#99", "ordinal": 0, "name": "XY plane",
+        "definition": {"kind": "operation", "value": {"kind": "datum_principal_plane", "value": {"plane": "top"}}},
+        "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []
+    }]);
+    let with_plane = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    wire["model"]["features"][0]["definition"] = json!({"kind": "operation", "value": {"kind": "native", "value": {"kind": "Unmapped helper", "parameters": {}}}});
+    let with_native = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    for (ir, partial) in [
+        (model.ir.clone(), false),
+        (with_plane, false),
+        (with_native, true),
+    ] {
+        model.ir = ir;
+        let writer = SolidCraftWriter::new().verification(Verification::Off);
+        writer.convertible(&model).unwrap();
+        let (doc, report) = convert(&model, &writer);
+        assert_eq!(
+            report.outcome().unwrap().mode,
+            if partial {
+                Mode::PartialHistory
+            } else {
+                Mode::History
+            }
+        );
+        assert!(!doc["params"].as_array().unwrap().is_empty());
+        assert!(doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "sketch"));
+        assert!(!doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "import"));
+        if let Some(cli) = std::env::var_os(CLI_ENV) {
+            let writer = SolidCraftWriter::new().verification(Verification::With(cli.into()));
+            let (_, report) = convert(&model, &writer);
+            if partial {
+                assert!(matches!(report.outcome().unwrap().check, Check::Partial(_)));
+            } else {
+                assert_eq!(report.outcome().unwrap().check, Check::Verified);
+            }
+        }
+    }
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    model.ir.model.features.clear();
+    model.ir.model.sketches.clear();
+    model.ir.model.sketch_entities.clear();
+    model.ir.model.sketch_constraints.clear();
+    model.ir.model.parameters.clear();
+    assert!(writer.convertible(&model).is_err());
+    let error = writer
+        .write(&model, &mut Vec::new(), &mut Report::default())
+        .unwrap_err();
+    assert_eq!(error.kind(), "no_geometry");
+}
+
+#[test]
+fn sheet_extrudes_write_surface_features_only_for_new_targets() {
+    let model = changed_extrude(|d| d["solid"] = json!(false));
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (document, _) = convert(
+        &model,
+        &writer.target_version(Some("0.52.0".parse().unwrap())),
+    );
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "surface_extrude"));
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.18.2".parse().unwrap())),
+    );
+    assert!(history_line(&report).contains("sheet extrudes require SolidCraft 0.52"));
+}
+
+#[test]
+fn empty_sketch_placeholders_explain_the_missing_geometry() {
+    let model = cube_with_history(10.0, whole_sketch(), None);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["model"]["sketch_entities"] = json!([]);
+    wire["model"]["sketch_constraints"] = json!([]);
+    let model = Model {
+        ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+        ..model
+    };
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("Empty sketch placeholder")));
+    let row = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|row| row.kind == "sketch")
+        .unwrap();
+    assert!(row
+        .reason
+        .as_deref()
+        .unwrap()
+        .starts_with("Empty sketch placeholder:"));
+}
+
+#[test]
+fn solidcraft_replays_sheet_extrude_walls() {
+    let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::Auto)
+        < dutchman_solidcraft::SolidCraftVersion::V0_52_0
+    {
+        return;
+    }
+    let model = changed_extrude(|d| d["solid"] = json!(false));
+    let boxes = bounds(&cli, &written(&model).0);
+    assert_eq!(boxes.len(), 1);
+    for (actual, expected) in [
+        (boxes[0].0, [0.0, 0.0, 0.0]),
+        (boxes[0].1, [10.0, 10.0, 10.0]),
+    ] {
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert!((actual - expected).abs() < 1e-6, "{boxes:?}");
+        }
+    }
+}
+
+#[test]
+fn whole_sketch_sheet_extrudes_keep_open_curves() {
+    let model = changed_extrude(|d| d["solid"] = json!(false));
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["model"]["sketch_entities"] = json!([line(1, [0.0, 0.0], [10.0, 0.0])]);
+    wire["model"]["sketch_constraints"] = json!([]);
+    wire["model"]["sketches"][0]["profiles"] = json!([]);
+    let model = Model {
+        ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+        ..model
+    };
+    let (document, _) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.52.0".parse().unwrap())),
+    );
+    let surface = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["type"] == "surface_extrude")
+        .unwrap();
+    assert_eq!(surface["curves"].as_array().unwrap().len(), 1);
+    assert!(surface.get("profiles").is_none());
 }
