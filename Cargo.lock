@@ -859,6 +859,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadmpeg-codec-onshape"
+version = "0.6.12"
+source = "git+https://github.com/raykholo/cadmpeg?rev=afd8ff603617bf8ff18fb2a09446ec687ae5632c#afd8ff603617bf8ff18fb2a09446ec687ae5632c"
+dependencies = [
+ "base64 0.23.1",
+ "cadmpeg-container",
+ "cadmpeg-core",
+ "cadmpeg-ir",
+ "flate2",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "cadmpeg-codec-pvz"
 version = "0.6.12"
 source = "git+https://github.com/raykholo/cadmpeg?rev=afd8ff603617bf8ff18fb2a09446ec687ae5632c#afd8ff603617bf8ff18fb2a09446ec687ae5632c"
@@ -1031,6 +1046,7 @@ dependencies = [
  "cadmpeg-codec-iges",
  "cadmpeg-codec-inventor",
  "cadmpeg-codec-nx",
+ "cadmpeg-codec-onshape",
  "cadmpeg-codec-pvz",
  "cadmpeg-codec-rhino",
  "cadmpeg-codec-sat",
@@ -1758,13 +1774,11 @@ dependencies = [
 name = "dutchman-core"
 version = "0.4.0"
 dependencies = [
- "base64 0.23.1",
  "cadmpeg-codec-f3d",
  "cadmpeg-core",
  "cadmpeg-ir",
  "cadmpeg-registry",
  "dutchman-launcher",
- "flate2",
  "icu_normalizer",
  "roxmltree 0.21.2",
  "semver",

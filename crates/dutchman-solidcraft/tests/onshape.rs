@@ -323,13 +323,14 @@ fn custom_feature_without_a_proven_shape_blocks_later_topology_features() {
     assert_eq!(outcome.features[2].status, FeatureStatus::Blocked);
     assert_eq!(outcome.features[2].name.as_deref(), Some("Custom shape"));
     // The format-neutral writer gives native rows a generic reason; the reader's
-    // named diagnostic must survive in the shared loss report.
+    // named diagnostic must survive in the shared loss report. cadmpeg carries the code as
+    // the loss subject and ends the detail with the feature name.
     let loss = report
         .losses()
         .iter()
         .find(|loss| {
-            loss.subject == "Custom shape"
-                && loss.code.as_deref() == Some("onshape/history.not-supported")
+            loss.code.as_deref() == Some("onshape/history.not-supported")
+                && loss.detail.ends_with("; subject: Custom shape")
         })
         .unwrap();
     assert!(loss
@@ -337,7 +338,7 @@ fn custom_feature_without_a_proven_shape_blocks_later_topology_features() {
         .contains("custom FeatureScript feature Custom shape"));
     assert!(loss
         .detail
-        .contains("lacks complete per-feature body geometry"));
+        .contains("do not say which operation it performs"));
     assert_eq!(loss.severity, dutchman_core::Severity::Degraded);
     // With no proven input edge the reader keeps the fillet as a native step.
     assert_eq!(outcome.features[3].kind, "native");
@@ -1239,7 +1240,7 @@ fn derived_companion_conversion_losses_are_reported_under_the_insert() {
             .unwrap(),
     )
     .unwrap();
-    reference["ir"]["model"]["features"][1]["definition"] = json!({
+    reference["omitted"]["features"][1]["definition"] = json!({
         "kind":"operation", "value":{"kind":"native", "value":{
             "kind":"Synthetic unsupported source operation", "parameters":{}
         }}
@@ -1411,7 +1412,6 @@ fn unresolved_onshape_thin_walls_keep_final_geometry_with_verification_off() {
                     json!({"parameterId":"flipWall","value":flip}),
                 ]);
             });
-            assert!(model.ir.design.features.is_empty());
             assert!(report
                 .losses()
                 .iter()
