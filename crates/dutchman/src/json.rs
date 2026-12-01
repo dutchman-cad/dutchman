@@ -1565,7 +1565,7 @@ pub fn solidcraft_values(
         })
         .unwrap_or_default();
     json!({"target": target.minor(), "found": found,
-        "known_newest": dutchman_solidcraft::SolidCraftVersion::default().minor(),
+        "known_newest": format!("{}.{}", dutchman_solidcraft::NEWEST_SOLIDCRAFT[0], dutchman_solidcraft::NEWEST_SOLIDCRAFT[1]),
         "status": dutchman_solidcraft::solidcraft_status(target, found.as_deref())})
 }
 
@@ -1759,7 +1759,7 @@ mod tests {
     #[test]
     fn installed_version_notices_are_pure_and_non_blocking() {
         for (found, status, notice) in [
-            (Some("0.54.0"), "newer", Some("SolidCraft 0.54 is newer than this Dutchman knows. Designs are written for 0.53 and open fine in 0.54.")),
+            (Some("0.54.0"), "newer", Some("SolidCraft 0.54 is newer than this Dutchman knows. Designs are written for 0.52 and open fine in 0.54.")),
             (Some("0.17.9"), "too_old", Some("SolidCraft 0.17 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
             (Some("0.18.1"), "current", None),
             (Some("0.50.9"), "current", None),
@@ -1868,7 +1868,7 @@ mod tests {
             solidcraft_values(None, Some("0.26.0".into()))["target"],
             "0.26"
         );
-        assert_eq!(solidcraft_values(None, None)["target"], "0.53");
+        assert_eq!(solidcraft_values(None, None)["target"], "0.52");
         for to in [
             crate::OutputFormat::Freecad,
             crate::OutputFormat::Fcstd,

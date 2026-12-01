@@ -3059,7 +3059,9 @@ impl App {
                     .minor()
             ))
             .show_ui(ui, |ui| {
-                for (version, label) in [
+                let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+                let newest = dutchman_solidcraft::SolidCraftVersion::from_minor(major, minor);
+                let mut choices = vec![
                     (
                         self.detected_version,
                         format!("Automatic ({})", self.detected_version.minor()),
@@ -3067,15 +3069,19 @@ impl App {
                     (
                         dutchman_solidcraft::SolidCraftVersion::default(),
                         format!(
-                            "Newest known ({})",
+                            "Default ({})",
                             dutchman_solidcraft::SolidCraftVersion::default().minor()
                         ),
                     ),
-                    (
-                        dutchman_solidcraft::SolidCraftVersion::V0_25_1,
-                        "0.25 and newer".to_owned(),
-                    ),
-                ] {
+                ];
+                if newest != dutchman_solidcraft::SolidCraftVersion::default() {
+                    choices.push((newest, format!("Newest known ({})", newest.minor())));
+                }
+                choices.push((
+                    dutchman_solidcraft::SolidCraftVersion::V0_25_1,
+                    "0.25 and newer".to_owned(),
+                ));
+                for (version, label) in choices {
                     ui.selectable_value(&mut self.options.solidcraft_version, Some(version), label);
                 }
             });

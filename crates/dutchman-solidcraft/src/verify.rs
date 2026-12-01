@@ -416,6 +416,10 @@ pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 /// The newest minor known at build time. Patch releases need no constant update.
 pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 53];
 
+/// The minor targeted when no CLI or explicit target says otherwise. It trails the newest
+/// minor while that release's evaluation is too slow for routine verification.
+pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 52];
+
 /// The oldest SolidCraft release published in the 14 days before the tag, never below
 /// OLDEST_SOLIDCRAFT. Update alongside NEWEST_SOLIDCRAFT and the CI roundtrip pins at release time.
 pub const WINDOW_OLDEST: [u64; 3] = [0, 44, 0];
@@ -615,6 +619,11 @@ impl SolidCraftVersion {
     /// First release that stores a tapped hole's `thread_class`.
     pub const V0_43_0: Self = Self([0, 43, 0]);
 
+    /// The first release of a minor.
+    pub fn from_minor(major: u64, minor: u64) -> Self {
+        Self([major, minor, 0])
+    }
+
     /// The minor used in presentation; patch-sensitive writer gates keep the full version.
     pub fn minor(self) -> String {
         let Self([major, minor, _]) = self;
@@ -646,7 +655,7 @@ impl SolidCraftVersion {
 
 impl Default for SolidCraftVersion {
     fn default() -> Self {
-        let [major, minor] = NEWEST_SOLIDCRAFT;
+        let [major, minor] = DEFAULT_SOLIDCRAFT;
         Self([major, minor, 0])
     }
 }
@@ -4325,7 +4334,8 @@ mod cli_tests {
         assert!(OLDEST_SOLIDCRAFT <= WINDOW_OLDEST);
         assert!(SolidCraftVersion(WINDOW_OLDEST) <= SolidCraftVersion::default());
         assert!(SolidCraftVersion(OLDEST_SOLIDCRAFT) <= SolidCraftVersion::default());
-        let [major, minor] = NEWEST_SOLIDCRAFT;
+        assert!(DEFAULT_SOLIDCRAFT <= NEWEST_SOLIDCRAFT);
+        let [major, minor] = DEFAULT_SOLIDCRAFT;
         assert_eq!(
             SolidCraftVersion::default(),
             SolidCraftVersion([major, minor, 0])
