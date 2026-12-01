@@ -413,9 +413,9 @@ fn prove_picks(state: &Value, selected: &[Value], base: &Base) -> Result<Vec<Pic
             .filter(|(_, tip)| on_segment(point, tip.a, tip.b))
             .collect();
         let (index, (a, b), face, rise, outer, outward) =
-            match (base_matches.len(), tip_matches.len()) {
-                (1, 0) => {
-                    let (index, (a, b)) = base_matches[0];
+            match (base_matches.as_slice(), tip_matches.as_slice()) {
+                ([(index, (a, b))], []) => {
+                    let index = *index;
                     let face = i32::from(index >= base.perimeter);
                     let rise = if face == 1 {
                         base.growth
@@ -433,18 +433,15 @@ fn prove_picks(state: &Value, selected: &[Value], base: &Base) -> Result<Vec<Pic
                             z + base.thickness * gz,
                         ]
                     };
-                    (
-                        index,
-                        (*a, *b),
-                        face,
-                        rise,
-                        outer,
-                        base.outward[index % base.perimeter],
-                    )
+                    let outward = base
+                        .outward
+                        .get(index % base.perimeter.max(1))
+                        .copied()
+                        .ok_or_else(|| "its input edge has no outward direction".to_owned())?;
+                    (index, (*a, *b), face, rise, outer, outward)
                 }
-                (0, 1) => {
-                    let (ti, tip) = tip_matches[0];
-                    let index = base.edges.len() + ti;
+                ([], [(ti, tip)]) => {
+                    let index = base.edges.len() + *ti;
                     let outer = [
                         point[0] - base.thickness * tip.rise[0],
                         point[1] - base.thickness * tip.rise[1],
@@ -646,6 +643,9 @@ fn tip_edges(
             let Some(&(edge, (a, b))) = matches.first() else {
                 continue;
             };
+            let Some(&rise) = outward.get(edge % perimeter.max(1)) else {
+                continue;
+            };
             let parent_rise = if edge >= perimeter {
                 growth
             } else {
@@ -656,7 +656,7 @@ fn tip_edges(
             tips.push(Tip {
                 a: [a[0] + off[0], a[1] + off[1], a[2] + off[2]],
                 b: [b[0] + off[0], b[1] + off[1], b[2] + off[2]],
-                rise: outward[edge % perimeter],
+                rise,
             });
         }
     }
