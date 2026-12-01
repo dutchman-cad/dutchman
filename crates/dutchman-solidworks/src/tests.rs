@@ -11,7 +11,7 @@ use super::{generate, SolidWorksWriter};
 // the history is authored here to test macro text only.
 /// A synthetic part: a sketched circle extruded 5 mm, beside the unit cube's final shape.
 fn pad() -> Model {
-    let mut wire = serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
     let arena = &mut wire["model"];
     arena["sketches"] = json!([{
         "id": "synthetic:test:sketch#1",
@@ -33,7 +33,7 @@ fn pad() -> Model {
 
 fn model(wire: &Value) -> Model {
     Model {
-        ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
         fidelity: None,
         name: "Synthetic".to_owned(),
         source_file: None,
@@ -151,11 +151,11 @@ fn synthetic_histories_match_macro_goldens() {
 
 #[test]
 fn unmapped_history_two_bodies_and_assemblies_are_refused() {
-    let mut wire = serde_json::to_value(pad().ir).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&pad().ir).unwrap();
     wire["model"]["features"][1]["definition"] = json!({"kind": "operation", "value": {"kind": "native", "value": {"kind": "Synthetic unsupported feature", "parameters": {}}}});
     refusal(&model(&wire));
 
-    let mut wire = serde_json::to_value(pad().ir).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&pad().ir).unwrap();
     let mut second = wire["geometry"]["bodies"][0].clone();
     second["id"] = json!("synthetic:test:body#2");
     wire["geometry"]["bodies"]
