@@ -51,6 +51,8 @@ texts! {
     UpdatesPromptElectronicsName => "updates.prompt_electronics_name",
     UpdatesPromptFusionName => "updates.prompt_fusion_name",
     UpdatesFusionNote => "updates.fusion_note",
+    UpdatesLifeboatInstalled => "updates.lifeboat_installed",
+    UpdatesLifeboatUnknown => "updates.lifeboat_unknown",
     UpdatesPromptSolidCraftName => "updates.prompt_solidcraft_name",
     UpdatesSettingsAppName => "updates.settings_app_name",
     UpdatesSettingsElectronicsName => "updates.settings_electronics_name",

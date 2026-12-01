@@ -194,19 +194,12 @@ impl Scheduler {
         working.generation = *generation;
         self.staged(working);
     }
-    fn staged(&mut self, mut working: Snapshot) {
+    fn staged(&mut self, working: Snapshot) {
         if self
             .active
             .as_ref()
             .is_some_and(|(_, _, _, pending)| pending.is_empty())
         {
-            if let Some(policy) = working.silent.get("policy") {
-                if let Some(offer) = working.offers.remove("fusion") {
-                    if let Some(offer) = super::sources::fusion::apply_policy(offer, policy) {
-                        working.offers.insert("fusion".into(), offer);
-                    }
-                }
-            }
             self.due.append(&mut self.pending_due);
             if let Ok(mut cache) = self.context.cache.lock() {
                 cache.generation = self.generation.saturating_add(1);

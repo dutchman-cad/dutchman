@@ -248,8 +248,8 @@ impl Prompt {
     }
 }
 
-/// The smaller grey note under a row's name, for the one row that needs it (the Fusion and
-/// Onshape exporter, "CAD Lifeboat").
+/// The smaller grey note under a row's name, for the one row that needs it (the CAD Lifeboat app,
+/// "Fusion and Onshape export").
 pub(super) fn note_label(ui: &mut egui::Ui, id: &str, locale: Locale, indent: f32) {
     let note = note_text(id, locale);
     if note.is_empty() {
@@ -263,7 +263,7 @@ pub(super) fn note_label(ui: &mut egui::Ui, id: &str, locale: Locale, indent: f3
 
 /// The note's text; empty for every row but the exporter's.
 pub(super) fn note_text(id: &str, locale: Locale) -> &str {
-    if id == "fusion" {
+    if id == "lifeboat" {
         i18n::text(locale, Text::UpdatesFusionNote)
     } else {
         ""
@@ -357,15 +357,15 @@ pub(crate) fn name(id: &str, locale: Locale, place: NamePlace) -> &str {
     let text = match (place, id) {
         (NamePlace::Prompt, "app") => Text::UpdatesPromptAppName,
         (NamePlace::Prompt, "electronics") => Text::UpdatesPromptElectronicsName,
-        (NamePlace::Prompt, "fusion") => Text::UpdatesPromptFusionName,
+        (NamePlace::Prompt, "lifeboat") => Text::UpdatesPromptFusionName,
         (NamePlace::Prompt, "solidcraft") => Text::UpdatesPromptSolidCraftName,
         (NamePlace::Settings, "app") => Text::UpdatesSettingsAppName,
         (NamePlace::Settings, "electronics") => Text::UpdatesSettingsElectronicsName,
-        (NamePlace::Settings, "fusion") => Text::UpdatesSettingsFusionName,
+        (NamePlace::Settings, "lifeboat") => Text::UpdatesSettingsFusionName,
         (NamePlace::Settings, "solidcraft") => Text::UpdatesSettingsSolidCraftName,
         (NamePlace::Progress, "app") => Text::UpdatesProgressAppName,
         (NamePlace::Progress, "electronics") => Text::UpdatesProgressElectronicsName,
-        (NamePlace::Progress, "fusion") => Text::UpdatesProgressFusionName,
+        (NamePlace::Progress, "lifeboat") => Text::UpdatesProgressFusionName,
         (NamePlace::Progress, "solidcraft") => Text::UpdatesProgressSolidCraftName,
         (_, other) => return other,
     };
@@ -411,10 +411,10 @@ mod tests {
     }
 
     #[test]
-    fn exporter_row_is_cad_lifeboat_with_its_note_in_both_places() {
+    fn lifeboat_app_row_is_cad_lifeboat_with_its_note_in_both_places() {
         use egui_kittest::kittest::Queryable;
         for locale in [Locale::En, Locale::De] {
-            let snapshot = snapshot(&["app", "electronics", "fusion"]);
+            let snapshot = snapshot(&["app", "electronics", "lifeboat"]);
             let prefs = Preferences::default();
             let mut prompt = Prompt::default();
             prompt.refresh(&snapshot, &prefs, 0, false);
@@ -449,10 +449,14 @@ mod tests {
     }
 
     #[test]
-    fn both_views_use_the_same_platform_sources() {
-        for fusion in [false, true] {
-            let mut snapshot = snapshot(&["app", "electronics", "fusion"]);
-            snapshot.fusion_supported = Some(fusion);
+    fn the_lifeboat_row_is_in_both_views_only_where_the_app_is_installed() {
+        for installed in [false, true] {
+            let ids: &[&str] = if installed {
+                &["app", "electronics", "lifeboat"]
+            } else {
+                &["app", "electronics"]
+            };
+            let snapshot = snapshot(ids);
             let prefs = Preferences::default();
             let mut prompt = Prompt::default();
             prompt.refresh(&snapshot, &prefs, 0, false);
@@ -462,14 +466,14 @@ mod tests {
                     super::super::settings::show(ui, &snapshot, &prefs, true, false, Locale::En);
                 });
             h.run_steps(3);
-            for id in ["app", "electronics", "fusion"] {
+            for id in ["app", "electronics", "lifeboat"] {
                 let in_settings = h
                     .query_by_label(name(id, Locale::En, NamePlace::Settings))
                     .is_some();
                 assert_eq!(
                     in_settings,
                     prompt.offers.contains_key(id),
-                    "{id}, fusion={fusion}"
+                    "{id}, installed={installed}"
                 );
             }
         }
@@ -479,7 +483,7 @@ mod tests {
     fn restart_line_tracks_the_dutchman_checkbox_live() {
         let mut prompt = Prompt::default();
         prompt.refresh(
-            &snapshot(&["app", "electronics", "fusion"]),
+            &snapshot(&["app", "electronics", "lifeboat"]),
             &Preferences::default(),
             0,
             false,
@@ -506,7 +510,7 @@ mod tests {
 Each source keeps its own version and release notes. Nothing installs until you press Update.";
 
     fn long_snapshot() -> Snapshot {
-        let mut snapshot = snapshot(&["app", "electronics", "fusion"]);
+        let mut snapshot = snapshot(&["app", "electronics", "lifeboat"]);
         for offer in snapshot.offers.values_mut() {
             offer.summary = format!("{LONG}\n\nFull notes follow here.");
         }
@@ -588,7 +592,6 @@ Each source keeps its own version and release notes. Nothing installs until you 
 
     fn snapshot(ids: &[&str]) -> Snapshot {
         Snapshot {
-            fusion_supported: Some(true),
             offers: ids
                 .iter()
                 .map(|id| {
@@ -610,7 +613,7 @@ Each source keeps its own version and release notes. Nothing installs until you 
 
     #[test]
     fn one_and_many_defer_until_idle_and_recheck_on_click() {
-        for ids in [vec!["app"], vec!["app", "electronics", "fusion"]] {
+        for ids in [vec!["app"], vec!["app", "electronics", "lifeboat"]] {
             let mut prompt = Prompt::default();
             let mut prefs = Preferences::default();
             let snapshot = snapshot(&ids);
@@ -690,8 +693,11 @@ mod screenshots {
                 for view in ["three", "one", "settings"] {
                     let mut snapshot = Snapshot {
                         generation: 1,
-                        fusion_supported: Some(true),
-                        installed: [("solidcraft".into(), "0.52.0".into())].into(),
+                        installed: [
+                            ("solidcraft".into(), "0.52.0".into()),
+                            ("lifeboat".into(), "0.1.0".into()),
+                        ]
+                        .into(),
                         ..Snapshot::default()
                     };
                     if view != "one" {
@@ -701,18 +707,18 @@ mod screenshots {
                     for id in if view == "one" {
                         vec!["app"]
                     } else {
-                        vec!["app", "electronics", "fusion"]
+                        vec!["app", "electronics", "lifeboat"]
                     } {
                         snapshot.offers.insert(
                             id.into(),
                             Offer {
                                 item: id.into(),
-                                installed: match id { "app" => "0.4.0", "electronics" => "0.1.3", _ => "0.4.3" }.into(),
-                                version: match id { "app" => "0.5.0", "electronics" => "0.1.4", _ => "0.4.4" }.into(),
+                                installed: match id { "app" => "0.4.0", "electronics" => "0.1.3", _ => "0.1.0" }.into(),
+                                version: match id { "app" => "0.5.0", "electronics" => "0.1.4", _ => "0.2.0" }.into(),
                                 summary: match id {
                                     "app" => "Choose and install desktop updates together in one window.",
                                     "electronics" => "Keep component names and board placements when exporting assemblies. Circuit boards now keep their models in the finished design. Nothing changes for designs without boards.",
-                                    _ => "Resume interrupted exports without repeating completed designs.",
+                                    _ => "The CAD Lifeboat app now shows one progress list for Fusion and Onshape exports. It keeps finished designs when you close its window.",
                                 }.into(),
                                 action: Action::Releases("https://example.test/releases".into()),
                             },

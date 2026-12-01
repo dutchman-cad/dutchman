@@ -148,12 +148,6 @@ fn disabled_pass_and_platforms() {
     s.tick(true, true);
     assert_eq!(s.snapshot.generation, 0);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert!(!fusion::Fusion {
-        installed: "0.4.1".into(),
-        known_bad: vec![],
-        os: "linux".into()
-    }
-    .applicable());
     assert_eq!(policy::Policy.cadence(), 86400);
     let Checked::Offer(o) = solidcraft::SolidCraft {
         installed: Some([0, 18]),
@@ -366,41 +360,6 @@ fn superseded_generation_cannot_replace_endpoint_cache() {
     c.transport = Arc::new(Supersede(c.cache.clone()));
     assert!(c.fetch("app", "one", |_| Ok(())).is_err());
     assert!(c.cache.lock().unwrap().get("app", "one").is_none());
-}
-
-#[test]
-fn concurrent_policy_blocks_exporter_before_snapshot_publication() {
-    struct Daily;
-    impl Source for Daily {
-        fn id(&self) -> &'static str {
-            "policy"
-        }
-        fn check(&self, _: &Context) -> Result<Checked, String> {
-            Ok(Checked::Silent(
-                br#"{"fusion_exporter_known_bad":["2.0.0"]}"#.to_vec(),
-            ))
-        }
-    }
-    let mut s = Scheduler::new(
-        context(),
-        vec![
-            Arc::new(Fake("fusion", false)),
-            Arc::new(Daily),
-            Arc::new(Fake("healthy", false)),
-        ],
-        Preferences::default(),
-        std::time::Duration::from_secs(1),
-    );
-    s.tick(true, true);
-    for _ in 0..1000 {
-        if s.snapshot.generation > 0 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        s.tick(false, true);
-    }
-    assert!(!s.snapshot.offers.contains_key("fusion"));
-    assert!(s.snapshot.offers.contains_key("healthy"));
 }
 
 #[test]

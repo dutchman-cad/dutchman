@@ -563,7 +563,7 @@ Which SolidCraft a design is written for, and how Dutchman finds the installed o
 [SolidCraft versions](command-line.md#solidcraft-versions).
 
 The desktop app uses one combined update check and prompt for Dutchman, the Electronics
-module and the Fusion exporter. Electronics updates are checked automatically under the same
+module and the CAD Lifeboat app. Electronics updates are checked automatically under the same
 automatic-update switch. See [Desktop updates](desktop.md#updates).
 
 ## Where next

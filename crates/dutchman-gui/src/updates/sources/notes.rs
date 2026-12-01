@@ -109,7 +109,7 @@ mod tests {
                 serde_json::json!({"name":"dutchman-electronics","version":"0.1.4","notes":null,"body":13,"interface":dutchman_core::module::INTERFACE,
                     "assets":{target:{"file":format!("dutchman-electronics-0.1.4-{target}.{extension}"),"sha256":"a".repeat(64)}}})
             } else {
-                serde_json::json!({"version":"0.1.4","protocol":1,"notes":null,"body":13,"zip_url":"https://github.com/cad-lifeboat/fusion-bulk-export/releases/download/v0.1.4/export.zip","sha256":"b".repeat(64)})
+                panic!("unexpected request {endpoint}");
             };
             Ok(Response::Body {
                 bytes: serde_json::to_vec(&value).unwrap(),
@@ -118,10 +118,10 @@ mod tests {
         }
     }
     #[test]
-    fn module_and_exporter_offers_show_their_release_notes() {
+    fn module_offers_show_their_release_notes() {
         use crate::updates::{
             source::{Checked, Source},
-            sources::{electronics::Electronics, fusion::Fusion},
+            sources::electronics::Electronics,
         };
         let context = Context {
             clock: Arc::new(SystemClock),
@@ -129,11 +129,7 @@ mod tests {
             cache: Arc::new(Mutex::new(Cache::default())),
             generation: None,
         };
-        let mut sources: Vec<Box<dyn Source>> = vec![Box::new(Fusion {
-            installed: "0.1.3".into(),
-            known_bad: vec![],
-            os: "windows".into(),
-        })];
+        let mut sources: Vec<Box<dyn Source>> = vec![];
         if crate::module_update::platform().is_some() {
             sources.push(Box::new(Electronics {
                 installed: "0.1.3".into(),

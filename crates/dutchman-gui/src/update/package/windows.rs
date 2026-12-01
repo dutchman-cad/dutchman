@@ -35,6 +35,7 @@ fn allowed_url(url: &str) -> bool {
         return true;
     }
     url.starts_with("https://github.com/dutchman-cad/dutchman-electronics/releases/")
+        || url.starts_with(crate::updates::sources::lifeboat::DOWNLOADS)
         || url.starts_with(&format!("{RELEASES}/download/"))
         || [
             "release-assets.githubusercontent.com",

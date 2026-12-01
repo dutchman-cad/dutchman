@@ -25,8 +25,6 @@ pub struct Offer {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
-    /// Native platform unless a synthetic preview explicitly selects another platform.
-    pub fusion_supported: Option<bool>,
     pub installed: BTreeMap<String, String>,
     pub electronics: Option<crate::module_update::Installed>,
     pub module_updated: Option<String>,
@@ -37,10 +35,8 @@ pub struct Snapshot {
 }
 impl Snapshot {
     pub fn applicable(&self, id: &str) -> bool {
-        id != "fusion"
-            || self
-                .fusion_supported
-                .unwrap_or(cfg!(any(target_os = "windows", target_os = "macos")))
+        // The CAD Lifeboat app has a row only where it is installed.
+        id != "lifeboat" || self.installed.contains_key(id) || self.offers.contains_key(id)
     }
     pub fn installed(&self, id: &str) -> &str {
         self.offers

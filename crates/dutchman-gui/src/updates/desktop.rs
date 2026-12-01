@@ -39,28 +39,13 @@ impl Source for InstalledElectronics {
         Ok(Checked::Electronics { installed, offer })
     }
 }
-struct InstalledFusion;
-impl Source for InstalledFusion {
+struct InstalledLifeboat;
+impl Source for InstalledLifeboat {
     fn id(&self) -> &'static str {
-        "fusion"
-    }
-    fn applicable(&self) -> bool {
-        cfg!(any(target_os = "windows", target_os = "macos"))
+        "lifeboat"
     }
     fn check(&self, context: &Context) -> Result<Checked, String> {
-        let installed = crate::fusion_export::install::addins_dir()
-            .and_then(|p| crate::fusion_export::install::installed_version(&p))
-            .unwrap_or_default();
-        let result = fusion::Fusion {
-            installed: installed.clone(),
-            known_bad: vec![],
-            os: std::env::consts::OS.into(),
-        }
-        .check(context)?;
-        Ok(match result {
-            Checked::Current => Checked::CurrentVersion(installed),
-            other => other,
-        })
+        lifeboat::Lifeboat::detect().check(context)
     }
 }
 
@@ -101,7 +86,7 @@ impl Desktop {
         let sources: Vec<Arc<dyn Source>> = vec![
             Arc::new(InstalledApp),
             Arc::new(InstalledElectronics),
-            Arc::new(InstalledFusion),
+            Arc::new(InstalledLifeboat),
             Arc::new(policy::Policy),
             Arc::new(solidcraft::SolidCraft { installed: None }),
         ];
@@ -318,17 +303,7 @@ fn install(offer: &Offer) -> Result<(), String> {
     if offer.item == "electronics" {
         return crate::module_update::install_offer(offer);
     }
-    let Action::Install { url, sha256 } = &offer.action else {
-        return Ok(());
-    };
-    let mut options =
-        crate::fusion_export::install::Options::pinned().map_err(|e| e.to_string())?;
-    options.version = offer.version.clone();
-    options.zip_url = url.clone();
-    options.sha256 = sha256.clone();
-    crate::fusion_export::install::install(&options, &fusion_busy, &mut |_| {})
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    super::lifeboat_install::install(offer)
 }
 pub(crate) fn fusion_busy() -> bool {
     use crate::fusion_export::{

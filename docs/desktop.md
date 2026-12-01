@@ -450,10 +450,11 @@ copy of your designs somewhere else, just in case." **More** opens this section.
 ## Updates
 
 Release builds run one combined update check at startup and hourly. One **Updates available**
-window lists Dutchman, the Electronics module, the Fusion exporter (Windows and macOS), and
-newer supported SolidCraft releases. Each row shows installed and available versions and a
-short release summary. All items start checked. **Update selected** installs modules and the
-exporter first, then opens Dutchman's package confirmation; the restart happens at the end.
+window lists Dutchman, the Electronics module, the CAD Lifeboat app (when it is installed),
+and newer supported SolidCraft releases. Each row shows installed and available versions and a
+short release summary. All items start checked. **Update selected** installs the module and
+the CAD Lifeboat app first, then opens Dutchman's package confirmation; the restart happens
+at the end.
 SolidCraft opens its releases page. Offers wait until conversions, diagnosis and Fusion exports
 finish. While installation runs, new conversions and exports wait. **Remind me later** waits three days; **Skip these versions** remembers each item and
 version separately. A newer version is eligible again.
@@ -464,9 +465,19 @@ setting a reminder. The offers remain available in Settings.
 **Settings > Updates** shows the same results, skipped versions and errors. **Check now**
 requests a combined pass. A source that cannot be reached does not hide other updates.
 
-Fusion exporter updates must support Dutchman's exporter protocol. Dutchman's daily policy
-can exclude releases with known problems; the built-in compatible exporter remains the
-fallback when a suitable newer release is unavailable.
+The **CAD Lifeboat** row (with the grey note "Fusion and Onshape export") is the CAD Lifeboat
+app, not its Fusion add-in: the app installs and updates the add-in itself, so Dutchman never
+updates the add-in from this window. The row appears only where the app is installed, and its
+version and release notes come from the app's own GitHub releases. Dutchman finds the
+installed version in the app's record on each system: the uninstall entry on Windows, the
+app's `Info.plist` on macOS, the package list for the `.deb` on Linux, or, for an AppImage, the
+version in its file name (in `~/Applications`, `~/.local/bin`, `~/AppImages` or `~/Downloads`).
+If the app is installed but records no readable version, the row says "Installed" and offers
+nothing, because there is nothing to compare. **Update** downloads the installer for how the
+app was installed (`.msi` or `-setup.exe` on Windows, `.dmg` on macOS, `.deb` or `.AppImage`
+on Linux), checks it against the release's `SHA256SUMS`, and runs it: the Windows installers
+run on their own, the AppImage is replaced beside the old file, and the macOS disk image and
+the Linux package open in Finder or your software installer for you to finish.
 
 Homebrew and Scoop installations offer **Update with Homebrew** or **Update with Scoop**.
 Homebrew runs `brew update` followed by `brew upgrade --cask dutchman-cad/tap/dutchman-convert`
@@ -549,21 +560,23 @@ never check; only release-workflow builds enable this feature.
 
 ### Electronics module updates
 
-Settings separates **Updates** from **Header buttons**. Each source has the same row:
-one line with its bold name, installed → available versions, a short release summary and
-its own **Update** and **Skip** buttons, or its installed version and **Up to date**. The
-update window also keeps each checkbox, name, versions and summary on one line. Summaries
-use the first line of release notes, ellipsized to fit with the full text on hover; a generic
-message appears only when notes are absent. Rows wrap only when the panel is too narrow.
+Settings separates **Updates** from **Header buttons**. Each source has the same row: its
+bold name and installed → available versions on the left, the release summary in the middle,
+and its own **Update** and **Skip** buttons on the right, or its installed version and
+**Up to date**. The update window keeps each checkbox level with the first line of the summary.
+A summary is the release notes' first sentence, or their whole first paragraph when that is
+short; it is always shown in full over as many lines as it needs, never cut or ellipsized, and
+the complete notes are on hover. A generic message appears only when notes are absent. Rows
+stack their buttons only when the panel is too narrow.
 The automatic-check checkbox shares a row with **Check now**, and **Show buttons:** groups
 the **Donate** and **Discord** checkboxes on one row. The Electronics installed
 version's tooltip names its origin (included or your modules folder). The Settings
-availability dot follows the shared module offer. Fusion exporter updates appear in both
-Settings and the update window on Windows and macOS; neither lists them on Linux.
+availability dot follows the shared module offer. The CAD Lifeboat app appears in both
+Settings and the update window on every system where it is installed.
 
 The update window's title-bar × and Escape close it without choosing an action. Its restart
 line appears only while Dutchman itself is selected: “Dutchman restarts at the end to finish
-its own update.” Module-only and exporter-only selections do not show that line.
+its own update.” Module-only and CAD Lifeboat-only selections do not show that line.
 
 The Electronics module is checked automatically under the same **Check for updates
 automatically** switch as Dutchman. Module replacements go to your modules folder, preserving
@@ -636,11 +649,11 @@ failures retry later without offering a feed-only app update.
 The same pass checks these release manifests where their items apply:
 
 - Electronics module: `https://github.com/dutchman-cad/dutchman-electronics/releases/latest/download/release.json`
-- Fusion exporter (Windows/macOS): `https://github.com/cad-lifeboat/fusion-bulk-export/releases/latest/download/FusionBulkExport-release.json`
+- CAD Lifeboat app (where installed): `https://api.github.com/repos/cad-lifeboat/lifeboat/releases/latest`, and the release's `SHA256SUMS`
 
 It also refreshes `https://dutchmancad.xyz/report-policy.json` when the daily refresh is due.
-These endpoints have separate conditional caches too. Selecting a module or exporter update
-additionally downloads its verified versioned release archive. SolidCraft comparison uses
+These endpoints have separate conditional caches too. Selecting a module or CAD Lifeboat update
+additionally downloads its verified release file. SolidCraft comparison uses
 the locally detected version and Dutchman's built-in supported version; its item opens the
 public releases page instead of installing anything.
 

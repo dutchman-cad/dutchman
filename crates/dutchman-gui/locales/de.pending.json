@@ -194,6 +194,8 @@
   "updates.prompt_electronics_name": "Electronics module",
   "updates.prompt_fusion_name": "CAD Lifeboat",
   "updates.fusion_note": "Fusion and Onshape export",
+  "updates.lifeboat_installed": "Installed",
+  "updates.lifeboat_unknown": "CAD Lifeboat does not record its version, so Dutchman cannot tell whether a newer one exists.",
   "updates.prompt_solidcraft_name": "SolidCraft",
   "updates.settings_app_name": "Dutchman",
   "updates.settings_electronics_name": "Electronics module",

@@ -40,4 +40,5 @@ crates/dutchman-gui/src/sync_helper/engine.rs	2	atomic failure reports and clean
 crates/dutchman-gui/src/updates/cache.rs	1	the combined update cache Dutchman owns (validated feed bodies and ETags), written atomically
 crates/dutchman-gui/src/sync_helper/instance.rs	5	the helper single-instance lock file Dutchman owns
 crates/dutchman-gui/src/updates/desktop.rs	3	saves the combined update preferences and cache Dutchman owns (skips, reminders, feed cache) through the scheduler, written atomically
+crates/dutchman-gui/src/updates/lifeboat_install.rs	4	the CAD Lifeboat installer download in Dutchman's own scratch folder, and the app's AppImage replaced beside the old one the user installed
 crates/dutchman-telemetry/src/lib.rs	2	the telemetry.json Dutchman owns in its per-user config folder (consent, install id, pending counts), written atomically under a lock

@@ -29,7 +29,7 @@ pub(crate) fn show(
     locale: Locale,
 ) -> Option<Action> {
     let mut action = None;
-    let ids: Vec<&str> = ["app", "electronics", "fusion", "solidcraft"]
+    let ids: Vec<&str> = ["app", "electronics", "lifeboat", "solidcraft"]
         .into_iter()
         .filter(|id| snapshot.applicable(id))
         .collect();
@@ -42,6 +42,9 @@ pub(crate) fn show(
                 ("version", &offer.version),
             ],
         ),
+        None if id == "lifeboat" && snapshot.installed(id) == "—" => {
+            i18n::text(locale, Text::UpdatesLifeboatInstalled).to_owned()
+        }
         None => snapshot.installed(id).to_owned(),
     };
     let update = i18n::text(locale, Text::UpdatesRowUpdate);
@@ -129,6 +132,8 @@ pub(crate) fn show(
                                 summary
                             };
                             super::prompt::summary_label(ui, &summary, notes);
+                        } else if id == "lifeboat" && snapshot.installed(id) == "—" {
+                            ui.label(i18n::text(locale, Text::UpdatesLifeboatUnknown));
                         } else if snapshot.generation > 0 && (id != "app" || allowed) {
                             ui.label(i18n::text(locale, Text::UpdatesCurrent));
                         } else {
@@ -216,8 +221,7 @@ mod tests {
     fn snapshot() -> Snapshot {
         Snapshot {
             generation: 1,
-            fusion_supported: Some(true),
-            offers: ["app", "electronics", "fusion"]
+            offers: ["app", "electronics", "lifeboat"]
                 .into_iter()
                 .map(|id| {
                     (
@@ -232,7 +236,28 @@ mod tests {
                     )
                 })
                 .collect(),
+            installed: [("lifeboat".to_owned(), "0.1.3".to_owned())].into(),
             ..Default::default()
+        }
+    }
+    #[test]
+    fn an_installed_lifeboat_without_a_readable_version_is_listed_as_installed_only() {
+        for locale in [Locale::En, Locale::De] {
+            let snapshot = Snapshot {
+                generation: 1,
+                installed: [("lifeboat".to_owned(), String::new())].into(),
+                ..Default::default()
+            };
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(800.0, 800.0))
+                .build_ui(move |ui| {
+                    show(ui, &snapshot, &Preferences::default(), true, false, locale);
+                });
+            h.run_steps(3);
+            h.get_by_label("CAD Lifeboat");
+            h.get_by_label("Installed");
+            h.get_by_label_contains("does not record its version");
+            assert_eq!(h.query_all_by_label_contains("Update ").count(), 0);
         }
     }
     #[test]
@@ -263,7 +288,7 @@ mod tests {
                 .count(),
             3
         );
-        for (index, id) in ["app", "electronics", "fusion"].into_iter().enumerate() {
+        for (index, id) in ["app", "electronics", "lifeboat"].into_iter().enumerate() {
             let y = h
                 .get_by_label(name(id, Locale::En, NamePlace::Settings))
                 .rect()
@@ -299,7 +324,7 @@ mod tests {
         for (id, source) in [
             ("app", "Dutchman"),
             ("electronics", "Electronics module"),
-            ("fusion", "CAD Lifeboat"),
+            ("lifeboat", "CAD Lifeboat"),
         ] {
             let y = h
                 .get_by_label(name(id, Locale::En, NamePlace::Settings))
@@ -325,7 +350,7 @@ mod tests {
             .unwrap()
             .click_accesskit();
         h.run_steps(3);
-        assert_eq!(h.state().1, Some(Action::Update("fusion".into())));
+        assert_eq!(h.state().1, Some(Action::Update("lifeboat".into())));
         h.query_all_by_label_contains("Skip ")
             .nth(1)
             .unwrap()
@@ -343,7 +368,7 @@ mod tests {
         use egui_kittest::kittest::NodeT;
         let snapshot = snapshot();
         let mut prefs = Preferences::default();
-        prefs.skip("fusion", "0.1.4");
+        prefs.skip("lifeboat", "0.1.4");
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(800.0, 800.0))
             .build_ui(move |ui| {
