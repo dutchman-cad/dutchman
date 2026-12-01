@@ -918,6 +918,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadmpeg-codec-solidedge"
+version = "0.6.12"
+source = "git+https://github.com/raykholo/cadmpeg?rev=afd8ff603617bf8ff18fb2a09446ec687ae5632c#afd8ff603617bf8ff18fb2a09446ec687ae5632c"
+dependencies = [
+ "cadmpeg-container",
+ "cadmpeg-core",
+ "cadmpeg-ir",
+ "cadmpeg-parasolid",
+]
+
+[[package]]
 name = "cadmpeg-codec-step"
 version = "0.6.12"
 source = "git+https://github.com/raykholo/cadmpeg?rev=afd8ff603617bf8ff18fb2a09446ec687ae5632c#afd8ff603617bf8ff18fb2a09446ec687ae5632c"
@@ -1035,6 +1046,7 @@ dependencies = [
  "cadmpeg-codec-rhino",
  "cadmpeg-codec-sat",
  "cadmpeg-codec-sldprt",
+ "cadmpeg-codec-solidedge",
  "cadmpeg-codec-step",
  "cadmpeg-container",
  "cadmpeg-core",
