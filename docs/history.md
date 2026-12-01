@@ -43,7 +43,9 @@ history, with no flattened-history warning.
   - move face, as SolidCraft's offset face: planar faces cadmpeg resolves in the feature's own
     input topology and moves along their normal, each written as a point inside the face with
     the signed distance. For SolidCraft 0.45 or newer, the selection also names the unique
-    earlier body in the part’s history. Ambiguous body ownership is refused. Circular trims
+    earlier body in the part’s history. When the input state holds several bodies, the body that
+    owns every selected face is the one moved; faces of two bodies, or faces with no recorded
+    owner, are refused. Circular trims
     use interior candidates with clearance from both outer boundaries and holes, accounting
     for the exact curves beyond their sampled chords. Older targets keep the previous
     point-only representation. SolidCraft 0.52 or newer also supports translation and rotation
@@ -621,6 +623,11 @@ this fallback: replacing them would discard earlier body history. No geometry is
 reconstructed from an unavailable sketch. The feature is `mapped`, written as an Import, and
 `history/body-fallback-imported` reports the lost recipe as Degraded. Later features
 and verification use the imported body as usual.
+
+A sketch whose plane or 3D curves the source does not state (a Fusion sketch on a non-planar
+face can read this way) is left out with the Degraded loss `history/sketch-unresolved` instead
+of stopping the history. Later features that name the sketch's curves directly still map with
+them; one that needs curves the source does not give stops with its own reason.
 
 When no final source shape is available, conversion keeps the editable history before the
 failed feature, leaves out its dependent suffix, and checks the remaining design again.

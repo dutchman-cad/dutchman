@@ -8,42 +8,25 @@ use eframe::egui::{self, Align, CornerRadius, Frame, Layout, Margin, RichText, S
 
 use crate::theme::{self, Palette};
 
-/// The panel's heading: the question every result leaves open.
+// The panel's own text is in the translation catalogs under `report_panel.*`. The constants
+// below keep the English of the strings that tests outside the crate look for.
+
+/// The panel's heading, in English: `report_panel.question` in the catalogs. The "Report a
+/// problem" link's hover still shows it in English. Tests outside the crate look for it.
 pub const QUESTION: &str = "Is there a problem? Is something missing?";
-/// Under the heading before any file has been converted.
-pub const NO_FILE_INTRO: &str =
-    "Tell us on Discord, before or after you convert. A GitHub issue is the backup.";
-/// Under the heading while the file it is about is still converting.
-pub const RUNNING_INTRO: &str = "Taking a long time, or stuck? Tell us while it runs.";
-/// The STEP card's advice, shorter than the web page's so the cards stay one height.
-pub const STEP_TEXT: &str =
-    "A STEP export of the same design, at the same version and part positions, lets us check \
-     every part.";
-/// The DM card's hint when no finished file is chosen.
-pub const DM_GENERAL: &str = "Paste the message and say what's wrong.";
-/// Shown on the Discord card once its invite has opened.
-pub const JOIN_DONE: &str = "The invite opened in your browser. Then go to step 2.";
-/// Shown on the DM card once its message is copied, for a file dragged into the DM.
+/// The DM card's line once its message is copied for a file dragged into the DM, in English:
+/// `report_panel.dm_done_drag` in the catalogs. Tests outside the crate look for it.
 pub const DM_DONE_DRAG: &str =
     "Copied. Paste it into the DM, say what's wrong, then drag the file in.";
-/// Shown on the DM card once its message is copied, for a file sent by upload link.
-pub const DM_DONE_LINK: &str =
-    "Copied. Paste it into the DM and say what's wrong; Dutchy replies with an upload link.";
-/// Shown on the DM card once its message is copied, with no file to send.
-pub const DM_DONE: &str = "Copied. Paste it into the DM and say what's wrong.";
-/// Shown under the GitHub link once the blank form opened.
-pub const GITHUB_OPENED: &str = "The GitHub form opened in your browser. Never attach the design.";
-/// The folded section with the anonymous summary, the AI prompt and Diagnose.
+/// The folded section's header, in English: `report_panel.more` in the catalogs. Tests
+/// outside the crate look for it.
 pub const MORE: &str = "More";
-/// The secondary button beside the GitHub link: review, then upload to the cloud inbox.
+/// The button that reviews a report and sends it, in English: `report_panel.cloud_report` in
+/// the catalogs. Tests outside the crate look for it.
 pub const CLOUD_REPORT_BUTTON: &str = "Review and send report";
-/// The muted label that starts the row of report buttons.
-pub const NOT_ON_DISCORD: &str = "Not on Discord?";
-/// Why the cloud button is disabled while the file is still converting.
+/// Why that button is disabled while the file is still converting, in English:
+/// `report_panel.cloud_report_wait` in the catalogs. Tests outside the crate look for it.
 pub const CLOUD_REPORT_WAIT: &str = "Available when this file finishes";
-/// Shown once a claim code is copied for updates on a sent report.
-pub const UPDATES_COPIED: &str = "A claim code is copied. Join our Discord (step 1) if you \
-     haven't, then paste the code on its own in Dutchy's DM to get updates on this report.";
 /// The bottom bar's line after Stop.
 pub const STOPPING: &str = "Stopping the converter and its children. No other file starts.";
 /// The Stop button once pressed.
@@ -288,6 +271,7 @@ pub fn general_message(elapsed_ms: Option<u64>) -> String {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::i18n::{self, Locale, Text};
 
     fn facts(id: &str) -> MessageFacts<'_> {
         MessageFacts {
@@ -332,5 +316,104 @@ mod tests {
         assert!(text.ends_with("What's wrong or missing: "));
         let running = general_message(Some(61_000));
         assert!(running.contains("(1 min 1 s elapsed)"), "{running}");
+    }
+
+    /// Each string the panel takes from the catalogs, with the English it had in the code.
+    const ENGLISH: &[(Text, &str)] = &[
+        (
+            Text::ReportPanelQuestion,
+            "Is there a problem? Is something missing?",
+        ),
+        (
+            Text::ReportPanelNoFileIntro,
+            "Tell us on Discord, before or after you convert. A GitHub issue is the backup.",
+        ),
+        (
+            Text::ReportPanelRunningIntro,
+            "Taking a long time, or stuck? Tell us while it runs.",
+        ),
+        (
+            Text::ReportPanelStepHint,
+            "A STEP export of the same design, at the same version and part positions, lets us \
+             check every part.",
+        ),
+        (
+            Text::ReportPanelDmGeneral,
+            "Paste the message and say what's wrong.",
+        ),
+        (
+            Text::ReportPanelJoinDone,
+            "The invite opened in your browser. Then go to step 2.",
+        ),
+        (
+            Text::ReportPanelDmDoneDrag,
+            "Copied. Paste it into the DM, say what's wrong, then drag the file in.",
+        ),
+        (
+            Text::ReportPanelDmDoneLink,
+            "Copied. Paste it into the DM and say what's wrong; Dutchy replies with an upload link.",
+        ),
+        (
+            Text::ReportPanelDmDone,
+            "Copied. Paste it into the DM and say what's wrong.",
+        ),
+        (
+            Text::ReportPanelGithubOpened,
+            "The GitHub form opened in your browser. Never attach the design.",
+        ),
+        (Text::ReportPanelNotOnDiscord, "Not on Discord?"),
+        (Text::ReportPanelCloudReport, "Review and send report"),
+        (
+            Text::ReportPanelCloudReportWait,
+            "Available when this file finishes",
+        ),
+        (Text::ReportPanelMore, "More"),
+        (
+            Text::ReportPanelUpdatesCopied,
+            "A claim code is copied. Join our Discord (step 1) if you haven't, then paste the \
+             code on its own in Dutchy's DM to get updates on this report.",
+        ),
+    ];
+
+    #[test]
+    fn the_panel_reads_as_before_in_english_and_in_a_language_with_every_string_pending() {
+        for locale in [Locale::En, Locale::De] {
+            for (text, english) in ENGLISH {
+                assert_eq!(
+                    i18n::text(locale, *text),
+                    *english,
+                    "{text:?} in {locale:?}"
+                );
+            }
+            assert_eq!(
+                i18n::format(
+                    locale,
+                    Text::ReportPanelPrivateAttachment,
+                    &[("name", "ACME bracket.f3d")]
+                ),
+                "Private attachment: ACME bracket.f3d (bundle)"
+            );
+            assert_eq!(
+                i18n::format(
+                    locale,
+                    Text::ReportPanelAbout,
+                    &[("name", "ACME bracket.f3d")]
+                ),
+                "About ACME bracket.f3d"
+            );
+        }
+    }
+
+    #[test]
+    fn the_english_kept_for_outside_tests_matches_the_catalog() {
+        for (constant, text) in [
+            (QUESTION, Text::ReportPanelQuestion),
+            (DM_DONE_DRAG, Text::ReportPanelDmDoneDrag),
+            (MORE, Text::ReportPanelMore),
+            (CLOUD_REPORT_BUTTON, Text::ReportPanelCloudReport),
+            (CLOUD_REPORT_WAIT, Text::ReportPanelCloudReportWait),
+        ] {
+            assert_eq!(constant, i18n::text(Locale::En, text));
+        }
     }
 }

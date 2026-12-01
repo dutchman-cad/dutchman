@@ -12,7 +12,7 @@ merge queue runs the full matrix once per group. Pushes to `main` keep their exi
 - The CAD Lifeboat download link, `LIFEBOAT_DOWNLOAD_URL` in
   `crates/dutchman-gui/src/onshape/lifeboat.rs`, today
   `https://github.com/cad-lifeboat/lifeboat/releases/latest`. The app shows it when CAD Lifeboat
-  cannot be started. It must be public before 0.5.0 ships.
+  cannot be started. Open it signed out and check that it shows a release.
 
 ## Choosing the version
 
@@ -344,6 +344,10 @@ plugin. Its `version` must equal the workspace version and `min_app_version` the
 `min_host_version`; a unit test checks both, and that the package is `dutchman-plugin-<version>.zip`,
 the release's plugin file. The Workshop reads the file from the default branch and the package from
 the release tagged `v<version>`, so a version bump changes the listing file in the same pull request.
+
+The listing's `files` also names the picture: an entry with `"role": "image"` and a `path` inside the
+repository (`docs/workshop/workshop-card.png`, 1200 x 900). The Workshop uses the first image as the
+listing's cover.
 
 ## Container image
 
