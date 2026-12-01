@@ -178,8 +178,8 @@ and offers **Update** and **Update all changed**.
 Folders are matched by the folder they name, not by how the path is spelled. A path that goes
 through a symbolic link, such as `/tmp/demo/Converted` on a Mac where `/tmp` points to
 `/private/tmp`, is the same folder as the resolved path the folder dialog returns, so the app's
-switch and Sync always agree. Sync stores the resolved path; a state file written earlier with
-another spelling still matches and keeps its settings.
+switch and Sync always agree. Sync keeps each path as it was chosen, so a state file written
+earlier with another spelling still matches and keeps its settings.
 
 ## The SolidCraft plugin (once SolidCraft linked imports exist)
 

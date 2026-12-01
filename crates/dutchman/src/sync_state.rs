@@ -97,8 +97,6 @@ impl State {
 
     /// Adds the folder, or turns it on (keeping its other settings) when it is already there.
     pub fn add_folder(&mut self, output: PathBuf, source: Option<PathBuf>) {
-        let output = canonical_folder(&output);
-        let source = source.map(|source| canonical_folder(&source));
         if let Some(folder) = self.folder_mut(&output) {
             folder.enabled = true;
             if source.is_some() {
@@ -279,7 +277,7 @@ impl State {
     }
 }
 
-/// The one spelling of a folder that the app and Sync compare and store: the path with
+/// The one spelling of a folder that the app and Sync compare: the path with
 /// symbolic links resolved (`/tmp/x` and `/private/tmp/x` on macOS are the same folder). A
 /// folder that cannot be resolved, such as one that does not exist yet, keeps the path as
 /// given, made absolute when possible. On Windows the `\\?\` prefix that resolving adds is
