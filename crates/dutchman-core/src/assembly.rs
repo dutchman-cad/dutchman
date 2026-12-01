@@ -1055,7 +1055,9 @@ fn local_components_in_document(
             }
         }
     }
-    let member_joints = per_instance_member_joints(arena("assembly_joints"), &occurrences);
+    let mut source_joints = arena("assembly_joints").to_vec();
+    freecad_ground_rows(model, &mut source_joints);
+    let member_joints = per_instance_member_joints(&source_joints, &occurrences);
     let normalized = joint_container_frames(
         &member_joints,
         &aliases,
@@ -2723,6 +2725,40 @@ fn per_instance_member_joints(joints: &[Value], occurrences: &[&Value]) -> Vec<V
         }
     }
     out
+}
+
+/// CADIR v11's FreeCAD reader states grounding on an occurrence's base design state,
+/// rather than in the model joint arena. Feed it through the existing rigid-ground mapper.
+fn freecad_ground_rows(model: &Model, rows: &mut Vec<Value>) {
+    let grounded: BTreeSet<&str> = model
+        .ir
+        .design
+        .scopes
+        .iter()
+        .flat_map(|scope| scope.occurrences.iter())
+        .filter(|(id, state)| id.as_str().starts_with("fcstd:") && state.grounded == Some(true))
+        .map(|(id, _)| id.as_str())
+        .collect();
+    for id in grounded {
+        if rows.iter().any(|row| {
+            row.pointer("/operands/kind").and_then(Value::as_str) == Some("grounded")
+                && row
+                    .pointer("/operands/value/connector/operand/container/occurrence")
+                    .and_then(Value::as_str)
+                    == Some(id)
+        }) {
+            continue;
+        }
+        rows.push(serde_json::json!({
+            "id": format!("{id}:ground"), "suppressed": false,
+            "operands": {"kind":"grounded", "value": {
+                "connector": {"frame": IDENTITY, "operand": {
+                    "container": {"kind":"occurrence", "occurrence":id},
+                    "subelements": []
+                }}, "offset_frame": IDENTITY
+            }}
+        }));
+    }
 }
 
 /// A joint row's kind: `grounded` for a joint to the ground, else its pair kind.
