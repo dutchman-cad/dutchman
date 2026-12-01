@@ -168,6 +168,8 @@ struct RunControls {
     /// Whether Convert is ready to start a run, and what is missing when it is not.
     ready: bool,
     why: Option<&'static str>,
+    /// The mockup stands Convert flat teal at any size, big and at the row's right end.
+    flat: bool,
 }
 
 /// Whether `path` is a file Dutchman converts by itself: a design in a known format, or a Fusion
@@ -2854,10 +2856,19 @@ impl App {
                 pipeline_label(ui, &p, title);
             });
         }
-        // The arrows stand between the columns, level with their headers.
+        // The headers take one line; the cards start under them.
+        let head = theme::SPACE_4;
+        let [input, settings, output] = columns.map(|column| {
+            egui::Rect::from_min_max(egui::pos2(column.min.x, column.min.y + head), column.max)
+        });
+        // The arrows stand between the columns, level with the cards' mid-height, as the
+        // mockup sets them.
         for column in columns.iter().take(2) {
             let arrow = egui::Rect::from_min_size(
-                egui::pos2(column.max.x + 8.0, rect.min.y - 2.0),
+                egui::pos2(
+                    column.max.x + 8.0,
+                    input.min.y + input.height() / 2.0 - 13.0,
+                ),
                 egui::vec2(arrow_room - 16.0, 26.0),
             );
             ui.put(
@@ -2865,11 +2876,6 @@ impl App {
                 egui::Label::new(RichText::new("→").size(22.0).color(p.spectre)).selectable(false),
             );
         }
-        // The headers take one line; the cards start under them.
-        let head = theme::SPACE_4;
-        let [input, settings, output] = columns.map(|column| {
-            egui::Rect::from_min_max(egui::pos2(column.min.x, column.min.y + head), column.max)
-        });
         ui.scope_builder(egui::UiBuilder::new().max_rect(input), |ui| {
             self.pipeline_input_column(ui, &p);
         });
@@ -2891,13 +2897,10 @@ impl App {
         let running = self.running();
         let mut clear = false;
         let control = theme::control_height(ui);
-        // The folder check stands outside, below the card, so the card gives up that room:
-        // the row's spacing above and below and the button itself.
-        let below = 2.0 * theme::SPACE_2 + control;
-        let card = (ui.available_height() - below).max(200.0);
-        // The card's foot, whose height the body gives up to it: the add buttons, the hint
-        // under them, and the link field or download line when either is open.
-        let foot = 3.0 * theme::SPACE_2
+        // The card's foot, whose height the body gives up to it: the add buttons with the
+        // folder check at their right end, and the link field or download line when either
+        // is open.
+        let foot = 4.0 * theme::SPACE_2
             + control
             + 14.0
             + if self.v2_link_open {
@@ -2906,18 +2909,17 @@ impl App {
                 0.0
             }
             + if self.downloading { control } else { 0.0 };
-        let response = Frame::new()
-            .fill(p.surface_2)
-            .stroke(if hovering {
-                Stroke::new(1.5_f32, p.spectre)
-            } else {
-                Stroke::NONE
-            })
+        // The mockup's card is solid; its drop zone inside carries the dashed border, drawn
+        // after the frame, so the zone's rectangle is kept for that.
+        let mut zone = egui::Rect::NOTHING;
+        Frame::new()
+            .fill(p.surface)
+            .stroke(Stroke::new(1.0_f32, p.hairline))
             .corner_radius(CornerRadius::same(theme::RADIUS_LG))
             .inner_margin(Margin::same(theme::CARD_PADDING as i8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let inner = (card - 2.0 * theme::CARD_PADDING).max(0.0);
+                let inner = (ui.available_height() - 2.0 * theme::CARD_PADDING).max(0.0);
                 ui.set_min_height(inner);
                 ui.spacing_mut().item_spacing = egui::Vec2::splat(theme::SPACE_2);
                 theme::compact_rows(ui);
@@ -2931,14 +2933,24 @@ impl App {
                         (inner - foot - theme::SPACE_2).max(60.0),
                     ),
                 );
+                zone = body;
                 ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
                     if self.inputs.is_empty() {
-                        let lift = ((body.height() - 44.0).max(0.0)) / 2.0;
+                        // The mockup's empty zone: an up arrow, the invitation, and the
+                        // designs it takes.
+                        let lift = ((body.height() - 112.0).max(0.0)) / 2.0;
                         ui.vertical_centered(|ui| {
                             ui.add_space(lift);
+                            ui.label(RichText::new("↑").size(26.0).color(p.spectre));
+                            ui.add_space(theme::SPACE_1);
                             ui.label(RichText::new("Drop designs here").heading());
                             ui.label(
-                                RichText::new("Files, folders, links or a Fusion folder")
+                                RichText::new("Files, folders, ZIPs or links")
+                                    .small()
+                                    .color(p.tide),
+                            );
+                            ui.label(
+                                RichText::new("Fusion, Inventor, SolidWorks, STEP and more")
                                     .small()
                                     .color(p.tide),
                             );
@@ -2997,11 +3009,15 @@ impl App {
                 });
                 ui.advance_cursor_after_rect(body);
                 ui.add_space(theme::SPACE_2);
-                // The ways to add a design, as one row at the foot of the card.
+                // The ways to add a design, as one row at the foot of the card. The
+                // mockup's row is compact, so its buttons sit closer together than the
+                // defaults; at the window's floor they still need to fit one line.
                 let enabled = !running && !self.updater.blocks_conversions();
                 egui::Sides::new().shrink_left().wrap().show(
                     ui,
                     |ui| {
+                        ui.spacing_mut().button_padding = egui::vec2(6.0, 4.0);
+                        ui.spacing_mut().item_spacing.x = 6.0;
                         ui.horizontal_wrapped(|ui| {
                             if ui.add_enabled(enabled, egui::Button::new("Files")).clicked() {
                                 worker::pick(Pick::Files, self.sender.clone(), ui.ctx().clone());
@@ -3035,6 +3051,19 @@ impl App {
                         }
                     },
                 );
+                // The folder check is not in the mockup, but the feature has to stay in
+                // reach: a quiet teal line under the add buttons says it is there.
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("Check a folder").small().color(p.spectre))
+                            .frame(false),
+                    )
+                    .on_hover_text("Look at a folder's designs without converting them")
+                    .clicked()
+                {
+                    self.notice = None;
+                    self.doctor = Some(crate::doctor::Page::new(None));
+                }
                 if self.v2_link_open {
                     let enabled = !running;
                     let height = theme::control_height(ui);
@@ -3063,26 +3092,19 @@ impl App {
                         ui.label("Downloading shared files…");
                     });
                 }
-                ui.label(
-                    RichText::new(if cfg!(target_os = "macos") {
-                        "Drop, or paste files or links (⌘V)"
-                    } else {
-                        "Drop, or paste files or links (Ctrl+V)"
-                    })
-                    .small()
-                    .color(p.tide),
-                );
-            })
-            .response;
-        if !hovering {
-            // The mockup's drop card has a dashed border, which egui 0.33 cannot stroke;
-            // the four sides stand in for it until it can.
-            dashed_border(
-                ui.painter(),
-                response.rect,
-                p.hairline,
-                theme::RADIUS_LG as f32,
+            });
+        if hovering {
+            // The drop zone fills out while a file hovers over the window.
+            ui.painter().rect_stroke(
+                zone,
+                4.0,
+                Stroke::new(1.5_f32, p.spectre),
+                egui::StrokeKind::Middle,
             );
+        } else if self.inputs.is_empty() {
+            // The mockup's drop zone has a dashed border, which egui 0.33 cannot stroke;
+            // short segments stand in for it until it can.
+            dashed_border(ui.painter(), zone, p.hairline, 4.0);
         }
         if clear {
             self.inputs.clear();
@@ -3096,45 +3118,38 @@ impl App {
             self.output_expanded = false;
             self.keep_used_downloads();
         }
-        ui.add_space(theme::SPACE_2);
-        // The folder check stands at the foot of the column, not among the add buttons.
-        if ui
-            .small_button("Check a folder")
-            .on_hover_text("Look at a folder's designs without converting them")
-            .clicked()
-        {
-            self.notice = None;
-            self.doctor = Some(crate::doctor::Page::new(None));
-        }
     }
 
-    /// The SETTINGS column: the choices a first look needs, with the rest behind "More options".
+    /// The SETTINGS column: one card with each choice labelled above its full-width field, as
+    /// in the mockup, and the rest of the choices behind "More options".
     fn pipeline_settings_column(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Palette) {
         panel(ui, p, false, |ui| {
-            egui::Grid::new("v2-settings")
-                .spacing([theme::SPACE_2, theme::SPACE_1])
-                .num_columns(2)
-                .min_col_width(110.0)
-                .show(ui, |ui| {
-                    self.preset_ui(ui);
-                    self.output_format_row(ui);
-                    self.v2_save_to_row(ui, ctx, p);
-                    // The checkbox's own words say what it checks, so the label column stays
-                    // empty, as in the mockup.
-                    ui.label("");
-                    let mut verify = !self.options.no_verify;
-                    if ui.checkbox(&mut verify, "Check feature history").changed() {
-                        self.options.no_verify = !verify;
-                    }
-                    ui.end_row();
-                });
+            ui.set_width(ui.available_width());
+            theme::compact_rows(ui);
+            let field = ui.available_width();
+            ui.label(RichText::new("Preset").small().color(p.tide));
+            self.preset_control(ui, Some(field));
+            ui.add_space(theme::SPACE_2);
+            ui.label(RichText::new("Output format").small().color(p.tide));
+            self.output_format_control(ui, Some(field));
+            ui.add_space(theme::SPACE_2);
+            ui.label(RichText::new("Save to").small().color(p.tide));
+            self.v2_save_to_field(ui, ctx, p);
+            ui.add_space(theme::SPACE_2);
+            let mut verify = !self.options.no_verify;
+            if ui.checkbox(&mut verify, "Check feature history").changed() {
+                self.options.no_verify = !verify;
+            }
+            ui.add_space(theme::SPACE_1);
+            // The mockup marks this with a small triangle, which egui's default fonts cannot
+            // draw; its teal words alone carry the meaning.
             let more = if self.v2_more_options {
                 "Fewer options"
             } else {
                 "More options"
             };
             if ui
-                .add(egui::Button::new(RichText::new(more).small()).frame(false))
+                .add(egui::Button::new(RichText::new(more).color(p.spectre)).frame(false))
                 .clicked()
             {
                 self.v2_more_options = !self.v2_more_options;
@@ -3158,32 +3173,27 @@ impl App {
         }
     }
 
-    /// The settings card's "Save to" row: the path cut in the middle, and Choose.
-    fn v2_save_to_row(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Palette) {
-        ui.label("Save to");
-        ui.horizontal_wrapped(|ui| {
-            match self.out_dir.as_deref().map(display_home) {
-                Some(path) => {
-                    let room = (ui.available_width() - 76.0).max(40.0);
-                    let shown = middle_ellipsis(ui, &path, room);
-                    ui.label(RichText::new(shown).monospace())
-                        .on_hover_text(&path);
-                }
-                None => {
-                    ui.label(RichText::new("Not chosen yet").color(p.tide));
-                }
+    /// The settings card's "Save to" field: one full-width box whose placeholder invites the
+    /// choice, as in the mockup.
+    fn v2_save_to_field(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Palette) {
+        let shown = match self.out_dir.as_deref().map(display_home) {
+            Some(path) => {
+                let room = (ui.available_width() - 24.0).max(40.0);
+                RichText::new(middle_ellipsis(ui, &path, room)).monospace()
             }
-            if ui
-                .add_enabled(
-                    !self.running(),
-                    egui::Button::new(crate::i18n::board_text("Choose…")),
-                )
-                .clicked()
-            {
-                worker::pick(Pick::Output, self.sender.clone(), ctx.clone());
-            }
-        });
-        ui.end_row();
+            None => RichText::new("Choose a folder...").color(p.tide),
+        };
+        let height = theme::control_height(ui);
+        let width = ui.available_width();
+        if ui
+            .add_enabled(
+                !self.running(),
+                egui::Button::new(shown).min_size(egui::vec2(width, height)),
+            )
+            .clicked()
+        {
+            worker::pick(Pick::Output, self.sender.clone(), ctx.clone());
+        }
     }
 
     /// The OUTPUT column: one card filling the column, as in the mockup. The results and the
@@ -3224,13 +3234,12 @@ impl App {
                         }
                     });
                 if let Some(available) = self.estimate_available().filter(|bytes| *bytes > 0) {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!("{:.1} GB of memory free", gigabytes(available)))
-                                .small()
-                                .color(p.tide),
-                        );
-                    });
+                    // The mockup keeps the memory note at the card's lower left.
+                    ui.label(
+                        RichText::new(format!("{:.1} GB of memory free", gigabytes(available)))
+                            .small()
+                            .color(p.tide),
+                    );
                 }
             });
     }
@@ -3293,6 +3302,13 @@ impl App {
             ui.add(egui::Image::new(mark).fit_to_exact_size(egui::vec2(40.0, 40.0)));
             ui.add_space(theme::SPACE_2);
             ui.label(RichText::new(crate::APP_NAME).text_style(theme::title()));
+            // The mockup stands the version small and quiet beside the name.
+            ui.add_space(theme::SPACE_1);
+            ui.label(
+                RichText::new(crate::version_label())
+                    .small()
+                    .color(theme::palette(ui).tide),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().interact_size.y = theme::HEADER_HEIGHT;
                 // Right to left: SolidCraft outermost, then Discord, then Settings.
@@ -3903,14 +3919,25 @@ impl App {
 
     /// One row of the options grid: the label, then the Preset choice.
     fn preset_ui(&mut self, ui: &mut egui::Ui) {
+        let name = ui.label("Preset");
+        let response = self.preset_control(ui, None);
+        response.labelled_by(name.id);
+        ui.end_row();
+    }
+
+    /// The Preset combo box on its own, so the pipeline card can stand its label above it.
+    /// `width` gives the field its full width when the mockup's card asks for one.
+    fn preset_control(&mut self, ui: &mut egui::Ui, width: Option<f32>) -> egui::Response {
         let label = if self.custom {
             format!("Custom (based on {})", preset_label(self.options.preset))
         } else {
             preset_label(self.options.preset).to_owned()
         };
-        let name = ui.label("Preset");
-        let response = egui::ComboBox::from_id_salt("preset")
-            .selected_text(label)
+        let mut combo = egui::ComboBox::from_id_salt("preset").selected_text(label);
+        if let Some(width) = width {
+            combo = combo.width(width);
+        }
+        let response = combo
             .show_ui(ui, |ui| {
                 ui.set_width((ui.ctx().content_rect().width() - 80.0).clamp(260.0, 480.0));
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
@@ -3928,10 +3955,9 @@ impl App {
                     }
                 }
             })
-            .response
-            .labelled_by(name.id);
+            .response;
         preset_help(&response, preset_description(self.options.preset));
-        ui.end_row();
+        response
     }
 
     /// The options everything is converted with: Preset, then Advanced, then the output format,
@@ -4219,14 +4245,25 @@ impl App {
     /// page's settings card.
     fn output_format_row(&mut self, ui: &mut egui::Ui) {
         let name = ui.label("Output format");
-        egui::ComboBox::from_id_salt("output-format")
-            .selected_text(match self.options.to {
+        self.output_format_control(ui, None).labelled_by(name.id);
+        ui.end_row();
+    }
+
+    /// The Output format combo box on its own, so the pipeline card can stand its label above
+    /// it. `width` gives the field its full width when the mockup's card asks for one.
+    fn output_format_control(&mut self, ui: &mut egui::Ui, width: Option<f32>) -> egui::Response {
+        let mut combo =
+            egui::ComboBox::from_id_salt("output-format").selected_text(match self.options.to {
                 dutchman::OutputFormat::Solidcraft => "SolidCraft",
                 dutchman::OutputFormat::Freecad => "FreeCAD macro (experimental)",
                 dutchman::OutputFormat::Fcstd => "FreeCAD document (experimental)",
                 dutchman::OutputFormat::Dxf => "DXF (convert command only)",
                 dutchman::OutputFormat::Solidworks => "SolidWorks macro (not supported yet)",
-            })
+            });
+        if let Some(width) = width {
+            combo = combo.width(width);
+        }
+        combo
             .show_ui(ui, |ui| {
                 ui.selectable_value(
                     &mut self.options.to,
@@ -4245,8 +4282,6 @@ impl App {
                 );
             })
             .response
-            .labelled_by(name.id);
-        ui.end_row();
     }
 
     /// The Replace row and the checks block: what the pipeline page hides behind "More options".
@@ -4830,15 +4865,24 @@ impl App {
     ) {
         let p = *theme::palette(ui);
         if convert_right {
-            let c = self.run_controls();
+            let mut c = self.run_controls();
+            c.flat = true;
             let mut press = None;
             egui::Sides::new().shrink_left().wrap().height(40.0).show(
                 ui,
                 |ui| {
+                    // The mockup's foot, left to right: what the run did, or what is missing
+                    // before it can start, then the Formats menu and the Fusion export as
+                    // plain teal words.
                     self.run_summary_ui(ui, &p, summary);
+                    if !c.running {
+                        if let Some(why) = c.why {
+                            ui.label(RichText::new(why).color(p.ink));
+                        }
+                    }
                     self.batch_report_button(ui);
-                    Self::formats_menu_ui(ui);
-                    self.fusion_export_ui(ui);
+                    Self::formats_link_ui(ui, &p);
+                    self.fusion_link_ui(ui, &p);
                 },
                 |ui| {
                     // Reads the frame's state but not the app, so the borrow checker lets
@@ -4904,6 +4948,7 @@ impl App {
                 },
                 ready: false,
                 why: None,
+                flat: false,
             }
         } else {
             RunControls {
@@ -4921,6 +4966,7 @@ impl App {
                 } else {
                     Some("Choose an output folder.")
                 },
+                flat: false,
             }
         }
     }
@@ -4936,14 +4982,38 @@ impl App {
         } else {
             let convert = egui::Button::new(
                 RichText::new("Convert")
-                    .color(if c.ready { p.on_spectre } else { p.tide })
+                    .color(if c.ready || c.flat {
+                        p.on_spectre
+                    } else {
+                        p.tide
+                    })
                     .text_style(TextStyle::Button),
             )
-            .fill(if c.ready { p.spectre } else { p.surface_2 })
+            // The mockup's Convert is teal whether or not it can start; the why-not line it
+            // would carry stands at the foot's left end instead.
+            .fill(if c.ready || c.flat {
+                p.spectre
+            } else {
+                p.surface_2
+            })
             .stroke(Stroke::NONE)
-            .min_size(egui::vec2(120.0, 34.0));
-            let pressed = ui.add_enabled(c.ready, convert).clicked();
-            if !c.ready {
+            .min_size(if c.flat {
+                egui::vec2(140.0, 44.0)
+            } else {
+                egui::vec2(120.0, 34.0)
+            });
+            let pressed = if c.flat {
+                // The mockup's button carries more rounded corners than the default.
+                let saved = ui.visuals().widgets.inactive.corner_radius;
+                ui.visuals_mut().widgets.inactive.corner_radius =
+                    egui::CornerRadius::same(theme::RADIUS_LG);
+                let pressed = ui.add_enabled(c.ready, convert).clicked();
+                ui.visuals_mut().widgets.inactive.corner_radius = saved;
+                pressed
+            } else {
+                ui.add_enabled(c.ready, convert).clicked()
+            };
+            if !c.ready && !c.flat {
                 if let Some(why) = c.why {
                     ui.label(RichText::new(why).small().color(p.tide));
                 }
@@ -4987,21 +5057,36 @@ impl App {
 
     /// The formats reference, as a menu of what cadmpeg reads at which level.
     fn formats_menu_ui(ui: &mut egui::Ui) {
-        ui.menu_button("Formats", |ui| {
-            ui.label("L0–L9: cadmpeg’s published format-support level; each conversion’s report says what that file kept.");
-            for format in dutchman_core::Format::ALL {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(format.name());
-                    ui.label(format.words());
-                    if let Some(level) = format.headline_level() {
-                        ui.label(level);
-                    }
-                });
-            }
+        ui.menu_button("Formats", Self::formats_menu_contents);
+    }
+
+    /// The same menu as the mockup stands it in the foot: a plain teal word, not a framed
+    /// button.
+    fn formats_link_ui(ui: &mut egui::Ui, p: &Palette) {
+        let response =
+            ui.add(egui::Button::new(RichText::new("Formats").color(p.spectre)).frame(false));
+        if response.clicked() {
+            egui::Popup::menu(&response)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                .show(Self::formats_menu_contents);
+        }
+    }
+
+    /// What the Formats menu lists.
+    fn formats_menu_contents(ui: &mut egui::Ui) {
+        ui.label("L0–L9: cadmpeg’s published format-support level; each conversion’s report says what that file kept.");
+        for format in dutchman_core::Format::ALL {
             ui.horizontal_wrapped(|ui| {
-                ui.label("Fusion tool library (.tools, .json)");
-                ui.label(dutchman::tool_library::WORDS);
+                ui.label(format.name());
+                ui.label(format.words());
+                if let Some(level) = format.headline_level() {
+                    ui.label(level);
+                }
             });
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Fusion tool library (.tools, .json)");
+            ui.label(dutchman::tool_library::WORDS);
         });
     }
 
@@ -5012,6 +5097,26 @@ impl App {
                 .add_enabled(
                     !self.running() && !self.updater.blocks_conversions(),
                     egui::Button::new("Export from Fusion…"),
+                )
+                .on_hover_text(
+                    "Ask the Fusion exporter in your Fusion to export designs, then convert them. \
+                     If the exporter is missing, you can install it from here",
+                )
+                .clicked()
+        {
+            self.fusion_export.toggle();
+        }
+    }
+
+    /// The same exporter as the mockup stands it in the foot: a plain teal word, and its
+    /// own ellipsis waits inside the picker it opens.
+    fn fusion_link_ui(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        if self.fusion_export.offered()
+            && ui
+                .add_enabled(
+                    !self.running() && !self.updater.blocks_conversions(),
+                    egui::Button::new(RichText::new("Export from Fusion").color(p.spectre))
+                        .frame(false),
                 )
                 .on_hover_text(
                     "Ask the Fusion exporter in your Fusion to export designs, then convert them. \

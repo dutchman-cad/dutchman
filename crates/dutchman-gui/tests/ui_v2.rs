@@ -68,7 +68,7 @@ fn the_pipeline_page_stands_in_three_columns() {
         "Preset",
         "Output format",
         "Save to",
-        "Not chosen yet",
+        "Choose a folder...",
         "Check feature history",
         "More options",
     ] {
