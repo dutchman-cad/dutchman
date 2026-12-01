@@ -282,7 +282,10 @@ fn name_ends_with(name: &str, suffix: &str) -> bool {
 }
 
 /// The longest of `suffixes` that `path`'s file name ends with.
-pub fn name_suffix<'a>(path: &Path, suffixes: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+pub fn name_suffix<'a>(
+    path: &Path,
+    suffixes: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
     let name = path.file_name()?.to_str()?;
     suffixes
         .into_iter()
@@ -597,7 +600,8 @@ pub fn read_board_models_with(
     let by_name = name_suffix(input, info.extensions.iter().map(String::as_str)).is_some();
     let detected = detection(program, input, limits);
     // A plain `.json` is read only when the module itself says it is a board.
-    let plain_json = !by_name && detected == Some(Detection::Yes) && json_is_board_name(input, &info);
+    let plain_json =
+        !by_name && detected == Some(Detection::Yes) && json_is_board_name(input, &info);
     if !by_name && !plain_json {
         let extension = input
             .extension()
@@ -1647,7 +1651,8 @@ esac
         path
     }
 
-    const CIRCUIT: &str = r#"[{"type":"source_project_metadata"},{"type":"source_component","name":"R1"}]"#;
+    const CIRCUIT: &str =
+        r#"[{"type":"source_project_metadata"},{"type":"source_component","name":"R1"}]"#;
 
     #[test]
     fn a_compound_suffix_matches_the_end_of_the_name_without_case() {
@@ -1673,7 +1678,11 @@ esac
         let other = file(dir.path(), "package.json", r#"{"name":"x"}"#);
         assert!(json_is_board(&program, &info, &board));
         assert!(!json_is_board(&program, &info, &other));
-        assert!(!json_is_board(&program, &info, &file(dir.path(), "a.txt", CIRCUIT)));
+        assert!(!json_is_board(
+            &program,
+            &info,
+            &file(dir.path(), "a.txt", CIRCUIT)
+        ));
         // A module that lists no JSON format is never asked about a plain `.json`.
         let older = Info {
             extensions: vec!["pcbdoc".into()],
@@ -1731,13 +1740,16 @@ esac
             ("other.circuit.json", "[]"),
             ("index.tsx", "export default () => <board />"),
         ] {
-            assert!(reached_the_package(name, text, &ok_read(), &limits), "{name}");
+            assert!(
+                reached_the_package(name, text, &ok_read(), &limits),
+                "{name}"
+            );
         }
-        for (name, text) in [
-            ("package.json", r#"{"name":"x"}"#),
-            ("notes.txt", CIRCUIT),
-        ] {
-            assert!(!reached_the_package(name, text, &ok_read(), &limits), "{name}");
+        for (name, text) in [("package.json", r#"{"name":"x"}"#), ("notes.txt", CIRCUIT)] {
+            assert!(
+                !reached_the_package(name, text, &ok_read(), &limits),
+                "{name}"
+            );
         }
     }
 
@@ -1762,7 +1774,12 @@ echo '{{"ok":false,"message":"{message}"}}'; exit 2"#
         };
         let slow = format!("sleep 1\n{}", ok_read());
         assert!(reached_the_package("index.tsx", "x", &slow, &limits));
-        assert!(reached_the_package("a.circuit.json", CIRCUIT, &slow, &limits));
+        assert!(reached_the_package(
+            "a.circuit.json",
+            CIRCUIT,
+            &slow,
+            &limits
+        ));
         assert!(TSCIRCUIT_READ_TIMEOUT >= Duration::from_secs(300));
         // Other board files keep the limit they were given.
         let error = run_read(&slow, &limits).unwrap_err();
