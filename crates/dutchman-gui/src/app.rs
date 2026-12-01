@@ -1014,8 +1014,12 @@ impl App {
     fn queue_link(&mut self, source: crate::paste::Source, ctx: &egui::Context) {
         if let crate::paste::Source::Onshape(link) = &source {
             if !self.onshape.connected() {
-                self.onshape.keep_link(link.clone());
+                self.onshape.keep_link(link.clone(), ctx);
                 return;
+            }
+            // Saved keys: the fetch reads the credential store, which may ask the system.
+            if let Some(note) = self.onshape.keychain_note() {
+                self.notice = Some(note.into());
             }
         }
         if !self.intake.queue.contains(&source) {
@@ -4945,6 +4949,10 @@ impl eframe::App for App {
                 "onshape_assembly_step".into(),
                 serde_json::json!(self.onshape.assembly_step),
             );
+            object.insert(
+                crate::onshape::KEYS_SAVED_KEY.into(),
+                serde_json::json!(self.onshape.keys_marker()),
+            );
             object.insert("report_ids".into(), serde_json::json!(self.consent.ids));
             object.insert("update".into(), self.updater.saved());
             object.insert("report_policy".into(), self.report_policy.saved());
@@ -6127,6 +6135,46 @@ mod tests {
         app.accept_paste(vec![PathBuf::from("cube.f3d")], share, &ctx);
         assert_eq!(app.inputs, vec![PathBuf::from("cube.f3d")]);
         assert_eq!(app.pending_links, vec![share]);
+    }
+
+    #[test]
+    fn app_start_and_paint_do_not_read_the_credential_store_and_settings_keep_the_marker() {
+        use std::sync::atomic::Ordering;
+        #[derive(Default)]
+        struct Storage(std::collections::HashMap<String, String>);
+        impl eframe::Storage for Storage {
+            fn get_string(&self, key: &str) -> Option<String> {
+                self.0.get(key).cloned()
+            }
+            fn set_string(&mut self, key: &str, value: String) {
+                self.0.insert(key.into(), value);
+            }
+            fn flush(&mut self) {}
+        }
+        let (factory, count) = crate::onshape::tests::counting_store();
+        let mut harness = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc));
+        harness.state_mut().onshape.set_store(factory);
+        harness.run_steps(6);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        // Nothing saved: the marker is off.
+        let mut storage = Storage::default();
+        eframe::App::save(harness.state_mut(), &mut storage);
+        let stored: Value =
+            serde_json::from_str(&eframe::Storage::get_string(&storage, SETTINGS_KEY).unwrap())
+                .unwrap();
+        assert_eq!(stored[crate::onshape::KEYS_SAVED_KEY], Value::Bool(false));
+        // Saved keys: the marker is on, and the next start shows connected without a read.
+        harness.state_mut().preview_onshape(Some("Test designer"));
+        let mut storage = Storage::default();
+        eframe::App::save(harness.state_mut(), &mut storage);
+        let stored: Value =
+            serde_json::from_str(&eframe::Storage::get_string(&storage, SETTINGS_KEY).unwrap())
+                .unwrap();
+        assert_eq!(stored[crate::onshape::KEYS_SAVED_KEY], Value::Bool(true));
+        let restored = crate::onshape::Panel::new(&harness.ctx).restore_settings(Some(&stored));
+        assert!(restored.connected());
+        assert_eq!(count.load(Ordering::SeqCst), 0);
     }
 
     #[test]

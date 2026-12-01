@@ -365,8 +365,15 @@ private report flow. Nothing is uploaded until you choose **Send**.
 
 To share a document with us, send the .onshape-bundle; never send your keys.
 
-The main button now reads **Onshape connected ✓**. Its initial state comes from the
-local credential store, without a network connection test. Open it to see
+The main button now reads **Onshape connected ✓**. Its initial state comes from a flag in
+the app's settings file (`onshape_keys_saved`), written when you save keys in the app and
+cleared when you disconnect. It holds no secret, and starting the app does not open the
+credential store, so macOS does not ask for Keychain access at launch. Dutchman reads the
+keys only when you act on Onshape: Connect Onshape, pasting an Onshape link, or a fetch.
+The window then says why: "Dutchman reads your Onshape keys from the Keychain to fetch from
+Onshape." If the keys turn out to be gone, the button goes back to **Connect Onshape**. Keys
+saved with `dutchman onshape login` or set in the environment show as connected once you
+open Onshape. No network connection test runs. Open it to see
 **Connected to Onshape as <name>**, **Change keys**, and **Disconnect**. The key fields
 appear only when connecting or choosing **Change keys**. **Disconnect** forgets the
 saved keys and changes the main button back to **Connect Onshape**.
