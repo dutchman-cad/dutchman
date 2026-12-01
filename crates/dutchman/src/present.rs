@@ -279,7 +279,7 @@ pub fn step_known(report: &Value) -> Option<bool> {
 
 /// The fixed word for the failure in `report`, if it has one.
 pub fn error_code(report: &Value) -> Option<&str> {
-    ["/error/code", "/error/kind"]
+    ["/error/code", "/error/kind", "/reason/code"]
         .into_iter()
         .find_map(|key| report.pointer(key).and_then(Value::as_str))
 }

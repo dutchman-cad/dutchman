@@ -48,6 +48,7 @@ The installer needs no administrator rights. It installs `dutchman-gui.exe`, `du
 and `dutchman-mcp.exe` in `%LOCALAPPDATA%\Programs\Dutchman`, adds that folder to your user
 PATH, and adds **Dutchman Convert** to Start. Open a new terminal to use `dutchman --version`.
 Installed apps shows **Dutchman Convert**, its version, publisher **Dutchman CAD**, and icon.
+The programs carry their C runtime, so a fresh Windows needs no Visual C++ redistributable.
 Newer installers upgrade this copy in place; older versions are refused. Uninstall through
 Windows Settings removes the programs, shortcut, and PATH entry, and keeps
 `%LOCALAPPDATA%\Dutchman` (including diagnostic logs) and the app's versioned settings in
