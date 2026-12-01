@@ -414,11 +414,11 @@ pub fn chosen_cli(chosen: &Path) -> Result<PathBuf, String> {
 pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 
 /// The newest minor known at build time. Patch releases need no constant update.
-pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 52];
+pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 53];
 
 /// The oldest SolidCraft release published in the 14 days before the tag, never below
 /// OLDEST_SOLIDCRAFT. Update alongside NEWEST_SOLIDCRAFT and the CI roundtrip pins at release time.
-pub const WINDOW_OLDEST: [u64; 3] = [0, 43, 0];
+pub const WINDOW_OLDEST: [u64; 3] = [0, 44, 0];
 
 /// Writer capabilities whose output depends on the target release.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1091,7 +1091,7 @@ fn newest_cli(
 /// Replays `history` and compares it with `original` (the same design with its original
 /// geometry live), whose model has `solids` solid bodies. When SolidCraft opens the original
 /// unsoundly (solids without a volume, bodies inside out), there is nothing sound to compare
-/// with, and a replay that runs is kept unverified, saying why.
+/// with. When source solids exist, reject replacement and preserve the source geometry.
 #[cfg(all(test, unix))]
 pub(crate) fn compare(
     cli: &(impl SolidCraftEvaluator + ?Sized),
@@ -1207,9 +1207,17 @@ fn compare_measurements(
     let expected = match expected {
         Ok(Evaluation::Done(eval)) => eval,
         Ok(Evaluation::Failed(why)) | Err(why) => {
-            return Outcome::Unverified(format!("cannot evaluate the original geometry: {why}"))
+            return unavailable_source(
+                bodies,
+                format!("cannot evaluate the original geometry: {why}"),
+            )
         }
     };
+    if expected.bodies.is_empty() && bodies.solids == 0 && bodies.sheets == 0 {
+        return Outcome::Unverified(
+            "no source solid or sheet is available for comparison; keeping the rebuild".to_owned(),
+        );
+    }
     let (expected, replayed) = match regions::normalize(expected, replayed, bodies) {
         Ok(pair) => pair,
         Err(outcome) => return outcome,
@@ -1219,15 +1227,29 @@ fn compare_measurements(
     }
     let unsound = volume_problems(&expected.volumes(), bodies);
     if !unsound.is_empty() {
-        return Outcome::Unverified(format!(
-            "the original geometry cannot be compared with: {}",
-            unsound.join("; ")
-        ));
+        return unavailable_source(
+            bodies,
+            format!(
+                "the original geometry cannot be compared with: {}",
+                unsound.join("; ")
+            ),
+        );
     }
     if complete {
         match_complete_bodies(&replayed.bodies, &expected.bodies)
     } else {
         match_bodies(&replayed.bodies, &expected.bodies)
+    }
+}
+
+/// A successful replay is not evidence that it can replace an unmeasurable source.
+fn unavailable_source(bodies: Expected, why: String) -> Outcome {
+    if bodies.solids > 0 {
+        Outcome::Differs(format!("{why}; keeping the original geometry"))
+    } else {
+        Outcome::Unverified(format!(
+            "{why}; no source solid is available for comparison"
+        ))
     }
 }
 
@@ -2136,6 +2158,17 @@ fn evaluate(
     parse(&value).map(Evaluation::Done)
 }
 
+// SolidCraft 0.53 requires command scripts to have a .json extension.
+// Native designs retain their existing extension, including zip containers.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn evaluator_extension(design: &[u8]) -> &'static str {
+    if design.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'[') {
+        "json"
+    } else {
+        "solidcraft"
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn evaluate_json(
     cli: &Path,
@@ -2144,7 +2177,8 @@ pub(crate) fn evaluate_json(
     name: &str,
     design: &[u8],
 ) -> Result<Value, String> {
-    let input = dir.join(format!("{name}.solidcraft"));
+    let extension = evaluator_extension(design);
+    let input = dir.join(format!("{name}.{extension}"));
     let output = dir.join(format!("{name}.json"));
     std::fs::write(&input, design).map_err(|err| format!("cannot stage the design: {err}"))?;
     // Like every other run of the CLI, retry while the system says it is busy being written.
@@ -4061,27 +4095,79 @@ mod cli_tests {
     }
 
     #[test]
-    fn an_original_that_opens_unsoundly_leaves_a_replayed_history_unverified() {
+    fn an_original_that_opens_unsoundly_keeps_the_source_geometry() {
         // The original opens as an empty shell; the history replays to a solid.
         let shell = by_design(&eval(0.0, "null"), &eval(1000.0, "null"));
         assert_eq!(
             run(&shell, DEFAULT_TIMEOUT),
-            Outcome::Unverified(
+            Outcome::Differs(
                 "the original geometry cannot be compared with: SolidCraft gives 0 of its 1 \
-                 solids a volume; the others open as empty shells"
+                 solids a volume; the others open as empty shells; keeping the original geometry"
                     .to_owned()
             )
         );
         let inside_out = by_design(&eval(-65.4, "null"), &eval(1000.0, "null"));
         assert!(matches!(
             run(&inside_out, DEFAULT_TIMEOUT),
-            Outcome::Unverified(_)
+            Outcome::Differs(_)
         ));
         // A history that does not replay still differs.
         let failing = by_design(&eval(0.0, "null"), &eval(0.0, "\"profile not closed\""));
         assert!(matches!(
             run(&failing, DEFAULT_TIMEOUT),
             Outcome::Differs(_)
+        ));
+    }
+
+    #[test]
+    fn base_imports_need_a_volume_even_when_their_faces_and_area_are_measured() {
+        // Synthetic imported box: face and area measurements survive an open import,
+        // but cannot establish that it still bounds the source solid.
+        let imported = |volume: Value, closed: bool| {
+            format!(
+                "echo '{}'",
+                serde_json::json!({
+                    "bodies": [{"volume_mm3": volume, "closed": closed,
+                        "faces": 6, "area_mm2": 600.0,
+                        "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
+                    "timeline": [{"name": "Base Feature", "type": "import", "error": null}]
+                })
+            )
+        };
+        let solid = imported(serde_json::json!(1000.0), true);
+        assert_eq!(run(&solid, DEFAULT_TIMEOUT), Outcome::Matches);
+        let open = imported(Value::Null, false);
+        for history in [&open, &solid] {
+            assert!(matches!(
+                run(&by_design(&open, history), DEFAULT_TIMEOUT),
+                Outcome::Differs(why) if why.contains("keeping the original geometry")
+            ));
+        }
+    }
+
+    #[test]
+    fn no_source_solid_keeps_the_rebuild_explicitly_unverified() {
+        assert!(matches!(
+            super::unavailable_source(Expected::default(), "no measurement".to_owned()),
+            Outcome::Unverified(why) if why.contains("no source solid is available")
+        ));
+    }
+
+    #[test]
+    fn an_absent_source_body_keeps_a_successful_rebuild_unverified() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let script = by_design("echo '{\"bodies\":[]}'", &eval(125.0, "null"));
+        let cli = fake_cli(dir.path(), &script);
+        assert!(matches!(
+            compare(
+                &cli,
+                DEFAULT_TIMEOUT,
+                b"history",
+                b"original",
+                Expected::default()
+            ),
+            Outcome::Unverified(why) if why == "no source solid or sheet is available for comparison; keeping the rebuild"
         ));
     }
 
@@ -4160,12 +4246,9 @@ mod cli_tests {
     }
 
     #[test]
-    fn an_original_solidcraft_cannot_read_leaves_it_unverified() {
+    fn an_original_solidcraft_cannot_read_keeps_the_source_geometry() {
         let script = by_design("exit 3", &eval(1000.0, "null"));
-        assert!(matches!(
-            run(&script, DEFAULT_TIMEOUT),
-            Outcome::Unverified(_)
-        ));
+        assert!(matches!(run(&script, DEFAULT_TIMEOUT), Outcome::Differs(_)));
     }
 
     #[test]
@@ -4691,6 +4774,31 @@ mod version_tests {
     }
 
     #[test]
+    fn target_053_keeps_052_writer_capabilities() {
+        let target: SolidCraftVersion = "0.53.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.52.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!target_loses_history(target));
+    }
+
+    #[test]
     fn minor_status_preserves_patch_sensitive_writer_rules() {
         for (found, status) in [
             ("0.27.0", "current"),
@@ -4718,7 +4826,9 @@ mod version_tests {
             ("0.51.9", "current"),
             ("0.52.0", "current"),
             ("0.52.9", "current"),
-            ("0.53.0", "newer"),
+            ("0.53.0", "current"),
+            ("0.53.9", "current"),
+            ("0.54.0", "newer"),
             ("0.17.99", "too_old"),
         ] {
             assert_eq!(

@@ -239,7 +239,7 @@ pub(crate) fn write(
     } else {
         Vec::new()
     };
-    if builder.features.is_empty() {
+    if builder.features.is_empty() && !crate::geometry_free_assembly(model) {
         return Err(Error::Encode(
             "none of the assembly's parts has geometry SolidCraft can import".to_owned(),
         ));
