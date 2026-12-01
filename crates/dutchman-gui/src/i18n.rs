@@ -93,6 +93,7 @@ texts! {
     UpdatesSkip => "updates.skip",
     UpdatesCheck => "updates.check",
     UpdatesCurrent => "updates.current",
+    UpdatesCurrentRecommended => "updates.current_recommended" [version],
     UpdatesUnchecked => "updates.unchecked",
     UpdatesSkipped => "updates.skipped" [version],
     BoardLeftOutMany => "board_models.left_out_many",

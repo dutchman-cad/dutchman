@@ -455,7 +455,12 @@ and newer supported SolidCraft releases. Each row shows installed and available 
 short release summary. All items start checked. **Update selected** installs the module and
 the CAD Lifeboat app first, then opens Dutchman's package confirmation; the restart happens
 at the end.
-SolidCraft opens its releases page. Offers wait until conversions, diagnosis and Fusion exports
+SolidCraft opens its releases page. While Dutchman's default SolidCraft (currently 0.52) is
+older than the newest supported release (0.53), the default is the recommended version: a
+SolidCraft on it, at any patch, shows **Up to date (0.52 is the recommended version)** in
+Settings and gets no update offer, and an older SolidCraft is offered 0.52, not 0.53. A
+SolidCraft already on the newest release is supported and shows **Up to date**. When the
+default and the newest release match again, any older SolidCraft is offered the newest. Offers wait until conversions, diagnosis and Fusion exports
 finish. While installation runs, new conversions and exports wait. **Remind me later** waits three days; **Skip these versions** remembers each item and
 version separately. A newer version is eligible again.
 

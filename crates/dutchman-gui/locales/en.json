@@ -238,6 +238,7 @@
   "updates.skip": "Skip these versions",
   "updates.check": "Check now",
   "updates.current": "Up to date",
+  "updates.current_recommended": "Up to date ({version} is the recommended version)",
   "updates.unchecked": "Not checked yet",
   "updates.skipped": "Skipped {version}",
   "updates.stopped": "The update stopped. Try again.",
