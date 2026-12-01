@@ -47,6 +47,54 @@ macro_rules! texts {
 }
 
 texts! {
+    UpdatesPromptAppName => "updates.prompt_app_name",
+    UpdatesPromptElectronicsName => "updates.prompt_electronics_name",
+    UpdatesPromptFusionName => "updates.prompt_fusion_name",
+    UpdatesFusionNote => "updates.fusion_note",
+    UpdatesLifeboatInstalled => "updates.lifeboat_installed",
+    UpdatesLifeboatUnknown => "updates.lifeboat_unknown",
+    UpdatesPromptSolidCraftName => "updates.prompt_solidcraft_name",
+    UpdatesSettingsAppName => "updates.settings_app_name",
+    UpdatesSettingsElectronicsName => "updates.settings_electronics_name",
+    UpdatesSettingsFusionName => "updates.settings_fusion_name",
+    UpdatesSettingsSolidCraftName => "updates.settings_solidcraft_name",
+    UpdatesProgressAppName => "updates.progress_app_name",
+    UpdatesProgressElectronicsName => "updates.progress_electronics_name",
+    UpdatesProgressFusionName => "updates.progress_fusion_name",
+    UpdatesProgressSolidCraftName => "updates.progress_solidcraft_name",
+    UpdatesPromptFallback => "updates.prompt_fallback",
+    UpdatesSettingsFallback => "updates.settings_fallback",
+    UpdatesPromptVersions => "updates.prompt_versions" [installed, version],
+    UpdatesAutomatic => "updates.automatic",
+    SettingsShowButtons => "settings.show_buttons",
+    SettingsDonate => "settings.donate",
+    SettingsDiscord => "settings.discord",
+    SettingsDonateAccessibility => "settings.donate_accessibility",
+    SettingsDiscordAccessibility => "settings.discord_accessibility",
+    UpdatesRowUpdate => "updates.row_update",
+    UpdatesRowSkip => "updates.row_skip",
+    UpdatesRowUpdateAccessible => "updates.row_update_accessible" [name],
+    UpdatesRowSkipAccessible => "updates.row_skip_accessible" [name],
+    UpdatesSettingsVersions => "updates.settings_versions" [installed, version],
+    UpdatesInstalling => "updates.installing" [name],
+    UpdatesStopped => "updates.stopped",
+    UpdatesExportBusy => "updates.exportbusy",
+    UpdatesChooseModule => "updates.choosemodule",
+    UpdatesModuleDownload => "updates.moduledownload",
+    UpdatesModulePlatform => "updates.moduleplatform",
+    UpdatesModuleFolder => "updates.modulefolder",
+
+    UpdatesClose => "updates.close",
+    UpdatesTitle => "updates.title",
+    UpdatesRestart => "updates.restart",
+    UpdatesSolidCraftHint => "updates.solidcrafthint",
+    UpdatesUpdate => "updates.update",
+    UpdatesRemind => "updates.remind",
+    UpdatesSkip => "updates.skip",
+    UpdatesCheck => "updates.check",
+    UpdatesCurrent => "updates.current",
+    UpdatesUnchecked => "updates.unchecked",
+    UpdatesSkipped => "updates.skipped" [version],
     BoardLeftOutMany => "board_models.left_out_many",
     BoardLeftOutOne => "board_models.left_out_one",
     BoardFromFile => "board_models.from_file",
@@ -127,6 +175,40 @@ texts! {
     DiagnoseReportReady => "diagnose.report_ready",
     DiagnoseOpenFolder => "diagnose.open_folder",
     DiagnoseClose => "diagnose.close",
+    /// The "Is there a problem?" panel's heading, also pinned at the top while it scrolls away.
+    ReportPanelQuestion => "report_panel.question",
+    /// The file the panel is about, by name.
+    ReportPanelAbout => "report_panel.about" [name],
+    /// Under the heading before any file has been converted.
+    ReportPanelNoFileIntro => "report_panel.no_file_intro",
+    /// Under the heading while the file it is about is still converting.
+    ReportPanelRunningIntro => "report_panel.running_intro",
+    /// The private file or bundle the panel's steps would send.
+    ReportPanelPrivateAttachment => "report_panel.private_attachment" [name],
+    /// The STEP card's advice when no finished file is chosen.
+    ReportPanelStepHint => "report_panel.step_hint",
+    /// The DM card's hint when no finished file is chosen.
+    ReportPanelDmGeneral => "report_panel.dm_general",
+    /// Shown on the Discord card once its invite has opened.
+    ReportPanelJoinDone => "report_panel.join_done",
+    /// Shown on the DM card once its message is copied, for a file dragged into the DM.
+    ReportPanelDmDoneDrag => "report_panel.dm_done_drag",
+    /// Shown on the DM card once its message is copied, for a file sent by upload link.
+    ReportPanelDmDoneLink => "report_panel.dm_done_link",
+    /// Shown on the DM card once its message is copied, with no file to send.
+    ReportPanelDmDone => "report_panel.dm_done",
+    /// Shown under the GitHub link once the blank form opened.
+    ReportPanelGithubOpened => "report_panel.github_opened",
+    /// The muted label that starts the row of report buttons.
+    ReportPanelNotOnDiscord => "report_panel.not_on_discord",
+    /// The button that reviews a report, then sends it.
+    ReportPanelCloudReport => "report_panel.cloud_report",
+    /// Why that button is disabled while the file is still converting.
+    ReportPanelCloudReportWait => "report_panel.cloud_report_wait",
+    /// The folded section with the anonymous summary, the prompt and Diagnose.
+    ReportPanelMore => "report_panel.more",
+    /// Shown in the report review once a claim code is copied for updates on a sent report.
+    ReportPanelUpdatesCopied => "report_panel.updates_copied",
     /// The heading of the folder check page.
     DoctorTitle => "doctor.title",
     /// The title of the folder dialog.
@@ -240,10 +322,17 @@ texts! {
     ModuleUpdateNotFound => "module_update.not_found",
     ModuleUpdateIncluded => "module_update.included" [version],
     ModuleUpdateModulesFolder => "module_update.modules_folder" [version],
+    // Retain main's catalog ID; the combined pass replaces this separate control.
+    #[allow(dead_code)]
     ModuleUpdateCheck => "module_update.check",
+    #[allow(dead_code)] // Retained catalog id for the translated module panel.
     ModuleUpdateUpToDate => "module_update.up_to_date",
+    #[allow(dead_code)] // Retained catalog id for the translated module panel.
     ModuleUpdateAvailable => "module_update.available" [version],
+    // Retain main's catalog ID; the combined pass replaces this separate control.
+    #[allow(dead_code)]
     ModuleUpdateInstall => "module_update.install",
+    #[allow(dead_code)] // Retained catalog id for the translated module panel.
     ModuleUpdateUpdated => "module_update.updated" [version],
     ModuleUpdateFailed => "module_update.failed",
     // Dutchman Sync's desktop notifications.

@@ -19,7 +19,7 @@ mod view;
 
 /// The one place in Dutchman's public text that names the exporter's project; everywhere else it
 /// is "the Fusion exporter".
-pub const PROJECT_NAME: &str = "Lifeboat's Fusion exporter";
+pub const PROJECT_NAME: &str = "CAD Lifeboat's Fusion exporter";
 /// The exporter's project page.
 pub const PROJECT_URL: &str = "https://github.com/cad-lifeboat/fusion-bulk-export";
 
@@ -257,6 +257,15 @@ impl Panel {
     }
 
     /// What the agent folder says now, with the heartbeat rule applied.
+    pub(crate) fn update_busy(&mut self) -> bool {
+        self.installer.drain();
+        let presence = self.look();
+        self.running.is_some()
+            || matches!(self.installer.state(), installer::Install::Running(_))
+            || matches!(presence, Presence::Unresponsive(_))
+            || matches!(presence, Presence::Running(ref a) if a.busy.is_some())
+    }
+
     fn look(&mut self) -> Presence {
         let presence = match self.env.cad_dir.as_deref() {
             Some(cad) => agent::presence_in(cad, agent::now_secs(), &self.env.pid_alive),

@@ -562,6 +562,10 @@ informational.
 Which SolidCraft a design is written for, and how Dutchman finds the installed one, is in
 [SolidCraft versions](command-line.md#solidcraft-versions).
 
+The desktop app uses one combined update check and prompt for Dutchman, the Electronics
+module and the CAD Lifeboat app. Electronics updates are checked automatically under the same
+automatic-update switch. See [Desktop updates](desktop.md#updates).
+
 ## Where next
 
 - [The desktop app](desktop.md): presets, estimates, the SolidCraft version, and updates.
@@ -1163,6 +1167,11 @@ existing sketch, an unsupported option or an unconfirmed measurement keeps its
 usual refusal. The Degraded loss `history/body-fallback-imported` explains the
 absent input. Recover the original external design to recover the editable recipe.
 Cuts and joins cannot use this fallback.
+
+A sketch whose plane or 3D curves the source does not state (a Fusion sketch on a non-planar
+face can read this way) is left out with the Degraded loss `history/sketch-unresolved` instead
+of stopping the history. Later features that name the sketch's curves directly still map with
+them; one that needs curves the source does not give stops with its own reason.
 
 Each history row in `dutchman.convert/1` and `dutchman.inspect/1` now includes
 `output_ids` and `output_match`, linking it to features in the saved design. A split

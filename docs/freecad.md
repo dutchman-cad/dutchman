@@ -174,8 +174,8 @@ Constant-radius AdditiveHelix and SubtractiveHelix features keep their sketch pr
 axis, pitch/height/turn law, handedness, reversed direction, and join/cut operation as
 sketch-profile coils when the target is SolidCraft 0.25 patch 1 or newer. Choose a target with
 `--solidcraft-version x.y.z` on `convert`, `convert-all`, or `watch` (at least 0.18.2).
-The default is the found CLI's version, even with `--no-verify`, else the newest release
-known at build time (currently 0.53). The rolling 14-day window is currently
+The default is the found CLI's version, even with `--no-verify`, else the default (currently 0.52,
+because 0.53's evaluation is slow). The rolling 14-day window is currently
 0.43–0.53. Targets before 0.25 patch 1 block the helix with
 `needs SolidCraft 0.25 patch 1 or newer` and the target version, preserving the original
 geometry. Resolved feature parameter

@@ -215,6 +215,8 @@ pub struct App {
     report_row: Option<usize>,
     /// The step last taken in that panel and what it says on its card.
     report_done: Option<(Step, &'static str)>,
+    /// The language of the "Is there a problem?" panel's own text.
+    report_locale: crate::i18n::Locale,
     /// Bring the panel into view on the next frame.
     reveal_report: bool,
     /// Whether the page's own report heading was on screen last frame; the narrow pinned bar
@@ -640,7 +642,10 @@ impl App {
             onshape_locale: crate::i18n::Locale::default(),
             onshape_note: None,
             board_mask_capability: None,
-            updater: crate::update::Updater::new(stored.as_ref().and_then(|v| v.get("update"))),
+            updater: crate::update::Updater::new_with_policy(
+                stored.as_ref().and_then(|v| v.get("update")),
+                stored.as_ref().and_then(|v| v.get("report_policy")),
+            ),
             inputs: Vec::new(),
             share_link: String::new(),
             pending_links: Vec::new(),
@@ -707,6 +712,7 @@ impl App {
             private_send: None,
             report_row: None,
             report_done: None,
+            report_locale: crate::i18n::Locale::default(),
             reveal_report: false,
             report_heading_visible: false,
             reveal_ai: false,
@@ -1613,7 +1619,13 @@ impl App {
     /// Opens the empty GitHub issue form, for a problem with no finished file.
     fn github_form(&mut self, ctx: &egui::Context) -> Result<(), String> {
         ctx.open_url(egui::OpenUrl::new_tab(crate::REPORT_PROBLEM_URL));
-        self.report_done = Some((Step::Github, report_panel::GITHUB_OPENED));
+        self.report_done = Some((
+            Step::Github,
+            crate::i18n::text(
+                self.report_locale,
+                crate::i18n::Text::ReportPanelGithubOpened,
+            ),
+        ));
         Ok(())
     }
 
@@ -1701,11 +1713,14 @@ impl App {
         } else {
             Ok(())
         };
-        let done = if steps.drag {
-            report_panel::DM_DONE_DRAG
-        } else {
-            report_panel::DM_DONE_LINK
-        };
+        let done = crate::i18n::text(
+            self.report_locale,
+            if steps.drag {
+                crate::i18n::Text::ReportPanelDmDoneDrag
+            } else {
+                crate::i18n::Text::ReportPanelDmDoneLink
+            },
+        );
         self.report_done = Some((Step::Dm, done));
         shown
     }
@@ -1719,7 +1734,10 @@ impl App {
             .map(|row| row.progress.as_ref().map_or(0, |event| event.elapsed_ms));
         ctx.copy_text(report_panel::general_message(elapsed));
         ctx.open_url(egui::OpenUrl::new_tab(self.report_policy.policy().dm_url()));
-        self.report_done = Some((Step::Dm, report_panel::DM_DONE));
+        self.report_done = Some((
+            Step::Dm,
+            crate::i18n::text(self.report_locale, crate::i18n::Text::ReportPanelDmDone),
+        ));
         Ok(())
     }
 
@@ -2465,8 +2483,51 @@ impl App {
                 self.diagnostic_stopped = true;
             }
         }
+        self.updater.activity =
+            self.running() || self.diagnosis.is_some() || self.fusion_export.update_busy();
+        self.updater
+            .combined
+            .scheduler
+            .snapshot
+            .offers
+            .remove("solidcraft");
+        if let Some(version) = self.found_version.as_ref() {
+            self.updater
+                .combined
+                .scheduler
+                .snapshot
+                .installed
+                .insert("solidcraft".into(), version.clone());
+            let mut parts = version.trim_start_matches('v').split('.');
+            if let (Some(major), Some(minor)) = (
+                parts.next().and_then(|v| v.parse().ok()),
+                parts.next().and_then(|v| v.parse().ok()),
+            ) {
+                use crate::updates::source::{Checked, Source};
+                let source = crate::updates::sources::solidcraft::SolidCraft {
+                    installed: Some([major, minor]),
+                };
+                if let Ok(Checked::Offer(offer)) = source.check(&self.updater.combined.context()) {
+                    self.updater
+                        .combined
+                        .scheduler
+                        .snapshot
+                        .offers
+                        .insert("solidcraft".into(), offer);
+                }
+            }
+        }
         self.updater.tick(ctx);
-        self.report_policy.tick(ctx, self.updater.automatic());
+        if let Some(policy) = self
+            .updater
+            .combined
+            .scheduler
+            .snapshot
+            .silent
+            .get("policy")
+        {
+            self.report_policy.accept(policy);
+        }
         self.receive(ctx);
         self.sync_tick(ctx);
         if self.diagnosis.as_mut().is_some_and(|wizard| wizard.ui(ctx)) {
@@ -2558,15 +2619,14 @@ impl App {
                         // While the page's own report heading is on screen, the bar keeps only
                         // its button, so the question is not shown twice.
                         if !self.report_heading_visible {
-                            let heading = ui.label(
-                                RichText::new(report_panel::QUESTION).heading().color(p.ink),
+                            let question = crate::i18n::text(
+                                self.report_locale,
+                                crate::i18n::Text::ReportPanelQuestion,
                             );
+                            let heading = ui.label(RichText::new(question).heading().color(p.ink));
                             heading.ctx.accesskit_node_builder(heading.id, |node| {
                                 node.set_role(egui::accesskit::Role::Heading);
-                                node.set_label(format!(
-                                    "Report options: {}",
-                                    report_panel::QUESTION
-                                ));
+                                node.set_label(format!("Report options: {question}"));
                             });
                         }
                         let label = if self.report_index(&view).is_some() {
@@ -2610,13 +2670,18 @@ impl App {
         {
             self.queue_link(crate::paste::Source::Onshape(link), ctx);
         }
-        if let Some(folder) = self.fusion_export.window(ctx, self.header_bottom) {
+        if let Some(folder) = (!self.updater.blocks_conversions())
+            .then(|| self.fusion_export.window(ctx, self.header_bottom))
+            .flatten()
+        {
             self.convert_export_folder(folder, ctx);
         }
         self.download_window(ctx);
         self.approval_window(ctx);
-        let can_restart =
-            !self.running() && (!self.updater.windows_package() || self.diagnosis.is_none());
+        let can_restart = !self.running()
+            && self.diagnosis.is_none()
+            && !self.fusion_export.update_busy()
+            && !self.updater.combined.installing();
         self.updater.windows(ctx, can_restart, self.header_bottom);
         self.refresh_estimates(ctx);
     }
@@ -3011,7 +3076,7 @@ impl App {
                     && self.updater.newer_known()
                     && ui.button("Update Dutchman").clicked()
                 {
-                    self.updater.open = true;
+                    self.updater.show_offers();
                 }
                 if matches!(report.pointer("/solidcraft/status").and_then(Value::as_str), Some("too_old" | "none_found")) {
                     ui.hyperlink_to("Download SolidCraft", dutchman::json::SOLIDCRAFT_DOWNLOAD);
@@ -3045,7 +3110,9 @@ impl App {
                     .minor()
             ))
             .show_ui(ui, |ui| {
-                for (version, label) in [
+                let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+                let newest = dutchman_solidcraft::SolidCraftVersion::from_minor(major, minor);
+                let mut choices = vec![
                     (
                         self.detected_version,
                         format!("Automatic ({})", self.detected_version.minor()),
@@ -3053,15 +3120,19 @@ impl App {
                     (
                         dutchman_solidcraft::SolidCraftVersion::default(),
                         format!(
-                            "Newest known ({})",
+                            "Default ({})",
                             dutchman_solidcraft::SolidCraftVersion::default().minor()
                         ),
                     ),
-                    (
-                        dutchman_solidcraft::SolidCraftVersion::V0_25_1,
-                        "0.25 and newer".to_owned(),
-                    ),
-                ] {
+                ];
+                if newest != dutchman_solidcraft::SolidCraftVersion::default() {
+                    choices.push((newest, format!("Newest known ({})", newest.minor())));
+                }
+                choices.push((
+                    dutchman_solidcraft::SolidCraftVersion::V0_25_1,
+                    "0.25 and newer".to_owned(),
+                ));
+                for (version, label) in choices {
                     ui.selectable_value(&mut self.options.solidcraft_version, Some(version), label);
                 }
             });
@@ -4573,7 +4644,10 @@ impl App {
             Action::Join => {
                 let invite = self.report_policy.policy().invite_url.clone();
                 ctx.open_url(egui::OpenUrl::new_tab(invite));
-                self.report_done = Some((Step::Join, report_panel::JOIN_DONE));
+                self.report_done = Some((
+                    Step::Join,
+                    crate::i18n::text(self.report_locale, crate::i18n::Text::ReportPanelJoinDone),
+                ));
                 Ok(())
             }
             Action::Dm(index) => match index {
@@ -4631,7 +4705,9 @@ impl App {
 
     fn report_heading(&mut self, ui: &mut egui::Ui) {
         let p = *theme::palette(ui);
-        let heading = ui.label(RichText::new(report_panel::QUESTION).heading().color(p.ink));
+        let question =
+            crate::i18n::text(self.report_locale, crate::i18n::Text::ReportPanelQuestion);
+        let heading = ui.label(RichText::new(question).heading().color(p.ink));
         self.report_heading_visible = ui.clip_rect().intersects(heading.rect);
         if std::mem::take(&mut self.reveal_report) {
             heading.scroll_to_me(Some(Align::Min));
@@ -4639,6 +4715,9 @@ impl App {
     }
 
     fn report_panel_body(&mut self, ui: &mut egui::Ui, view: &present::RunView) {
+        use crate::i18n::Text;
+        let locale = self.report_locale;
+        let t = |text| crate::i18n::text(locale, text);
         let p = *theme::palette(ui);
         let selected = self.report_index(view);
         let attachment = selected.and_then(|index| self.private_attachment(index));
@@ -4654,7 +4733,11 @@ impl App {
                 Some((index, row)) if self.rows.len() > 1 => {
                     let mut chosen = index;
                     egui::ComboBox::from_id_salt("report-file")
-                        .selected_text(format!("About {}", file_name(&row.input)))
+                        .selected_text(crate::i18n::format(
+                            locale,
+                            Text::ReportPanelAbout,
+                            &[("name", &file_name(&row.input))],
+                        ))
                         .show_ui(ui, |ui| {
                             for (at, other) in self.rows.iter().enumerate() {
                                 ui.selectable_value(&mut chosen, at, file_name(&other.input));
@@ -4666,14 +4749,18 @@ impl App {
                 }
                 Some((_, row)) => {
                     ui.label(
-                        RichText::new(format!("About {}", file_name(&row.input)))
-                            .small()
-                            .color(p.tide),
+                        RichText::new(crate::i18n::format(
+                            locale,
+                            Text::ReportPanelAbout,
+                            &[("name", &file_name(&row.input))],
+                        ))
+                        .small()
+                        .color(p.tide),
                     );
                 }
                 None => {
                     ui.label(
-                        RichText::new(report_panel::NO_FILE_INTRO)
+                        RichText::new(t(Text::ReportPanelNoFileIntro))
                             .small()
                             .color(p.tide),
                     );
@@ -4681,9 +4768,10 @@ impl App {
             }
             if let Some(attachment) = attachment.as_ref().filter(|file| file.bundle) {
                 ui.label(
-                    RichText::new(format!(
-                        "Private attachment: {} (bundle)",
-                        file_name(&attachment.path)
+                    RichText::new(crate::i18n::format(
+                        locale,
+                        Text::ReportPanelPrivateAttachment,
+                        &[("name", &file_name(&attachment.path))],
                     ))
                     .small()
                     .color(p.tide),
@@ -4704,7 +4792,7 @@ impl App {
                 .is_some_and(|(_, row)| matches!(row.status, Status::Waiting | Status::Converting));
             let intro = match &steps {
                 Some(steps) => Some(steps.intro.as_str()),
-                None if unfinished => Some(report_panel::RUNNING_INTRO),
+                None if unfinished => Some(t(Text::ReportPanelRunningIntro)),
                 None => None,
             };
             if let Some(intro) = intro {
@@ -4733,7 +4821,9 @@ impl App {
                     button: Some((present::SEND_DM_BUTTON, Step::Dm)),
                     hint: steps
                         .as_ref()
-                        .map_or(report_panel::DM_GENERAL, |steps| steps.dm_text.as_str()),
+                        .map_or(t(Text::ReportPanelDmGeneral), |steps| {
+                            steps.dm_text.as_str()
+                        }),
                     done: done(Step::Dm),
                 },
             ];
@@ -4746,7 +4836,7 @@ impl App {
                     hint: steps
                         .as_ref()
                         .and_then(|steps| steps.step_note)
-                        .unwrap_or(report_panel::STEP_TEXT),
+                        .unwrap_or(t(Text::ReportPanelStepHint)),
                     done: None,
                 });
             }
@@ -4758,7 +4848,7 @@ impl App {
             let mut show_wait_hint = false;
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new(report_panel::NOT_ON_DISCORD)
+                    RichText::new(t(Text::ReportPanelNotOnDiscord))
                         .small()
                         .color(p.tide),
                 );
@@ -4773,10 +4863,10 @@ impl App {
                     let ready = report.is_some() && file.is_some_and(|file| file.can_report);
                     let button = ui.add_enabled(
                         ready && !busy,
-                        egui::Button::new(report_panel::CLOUD_REPORT_BUTTON),
+                        egui::Button::new(t(Text::ReportPanelCloudReport)),
                     );
                     if !ready || busy {
-                        button.on_disabled_hover_text(report_panel::CLOUD_REPORT_WAIT);
+                        button.on_disabled_hover_text(t(Text::ReportPanelCloudReportWait));
                         show_wait_hint = !ready;
                     } else if button.clicked() {
                         action = Some(Action::Consent(index));
@@ -4787,7 +4877,7 @@ impl App {
                 // Its own line under the buttons, so it never wraps beside them.
                 ui.add(
                     egui::Label::new(
-                        RichText::new(report_panel::CLOUD_REPORT_WAIT)
+                        RichText::new(t(Text::ReportPanelCloudReportWait))
                             .small()
                             .color(p.tide),
                     )
@@ -4799,7 +4889,7 @@ impl App {
             }
             if let (Some((index, row)), Some(file)) = (row, file) {
                 if row.report.is_some() {
-                    egui::CollapsingHeader::new(report_panel::MORE)
+                    egui::CollapsingHeader::new(t(Text::ReportPanelMore))
                         .id_salt(("report-more", index, &row.input))
                         .show(ui, |ui| {
                             if row.output.is_some() {
@@ -6707,11 +6797,14 @@ mod tests {
                     }
                 );
                 h.run_steps(8);
-                h.get_by_label(if steps.drag {
-                    report_panel::DM_DONE_DRAG
-                } else {
-                    report_panel::DM_DONE_LINK
-                });
+                h.get_by_label(crate::i18n::text(
+                    crate::i18n::Locale::En,
+                    if steps.drag {
+                        crate::i18n::Text::ReportPanelDmDoneDrag
+                    } else {
+                        crate::i18n::Text::ReportPanelDmDoneLink
+                    },
+                ));
             }
         }
     }

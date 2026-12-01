@@ -7474,20 +7474,8 @@ fn settings_names_the_electronics_module() {
     let mut h = screenshot_harness(ThemePreference::Light);
     h.get_by_label("Settings").click_accesskit();
     h.run_steps(4);
-    h.get_by_label("Check for update");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while h.query_all_by_label_contains("Version ").count() == 0
-        && h.query_by_label("Electronics module: not found").is_none()
-        && Instant::now() < deadline
-    {
-        std::thread::sleep(Duration::from_millis(10));
-        h.run_steps(4);
-    }
-    assert_eq!(
-        h.query_all_by_label_contains("Version ").count()
-            + usize::from(h.query_by_label("Electronics module: not found").is_some()),
-        1
-    );
+    h.get_by_label("Electronics module");
+    h.get_by_label("Check now");
 }
 
 #[cfg(feature = "test-support")]
@@ -7598,49 +7586,32 @@ fn settings_names_the_electronics_module_controls() {
     let mut h = harness();
     h.state_mut().updater.preview_module(0);
     h.run_steps(8);
-    h.get_by_label("Version 0.1.0 (included)");
-    assert_eq!(
-        egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label("Check for update")).role(),
-        egui::accesskit::Role::Button
-    );
+    h.get_by_label("Electronics module");
+    h.get_by_label("Check now");
+    let same_row = |left: &str, right: &str| {
+        assert!(
+            (h.get_by_label(left).rect().center().y - h.get_by_label(right).rect().center().y)
+                .abs()
+                < 1.0
+        );
+    };
+    same_row("Check for updates automatically", "Check now");
+    same_row("Show the Donate button", "Show the Discord button");
     h.state_mut().updater.preview_module(1);
     h.run_steps(8);
-    h.get_by_label("Update electronics module");
-    for heading in ["Updates", "Header buttons"] {
+    h.get_by_label("0.1.0 → 0.2.0");
+    for heading in ["Updates", "Header buttons", "Electronics module"] {
         assert_eq!(
             egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label(heading)).role(),
             egui::accesskit::Role::Heading
         );
     }
-    let labels = [
-        "Updates",
-        "Check for updates automatically",
-        "Check now",
-        &format!(
-            "Dutchman {}. Update checks are off (source build).",
-            env!("CARGO_PKG_VERSION")
-        ),
-        "Electronics module",
-        "Version 0.1.0 (included)",
-        "Check for update",
-        "Version 0.2.0 is available.",
-        "Update electronics module",
-        "Header buttons",
-        "Show the Donate button",
-        "Show the Discord button",
-    ];
-    for pair in labels.windows(2) {
-        assert!(
-            h.get_by_label(pair[0]).rect().bottom() <= h.get_by_label(pair[1]).rect().top(),
-            "{} before {}",
-            pair[0],
-            pair[1]
-        );
-    }
+    h.get_by_label("0.1.0 → 0.2.0");
+    h.get_by_label("A newer electronics module is available.");
+    assert!(h.query_by_label("Check for update").is_none());
     h.state_mut().updater.preview_module(2);
     h.run_steps(8);
-    h.get_by_label("Updated to 0.2.0.");
-    assert!(h.query_by_label("Update electronics module").is_none());
+    assert!(h.query_by_label("0.1.0 → 0.2.0").is_none());
 }
 
 #[cfg(feature = "test-support")]
@@ -7675,7 +7646,7 @@ fn settings_pill_shows_a_dot_while_a_module_update_waits() {
         h.query_all_by_label("Settings, update available").count(),
         1
     );
-    h.get_by_label("Update electronics module");
+    h.get_by_label("0.1.0 → 0.2.0");
     // Installed: the dot goes.
     h.state_mut().updater.preview_module(2);
     h.run_steps(8);
@@ -7748,10 +7719,10 @@ fn settings_updates_screenshots() {
         (ThemePreference::Dark, "night"),
     ] {
         for (state, label, text) in [
-            (0, "current", "Electronics module is up to date."),
-            (1, "available", "Version 0.2.0 is available."),
-            (2, "updated", "Updated to 0.2.0."),
-            (3, "checks-off", "Electronics module is up to date."),
+            (0, "current", "0.1.0"),
+            (1, "available", "0.1.0 → 0.2.0"),
+            (2, "updated", "0.2.0"),
+            (3, "checks-off", "0.1.0"),
         ] {
             if state == 3 && (locale != "en-US" || name != "day") {
                 continue;
@@ -7849,9 +7820,9 @@ fn module_update_screenshots() {
                 h.get_by_label("Updates");
                 h.get_by_label("Header buttons");
                 h.get_by_label(match state {
-                    1 => "Version 0.2.0 is available.",
-                    2 => "Updated to 0.2.0.",
-                    _ => "Electronics module is up to date.",
+                    1 => "0.1.0 → 0.2.0",
+                    2 => "0.2.0",
+                    _ => "0.1.0",
                 });
                 shot(
                     &mut h,
@@ -8801,12 +8772,7 @@ fn settings_checks_off_never_claims_current() {
             "Dutchman {}. Update checks are off ({reason}).",
             env!("CARGO_PKG_VERSION")
         ));
-        assert!(h
-            .query_by_label(&format!(
-                "Dutchman {} is up to date.",
-                env!("CARGO_PKG_VERSION")
-            ))
-            .is_none());
+        h.get_by_label("Not checked yet");
         assert!(h.get_by_label("Check now").accesskit_node().is_disabled());
         assert!(h
             .get_by_label("Check for updates automatically")
@@ -9108,6 +9074,32 @@ fn board_model_sources_screenshots() {
                 .save(dir.join(format!("models-{}-{locale}-{mode}.png", scenario)))
                 .unwrap();
         }
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn settings_skip_keeps_the_release_visible_and_marks_only_that_row() {
+    use egui_kittest::kittest::NodeT;
+    let mut h = harness();
+    h.state_mut().updater.preview_current();
+    h.state_mut().updater.preview_module(1);
+    h.run_steps(8);
+    h.get_by_label("0.1.0 → 0.2.0");
+    h.get_by_label("Update Electronics module");
+    h.get_by_label("Skip Electronics module").click_accesskit();
+    h.run_steps(8);
+    h.get_by_label("0.1.0 → 0.2.0");
+    assert!(h
+        .get_by_label("Skip Electronics module")
+        .accesskit_node()
+        .is_disabled());
+    assert!(!h
+        .get_by_label("Update Electronics module")
+        .accesskit_node()
+        .is_disabled());
+    if let Some(skip) = h.query_by_label("Skip SolidCraft") {
+        assert!(!skip.accesskit_node().is_disabled());
     }
 }
 

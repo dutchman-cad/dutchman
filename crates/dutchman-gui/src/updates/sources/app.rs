@@ -62,9 +62,9 @@ impl Source for App {
             installed: self.installed.clone(),
             version: tag.clone(),
             summary: release
-                .map(|r| r.notes)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "A newer Dutchman release is available.".into()),
+                .and_then(|r| super::notes::first_line(&r.notes))
+                .or_else(|| super::notes::release(c, self.id(), "dutchman-cad/dutchman", &tag))
+                .unwrap_or_default(),
             action: Action::App {
                 method: match install.action() {
                     crate::update::package::Action::Download => AppMethod::Download,

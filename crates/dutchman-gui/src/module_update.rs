@@ -3,9 +3,8 @@ use crate::i18n::{self, Locale, Text};
 #[cfg(test)]
 use crate::update::package::replace;
 use crate::update::package::{download, verify};
-use eframe::egui;
 use serde::Deserialize;
-use std::{collections::BTreeMap, io::Read, path::Path, sync::mpsc};
+use std::{collections::BTreeMap, io::Read, path::Path};
 
 const RELEASES: &str = "https://github.com/dutchman-cad/dutchman-electronics/releases";
 const LIMIT: u64 = 256 << 20;
@@ -96,19 +95,19 @@ impl Manifest {
 }
 /// The module the app found, and where it came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Installed {
+pub enum Installed {
     NotFound,
     Included(String),
     ModulesFolder(String),
 }
 impl Installed {
-    fn version(&self) -> &str {
+    pub(crate) fn version(&self) -> &str {
         match self {
             Installed::NotFound => "",
             Installed::Included(version) | Installed::ModulesFolder(version) => version,
         }
     }
-    fn label(&self, locale: Locale) -> String {
+    pub(crate) fn label(&self, locale: Locale) -> String {
         match self {
             Installed::NotFound => i18n::text(locale, Text::ModuleUpdateNotFound).into(),
             Installed::Included(version) => {
@@ -122,7 +121,7 @@ impl Installed {
         }
     }
 }
-fn current() -> Result<Installed, String> {
+pub(crate) fn current() -> Result<Installed, String> {
     let Some(p) = dutchman_core::module::find() else {
         return Ok(Installed::NotFound);
     };
@@ -136,19 +135,7 @@ fn current() -> Result<Installed, String> {
         },
     )
 }
-fn check() -> Result<Option<Manifest>, String> {
-    let t = platform().ok_or("no update for this platform")?;
-    let mut bytes = Vec::new();
-    download(
-        &format!("{RELEASES}/latest/download/release.json"),
-        64 << 10,
-        &mut bytes,
-    )?;
-    let m: Manifest = serde_json::from_slice(&bytes)
-        .map_err(|_| "The module release manifest could not be read.")?;
-    m.asset(t)?;
-    offer(m, current().map(|i| i.version().to_owned()), t)
-}
+#[cfg(test)]
 fn offer(
     m: Manifest,
     installed: Result<String, String>,
@@ -243,10 +230,26 @@ fn install(m: &Manifest, folder: &Path) -> Result<(), String> {
         return Err("The electronics module is already up to date.".into());
     }
     let t = platform().ok_or("no update for this platform")?;
-    install_with(m, folder, t, &download)
+    install_checked(
+        m,
+        folder,
+        t,
+        &download,
+        &crate::updates::desktop::fusion_busy,
+    )
 }
 type Fetch<'a> = dyn Fn(&str, u64, &mut dyn std::io::Write) -> Result<(), String> + 'a;
+#[cfg(test)]
 fn install_with(m: &Manifest, folder: &Path, t: &str, fetch: &Fetch<'_>) -> Result<(), String> {
+    install_checked(m, folder, t, fetch, &|| false)
+}
+fn install_checked(
+    m: &Manifest,
+    folder: &Path,
+    t: &str,
+    fetch: &Fetch<'_>,
+    busy: &dyn Fn() -> bool,
+) -> Result<(), String> {
     m.newer("")?;
     let a = m.asset(t)?;
     let program = if t.contains("windows") {
@@ -301,6 +304,13 @@ fn install_with(m: &Manifest, folder: &Path, t: &str, fetch: &Fetch<'_>) -> Resu
     if info.version != m.version || info.interface != dutchman_core::module::INTERFACE {
         return Err("The downloaded module does not match its release.".into());
     }
+    if busy() {
+        return Err(crate::i18n::text(
+            crate::i18n::Locale::default(),
+            crate::i18n::Text::UpdatesExportBusy,
+        )
+        .into());
+    }
     unpacked.persist(&target).map_err(|_| {
         "The module could not be replaced. Close other programs using it and try again.".into()
     })
@@ -345,204 +355,6 @@ fn owned_target(
     Ok(target)
 }
 
-enum Event {
-    Status(Installed),
-    Checked(Option<Manifest>),
-    Installed(String),
-}
-#[derive(Default)]
-pub(crate) struct Updater {
-    /// English until the app has a language setting.
-    locale: Locale,
-    label: String,
-    status: String,
-    offer: Option<Manifest>,
-    rx: Option<mpsc::Receiver<Result<Event, String>>>,
-    /// The automatic check ran (or was started) in this run of the app.
-    auto_started: bool,
-    /// The check in flight was not asked for by the reader, so a failure stays silent.
-    quiet: bool,
-}
-impl Updater {
-    /// Whether a newer module is waiting to be installed.
-    pub(crate) fn update_waiting(&self) -> bool {
-        self.offer.is_some()
-    }
-    /// The once-per-start check that goes with the app's automatic check. It only looks at
-    /// a module that is already present, and it says nothing when it cannot reach the network.
-    pub(crate) fn automatic(&mut self, ctx: &egui::Context) {
-        if self.auto_started || self.rx.is_some() {
-            return;
-        }
-        self.auto_started = true;
-        self.quiet = true;
-        self.start_with(ctx, false, true);
-    }
-
-    #[cfg(feature = "test-support")]
-    pub(crate) fn preview(&mut self, state: u8) {
-        self.auto_started = true;
-        self.rx = None;
-        let locale = self.locale;
-        self.label = if state == 2 {
-            Installed::ModulesFolder("0.2.0".into())
-        } else {
-            Installed::Included("0.1.0".into())
-        }
-        .label(locale);
-        self.status = if state == 3 {
-            String::new()
-        } else if state == 1 {
-            i18n::format(locale, Text::ModuleUpdateAvailable, &[("version", "0.2.0")])
-        } else if state == 2 {
-            i18n::format(locale, Text::ModuleUpdateUpdated, &[("version", "0.2.0")])
-        } else {
-            i18n::text(locale, Text::ModuleUpdateUpToDate).into()
-        };
-        self.offer = (state == 1)
-            .then(|| {
-                serde_json::from_value(serde_json::json!({
-                    "name":"dutchman-electronics","version":"0.2.0","interface":1,"assets":{}
-                }))
-                .ok()
-            })
-            .flatten();
-    }
-
-    fn start(&mut self, ctx: &egui::Context, install_offer: bool) {
-        self.quiet = false;
-        self.start_with(ctx, install_offer, false);
-    }
-    fn start_with(&mut self, ctx: &egui::Context, install_offer: bool, only_if_present: bool) {
-        let offer = if install_offer {
-            self.offer.take()
-        } else {
-            self.offer = None;
-            None
-        };
-        let (tx, rx) = mpsc::channel();
-        self.rx = Some(rx);
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let result = if let Some(m) = offer {
-                dutchman_launcher::modules_folder()
-                    .ok_or("Your modules folder could not be found.".into())
-                    .and_then(|folder| install(&m, &folder))
-                    .map(|()| Event::Installed(m.version))
-            } else if only_if_present && dutchman_core::module::find().is_none() {
-                Ok(Event::Checked(None))
-            } else {
-                check().map(Event::Checked)
-            };
-            let _ = tx.send(result);
-            ctx.request_repaint();
-        });
-    }
-    fn receive(&mut self) -> Option<Result<Event, String>> {
-        match self.rx.as_ref()?.try_recv() {
-            Ok(event) => Some(event),
-            Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                self.rx = None;
-                Some(Err("The update check stopped unexpectedly.".into()))
-            }
-        }
-    }
-    /// Takes in a finished check or install; runs from the app's tick as well as the panel.
-    pub(crate) fn poll(&mut self) {
-        if let Some(result) = self.receive() {
-            self.rx = None;
-            let quiet = std::mem::take(&mut self.quiet);
-            let locale = self.locale;
-            match result {
-                Ok(Event::Status(installed)) => self.label = installed.label(locale),
-                Ok(Event::Installed(version)) => {
-                    self.label = Installed::ModulesFolder(version.clone()).label(locale);
-                    self.offer = None;
-                    self.status =
-                        i18n::format(locale, Text::ModuleUpdateUpdated, &[("version", &version)]);
-                }
-                Ok(Event::Checked(m)) => {
-                    self.status = m.as_ref().map_or_else(
-                        || i18n::text(locale, Text::ModuleUpdateUpToDate).into(),
-                        |manifest| {
-                            i18n::format(
-                                locale,
-                                Text::ModuleUpdateAvailable,
-                                &[("version", &manifest.version)],
-                            )
-                        },
-                    );
-                    self.offer = m;
-                }
-                Err(_) if quiet => {}
-                Err(e) => {
-                    // The reason comes from the update code and stays English for now.
-                    self.status = e
-                        .lines()
-                        .next()
-                        .unwrap_or(i18n::text(locale, Text::ModuleUpdateFailed))
-                        .into();
-                    if self.label.is_empty() {
-                        self.label = Installed::NotFound.label(locale);
-                    }
-                }
-            }
-        }
-    }
-    pub(crate) fn ui(&mut self, ui: &mut egui::Ui) {
-        if self.label.is_empty() && self.rx.is_none() {
-            let (tx, rx) = mpsc::channel();
-            self.rx = Some(rx);
-            let ctx = ui.ctx().clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(current().map(Event::Status));
-                ctx.request_repaint();
-            });
-        }
-        self.poll();
-        let row = ui
-            .text_style_height(&egui::TextStyle::Body)
-            .max(ui.spacing().interact_size.y);
-        // The module's rows keep their height whether or not they have text yet, so the
-        // panel does not jump while the check runs.
-        ui.scope(|ui| {
-            ui.set_min_height(row);
-            ui.label(&self.label);
-        });
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    self.rx.is_none(),
-                    egui::Button::new(i18n::text(self.locale, Text::ModuleUpdateCheck)),
-                )
-                .clicked()
-            {
-                self.start(ui.ctx(), false);
-            }
-            if self.rx.is_some() {
-                ui.spinner();
-            }
-        });
-        ui.scope(|ui| {
-            ui.set_min_height(row * 2.0 + ui.spacing().item_spacing.y);
-            if !self.status.is_empty() {
-                ui.label(&self.status);
-            }
-            if self.offer.is_some()
-                && ui
-                    .add_enabled(
-                        self.rx.is_none(),
-                        egui::Button::new(i18n::text(self.locale, Text::ModuleUpdateInstall)),
-                    )
-                    .clicked()
-            {
-                self.start(ui.ctx(), true);
-            }
-        });
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -555,58 +367,6 @@ mod tests {
             }}
         }))
         .unwrap()
-    }
-    #[test]
-    fn a_found_update_raises_the_flag_and_installing_lowers_it() {
-        let mut u = Updater::default();
-        assert!(!u.update_waiting());
-        let (tx, rx) = mpsc::channel();
-        u.rx = Some(rx);
-        tx.send(Ok(Event::Checked(Some(manifest())))).unwrap();
-        u.poll();
-        assert!(u.update_waiting());
-        let (tx, rx) = mpsc::channel();
-        u.rx = Some(rx);
-        tx.send(Ok(Event::Installed("0.2.0".into()))).unwrap();
-        u.poll();
-        assert!(!u.update_waiting());
-    }
-
-    #[test]
-    fn a_quiet_automatic_check_hides_its_failure() {
-        let mut u = Updater::default();
-        let (tx, rx) = mpsc::channel();
-        u.rx = Some(rx);
-        u.quiet = true;
-        tx.send(Err("Could not reach GitHub.".into())).unwrap();
-        u.poll();
-        assert!(u.status.is_empty());
-        assert!(!u.update_waiting());
-    }
-
-    #[test]
-    fn the_automatic_check_starts_once() {
-        let mut u = Updater {
-            auto_started: true,
-            ..Default::default()
-        };
-        u.automatic(&egui::Context::default());
-        assert!(u.rx.is_none());
-    }
-
-    #[test]
-    fn disconnected_worker_stops_waiting() {
-        let (tx, rx) = mpsc::channel();
-        let mut updater = Updater {
-            rx: Some(rx),
-            ..Default::default()
-        };
-        assert!(updater.receive().is_none());
-        drop(tx);
-        assert!(
-            matches!(updater.receive(), Some(Err(e)) if e == "The update check stopped unexpectedly.")
-        );
-        assert!(updater.rx.is_none());
     }
     #[test]
     fn failed_installed_info_offers_repair() {
@@ -749,19 +509,6 @@ mod tests {
         assert_eq!(std::fs::read(&user).unwrap(), b"new module");
     }
 
-    /// Takes one event from the worker into a German updater, whose strings are all pending.
-    fn german_after(event: Result<Event, String>) -> Updater {
-        let (tx, rx) = mpsc::channel();
-        let mut u = Updater {
-            locale: Locale::De,
-            rx: Some(rx),
-            ..Default::default()
-        };
-        tx.send(event).unwrap();
-        u.poll();
-        u
-    }
-
     #[test]
     fn the_module_lines_read_as_before_in_a_language_with_every_string_pending() {
         for (installed, label) in [
@@ -775,40 +522,72 @@ mod tests {
                 "Version 0.2.0 (your modules folder)",
             ),
         ] {
-            assert_eq!(german_after(Ok(Event::Status(installed))).label, label);
+            assert_eq!(installed.label(Locale::De), label);
         }
         assert_eq!(
-            german_after(Ok(Event::Checked(None))).status,
+            i18n::format(
+                Locale::De,
+                Text::ModuleUpdateAvailable,
+                &[("version", "0.2.0")]
+            ),
+            "Version 0.2.0 is available."
+        );
+        assert_eq!(
+            i18n::format(
+                Locale::De,
+                Text::ModuleUpdateUpdated,
+                &[("version", "0.2.0")]
+            ),
+            "Updated to 0.2.0."
+        );
+        assert_eq!(
+            i18n::text(Locale::De, Text::ModuleUpdateUpToDate),
             "Electronics module is up to date."
         );
         assert_eq!(
-            german_after(Ok(Event::Checked(Some(manifest())))).status,
-            "Version 0.2.0 is available."
+            i18n::text(Locale::De, Text::ModuleUpdateFailed),
+            "The module update failed."
         );
-        let installed = german_after(Ok(Event::Installed("0.2.0".into())));
-        assert_eq!(installed.label, "Version 0.2.0 (your modules folder)");
-        assert_eq!(installed.status, "Updated to 0.2.0.");
-        let failed = german_after(Err(String::new()));
-        assert_eq!(failed.status, "The module update failed.");
-        assert_eq!(failed.label, "Electronics module: not found");
-        let reason = german_after(Err("Offline. Try again later.\nDetails".into()));
-        assert_eq!(reason.status, "Offline. Try again later.");
     }
 
     #[test]
     fn the_module_panel_shows_its_english_buttons_in_a_language_with_every_string_pending() {
+        use crate::updates::model::*;
         use egui_kittest::{kittest::Queryable, Harness};
-        let mut u = german_after(Ok(Event::Checked(Some(manifest()))));
-        u.label = Installed::Included("0.1.0".into()).label(u.locale);
-        let mut harness = Harness::builder().build_ui_state(|ui, u: &mut Updater| u.ui(ui), u);
-        harness.run_steps(2);
+        let mut snapshot = Snapshot {
+            generation: 1,
+            electronics: Some(Installed::Included("0.1.0".into())),
+            ..Default::default()
+        };
+        snapshot.offers.insert(
+            "electronics".into(),
+            Offer {
+                item: "electronics".into(),
+                installed: "0.1.0".into(),
+                version: "0.2.0".into(),
+                summary: "A newer electronics module is available.".into(),
+                action: Action::Releases(RELEASES.into()),
+            },
+        );
+        let mut h = Harness::builder().build_ui(move |ui| {
+            crate::updates::settings::check(ui, true, true, Locale::De);
+            crate::updates::settings::show(
+                ui,
+                &snapshot,
+                &Preferences::default(),
+                true,
+                false,
+                Locale::De,
+            );
+        });
+        h.run_steps(3);
         for label in [
-            "Version 0.1.0 (included)",
-            "Check for update",
-            "Version 0.2.0 is available.",
-            "Update electronics module",
+            "0.1.0 → 0.2.0",
+            "Check now",
+            "Update Electronics module",
+            "Skip Electronics module",
         ] {
-            harness.get_by_label(label);
+            h.get_by_label(label);
         }
     }
 }
@@ -876,6 +655,15 @@ mod install_tests {
             );
             out.write_all(&archive).map_err(|e| e.to_string())
         };
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(user.join("dutchman-electronics"), b"previous copy").unwrap();
+        let error = install_checked(&m, &user, target, &fetch, &|| true).unwrap_err();
+        assert!(error.contains("Finish the Fusion export"));
+        assert_eq!(
+            std::fs::read(user.join("dutchman-electronics")).unwrap(),
+            b"previous copy"
+        );
+        assert_eq!(std::fs::read(&bundle).unwrap(), b"bundle");
         install_with(&m, &user, target, &fetch).unwrap();
         assert_eq!(
             std::fs::read(user.join("dutchman-electronics")).unwrap(),
@@ -890,4 +678,39 @@ mod install_tests {
         );
         assert_eq!(std::fs::read(&bundle).unwrap(), b"bundle");
     }
+}
+
+pub(crate) fn install_offer(offer: &crate::updates::model::Offer) -> Result<(), String> {
+    let crate::updates::model::Action::Install { url, sha256 } = &offer.action else {
+        return Err(crate::i18n::text(
+            crate::i18n::Locale::default(),
+            crate::i18n::Text::UpdatesChooseModule,
+        )
+        .into());
+    };
+    let target = platform().ok_or(crate::i18n::text(
+        crate::i18n::Locale::default(),
+        crate::i18n::Text::UpdatesModulePlatform,
+    ))?;
+    let file = url.rsplit('/').next().ok_or(crate::i18n::text(
+        crate::i18n::Locale::default(),
+        crate::i18n::Text::UpdatesModuleDownload,
+    ))?;
+    let manifest = Manifest {
+        name: "dutchman-electronics".into(),
+        version: offer.version.clone(),
+        interface: dutchman_core::module::INTERFACE,
+        assets: BTreeMap::from([(
+            target.into(),
+            Asset {
+                file: file.into(),
+                sha256: sha256.clone(),
+            },
+        )]),
+    };
+    let folder = dutchman_launcher::modules_folder().ok_or(crate::i18n::text(
+        crate::i18n::Locale::default(),
+        crate::i18n::Text::UpdatesModuleFolder,
+    ))?;
+    install(&manifest, &folder)
 }
