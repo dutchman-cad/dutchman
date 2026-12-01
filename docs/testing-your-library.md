@@ -35,7 +35,8 @@ sending anything anywhere. The button only copies text; nothing is sent.
   program: itself (one copy per file, so one bad file cannot stop the run) and, if you have it,
   SolidCraft's command-line tool to check the results. On macOS and Windows it also runs `ps` or
   `tasklist` to measure how much memory each file takes. The app's update check says nothing
-  about your files; `DUTCHMAN_UPDATE_CHECK=0` turns it off.
+  about your files; `DUTCHMAN_UPDATE_CHECK=0` turns it off. The desktop app can also share
+  daily conversion counts, only if you say yes when it asks; see [Privacy](privacy.md).
 - Your files are never changed. The converted designs go to a folder you name.
 - Nothing about your files is sent anywhere unless you send it yourself, after reviewing it.
 
