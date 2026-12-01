@@ -319,6 +319,8 @@ pub struct App {
     v2_more_options: bool,
     /// The pipeline page's link field, shown by its Link button, frame to frame only.
     v2_link_open: bool,
+    /// The pipeline page's report flow, opened from its Settings menu and kept open.
+    v2_report_open: bool,
 }
 
 #[derive(PartialEq)]
@@ -739,9 +741,10 @@ impl App {
                 .is_some_and(|storage| storage.get_string("window").is_none())
                 .then_some(FIT_FRAMES),
             page_scrolls: false,
-            ui_v2: pipeline_flag_from_env(),
+            ui_v2: crate::pipeline_flag_from_env(),
             v2_more_options: false,
             v2_link_open: false,
+            v2_report_open: false,
             sync: SyncList::default(),
             keep_switch: dutchman::features::Settings::load().sync
                 && std::env::current_exe().ok().is_some_and(|app| {
@@ -2594,19 +2597,22 @@ impl App {
             return;
         }
 
-        egui::TopBottomPanel::bottom("as-is-footer")
-            .frame(
-                Frame::new()
-                    .fill(ctx.style().visuals.panel_fill)
-                    .inner_margin(Margin {
-                        left: theme::SPACE_8 as i8,
-                        right: theme::SPACE_8 as i8,
-                        top: 0,
-                        bottom: theme::SPACE_1 as i8,
-                    }),
-            )
-            .show_separator_line(false)
-            .show(ctx, |ui| self.as_is_footer(ui, ctx));
+        // The pipeline mockup has no as-is strip above the foot bar; the page gets its room.
+        if !self.ui_v2 {
+            egui::TopBottomPanel::bottom("as-is-footer")
+                .frame(
+                    Frame::new()
+                        .fill(ctx.style().visuals.panel_fill)
+                        .inner_margin(Margin {
+                            left: theme::SPACE_8 as i8,
+                            right: theme::SPACE_8 as i8,
+                            top: 0,
+                            bottom: theme::SPACE_1 as i8,
+                        }),
+                )
+                .show_separator_line(false)
+                .show(ctx, |ui| self.as_is_footer(ui, ctx));
+        }
 
         egui::TopBottomPanel::bottom("conversion")
             .frame(
@@ -2617,9 +2623,11 @@ impl App {
                         theme::BAR_PADDING as i8,
                     )),
             )
-            .show(ctx, |ui| self.actions_ui(ui, ctx, view.summary.as_deref()));
+            .show(ctx, |ui| {
+                self.actions_layout(ui, ctx, view.summary.as_deref(), self.ui_v2)
+            });
 
-        if ctx.available_rect().width() < crate::WIDE_BREAKPOINT {
+        if !self.ui_v2 && ctx.available_rect().width() < crate::WIDE_BREAKPOINT {
             egui::TopBottomPanel::bottom("narrow-report")
                 .frame(
                     Frame::new()
@@ -2671,7 +2679,8 @@ impl App {
             .show(ctx, |ui| {
                 ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
                 let wide = ui.available_width() + 2.0 * theme::SPACE_8 >= crate::WIDE_BREAKPOINT;
-                if self.ui_v2 && wide {
+                if self.ui_v2 {
+                    // The pipeline page never reflows: the window has a minimum that fits it.
                     self.pipeline_page(ui, ctx, &view);
                 } else if wide {
                     self.wide_page(ui, ctx, &view);
@@ -2801,8 +2810,8 @@ impl App {
 
     /// The pipeline page: three equal columns — 1 · INPUT, 2 · SETTINGS, 3 · OUTPUT — with
     /// arrows showing the direction of travel. A prototype behind `DUTCHMAN_UI_V2`: the pages
-    /// above stay the default, and a window narrower than the breakpoint still gets the narrow
-    /// page, so the prototype has a fallback that works.
+    /// above stay the default, and with the flag on the window gets a minimum size that fits
+    /// this page, so it never needs to reflow.
     fn pipeline_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, view: &present::RunView) {
         let p = *theme::palette(ui);
         let rect = ui.available_rect_before_wrap();
@@ -2851,83 +2860,119 @@ impl App {
         self.page_scrolls = false;
     }
 
-    /// The INPUT column: a drop zone that turns into the design list, and the ways to add a
-    /// design at its foot.
+    /// The INPUT column: one dashed card filling the column, as in the mockup. The drop zone or
+    /// design list takes the card's body, and the ways to add a design stand pinned at the
+    /// card's foot, with the paste hint under them. The folder check stands outside, below.
     fn pipeline_input_column(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
         let running = self.running();
         let mut clear = false;
-        framed(
-            ui,
-            p,
-            p.surface_2,
-            hovering,
-            Margin::same(theme::CARD_PADDING as i8),
-            |ui| {
+        let control = theme::control_height(ui);
+        // The folder check stands outside, below the card, so the card gives up that room:
+        // the row's spacing above and below and the button itself.
+        let below = 2.0 * theme::SPACE_2 + control;
+        let card = (ui.available_height() - below).max(200.0);
+        // The card's foot, whose height the body gives up to it: the add buttons, the hint
+        // under them, and the link field or download line when either is open.
+        let foot = 3.0 * theme::SPACE_2
+            + control
+            + 14.0
+            + if self.v2_link_open {
+                control + theme::SPACE_2
+            } else {
+                0.0
+            }
+            + if self.downloading { control } else { 0.0 };
+        let response = Frame::new()
+            .fill(p.surface_2)
+            .stroke(if hovering {
+                Stroke::new(1.5_f32, p.spectre)
+            } else {
+                Stroke::NONE
+            })
+            .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+            .inner_margin(Margin::same(theme::CARD_PADDING as i8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let inner = (card - 2.0 * theme::CARD_PADDING).max(0.0);
+                ui.set_min_height(inner);
                 ui.spacing_mut().item_spacing = egui::Vec2::splat(theme::SPACE_2);
-                if self.inputs.is_empty() {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(theme::SPACE_8);
-                        ui.label(RichText::new("Drop designs here").heading());
-                        ui.label(
-                            RichText::new("Files, folders, links or a Fusion folder")
-                                .small()
-                                .color(p.tide),
-                        );
-                        ui.add_space(theme::SPACE_8);
-                    });
-                } else {
-                    if !self.project_summary.is_empty() {
-                        ui.label(RichText::new(&self.project_summary).small().color(p.tide));
-                    }
-                    let mut remove = None;
-                    ScrollArea::vertical()
-                        .id_salt("v2-designs")
-                        .max_height(INPUT_LIST_HEIGHT)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            for (index, input) in self.inputs.iter().enumerate() {
-                                egui::Sides::new().shrink_left().wrap().show(
-                                    ui,
-                                    |ui| {
-                                        let known = is_known_file(input);
-                                        let mut line = egui::text::LayoutJob::default();
-                                        let tooltip = display(input);
-                                        if !known {
-                                            RichText::new(file_name(input)).append_to(
-                                                &mut line,
-                                                ui.style(),
-                                                egui::FontSelection::Default,
-                                                Align::Center,
-                                            );
-                                        }
-                                        if !line.text.is_empty() {
-                                            ui.add(egui::Label::new(line).wrap())
-                                                .on_hover_text(tooltip.clone());
-                                        }
-                                        if known {
-                                            ui.add(egui::Label::new(file_name(input)).wrap())
-                                                .on_hover_text(display(input));
-                                        }
-                                        if let Some(status) = status_line(input) {
-                                            ui.add(egui::Label::new(status).wrap());
-                                        }
-                                    },
-                                    |ui| {
-                                        let button =
-                                            egui::Button::new(RichText::new("Remove").small());
-                                        if ui.add_enabled(!running, button).clicked() {
-                                            remove = Some(index);
-                                        }
-                                    },
-                                );
-                            }
+                theme::compact_rows(ui);
+                // The body takes everything above the foot and holds its content centred.
+                // The frame's available height is the whole column, so the body is sized
+                // from the card, not from it, or the card would grow past its share.
+                let body = egui::Rect::from_min_size(
+                    ui.cursor().min,
+                    egui::vec2(
+                        ui.available_width(),
+                        (inner - foot - theme::SPACE_2).max(60.0),
+                    ),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+                    if self.inputs.is_empty() {
+                        let lift = ((body.height() - 44.0).max(0.0)) / 2.0;
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(lift);
+                            ui.label(RichText::new("Drop designs here").heading());
+                            ui.label(
+                                RichText::new("Files, folders, links or a Fusion folder")
+                                    .small()
+                                    .color(p.tide),
+                            );
                         });
-                    if let Some(index) = remove {
-                        self.inputs.remove(index);
-                        self.keep_used_downloads();
+                    } else {
+                        if !self.project_summary.is_empty() {
+                            ui.label(RichText::new(&self.project_summary).small().color(p.tide));
+                        }
+                        let mut remove = None;
+                        ScrollArea::vertical()
+                            .id_salt("v2-designs")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for (index, input) in self.inputs.iter().enumerate() {
+                                    egui::Sides::new().shrink_left().wrap().show(
+                                        ui,
+                                        |ui| {
+                                            let known = is_known_file(input);
+                                            let mut line = egui::text::LayoutJob::default();
+                                            let tooltip = display(input);
+                                            if !known {
+                                                RichText::new(file_name(input)).append_to(
+                                                    &mut line,
+                                                    ui.style(),
+                                                    egui::FontSelection::Default,
+                                                    Align::Center,
+                                                );
+                                            }
+                                            if !line.text.is_empty() {
+                                                ui.add(egui::Label::new(line).wrap())
+                                                    .on_hover_text(tooltip.clone());
+                                            }
+                                            if known {
+                                                ui.add(egui::Label::new(file_name(input)).wrap())
+                                                    .on_hover_text(display(input));
+                                            }
+                                            if let Some(status) = status_line(input) {
+                                                ui.add(egui::Label::new(status).wrap());
+                                            }
+                                        },
+                                        |ui| {
+                                            let button =
+                                                egui::Button::new(RichText::new("Remove").small());
+                                            if ui.add_enabled(!running, button).clicked() {
+                                                remove = Some(index);
+                                            }
+                                        },
+                                    );
+                                }
+                            });
+                        if let Some(index) = remove {
+                            self.inputs.remove(index);
+                            self.keep_used_downloads();
+                        }
                     }
-                }
+                });
+                ui.advance_cursor_after_rect(body);
                 ui.add_space(theme::SPACE_2);
                 // The ways to add a design, as one row at the foot of the card.
                 let enabled = !running && !self.updater.blocks_conversions();
@@ -3004,8 +3049,18 @@ impl App {
                     .small()
                     .color(p.tide),
                 );
-            },
-        );
+            })
+            .response;
+        if !hovering {
+            // The mockup's drop card has a dashed border, which egui 0.33 cannot stroke;
+            // the four sides stand in for it until it can.
+            dashed_border(
+                ui.painter(),
+                response.rect,
+                p.hairline,
+                theme::RADIUS_LG as f32,
+            );
+        }
         if clear {
             self.inputs.clear();
             self.rows.clear();
@@ -3041,7 +3096,9 @@ impl App {
                     self.preset_ui(ui);
                     self.output_format_row(ui);
                     self.v2_save_to_row(ui, ctx, p);
-                    ui.label("Checks");
+                    // The checkbox's own words say what it checks, so the label column stays
+                    // empty, as in the mockup.
+                    ui.label("");
                     let mut verify = !self.options.no_verify;
                     if ui.checkbox(&mut verify, "Check feature history").changed() {
                         self.options.no_verify = !verify;
@@ -3053,7 +3110,10 @@ impl App {
             } else {
                 "More options"
             };
-            if ui.small_button(more).clicked() {
+            if ui
+                .add(egui::Button::new(RichText::new(more).small()).frame(false))
+                .clicked()
+            {
                 self.v2_more_options = !self.v2_more_options;
             }
         });
@@ -3103,8 +3163,8 @@ impl App {
         ui.end_row();
     }
 
-    /// The OUTPUT column: the results scroll inside it, the report panel below them, and the
-    /// free-memory line at its foot.
+    /// The OUTPUT column: one card filling the column, as in the mockup. The results and the
+    /// report scroll inside it, and the free-memory line stands pinned at the card's foot.
     fn pipeline_output_column(
         &mut self,
         ui: &mut egui::Ui,
@@ -3112,33 +3172,51 @@ impl App {
         view: &present::RunView,
         p: &Palette,
     ) {
-        ScrollArea::vertical()
-            .id_salt("v2-output")
-            .auto_shrink([false, false])
+        let _ = Frame::new()
+            .fill(p.surface)
+            .stroke(Stroke::new(1.0_f32, p.hairline))
+            .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+            .inner_margin(Margin::same(theme::CARD_PADDING as i8))
             .show(ui, |ui| {
-                self.unfinished_notice(ui);
-                if self.rows.is_empty() {
-                    panel(ui, p, false, |ui| {
-                        ui.set_min_height(theme::SPACE_8 * 3.0);
-                        ui.label(RichText::new("Converted designs appear here.").color(p.tide));
+                ui.set_width(ui.available_width());
+                ui.set_min_height(ui.available_height());
+                theme::compact_rows(ui);
+                // The results give the card's last line to the memory note.
+                let foot = theme::SPACE_2 + 14.0;
+                ScrollArea::vertical()
+                    .id_salt("v2-output")
+                    .max_height((ui.available_height() - foot).max(60.0))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        self.unfinished_notice(ui);
+                        if self.rows.is_empty() {
+                            ui.label(RichText::new("Converted designs appear here.").color(p.tide));
+                        }
+                        self.results(ui, view, false, None);
+                        self.sync_panel(ui, ctx);
+                        // The mockup's empty OUTPUT card holds only its placeholder; the
+                        // report flow appears once there are results, or on its way to it.
+                        if !self.rows.is_empty() || self.v2_report_open {
+                            self.report_panel(ui, view);
+                        }
+                    });
+                if let Some(available) = self.estimate_available().filter(|bytes| *bytes > 0) {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{:.1} GB of memory free", gigabytes(available)))
+                                .small()
+                                .color(p.tide),
+                        );
                     });
                 }
-                self.results(ui, view, false, None);
-                self.sync_panel(ui, ctx);
-                self.report_panel(ui, view);
             });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if let Some(available) = self.estimate_available().filter(|bytes| *bytes > 0) {
-                ui.label(
-                    RichText::new(format!("{:.1} GB of memory free", gigabytes(available)))
-                        .small()
-                        .color(p.tide),
-                );
-            }
-        });
     }
 
     fn title(&mut self, ui: &mut egui::Ui) {
+        if self.ui_v2 {
+            self.v2_title(ui);
+            return;
+        }
         let narrow = ui.available_width() < 850.0;
         let compact = ui.available_width() < 1200.0;
         // Donate and Discord join the controls row, so it needs more room; when it does not fit
@@ -3176,6 +3254,79 @@ impl App {
                 });
             });
         }
+    }
+
+    /// The pipeline header, as in the mockup: the brand alone on the left, and on the right the
+    /// SolidCraft pill, Discord and one Settings menu. The menu holds what the mockup leaves
+    /// out of the header's own room: the theme choice, Donate and Report a problem. A
+    /// prototype behind `DUTCHMAN_UI_V2`.
+    fn v2_title(&mut self, ui: &mut egui::Ui) {
+        let mark = if ui.visuals().dark_mode {
+            egui::include_image!("../assets/dutchman-mark-night.svg")
+        } else {
+            egui::include_image!("../assets/dutchman-mark.svg")
+        };
+        ui.horizontal(|ui| {
+            ui.add(egui::Image::new(mark).fit_to_exact_size(egui::vec2(40.0, 40.0)));
+            ui.add_space(theme::SPACE_2);
+            ui.label(RichText::new(crate::APP_NAME).text_style(theme::title()));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().interact_size.y = theme::HEADER_HEIGHT;
+                // Right to left: SolidCraft outermost, then Discord, then Settings.
+                self.solidcraft_pill(ui, false);
+                if self.updater.show_discord
+                    && theme::header_button(ui, "Discord")
+                        .on_hover_text("Join the Dutchman Discord")
+                        .clicked()
+                {
+                    let invite = self.report_policy.policy().invite_url.clone();
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(invite));
+                }
+                ui.menu_button("Settings", |ui| {
+                    let current = ui.ctx().options(|o| o.theme_preference);
+                    let themes = [
+                        (ThemePreference::System, "System"),
+                        (ThemePreference::Light, "Day"),
+                        (ThemePreference::Dark, "Night"),
+                    ];
+                    for (preference, name) in themes {
+                        if ui.selectable_label(current == preference, name).clicked() {
+                            ui.ctx().set_theme(preference);
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                    if ui
+                        .button("Report a problem…")
+                        .on_hover_text(report_panel::QUESTION)
+                        .clicked()
+                    {
+                        // Kept open across frames: reveal_report is spent scrolling to the flow.
+                        self.v2_report_open = true;
+                        self.reveal_report = true;
+                        ui.close();
+                    }
+                    if self.updater.show_donate
+                        && ui
+                            .button("Donate")
+                            .on_hover_text("Support Dutchman (opens dutchmancad.xyz)")
+                            .clicked()
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(DONATE_URL));
+                        ui.close();
+                    }
+                    if ui
+                        .button("Updates…")
+                        .on_hover_text("Choose when Dutchman and its modules check for updates")
+                        .clicked()
+                    {
+                        self.updater.open_settings();
+                        ui.close();
+                    }
+                });
+                self.updater.update_pill(ui, false);
+            });
+        });
     }
 
     fn title_brand(&self, ui: &mut egui::Ui, compact: bool) {
@@ -4643,101 +4794,35 @@ impl App {
         }
     }
 
-    fn actions_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, summary: Option<&str>) {
+    /// The foot of the window: what starts or stops the run, the status line, Formats and the
+    /// Fusion export. `convert_right` puts the run button at the right end, where the pipeline
+    /// mockup stands it, instead of at the head as the current page keeps it.
+    fn actions_layout(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        summary: Option<&str>,
+        convert_right: bool,
+    ) {
         let p = *theme::palette(ui);
-        ui.horizontal(|ui| {
-            if self.running() {
-                let fetching = self.run.is_none() && self.intake.active && self.intake.stop_onshape;
-                let fetch_stopping = self.intake.stop.load(std::sync::atomic::Ordering::SeqCst);
-                let stopping = self.diagnostic_stopped || (fetching && fetch_stopping);
-                let label = if stopping {
-                    report_panel::STOPPING_BUTTON
-                } else {
-                    "Stop"
-                };
-                if ui
-                    .add_enabled(
-                        (self.run.is_some() || fetching) && !stopping,
-                        egui::Button::new(label),
-                    )
-                    .clicked()
-                {
-                    if let Some(run) = &self.run {
-                        run.stop();
-                        self.diagnostic_stopped = true;
-                    } else if fetching {
-                        // The fetch ends before its next call and keeps what it fetched.
-                        self.intake.stop.store(true, std::sync::atomic::Ordering::SeqCst);
-                    }
-                }
-            } else {
-                let ready = !self.updater.blocks_conversions()
-                    && !self.inputs.is_empty()
-                    && self.out_dir.is_some();
-                let convert = egui::Button::new(
-                    RichText::new("Convert")
-                        .color(if ready { p.on_spectre } else { p.tide })
-                        .text_style(TextStyle::Button),
-                )
-                .fill(if ready { p.spectre } else { p.surface_2 })
-                .stroke(Stroke::NONE)
-                .min_size(egui::vec2(120.0, 34.0));
-                if ui.add_enabled(ready, convert).clicked() {
-                    self.start(ctx);
-                }
-                if !ready {
-                    let why = if self.updater.blocks_conversions() {
-                        "Finish updating before starting another conversion."
-                    } else if self.inputs.is_empty() {
-                        "Add designs to convert."
-                    } else {
-                        "Choose an output folder."
-                    };
-                    ui.label(RichText::new(why).small().color(p.tide));
-                }
-            }
-            if let Some(folder) = &self.batch_report_saved {
-                let saved = format!("Report saved to {}/", file_name(folder));
-                let status = match summary.filter(|_| !self.rows.is_empty()) {
-                    Some(summary) => format!("{summary} · {saved}"),
-                    None => saved,
-                };
-                ui.label(RichText::new(status).color(p.tide));
-            } else if let Some(summary) = summary.filter(|_| !self.rows.is_empty()) {
-                ui.label(RichText::new(summary).color(p.tide));
-            }
-            self.batch_report_button(ui);
-            ui.menu_button("Formats", |ui| {
-                ui.label("L0–L9: cadmpeg’s published format-support level; each conversion’s report says what that file kept.");
-                for format in dutchman_core::Format::ALL {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(format.name());
-                        ui.label(format.words());
-                        if let Some(level) = format.headline_level() {
-                            ui.label(level);
-                        }
-                    });
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Fusion tool library (.tools, .json)");
-                    ui.label(dutchman::tool_library::WORDS);
-                });
+        if convert_right {
+            // Right to left: the run button outermost, then Formats and the rest.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.convert_control_ui(ui, ctx, &p);
+                self.fusion_export_ui(ui);
+                Self::formats_menu_ui(ui);
+                self.batch_report_button(ui);
+                self.run_summary_ui(ui, &p, summary);
             });
-            if self.fusion_export.offered()
-                && ui
-                    .add_enabled(
-                        !self.running() && !self.updater.blocks_conversions(),
-                        egui::Button::new("Export from Fusion…"),
-                    )
-                    .on_hover_text(
-                        "Ask the Fusion exporter in your Fusion to export designs, then convert them. \
-                         If the exporter is missing, you can install it from here",
-                    )
-                    .clicked()
-            {
-                self.fusion_export.toggle();
-            }
-        });
+        } else {
+            ui.horizontal(|ui| {
+                self.convert_control_ui(ui, ctx, &p);
+                self.run_summary_ui(ui, &p, summary);
+                self.batch_report_button(ui);
+                Self::formats_menu_ui(ui);
+                self.fusion_export_ui(ui);
+            });
+        }
         if self.running() && self.diagnostic_stopped {
             ui.label(RichText::new(report_panel::STOPPING).color(p.lantern_text));
         } else if self.running() && self.rows.len() > 1 {
@@ -4748,6 +4833,115 @@ impl App {
         // What a copy button did is said on its own card in the report panel, not here.
         if let Some(notice) = &self.notice {
             ui.label(RichText::new(notice).color(p.danger));
+        }
+    }
+
+    /// The foot's run controls: Stop while a run goes on, Convert waiting until the designs
+    /// and the output folder are ready, and next to it what is still missing.
+    fn convert_control_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Palette) {
+        if self.running() {
+            let fetching = self.run.is_none() && self.intake.active && self.intake.stop_onshape;
+            let fetch_stopping = self.intake.stop.load(std::sync::atomic::Ordering::SeqCst);
+            let stopping = self.diagnostic_stopped || (fetching && fetch_stopping);
+            let label = if stopping {
+                report_panel::STOPPING_BUTTON
+            } else {
+                "Stop"
+            };
+            if ui
+                .add_enabled(
+                    (self.run.is_some() || fetching) && !stopping,
+                    egui::Button::new(label),
+                )
+                .clicked()
+            {
+                if let Some(run) = &self.run {
+                    run.stop();
+                    self.diagnostic_stopped = true;
+                } else if fetching {
+                    // The fetch ends before its next call and keeps what it fetched.
+                    self.intake
+                        .stop
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        } else {
+            let ready = !self.updater.blocks_conversions()
+                && !self.inputs.is_empty()
+                && self.out_dir.is_some();
+            let convert = egui::Button::new(
+                RichText::new("Convert")
+                    .color(if ready { p.on_spectre } else { p.tide })
+                    .text_style(TextStyle::Button),
+            )
+            .fill(if ready { p.spectre } else { p.surface_2 })
+            .stroke(Stroke::NONE)
+            .min_size(egui::vec2(120.0, 34.0));
+            if ui.add_enabled(ready, convert).clicked() {
+                self.start(ctx);
+            }
+            if !ready {
+                let why = if self.updater.blocks_conversions() {
+                    "Finish updating before starting another conversion."
+                } else if self.inputs.is_empty() {
+                    "Add designs to convert."
+                } else {
+                    "Choose an output folder."
+                };
+                ui.label(RichText::new(why).small().color(p.tide));
+            }
+        }
+    }
+
+    /// The run's one-line summary, and where a batch report went when one was saved.
+    fn run_summary_ui(&self, ui: &mut egui::Ui, p: &Palette, summary: Option<&str>) {
+        if let Some(folder) = &self.batch_report_saved {
+            let saved = format!("Report saved to {}/", file_name(folder));
+            let status = match summary.filter(|_| !self.rows.is_empty()) {
+                Some(summary) => format!("{summary} · {saved}"),
+                None => saved,
+            };
+            ui.label(RichText::new(status).color(p.tide));
+        } else if let Some(summary) = summary.filter(|_| !self.rows.is_empty()) {
+            ui.label(RichText::new(summary).color(p.tide));
+        }
+    }
+
+    /// The formats reference, as a menu of what cadmpeg reads at which level.
+    fn formats_menu_ui(ui: &mut egui::Ui) {
+        ui.menu_button("Formats", |ui| {
+            ui.label("L0–L9: cadmpeg’s published format-support level; each conversion’s report says what that file kept.");
+            for format in dutchman_core::Format::ALL {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format.name());
+                    ui.label(format.words());
+                    if let Some(level) = format.headline_level() {
+                        ui.label(level);
+                    }
+                });
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Fusion tool library (.tools, .json)");
+                ui.label(dutchman::tool_library::WORDS);
+            });
+        });
+    }
+
+    /// The Fusion exporter's button, once the exporter is offered.
+    fn fusion_export_ui(&mut self, ui: &mut egui::Ui) {
+        if self.fusion_export.offered()
+            && ui
+                .add_enabled(
+                    !self.running() && !self.updater.blocks_conversions(),
+                    egui::Button::new("Export from Fusion…"),
+                )
+                .on_hover_text(
+                    "Ask the Fusion exporter in your Fusion to export designs, then convert them. \
+                     If the exporter is missing, you can install it from here",
+                )
+                .clicked()
+        {
+            self.fusion_export.toggle();
         }
     }
 
@@ -6121,15 +6315,6 @@ fn is_wide(ui: &egui::Ui) -> bool {
     ui.ctx().content_rect().width() >= crate::WIDE_BREAKPOINT
 }
 
-/// Whether to show the three-column pipeline page: off by default, on with `DUTCHMAN_UI_V2`
-/// set to 1 or true. The redesign lands behind this switch; see the ui/pipeline-redesign work.
-fn pipeline_flag_from_env() -> bool {
-    matches!(
-        std::env::var("DUTCHMAN_UI_V2").as_deref(),
-        Ok("1") | Ok("true")
-    )
-}
-
 /// The outcome line and the history notes under it, saying each thing once: a design
 /// without history names why in the outcome line, not again in a note under it.
 fn outcome_and_history<'a>(outcome: &str, report: Option<&'a Value>) -> (String, Vec<&'a str>) {
@@ -6324,6 +6509,41 @@ fn framed(
             body(ui);
         })
         .response
+}
+
+/// A dashed border, as the pipeline mockup frames its drop card with: egui 0.33 has no dashed
+/// stroke, so the straight runs of the four sides are drawn as short segments that stop short
+/// of the rounded corners.
+fn dashed_border(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32, corner: f32) {
+    let stroke = Stroke::new(1.0_f32, color);
+    let (dash, gap) = (6.0_f32, 5.0_f32);
+    let corner = corner.max(0.0);
+    let (mut x, x_end) = (rect.min.x + corner, rect.max.x - corner);
+    while x < x_end {
+        let end = (x + dash).min(x_end);
+        painter.line_segment(
+            [egui::pos2(x, rect.min.y), egui::pos2(end, rect.min.y)],
+            stroke,
+        );
+        painter.line_segment(
+            [egui::pos2(x, rect.max.y), egui::pos2(end, rect.max.y)],
+            stroke,
+        );
+        x += dash + gap;
+    }
+    let (mut y, y_end) = (rect.min.y + corner, rect.max.y - corner);
+    while y < y_end {
+        let end = (y + dash).min(y_end);
+        painter.line_segment(
+            [egui::pos2(rect.min.x, y), egui::pos2(rect.min.x, end)],
+            stroke,
+        );
+        painter.line_segment(
+            [egui::pos2(rect.max.x, y), egui::pos2(rect.max.x, end)],
+            stroke,
+        );
+        y += dash + gap;
+    }
 }
 
 fn file_name(path: &Path) -> String {

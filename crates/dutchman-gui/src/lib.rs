@@ -57,6 +57,18 @@ pub const REPORT_PROBLEM_URL: &str = dutchman::issue::NEW_ISSUE;
 const APP_ID: &str = "dutchman";
 /// The smallest window the app can be used in, in points.
 const MIN_INNER_SIZE: [f32; 2] = [520.0, 420.0];
+/// The smallest window the three-column pipeline page fits in. That page never reflows, so
+/// while `DUTCHMAN_UI_V2` is on the window may not be made smaller than this.
+const MIN_V2_INNER_SIZE: [f32; 2] = [1160.0, 700.0];
+
+/// Whether to show the three-column pipeline page: off by default, on with `DUTCHMAN_UI_V2`
+/// set to 1 or true. The redesign lands behind this switch; see the ui/pipeline-redesign work.
+pub fn pipeline_flag_from_env() -> bool {
+    matches!(
+        std::env::var("DUTCHMAN_UI_V2").as_deref(),
+        Ok("1") | Ok("true")
+    )
+}
 
 /// Width in points from which the main screen puts Designs and Output folder beside Results.
 pub const WIDE_BREAKPOINT: f32 = 1100.0;
@@ -86,15 +98,22 @@ pub fn centred_position(monitor: [f32; 2], size: [f32; 2]) -> [f32; 2] {
 
 /// The window's options: its size, title and icon.
 pub fn options() -> eframe::NativeOptions {
+    // The pipeline page keeps its three columns at any size, so it needs a larger floor than
+    // the current page; the same switch decides which floor the window gets.
+    let min = if pipeline_flag_from_env() {
+        MIN_V2_INNER_SIZE
+    } else {
+        MIN_INNER_SIZE
+    };
     if let Some(dir) = eframe::storage_dir(APP_ID) {
-        forget_unusable_window(&dir.join("app.ron"), MIN_INNER_SIZE);
+        forget_unusable_window(&dir.join("app.ron"), min);
     }
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title(window_title())
         .with_app_id(APP_ID)
         // Open at the fitted size; the first frame caps it to the monitor once its size is known.
         .with_inner_size(FIT_SIZE)
-        .with_min_inner_size(MIN_INNER_SIZE)
+        .with_min_inner_size(min)
         .with_drag_and_drop(true);
     if let Some(icon) = icon() {
         viewport = viewport.with_icon(icon);
