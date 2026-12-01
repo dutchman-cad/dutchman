@@ -18082,6 +18082,91 @@ fn face_extrude(up: bool, change: impl FnOnce(&mut Value)) -> Model {
     }
 }
 
+/// `face_extrude`'s cube with a revolve of its top face (as it was before) about an axis in that
+/// face's plane, 5 mm outside the face: the profile is a face, not a sketch region.
+fn face_revolve(extent: Value) -> Model {
+    face_revolve_about(extent, -5.0)
+}
+
+/// `face_revolve` with the axis at `y`.
+fn face_revolve_about(extent: Value, y: f64) -> Model {
+    face_extrude(true, |definition| {
+        let profile = definition["profile"]["value"].clone();
+        *definition = json!({"kind": "revolve", "value": {"construction": {"kind": "resolved", "value": {
+            "profile": profile,
+            "axis": {"origin": {"x": 0.0, "y": y, "z": 10.0}, "direction": {"x": 1.0, "y": 0.0, "z": 0.0}},
+            "extent": extent,
+        }}, "op": "new_body"}});
+    })
+}
+
+#[test]
+fn a_revolve_of_a_historical_face_waits_for_the_replay_that_proves_the_face() {
+    let angle = |kind: &str, angle: f64| json!({"kind": kind, "termination": {"kind": "angle", "angle": angle}});
+    for extent in [
+        angle("one_sided", std::f64::consts::TAU),
+        angle("symmetric", 1.0),
+        angle("one_sided", 1.0),
+    ] {
+        let (_, report) = convert(
+            &face_revolve(extent),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).contains("replay of the history before it"),
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
+#[test]
+fn a_one_sided_partial_revolve_of_a_face_across_its_axis_is_refused() {
+    let partial = json!({"kind": "one_sided", "termination": {"kind": "angle", "angle": 1.0}});
+    let (_, report) = convert(
+        &face_revolve_about(partial, 5.0),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("the face must lie on one side of the oriented axis"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn solidcraft_revolves_a_historical_face() {
+    let Some(cli) = solidcraft() else { return };
+    let full = json!({"kind": "one_sided", "termination": {"kind": "angle", "angle": std::f64::consts::TAU}});
+    let (bytes, report) = written_with(&face_revolve(full), &replaying(&cli));
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    // The 10 mm face turned about an axis 5 mm beside it: pi * (15^2 - 5^2) * 10 mm^3, beside
+    // the untouched 1000 mm^3 cube.
+    let want = std::f64::consts::PI * 200.0 * 10.0;
+    let volume = volumes(&cli, &bytes);
+    assert!(
+        volume.iter().any(|v| (v - want).abs() < 1e-2 * want),
+        "{volume:?}"
+    );
+    // A quarter turn, whichever side the face's sketch lands on, is a quarter of that.
+    let quarter = json!({"kind": "one_sided", "termination": {"kind": "angle", "angle": std::f64::consts::FRAC_PI_2}});
+    let (bytes, report) = written_with(&face_revolve(quarter), &replaying(&cli));
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let volume = volumes(&cli, &bytes);
+    assert!(
+        volume.iter().any(|v| (v - want / 4.0).abs() < 1e-2 * want),
+        "{volume:?}"
+    );
+}
+
 /// The example cube with a delete-face feature whose face is the top of the cube as it was
 /// before the feature, or a native selection.
 fn face_delete(selection: impl FnOnce(&str, &str) -> Value, heal: bool) -> Model {

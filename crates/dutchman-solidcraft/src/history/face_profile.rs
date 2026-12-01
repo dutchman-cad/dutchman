@@ -267,6 +267,42 @@ impl Proof {
     }
 }
 
+/// The least and greatest of `at` over the boundary of the face mapped last by [`map`] (every
+/// sampled end and midpoint of its edges, and the whole carrier disk of a full circle). `at`
+/// must measure along a unit direction, as the circle's bound adds its radius to it.
+pub(super) fn bounds_by(ctx: &Context, at: impl Fn(V3) -> f64) -> Option<(f64, f64)> {
+    let proof = ctx.blends.last()?.face.as_ref()?;
+    let mut low = f64::INFINITY;
+    let mut high = f64::NEG_INFINITY;
+    let mut take = |value: f64| {
+        low = low.min(value);
+        high = high.max(value);
+    };
+    for edge in proof.faces.iter().flat_map(|face| &face.edges) {
+        match edge {
+            Edge::Line { start, end } => {
+                take(at(*start));
+                take(at(*end));
+            }
+            Edge::Arc {
+                start, mid, end, ..
+            } => {
+                take(at(*start));
+                take(at(*mid));
+                take(at(*end));
+            }
+            Edge::Circle { center, radius, .. } => {
+                // The carrier disk bounds a circle, whatever its direction.
+                for sign in [-1.0, 1.0] {
+                    let probe = at(*center) + sign * radius;
+                    take(probe);
+                }
+            }
+        }
+    }
+    (low.is_finite() && high.is_finite()).then_some((low, high))
+}
+
 /// One point on each face `value` selects, from the boundary samples of its input topology:
 /// inside a planar face (clear of its edges and its holes), on the middle of a cylindrical one.
 /// Faces of any other surface, and boundaries that are not lines, arcs and circles, are refused.
