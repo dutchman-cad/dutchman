@@ -11,7 +11,8 @@ use super::{generate, SolidWorksWriter};
 // the history is authored here to test macro text only.
 /// A synthetic part: a sketched circle extruded 5 mm, beside the unit cube's final shape.
 fn pad() -> Model {
-    let mut wire = dutchman_core::ir_wire::to_value(&cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
+    let mut wire =
+        dutchman_core::ir_wire::to_value(&cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
     let arena = &mut wire["model"];
     arena["sketches"] = json!([{
         "id": "synthetic:test:sketch#1",
