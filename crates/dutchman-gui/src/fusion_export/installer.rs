@@ -14,7 +14,7 @@ use eframe::egui::{self, RichText};
 
 use super::agent::{self, Agent, Presence};
 use super::install::{self, Failure, Installed, Options, Step};
-use super::PROJECT_URL;
+use super::{PROJECT_NAME, PROJECT_URL};
 use crate::theme;
 
 /// How often the add-ins folder is read while the window is open.
@@ -33,7 +33,6 @@ enum Message {
     Installed(Option<String>),
     Step(Step),
     Finished(Result<Installed, Failure>),
-    Latest(install::Release),
 }
 
 /// The install state: what is in Fusion's Add-Ins folder, what the install button is doing,
@@ -42,13 +41,11 @@ pub struct Installer {
     installed: Option<String>,
     install: Install,
     latest: Option<String>,
-    release: install::Release,
     options: Option<Options>,
     /// The last install stopped at a development copy; offer to install beside it.
     dev_copy: bool,
     /// No background reads (tests and screenshots).
     frozen: bool,
-    latest_asked: bool,
     sender: Sender<Message>,
     receiver: Receiver<Message>,
     stop: Option<Arc<AtomicBool>>,
@@ -67,11 +64,9 @@ impl Installer {
             installed: None,
             install: Install::Idle,
             latest: None,
-            release: install::Release::default(),
             options: None,
             dev_copy: false,
             frozen: false,
-            latest_asked: false,
             sender,
             receiver,
             stop: None,
@@ -103,14 +98,6 @@ impl Installer {
                 }
             }
         });
-        if !self.latest_asked && crate::update::network_allowed() {
-            self.latest_asked = true;
-            let (sender, ctx) = (self.sender.clone(), ctx.clone());
-            std::thread::spawn(move || {
-                let _ = sender.send(Message::Latest(install::selected_release()));
-                ctx.request_repaint();
-            });
-        }
     }
 
     /// Stops reading the Add-Ins folder (the window closed).
@@ -133,15 +120,11 @@ impl Installer {
                     self.dev_copy = why == Failure::DevCopy;
                     self.install = Install::Failed(why.to_string());
                 }
-                Message::Latest(release) => {
-                    self.latest = Some(release.version.clone());
-                    self.release = release;
-                }
             }
         }
     }
 
-    /// Downloads and installs the selected compatible release. `cad_dir` and `pid_alive` are how the agent
+    /// Downloads and installs the pinned release. `cad_dir` and `pid_alive` are how the agent
     /// file is read again just before replacing anything.
     fn start_install(
         &mut self,
@@ -152,14 +135,7 @@ impl Installer {
     ) {
         self.dev_copy = false;
         let options = match self.options.clone().map_or_else(Options::pinned, Ok) {
-            Ok(mut options) => {
-                if self.options.is_none() {
-                    options.version = self.release.version.clone();
-                    options.zip_url = self.release.zip_url.clone();
-                    options.sha256 = self.release.sha256.clone();
-                }
-                Options { mode, ..options }
-            }
+            Ok(options) => Options { mode, ..options },
             Err(why) => {
                 self.install = Install::Failed(why.to_string());
                 return;
@@ -187,73 +163,6 @@ impl Installer {
             let _ = sender.send(Message::Finished(result));
             ctx.request_repaint();
         });
-    }
-
-    /// Settings uses the same verified installer and busy-export guard as the export window.
-    pub fn settings_ui(&mut self, ui: &mut egui::Ui) {
-        if !cfg!(any(target_os = "macos", windows)) && !self.frozen {
-            return;
-        }
-        self.start(ui.ctx());
-        self.drain();
-        ui.add_space(12.0);
-        let heading = ui.label(
-            RichText::new("Fusion exporter")
-                .text_style(egui::TextStyle::Heading)
-                .size(15.0),
-        );
-        heading.ctx.accesskit_node_builder(heading.id, |node| {
-            node.set_role(egui::accesskit::Role::Heading);
-            node.set_label("Fusion exporter");
-        });
-        ui.label(match &self.installed {
-            Some(version) => format!("Version {version} installed"),
-            None => "Not installed".into(),
-        });
-        ui.scope(|ui| {
-            // Reserve the same status row while idle, checking, or offering an update.
-            ui.set_min_height(ui.spacing().interact_size.y);
-            match &self.install {
-                Install::Running(step) => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(match step {
-                            Step::Downloading => "Downloading the Fusion exporter…",
-                            Step::Checking => "Checking the download…",
-                            Step::Installing => "Installing the Fusion exporter…",
-                        });
-                    });
-                }
-                Install::Failed(why) => {
-                    ui.label(why);
-                }
-                Install::Done(version) => {
-                    ui.label(format!(
-                        "Updated to {version}. Restart the add-in in Fusion."
-                    ));
-                }
-                _ if self.update_available() => {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("Version {} is available.", self.release.version));
-                        if ui.button("Update").clicked() {
-                            self.start_install(
-                                ui.ctx(),
-                                agent::cad_export_dir(),
-                                agent::pid_alive_system,
-                                install::Mode::Install,
-                            );
-                        }
-                    });
-                }
-                _ => {}
-            }
-        });
-    }
-
-    fn update_available(&self) -> bool {
-        self.installed
-            .as_deref()
-            .is_some_and(|have| install::is_newer(&self.release.version, have))
     }
 
     /// The content while no exporter is there to take a job. `offered` is whether this
@@ -302,6 +211,24 @@ impl Installer {
         }
     }
 
+    /// A line under the design picker when the exporter project announces a newer release.
+    pub fn newer_note(&self, ui: &mut egui::Ui, have: &str) {
+        if let Some(latest) = self
+            .latest
+            .as_deref()
+            .filter(|l| install::is_newer(l, have))
+        {
+            ui.add_space(theme::SPACE_2);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("A newer Fusion exporter is available ({latest})."));
+                ui.hyperlink_to(
+                    format!("{PROJECT_NAME}: releases"),
+                    format!("{PROJECT_URL}/releases/latest"),
+                );
+            });
+        }
+    }
+
     fn not_found(
         &mut self,
         ui: &mut egui::Ui,
@@ -343,7 +270,7 @@ impl Installer {
         let behind = self
             .installed
             .as_deref()
-            .is_some_and(|have| install::is_newer(&self.release.version, have));
+            .is_some_and(|have| install::is_newer(install::PIN.version, have));
         if let Some(have) = self.installed.clone() {
             ui.label(
                 RichText::new("The Fusion exporter is installed, but not switched on").strong(),
@@ -352,8 +279,9 @@ impl Installer {
                 "Version {have} is in Fusion's Add-Ins folder; Fusion has not started it."
             ));
             switch_on_steps(ui);
+            self.newer_note(ui, &have);
             if !behind {
-                if self.installed.as_deref() == Some(self.release.version.as_str())
+                if self.installed.as_deref() == Some(install::PIN.version)
                     && ui.button("Repair: reinstall this version").clicked()
                 {
                     self.start_install(ui.ctx(), cad_dir.clone(), pid_alive, install::Mode::Repair);
@@ -363,7 +291,7 @@ impl Installer {
             ui.add_space(theme::SPACE_2);
             ui.label(format!(
                 "Version {} is newer, and speaks the protocol Export from Fusion uses.",
-                self.release.version
+                install::PIN.version
             ));
         } else {
             ui.label(RichText::new("The Fusion exporter was not found").strong());
@@ -381,8 +309,8 @@ impl Installer {
         }
         ui.horizontal_wrapped(|ui| {
             ui.label(format!(
-                "Downloads the latest Fusion exporter (version {}) from Lifeboat, checks it, and puts it in Fusion's Add-Ins folder.",
-                if self.release.built_in { format!("{}, included with Dutchman", self.release.version) } else { self.release.version.clone() }
+                "Downloads version {} from {PROJECT_NAME}, checks it, and puts it in Fusion's Add-Ins folder.",
+                install::PIN.version
             ));
             ui.hyperlink_to("Project page", PROJECT_URL);
         });
@@ -418,23 +346,15 @@ impl Installer {
         self.install.clone()
     }
 
-    /// What the install button has done, as of the last frame (tests only).
+    /// Current installation state, including activity reserved by the install button.
     #[doc(hidden)]
     pub fn state(&self) -> &Install {
         &self.install
     }
 
     #[doc(hidden)]
-    pub fn set_release(&mut self, release: install::Release) {
-        self.latest = Some(release.version.clone());
-        self.release = release;
-    }
-
-    #[doc(hidden)]
     pub fn set_latest(&mut self, version: &str) {
         self.latest = Some(version.into());
-        self.release.version = version.into();
-        self.release.built_in = false;
     }
 }
 
@@ -577,12 +497,7 @@ mod tests {
 
     #[test]
     fn an_installed_but_not_started_exporter_gets_the_switch_on_steps() {
-        let mut h = harness(state(
-            true,
-            Presence::Absent,
-            Some(install::PIN.version),
-            Install::Idle,
-        ));
+        let mut h = harness(state(true, Presence::Absent, Some("0.4.1"), Install::Idle));
         h.run_steps(4);
         h.get_by_label("The Fusion exporter is installed, but not switched on");
         h.get_by_label_contains("Shift+S");
@@ -590,34 +505,13 @@ mod tests {
     }
 
     #[test]
-    fn install_panel_names_the_selected_live_version() {
-        let mut s = state(true, Presence::Absent, None, Install::Idle);
-        s.installer.set_latest("0.4.4");
+    fn a_newer_release_is_only_mentioned() {
+        let mut s = state(true, Presence::Absent, Some("0.4.1"), Install::Idle);
+        s.installer.set_latest("0.4.2");
         let mut h = harness(s);
         h.run_steps(4);
-        h.get_by_label_contains(
-            "Downloads the latest Fusion exporter (version 0.4.4) from Lifeboat",
-        );
-        assert!(h
-            .query_by_label_contains("included with Dutchman")
-            .is_none());
-    }
-
-    #[test]
-    fn settings_shows_installed_version_and_update_action() {
-        let mut installer = Installer::new();
-        installer.preview(Some("0.4.1"), Install::Idle);
-        installer.set_latest("0.4.4");
-        let mut h = Harness::builder().build_state(
-            |ctx, installer: &mut Installer| {
-                egui::CentralPanel::default().show(ctx, |ui| installer.settings_ui(ui));
-            },
-            installer,
-        );
-        h.run_steps(4);
-        h.get_by_label("Version 0.4.1 installed");
-        h.get_by_label("Version 0.4.4 is available.");
-        h.get_by_label("Update");
+        h.get_by_label_contains("A newer Fusion exporter is available (0.4.2)");
+        assert!(h.query_by_label("Install the Fusion exporter").is_none());
     }
 
     /// A one-answer-per-connection server answering every request with `reply`.
@@ -740,25 +634,5 @@ mod tests {
             0,
             "nothing was installed"
         );
-    }
-}
-
-#[cfg(test)]
-mod settings_tests {
-    use super::*;
-
-    #[test]
-    fn settings_offers_only_upgrades_to_the_pin() {
-        let mut installer = Installer::new();
-        for (version, offered) in [
-            (None, false),
-            (Some("0.4.1"), true),
-            (Some(install::PIN.version), false),
-            (Some("99.0.0"), false),
-            (Some("development"), false),
-        ] {
-            installer.preview(version, Install::Idle);
-            assert_eq!(installer.update_available(), offered, "{version:?}");
-        }
     }
 }

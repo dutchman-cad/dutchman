@@ -261,7 +261,7 @@ fn input_state_body(
 /// stores the slots it affected: a slot names the one body whose creating feature affected
 /// exactly that slot. Any slot that is not held, repeated, or matched by other than one named
 /// body leaves the whole selection unresolved.
-fn slot_bodies(
+pub(super) fn slot_bodies(
     source: &Value,
     held: &[Value],
     selection: &Value,

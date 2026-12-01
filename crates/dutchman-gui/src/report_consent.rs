@@ -288,7 +288,7 @@ impl Consent {
             ctx.open_url(egui::OpenUrl::new_tab(
                 dutchman::report_policy::ReportPolicy::bundled().dm_url(),
             ));
-            card.status = crate::report_panel::UPDATES_COPIED.into();
+            card.status = t(Text::ReportPanelUpdatesCopied).into();
         }
         if ui
             .button(dutchman::present::REPORT_BUTTON)

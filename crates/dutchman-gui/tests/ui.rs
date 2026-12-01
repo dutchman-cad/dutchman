@@ -78,7 +78,9 @@ fn the_window_offers_the_file_problem_form_and_names_its_version() {
         format!("Dutchman Convert {}", dutchman::BUILD_VERSION)
     );
     let name = harness.get_by_label("Dutchman Convert").rect();
-    let version = harness.get_by_label(dutchman::BUILD_VERSION).rect();
+    let version = harness
+        .get_by_label(&format!("v{}", dutchman::BUILD_VERSION))
+        .rect();
     assert!(version.left() >= name.right());
     assert!(version.height() < name.height());
     assert_eq!(
@@ -109,7 +111,9 @@ fn header_harness(width: f32, theme: ThemePreference, update: bool) -> Harness<'
 
 fn assert_header_fits(h: &Harness<'_, App>, width: f32, update: bool, theme: &str) {
     let name = h.get_by_label("Dutchman Convert").rect();
-    let version = h.get_by_label(dutchman::BUILD_VERSION).rect();
+    let version = h
+        .get_by_label(&format!("v{}", dutchman::BUILD_VERSION))
+        .rect();
     assert!(version.left() >= name.right());
     let mut title = name.union(version);
     if let Some(subtitle) = h.query_by_label("Converts native CAD designs into SolidCraft designs.")
@@ -7470,20 +7474,8 @@ fn settings_names_the_electronics_module() {
     let mut h = screenshot_harness(ThemePreference::Light);
     h.get_by_label("Settings").click_accesskit();
     h.run_steps(4);
-    h.get_by_label("Check for update");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while h.query_all_by_label_contains("Version ").count() == 0
-        && h.query_by_label("Electronics module: not found").is_none()
-        && Instant::now() < deadline
-    {
-        std::thread::sleep(Duration::from_millis(10));
-        h.run_steps(4);
-    }
-    assert_eq!(
-        h.query_all_by_label_contains("Version ").count()
-            + usize::from(h.query_by_label("Electronics module: not found").is_some()),
-        1
-    );
+    h.get_by_label("Electronics module");
+    h.get_by_label("Check now");
 }
 
 #[cfg(feature = "test-support")]
@@ -7594,49 +7586,32 @@ fn settings_names_the_electronics_module_controls() {
     let mut h = harness();
     h.state_mut().updater.preview_module(0);
     h.run_steps(8);
-    h.get_by_label("Version 0.1.0 (included)");
-    assert_eq!(
-        egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label("Check for update")).role(),
-        egui::accesskit::Role::Button
-    );
+    h.get_by_label("Electronics module");
+    h.get_by_label("Check now");
+    let same_row = |left: &str, right: &str| {
+        assert!(
+            (h.get_by_label(left).rect().center().y - h.get_by_label(right).rect().center().y)
+                .abs()
+                < 1.0
+        );
+    };
+    same_row("Check for updates automatically", "Check now");
+    same_row("Show the Donate button", "Show the Discord button");
     h.state_mut().updater.preview_module(1);
     h.run_steps(8);
-    h.get_by_label("Update electronics module");
-    for heading in ["Updates", "Header buttons"] {
+    h.get_by_label("0.1.0 → 0.2.0");
+    for heading in ["Updates", "Header buttons", "Electronics module"] {
         assert_eq!(
             egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label(heading)).role(),
             egui::accesskit::Role::Heading
         );
     }
-    let labels = [
-        "Updates",
-        "Check for updates automatically",
-        "Check now",
-        &format!(
-            "Dutchman {}. Update checks are off (source build).",
-            env!("CARGO_PKG_VERSION")
-        ),
-        "Electronics module",
-        "Version 0.1.0 (included)",
-        "Check for update",
-        "Version 0.2.0 is available.",
-        "Update electronics module",
-        "Header buttons",
-        "Show the Donate button",
-        "Show the Discord button",
-    ];
-    for pair in labels.windows(2) {
-        assert!(
-            h.get_by_label(pair[0]).rect().bottom() <= h.get_by_label(pair[1]).rect().top(),
-            "{} before {}",
-            pair[0],
-            pair[1]
-        );
-    }
+    h.get_by_label("0.1.0 → 0.2.0");
+    h.get_by_label("A newer electronics module is available.");
+    assert!(h.query_by_label("Check for update").is_none());
     h.state_mut().updater.preview_module(2);
     h.run_steps(8);
-    h.get_by_label("Updated to 0.2.0.");
-    assert!(h.query_by_label("Update electronics module").is_none());
+    assert!(h.query_by_label("0.1.0 → 0.2.0").is_none());
 }
 
 #[cfg(feature = "test-support")]
@@ -7671,7 +7646,7 @@ fn settings_pill_shows_a_dot_while_a_module_update_waits() {
         h.query_all_by_label("Settings, update available").count(),
         1
     );
-    h.get_by_label("Update electronics module");
+    h.get_by_label("0.1.0 → 0.2.0");
     // Installed: the dot goes.
     h.state_mut().updater.preview_module(2);
     h.run_steps(8);
@@ -7696,36 +7671,18 @@ fn settings_pill_shows_a_dot_while_a_module_update_waits() {
 
 #[cfg(feature = "test-support")]
 #[test]
-fn settings_module_status_stays_put_without_empty_rows_between_sections() {
+fn settings_panel_height_is_the_same_before_and_after_a_module_check() {
     let mut h = harness();
-    h.state_mut().updater.preview_fusion(Default::default());
-    let mut status_tops = Vec::new();
-    for (state, text) in [
-        (3, None),
-        (0, Some("Electronics module is up to date.")),
-        (1, Some("Version 0.2.0 is available.")),
-        (2, Some("Updated to 0.2.0.")),
-        (0, Some("Electronics module is up to date.")),
-    ] {
+    let mut bottoms = Vec::new();
+    for state in [3, 0, 1, 2, 3] {
         h.state_mut().updater.preview_module(state);
         h.run_steps(8);
-        if let Some(text) = text {
-            status_tops.push(h.get_by_label(text).rect().top());
-            let last = h
-                .get_by_label(if state == 1 {
-                    "Update electronics module"
-                } else {
-                    text
-                })
-                .rect();
-            let gap = h.get_by_label("Fusion exporter").rect().top() - last.bottom();
-            assert!((12.0..=24.0).contains(&gap), "section gap: {gap}");
-        }
+        bottoms.push(h.get_by_label("Show the Discord button").rect().bottom());
     }
-    for top in &status_tops {
+    for b in &bottoms {
         assert!(
-            (top - status_tops[0]).abs() < 0.5,
-            "status jumped: {status_tops:?}"
+            (b - bottoms[0]).abs() < 0.5,
+            "panel jumped between states: {bottoms:?}"
         );
     }
 }
@@ -7762,10 +7719,10 @@ fn settings_updates_screenshots() {
         (ThemePreference::Dark, "night"),
     ] {
         for (state, label, text) in [
-            (0, "current", "Electronics module is up to date."),
-            (1, "available", "Version 0.2.0 is available."),
-            (2, "updated", "Updated to 0.2.0."),
-            (3, "checks-off", "Electronics module is up to date."),
+            (0, "current", "0.1.0"),
+            (1, "available", "0.1.0 → 0.2.0"),
+            (2, "updated", "0.2.0"),
+            (3, "checks-off", "0.1.0"),
         ] {
             if state == 3 && (locale != "en-US" || name != "day") {
                 continue;
@@ -7863,9 +7820,9 @@ fn module_update_screenshots() {
                 h.get_by_label("Updates");
                 h.get_by_label("Header buttons");
                 h.get_by_label(match state {
-                    1 => "Version 0.2.0 is available.",
-                    2 => "Updated to 0.2.0.",
-                    _ => "Electronics module is up to date.",
+                    1 => "0.1.0 → 0.2.0",
+                    2 => "0.2.0",
+                    _ => "0.1.0",
                 });
                 shot(
                     &mut h,
@@ -8321,89 +8278,6 @@ fn nested_assembly_progress_card() {
             }
         }
     }
-}
-
-/// Synthetic feed only; the two views currently retain English in de-DE (see translations.md).
-#[cfg(feature = "test-support")]
-#[test]
-#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
-fn fusion_latest_screenshots() {
-    let shots = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
-    std::fs::create_dir_all(&shots).unwrap();
-    let shots = std::fs::canonicalize(shots).unwrap();
-    if std::env::var_os("DUTCHMAN_FUSION_SHOT_CHILD").is_none() {
-        std::fs::create_dir_all("/tmp/demo").unwrap();
-        for locale in ["en-US", "de-DE"] {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--ignored", "--exact", "fusion_latest_screenshots"])
-                .env("DUTCHMAN_FUSION_SHOT_CHILD", locale)
-                .env("DUTCHMAN_GUI_SCREENSHOTS", &shots)
-                .env("HOME", "/tmp/demo")
-                .env("LANG", locale)
-                .env("XDG_CONFIG_HOME", "/tmp/demo/config")
-                .env("XDG_CACHE_HOME", "/tmp/demo/cache")
-                .env("XDG_STATE_HOME", "/tmp/demo/state")
-                .current_dir("/tmp/demo")
-                .status()
-                .unwrap();
-            assert!(status.success());
-        }
-        return;
-    }
-    let locale = std::env::var("DUTCHMAN_FUSION_SHOT_CHILD").unwrap();
-    let release = dutchman_gui::fusion_export::install::latest_compatible(
-        &|url| {
-            let value = if url.ends_with("/releases") {
-                serde_json::json!([{"draft":false,"prerelease":false,"assets":[{
-                    "name":"FusionBulkExport-release.json",
-                    "browser_download_url":"https://github.com/cad-lifeboat/fusion-bulk-export/releases/download/v0.4.4/FusionBulkExport-release.json"
-                }]}])
-            } else {
-                serde_json::json!({"version":"0.4.4","protocol":1,"sha256":"a".repeat(64),
-                "zip_url":"https://github.com/cad-lifeboat/fusion-bulk-export/releases/download/v0.4.4/FusionBulkExport-0.4.4.zip"})
-            };
-            Ok(serde_json::to_vec(&value).unwrap())
-        },
-        &[],
-    );
-    assert_eq!(release.version, "0.4.4");
-    let mut index = String::new();
-    for settings in [false, true] {
-        if !settings && std::env::var_os("DUTCHMAN_FUSION_SETTINGS_ONLY").is_some() {
-            continue;
-        }
-        let mut h = Harness::builder()
-            .with_size(egui::vec2(1280.0, 800.0))
-            .build_eframe(|cc| test_app(cc));
-        h.ctx.set_theme(ThemePreference::Light);
-        h.state_mut().preview_solidcraft(Some("0.52.0"));
-        h.state_mut().updater.preview_current();
-        if settings {
-            h.state_mut().updater.preview_fusion(release.clone());
-            h.get_by_label("Settings").click();
-        } else {
-            h.state_mut().preview_fusion(
-                true,
-                dutchman_gui::fusion_export::agent::Presence::Absent,
-                None,
-                dutchman_gui::fusion_export::installer::Install::Idle,
-            );
-            h.state_mut().preview_fusion_release(release.clone());
-        }
-        h.run_steps(8);
-        shot(
-            &mut h,
-            &shots,
-            &mut index,
-            &format!(
-                "fusion-latest-{}-{locale}",
-                if settings { "settings" } else { "install" }
-            ),
-            "day",
-            "Synthetic 0.4.4 release; no Fusion account.",
-        );
-    }
-    std::fs::write(shots.join(format!("index-{locale}.md")), index).unwrap();
 }
 
 #[cfg(feature = "test-support")]
@@ -8898,12 +8772,7 @@ fn settings_checks_off_never_claims_current() {
             "Dutchman {}. Update checks are off ({reason}).",
             env!("CARGO_PKG_VERSION")
         ));
-        assert!(h
-            .query_by_label(&format!(
-                "Dutchman {} is up to date.",
-                env!("CARGO_PKG_VERSION")
-            ))
-            .is_none());
+        h.get_by_label("Not checked yet");
         assert!(h.get_by_label("Check now").accesskit_node().is_disabled());
         assert!(h
             .get_by_label("Check for updates automatically")
@@ -9205,6 +9074,32 @@ fn board_model_sources_screenshots() {
                 .save(dir.join(format!("models-{}-{locale}-{mode}.png", scenario)))
                 .unwrap();
         }
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn settings_skip_keeps_the_release_visible_and_marks_only_that_row() {
+    use egui_kittest::kittest::NodeT;
+    let mut h = harness();
+    h.state_mut().updater.preview_current();
+    h.state_mut().updater.preview_module(1);
+    h.run_steps(8);
+    h.get_by_label("0.1.0 → 0.2.0");
+    h.get_by_label("Update Electronics module");
+    h.get_by_label("Skip Electronics module").click_accesskit();
+    h.run_steps(8);
+    h.get_by_label("0.1.0 → 0.2.0");
+    assert!(h
+        .get_by_label("Skip Electronics module")
+        .accesskit_node()
+        .is_disabled());
+    assert!(!h
+        .get_by_label("Update Electronics module")
+        .accesskit_node()
+        .is_disabled());
+    if let Some(skip) = h.query_by_label("Skip SolidCraft") {
+        assert!(!skip.accesskit_node().is_disabled());
     }
 }
 

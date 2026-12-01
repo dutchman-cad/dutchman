@@ -2,12 +2,15 @@
 
 The desktop app's text moves into catalogs one window at a time. The diagnosis window
 (**Diagnose this file**), the folder check page (**Check a folder**), the problem report
-review (**Send a problem report**), the Electronics module's version line and buttons in
-Settings and the **Export from Fusion** window's design list, progress, buttons and the reasons
-it gives when an export or design list stops use them so far; the rest of the app is still
-written in its code, including the Fusion exporter's install step. Text that comes from the converter, the report service or the
-module updater, such as an error message, a folder plan or the answer to a send, stays English
-for now.
+review (**Send a problem report**), Onshape controls, the Electronics module's version line and
+buttons in Settings, the **Export from Fusion** window's design list, progress, buttons and the
+reasons it gives when an export or design list stops, the combined update prompt and result
+rows, and the **Is there a problem? Is something missing?** panel's headings, notes and buttons
+use them so far; the rest of the app is still written in its code, including the Fusion
+exporter's install step and the titles and buttons of the report panel's step cards. The
+message the panel copies for the Discord DM stays English, because the team's bot reads it.
+Text that comes from the converter, the report service or the module updater, such as an error
+message, a folder plan or the answer to a send, stays English for now.
 
 The errors shown when a pasted or dropped download link can't be fetched, such as a host that
 can't be reached or a file over the 2 GB limit, use the catalogs too. Errors from Onshape links

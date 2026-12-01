@@ -1,4 +1,4 @@
-//! Installing the Fusion exporter add-in: the compatible release is downloaded, its SHA-256 checked
+//! Installing the Fusion exporter add-in: the pinned release is downloaded, its SHA-256 checked
 //! before anything is written, and the add-in put into Fusion's AddIns folder the way the
 //! exporter's own `scripts/install.py` does (unzip to a temporary folder beside the target, move
 //! the old `FusionBulkExport` aside, rename the new one into place). The old folder is never
@@ -24,9 +24,9 @@ pub struct Pin {
 
 /// The pinned exporter release: version, zip and hash change together, here only.
 pub const PIN: Pin = Pin {
-    version: "0.4.3",
-    zip_url: "https://github.com/cad-lifeboat/fusion-bulk-export/releases/download/v0.4.3/FusionBulkExport-0.4.3.zip",
-    sha256: "06f48cccdf0be90c081c512d15826d836291d957477c7289f2b81d4c122b7487",
+    version: "0.4.1",
+    zip_url: "https://github.com/cad-lifeboat/fusion-bulk-export/releases/download/v0.4.1/FusionBulkExport-0.4.1.zip",
+    sha256: "3d6e826382254d54c4b4261778bc04e682563c1e164cdfe5200bf9739a47a2d7",
 };
 
 const STAGING_PREFIX: &str = ".FusionBulkExport-install-";
@@ -156,7 +156,7 @@ impl fmt::Display for Failure {
             ),
             Self::Download(why) => write!(f, "Could not download the Fusion exporter: {why}"),
             Self::Checksum => f.write_str(
-                "The downloaded Fusion exporter didn't match its published checksum, so nothing was installed.",
+                "The download did not match its checksum, so nothing was installed. Try again.",
             ),
             Self::Write(why) => write!(f, "Could not install the Fusion exporter: {why}"),
         }
@@ -355,6 +355,7 @@ fn install_with(
             set_aside = Some((format!("dev-{}", unix_now()), false));
         }
     }
+    remove_stale_staging(&options.addins);
     progress(Step::Downloading);
     let zip = download(options)?;
     progress(Step::Checking);
@@ -362,7 +363,6 @@ fn install_with(
     if !got.eq_ignore_ascii_case(options.sha256.trim()) {
         return Err(Failure::Checksum);
     }
-    remove_stale_staging(&options.addins);
     progress(Step::Installing);
     let write = |e: &dyn fmt::Display| Failure::Write(e.to_string());
     std::fs::create_dir_all(&options.addins).map_err(|e| write(&e))?;
@@ -548,200 +548,6 @@ fn unpack(zip: &[u8], dest: &Path, version: &str, cap: u64) -> Result<(), String
         file.flush().map_err(|e| e.to_string())?;
     }
     Ok(())
-}
-
-/// The newest release the exporter's project announces: `(version, zip_url)`.
-pub fn latest_release() -> Result<(String, String), String> {
-    let release = selected_release();
-    Ok((release.version, release.zip_url))
-}
-
-/// A validated compatible exporter, or the built-in offline fallback.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct Release {
-    pub version: String,
-    pub zip_url: String,
-    pub sha256: String,
-    pub protocol: u64,
-    /// Whether the built-in offline choice was used.
-    #[serde(default)]
-    pub built_in: bool,
-}
-
-impl Default for Release {
-    fn default() -> Self {
-        Self {
-            version: PIN.version.into(),
-            zip_url: PIN.zip_url.into(),
-            sha256: PIN.sha256.into(),
-            protocol: 1,
-            built_in: true,
-        }
-    }
-}
-
-fn strict_version(v: &str) -> bool {
-    let parts: Vec<_> = v.split('.').collect();
-    parts.len() == 3
-        && parts.iter().all(|p| {
-            !p.is_empty()
-                && p.bytes().all(|b| b.is_ascii_digit())
-                && (p.len() == 1 || !p.starts_with('0'))
-                && p.parse::<u64>().is_ok()
-        })
-}
-
-impl Release {
-    fn compatible(&self) -> bool {
-        let prefix = format!(
-            "https://github.com/cad-lifeboat/fusion-bulk-export/releases/download/v{}/",
-            self.version
-        );
-        strict_version(&self.version)
-            && self.protocol == 1
-            && self.sha256.len() == 64
-            && self.sha256.bytes().all(|b| b.is_ascii_hexdigit())
-            && self.zip_url.strip_prefix(&prefix).is_some_and(|name| {
-                !name.is_empty()
-                    && !name.contains(['/', '?', '#', '%', '\\'])
-                    && name.ends_with(".zip")
-            })
-    }
-}
-
-/// An exporter release version, compared numerically after strict validation.
-pub type Version = String;
-
-/// Feed and manifest bytes are injectable; tests never contact GitHub.
-/// The caller supplies versions excluded by Dutchman; unknown manifest fields are accepted.
-pub fn latest_compatible(
-    get: &dyn Fn(&str) -> Result<Vec<u8>, String>,
-    known_bad: &[Version],
-) -> Release {
-    let Ok(bytes) = get("https://api.github.com/repos/cad-lifeboat/fusion-bulk-export/releases")
-    else {
-        return Release::default();
-    };
-    let Ok(Value::Array(releases)) = serde_json::from_slice::<Value>(&bytes) else {
-        return Release::default();
-    };
-    let mut best: Option<Release> = None;
-    for release in releases.iter().take(100) {
-        if release.get("draft").and_then(Value::as_bool) != Some(false)
-            || release.get("prerelease").and_then(Value::as_bool) != Some(false)
-        {
-            continue;
-        }
-        let Some(assets) = release.get("assets").and_then(Value::as_array) else {
-            continue;
-        };
-        for asset in assets.iter().take(100) {
-            if asset.get("name").and_then(Value::as_str) != Some("FusionBulkExport-release.json") {
-                continue;
-            }
-            let Some(url) = asset.get("browser_download_url").and_then(Value::as_str) else {
-                continue;
-            };
-            if !url.starts_with(
-                "https://github.com/cad-lifeboat/fusion-bulk-export/releases/download/",
-            ) {
-                continue;
-            }
-            let Some(mut candidate) = get(url)
-                .ok()
-                .and_then(|b| serde_json::from_slice::<Release>(&b).ok())
-            else {
-                continue;
-            };
-            if candidate.compatible()
-                && !known_bad.contains(&candidate.version)
-                && best
-                    .as_ref()
-                    .is_none_or(|b| is_newer(&candidate.version, &b.version))
-            {
-                candidate.built_in = false;
-                best = Some(candidate);
-            }
-        }
-    }
-    best.unwrap_or_default()
-}
-
-fn release_get(url: &str) -> Result<Vec<u8>, String> {
-    let response = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(8))
-        .build()
-        .get(url)
-        .set("User-Agent", "Dutchman-fusion-exporter")
-        .call()
-        .map_err(|e| e.to_string())?;
-    let mut bytes = Vec::new();
-    response
-        .into_reader()
-        .take((1 << 20) + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() > 1 << 20 {
-        return Err("Release information is too large".into());
-    }
-    Ok(bytes)
-}
-
-fn cache_path() -> Option<PathBuf> {
-    let root = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
-    Some(root.join("dutchman/fusion-exporter-release.json"))
-}
-
-/// Serialized across windows, including failed checks, for at most one lookup each day.
-pub fn selected_release() -> Release {
-    static CACHE: std::sync::Mutex<Option<(u64, Release)>> = std::sync::Mutex::new(None);
-    let Ok(mut memory) = CACHE.lock() else {
-        return Release::default();
-    };
-    let now = unix_now();
-    if let Some((checked, release)) = memory.as_ref() {
-        if now.saturating_sub(*checked) < 86400 {
-            return release.clone();
-        }
-    }
-    let Some(path) = cache_path() else {
-        return Release::default();
-    };
-    let release = cached_release(&path, now, &release_get);
-    *memory = Some((now, release.clone()));
-    release
-}
-
-fn cached_release(path: &Path, now: u64, get: &dyn Fn(&str) -> Result<Vec<u8>, String>) -> Release {
-    if let Ok(file) = std::fs::File::open(path) {
-        let mut bytes = Vec::new();
-        let _ = file.take(16385).read_to_end(&mut bytes);
-        if let Ok((checked, release)) = serde_json::from_slice::<(u64, Release)>(&bytes) {
-            if now.saturating_sub(checked) < 86400 && release.compatible() {
-                return release;
-            }
-        }
-    }
-    let started = std::time::Instant::now();
-    let release = latest_compatible(
-        &|url| {
-            if started.elapsed() > Duration::from_secs(20) {
-                return Err("Release lookup timed out".into());
-            }
-            get(url)
-        },
-        &[],
-    );
-    if let Ok(bytes) = serde_json::to_vec(&(now, &release)) {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let _ = dutchman_core::safe_output::write_own(path, &bytes);
-    }
-    release
 }
 
 #[cfg(test)]
@@ -1328,131 +1134,6 @@ mod tests {
         assert!(!is_newer("0.4.0", "0.4"));
         assert!(!is_newer("0.3.5", "0.4.0"));
         assert!(!is_newer("junk", "0.4.0"));
-    }
-
-    #[test]
-    fn draft_and_prerelease_assets_are_never_requested() {
-        for (draft, prerelease) in [(true, false), (false, true)] {
-            let calls = std::cell::Cell::new(0);
-            let choice = latest_compatible(
-                &|_| {
-                    calls.set(calls.get() + 1);
-                    Ok(serde_json::to_vec(&serde_json::json!([{
-                    "draft":draft,"prerelease":prerelease,"assets":[{
-                        "name":"FusionBulkExport-release.json",
-                        "browser_download_url":"https://github.com/cad-lifeboat/fusion-bulk-export/releases/download/v0.4.4/manifest"
-                    }]
-                }])).unwrap())
-                },
-                &[],
-            );
-            assert_eq!(choice.version, PIN.version);
-            assert_eq!(calls.get(), 1);
-        }
-    }
-
-    #[test]
-    fn failed_checks_are_cached_for_a_day() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("cache/release.json");
-        let calls = std::cell::Cell::new(0);
-        let get = |_: &str| {
-            calls.set(calls.get() + 1);
-            Err("offline".into())
-        };
-        assert_eq!(cached_release(&path, 100000, &get).version, PIN.version);
-        assert_eq!(cached_release(&path, 186399, &get).version, PIN.version);
-        assert_eq!(calls.get(), 1);
-        cached_release(&path, 186400, &get);
-        assert_eq!(calls.get(), 2);
-    }
-
-    fn feed_choice(manifests: &[Value]) -> Release {
-        feed_choice_excluding(manifests, &[])
-    }
-
-    fn feed_choice_excluding(manifests: &[Value], known_bad: &[Version]) -> Release {
-        let releases: Vec<_> = manifests.iter().enumerate().map(|(i, _)| serde_json::json!({
-            "draft":false, "prerelease":false, "assets":[{
-                "name":"FusionBulkExport-release.json",
-                "browser_download_url":format!("https://github.com/cad-lifeboat/fusion-bulk-export/releases/download/v0.4.{i}/manifest")
-            }]
-        })).collect();
-        latest_compatible(
-            &|url| {
-                if url.ends_with("/releases") {
-                    return Ok(serde_json::to_vec(&releases).unwrap());
-                }
-                let i: usize = url
-                    .split("/v0.4.")
-                    .nth(1)
-                    .unwrap()
-                    .split('/')
-                    .next()
-                    .unwrap()
-                    .parse()
-                    .unwrap();
-                Ok(serde_json::to_vec(&manifests[i]).unwrap())
-            },
-            known_bad,
-        )
-    }
-
-    fn manifest(version: &str) -> Value {
-        serde_json::json!({"version":version,"protocol":1,"sha256":"a".repeat(64),
-            "zip_url":format!("https://github.com/cad-lifeboat/fusion-bulk-export/releases/download/v{version}/FusionBulkExport-{version}.zip")})
-    }
-
-    #[test]
-    fn latest_compatible_uses_the_newest_supported_release() {
-        assert_eq!(
-            feed_choice(&[manifest("0.4.3"), manifest("0.4.4")]).version,
-            "0.4.4"
-        );
-        let mut protocol = manifest("0.4.5");
-        protocol["protocol"] = 2.into();
-        assert_eq!(feed_choice(&[protocol, manifest("0.4.4")]).version, "0.4.4");
-    }
-
-    #[test]
-    fn known_bad_versions_are_skipped_and_unknown_fields_are_accepted() {
-        let mut release = manifest("0.4.4");
-        release["future_metadata"] = serde_json::json!({"anything":true});
-        assert_eq!(feed_choice(&[release.clone()]).version, "0.4.4");
-        assert_eq!(
-            feed_choice_excluding(&[release, manifest("0.4.3")], &["0.4.4".into()]).version,
-            "0.4.3"
-        );
-        assert_eq!(
-            feed_choice_excluding(&[manifest("0.4.4")], &["0.4.4".into()]).version,
-            PIN.version
-        );
-    }
-
-    #[test]
-    fn unavailable_and_malformed_feeds_use_the_builtin() {
-        assert_eq!(
-            latest_compatible(&|_| Err("offline".into()), &[]).version,
-            PIN.version
-        );
-        assert_eq!(
-            latest_compatible(&|_| Ok(b"{}".to_vec()), &[]).version,
-            PIN.version
-        );
-        assert_eq!(
-            feed_choice(&[serde_json::json!({}), manifest("0.4.4")]).version,
-            "0.4.4"
-        );
-        for (field, value) in [
-            ("version", "v0.4.4"),
-            ("sha256", "bad"),
-            ("zip_url", "https://example.com/archive.zip"),
-        ] {
-            let mut bad = manifest("0.4.4");
-            bad[field] = value.into();
-            assert_eq!(feed_choice(&[bad]).version, PIN.version);
-        }
-        assert_eq!(Failure::Checksum.to_string(), "The downloaded Fusion exporter didn't match its published checksum, so nothing was installed.");
     }
 
     /// The real release's three files (a folder named by `DUTCHMAN_FX_RC_DIR`);

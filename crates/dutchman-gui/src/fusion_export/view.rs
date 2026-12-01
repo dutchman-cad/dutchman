@@ -167,6 +167,9 @@ impl Panel {
                 self.list_designs();
             }
         });
+        if let Some(agent) = &self.agent {
+            self.installer.newer_note(ui, &agent.version);
+        }
         if self.inventory.is_none() {
             self.inventory = Some(inventory);
         }

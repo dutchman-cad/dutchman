@@ -60,6 +60,19 @@ impl Scheduler {
             timeout: timeout.min(Duration::from_secs(60)),
         }
     }
+    pub(crate) fn wake_after(&self) -> Option<Duration> {
+        if !self.preferences.automatic || !crate::update::network_allowed() {
+            return None;
+        }
+        Some(if self.active.is_some() {
+            Duration::from_millis(250)
+        } else {
+            Duration::from_secs(self.next.saturating_sub(self.context.clock.now()).max(1))
+        })
+    }
+    pub(crate) fn context(&self) -> Context {
+        self.context.clone()
+    }
     pub fn persist(&self, directory: &std::path::Path) -> Result<(), String> {
         self.preferences.save(directory)?;
         let cache = self
@@ -135,12 +148,26 @@ impl Scheduler {
                     working.offers.remove(&id);
                     match result {
                         Checked::Offer(o) => {
+                            working.installed.insert(id.clone(), o.installed.clone());
                             working.offers.insert(id, o);
                         }
                         Checked::Silent(bytes) => {
                             working.silent.insert(id, bytes);
                         }
+                        Checked::Electronics { installed, offer } => {
+                            working
+                                .installed
+                                .insert(id.clone(), installed.version().to_owned());
+                            working.electronics = Some(installed);
+                            working.module_updated = None;
+                            if let Some(offer) = offer {
+                                working.offers.insert(id, offer);
+                            }
+                        }
                         Checked::Current => {}
+                        Checked::CurrentVersion(version) => {
+                            working.installed.insert(id, version);
+                        }
                     }
                 }
                 Err(error) => {
@@ -167,21 +194,12 @@ impl Scheduler {
         working.generation = *generation;
         self.staged(working);
     }
-    fn staged(&mut self, mut working: Snapshot) {
+    fn staged(&mut self, working: Snapshot) {
         if self
             .active
             .as_ref()
             .is_some_and(|(_, _, _, pending)| pending.is_empty())
         {
-            if let Some(policy) = working.silent.get("policy") {
-                if let Some(offer) = working.offers.remove("fusion") {
-                    if let Some(offer) =
-                        super::sources::fusion::apply_policy(offer, policy, &self.context)
-                    {
-                        working.offers.insert("fusion".into(), offer);
-                    }
-                }
-            }
             self.due.append(&mut self.pending_due);
             if let Ok(mut cache) = self.context.cache.lock() {
                 cache.generation = self.generation.saturating_add(1);

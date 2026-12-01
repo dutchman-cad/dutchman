@@ -1,7 +1,6 @@
 //! `dutchman-gui`: Dutchman Convert, Dutchman as a small desktop app. Drop designs in, choose an output folder,
 //! convert, and read what became of each file. Conversions use the same shared code as the
 //! `dutchman` command, on background threads, so the window never waits on them.
-//! Fusion exporter release selection is reusable through [fusion_export::install::latest_compatible].
 
 pub mod app;
 mod doctor;
@@ -43,7 +42,7 @@ pub const FOOTER_MORE: &str = "More";
 
 /// The version beside the app's name in its top row.
 pub fn version_label() -> String {
-    dutchman::BUILD_VERSION.to_owned()
+    format!("v{}", dutchman::BUILD_VERSION)
 }
 
 /// The desktop window's title, including the version of this build.

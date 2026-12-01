@@ -34,7 +34,16 @@ impl Source for Electronics {
             item: self.id().into(),
             installed: self.installed.clone(),
             version: manifest.version.clone(),
-            summary: "A newer electronics module is available.".into(),
+            summary: super::notes::inline(&bytes, &["notes", "body"])
+                .or_else(|| {
+                    super::notes::release(
+                        c,
+                        self.id(),
+                        "dutchman-cad/dutchman-electronics",
+                        &format!("v{}", manifest.version),
+                    )
+                })
+                .unwrap_or_default(),
             action: Action::Install {
                 url: format!(
                     "https://github.com/dutchman-cad/dutchman-electronics/releases/download/v{}/{}",

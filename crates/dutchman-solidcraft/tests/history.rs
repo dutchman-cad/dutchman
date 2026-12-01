@@ -6331,6 +6331,11 @@ fn nested_native_profile(radii: &[f64]) -> Model {
     let profile = json!({"kind": "sketch_selection", "value": {
         "sketch": SKETCH, "selections": ["inventor:native:profile-selection#1"],
     }});
+    nested_circles(radii, profile)
+}
+
+/// Concentric circles under the given profile reference.
+fn nested_circles(radii: &[f64], profile: Value) -> Model {
     let mut model = cube_with_history(10.0, profile, None);
     let mut wire = serde_json::to_value(&model.ir).unwrap();
     let m = &mut wire["model"];
@@ -6390,6 +6395,23 @@ fn native_selections_resolve_one_even_odd_region() {
             .iter()
             .any(|loss| loss.code.as_deref() == Some("history/profile-region-inferred")));
     }
+}
+
+/// A ring whose width is 2% of its disc, picked as two listed profiles, is one annulus: the
+/// loops are a gap apart, not touching, so the inner one is a hole, not a second disc.
+#[test]
+fn listed_concentric_profiles_with_a_thin_gap_are_one_annulus() {
+    let profile =
+        json!({"kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [0, 1]}});
+    let (document, report) = convert(
+        &nested_circles(&[157.675, 154.5], profile),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(history_line(&report).starts_with("2 of 2 features rebuilt"));
+    assert_eq!(
+        document["features"][1]["profiles"],
+        json!({"type": "whole_boundaries", "profiles": [{"outer": ["c1"], "holes": [["c2"]]}]})
+    );
 }
 
 #[test]
@@ -9523,6 +9545,156 @@ fn a_sketch_with_no_timeline_row_is_written_before_the_extrude_that_uses_it() {
     let sketch = kinds.iter().position(|kind| *kind == "sketch").unwrap();
     let extrude = kinds.iter().position(|kind| *kind == "extrude").unwrap();
     assert!(sketch < extrude, "{kinds:?}");
+}
+
+/// `model` with the sketch feature named `name` binding a sketch the source states no plane or
+/// 3D curves for, as a Fusion sketch on a non-planar face reads.
+fn with_unresolved_sketch(model: &Model, name: &str) -> Model {
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let feature = wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["name"] == name)
+        .unwrap();
+    feature["definition"] = json!({"kind": "operation", "value": {"kind": "sketch",
+        "value": {"sketch": {"kind": "unresolved"}}}});
+    Model {
+        ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+        ..model.clone()
+    }
+}
+
+#[test]
+fn an_unresolved_sketch_is_a_named_loss_and_the_extrude_using_its_curves_still_maps() {
+    let model = with_unresolved_sketch(
+        &cube_with_history(10.0, first_profile(), None),
+        "Base sketch",
+    );
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let outcome = report.outcome().unwrap();
+    let status = |name: &str| {
+        outcome
+            .features
+            .iter()
+            .find(|f| f.name.as_deref() == Some(name))
+            .unwrap()
+            .status
+    };
+    assert_eq!(
+        status("Block"),
+        dutchman_core::FeatureStatus::Mapped,
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(status("Base sketch"), dutchman_core::FeatureStatus::LeftOut);
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.subject.contains("Base sketch")
+                && loss.code.as_deref() == Some("history/sketch-unresolved")
+                && loss.detail.contains("not supported yet")),
+        "{report:?}"
+    );
+    let kinds: Vec<&str> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["type"].as_str())
+        .collect();
+    let sketch = kinds.iter().position(|kind| *kind == "sketch").unwrap();
+    let extrude = kinds.iter().position(|kind| *kind == "extrude").unwrap();
+    assert!(sketch < extrude, "{kinds:?}");
+}
+
+#[test]
+fn a_sweep_along_the_3d_curves_of_an_unresolved_sketch_still_maps() {
+    let model = with_unresolved_sketch(&spatial_sweep_history(|_, _| {}), "Rail sketch");
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.44.0".parse().unwrap())),
+    );
+    let features = document["features"].as_array().unwrap();
+    let rail = features.iter().find(|f| f["name"] == "Rail").unwrap();
+    assert_eq!(rail["sketch"]["view"]["three_d"], true);
+    let sweep = features.iter().find(|f| f["type"] == "sweep").unwrap();
+    assert_eq!(
+        sweep["path_sketch"],
+        rail["id"],
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(sweep["path"], json!(["w1", "w2", "w3"]));
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some("history/sketch-unresolved")));
+}
+
+#[test]
+fn before_0_44_a_sweep_along_an_unresolved_sketch_keeps_the_original_geometry() {
+    let model = with_unresolved_sketch(&spatial_sweep_history(|_, _| {}), "Rail sketch");
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.43.0".parse().unwrap())),
+    );
+    let features = document["features"].as_array().unwrap();
+    assert!(
+        features.iter().all(|f| f["type"] != "sweep"),
+        "{features:?}"
+    );
+    assert!(
+        features.iter().any(|f| f["type"] == "import"),
+        "{features:?}"
+    );
+    let block = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Block"))
+        .unwrap();
+    assert_eq!(block.status, dutchman_core::FeatureStatus::Blocked);
+    assert!(block.reason.is_some(), "{block:?}");
+}
+
+#[test]
+fn an_unresolved_sketch_keeps_an_unused_3d_sketch_as_reference_geometry() {
+    let mut model = with_unresolved_sketch(&spatial_sweep_history(|_, _| {}), "Rail sketch");
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["model"]["spatial_sketches"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "f3d:model:spatial-sketch#2", "name": "Guide", "profiles": []}));
+    wire["model"]["spatial_sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "f3d:model:spatial-sketch-entity#9", "sketch": "f3d:model:spatial-sketch#2",
+            "construction": false, "endpoint_refs": [],
+            "geometry": {"kind": "line", "start": xyz([0.0, 0.0, 0.0]), "end": xyz([5.0, 5.0, 5.0])}}));
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    let (document, _) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.44.0".parse().unwrap())),
+    );
+    let guide = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "Guide")
+        .unwrap();
+    assert_eq!(guide["sketch"]["view"]["three_d"], true);
+    assert_eq!(guide["sketch"]["wires"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -18038,6 +18210,96 @@ fn offset_faces_refuse_input_topology_without_unique_body_ownership() {
         .unwrap()
         .iter()
         .any(|f| f["type"] == "offset_face"));
+}
+
+/// A two-body input state whose selected faces belong to the body the first feature made.
+fn two_body_face_move(owners: &[(&str, &str)], faces: &[&str]) -> Model {
+    let mut model = face_move(json!({"kind": "offset", "distance": 2.0}));
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["model"]["features"][1]["source_properties"] = json!({"affected_bodies": "1"});
+    let state = &mut wire["model"]["feature_input_topologies"][0];
+    state["bodies"] = json!(["test:face:historical-body:1", "test:face:historical-body:2"]);
+    state["face_owners"] = json!(owners
+        .iter()
+        .map(
+            |(face, body)| json!({"face": format!("test:face:historical-face#{face}"),
+            "body": format!("test:face:historical-body:{body}")})
+        )
+        .collect::<Vec<_>>());
+    wire["model"]["features"][2]["definition"]["value"]["value"]["faces"]["value"]["faces"] =
+        json!(faces
+            .iter()
+            .map(|face| format!("test:face:historical-face#{face}"))
+            .collect::<Vec<_>>());
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn offset_faces_move_on_the_one_body_that_owns_them_in_a_several_body_input() {
+    let model = two_body_face_move(&[("target", "1"), ("side0", "2")], &["target"]);
+    let writer = SolidCraftWriter::new()
+        .target_version(Some("0.52.0".parse().unwrap()))
+        .verification(Verification::Off);
+    let (doc, report) = convert(&model, &writer);
+    let features = doc["features"].as_array().unwrap();
+    let offset = features
+        .iter()
+        .find(|f| f["type"] == "offset_face")
+        .unwrap_or_else(|| panic!("{}", history_line(&report)));
+    let extrude = features.iter().find(|f| f["type"] == "extrude").unwrap();
+    assert_eq!(offset["body"], extrude["body_names"][0]);
+    if let Some(cli) = solidcraft() {
+        let writer = writer.replay(Verification::With(cli.clone()));
+        let (bytes, report) = written_with(&model, &writer);
+        assert!(
+            history_line(&report).contains("features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        let volumes = volumes(&cli, &bytes);
+        assert_eq!(volumes.len(), 1, "{volumes:?}");
+        assert!((volumes[0] - 1200.0).abs() < 1e-3, "{volumes:?}");
+    }
+}
+
+#[test]
+fn offset_faces_refuse_faces_of_several_bodies_or_without_an_owner() {
+    for (owners, faces, reason) in [
+        (
+            vec![("target", "1"), ("side0", "2")],
+            vec!["target", "side0"],
+            "its faces belong to several bodies",
+        ),
+        (
+            vec![("target", "1")],
+            vec!["target", "side0"],
+            "has no single owner body",
+        ),
+        (
+            vec![],
+            vec!["target"],
+            "several bodies without face ownership",
+        ),
+    ] {
+        let model = two_body_face_move(&owners, &faces);
+        let (doc, report) = convert(
+            &model,
+            &SolidCraftWriter::new()
+                .target_version(Some("0.52.0".parse().unwrap()))
+                .verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).contains(reason),
+            "{reason}: {}",
+            history_line(&report)
+        );
+        assert!(!doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "offset_face"));
+    }
 }
 
 #[test]
