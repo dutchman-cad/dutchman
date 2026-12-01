@@ -5,6 +5,7 @@
 //! - [`engine`] runs `dutchman::sync::watch` for every folder the shared state turns on.
 //! - [`controller`] is the loop behind the tray menu.
 //! - [`tray`] is the icon and menu; [`notify`] the desktop notifications.
+//! - [`identity`] is its Windows AppUserModelID (toast sender).
 //! - [`instance`] keeps it to one copy; [`login`] writes the start-at-login entry.
 //! - [`window`] is the first-run window; [`app`] puts it all together.
 //!
@@ -15,6 +16,7 @@ pub mod app;
 pub mod controller;
 pub mod engine;
 pub mod icon;
+pub mod identity;
 pub mod instance;
 pub mod login;
 pub mod notify;

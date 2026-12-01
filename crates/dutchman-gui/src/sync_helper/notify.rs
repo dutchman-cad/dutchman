@@ -68,6 +68,11 @@ fn show(title: &str, body: &str) {
             .appname(super::login::NAME)
             .icon("dutchman-sync");
     }
+    #[cfg(windows)]
+    {
+        // Send under Dutchman Sync's own AppUserModelID, not PowerShell's (the default).
+        notification.app_id(super::identity::APP_USER_MODEL_ID);
+    }
     // A desktop without a notification service is not an error worth stopping for.
     if let Err(e) = notification.show() {
         eprintln!("dutchman-sync: cannot show a notification: {e}");
