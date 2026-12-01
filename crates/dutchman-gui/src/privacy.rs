@@ -124,7 +124,7 @@ impl Privacy {
         self.reload();
     }
     /// "Send daily conversion counts" on the notice, or the switch turned on in Settings.
-    pub(crate) fn accept(&mut self) {
+    pub(crate) fn opt_in(&mut self) {
         self.set(Consent::Accepted);
     }
     /// The switch turned off in Settings.
@@ -207,7 +207,7 @@ impl Privacy {
                 });
             });
         match choice {
-            Some(true) => self.accept(),
+            Some(true) => self.opt_in(),
             Some(false) => self.decline(),
             // Closing the notice with its X is "No thanks": nothing is sent, sharing stays off
             // and the question is not asked again.
@@ -238,7 +238,7 @@ impl Privacy {
             .changed();
         if changed {
             if on {
-                self.accept();
+                self.opt_in();
             } else {
                 self.decline();
             }
@@ -408,7 +408,7 @@ mod tests {
         assert!(next.notice_pending());
         // Saying yes turns counting on.
         let (mut p, _) = privacy(dir.path());
-        p.accept();
+        p.opt_in();
         assert!(!p.notice_pending() && p.sharing());
         count(dir.path());
         p.reload();
@@ -424,7 +424,7 @@ mod tests {
         let (next, _) = privacy(dir.path());
         assert!(!next.notice_pending());
         let (mut p, _) = privacy(dir.path());
-        p.accept();
+        p.opt_in();
         assert!(p.sharing());
     }
 
@@ -437,7 +437,7 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let (mut p, controls) = privacy(dir.path());
-            p.accept();
+            p.opt_in();
             count(dir.path());
             {
                 let mut c = controls.lock().unwrap();
@@ -463,7 +463,7 @@ mod tests {
     fn the_viewer_shows_the_json_a_send_posts_and_reset_makes_a_new_id() {
         let dir = tempfile::tempdir().unwrap();
         let (mut p, _) = privacy(dir.path());
-        p.accept();
+        p.opt_in();
         count(dir.path());
         p.reload();
         let (day, shown) = p.pending()[0].clone();
