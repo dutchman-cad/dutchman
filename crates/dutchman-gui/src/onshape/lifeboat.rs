@@ -488,24 +488,63 @@ impl Request {
     }
 }
 
+/// CAD Lifeboat's bundle identifier, the same before and after the app took that name.
+#[cfg(any(target_os = "macos", test))]
+const BUNDLE_ID: &str = "io.github.cad-lifeboat.lifeboat";
+
+/// The macOS `open` arguments to try in order: the bundle identifier first, then the app
+/// names, current and from before the rename.
+#[cfg(any(target_os = "macos", test))]
+fn mac_open_args() -> [[&'static str; 2]; 3] {
+    [
+        ["-b", BUNDLE_ID],
+        ["-a", "CAD Lifeboat"],
+        ["-a", "Lifeboat"],
+    ]
+}
+
+/// The per-user Windows installs to try in order, current and from before the rename.
+#[cfg(any(windows, test))]
+fn windows_exes(local_app_data: &Path) -> [PathBuf; 2] {
+    [
+        local_app_data.join("CAD Lifeboat").join("lifeboat.exe"),
+        local_app_data.join("Lifeboat").join("lifeboat.exe"),
+    ]
+}
+
 fn start() -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut c = std::process::Command::new("open");
-        c.args(["-a", "Lifeboat"]);
-        c
-    };
+    {
+        // `open` waits only for the launch request and exits non-zero when no such app is
+        // installed, so the next name is tried.
+        for args in mac_open_args() {
+            if std::process::Command::new("open")
+                .args(args)
+                .status()
+                .is_ok_and(|status| status.success())
+            {
+                return Ok(());
+            }
+        }
+        Err(std::io::Error::other("CAD Lifeboat is not installed"))
+    }
     #[cfg(windows)]
-    let mut command = std::process::Command::new(
-        PathBuf::from(
+    {
+        let base = PathBuf::from(
             std::env::var_os("LOCALAPPDATA")
                 .ok_or_else(|| std::io::Error::other("LOCALAPPDATA is not set"))?,
-        )
-        .join("Lifeboat/lifeboat.exe"),
-    );
+        );
+        let exe = windows_exes(&base)
+            .into_iter()
+            .find(|exe| exe.is_file())
+            .ok_or_else(|| std::io::Error::other("CAD Lifeboat is not installed"))?;
+        std::process::Command::new(exe).spawn().map(|_| ())
+    }
     #[cfg(all(not(windows), not(target_os = "macos")))]
-    let mut command = std::process::Command::new("lifeboat");
-    command.spawn().map(|_| ())
+    {
+        // The binary keeps its name `lifeboat` under both app names.
+        std::process::Command::new("lifeboat").spawn().map(|_| ())
+    }
 }
 
 #[cfg(test)]
@@ -815,5 +854,25 @@ mod tests {
             .1
             .is_none());
         assert!(source("https://example.com/documents/a/w/b").is_err());
+    }
+
+    #[test]
+    fn start_tries_the_bundle_id_then_both_app_names() {
+        assert_eq!(
+            mac_open_args(),
+            [
+                ["-b", "io.github.cad-lifeboat.lifeboat"],
+                ["-a", "CAD Lifeboat"],
+                ["-a", "Lifeboat"]
+            ]
+        );
+        let base = Path::new("local");
+        assert_eq!(
+            windows_exes(base),
+            [
+                base.join("CAD Lifeboat").join("lifeboat.exe"),
+                base.join("Lifeboat").join("lifeboat.exe")
+            ]
+        );
     }
 }
