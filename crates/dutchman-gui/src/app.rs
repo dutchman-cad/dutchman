@@ -313,6 +313,12 @@ pub struct App {
     fit_frames: Option<u8>,
     /// Whether the main screen's page needed to scroll in the last frame.
     page_scrolls: bool,
+    /// The three-column pipeline page: an off-by-default prototype, on with `DUTCHMAN_UI_V2`.
+    ui_v2: bool,
+    /// The pipeline page's "More options" expansion, frame to frame only.
+    v2_more_options: bool,
+    /// The pipeline page's link field, shown by its Link button, frame to frame only.
+    v2_link_open: bool,
 }
 
 #[derive(PartialEq)]
@@ -733,6 +739,9 @@ impl App {
                 .is_some_and(|storage| storage.get_string("window").is_none())
                 .then_some(FIT_FRAMES),
             page_scrolls: false,
+            ui_v2: pipeline_flag_from_env(),
+            v2_more_options: false,
+            v2_link_open: false,
             sync: SyncList::default(),
             keep_switch: dutchman::features::Settings::load().sync
                 && std::env::current_exe().ok().is_some_and(|app| {
@@ -778,6 +787,12 @@ impl App {
         self.sync_launch = || Ok(());
         self.sync_state_path = Some(state_file);
         self.sync.folder = None;
+    }
+
+    /// Switches the main screen between the current page and the three-column pipeline
+    /// prototype, for tests; the shipped switch is the `DUTCHMAN_UI_V2` environment.
+    pub fn show_pipeline_ui(&mut self, on: bool) {
+        self.ui_v2 = on;
     }
 
     /// Replaces the system's file manager, so a test sees what would be shown.
@@ -2655,7 +2670,10 @@ impl App {
             )
             .show(ctx, |ui| {
                 ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
-                if ui.available_width() + 2.0 * theme::SPACE_8 >= crate::WIDE_BREAKPOINT {
+                let wide = ui.available_width() + 2.0 * theme::SPACE_8 >= crate::WIDE_BREAKPOINT;
+                if self.ui_v2 && wide {
+                    self.pipeline_page(ui, ctx, &view);
+                } else if wide {
                     self.wide_page(ui, ctx, &view);
                 } else {
                     self.narrow_page(ui, ctx, &view);
@@ -2725,7 +2743,7 @@ impl App {
                 self.sync_panel(ui, ctx);
                 if !self.rows.is_empty() {
                     ui.add_space(theme::SPACE_8);
-                    self.results(ui, view, false);
+                    self.results(ui, view, false, Some("Results"));
                 }
                 ui.add_space(theme::SPACE_8);
                 self.report_panel(ui, view);
@@ -2775,10 +2793,349 @@ impl App {
         });
         ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
             self.unfinished_notice(ui);
-            self.results(ui, view, true);
+            self.results(ui, view, true, Some("Results"));
         });
         ui.advance_cursor_after_rect(rect);
         self.page_scrolls = false;
+    }
+
+    /// The pipeline page: three equal columns — 1 · INPUT, 2 · SETTINGS, 3 · OUTPUT — with
+    /// arrows showing the direction of travel. A prototype behind `DUTCHMAN_UI_V2`: the pages
+    /// above stay the default, and a window narrower than the breakpoint still gets the narrow
+    /// page, so the prototype has a fallback that works.
+    fn pipeline_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, view: &present::RunView) {
+        let p = *theme::palette(ui);
+        let rect = ui.available_rect_before_wrap();
+        let arrow_room = 44.0;
+        let col_width = ((rect.width() - 2.0 * arrow_room) / 3.0).floor();
+        let columns: [egui::Rect; 3] = std::array::from_fn(|i| {
+            egui::Rect::from_min_size(
+                egui::pos2(rect.min.x + i as f32 * (col_width + arrow_room), rect.min.y),
+                egui::vec2(col_width, rect.height()),
+            )
+        });
+        for (column, title) in columns
+            .iter()
+            .zip(["1 · INPUT", "2 · SETTINGS", "3 · OUTPUT"])
+        {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(*column), |ui| {
+                pipeline_label(ui, &p, title);
+            });
+        }
+        // The arrows stand between the columns, level with their headers.
+        for column in columns.iter().take(2) {
+            let arrow = egui::Rect::from_min_size(
+                egui::pos2(column.max.x + 8.0, rect.min.y - 2.0),
+                egui::vec2(arrow_room - 16.0, 26.0),
+            );
+            ui.put(
+                arrow,
+                egui::Label::new(RichText::new("→").size(22.0).color(p.spectre)).selectable(false),
+            );
+        }
+        // The headers take one line; the cards start under them.
+        let head = theme::SPACE_4;
+        let [input, settings, output] = columns.map(|column| {
+            egui::Rect::from_min_max(egui::pos2(column.min.x, column.min.y + head), column.max)
+        });
+        ui.scope_builder(egui::UiBuilder::new().max_rect(input), |ui| {
+            self.pipeline_input_column(ui, &p);
+        });
+        ui.scope_builder(egui::UiBuilder::new().max_rect(settings), |ui| {
+            self.pipeline_settings_column(ui, ctx, &p);
+        });
+        ui.scope_builder(egui::UiBuilder::new().max_rect(output), |ui| {
+            self.pipeline_output_column(ui, ctx, view, &p);
+        });
+        ui.advance_cursor_after_rect(rect);
+        self.page_scrolls = false;
+    }
+
+    /// The INPUT column: a drop zone that turns into the design list, and the ways to add a
+    /// design at its foot.
+    fn pipeline_input_column(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
+        let running = self.running();
+        let mut clear = false;
+        framed(
+            ui,
+            p,
+            p.surface_2,
+            hovering,
+            Margin::same(theme::CARD_PADDING as i8),
+            |ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::splat(theme::SPACE_2);
+                if self.inputs.is_empty() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(theme::SPACE_8);
+                        ui.label(RichText::new("Drop designs here").heading());
+                        ui.label(
+                            RichText::new("Files, folders, links or a Fusion folder")
+                                .small()
+                                .color(p.tide),
+                        );
+                        ui.add_space(theme::SPACE_8);
+                    });
+                } else {
+                    if !self.project_summary.is_empty() {
+                        ui.label(RichText::new(&self.project_summary).small().color(p.tide));
+                    }
+                    let mut remove = None;
+                    ScrollArea::vertical()
+                        .id_salt("v2-designs")
+                        .max_height(INPUT_LIST_HEIGHT)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for (index, input) in self.inputs.iter().enumerate() {
+                                egui::Sides::new().shrink_left().wrap().show(
+                                    ui,
+                                    |ui| {
+                                        let known = is_known_file(input);
+                                        let mut line = egui::text::LayoutJob::default();
+                                        let tooltip = display(input);
+                                        if !known {
+                                            RichText::new(file_name(input)).append_to(
+                                                &mut line,
+                                                ui.style(),
+                                                egui::FontSelection::Default,
+                                                Align::Center,
+                                            );
+                                        }
+                                        if !line.text.is_empty() {
+                                            ui.add(egui::Label::new(line).wrap())
+                                                .on_hover_text(tooltip.clone());
+                                        }
+                                        if known {
+                                            ui.add(egui::Label::new(file_name(input)).wrap())
+                                                .on_hover_text(display(input));
+                                        }
+                                        if let Some(status) = status_line(input) {
+                                            ui.add(egui::Label::new(status).wrap());
+                                        }
+                                    },
+                                    |ui| {
+                                        let button =
+                                            egui::Button::new(RichText::new("Remove").small());
+                                        if ui.add_enabled(!running, button).clicked() {
+                                            remove = Some(index);
+                                        }
+                                    },
+                                );
+                            }
+                        });
+                    if let Some(index) = remove {
+                        self.inputs.remove(index);
+                        self.keep_used_downloads();
+                    }
+                }
+                ui.add_space(theme::SPACE_2);
+                // The ways to add a design, as one row at the foot of the card.
+                let enabled = !running && !self.updater.blocks_conversions();
+                egui::Sides::new().shrink_left().wrap().show(
+                    ui,
+                    |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.add_enabled(enabled, egui::Button::new("Files")).clicked() {
+                                worker::pick(Pick::Files, self.sender.clone(), ui.ctx().clone());
+                            }
+                            if ui.add_enabled(enabled, egui::Button::new("Folder")).clicked() {
+                                worker::pick(Pick::Folder, self.sender.clone(), ui.ctx().clone());
+                            }
+                            if ui.add_enabled(enabled, egui::Button::new("Link")).clicked() {
+                                self.v2_link_open = !self.v2_link_open;
+                            }
+                            let connected = self.onshape.connected();
+                            if ui
+                                .add_enabled(!running, egui::Button::new(
+                                    if connected { "Onshape ✓" } else { "Onshape" },
+                                ))
+                                .on_hover_text(
+                                    "Save your Onshape API keys, or open a Part Studio from its link",
+                                )
+                                .clicked()
+                            {
+                                let (_, clipboard) = (self.clipboard)();
+                                self.onshape.toggle(ui.ctx(), &clipboard);
+                            }
+                        });
+                    },
+                    |ui| {
+                        if !self.inputs.is_empty() {
+                            let button =
+                                egui::Button::new(RichText::new("Clear").small()).frame(false);
+                            clear = ui.add_enabled(!running, button).clicked();
+                        }
+                    },
+                );
+                if self.v2_link_open {
+                    let enabled = !running;
+                    let height = theme::control_height(ui);
+                    let button_room = 80.0;
+                    let field = ui.add_enabled(
+                        enabled,
+                        egui::TextEdit::singleline(&mut self.share_link)
+                            .hint_text("Public Fusion or Google Drive file link")
+                            .char_limit(8192)
+                            .desired_width((ui.available_width() - button_room).clamp(120.0, 360.0))
+                            .min_size(egui::vec2(0.0, height))
+                            .vertical_align(Align::Center),
+                    );
+                    if ui
+                        .add_enabled(enabled, egui::Button::new("Add link"))
+                        .clicked()
+                        || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    {
+                        let link = std::mem::take(&mut self.share_link);
+                        self.queue_links(&link);
+                    }
+                }
+                if self.downloading {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Downloading shared files…");
+                    });
+                }
+                ui.label(
+                    RichText::new(if cfg!(target_os = "macos") {
+                        "Drop, or paste files or links (⌘V)"
+                    } else {
+                        "Drop, or paste files or links (Ctrl+V)"
+                    })
+                    .small()
+                    .color(p.tide),
+                );
+            },
+        );
+        if clear {
+            self.inputs.clear();
+            self.rows.clear();
+            self.batch_report_finished = false;
+            self.batch_report_saved = None;
+            self.report_row = None;
+            self.report_done = None;
+            self.private_send = None;
+            self.consent.card = None;
+            self.output_expanded = false;
+            self.keep_used_downloads();
+        }
+        ui.add_space(theme::SPACE_2);
+        // The folder check stands at the foot of the column, not among the add buttons.
+        if ui
+            .small_button("Check a folder")
+            .on_hover_text("Look at a folder's designs without converting them")
+            .clicked()
+        {
+            self.notice = None;
+            self.doctor = Some(crate::doctor::Page::new(None));
+        }
+    }
+
+    /// The SETTINGS column: the choices a first look needs, with the rest behind "More options".
+    fn pipeline_settings_column(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Palette) {
+        panel(ui, p, false, |ui| {
+            egui::Grid::new("v2-settings")
+                .spacing([theme::SPACE_2, theme::SPACE_1])
+                .num_columns(2)
+                .min_col_width(110.0)
+                .show(ui, |ui| {
+                    self.preset_ui(ui);
+                    self.output_format_row(ui);
+                    self.v2_save_to_row(ui, ctx, p);
+                    ui.label("Checks");
+                    let mut verify = !self.options.no_verify;
+                    if ui.checkbox(&mut verify, "Check feature history").changed() {
+                        self.options.no_verify = !verify;
+                    }
+                    ui.end_row();
+                });
+            let more = if self.v2_more_options {
+                "Fewer options"
+            } else {
+                "More options"
+            };
+            if ui.small_button(more).clicked() {
+                self.v2_more_options = !self.v2_more_options;
+            }
+        });
+        if self.v2_more_options {
+            panel(ui, p, false, |ui| {
+                ui.add_enabled_ui(!self.running(), |ui| {
+                    egui::Grid::new("v2-advanced")
+                        .spacing([theme::SPACE_2, theme::SPACE_1])
+                        .num_columns(2)
+                        .min_col_width(110.0)
+                        .show(ui, |ui| self.advanced_rows(ui, p));
+                    egui::Grid::new("v2-output-more")
+                        .spacing([theme::SPACE_2, theme::SPACE_1])
+                        .num_columns(2)
+                        .min_col_width(110.0)
+                        .show(ui, |ui| self.output_more_rows(ui, p));
+                });
+            });
+        }
+    }
+
+    /// The settings card's "Save to" row: the path cut in the middle, and Choose.
+    fn v2_save_to_row(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Palette) {
+        ui.label("Save to");
+        ui.horizontal_wrapped(|ui| {
+            match self.out_dir.as_deref().map(display_home) {
+                Some(path) => {
+                    let room = (ui.available_width() - 76.0).max(40.0);
+                    let shown = middle_ellipsis(ui, &path, room);
+                    ui.label(RichText::new(shown).monospace())
+                        .on_hover_text(&path);
+                }
+                None => {
+                    ui.label(RichText::new("Not chosen yet").color(p.tide));
+                }
+            }
+            if ui
+                .add_enabled(
+                    !self.running(),
+                    egui::Button::new(crate::i18n::board_text("Choose…")),
+                )
+                .clicked()
+            {
+                worker::pick(Pick::Output, self.sender.clone(), ctx.clone());
+            }
+        });
+        ui.end_row();
+    }
+
+    /// The OUTPUT column: the results scroll inside it, the report panel below them, and the
+    /// free-memory line at its foot.
+    fn pipeline_output_column(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        view: &present::RunView,
+        p: &Palette,
+    ) {
+        ScrollArea::vertical()
+            .id_salt("v2-output")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                self.unfinished_notice(ui);
+                if self.rows.is_empty() {
+                    panel(ui, p, false, |ui| {
+                        ui.set_min_height(theme::SPACE_8 * 3.0);
+                        ui.label(RichText::new("Converted designs appear here.").color(p.tide));
+                    });
+                }
+                self.results(ui, view, false, None);
+                self.sync_panel(ui, ctx);
+                self.report_panel(ui, view);
+            });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if let Some(available) = self.estimate_available().filter(|bytes| *bytes > 0) {
+                ui.label(
+                    RichText::new(format!("{:.1} GB of memory free", gigabytes(available)))
+                        .small()
+                        .color(p.tide),
+                );
+            }
+        });
     }
 
     fn title(&mut self, ui: &mut egui::Ui) {
@@ -3680,6 +4037,13 @@ impl App {
     }
 
     fn output_rows(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        self.output_format_row(ui);
+        self.output_more_rows(ui, p);
+    }
+
+    /// The Output format label, combo and its row break: one row on its own in the pipeline
+    /// page's settings card.
+    fn output_format_row(&mut self, ui: &mut egui::Ui) {
         let name = ui.label("Output format");
         egui::ComboBox::from_id_salt("output-format")
             .selected_text(match self.options.to {
@@ -3709,22 +4073,40 @@ impl App {
             .response
             .labelled_by(name.id);
         ui.end_row();
+    }
+
+    /// The Replace row and the checks block: what the pipeline page hides behind "More options".
+    /// The format row stands alone in that card, not here.
+    fn output_more_rows(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        self.existing_files_row(ui);
+        self.checks_rows(ui, p, true);
+    }
+
+    fn existing_files_row(&mut self, ui: &mut egui::Ui) {
         ui.label("Existing files");
         ui.checkbox(&mut self.options.replace, "Replace existing files");
         ui.end_row();
+    }
+
+    /// The Checks block: the history and memory switches, the checker's line and its quiet
+    /// buttons. `history` draws the history switch's row; the pipeline page shows that switch
+    /// on its settings card and asks for the block without it.
+    fn checks_rows(&mut self, ui: &mut egui::Ui, p: &Palette, history: bool) {
         ui.label("Checks");
         {
-            let mut verify = !self.options.no_verify;
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .checkbox(&mut verify, "Check feature history in SolidCraft")
-                    .changed()
-                {
-                    self.options.no_verify = !verify;
-                }
-            });
-            ui.end_row();
-            ui.label("");
+            if history {
+                let mut verify = !self.options.no_verify;
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .checkbox(&mut verify, "Check feature history in SolidCraft")
+                        .changed()
+                    {
+                        self.options.no_verify = !verify;
+                    }
+                });
+                ui.end_row();
+                ui.label("");
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(
                     &mut self.options.no_memory_check,
@@ -4378,13 +4760,22 @@ impl App {
     }
 
     /// The results. With `own_scroll` they fill the rest of the column and scroll inside it,
-    /// and a placeholder shows until there are any.
-    fn results(&mut self, ui: &mut egui::Ui, view: &present::RunView, own_scroll: bool) {
+    /// and a placeholder shows until there are any. `heading` names the section; the pipeline
+    /// page labels the column itself and passes none.
+    fn results(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &present::RunView,
+        own_scroll: bool,
+        heading: Option<&str>,
+    ) {
         let p = *theme::palette(ui);
-        let heading = section_label(ui, &p, "Results");
         let reveal = self.reveal.take();
+        let heading = heading.map(|text| section_label(ui, &p, text));
         if reveal == Some(Reveal::Results) {
-            heading.scroll_to_me(Some(Align::Min));
+            if let Some(heading) = &heading {
+                heading.scroll_to_me(Some(Align::Min));
+            }
         }
         let first = (reveal == Some(Reveal::FirstIssue)).then_some(view.first_to_show);
         let mut action = None;
@@ -5730,6 +6121,15 @@ fn is_wide(ui: &egui::Ui) -> bool {
     ui.ctx().content_rect().width() >= crate::WIDE_BREAKPOINT
 }
 
+/// Whether to show the three-column pipeline page: off by default, on with `DUTCHMAN_UI_V2`
+/// set to 1 or true. The redesign lands behind this switch; see the ui/pipeline-redesign work.
+fn pipeline_flag_from_env() -> bool {
+    matches!(
+        std::env::var("DUTCHMAN_UI_V2").as_deref(),
+        Ok("1") | Ok("true")
+    )
+}
+
 /// The outcome line and the history notes under it, saying each thing once: a design
 /// without history names why in the outcome line, not again in a note under it.
 fn outcome_and_history<'a>(outcome: &str, report: Option<&'a Value>) -> (String, Vec<&'a str>) {
@@ -5861,6 +6261,17 @@ fn section_label(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
         RichText::new(text.to_uppercase())
             .text_style(theme::label())
             .color(p.tide),
+    )
+}
+
+/// A pipeline column header: small letterspaced-looking caps in the brand teal. The teal is
+/// only ever on the page itself; cards inside the column keep to ink and tide, as elsewhere.
+fn pipeline_label(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
+    ui.label(
+        RichText::new(text)
+            .text_style(theme::label())
+            .strong()
+            .color(p.spectre),
     )
 }
 
