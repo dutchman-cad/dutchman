@@ -1211,7 +1211,7 @@ pub(crate) fn map_until(
     target_version: crate::SolidCraftVersion,
     keep_sketches: bool,
     source_losses: &[dutchman_core::Loss],
-    deadline: Option<std::time::Instant>,
+    deadline: Option<dutchman_core::time::Instant>,
 ) -> Mapping {
     map_checked_until(
         model,
@@ -1234,7 +1234,7 @@ fn map_checked_until(
     check: &mut infer::Check<'_>,
     progress: Option<&dutchman_core::Progress<'_>>,
     source_losses: &[dutchman_core::Loss],
-    deadline: Option<std::time::Instant>,
+    deadline: Option<dutchman_core::time::Instant>,
 ) -> Mapping {
     let mut features_out = Vec::new();
     let mut references = History::default();
@@ -1463,9 +1463,9 @@ fn map_into(
     check: &mut infer::Check<'_>,
     progress: Option<&dutchman_core::Progress<'_>>,
     source_losses: &[dutchman_core::Loss],
-    deadline: Option<std::time::Instant>,
+    deadline: Option<dutchman_core::time::Instant>,
 ) -> Result<History, String> {
-    if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+    if deadline.is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline) {
         return Err("planning time budget reached".to_owned());
     }
     if model.ir.model.features.is_empty() && !model.ir.design.features.is_empty() {
@@ -1543,7 +1543,7 @@ fn map_into(
         if let Some(timeline) = &timeline {
             timeline.at(position as u64 + 1, name(feature));
         }
-        if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+        if deadline.is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline) {
             return Err("planning time budget reached".to_owned());
         }
         let outcome = |status, reason: Option<String>| FeatureOutcome {
@@ -1841,7 +1841,7 @@ fn map_into(
     // Some decoders supply sketches without timeline rows. Their resolved frames are
     // independent of replayed topology; unresolved attachments are refused by sketch::map.
     for sketch in ctx.arena("sketches") {
-        if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+        if deadline.is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline) {
             return Err("planning time budget reached".to_owned());
         }
         let Some(id) = sketch.get("id").and_then(Value::as_str) else {

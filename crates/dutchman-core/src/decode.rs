@@ -171,7 +171,7 @@ pub(crate) fn planned(
     bytes: &[u8],
     max_bytes: u64,
     max_features: usize,
-    deadline: Option<std::time::Instant>,
+    deadline: Option<crate::time::Instant>,
     report: &mut Report,
 ) -> PlannedRead {
     let Some(codec_id) = format.codec_id() else {
@@ -249,7 +249,7 @@ enum PlanningStop {
 
 struct PlanningLimits {
     max_features: usize,
-    deadline: Option<std::time::Instant>,
+    deadline: Option<crate::time::Instant>,
     features: std::cell::Cell<usize>,
     stop: std::cell::Cell<Option<PlanningStop>>,
 }
@@ -258,7 +258,7 @@ impl PlanningLimits {
     fn check_time(&self) -> Result<(), Error> {
         if self
             .deadline
-            .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+            .is_some_and(|deadline| crate::time::Instant::now() >= deadline)
         {
             self.stop.set(Some(PlanningStop::Time));
             return Err(Error::Decode("planning time budget reached".to_owned()));

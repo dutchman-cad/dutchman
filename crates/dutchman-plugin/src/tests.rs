@@ -568,7 +568,7 @@ fn manifest_registers_one_importer_for_every_format_dutchman_reads() {
             "sldprt",
             "sldasm",
             "fcstd",
-            "onshape-bundle"
+            "onshapebundle"
         ]
     );
     // Each registered extension is a file the plugin converts, and the other way round.
@@ -625,7 +625,8 @@ fn manifest_names_the_oldest_solidcraft_that_serves_what_it_uses() {
     assert!(parts.iter().all(|p| p.parse::<u32>().is_ok()), "{minimum}");
     // Importer support (#20425) first shipped in SolidCraft 0.50.0; 0.49.1 lacks it.
     let numbers: Vec<u32> = parts.iter().map(|p| p.parse().unwrap()).collect();
-    assert!(numbers >= vec![0, 50, 0], "{minimum}");
+    // The static `craft:host/limits` import (capability `host@0.1`) first shipped in 0.52.0.
+    assert!(numbers >= vec![0, 52, 0], "{minimum}");
     let capabilities: Vec<_> = manifest["capabilities"]
         .as_array()
         .unwrap()
@@ -640,6 +641,7 @@ fn manifest_names_the_oldest_solidcraft_that_serves_what_it_uses() {
             "evaluate@0.2",
             "folders@0.1",
             "formats@0.2",
+            "host@0.1",
             "user-storage@0.1"
         ]
     );
@@ -719,5 +721,60 @@ fn picked_folder_refusal_names_its_own_grant_and_not_the_install_grant() {
         manifest()["runtime"]["entries"][0]["input_schema"]["properties"][crate::PARTS_FOLDER]
             ["title"],
         "Folder with the parts"
+    );
+}
+
+/// `std::time::Instant::now()` panics on wasm32-unknown-unknown, where the plugin runs. History
+/// inference and the host check read it and the guest hit `unreachable` on a large Fusion design
+/// (#1243).
+/// Code on the plugin's path takes its clock from `dutchman_core::time`; the few uses left are
+/// command-line-only (the SolidCraft CLI runner, version probing, and a test).
+#[test]
+fn the_plugin_path_never_reads_the_std_clock() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let native_only = [
+        "dutchman-core/src/time.rs",
+        "dutchman-core/src/package.rs",
+        // Runs a board module as a process, which the plugin cannot start.
+        "dutchman-core/src/module.rs",
+        // Compiled out on wasm.
+        "dutchman-solidcraft/src/drawing.rs",
+        "dutchman-solidcraft/src/compare.rs",
+        "dutchman-solidcraft/src/version_cache.rs",
+    ];
+    let mut found = Vec::new();
+    let mut folders = vec![
+        root.join("dutchman-core/src"),
+        root.join("dutchman-solidcraft/src"),
+    ];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let relative = path
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if !relative.ends_with(".rs") || native_only.contains(&relative.as_str()) {
+                continue;
+            }
+            for (number, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("");
+                // The CLI runner stages a file and starts a process: it never runs in the guest.
+                let cli = relative == "dutchman-solidcraft/src/evaluator.rs"
+                    && code.contains("let deadline = std::time::Instant::now() + timeout;");
+                if code.contains("std::time::") && code.contains("Instant") && !cli {
+                    found.push(format!("{relative}:{}", number + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "use dutchman_core::time::Instant, which never panics on wasm32: {found:?}"
     );
 }

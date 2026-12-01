@@ -578,7 +578,7 @@ fn plan_parts(
     for part in parts {
         if writer
             .plan_deadline
-            .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+            .is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline)
         {
             return;
         }

@@ -3,12 +3,13 @@
   "name": "Dutchman",
   "version": "0.4.0",
   "description": "Open Fusion, Inventor, SolidWorks or FreeCAD files, or downloaded Onshape bundles, with File > Open. Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case.",
-  "min_host_version": "0.50.0",
+  "min_host_version": "0.52.0",
   "capabilities": [
     "dialog@0.1",
     "evaluate@0.2",
     "folders@0.1",
     "formats@0.2",
+    "host@0.1",
     "user-storage@0.1"
   ],
   "runtime": {
@@ -26,7 +27,7 @@
           "sldprt",
           "sldasm",
           "fcstd",
-          "onshape-bundle"
+          "onshapebundle"
         ],
         "file_first": true,
         "input_schema": {

@@ -125,6 +125,7 @@ pub(crate) fn plain(text: &str) -> String {
                             ".sldasm",
                             ".fcstd",
                             ".onshape-bundle",
+                            ".onshapebundle",
                         ]
                         .iter()
                         .any(|extension| lower.ends_with(extension))
