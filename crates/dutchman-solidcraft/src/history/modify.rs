@@ -152,6 +152,9 @@ fn generated_names(
         ) else {
             return Err("its generated body reference is malformed".to_owned());
         };
+        if let Some(why) = ctx.unnamed_copies.get(feature) {
+            return Err(why.clone());
+        }
         let resolved = if let Some((_, name)) = ctx
             .generated_bodies
             .iter()
@@ -369,6 +372,9 @@ fn generated_output_bodies(
             .and_then(Value::as_str)
             .filter(|id| ctx.feature_names.contains_key(*id))
             .ok_or("its generated body has no earlier mapped producer")?;
+        if let Some(why) = ctx.unnamed_copies.get(producer) {
+            return Err(why.clone());
+        }
         let local = body
             .get("local_id")
             .and_then(Value::as_str)
