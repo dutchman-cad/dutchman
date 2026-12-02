@@ -37,7 +37,16 @@ impl Design {
         let entry = dutchman::from_solidcraft::lookup(&path, &folders);
         let message = match entry.as_ref().map(|e| &e.status) {
             Some(dutchman::sync::ScanStatus::Current) => "Up to date",
-            Some(dutchman::sync::ScanStatus::Changed) => "Source changed",
+            Some(dutchman::sync::ScanStatus::Changed) => entry
+                .as_ref()
+                .and_then(|e| e.input_change.as_ref())
+                .map_or("Source changed", |change| {
+                    if change.missing {
+                        "Input file missing"
+                    } else {
+                        "Input file changed"
+                    }
+                }),
             Some(dutchman::sync::ScanStatus::Onshape) => dutchman::sync::ONSHAPE_STATUS,
             Some(_) => "Source unavailable. Check its location and try again.",
             None => "This design wasn't made by Dutchman, or its link record is missing.",

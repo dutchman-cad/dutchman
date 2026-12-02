@@ -256,6 +256,14 @@ impl fmt::Display for Loss {
     }
 }
 
+/// One file a board was built from: a path relative to the project root (`/` separators, `..`
+/// where the file lies outside it) and the SHA-256 the module took of its bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoardInput {
+    pub path: String,
+    pub sha256: String,
+}
+
 /// The most names one report records: enough for any real design, bounded for a hostile one.
 const MAX_NAMES: usize = 100_000;
 
@@ -271,6 +279,12 @@ pub struct Report {
     pub board_mask: Option<String>,
     pub board_variant: Option<String>,
     pub board_variants: Vec<String>,
+    /// Files a board was built from, as the module's manifest lists them (`source_inputs`);
+    /// empty when the module reports none.
+    pub board_source_inputs: Vec<BoardInput>,
+    /// Whether `board_source_inputs` leaves out files the manifest listed (over the cap, or
+    /// not a usable entry).
+    pub board_source_inputs_incomplete: bool,
     /// The version of the program that saved the input file, as `major.minor.revision`.
     source_version: Option<String>,
     threads: Option<(usize, usize)>,
@@ -965,6 +979,10 @@ impl Report {
         if !other.board_variants.is_empty() {
             self.board_variants = other.board_variants.clone();
         }
+        if !other.board_source_inputs.is_empty() {
+            self.board_source_inputs = other.board_source_inputs.clone();
+            self.board_source_inputs_incomplete = other.board_source_inputs_incomplete;
+        }
         if other.board_bodies.is_some() {
             self.board_bodies = other.board_bodies.clone();
         }
@@ -1009,6 +1027,10 @@ impl Report {
         }
         if !other.board_variants.is_empty() {
             self.board_variants = other.board_variants.clone();
+        }
+        if !other.board_source_inputs.is_empty() {
+            self.board_source_inputs = other.board_source_inputs.clone();
+            self.board_source_inputs_incomplete = other.board_source_inputs_incomplete;
         }
         if other.board_bodies.is_some() {
             self.board_bodies = other.board_bodies.clone();

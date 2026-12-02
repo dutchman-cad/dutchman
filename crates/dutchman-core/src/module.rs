@@ -861,6 +861,9 @@ pub fn read_board_models_with(
     };
     if let Ok(manifest) = serde_json::from_slice::<Value>(&bytes) {
         report.board_summary = Some(board_summary(&manifest));
+        let (inputs, incomplete) = source_inputs(&manifest);
+        report.board_source_inputs = inputs;
+        report.board_source_inputs_incomplete = incomplete;
         if supports_variant || manifest.get("variants").is_some() {
             report.board_variants = board_variants(&manifest);
             if let Some(said) = &said {
@@ -1063,6 +1066,43 @@ fn board_summary(manifest: &Value) -> String {
     } else {
         format!("{} and {last}.", items.join(", "))
     }
+}
+
+/// The most `source_inputs` entries kept from one manifest.
+pub const MAX_SOURCE_INPUTS: usize = 2_000;
+
+/// The files a manifest's `source_inputs` names: project-relative paths with `/` separators and
+/// the SHA-256 of each. The flag is set when entries were left out: more than
+/// [`MAX_SOURCE_INPUTS`], or an entry without a usable relative path or 64-digit hash. A manifest
+/// with no `source_inputs` gives none and is not incomplete.
+pub fn source_inputs(manifest: &Value) -> (Vec<crate::BoardInput>, bool) {
+    let Some(items) = manifest.get("source_inputs").and_then(Value::as_array) else {
+        return (Vec::new(), false);
+    };
+    let mut incomplete = items.len() > MAX_SOURCE_INPUTS;
+    let mut inputs = Vec::new();
+    for item in items.iter().take(MAX_SOURCE_INPUTS) {
+        let path = item.get("path").and_then(Value::as_str).unwrap_or_default();
+        let digest = item
+            .get("sha256")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let usable = !path.is_empty()
+            && !path.contains(['\\', '\0'])
+            && !path.starts_with('/')
+            && !path.contains(':')
+            && digest.len() == 64
+            && digest.bytes().all(|b| b.is_ascii_hexdigit());
+        if usable {
+            inputs.push(crate::BoardInput {
+                path: path.to_owned(),
+                sha256: digest.to_ascii_lowercase(),
+            });
+        } else {
+            incomplete = true;
+        }
+    }
+    (inputs, incomplete)
 }
 
 /// Available board variants advertised by a module manifest or Info notes.
@@ -1288,6 +1328,31 @@ cat "$out/manifest.json""#
         );
         assert_eq!(report.board_variant.as_deref(), Some("B"));
         assert_eq!(report.board_variants, vec!["A", "B"]);
+    }
+
+    #[test]
+    fn manifest_source_inputs_are_kept_bounded_and_checked() {
+        let hash = "a".repeat(64);
+        let (inputs, incomplete) = source_inputs(&serde_json::json!({"source_inputs": [
+            {"path": "entry.tsx", "sha256": hash, "role": "entry"},
+            {"path": "../shared/x.ts", "sha256": hash.to_uppercase(), "outside_project": true},
+            {"path": "/etc/passwd", "sha256": hash},
+            {"path": "c:/x", "sha256": hash},
+            {"path": "short.ts", "sha256": "abc"},
+        ]}));
+        assert_eq!(
+            inputs.iter().map(|i| i.path.as_str()).collect::<Vec<_>>(),
+            ["entry.tsx", "../shared/x.ts"]
+        );
+        assert_eq!(inputs[1].sha256, hash);
+        assert!(incomplete);
+        assert_eq!(source_inputs(&serde_json::json!({})), (Vec::new(), false));
+        let many: Vec<_> = (0..MAX_SOURCE_INPUTS + 5)
+            .map(|i| serde_json::json!({"path": format!("f{i}.ts"), "sha256": hash}))
+            .collect();
+        let (inputs, incomplete) = source_inputs(&serde_json::json!({"source_inputs": many}));
+        assert_eq!(inputs.len(), MAX_SOURCE_INPUTS);
+        assert!(incomplete);
     }
 
     #[test]
