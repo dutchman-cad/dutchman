@@ -1198,6 +1198,10 @@ A sketch whose plane or 3D curves the source does not state (a Fusion sketch on 
 face can read this way) is left out with the Degraded loss `history/sketch-unresolved` instead
 of stopping the history. Later features that name the sketch's curves directly still map with
 them; one that needs curves the source does not give stops with its own reason.
+This also applies to planar sketch records with unresolved attachments. With reference sketches
+kept on SolidCraft 0.44 and newer, supported spatial curves survive even when their planar
+record has no usable plane. Coordinates are kept as supplied by cadmpeg; Dutchman does not
+guess a projection plane or recover geometry absent from the decoded source.
 
 Each history row in `dutchman.convert/1` and `dutchman.inspect/1` now includes
 `output_ids` and `output_match`, linking it to features in the saved design. A split
