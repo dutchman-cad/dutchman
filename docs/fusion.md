@@ -201,7 +201,7 @@ design's placement already applied, in a component of its own that is stood up l
 (Fusion designs are Y-up), and the report says
 "mesh kept as a mesh body (N triangles)". Equal vertices are welded so a closed mesh stays
 closed, degenerate triangles are dropped, and a mesh body's name and color carry over. Shading
-normals the source stores per corner are kept for SolidCraft 0.40 and newer. SolidCraft's file has
+normals the source stores per corner are kept for SolidCraft 0.45 and newer (older targets get the mesh without them). SolidCraft's file has
 no hidden state for a mesh body, so one hidden in Fusion is shown and the report says so.
 A design that has only mesh bodies converts to a design of those meshes; there is no history to
 replay, so the check reads "not applicable". A design with both solids and meshes converts its solids

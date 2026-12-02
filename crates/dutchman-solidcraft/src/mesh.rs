@@ -18,9 +18,9 @@ use sha2::{Digest, Sha256};
 
 use crate::{SolidCraftVersion, GEOMETRY};
 
-/// The first SolidCraft that keeps a mesh's shading normals (`corner_normals`). Mesh bodies
+/// The first SolidCraft in the supported window that gets a mesh's shading normals (`corner_normals`; older targets get the mesh without them). Mesh bodies
 /// themselves (`mesh_import`) predate every release Dutchman writes for (0.18.2 and newer).
-const NORMALS_FROM: SolidCraftVersion = SolidCraftVersion::V0_40_0;
+const NORMALS_FROM: SolidCraftVersion = SolidCraftVersion::V0_45_0;
 
 /// One mesh body, ready for a Mesh feature.
 #[derive(Debug, Clone, PartialEq)]
