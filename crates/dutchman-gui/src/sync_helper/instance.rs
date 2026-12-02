@@ -144,11 +144,6 @@ pub fn launch(dir: &Path) -> std::io::Result<Launch> {
 
 /// Take a named lock or deliver a bounded request to its owner.
 pub fn launch_request(dir: &Path, name: &str, request: &str) -> std::io::Result<Launch> {
-    if !dutchman::features::Settings::load().sync {
-        return Err(std::io::Error::other(
-            "Sync is not enabled; no IPC endpoint was created",
-        ));
-    }
     std::fs::create_dir_all(dir)?;
     let lock = dir.join(name);
     for _ in 0..4 {
@@ -200,19 +195,6 @@ mod tests {
 
     #[test]
     fn a_second_launch_signals_the_first_and_exits() {
-        if std::env::var_os("IPC_TEST_CHILD").is_none() {
-            assert!(std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "sync_helper::instance::tests::a_second_launch_signals_the_first_and_exits"
-                ])
-                .env("IPC_TEST_CHILD", "1")
-                .env("DUTCHMAN_FEATURE_SYNC", "1")
-                .status()
-                .unwrap()
-                .success());
-            return;
-        }
         let dir = tempfile::tempdir().unwrap();
         let Launch::First(guard) = launch(dir.path()).unwrap() else {
             panic!("the first launch must take the lock");
@@ -227,13 +209,6 @@ mod tests {
 
     #[test]
     fn a_stale_lock_is_replaced_and_dropping_the_guard_frees_it() {
-        if std::env::var_os("IPC_TEST_CHILD").is_none() {
-            assert!(std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "sync_helper::instance::tests::a_stale_lock_is_replaced_and_dropping_the_guard_frees_it"])
-                .env("IPC_TEST_CHILD", "1").env("DUTCHMAN_FEATURE_SYNC", "1")
-                .status().unwrap().success());
-            return;
-        }
         let dir = tempfile::tempdir().unwrap();
         // A port nothing listens on: bind one and let it go.
         let dead = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -253,13 +228,6 @@ mod tests {
 
     #[test]
     fn a_stranger_on_the_port_is_not_taken_for_a_running_copy() {
-        if std::env::var_os("IPC_TEST_CHILD").is_none() {
-            assert!(std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "sync_helper::instance::tests::a_stranger_on_the_port_is_not_taken_for_a_running_copy"])
-                .env("IPC_TEST_CHILD", "1").env("DUTCHMAN_FEATURE_SYNC", "1")
-                .status().unwrap().success());
-            return;
-        }
         let dir = tempfile::tempdir().unwrap();
         let stranger = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = stranger.local_addr().unwrap().port();

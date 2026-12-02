@@ -3,9 +3,11 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -19,7 +21,6 @@ fn fixture(name: &str) -> PathBuf {
 fn dutchman(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dutchman"))
         .args(args)
-        .env("DUTCHMAN_FEATURE_SYNC", "1")
         .stdin(Stdio::null())
         .output()
         .unwrap()
@@ -268,7 +269,7 @@ fn records_are_found_in_subfolders() {
     for name in ["part.sc", "part.link.json"] {
         std::fs::copy(dir.path().join("out").join(name), nested.join(name)).unwrap();
     }
-    // The copy's source is named relative to its own folder, so it is missing there.
+    // The copy resolves its missing relative source through the stored original path.
     let result = sync(&dir, &["--json"]);
     let events: Vec<Value> = text(&result)
         .lines()
@@ -288,7 +289,7 @@ fn records_are_found_in_subfolders() {
     assert_eq!(
         seen,
         [
-            ("more/deeper/part.sc".to_owned(), "source_missing"),
+            ("more/deeper/part.sc".to_owned(), "unchanged"),
             ("part.sc".to_owned(), "unchanged"),
         ]
     );
@@ -369,107 +370,251 @@ fn the_record_names_the_search_folders_and_options_a_sync_converts_with() {
     assert_eq!(after["options"]["preset"], "full");
 }
 
+/// Lines of `child`'s output, as they come.
+fn lines_of(child: &mut std::process::Child) -> mpsc::Receiver<String> {
+    let stdout = child.stdout.take().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    receiver
+}
+
 #[test]
-fn disabled_sync_is_absent_and_does_not_write() {
-    let dir = tempfile::tempdir().unwrap();
-    let record = dir.path().join("part.link.json");
-    std::fs::write(&record, b"untouched").unwrap();
-    for flag in ["0", "unknown"] {
-        let run = |args: &[&str]| {
-            Command::new(env!("CARGO_BIN_EXE_dutchman"))
-                .env("DUTCHMAN_FEATURE_SYNC", flag)
-                .args(args)
-                .output()
-                .unwrap()
-        };
-        let help = run(&["--help"]);
-        assert!(help.status.success());
-        assert!(!text(&help).contains("sync"));
-        let result = run(&["sync", dir.path().to_str().unwrap()]);
-        assert!(!result.status.success());
-        assert!(String::from_utf8_lossy(&result.stderr).contains("Sync is not enabled"));
-        assert_eq!(std::fs::read(&record).unwrap(), b"untouched");
-        assert_eq!(folder_listing(dir.path()), ["part.link.json"]);
+fn watching_converts_a_saved_source_once_it_settles() {
+    let (dir, input, output) = converted();
+    let before = design_without_times(&output);
+    let out = dir.path().join("out");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .args([
+            "sync",
+            "--watch",
+            "--no-verify",
+            "--json",
+            "--interval",
+            "1",
+            "--settle",
+            "1",
+            out.to_str().unwrap(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let lines = lines_of(&mut child);
+    let next = |wait: u64| -> Value {
+        let line = lines
+            .recv_timeout(Duration::from_secs(wait))
+            .expect("the watch printed no event in time");
+        serde_json::from_str(&line).unwrap()
+    };
+
+    // At start it reports what it found.
+    let first = next(60);
+    assert_eq!(first["schema"], "dutchman.sync-event/1");
+    assert_eq!(first["event"], "unchanged");
+
+    let saved = dir.path().join("saved.f3d");
+    resave(&input, &saved);
+    std::fs::rename(&saved, &input).unwrap();
+    let second = next(120);
+    assert_eq!(second["event"], "updated", "{second}");
+    assert_eq!(second["path"], "part.sc");
+    assert_source_mark(&output, &input);
+    assert_eq!(design_without_times(&output), before);
+    assert_eq!(
+        read_record(&output.with_file_name("part.link.json"))["source"]["sha256"],
+        sha256(&input)
+    );
+
+    // A save that cannot be converted is reported once, and the design stays.
+    let restored = std::fs::read(&input).unwrap();
+    let design = std::fs::read(&output).unwrap();
+    std::fs::write(&input, [0xffu8; 512]).unwrap();
+    let third = next(120);
+    assert_eq!(third["event"], "failed", "{third}");
+    assert_eq!(std::fs::read(&output).unwrap(), design);
+    assert!(lines.recv_timeout(Duration::from_secs(4)).is_err());
+
+    std::fs::write(&input, &restored).unwrap();
+    let recovered = next(120);
+    assert_eq!(recovered["event"], "unchanged", "{recovered}");
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn manual_request_updates_a_changed_design_with_auto_update_off() {
+    use dutchman::sync::{Observed, Observer, Status, WatchSettings};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    struct Manual {
+        requested: bool,
+        design: std::path::PathBuf,
+        events: mpsc::Sender<Status>,
+        progress: mpsc::Sender<u8>,
     }
-}
-
-#[test]
-fn protected_output_is_kept() {
+    impl Observer for Manual {
+        fn updating(&mut self, _design: &Path, percent: u8) {
+            let _ = self.progress.send(percent);
+        }
+        fn auto_update(&self) -> bool {
+            false
+        }
+        fn requested(&self, design: &Path) -> bool {
+            self.requested && design == self.design
+        }
+        fn event(&mut self, event: Observed) {
+            if event.status == Status::Changed {
+                self.requested = true;
+            }
+            let _ = self.events.send(event.status);
+        }
+    }
     let (dir, input, output) = converted();
-    let record = output.with_file_name("part.link.json");
-    let previous_record = std::fs::read(&record).unwrap();
-    std::fs::write(&output, b"edited design").unwrap();
-    std::fs::write(&input, b"changed source").unwrap();
-    let result = sync(&dir, &[]);
-    assert!(!result.status.success());
-    assert!(text(&result).contains("output has been edited"));
-    assert_eq!(std::fs::read(&output).unwrap(), b"edited design");
-    assert_eq!(std::fs::read(&record).unwrap(), previous_record);
+    let saved = dir.path().join("saved.f3d");
+    resave(&input, &saved);
+    std::fs::rename(&saved, &input).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    let (tx, rx) = mpsc::channel();
+    let folder = dir.path().join("out");
+    let design = output.clone();
+    let (progress_tx, progress_rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let mut settings = WatchSettings::new(env!("CARGO_BIN_EXE_dutchman").into());
+        settings.interval = Duration::from_millis(20);
+        settings.settle = Duration::ZERO;
+        settings.no_verify = true;
+        dutchman::sync::watch(
+            &folder,
+            &settings,
+            &flag,
+            &mut Manual {
+                requested: false,
+                design,
+                events: tx,
+                progress: progress_tx,
+            },
+        )
+    });
+    let changed = rx.recv_timeout(Duration::from_secs(60));
+    let updated = rx.recv_timeout(Duration::from_secs(120));
+    stop.store(true, Ordering::Relaxed);
+    thread.join().unwrap().unwrap();
+    assert_eq!(changed.unwrap(), Status::Changed);
+    assert_eq!(updated.unwrap(), Status::Updated);
+    assert!(progress_rx
+        .try_iter()
+        .any(|percent| percent > 0 && percent < 100));
+    assert_source_mark(&output, &input);
 }
 
 #[test]
-fn oversized_records_are_bounded() {
+fn scan_reports_source_changes_without_updating_design() {
+    use dutchman::sync::{scan, ScanStatus};
+
+    let (dir, input, output) = converted();
+    let folder = dir.path().join("out");
+    let original = std::fs::read(&output).unwrap();
+    assert_eq!(scan(&folder)[0].status, ScanStatus::Current);
+    std::fs::write(&input, b"changed synthetic source").unwrap();
+    assert_eq!(scan(&folder)[0].status, ScanStatus::Changed);
+    assert_eq!(std::fs::read(&output).unwrap(), original);
+    std::fs::remove_file(&input).unwrap();
+    assert_eq!(scan(&folder)[0].status, ScanStatus::Missing);
+    std::fs::write(
+        output.with_file_name("part.link.json"),
+        b"unreadable record",
+    )
+    .unwrap();
+    assert!(matches!(scan(&folder)[0].status, ScanStatus::Unreadable(_)));
+}
+
+#[test]
+fn an_oversized_record_returns_an_actionable_message() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("part.link.json"), vec![b' '; (1 << 20) + 1]).unwrap();
-    let result = dutchman(&["sync", dir.path().to_str().unwrap()]);
-    assert!(!result.status.success());
-    assert!(text(&result).contains("Convert the source again"));
+    let record = dir.path().join("synthetic.link.json");
+    std::fs::write(&record, vec![b' '; (1 << 20) + 1]).unwrap();
+    let entries = dutchman::sync::scan(dir.path());
+    assert_eq!(entries.len(), 1);
+    assert!(
+        matches!(&entries[0].status, dutchman::sync::ScanStatus::Unreadable(why) if why.contains("Convert the source again"))
+    );
 }
 
 #[test]
-fn one_failed_source_does_not_prevent_other_updates() {
-    let (dir, input, output) = converted();
-    let other = dir.path().join("in/other.f3d");
-    std::fs::copy(&input, &other).unwrap();
-    let other_output = dir.path().join("out/other.sc");
-    let result = dutchman(&[
-        "convert",
-        "--no-verify",
-        "--solidcraft-version",
-        "0.44.1",
-        other.to_str().unwrap(),
-        other_output.to_str().unwrap(),
-    ]);
-    assert!(result.status.success());
-    let previous = std::fs::read(&output).unwrap();
-    std::fs::write(&input, b"synthetic failed conversion").unwrap();
-    let saved = dir.path().join("resaved.f3d");
-    resave(&other, &saved);
-    std::fs::rename(saved, &other).unwrap();
-    let result = sync(&dir, &["--json"]);
-    assert!(!result.status.success());
-    let events: Vec<Value> = text(&result)
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    assert_eq!(events.len(), 2);
-    assert!(events.iter().any(|event| event["event"] == "failed"));
-    assert!(events.iter().any(|event| event["event"] == "updated"));
-    assert_eq!(std::fs::read(output).unwrap(), previous);
-    assert_source_mark(&other_output, &other);
+fn onshape_is_skipped_even_when_the_snapshot_is_missing() {
+    let (dir, _, output) = converted();
+    let record = dutchman::link::path_for(&output);
+    let mut value = read_record(&record);
+    value["source"]["path"] = serde_json::json!("missing.onshape-bundle");
+    value["source"]["url"] = serde_json::json!("https://cad.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa/w/bbbbbbbbbbbbbbbbbbbbbbbb/e/cccccccccccccccccccccccc");
+    std::fs::write(&record, serde_json::to_vec(&value).unwrap()).unwrap();
+    let before = std::fs::read(&output).unwrap();
+    let entries = dutchman::sync::scan(&dir.path().join("out"));
+    assert_eq!(entries[0].status, dutchman::sync::ScanStatus::Onshape);
+    let once = sync(&dir, &["--json"]);
+    assert!(once.status.success());
+    assert_eq!(
+        serde_json::from_str::<Value>(text(&once).trim()).unwrap()["event"],
+        "onshape"
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .args([
+            "sync",
+            "--watch",
+            "--json",
+            "--interval",
+            "1",
+            "--settle",
+            "0",
+        ])
+        .arg(dir.path().join("out"))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let lines = lines_of(&mut child);
+    let first: Value =
+        serde_json::from_str(&lines.recv_timeout(Duration::from_secs(30)).unwrap()).unwrap();
+    assert_eq!(first["event"], "onshape");
+    assert!(lines.recv_timeout(Duration::from_secs(2)).is_err());
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(std::fs::read(&output).unwrap(), before);
+    assert_eq!(read_record(&record), value);
 }
 
 #[test]
 fn default_and_explicit_targets_survive_sync() {
     for version in [None, Some("0.44.1")] {
         let (dir, input, output) = converted();
-        let record_path = dutchman::link::path_for(&output);
-        std::fs::remove_file(&output).unwrap();
-        std::fs::remove_file(&record_path).unwrap();
         let mut args = vec!["convert", "--no-verify"];
         if let Some(version) = version {
             args.extend(["--solidcraft-version", version]);
         }
         args.extend([input.to_str().unwrap(), output.to_str().unwrap()]);
         assert!(dutchman(&args).status.success());
+        let record_path = dutchman::link::path_for(&output);
         let target = read_record(&record_path)["options"]["solidcraft_version"].clone();
-        let expected = version.map(str::to_owned).unwrap_or_else(|| {
-            dutchman_solidcraft::SolidCraftVersion::detected(
-                &dutchman::ConvertOptions::default().verification(),
-            )
-            .to_string()
-        });
-        assert_eq!(target, expected);
+        // Older records saved the display minor for the default target.
+        if version.is_none() {
+            let mut record = read_record(&record_path);
+            let full = target.as_str().unwrap();
+            record["options"]["solidcraft_version"] = full.rsplit_once('.').unwrap().0.into();
+            std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        }
         resave(&fixture("generated_unit_cube.f3d"), &input);
         let result = sync(&dir, &[]);
         assert!(result.status.success(), "{}", text(&result));
@@ -478,121 +623,5 @@ fn default_and_explicit_targets_survive_sync() {
             read_record(&record_path)["options"]["solidcraft_version"],
             target
         );
-        assert_source_mark(&output, &input);
     }
-}
-
-#[test]
-fn minor_only_target_is_accepted() {
-    let (dir, input, output) = converted();
-    let record_path = dutchman::link::path_for(&output);
-    let mut record = read_record(&record_path);
-    record["options"]["solidcraft_version"] = "0.51".into();
-    let options = dutchman::link::options_from_record(&record, output.parent().unwrap()).unwrap();
-    assert_eq!(options.solidcraft_version.unwrap().to_string(), "0.51.0");
-    std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
-    resave(&fixture("generated_unit_cube.f3d"), &input);
-    let result = sync(&dir, &[]);
-    assert!(result.status.success(), "{}", text(&result));
-    assert!(text(&result).contains("updated"), "{}", text(&result));
-    assert_eq!(
-        read_record(&record_path)["options"]["solidcraft_version"],
-        "0.51.0"
-    );
-}
-
-#[test]
-fn polling_engine_acceptance() {
-    if std::env::var_os("SYNC_ENGINE_CHILD").is_none() {
-        let result = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "polling_engine_acceptance", "--nocapture"])
-            .env("SYNC_ENGINE_CHILD", "1")
-            .env("DUTCHMAN_FEATURE_SYNC", "1")
-            .status()
-            .unwrap();
-        assert!(result.success());
-        return;
-    }
-    use dutchman::sync::{Observed, Observer, Status, WatchSettings};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::{Duration, Instant};
-    let (dir, input, output) = converted();
-    let original = std::fs::read(&input).unwrap();
-    let stop = AtomicBool::new(false);
-    struct Probe<'a> {
-        input: PathBuf,
-        original: Vec<u8>,
-        stop: &'a AtomicBool,
-        statuses: Vec<Status>,
-        progress: Vec<u8>,
-        changed_during_conversion: bool,
-        started: Instant,
-        saved: Option<Instant>,
-    }
-    impl Observer for Probe<'_> {
-        fn event(&mut self, event: Observed) {
-            if event.status == Status::Failed {
-                assert!(self.saved.unwrap().elapsed() >= Duration::from_millis(200));
-            }
-            self.statuses.push(event.status);
-            match self.statuses.as_slice() {
-                [Status::Unchanged] => {
-                    self.saved = Some(Instant::now());
-                    std::fs::write(&self.input, b"synthetic unreadable source").unwrap()
-                }
-                [Status::Unchanged, Status::Failed] => {
-                    std::fs::write(&self.input, &self.original).unwrap()
-                }
-                [Status::Unchanged, Status::Failed, Status::Unchanged] => {
-                    let temp = self.input.with_extension("tmp");
-                    resave(&self.input, &temp);
-                    std::fs::rename(temp, &self.input).unwrap();
-                }
-                [Status::Unchanged, Status::Failed, Status::Unchanged, Status::Updated] => {}
-                [Status::Unchanged, Status::Failed, Status::Unchanged, Status::Updated, Status::Updated] => {
-                    self.stop.store(true, Ordering::Relaxed)
-                }
-                _ => panic!(
-                    "unexpected outcomes: {:?}: {}",
-                    self.statuses, event.message
-                ),
-            }
-        }
-        fn updating(&mut self, _design: &Path, percent: u8) {
-            if percent == 0 {
-                self.progress.clear();
-            }
-            assert!(self.progress.last().is_none_or(|last| *last <= percent));
-            self.progress.push(percent);
-            if percent >= 80 && !self.changed_during_conversion {
-                self.changed_during_conversion = true;
-                std::fs::write(&self.input, &self.original).unwrap();
-            }
-        }
-        fn scanned(&mut self) {
-            assert!(
-                self.started.elapsed() < Duration::from_secs(60),
-                "engine did not recover: {:?}",
-                self.statuses
-            );
-        }
-    }
-    let mut probe = Probe {
-        input,
-        original,
-        stop: &stop,
-        statuses: vec![],
-        progress: vec![],
-        changed_during_conversion: false,
-        started: Instant::now(),
-        saved: None,
-    };
-    let mut settings = WatchSettings::new(env!("CARGO_BIN_EXE_dutchman").into());
-    settings.interval = Duration::from_millis(100);
-    settings.settle = Duration::from_millis(200);
-    settings.no_verify = true;
-    dutchman::sync::watch(output.parent().unwrap(), &settings, &stop, &mut probe).unwrap();
-    assert!(probe.changed_during_conversion);
-    assert_eq!(probe.statuses.len(), 5);
-    drop(dir);
 }

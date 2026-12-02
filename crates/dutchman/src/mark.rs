@@ -98,7 +98,7 @@ pub fn stamp(design: &[u8], made: &Made) -> Result<Vec<u8>, String> {
     let document_crc = source.by_name(DOCUMENT).map_err(|e| e.to_string())?.crc32();
     let record = json!({
         "generator": "Dutchman",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::BUILD_VERSION,
         "cadmpeg": crate::anon::CADMPEG_VERSION,
         "solidcraft_target": made.target,
         "source": {
@@ -178,7 +178,7 @@ pub fn numbered_note(requested: &Path, saved: &Path) -> String {
 pub fn report_mark(input: &Path) -> Value {
     json!({
         "name": "Dutchman",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::BUILD_VERSION,
         "source": {"path_sha256": path_digest(input)},
     })
 }

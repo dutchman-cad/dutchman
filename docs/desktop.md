@@ -1,6 +1,6 @@
 # The desktop app
 
-The window opens wider than tall (1180 by 800 points, or 90% of a smaller monitor) and
+The window opens wider than tall (1280 by 800 points, or 90% of a smaller monitor) and
 never smaller than 520 by 420.
 
 ## Fusion tool libraries
@@ -307,7 +307,12 @@ Small imports avoid extra preparation workers.
 The window opens where and at the size it was last closed. A saved size smaller than the
 app's minimum, 520 by 420 points, is ignored, and the window opens at its default size instead.
 
-With no saved size, the window opens centerd at 1180 by 800 points, or 90% of the screen where
+Versions up to 0.4.0 opened at 760 by 680 points, which shows one column with no **Results**, and
+restored that size on every start. Dutchman marks the saved window state it writes with
+`window_layout`. A saved state with no mark and a width under 1100 points is the old default, so
+the window opens at the default size once, and keeps any size you choose after that.
+
+With no saved size, the window opens centered at 1280 by 800 points, or 90% of the screen where
 that is smaller, which fits the whole main screen with the **Advanced** choices open and nothing
 scrolled. From 1100 points wide, steps 1 to 3 stand in a left column, with
 **Is there a problem? Is something missing?** in the room under them, and **Results** in a right
@@ -455,6 +460,11 @@ and newer supported SolidCraft releases. Each row shows installed and available 
 short release summary. All items start checked. **Update selected** installs the module and
 the CAD Lifeboat app first, then opens Dutchman's package confirmation; the restart happens
 at the end.
+Versions are ordered by semver with pre-releases: `0.2.0-rc.1 < 0.2.0-rc.2 < 0.2.0 < 0.2.1`.
+A release candidate build reports `X.Y.Z-rc.N` (its Updates row and `dutchman --version`), so it
+is offered the final `X.Y.Z`; a nightly (`X.Y.Z-nightly.<commit>`) is too. Only final releases
+are ever offered, to anyone: the app, the Electronics module and CAD Lifeboat have no channel
+for candidates.
 SolidCraft opens its releases page. While Dutchman's default SolidCraft (currently 0.52) is
 older than the newest supported release (0.53), the default is the recommended version: a
 SolidCraft on it, at any patch, shows **Up to date (0.52 is the recommended version)** in
@@ -765,6 +775,17 @@ scene rows do not select placements; older decoders can omit the arena.
 Settings shows **Electronics module** with the program path, or “not found” and the
 search order: beside Dutchman, the per-user modules folder, then PATH. This text is read-only.
 
+SolidCraft can open a converted design's actions directly in Dutchman:
+[Set up Send to App](send-to-app.md).
+
+
+When Dutchman Sync is installed, **Keep this folder up to date** starts the helper
+when switched on, including when it was stopped. Switching off saves the folder
+setting. Quitting Sync turns the switch off within a second.
+Sync's first-run source/output picker closes after **Start** and shows a notification.
+Open its status window from the tray or launcher. At startup, Auto-update off leaves
+sources alone; Auto-update on prepares only sources without an output.
+See [Keep a converted design up to date](keep-up-to-date.md).
 On macOS, the replaced file goes to the Trash without asking for Finder access.
 If moving it to the Trash fails, or `DUTCHMAN_NO_TRASH` is set, it stays beside
 the new file as `name.replaced-<time>.sc`.

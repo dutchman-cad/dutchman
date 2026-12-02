@@ -317,6 +317,12 @@ These tests add no fixture files.
 
 `electronics-smoke.kicad_pcb` is a synthetic rectangular board written for the release packaging smoke check, with generic dimensions and no third-party design data. It declares the KiCad 9 format version supported by the bundled electronics module.
 
+Send to App tests (`crates/dutchman/tests/from_solidcraft.rs` and
+`crates/dutchman-gui/tests/send_to_app.rs`) build their own generic source bytes,
+minimal design ZIP, provenance mark and link records in temporary folders. Window
+screenshots use synthetic English and German bracket names. No external CAD files
+or private design dimensions are used.
+
 Progress hierarchy tests compose copies of `synthetic_cube.ipt` in memory into a
 nested assembly. The desktop progress screenshot test similarly composes the
 existing `design_history.FCStd` model and captures an actual mapping event; no

@@ -13,8 +13,8 @@ name: Release builds
 # A release candidate is a tag `vX.Y.Z-rc.N` on the commit that may become the release. Pushing
 # it runs this workflow. Pushing the stable tag runs the full checks and builds again, while
 # release.yml still promotes the candidate's files from that exact commit into the draft.
-# Candidates carry the final version: Cargo.toml already says X.Y.Z and so do the programs, the
-# archives and the MSI; "rc" appears only in the tag name. The MSI allows same-version upgrades,
+# Candidates keep Cargo.toml, the archives and the MSI at X.Y.Z, but the programs report
+# X.Y.Z-rc.N (DUTCHMAN_PRERELEASE, set from the tag below), so an rc tester is offered the final. The MSI allows same-version upgrades,
 # so rc.2 installs over rc.1. The files are kept as the artifacts dutchman-<version>-<target>
 # (archive, MSI, checksums) and dutchman-<version>-macos (universal archive, disk image,
 # per-chip archives), for 30 days.
@@ -159,6 +159,12 @@ jobs:
         with:
           shared-key: release-${{ matrix.target }}
           save-if: false
+      - name: Name the candidate
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-(rc\.[0-9]+)$ ]]; then
+            echo "DUTCHMAN_PRERELEASE=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
+          fi
       - name: Build archive programs
         env:
           DUTCHMAN_RELEASE_BUILD: "1"
@@ -270,6 +276,12 @@ jobs:
         with:
           shared-key: release-${{ matrix.target }}
           save-if: false
+      - name: Name the candidate
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-(rc\.[0-9]+)$ ]]; then
+            echo "DUTCHMAN_PRERELEASE=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
+          fi
       - name: Build archive programs
         env:
           DUTCHMAN_RELEASE_BUILD: "1"

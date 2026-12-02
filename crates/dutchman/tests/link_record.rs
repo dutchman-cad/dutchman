@@ -17,7 +17,6 @@ fn fixture(name: &str) -> PathBuf {
 
 fn dutchman(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dutchman"))
-        .env("DUTCHMAN_FEATURE_SYNC", "1")
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -124,6 +123,35 @@ fn convert_all_writes_a_record_per_design() {
 }
 
 #[test]
+fn converting_again_rewrites_its_own_record_without_numbering() {
+    let (_dir, input, output) = setup();
+    let record_path = output.with_file_name("part.link.json");
+    assert!(convert(&input, &output, &[]).status.success());
+    let mut first = read_record(&record_path);
+    assert!(convert(&input, &output, &[]).status.success());
+    let mut second = read_record(&record_path);
+    for record in [&mut first, &mut second] {
+        record.as_object_mut().unwrap().remove("converted_at");
+        record["source"].as_object_mut().unwrap().remove("read_at");
+    }
+    assert_eq!(second["output"]["sha256"], sha256(&output));
+    // Archive timestamps may change even though names and geometry do not.
+    first["output"]["sha256"] = second["output"]["sha256"].clone();
+    assert_eq!(first, second);
+    let files: Vec<_> = std::fs::read_dir(output.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    // Headless systems may keep the replaced design beside the output when no trash
+    // service is available. That safety copy is not a numbered conversion output.
+    let outputs: Vec<_> = files
+        .iter()
+        .filter(|name| !name.to_string_lossy().starts_with("part.replaced-"))
+        .collect();
+    assert_eq!(outputs.len(), 2, "unexpected output files: {files:?}");
+}
+
+#[test]
 fn no_record_with_the_opt_out() {
     let (_dir, input, output) = setup();
     let result = convert(&input, &output, &["--no-link-record"]);
@@ -147,6 +175,22 @@ fn a_failed_conversion_leaves_an_existing_record_alone() {
     std::fs::write(&input, [0xffu8; 512]).unwrap();
     assert!(!convert(&input, &output, &[]).status.success());
     assert!(!output.with_file_name("part.link.json").exists());
+}
+
+#[test]
+fn the_legacy_no_clobber_flag_still_writes_a_numbered_output() {
+    let (_dir, input, output) = setup();
+    std::fs::write(&output, b"mine").unwrap();
+    let result = convert(&input, &output, &["--no-clobber"]);
+    assert!(result.status.success());
+    assert_eq!(std::fs::read(&output).unwrap(), b"mine");
+    assert!(!output.with_file_name("part.link.json").exists());
+    let record = read_record(&output.with_file_name("part (2).link.json"));
+    assert_eq!(record["output"]["file"], "part (2).sc");
+    assert_eq!(
+        record["output"]["sha256"],
+        sha256(&output.with_file_name("part (2).sc"))
+    );
 }
 
 /// A design's entries, with the keys that hold times removed: what must not change between two
@@ -241,60 +285,6 @@ fn onshape_conversion_preserves_the_saved_fetch_url() {
 }
 
 #[test]
-fn default_off_writes_no_record_and_preserves_design_contents() {
-    let (_dir, input, output) = setup();
-    let enabled = convert(&input, &output, &[]);
-    assert!(enabled.status.success());
-    let expected = design_without_times(&output);
-    let off = output.with_file_name("off.sc");
-    let result = Command::new(env!("CARGO_BIN_EXE_dutchman"))
-        .env_remove("DUTCHMAN_FEATURE_SYNC")
-        .args([
-            "convert",
-            "--json",
-            "--no-verify",
-            "--solidcraft-version",
-            "0.44.1",
-        ])
-        .arg(&input)
-        .arg(&off)
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert!(report.get("link_record").is_none());
-    assert!(report.get("link_record_error").is_none());
-    assert!(!off.with_extension("link.json").exists());
-    assert_eq!(expected, design_without_times(&off));
-}
-
-#[test]
-fn sync_stays_out_of_help() {
-    for args in [vec!["--help"], vec!["convert", "--help"]] {
-        let output = Command::new(env!("CARGO_BIN_EXE_dutchman"))
-            .env_remove("DUTCHMAN_FEATURE_SYNC")
-            .args(&args)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let help = String::from_utf8_lossy(&output.stdout);
-        assert!(!help.contains("no-link-record"));
-        assert!(!help.contains("sync"));
-    }
-}
-
-#[test]
-fn sync_appears_in_help_when_enabled() {
-    let output = dutchman(&["--help"]);
-    assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("sync"));
-}
-
-#[test]
 fn replacing_a_design_replaces_its_record_without_numbering() {
     let (_dir, input, output) = setup();
     assert!(convert(&input, &output, &[]).status.success());
@@ -303,7 +293,6 @@ fn replacing_a_design_replaces_its_record_without_numbering() {
     std::fs::write(&path, b"old record").unwrap();
     // Exercise the documented fallback deterministically, without depending on a desktop's trash.
     let result = Command::new(env!("CARGO_BIN_EXE_dutchman"))
-        .env("DUTCHMAN_FEATURE_SYNC", "1")
         .env("DUTCHMAN_NO_TRASH", "1")
         .args([
             "convert",
@@ -353,31 +342,4 @@ fn record_write_failure_keeps_the_successful_design() {
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert!(report["link_record_error"].is_string());
     assert!(report.get("link_record").is_none());
-}
-
-#[test]
-fn disabled_batch_writes_no_records_or_link_report_fields() {
-    let (dir, _, _) = setup();
-    let out = dir.path().join("batch-off");
-    let result = Command::new(env!("CARGO_BIN_EXE_dutchman"))
-        .env("DUTCHMAN_FEATURE_SYNC", "0")
-        .args(["convert-all", "--json", "--no-verify", "--out-dir"])
-        .arg(&out)
-        .arg(dir.path().join("in"))
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stdout)
-    );
-    for entry in std::fs::read_dir(out).unwrap() {
-        assert!(!entry
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .ends_with(".link.json"));
-    }
-    let report = String::from_utf8_lossy(&result.stdout);
-    assert!(!report.contains("link_record"));
 }

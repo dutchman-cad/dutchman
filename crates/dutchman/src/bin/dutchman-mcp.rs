@@ -32,7 +32,7 @@ fn info_text(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<Strin
     if args.next().is_some() {
         return None;
     }
-    let version = env!("CARGO_PKG_VERSION");
+    let version = dutchman::BUILD_VERSION;
     match flag.to_str()? {
         "--version" | "-V" => Some(format!("dutchman-mcp {version}")),
         "--help" | "-h" => Some(format!(

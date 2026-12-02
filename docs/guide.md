@@ -1327,6 +1327,48 @@ sketch when its non-construction curves are decoded; no loop or contour is guess
 Open a pull request when you're ready; for a bigger change, a short comment on the issue first
 helps avoid duplicate work (it isn't a reservation).
 
+### Keep converted folders up to date
+
+The desktop app's **Keep this folder up to date** switch appears when Dutchman Sync
+is installed beside the app (or available on PATH). It shares folder settings with
+the helper and reflects helper Quit within a second while the app is open.
+Without the helper, use the on-demand changed-source list or the CLI.
+On desktop windows, the changed-source list and report actions scroll with the
+left column, keeping them above the conversion footer even with larger fonts.
+See [Keep designs up to date](keep-up-to-date.md) for the commands and shared settings.
+
+Link records normally name the source relative to the output folder. When the paths
+have no common parent beyond the root, including different Windows drives, they
+keep an absolute source path; moving the folders does not retarget that path.
+
+Dutchman Sync keeps failure reports in `sync-reports` beside its shared
+`sync-state.json` in Dutchman's per-user settings folder. The Sync window's **Why?**
+action opens that report. Reports use a hashed design path and are removed after a
+successful update; no failure report is written beside your design.
+
+## Open a design from SolidCraft
+
+`dutchman from-solidcraft /abs/design.sc` opens the desktop actions for a design:
+update it from its source, revisit the original conversion options, or report a
+problem privately. It starts the desktop app or hands the file to the running app,
+and emits no JSON. See [Send to App](send-to-app.md) for the SolidCraft setup and
+record lookup rules.
+
+Dutchman Sync follows the app's Day, Night or System appearance. An explicit app
+appearance choice stays selected until the shared appearance changes; folder
+status updates do not reset it. Quitting Sync
+also closes its folder window. The app refreshes its changed designs list when
+Sync publishes a new state; repairing a source clears the previous failure on
+the next check.
+
+Dutchman Sync gives each source its own converted design, including parts used by an assembly.
+Its badged icon distinguishes it from Convert. Copied designs with their link records can
+find their source at its original location; keep that source available when updating.
+
+On macOS, `dutchman from-solidcraft` also finds Dutchman Convert in
+`~/Applications`, as well as `/Applications` and the command's own app bundle.
+Sync's **Open Sync** restores and focuses its existing window. Progress refreshes
+throughout an update; notification delivery runs separately from scanning.
 Circuit boards offer **Part bodies** under **Advanced › Circuit boards**: **From file** (default) keeps the board’s own models and fills only missing models with stand-in bodies, per part. **Standard (realistic part bodies)** selects Dutchman’s packages. Explicit saved Standard choices are preserved. The CLI equivalent is `--board-bodies standard|file`.
 
 Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`) selects a solder mask that follows copper (default), or a flat sheet. Advanced › Circuit boards offers Solder mask when the module advertises it. Older modules use their default if the option is rejected.

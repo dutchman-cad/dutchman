@@ -46,9 +46,6 @@ pub fn run(
     state_file: &std::path::Path,
     background: bool,
 ) {
-    if !dutchman::features::Settings::load().sync {
-        return;
-    }
     let mut state = sync_state::read_from(state_file);
     shell.show_paused(state.paused);
     if !background && state.enabled().next().is_none() {
@@ -72,6 +69,7 @@ pub fn run(
             Ok(Msg::OpenApp) => shell.open_app(),
             Err(RecvTimeoutError::Timeout) => {}
         }
+        super::notify::drain(state_file, &super::notify::Desktop);
         let latest: State = sync_state::read_from(state_file);
         if latest.paused != state.paused {
             shell.show_paused(latest.paused);
@@ -133,7 +131,7 @@ mod tests {
         });
         let notifier = Arc::new(Recorder(Mutex::new(notes)));
         (
-            Supervisor::load(|| (engine, notifier, Some(path.to_path_buf()))).unwrap(),
+            Supervisor::new(engine, notifier, Some(path.to_path_buf())),
             seen,
         )
     }
@@ -151,79 +149,70 @@ mod tests {
 
     #[test]
     fn first_run_without_folders_opens_the_window_but_a_login_start_does_not() {
-        dutchman::features::with_test_settings(dutchman::features::Settings { sync: true }, || {
-            let dir = tempfile::tempdir().unwrap();
-            let file = dir.path().join(sync_state::FILE_NAME);
-            for (background, windows) in [(false, 1), (true, 0)] {
-                let (sender, receiver) = channel();
-                sender.send(Msg::Quit).unwrap();
-                let (mut supervisor, _) = supervisor(&file);
-                let mut shell = Log::default();
-                run(&receiver, &mut supervisor, &mut shell, &file, background);
-                assert_eq!(shell.windows, windows);
-                assert!(shell.finished);
-            }
-        });
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(sync_state::FILE_NAME);
+        for (background, windows) in [(false, 1), (true, 0)] {
+            let (sender, receiver) = channel();
+            sender.send(Msg::Quit).unwrap();
+            let (mut supervisor, _) = supervisor(&file);
+            let mut shell = Log::default();
+            run(&receiver, &mut supervisor, &mut shell, &file, background);
+            assert_eq!(shell.windows, windows);
+            assert!(shell.finished);
+        }
     }
 
     #[test]
     fn pause_resume_and_quit_go_through_the_shared_state() {
-        dutchman::features::with_test_settings(dutchman::features::Settings { sync: true }, || {
-            let dir = tempfile::tempdir().unwrap();
-            let file = dir.path().join(sync_state::FILE_NAME);
-            let state = State {
-                folders: vec![folder("/a", true), folder("/b", false)],
-                ..State::default()
-            };
-            sync_state::write_to(&file, &state).unwrap();
-            let (sender, receiver) = channel();
-            let (mut supervisor, calls) = supervisor(&file);
-            let thread_file = file.clone();
-            let handle = std::thread::spawn(move || {
-                dutchman::features::with_test_settings(
-                    dutchman::features::Settings { sync: true },
-                    || {
-                        let mut shell = Log::default();
-                        run(&receiver, &mut supervisor, &mut shell, &thread_file, false);
-                        (shell, supervisor.watching().len())
-                    },
-                )
-            });
-            // Only the enabled folder is watched.
-            assert_eq!(
-                calls.recv_timeout(Duration::from_secs(5)).unwrap(),
-                Call::Prepare("/a".into())
-            );
-            assert_eq!(
-                calls.recv_timeout(Duration::from_secs(5)).unwrap(),
-                Call::Watch("/a".into())
-            );
-            sender.send(Msg::TogglePause).unwrap();
-            sender.send(Msg::ShowWindow).unwrap();
-            sender.send(Msg::OpenApp).unwrap();
-            // Resuming starts the folder again.
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            while !sync_state::read_from(&file).paused {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "pause never reached the state file"
-                );
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            sender.send(Msg::TogglePause).unwrap();
-            assert_eq!(
-                calls.recv_timeout(Duration::from_secs(5)).unwrap(),
-                Call::Prepare("/a".into())
-            );
-            sender.send(Msg::Quit).unwrap();
-            let (shell, watching) = handle.join().unwrap();
-            assert_eq!((shell.windows, shell.apps, watching), (1, 1, 0));
-            assert_eq!(shell.paused, [false, true, false]);
-            let after = sync_state::read_from(&file);
-            assert!(!after.paused);
-            // Quitting turned every folder off, and kept them.
-            assert_eq!(after.folders.len(), 2);
-            assert!(after.folders.iter().all(|f| !f.enabled));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(sync_state::FILE_NAME);
+        let state = State {
+            folders: vec![folder("/a", true), folder("/b", false)],
+            ..State::default()
+        };
+        sync_state::write_to(&file, &state).unwrap();
+        let (sender, receiver) = channel();
+        let (mut supervisor, calls) = supervisor(&file);
+        let thread_file = file.clone();
+        let handle = std::thread::spawn(move || {
+            let mut shell = Log::default();
+            run(&receiver, &mut supervisor, &mut shell, &thread_file, false);
+            (shell, supervisor.watching().len())
         });
+        // Only the enabled folder is watched.
+        assert_eq!(
+            calls.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Call::Prepare("/a".into())
+        );
+        assert_eq!(
+            calls.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Call::Watch("/a".into())
+        );
+        sender.send(Msg::TogglePause).unwrap();
+        sender.send(Msg::ShowWindow).unwrap();
+        sender.send(Msg::OpenApp).unwrap();
+        // Resuming starts the folder again.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !sync_state::read_from(&file).paused {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "pause never reached the state file"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        sender.send(Msg::TogglePause).unwrap();
+        assert_eq!(
+            calls.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Call::Prepare("/a".into())
+        );
+        sender.send(Msg::Quit).unwrap();
+        let (shell, watching) = handle.join().unwrap();
+        assert_eq!((shell.windows, shell.apps, watching), (1, 1, 0));
+        assert_eq!(shell.paused, [false, true, false]);
+        let after = sync_state::read_from(&file);
+        assert!(!after.paused);
+        // Quitting turned every folder off, and kept them.
+        assert_eq!(after.folders.len(), 2);
+        assert!(after.folders.iter().all(|f| !f.enabled));
     }
 }

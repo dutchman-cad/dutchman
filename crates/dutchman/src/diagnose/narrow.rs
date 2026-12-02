@@ -664,7 +664,7 @@ fn findings(state: &Checkpoint) -> Value {
     let target = state.target.as_ref();
     json!({
         "schema": wire::NARROW,
-        "versions": {"dutchman": env!("CARGO_PKG_VERSION"), "cadmpeg": crate::anon::CADMPEG_VERSION},
+        "versions": {"dutchman": crate::BUILD_VERSION, "cadmpeg": crate::anon::CADMPEG_VERSION},
         "status": status(state),
         "parts": state.parts,
         "failing_parts": state.failing_parts,

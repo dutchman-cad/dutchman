@@ -15,6 +15,7 @@ pub enum Format {
     CreoPart,
     NxPart,
     CreoView,
+    AlibrePart,
     Rhino,
     Acis,
     Step,
@@ -40,7 +41,7 @@ pub enum Format {
 
 impl Format {
     /// Every recognised format.
-    pub const ALL: [Format; 24] = [
+    pub const ALL: [Format; 25] = [
         Self::FusionArchive,
         Self::FusionMultiDocument,
         Self::InventorPart,
@@ -52,6 +53,7 @@ impl Format {
         Self::CreoPart,
         Self::NxPart,
         Self::CreoView,
+        Self::AlibrePart,
         Self::Rhino,
         Self::Acis,
         Self::Step,
@@ -105,6 +107,12 @@ impl Format {
             Self::CreoPart => ("creo_part", "prt", "Creo part (.prt, .prt.N)", "Creo"),
             Self::NxPart => ("nx_part", "prt", "NX part (.prt)", "NX"),
             Self::CreoView => ("creo_view", "pvz", "Creo View (.pvz)", "Creo View"),
+            Self::AlibrePart => (
+                "alibre_part",
+                "AD_PRT",
+                "Alibre Design part (.AD_PRT, .AD_SMP)",
+                "Alibre Design",
+            ),
             Self::Rhino => ("rhino", "3dm", "Rhino (.3dm)", "Rhino"),
             Self::Acis => ("acis", "sat", "ACIS (.sat, .sab, .smt, .smb)", "ACIS"),
             Self::Step => ("step", "step", "STEP (.step, .stp)", "STEP"),
@@ -118,7 +126,7 @@ impl Format {
             Self::ModuleBoard => (
                 "module_board",
                 "PcbDoc",
-                "Circuit board (.PcbDoc, .PrjPcb, .kicad_pcb)",
+                "Circuit board (.PcbDoc, .PrjPcb, .kicad_pcb, .circuit.json, .tsx)",
                 "Circuit board",
             ),
             Self::UnclassifiedPart => (
@@ -178,6 +186,7 @@ impl Format {
             Self::CreoPart => &["prt", "prt.N"],
             Self::NxPart | Self::UnclassifiedPart => &["prt"],
             Self::CreoView => &["pvz"],
+            Self::AlibrePart => &["AD_PRT", "AD_SMP"],
             Self::Rhino => &["3dm"],
             Self::Acis => &["sat", "sab", "smt", "smb"],
             Self::Step => &["step", "stp"],
@@ -219,6 +228,7 @@ impl Format {
             Self::CreoPart => Some("creo"),
             Self::NxPart => Some("nx"),
             Self::CreoView => Some("pvz"),
+            Self::AlibrePart => Some("alibre"),
             Self::Rhino => Some("rhino"),
             Self::Acis => Some("sat"),
             Self::Step => Some("step"),
@@ -318,6 +328,9 @@ impl Format {
     /// The input suffix, keeping the part suffix on numbered saves.
     pub fn source_extension(path: &Path) -> Option<String> {
         let ext = path.extension()?.to_str()?;
+        if let Some(compound) = crate::module::compound_suffix(path) {
+            return Some(compound);
+        }
         if Self::part_revision(path).is_some() {
             return Some(format!("prt.{ext}"));
         }
@@ -366,6 +379,10 @@ impl Format {
     /// Identifies extensions, using cadmpeg content detection for the shared `.prt` suffix.
     pub fn from_path(path: &Path) -> Option<Self> {
         let ext = path.extension()?.to_str()?;
+        // A compound suffix such as `.circuit.json` is matched at the end of the file name.
+        if crate::module::reads_file(path) && !Self::is_known_extension(ext) {
+            return Some(Self::ModuleBoard);
+        }
         if ext.eq_ignore_ascii_case("prt") || Self::part_revision(path).is_some() {
             return Some(crate::decode::detect_part(path).unwrap_or(Self::UnclassifiedPart));
         }
@@ -381,7 +398,14 @@ impl Format {
                     .iter()
                     .any(|suffix| ext.eq_ignore_ascii_case(suffix))
             })
-            .or_else(|| crate::module::reads_extension(ext).then_some(Self::ModuleBoard))
+            .or_else(|| crate::module::reads_file(path).then_some(Self::ModuleBoard))
+    }
+
+    fn is_known_extension(ext: &str) -> bool {
+        Self::ALL
+            .into_iter()
+            .filter(|f| *f != Self::ModuleBoard)
+            .any(|f| f.extensions().iter().any(|e| ext.eq_ignore_ascii_case(e)))
     }
 }
 
@@ -393,7 +417,7 @@ mod drawing_words_tests {
     fn board_display_name_lists_altium_and_kicad_files() {
         assert_eq!(
             Format::ModuleBoard.name(),
-            "Circuit board (.PcbDoc, .PrjPcb, .kicad_pcb)"
+            "Circuit board (.PcbDoc, .PrjPcb, .kicad_pcb, .circuit.json, .tsx)"
         );
     }
 
