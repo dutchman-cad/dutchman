@@ -275,7 +275,7 @@ Dutchman is pure Rust, licensed under the [Apache License, Version 2.0](LICENSE)
 
 **Plugin or desktop app?**
 
-The plugin opens one Fusion, Inventor, SolidWorks, FreeCAD or downloaded Onshape file at a time, inside SolidCraft, with no network. The Dutchman app does the rest. When the plugin reaches a limit it says so in one line and points to the app (the [latest release](https://github.com/dutchman-cad/dutchman/releases/latest)).
+The plugin opens one Fusion, Inventor, SolidWorks, FreeCAD or downloaded Onshape file at a time, inside SolidCraft, with no network. The Dutchman app does the rest. When the plugin reaches a limit it says so in one line and points to the app ([download it](https://dutchmancad.xyz/download)).
 
 | What you want | Plugin | Dutchman app |
 |---|---|---|

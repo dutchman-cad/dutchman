@@ -15,6 +15,8 @@ use package::{Action, Install, Job, Phase};
 const FEED: &str = "https://github.com/dutchman-cad/dutchman/releases.atom";
 const API: &str = "https://api.github.com/repos/dutchman-cad/dutchman/releases/latest";
 const RELEASES: &str = "https://github.com/dutchman-cad/dutchman/releases";
+/// Where a person downloads Dutchman (redirects to the latest release).
+const DOWNLOAD_PAGE: &str = "https://dutchmancad.xyz/download";
 const MAX_BYTES: usize = 1_048_576;
 const HOUR: u64 = 3600;
 const THREE_DAYS: u64 = 3 * 24 * HOUR;
@@ -980,7 +982,7 @@ impl Updater {
                                     egui::Button::new("Retry").fill(ui.visuals().selection.bg_fill),
                                 )
                                 .clicked();
-                            ui.hyperlink_to("Releases page", RELEASES);
+                            ui.hyperlink_to("Download page", DOWNLOAD_PAGE);
                         });
                     }
                     Click::None => {}

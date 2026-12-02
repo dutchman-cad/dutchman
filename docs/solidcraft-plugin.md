@@ -20,7 +20,7 @@ just in case.
 
 ## Plugin or desktop app?
 
-The plugin opens one Fusion, Inventor, SolidWorks, FreeCAD or downloaded Onshape file at a time, inside SolidCraft, with no network. The Dutchman Convert app does the rest: it converts whole folders, fetches designs from Onshape with or without an Onshape API key (without a key it goes through CAD Lifeboat), and keeps a folder converted with Sync. When the plugin reaches a limit it says so in one line and points to the app: https://github.com/dutchman-cad/dutchman/releases/latest
+The plugin opens one Fusion, Inventor, SolidWorks, FreeCAD or downloaded Onshape file at a time, inside SolidCraft, with no network. The Dutchman Convert app does the rest: it converts whole folders, fetches designs from Onshape with or without an Onshape API key (without a key it goes through CAD Lifeboat), and keeps a folder converted with Sync. When the plugin reaches a limit it says so in one line and points to the app: https://dutchmancad.xyz/download
 
 | What you want | Plugin | Dutchman app |
 |---|---|---|
@@ -46,8 +46,8 @@ or keep the plugin from an earlier Dutchman release, which those versions instal
 
 ## Install
 
-1. Download `dutchman-plugin-X.Y.Z.zip` from the
-   [latest release](https://github.com/dutchman-cad/dutchman/releases/latest). The release also
+1. Download the plugin from <https://dutchmancad.xyz/plugin> (the latest release's
+   `dutchman-plugin.zip`). The release also has `dutchman-plugin-X.Y.Z.zip`, the same file, and
    lists `dutchman-plugin-X.Y.Z.zip.sha256`; `dutchman-plugin.zip` is the same file under a name
    that does not change.
 2. In SolidCraft, choose **Install plugin...**, then pick the zip. No change to **Max plugin
