@@ -478,3 +478,19 @@ world names of a repeated part. The public fixtures include no `.f3z`. Browser e
 remains unvalidated.
 
 Circuit board imports are not supported yet by the SolidCraft plugin. Use the desktop app or CLI for circuit boards. Their 3D models folder setting does not grant the plugin access to that folder.
+
+### Dialog translations
+
+The plugin carries English and German text in `crates/dutchman-plugin/locales/`.
+Its dialog hook selects German for an explicit top-level `locale` language tag
+(`de`, including regional tags such as `de-DE` or `de_AT`) in the host context.
+Missing or unsupported languages keep the English manifest text. Translations do
+not change saved options, option values, folder grants or conversion output.
+
+The checked-in SolidCraft dialog contract currently supplies only `values` and
+`file`, not a locale. Automatic language selection therefore still needs a
+SolidCraft change to supply `locale`. The catalog also includes the plugin
+about description, but the current hook can patch only fields: SolidCraft must
+support localized manifest descriptions before that text can change. Until those
+host changes land, existing hosts continue showing English. No new capability or
+minimum host version is required by the preparation in Dutchman.

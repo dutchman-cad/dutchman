@@ -1,0 +1,35 @@
+{
+  "description": "Öffnen Sie Fusion-, Inventor-, SolidWorks- oder FreeCAD-Dateien sowie heruntergeladene Onshape-Bundles über Datei > Öffnen. Dutchman wird aktiv entwickelt und ohne Gewähr bereitgestellt. Bewahren Sie vorsichtshalber eine Kopie Ihrer Modelle an einem anderen Ort auf.",
+  "fields": {
+    "editable_history": {
+      "title": "Bearbeitbaren Verlauf beibehalten",
+      "description": "Zugeordnete körperbildende Features neben der sichtbaren Originalgeometrie beibehalten. Referenzskizzen bleiben in beiden Modi erhalten."
+    },
+    "up_axis": {
+      "title": "Aufwärtsachse",
+      "description": "Automatisch richtet ein Modell nur auf, wenn die Quelle Y als Aufwärtsachse angibt. Bei Z oder ohne Angabe bleiben die Achsen der Datei erhalten. Wie in der Datei dreht nie. Aufrichten ändert Y immer in Z.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "title": "Automatisch (aufrichten, wenn die Quelle Y als Aufwärtsachse angibt)"
+        },
+        {
+          "const": "as_is",
+          "title": "Wie in der Datei"
+        },
+        {
+          "const": "stand_up",
+          "title": "Aufrichten (Y nach Z)"
+        }
+      ]
+    },
+    "include_hidden_bodies": {
+      "title": "Ausgeblendete Körper einschließen",
+      "description": "Auch ausgeblendete Zwischenkörper oder verbrauchte Formen einschließen, die bei der normalen Konvertierung ausgelassen werden."
+    },
+    "parts_folder": {
+      "title": "Ordner mit den Bauteilen",
+      "description": "Optional. Liegen die Bauteile einer Baugruppe nicht daneben, etwa bei einem Fusion-Exportordner, wählen Sie den Ordner mit den Bauteilen. Dutchman liest diesen Ordner nur für diese Datei und schreibt niemals hinein. Lassen Sie das Feld leer, um den Ordner der Datei zu lesen."
+    }
+  }
+}

@@ -170,7 +170,7 @@ mod guest {
         /// The form's defaults are the person's last accepted options. A file-aware update
         /// needs nothing from the file itself, and a settings read that fails leaves the
         /// manifest's defaults rather than keeping the dialog from opening.
-        fn update_fields(entry: String, _context: String) -> Result<String, PluginError> {
+        fn update_fields(entry: String, context: String) -> Result<String, PluginError> {
             if entry != ENTRY {
                 return Err(invalid(
                     "entry",
@@ -178,7 +178,7 @@ mod guest {
                 ));
             }
             let stored = user_storage::get(crate::settings::KEY).ok().flatten();
-            Ok(crate::settings::field_defaults(stored.as_deref()))
+            Ok(crate::settings::field_updates(stored.as_deref(), &context))
         }
     }
     impl exports::craft::plugin::importer::Guest for Importer {
