@@ -52,3 +52,16 @@ There are no Solid Edge test files yet. Tests use synthetic files only; Solid Ed
 from cadmpeg's encoders once the codec exists
 ([#854](https://github.com/dutchman-cad/dutchman/issues/854)). The `.dft` drawing tests build
 their files in code.
+
+## Design-layer rounds and chamfers
+
+When CADIR supplies design-layer blend groups, Dutchman projects constant-radius rounds
+and chamfer dimensions into the shared history mapper. Named edges selected at the feature's
+input are bound only to that feature's unique historical input topology. The existing
+SolidCraft replay must still prove the selected edges before a blend is kept editable;
+final-body edges are never substituted for missing input geometry.
+
+Vertex setbacks are not supported yet and receive a named refusal, keeping the stored
+geometry. Variable rounds require a proven chain direction and are refused without it.
+Missing input topology, parameter-bound dimensions and native selections retain explicit
+refusal reasons. This projection does not add a native Solid Edge decoder.
