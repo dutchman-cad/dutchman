@@ -534,9 +534,9 @@ fn placement(
                     .and_then(unit)
                     .ok_or("its direction is zero")?;
                 if let Some(round) = round_face(feature, definition.get("face"), ctx)? {
-                    if !round.on_radius(position, direction) {
+                    if !round.drills_inward(position, direction) {
                         return Err(
-                            "its placement does not drill along a radius into its entry cylinder"
+                            "a hole referring to a curved face needs a placement on its entry cylinder pointing inward; not supported yet for this placement"
                                 .to_owned(),
                         );
                     }
@@ -823,12 +823,12 @@ impl Round {
             && along <= self.high + ON
     }
 
-    /// Whether a hole from `position` along `direction` starts on the cylinder, on a radius,
-    /// heading for the axis.
-    fn on_radius(&self, position: V3, direction: V3) -> bool {
+    /// A directed placement supplies the entry point and drilling direction exactly.
+    /// Its radial component must enter the material; tangencies have no entry.
+    fn drills_inward(&self, position: V3, direction: V3) -> bool {
         self.on_face(position)
             && unit(self.radial(position).0)
-                .is_some_and(|outward| dot(outward, direction) < -1.0 + 1e-9)
+                .is_some_and(|outward| dot(outward, direction) < -1e-9)
     }
 
     /// Where a hole axis along a radius meets the cylinder, and the way it drills in. An axis

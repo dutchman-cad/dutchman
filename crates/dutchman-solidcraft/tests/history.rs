@@ -4643,23 +4643,40 @@ fn a_radial_hole_on_a_historical_cylinder_starts_where_its_placement_says() {
 }
 
 #[test]
+fn a_directed_oblique_hole_on_a_historical_cylinder_keeps_its_axis() {
+    for direction in [[-3.0, 4.0, 0.0], [-3.0, 0.0, 4.0]] {
+        let hole = mapped_hole(&historical_hole(
+            true,
+            directed([7.0, 5.0, 5.0], direction),
+        ))
+        .unwrap();
+        assert_eq!(hole["position"], json!([7.0, 5.0, 5.0]));
+        let actual = hole["direction"].as_array().unwrap();
+        for (got, source) in actual.iter().zip(direction) {
+            assert!((got.as_f64().unwrap() - source / 5.0).abs() < 1e-12);
+        }
+        assert_eq!(hole["hole"]["type"], "simple");
+    }
+}
+
+#[test]
 fn a_hole_that_is_not_along_a_radius_of_its_historical_cylinder_says_so() {
     for (placement, reason) in [
         (
             directed([7.0, 5.0, 5.0], [0.0, 1.0, 0.0]),
-            "along a radius into its entry cylinder",
+            "pointing inward",
         ),
         (
             directed([7.0, 5.0, 5.0], [1.0, 0.0, 0.0]),
-            "along a radius into its entry cylinder",
+            "pointing inward",
         ),
         (
             directed([8.0, 5.0, 5.0], [-1.0, 0.0, 0.0]),
-            "along a radius into its entry cylinder",
+            "pointing inward",
         ),
         (
             directed([7.0, 5.0, 12.0], [-1.0, 0.0, 0.0]),
-            "along a radius into its entry cylinder",
+            "pointing inward",
         ),
         (
             axis_through([5.0, 5.0, 5.0], [1.0, 0.0, 0.0]),
