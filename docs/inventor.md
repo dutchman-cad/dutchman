@@ -83,7 +83,9 @@ and replay L-shaped and notched examples with the released SolidCraft CLI.
 Perimeter flanges (one flange around several edges of the base), flanges attached to the tips of
 earlier flanges, and unchanged sheet-metal corners map too. A corner whose relief is a tear or an
 open relief is proved by its bend attachment, on single-edge and perimeter flanges alike, so the
-history continues past it.
+history continues past it. The corner relief is written as a notch; it is written as a tear only
+for a corner whose stored relief form is proved to be a tear, since the style default Inventor
+stores for an untouched corner is not a decoded tear.
 
 Through-all holes omit the drill-point angle because no bottom forms, for every entry form and
 every target down to SolidCraft 0.18.2. This preserves the geometry without a loss note. Blind

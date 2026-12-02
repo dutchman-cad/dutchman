@@ -1074,6 +1074,9 @@ pub(super) struct SheetRule {
     /// The source sheet's bend-relief width and gap in mm, where the source gives them.
     pub(super) relief_width: Option<f64>,
     pub(super) gap: Option<f64>,
+    /// Set only for a corner whose stored relief form is proved to be a tear. An untouched
+    /// Inventor corner stores the style default, which is not a decoded tear, so it stays a notch.
+    pub(super) tear_corner: bool,
     pub(super) name: String,
 }
 
@@ -1087,12 +1090,14 @@ impl SheetRule {
             self.k_factor,
             self.relief_width,
             self.gap,
+            self.tear_corner,
         )
     }
 }
 
 /// A SolidCraft sheet rule of `thickness` mm, named after it, with SolidCraft's own defaults
-/// for everything else but the bend radius, K-factor, relief width and gap, where given.
+/// for everything else but the bend radius, K-factor, relief width and gap, where given. The
+/// corner relief is a notch unless `tear_corner` says the source corner is proved to be a tear.
 pub(super) fn rule(
     name: &str,
     thickness: f64,
@@ -1100,6 +1105,7 @@ pub(super) fn rule(
     k_factor: Option<f64>,
     relief_width: Option<f64>,
     gap: Option<f64>,
+    tear_corner: bool,
 ) -> Value {
     json!({
         "name": name,
@@ -1109,7 +1115,7 @@ pub(super) fn rule(
         "relief_width": relief_width.map_or_else(|| "Thickness".to_owned(), |w| format!("{w} mm")),
         "relief_depth": "Thickness * 0.5",
         "corner_relief": "Thickness * 4.0",
-        "corner_relief_shape": "tear",
+        "corner_relief_shape": if tear_corner { "tear" } else { "notch" },
         "hem_gap": "0.01 mm",
         "gap": gap.map_or_else(|| "Thickness".to_owned(), |g| format!("{g} mm")),
     })
@@ -1306,6 +1312,15 @@ mod tests {
         assert_eq!(base["name"], "Sheet 2 mm");
         assert_eq!(base["bend_radius"], "Thickness");
         assert_eq!(base["k_factor"], "0.44");
+        assert_eq!(base["corner_relief_shape"], "notch");
+    }
+
+    #[test]
+    fn only_a_proved_tear_corner_writes_tear() {
+        let notch = rule("r", 2.0, None, None, None, None, false);
+        assert_eq!(notch["corner_relief_shape"], "notch");
+        let tear = rule("r", 2.0, None, None, None, None, true);
+        assert_eq!(tear["corner_relief_shape"], "tear");
     }
 
     #[test]

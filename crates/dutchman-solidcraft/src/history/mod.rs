@@ -1111,6 +1111,7 @@ impl<'a> Context<'a> {
             k_factor,
             relief_width,
             gap,
+            tear_corner: false,
             name: name.clone(),
         });
         name
