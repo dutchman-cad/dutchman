@@ -1473,7 +1473,7 @@ fn a_build_without_freecad_says_where_freecad_files_convert() {
     assert_eq!(
         report["error"]["message"],
         "this build leaves FreeCAD files out (built without the `freecad` feature); \
-         Dutchman's release builds convert them: https://github.com/dutchman-cad/dutchman/releases"
+         Dutchman's release builds convert them: https://dutchmancad.xyz/download"
     );
     assert_eq!(report["error"]["upstream"], serde_json::Value::Null);
     assert!(!output.exists());
