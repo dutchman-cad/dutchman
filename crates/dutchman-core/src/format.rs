@@ -118,7 +118,7 @@ impl Format {
             Self::ModuleBoard => (
                 "module_board",
                 "PcbDoc",
-                "Circuit board (.PcbDoc, .PrjPcb, .kicad_pcb)",
+                "Circuit board (.PcbDoc, .PrjPcb, .kicad_pcb, .circuit.json, .tsx)",
                 "Circuit board",
             ),
             Self::UnclassifiedPart => (
@@ -407,7 +407,7 @@ mod drawing_words_tests {
     fn board_display_name_lists_altium_and_kicad_files() {
         assert_eq!(
             Format::ModuleBoard.name(),
-            "Circuit board (.PcbDoc, .PrjPcb, .kicad_pcb)"
+            "Circuit board (.PcbDoc, .PrjPcb, .kicad_pcb, .circuit.json, .tsx)"
         );
     }
 
