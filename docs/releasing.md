@@ -298,12 +298,13 @@ to match bit for bit first.
 
 ## Stable and nightly
 
-The post-0.4.0 pin candidate pins `raykholo/cadmpeg` at `aa695f0b9087a9a1900aec74b3c64e87242eac3e`
-at tag `dutchman-pin-2026-11-29d`: cadmpeg main `eb433d5686` plus Fusion-history
-PRs #2034, #1458, #2063, #2171, #2144, #2160, #2200, #2172, #2450,
-#2206 (thread units and faces), #2516, #2296, #2545 and #1731 (native Fusion CAM arenas), plus a stack fix.
-The #2144 settlement fix is `88d3e9c3c4`; #2206 includes `1ae1fc94f4`. Move back to cadmpeg
-main as those PRs merge. This tagged fork stack is an exception to the stable-release policy below.
+Dutchman pins `raykholo/cadmpeg` at `8460f16016eca15e524fab9f6298dafe6d264fbb`, tag
+`dutchman-pin-2026-12-02k2`: the `dutchman-pin-2026-11-30j` stack plus Fusion fixes (#2741, #2743,
+#2753, #2734, #2739, #2598, #2063 and member-file fixes), Onshape codec fixes (#2608, #2777, #2778,
+#2779) and Inventor older-part features (#2756). cadmpeg main has since removed the history-body,
+spreadsheet and drawing-kind APIs Dutchman reads, so this pin stays on the 0.4.x API line until
+Dutchman moves to the new API (#1271). Move back to cadmpeg main then. This tagged fork stack is an
+exception to the stable-release policy below.
 
 A stable release depends on cadmpeg at one commit of its `main` branch, taken from cadmpeg's
 own repository (`https://github.com/cadmpeg/cadmpeg`) and pinned as the same `rev` for every
