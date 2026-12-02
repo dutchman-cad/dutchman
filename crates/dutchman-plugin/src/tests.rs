@@ -794,7 +794,9 @@ fn solid_edge_imports_reach_the_source_reader() {
             &|path, limit| {
                 assert_eq!(path, Path::new(&name));
                 assert_eq!(limit, dutchman_core::MAX_INPUT_BYTES);
-                Err(dutchman_core::Error::Decode("Synthetic host read refusal".into()))
+                Err(dutchman_core::Error::Decode(
+                    "Synthetic host read refusal".into(),
+                ))
             },
             &|_, _| None,
             None,
