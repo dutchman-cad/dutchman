@@ -288,6 +288,13 @@ with an Info note `drawing.view.written_as_base` saying why, when:
 
 A rotated group view is projected without its rotation, with `drawing.view.rotation_dropped`.
 
+Dimensions and other annotations are still omitted from SolidCraft drawings. Each omitted
+object now has its own loss entry: dimensions distinguish missing semantic records, missing
+model references, ambiguous records, and references whose mapping to saved SolidCraft geometry
+names is not supported yet. A measurement or paper anchor alone is insufficient for an
+associative dimension. Notes, balloons, manufacturing symbols, images and leaders identify
+the unsupported content separately. The model and existing sheet/view output are unchanged.
+
 ## TechDraw to DXF
 
 ```

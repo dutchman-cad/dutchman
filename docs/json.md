@@ -1421,6 +1421,13 @@ Reason codes: `drawing.format.not_decoded`, `drawing.format.content_mismatch`,
 own, not projected from its group's front view). A `message` is one
 line with no path and no sheet or view name; names go in `item`.
 
+For FreeCAD TechDraw to SolidCraft, `drawing.dimension.unsupported` and
+`drawing.annotation.unsupported` losses identify each omitted source object in `item`,
+rather than combining all dimensions or annotations into a count-only loss. Dimension messages
+distinguish missing or ambiguous semantic records, absent model references, and source
+references whose SolidCraft geometry-name mapping is not supported yet. Counts retain their
+existing meaning; no associative dimensions are reported as written.
+
 `views.by_kind.other` and `model.source` are present for every report; for the formats
 that are not decoded, every count is 0 and `model.source` is `null`. `views.read` counts
 what the file holds, so a projection group that only places its child views is not a
