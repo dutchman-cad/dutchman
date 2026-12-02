@@ -2866,39 +2866,69 @@ impl App {
         } else {
             egui::include_image!("../assets/dutchman-mark.svg")
         };
-        ui.add(egui::Image::new(mark).fit_to_exact_size(egui::vec2(40.0, 40.0)));
-        ui.add_space(theme::SPACE_2);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.with_layout(Layout::left_to_right(Align::Max), |ui| {
-                ui.spacing_mut().item_spacing.x = theme::SPACE_2;
-                let title_style = if compact {
-                    egui::TextStyle::Heading
-                } else {
-                    theme::title()
-                };
-                let lift = theme::baseline_lift(ui, &title_style, &egui::TextStyle::Small);
-                ui.label(RichText::new(crate::APP_NAME).text_style(title_style));
-                // Both texts end at the row's bottom edge; the smaller one has a different
-                // descent, so lift it until the two baselines are the same line.
-                let version = crate::version_label();
-                let font = egui::TextStyle::Small.resolve(ui.style());
-                let size = ui
-                    .fonts_mut(|fonts| fonts.layout_no_wrap(version.clone(), font, p.tide).size())
-                    + egui::vec2(1.0, lift);
-                ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
-                    ui.label(RichText::new(version).small().color(p.tide));
+        let title_style = if compact {
+            egui::TextStyle::Heading
+        } else {
+            theme::title()
+        };
+        let title_font = title_style.resolve(ui.style());
+        let title_size = ui
+            .fonts_mut(|fonts| fonts.layout_no_wrap(crate::APP_NAME.into(), title_font, p.ink))
+            .size();
+        let version = crate::version_label();
+        let version_font = egui::TextStyle::Small.resolve(ui.style());
+        let version_size = ui
+            .fonts_mut(|fonts| fonts.layout_no_wrap(version.clone(), version_font, p.tide))
+            .size();
+        let lift = theme::baseline_lift(ui, &title_style, &egui::TextStyle::Small);
+        // The mark shares its vertical centre with the title's line, not with the whole brand
+        // column: a centred or bottom-aligned column lets the wide header's subtitle pull the
+        // title off the mark's line. Both columns start at the row's top; the text drops by what
+        // centres its first line inside the mark's 40 points.
+        let drop = 20.0 - title_size.y / 2.0;
+        ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
+            ui.vertical(|ui| {
+                if drop < 0.0 {
+                    ui.add_space(-drop);
+                }
+                let mark = ui.add(egui::Image::new(mark).fit_to_exact_size(egui::vec2(40.0, 40.0)));
+                mark.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Image, true, "Dutchman mark")
                 });
             });
-            if !compact {
-                #[allow(unused_mut)]
-                let mut subtitle = crate::SUBTITLE.to_owned();
-                #[cfg(feature = "test-support")]
-                if let Some(text) = crate::SUBTITLE_FOR_TEST.lock().ok().and_then(|t| t.clone()) {
-                    subtitle = text;
+            ui.add_space(theme::SPACE_2);
+            ui.vertical(|ui| {
+                if drop > 0.0 {
+                    ui.add_space(drop);
                 }
-                ui.label(RichText::new(subtitle).small().color(p.tide));
-            }
+                ui.spacing_mut().item_spacing.y = 0.0;
+                // A row no taller than the title's line, so its bottom edge is that line's: the
+                // smaller text can then sit on the title's baseline without riding the row out.
+                let row = egui::vec2(
+                    title_size.x + theme::SPACE_2 + version_size.x + 2.0,
+                    title_size.y,
+                );
+                ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Max), |ui| {
+                    ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+                    ui.label(RichText::new(crate::APP_NAME).text_style(title_style));
+                    // Both texts end at the row's bottom edge; the smaller one has a different
+                    // descent, so lift it until the two baselines are the same line.
+                    let size = version_size + egui::vec2(1.0, lift);
+                    ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+                        ui.label(RichText::new(version).small().color(p.tide));
+                    });
+                });
+                if !compact {
+                    #[allow(unused_mut)]
+                    let mut subtitle = crate::SUBTITLE.to_owned();
+                    #[cfg(feature = "test-support")]
+                    if let Some(text) = crate::SUBTITLE_FOR_TEST.lock().ok().and_then(|t| t.clone())
+                    {
+                        subtitle = text;
+                    }
+                    ui.label(RichText::new(subtitle).small().color(p.tide));
+                }
+            });
         });
     }
 
@@ -4114,13 +4144,25 @@ impl App {
                         for entry in listed {
                             let (word, colour) = match &entry.status {
                                 Standing::Onshape => (dutchman::sync::ONSHAPE_STATUS, p.tide),
-                                Standing::Changed => ("Source changed", p.lantern_text),
+                                Standing::Changed => (
+                                    match &entry.input_change {
+                                        Some(change) if change.missing => "Input file missing",
+                                        Some(_) => "Input file changed",
+                                        None => "Source changed",
+                                    },
+                                    p.lantern_text,
+                                ),
                                 Standing::Missing => ("Source missing", p.danger),
                                 _ => ("Cannot check", p.danger),
                             };
                             let hover = match &entry.status {
                                 Standing::Unreadable(why) => why.clone(),
-                                _ => display(&entry.source),
+                                _ => match &entry.input_change {
+                                    Some(change) => {
+                                        format!("{change} ({})", display(&entry.source))
+                                    }
+                                    None => display(&entry.source),
+                                },
                             };
                             egui::Sides::new().shrink_left().truncate().show(
                                 ui,

@@ -273,6 +273,7 @@ panel. **Advanced > SolidCraft version…** opens the same panel. Narrow windows
 the version or **not found**, shorten **Update**, and put theme choices in a menu.
 When space is limited, header controls sit on a second row below the title and version,
 so Settings, the SolidCraft status, themes, problem reports, and updates stay reachable.
+The logo stays level with the title at every window width.
 Settings, the SolidCraft status, **Update**, **Donate** and **Discord** share one button
 shape and height, and the theme choices and **Report a problem** sit on the same line.
 The header has **Donate** (opens the donate page at dutchmancad.xyz) and **Discord** (opens

@@ -26,7 +26,7 @@ The **Designs** input row shows only the plain reader status.
 | STEP | `.step`, `.stp` | Reads geometry | L8 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Onshape bundle | `.onshape-bundle` | Reads geometry | – | One offline Part Studio; geometry and editable history where features map |
 | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
-| Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the electronics module (`dutchman-electronics`, included in every Dutchman download; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later) |
+| Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the electronics module (`dutchman-electronics`, included in every Dutchman download; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards) |
 | Unidentified part (Creo or NX) | `.prt` | Recognized, not read yet | – | Not yet |
 | Inventor drawing | `.idw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
 | SolidWorks drawing | `.slddrw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
@@ -34,6 +34,9 @@ The **Designs** input row shows only the plain reader status.
 | DWG drawing | `.dwg` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
 | DXF drawing | `.dxf` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
 | Solid Edge drawing | `.dft` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+| Solid Edge part | `.par` | Reads geometry | L2 | Geometry; the feature history isn't read yet, so no history is written |
+| Solid Edge sheet-metal part | `.psm` | Reads geometry | L2 | Geometry; the feature history isn't read yet, so no history is written |
+| Solid Edge assembly | `.asm` | Reads geometry | L2 | The bodies the file holds; component placements aren't read yet, so none are written |
 
 FreeCAD TechDraw pages are written into the converted SolidCraft design as a drawing (sheets and views), and also convert to DXF (`--to dxf`): page curves, dimension labels, annotations, and templates, with unsupported content reported as Dropped.
 
@@ -59,6 +62,12 @@ Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro
   and KiCad 9 and 10 boards (`.kicad_pcb`, file version 20241229 or later). For older KiCad
   boards, open them in KiCad 9 or 10 and save. Settings can update the module into your
   per-user modules folder. See [Modules](modules.md#how-dutchman-finds-and-runs-a-module).
+- tscircuit boards are circuit boards too: a `.circuit.json` (or the `circuit.json` that
+  `tsci build` saves under `dist/`) or a `.tsx` board file. A plain `.json` file is a board only
+  when the module says so from its contents; every other `.json` is left alone. A `.tsx` file
+  uses its project's saved build, or runs the tscircuit CLI (`tsci`) to export one, which needs
+  the CLI installed and may take up to five minutes. Without the CLI, export a `.circuit.json`
+  yourself. See [Modules](modules.md#tscircuit-boards).
 - A recognized format whose geometry has no solids or surfaces SolidCraft can import says so.
 
 ## Drawings
@@ -82,6 +91,17 @@ only its suffix.
 A drawing that cannot be read yet is reported as a failed conversion with the section's
 `status: "not_decoded"`; the report says what was identified so the reader can be built
 from it. The plugin converts models only and does not list drawings.
+
+## Solid Edge
+
+`.par` (part), `.psm` (sheet-metal part) and `.asm` (assembly) are Solid Edge compound
+documents. Dutchman reads them through cadmpeg's Solid Edge codec, which checks the file's
+contents and not only its suffix; a Solid Edge document under another program's suffix, or
+the reverse, is refused with a message saying so. The bodies the document stores arrive as
+geometry and convert the way any other format's bodies do. Solid Edge feature history is not
+read yet, so no sketches, features or parameters are written, and the report says so. An
+assembly holds its parts in their own files and its component placements are not read yet:
+convert the part files, or expect the report to say that no placements were written.
 
 ## Onshape bundles
 

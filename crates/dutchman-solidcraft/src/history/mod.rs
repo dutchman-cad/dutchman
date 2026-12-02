@@ -1058,6 +1058,22 @@ impl<'a> Context<'a> {
         self.sheet_rule_of(thickness, None, None)
     }
 
+    /// A source parameter of `name` as a length in mm, when the source gives it one.
+    fn source_length(&self, name: &str) -> Option<f64> {
+        let model = self.source?;
+        for parameter in &model.ir.model.parameters {
+            if parameter.name == name {
+                return match parameter.value.as_ref() {
+                    Some(cadmpeg_ir::features::parameters::ParameterValue::Length(length)) => {
+                        Some(length.get())
+                    }
+                    _ => None,
+                };
+            }
+        }
+        None
+    }
+
     /// The name of the sheet rule of `thickness` mm with the given bend radius and K-factor
     /// (SolidCraft's defaults where `None`), made the first time it is asked for.
     fn sheet_rule_of(
@@ -1071,10 +1087,14 @@ impl<'a> Context<'a> {
             (Some(a), Some(b)) => (a - b).abs() < 1e-9,
             _ => false,
         };
+        let relief_width = self.source_length("BendReliefWidth");
+        let gap = self.source_length("GapSize");
         if let Some(known) = self.sheet_rules.iter().find(|known| {
             (known.thickness - thickness).abs() < 1e-9
                 && same(known.radius, radius)
                 && same(known.k_factor, k_factor)
+                && same(known.relief_width, relief_width)
+                && same(known.gap, gap)
         }) {
             return known.name.clone();
         }
@@ -1089,6 +1109,9 @@ impl<'a> Context<'a> {
             thickness,
             radius,
             k_factor,
+            relief_width,
+            gap,
+            tear_corner: false,
             name: name.clone(),
         });
         name
@@ -1904,17 +1927,28 @@ fn map_into(
             }
         }
         let measured = ctx.measured.take();
+        // The stored state is the one after the whole source feature, so only the last
+        // feature emitted for it carries it; helpers that precede it (an import of a body
+        // the feature then splits) are not checkpoints.
+        let last_emitted = history
+            .features
+            .iter()
+            .skip(before)
+            .rev()
+            .find_map(|emitted| emitted.get("id").and_then(Value::as_u64));
         for emitted in history.features.iter().skip(before) {
             if let Some(id) = emitted.get("id").and_then(Value::as_u64) {
                 if let Some(kind) = measured {
                     history.measured.insert(id, kind);
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
-                if let Some(centers) = out
-                    .last()
-                    .and_then(|outcome| compared_state(outcome, feature))
-                {
-                    history.stored_bodies.insert(id, centers);
+                if Some(id) == last_emitted {
+                    if let Some(centers) = out
+                        .last()
+                        .and_then(|outcome| compared_state(outcome, feature))
+                    {
+                        history.stored_bodies.insert(id, centers);
+                    }
                 }
                 if !imported_body && whole_of_several(feature, &ctx) {
                     history.unconfirmed.insert(id);
@@ -2536,6 +2570,18 @@ pub(crate) fn prove_blends(
                             fields.insert(key.to_owned(), value.clone());
                         }
                     }
+                    // A one-sided partial revolve was signed for the assumed side.
+                    if let Some(fields) = history
+                        .features
+                        .get_mut(pending.feature.saturating_add(inserted))
+                        .and_then(Value::as_object_mut)
+                        .filter(|fields| fields.contains_key(revolve::FACE_SIDE))
+                    {
+                        if let Some(angle) = fields.get("angle").and_then(Value::as_str) {
+                            let flipped = revolve::negated(angle);
+                            fields.insert("angle".to_owned(), json!(flipped));
+                        }
+                    }
                     if index.saturating_add(1) < blends.len() {
                         // The extrude now runs the other way, so later proofs need a replay
                         // of the history as it will be written, not the one before the flip.
@@ -2589,6 +2635,9 @@ pub(crate) fn prove_blends(
             }
         }
         let at = pending.feature.saturating_add(inserted);
+        if let Some(fields) = history.features.get_mut(at).and_then(Value::as_object_mut) {
+            fields.remove(revolve::FACE_SIDE);
+        }
         let shape_result = history
             .features
             .get_mut(at)
@@ -2966,6 +3015,15 @@ fn map_feature(
         Some("base_feature") if base::holds_none(definition) => Ok(Mapped::Nothing),
         Some("base_feature") => base::map(feature, definition, ctx).map(Mapped::Feature),
         Some("insert_bodies") => base::insert(feature, definition, ctx).map(Mapped::Feature),
+        // A flat-pattern record describes the flattened sheet; it changes no solid.
+        Some("native")
+            if matches!(
+                definition.get("kind").and_then(Value::as_str),
+                Some("FlatPattern" | "FlatPatternDefinition")
+            ) =>
+        {
+            Ok(Mapped::Nothing)
+        }
         _ => Err(format!("{} is not mapped yet", kind(feature))),
     }
 }

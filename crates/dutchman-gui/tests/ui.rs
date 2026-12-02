@@ -550,6 +550,26 @@ fn the_version_sits_on_the_titles_baseline_in_one_line() {
     }
 }
 
+/// The brand mark sits on the title's line at every header width, so the wide header's subtitle
+/// never pulls the title away from the mark.
+#[test]
+fn the_mark_shares_the_titles_line_at_every_width() {
+    for width in [520.0, 760.0, 1180.0, 1280.0, 1400.0] {
+        for theme in [ThemePreference::Light, ThemePreference::Dark] {
+            let h = header_harness(width, theme, false);
+            let mark = h.get_by_label("Dutchman mark").rect();
+            let title = h.get_by_label("Dutchman Convert").rect();
+            let off = mark.center().y - title.center().y;
+            assert!(
+                off.abs() <= 2.0,
+                "{width} {theme:?}: mark centre {} is {off:.1} off the title line centre {}",
+                mark.center().y,
+                title.center().y,
+            );
+        }
+    }
+}
+
 /// The main window's header at 1280x800: the version on the title's line, Day and Night. (The
 /// app has no German text, so there is no German variant.)
 #[cfg(feature = "test-support")]
