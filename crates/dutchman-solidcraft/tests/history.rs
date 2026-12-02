@@ -19837,6 +19837,10 @@ fn through_all_cuts_require_a_body_before_the_cut_in_ordinal_order() {
                 "{}",
                 history_line(&report)
             );
+            assert!(report.losses().iter().any(|loss| {
+                loss.code.as_deref() == Some("history/through-all-body-unresolved")
+                    && loss.detail.contains("earlier body")
+            }));
         }
     }
 }
