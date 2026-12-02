@@ -531,11 +531,10 @@ fn decode_unguarded(
         planning.check_features(ir.model.features.len().max(ir.design.features.len()))?;
     }
 
-    if let Some(error) =
-        mesh_only_error(format, &ir, decode_report.geometry_transferred()).filter(|_| !drawings)
-    {
-        return Err(error);
-    }
+    // A design of decoded mesh bodies alone is read: writers that keep meshes (SolidCraft)
+    // write them, the others refuse it with `mesh_only_refusal`.
+    let meshes_only = !drawings
+        && mesh_only_error(format, &ir, decode_report.geometry_transferred()).is_some();
     if let Some(error) =
         undecoded_mesh_only_error(format, &ir, &decode_report.losses).filter(|_| !drawings)
     {
@@ -543,6 +542,7 @@ fn decode_unguarded(
     }
     // Assemblies may carry only placements; their geometry lives in linked designs.
     if !drawings
+        && !meshes_only
         && !decode_report.geometry_transferred()
         && !format.is_assembly()
         && !has_assembly_content(&ir, &decode_report.losses)
@@ -618,6 +618,12 @@ fn decode_unguarded(
     }
     checked?;
     Ok(model)
+}
+
+/// The refusal of a writer that cannot keep mesh bodies, for a design whose only bodies are
+/// decoded meshes; `None` for any other design.
+pub fn mesh_only_refusal(ir: &cadmpeg_ir::CadIr) -> Option<Error> {
+    mesh_only_error(Format::FusionArchive, ir, false)
 }
 
 /// Count mesh bodies from decoded tessellations and typed mesh selections with known members.
