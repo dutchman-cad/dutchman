@@ -1339,6 +1339,11 @@ usual refusal. The Degraded loss `history/body-fallback-imported` explains the
 absent input. Recover the original external design to recover the editable recipe.
 Cuts and joins cannot use this fallback.
 
+A loft section reported as a native profile with no resolved boundary or point
+cannot supply an editable section. Keep the reported loss; do not infer a face or
+point from the final body or interpret its native identifier. Resolved terminal
+points and historical planar face boundaries have exact sketch representations.
+
 Each history row in `dutchman.convert/1` and `dutchman.inspect/1` now includes
 `output_ids` and `output_match`, linking it to features in the saved design. A split
 can have several ids; dropped or merged rows have none. Inspection returns empty ids

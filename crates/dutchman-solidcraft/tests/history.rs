@@ -24957,3 +24957,27 @@ fn whole_sketch_sheet_extrudes_keep_open_curves() {
     assert_eq!(surface["curves"].as_array().unwrap().len(), 1);
     assert!(surface.get("profiles").is_none());
 }
+
+#[test]
+fn native_loft_profiles_name_the_missing_section_geometry() {
+    let model = loft_history(10.0, |definition| {
+        definition["sections"][1] = json!({"kind": "native", "value": "synthetic:opaque-profile"});
+    });
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("cadmpeg has not supplied a resolved boundary or point"),
+        "{report:?}"
+    );
+    assert_eq!(
+        report.outcome().unwrap().features[2].status,
+        dutchman_core::FeatureStatus::Blocked
+    );
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|feature| feature["type"] != "loft"));
+}
