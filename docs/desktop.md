@@ -155,6 +155,9 @@ in this order:
    installer recorded in the registry; on macOS `SolidCraft*.app` in `/Applications` and
    `~/Applications`.
 
+Setting `DUTCHMAN_SOLIDCRAFT_SEARCH=none` turns off steps 2 and 3: only `SOLIDCRAFT_CLI` is used.
+Scripts and tests use it to behave the same on every machine, whatever SolidCraft is installed.
+
 A file you chose with **Choose solidcraft-cli…** in the SolidCraft version window is used
 instead, until you press **Find automatically**; one that no longer answers as SolidCraft is
 ignored. When nothing is found, that window lists the places that were searched. Opening it
