@@ -291,4 +291,3 @@ The plugin opens one Fusion, Inventor, SolidWorks, FreeCAD or downloaded Onshape
 | An assembly whose linked or missing parts must be found or downloaded | Only parts already in the folder you give it | Yes: folders, zips, share links, export from Fusion |
 | A very large assembly or long history | Up to what SolidCraft allows a plugin ([details](docs/solidcraft-plugin.md#the-memory-ceiling)) | Yes |
 | A full failure report file and the problem-report steps | Report text in the message | Yes |
-
