@@ -4691,9 +4691,7 @@ mod tests {
             &mut mapping,
             replay_chain,
             |_, _| {
-                infer::Fit::Differs(
-                    "a body sits 55.000 mm from the original's position".to_owned(),
-                )
+                infer::Fit::Differs("a body sits 55.000 mm from the original's position".to_owned())
             },
             |_, _, _| infer::Fit::Unknown,
         );
