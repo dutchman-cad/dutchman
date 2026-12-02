@@ -3024,6 +3024,23 @@ fn map_feature(
         {
             Ok(Mapped::Nothing)
         }
+        Some("native")
+            if definition
+                .get("kind")
+                .and_then(Value::as_str)
+                .and_then(|name| name.strip_prefix("InventorClass:"))
+                .is_some_and(|class| {
+                    class.len() == 8 && class.bytes().all(|byte| byte.is_ascii_hexdigit())
+                }) =>
+        {
+            let class = definition
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            Err(format!(
+                "{class} is not supported yet: cadmpeg retained its native construction; keep the original geometry and report this record class with the feature ID"
+            ))
+        }
         _ => Err(format!("{} is not mapped yet", kind(feature))),
     }
 }
