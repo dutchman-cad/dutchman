@@ -4144,13 +4144,25 @@ impl App {
                         for entry in listed {
                             let (word, colour) = match &entry.status {
                                 Standing::Onshape => (dutchman::sync::ONSHAPE_STATUS, p.tide),
-                                Standing::Changed => ("Source changed", p.lantern_text),
+                                Standing::Changed => (
+                                    match &entry.input_change {
+                                        Some(change) if change.missing => "Input file missing",
+                                        Some(_) => "Input file changed",
+                                        None => "Source changed",
+                                    },
+                                    p.lantern_text,
+                                ),
                                 Standing::Missing => ("Source missing", p.danger),
                                 _ => ("Cannot check", p.danger),
                             };
                             let hover = match &entry.status {
                                 Standing::Unreadable(why) => why.clone(),
-                                _ => display(&entry.source),
+                                _ => match &entry.input_change {
+                                    Some(change) => {
+                                        format!("{change} ({})", display(&entry.source))
+                                    }
+                                    None => display(&entry.source),
+                                },
                             };
                             egui::Sides::new().shrink_left().truncate().show(
                                 ui,

@@ -20,6 +20,7 @@ pub mod drawings;
 pub mod dxf;
 pub mod features;
 pub mod formats;
+pub mod inputs;
 pub mod investigate;
 pub mod issue;
 pub mod json;
@@ -157,11 +158,19 @@ impl Writer for OutputWriter {
         match self {
             Self::Configured { writer, .. } => writer.write_with_progress(model, out, report, progress),
             Self::SolidCraft(writer) => writer.write_with_progress(model, out, report, progress),
-            Self::FreeCad(writer) => writer.write_with_progress(model, out, report, progress),
+            Self::FreeCad(writer) => {
+                if let Some(refusal) = dutchman_core::mesh_only_refusal(&model.ir) {
+                    return Err(refusal);
+                }
+                writer.write_with_progress(model, out, report, progress)
+            }
             Self::Dxf => Err(Error::Encode("DXF page output uses dutchman convert --to dxf; convert-all and the single-file Writer are not supported yet".into())),
             Self::SolidWorks(writer) => {
                 if !crate::features::solidworks_macro() {
                     return Err(Error::Encode("SolidWorks macro output is not supported yet; convert to SolidCraft or FreeCAD instead".into()));
+                }
+                if let Some(refusal) = dutchman_core::mesh_only_refusal(&model.ir) {
+                    return Err(refusal);
                 }
                 writer.write_with_progress(model, out, report, progress)
             }

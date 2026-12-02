@@ -71,6 +71,27 @@ only changes.
 
 The checks in SolidCraft run as in a normal conversion; pass `--no-verify` to skip them.
 
+## Boards built from more than one file
+
+A tscircuit `.tsx` board is built from more than the file you chose: the module reports the
+other files it read (local imports, `package.json`, `tsconfig.json`, lock files, or in
+follow-build mode the saved `circuit.json`) as `source_inputs`. Dutchman records them in the link
+record, as `source.inputs`: paths relative to the project root (the nearest folder above the
+board with a `package.json`) with their SHA-256, and how many folders above the board that root
+is, so the record still works when the source and output folders move together.
+
+A design with recorded inputs counts as **changed** when the file you chose, or any recorded
+input, has other bytes. An input that is gone counts as changed too, never as unchanged. The app
+and Sync name the file: **Input file changed** or **Input file missing**, with the path on hover;
+`dutchman sync --watch` and Sync convert again the same way, after the usual settle period (an
+edit to an input starts it too). Converting again records the new list. Records without inputs,
+which is every other format, are checked by the chosen file alone.
+
+The check is bounded. At most 2,000 input files and 256 MiB of them are recorded and read; a
+project over either limit records the first files that fit and the record says `incomplete`, so
+edits to the rest are not noticed. The limits apply when reading a record too, so an edited
+record cannot make Sync read more.
+
 ## The Dutchman app (works today)
 
 Choose an output folder that holds converted designs and the app lists, under **Changed since
@@ -80,6 +101,7 @@ last convert**, each design whose source is not what it was:
 | --- | --- |
 | Source changed | The source file has other bytes than when the design was converted. |
 | Source missing | The source file is not where the link record says. |
+| Input file changed / missing | Another file a tscircuit board was built from has other bytes, or is gone. |
 
 Each line gives the design, the program its source comes from, and the word. When every source
 matches, the list says so. The app looks only when the output folder changes, when a run ends,

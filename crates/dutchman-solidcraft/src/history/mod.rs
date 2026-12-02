@@ -1058,6 +1058,22 @@ impl<'a> Context<'a> {
         self.sheet_rule_of(thickness, None, None)
     }
 
+    /// A source parameter of `name` as a length in mm, when the source gives it one.
+    fn source_length(&self, name: &str) -> Option<f64> {
+        let model = self.source?;
+        for parameter in &model.ir.model.parameters {
+            if parameter.name == name {
+                return match parameter.value.as_ref() {
+                    Some(cadmpeg_ir::features::parameters::ParameterValue::Length(length)) => {
+                        Some(length.get())
+                    }
+                    _ => None,
+                };
+            }
+        }
+        None
+    }
+
     /// The name of the sheet rule of `thickness` mm with the given bend radius and K-factor
     /// (SolidCraft's defaults where `None`), made the first time it is asked for.
     fn sheet_rule_of(
@@ -1071,10 +1087,14 @@ impl<'a> Context<'a> {
             (Some(a), Some(b)) => (a - b).abs() < 1e-9,
             _ => false,
         };
+        let relief_width = self.source_length("BendReliefWidth");
+        let gap = self.source_length("GapSize");
         if let Some(known) = self.sheet_rules.iter().find(|known| {
             (known.thickness - thickness).abs() < 1e-9
                 && same(known.radius, radius)
                 && same(known.k_factor, k_factor)
+                && same(known.relief_width, relief_width)
+                && same(known.gap, gap)
         }) {
             return known.name.clone();
         }
@@ -1089,6 +1109,9 @@ impl<'a> Context<'a> {
             thickness,
             radius,
             k_factor,
+            relief_width,
+            gap,
+            tear_corner: false,
             name: name.clone(),
         });
         name
@@ -2966,6 +2989,15 @@ fn map_feature(
         Some("base_feature") if base::holds_none(definition) => Ok(Mapped::Nothing),
         Some("base_feature") => base::map(feature, definition, ctx).map(Mapped::Feature),
         Some("insert_bodies") => base::insert(feature, definition, ctx).map(Mapped::Feature),
+        // A flat-pattern record describes the flattened sheet; it changes no solid.
+        Some("native")
+            if matches!(
+                definition.get("kind").and_then(Value::as_str),
+                Some("FlatPattern" | "FlatPatternDefinition")
+            ) =>
+        {
+            Ok(Mapped::Nothing)
+        }
         _ => Err(format!("{} is not mapped yet", kind(feature))),
     }
 }

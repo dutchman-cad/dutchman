@@ -1113,14 +1113,26 @@ its stage and step visible below the completed count, with the number of other a
 [progress during conversion](command-line.md#progress-during-conversion). MCP final reports
 are unchanged; running names are excluded from anonymous diagnostic logs.
 
-When cadmpeg reports mesh-body members for a Fusion design with no decoded B-rep bodies
-or placed components, Dutchman says "it has mesh bodies (N), which Dutchman
-doesn't convert yet, and no solid bodies could be read" and asks you to convert the meshes to
-solids in Fusion, then save a new copy. The count comes from typed mesh selections; an
-undecoded mesh container or an unresolved source alone cannot supply a count, so the
-existing read error remains.
-Designs with both B-rep and mesh bodies still convert their B-rep bodies and report reader
-losses for meshes it could not decode.
+A Fusion mesh body (an imported STL, OBJ or 3MF, or a scan) is kept as a SolidCraft mesh
+body. Dutchman writes the triangles cadmpeg decodes as one Mesh feature, in millimeters with the
+design's placement already applied, in a component of its own that is stood up like the solids
+(Fusion designs are Y-up), and the report says
+"mesh kept as a mesh body (N triangles)". Equal vertices are welded so a closed mesh stays
+closed, degenerate triangles are dropped, and a mesh body's name and color carry over. Shading
+normals the source stores per corner are kept for SolidCraft 0.40 and newer. SolidCraft's file has
+no hidden state for a mesh body, so one hidden in Fusion is shown and the report says so.
+A design that has only mesh bodies converts to a design of those meshes; there is no history to
+replay, so the check reads "not applicable". A design with both solids and meshes converts its solids
+as before and adds the meshes after they are checked, so the meshes never affect the history check.
+Meshes of parts an assembly places are not written yet. FreeCAD and SolidWorks output cannot keep a mesh
+body: for a design of meshes alone they still say "it has mesh bodies (N), which Dutchman
+doesn't convert yet, and no solid bodies could be read" and ask you to convert the meshes to
+solids in Fusion, then save a new copy. The count comes from typed mesh selections and from
+decoded meshes, also those of a design without a mesh-import feature, such as a mesh-workspace
+design; a mesh counts once.
+An undecoded mesh container or an unresolved source alone cannot supply a count, so the existing read
+error remains. Designs with both B-rep and mesh bodies report reader losses for meshes it could not
+decode.
 
 ## Fetch your own Onshape document
 

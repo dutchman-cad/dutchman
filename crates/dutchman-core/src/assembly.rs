@@ -8389,6 +8389,43 @@ mod tests {
     }
 
     #[test]
+    fn a_member_inside_an_xref_instance_is_written_at_instance_times_inner_local() {
+        // The instance is turned and moved; the member inside it has a local of its own (as
+        // an inner occurrence of the referenced design does). Its world pose is the instance
+        // placement followed by that local, in every nesting depth, never the bare instance.
+        let mut instance = placed(0, "frame", root(), 0.0);
+        instance["native_ref"] = json!("f3d:xref:reference#1-occurrence-0");
+        instance["transform"] = json!(at([100.0, 20.0, 5.0], 0.5));
+        let mut inner = placed(1, "frame", inside(0), 0.0);
+        inner["transform"] = json!(at([-1.063, -1.921, -0.07], 0.0));
+        let mut deeper = placed(2, "block", inside(1), 0.0);
+        deeper["transform"] = json!(at([3.0, 4.0, 0.0], 0.25));
+        let model = nested(false, Some(json!([instance, inner, deeper])));
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        wire["native"]["f3d"]["xref_references"] =
+            json!([{"id": "f3d:xref:reference#1-occurrence-0"}]);
+        let model = Model {
+            ir: crate::test_products::read(&wire),
+            ..model
+        };
+        let (assembly, _) = local_components(&model).unwrap().unwrap();
+        let one = compose(
+            &at([100.0, 20.0, 5.0], 0.5),
+            &at([-1.063, -1.921, -0.07], 0.0),
+        );
+        let two = compose(&one, &at([3.0, 4.0, 0.0], 0.25));
+        assert!(near(
+            &world_at(&assembly, &[0]).unwrap(),
+            &at([100.0, 20.0, 5.0], 0.5)
+        ));
+        let written = world_at(&assembly, &[0, 0]).unwrap();
+        assert!(near(&written, &one), "{written:?} != {one:?}");
+        assert!(!near(&written, &at([100.0, 20.0, 5.0], 0.5)));
+        let written = world_at(&assembly, &[0, 0, 0]).unwrap();
+        assert!(near(&written, &two), "{written:?} != {two:?}");
+    }
+
+    #[test]
     fn a_joint_native_path_uses_the_deepest_projected_container() {
         let located = |own: Vec<usize>| Located {
             path: own.clone(),

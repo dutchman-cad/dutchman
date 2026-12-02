@@ -19,6 +19,7 @@ mod document;
 pub mod drawing;
 mod evaluator;
 mod linked;
+mod mesh;
 mod opening;
 mod openscad;
 mod output_links;
@@ -2057,6 +2058,29 @@ impl Writer for SolidCraftWriter {
             }
             return result;
         }
+        if mesh::only(model, self.resolved_version()) {
+            let bodies = mesh::bodies(model, self.resolved_version());
+            let mut doc = document::parameters_design(model, &[]);
+            mesh::add_to_design(&mut doc, model, &bodies, self.should_stand_up(), report)?;
+            let mut design = container::Container::empty();
+            for body in &bodies {
+                let (name, bytes) = mesh::blob(body);
+                design.add_blob(&name, &bytes)?;
+            }
+            let bytes = design.finish(&doc)?;
+            report.set_outcome(Outcome {
+                mode: Mode::Import,
+                check: Check::NotApplicable(
+                    "the design holds mesh bodies, kept as they are; there is no history to replay"
+                        .to_owned(),
+                ),
+                features: Vec::new(),
+            });
+            let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
+            return out
+                .write_all(&bytes)
+                .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
+        }
         if parameters_only(model) {
             let (params, _) = history::params::map(model, report);
             report.push(
@@ -2378,6 +2402,14 @@ impl Writer for SolidCraftWriter {
         }
         state_tolerances(report, &outcome);
         report.set_outcome(outcome);
+        // Mesh bodies beside the solids go in after the solids are checked: SolidCraft's
+        // replay of the history holds the solids alone.
+        let meshes = mesh::bodies(model, self.resolved_version());
+        let bytes = if meshes.is_empty() {
+            bytes
+        } else {
+            mesh::add_to_container(&bytes, model, &meshes, self.should_stand_up(), report)?
+        };
         let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
         out.write_all(&bytes)
             .map_err(|err| Error::Encode(format!("cannot write the design: {err}")))
@@ -2569,9 +2601,9 @@ mod proof_prefix_tests {
 mod mesh_only_tests {
     use super::*;
 
-    /// A model whose only geometry is a mesh has nothing SolidCraft can take.
+    /// A model whose only geometry is a mesh is written as a design of one mesh body.
     #[test]
-    fn a_mesh_only_model_writes_no_design() {
+    fn a_mesh_only_model_writes_its_mesh_body() {
         use cadmpeg_ir::math::Point3;
         use cadmpeg_ir::tessellation::{Tessellation, TessellationId, TessellationMesh};
         let point = |x: f64, y: f64, z: f64| Point3 { x, y, z };
@@ -2605,9 +2637,22 @@ mod mesh_only_tests {
             openscad: None,
         };
         let mut out = Vec::new();
-        let result = SolidCraftWriter::default().write(&model, &mut out, &mut Report::default());
-        assert!(matches!(result, Err(Error::NoGeometry(_))), "{result:?}");
-        assert!(out.is_empty());
+        let mut report = Report::default();
+        let result = SolidCraftWriter::default().write(&model, &mut out, &mut report);
+        result.unwrap();
+        assert!(!out.is_empty());
+        assert!(report.losses().iter().any(|row| row
+            .to_string()
+            .contains("mesh kept as a mesh body (4 triangles)")));
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(out)).unwrap();
+        let document: serde_json::Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        assert_eq!(document["features"][0]["type"], "mesh_import");
+        let part = document["features"][0]["meshes"][0]["mesh_blob"]
+            .as_str()
+            .unwrap();
+        assert!(part.starts_with("blobs/") && part.ends_with(".mesh"));
+        assert!(archive.by_name(part).is_ok());
     }
 }
 
