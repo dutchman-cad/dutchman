@@ -815,11 +815,11 @@ A failure carries `"ok": false`, `input` and `error`, and exits 1:
 ```
 
 A Fusion mesh body (an imported STL, OBJ or 3MF, or a scan) is kept as a SolidCraft mesh
-body. Dutchman writes the triangles cadmpeg decodes as one Mesh feature, in millimetres with the
+body. Dutchman writes the triangles cadmpeg decodes as one Mesh feature, in millimeters with the
 design's placement already applied, in a component of its own that is stood up like the solids
 (Fusion designs are Y-up), and the report says
 "mesh kept as a mesh body (N triangles)". Equal vertices are welded so a closed mesh stays
-closed, degenerate triangles are dropped, and a mesh body's name and colour carry over. Shading
+closed, degenerate triangles are dropped, and a mesh body's name and color carry over. Shading
 normals the source stores per corner are kept for SolidCraft 0.40 and newer. SolidCraft's file has
 no hidden state for a mesh body, so one hidden in Fusion is shown and the report says so.
 A design that has only mesh bodies converts to a design of those meshes; there is no history to
