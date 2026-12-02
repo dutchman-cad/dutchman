@@ -10158,7 +10158,10 @@ fn edge_flanges_pick_their_own_input_edges_and_keep_dimensions() {
             assert_eq!(flange["angle"], "90 deg");
             assert_eq!(flange["radius"], "2 mm");
             assert_eq!(flange["position"], position);
-            assert_eq!(document["sheet"]["rules"][0]["corner_relief_shape"], "notch");
+            assert_eq!(
+                document["sheet"]["rules"][0]["corner_relief_shape"],
+                "notch"
+            );
             assert_eq!(document["sheet"]["rules"][0]["relief_width"], "Thickness");
         }
     }
