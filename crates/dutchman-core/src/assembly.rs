@@ -2571,8 +2571,15 @@ pub(crate) fn joints_in_timeline_order<'a>(
     }
     let key = |row: &Value| {
         let id = row.get("id").and_then(Value::as_str).unwrap_or("");
-        let (place, member) = match ordinals.get(id) {
-            Some(&ordinal) => (ordinal, 0),
+        let (place, member) = match row
+            .get("ordinal")
+            .and_then(Value::as_u64)
+            .or_else(|| ordinals.get(id).copied())
+        {
+            Some(ordinal) => (
+                ordinal,
+                row.get("member").and_then(Value::as_u64).unwrap_or(0),
+            ),
             None => match group_member(id) {
                 Some((first, member)) => match ordinals.get(first) {
                     Some(&ordinal) => (ordinal, member),
@@ -2847,7 +2854,11 @@ fn joint(
         ));
     }
     if operands.get("kind").and_then(Value::as_str) != Some("pair") {
-        return Err("its operands are not supported yet".to_owned());
+        return Err(operands
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("its operands are not supported yet")
+            .to_owned());
     }
     let operands = operands.get("value").unwrap_or(&Value::Null);
     let kind = operands.get("kind").unwrap_or(&Value::Null);
@@ -3061,15 +3072,39 @@ fn side_path(
                         located.own.len() > below.len() && located.own.starts_with(below)
                     })
                 };
+                // Native design occurrence paths name identities directly;
+                // older neutral selections could instead state local keys.
+                if let Some((exact, _)) = paths
+                    .get_key_value(key)
+                    .filter(|(_, located)| within(located))
+                {
+                    named = exact;
+                    continue;
+                }
+                // A shared prototype's later uses have fresh ids with the
+                // source key at the end; scope the key search to this insertion.
+                let local_key = key.rsplit(['#', ':']).next().unwrap_or(key);
                 let prefixed = prefix.and_then(|prefix| {
-                    let nested = format!("{prefix}{key}");
+                    let nested = format!("{prefix}{local_key}");
                     paths
                         .get_key_value(nested.as_str())
                         .filter(|(_, located)| within(located))
                         .map(|(id, _)| *id)
                 });
                 let mut found = paths.iter().filter(|(nested, located)| {
-                    nested.rsplit(['#', ':']).next() == Some(key) && within(located)
+                    let source_matches = if key == local_key {
+                        nested.rsplit(['#', ':']).next() == Some(local_key)
+                    } else {
+                        // Products gives later copies an unambiguous JSON pair
+                        // containing the full source identity, followed by its key.
+                        nested
+                            .rsplit_once(':')
+                            .and_then(|(pair, _)| {
+                                serde_json::from_str::<(String, usize)>(pair).ok()
+                            })
+                            .is_some_and(|(source, _)| source == key)
+                    };
+                    source_matches && within(located)
                 });
                 let nested = match (found.next(), found.next()) {
                     (Some((nested, _)), None) => Some(*nested),
@@ -3771,14 +3806,8 @@ fn historical_component(
         return Ok(None);
     };
     let output = output.as_str();
-    let mut nests = model.ir.model.history_bodies.iter().filter(|nest| {
-        nest.produced_by.as_ref() == Some(&feature.id)
-            && (nest.topology.body.id.as_str() == output
-                || nest
-                    .state_of
-                    .as_ref()
-                    .is_some_and(|id| id.as_str() == output))
-    });
+    let stored = crate::history_state::produced(&model.ir, feature.id.as_str())?;
+    let mut nests = stored.iter().filter(|nest| nest.body.id.as_str() == output);
     let Some(nest) = nests.next() else {
         return Ok(None);
     };
@@ -3787,7 +3816,7 @@ fn historical_component(
     }
     let mut snapshot = model.clone();
     snapshot.assembly = None;
-    snapshot.ir.geometry = nest.topology.to_topology();
+    snapshot.ir.geometry = nest.topology.clone();
     let mut document = crate::ir_wire::to_value(&snapshot.ir).map_err(|e| e.to_string())?;
     if let Some(model) = document.get_mut("model") {
         products::project(model)?;
@@ -3795,7 +3824,7 @@ fn historical_component(
     only(
         &snapshot,
         &document,
-        &[nest.topology.body.id.as_str()],
+        &[nest.body.id.as_str()],
         HistoryOwner::Definition(definition),
         name,
     )
@@ -5702,10 +5731,11 @@ mod tests {
             .unwrap();
         let own = &holder.parts[holder.own_part.unwrap()];
         assert_eq!(own.ir.geometry.bodies[0].id.as_str(), output);
-        let mut duplicate = model.ir.model.history_bodies[0].clone();
+        let mut duplicate = model.ir.design.evaluations[0].clone();
         duplicate.id =
-            cadmpeg_ir::ids::HistoryBodyId::mint("test:history-body:consumed#ambiguous").unwrap();
-        model.ir.model.history_bodies.push(duplicate);
+            cadmpeg_ir::design::ids::EvaluationId::mint("test:history-body:consumed#ambiguous")
+                .unwrap();
+        model.ir.design.evaluations.push(duplicate);
         assert!(historical_component(&model, owner, "ambiguous".into())
             .unwrap()
             .is_none());
@@ -5735,8 +5765,8 @@ mod tests {
         };
         let carried = |part: &Model| -> Vec<String> {
             part.ir
-                .model
-                .history_bodies
+                .design
+                .evaluations
                 .iter()
                 .map(|nest| nest.id.as_str().to_owned())
                 .collect()
@@ -5912,8 +5942,18 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            assembly.parts[0].ir.model.history_bodies[0].topology,
-            part.ir.model.history_bodies[0].topology
+            assembly.parts[0].ir.design.evaluations[0]
+                .content
+                .as_ref()
+                .unwrap()
+                .delta
+                .records,
+            part.ir.design.evaluations[0]
+                .content
+                .as_ref()
+                .unwrap()
+                .delta
+                .records
         );
         assert_eq!(assembly.parts[0].ir.geometry.bodies.len(), 1);
         assert_eq!(ids(&assembly.parts[0]), ["synthetic:history-body:block#h0"]);
@@ -5937,8 +5977,18 @@ mod tests {
         assert_eq!(ids(&value), ["synthetic:history-body:block#h0"]);
         assert_eq!(ids(&compact), ids(&value));
         assert_eq!(
-            compact.ir.model.history_bodies[0].topology,
-            part.ir.model.history_bodies[0].topology
+            compact.ir.design.evaluations[0]
+                .content
+                .as_ref()
+                .unwrap()
+                .delta
+                .records,
+            part.ir.design.evaluations[0]
+                .content
+                .as_ref()
+                .unwrap()
+                .delta
+                .records
         );
     }
 
@@ -8211,7 +8261,7 @@ mod tests {
             notes.len(),
             1,
             "{notes:?} joints={} {:?}",
-            posed.ir.model.assembly_joints.len(),
+            crate::joint_features::joints(&posed.ir).count(),
             assembly.joints
         );
         // A decoder-bound display pose works without any native current pose,

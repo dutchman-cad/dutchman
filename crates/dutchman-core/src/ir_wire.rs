@@ -1,26 +1,20 @@
 //! A document's full contents as JSON, and back.
 //!
-//! cadmpeg's CADIR wire leaves out the design arenas (`ArenaName::WIRE_OMITTED`: features,
-//! parameters, configurations, sketches and their entities and constraints, spreadsheets,
-//! assembly joints, history bodies, the feature input and result topologies), the
-//! regeneration parent of each feature, and the sketches each product definition owns.
-//! `serde_json::to_value(&ir)` therefore drops a Fusion design's whole feature history, and
-//! `CadIr::from_json` refuses a document that states those arenas. Everything here that works
-//! on a document as JSON (slicing a design into parts, reading rows by pointer, cutting a
-//! reproduction) goes through these two functions instead, which carry the omitted arenas
-//! the way cadmpeg states them: `Model::omitted_arenas_value` out, typed records back in.
+//! CADIR carries the native design arenas directly, but omits the legacy model
+//! feature, parameter, sketch, and input/result topology projections. Dutchman's
+//! slicing and replay still use those projections, so this wire carries them
+//! alongside the native design records, regeneration parents, and definition
+//! sketches. Derived joint and body-state rows serve the existing row index;
+//! native design features and evaluations remain their authoritative records.
 
 use cadmpeg_ir::document::{ArenaName, Model};
 use cadmpeg_ir::features::evaluation::{FeatureInputTopology, FeatureResultTopology};
 use cadmpeg_ir::features::parameters::{DesignConfiguration, DesignParameter};
 use cadmpeg_ir::features::{Feature, FeatureId};
-use cadmpeg_ir::history_body::HistoryBody;
-use cadmpeg_ir::products::AssemblyJoint;
 use cadmpeg_ir::sketches::{
     Sketch, SketchConstraint, SketchEntity, SketchId, SpatialSketch, SpatialSketchConstraint,
     SpatialSketchEntity,
 };
-use cadmpeg_ir::spreadsheets::Spreadsheet;
 use cadmpeg_ir::CadIr;
 use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
@@ -50,7 +44,17 @@ fn state_definition_sketches(ir: &CadIr, rows: &mut [Value]) -> Result<(), serde
 /// `model`, each feature's `regeneration_parent`, and each product definition's `sketches`.
 pub fn to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
     let mut document = serde_json::to_value(ir)?;
-    let omitted = ir.model.omitted_arenas_value()?;
+    let mut omitted = ir.model.omitted_arenas_value()?;
+    if let Some(arenas) = omitted.as_object_mut() {
+        arenas.insert(
+            "history_bodies".to_owned(),
+            serde_json::to_value(crate::history_wire::rows(ir))?,
+        );
+        arenas.insert(
+            "assembly_joints".to_owned(),
+            serde_json::to_value(crate::joint_features::rows(ir)?)?,
+        );
+    }
     let Some(model) = document.get_mut("model").and_then(Value::as_object_mut) else {
         return Ok(document);
     };
@@ -105,6 +109,14 @@ pub fn to_string(ir: &CadIr) -> Result<String, serde_json::Error> {
             stated.push((name, serde_json::value::to_raw_value(&rows)?));
         }
     }
+    stated.push((
+        "assembly_joints".to_owned(),
+        serde_json::value::to_raw_value(&crate::joint_features::rows(ir)?)?,
+    ));
+    stated.push((
+        "history_bodies".to_owned(),
+        serde_json::value::to_raw_value(&crate::history_wire::rows(ir))?,
+    ));
     if let Some(rows) = model.get("product_definitions") {
         let mut definitions: Vec<Value> = serde_json::from_str(rows.get())?;
         state_definition_sketches(ir, &mut definitions)?;
@@ -155,14 +167,16 @@ struct Omitted {
     spatial_sketches: Vec<SpatialSketch>,
     spatial_sketch_entities: Vec<SpatialSketchEntity>,
     spatial_sketch_constraints: Vec<SpatialSketchConstraint>,
-    spreadsheets: Vec<Spreadsheet>,
-    assembly_joints: Vec<AssemblyJoint>,
-    history_bodies: Vec<HistoryBody>,
 }
 
 /// The document `value` states, with the arenas [`to_value`] adds read back as typed records.
 /// A document that holds none of them reads as `CadIr::from_json` reads it.
 pub fn from_value(mut value: Value) -> Result<CadIr, String> {
+    crate::joint_wire::upgrade(&mut value)?;
+    crate::history_wire::upgrade(&mut value)?;
+    if let Some(model) = value.get_mut("model").and_then(Value::as_object_mut) {
+        model.remove("assembly_joints");
+    }
     sort_arenas(&mut value);
     let mut taken = Map::new();
     let mut parents = Vec::new();
@@ -223,9 +237,6 @@ pub fn from_value(mut value: Value) -> Result<CadIr, String> {
     model.spatial_sketches = omitted.spatial_sketches;
     model.spatial_sketch_entities = omitted.spatial_sketch_entities;
     model.spatial_sketch_constraints = omitted.spatial_sketch_constraints;
-    model.spreadsheets = omitted.spreadsheets;
-    model.assembly_joints = omitted.assembly_joints;
-    model.history_bodies = omitted.history_bodies;
     for (child, parent) in parents {
         let (child, parent) = (
             FeatureId::mint(&child).map_err(|error| error.to_string())?,
@@ -259,11 +270,13 @@ fn sort_arenas(value: &mut Value) {
             let Some(rows) = rows.as_array_mut() else {
                 continue;
             };
-            if rows
-                .iter()
-                .all(|row| row.get("id").is_some_and(Value::is_string))
-            {
-                rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+            fn row_id(row: &Value) -> Option<&str> {
+                row.get("id")
+                    .or_else(|| row.pointer("/value/id"))
+                    .and_then(Value::as_str)
+            }
+            if rows.iter().all(|row| row_id(row).is_some()) {
+                rows.sort_by(|a, b| row_id(a).cmp(&row_id(b)));
             }
         }
     }
@@ -296,7 +309,7 @@ mod tests {
     use crate::{Format, Report};
     use std::path::Path;
 
-    /// Every arena the CADIR wire omits, as `(name, rows as JSON)`.
+    /// Every legacy arena the CADIR wire omits, as `(name, rows as JSON)`.
     fn arenas(ir: &CadIr) -> Vec<(&'static str, Value)> {
         let m = &ir.model;
         fn rows<T: serde::Serialize>(value: &T) -> Value {
@@ -323,9 +336,6 @@ mod tests {
                 "spatial_sketch_constraints",
                 rows(&m.spatial_sketch_constraints),
             ),
-            ("spreadsheets", rows(&m.spreadsheets)),
-            ("assembly_joints", rows(&m.assembly_joints)),
-            ("history_bodies", rows(&m.history_bodies)),
         ]
     }
 
@@ -337,7 +347,7 @@ mod tests {
         crate::read(format, &path, &mut Report::default()).unwrap()
     }
 
-    /// The JSON document and back keeps all fourteen omitted arenas, each feature's regeneration
+    /// The JSON document and back keeps the omitted arenas, each feature's regeneration
     /// parent and the sketches of each product definition. The bare CADIR wire keeps none.
     #[test]
     fn a_designs_history_survives_the_json_document() {
@@ -351,6 +361,11 @@ mod tests {
             let ir = &model.ir;
             let again = from_value(to_value(ir).unwrap()).unwrap();
             assert_eq!(arenas(&again), arenas(ir), "{name}");
+            assert_eq!(
+                serde_json::to_value(&again.design).unwrap(),
+                serde_json::to_value(&ir.design).unwrap(),
+                "{name}: native design arenas"
+            );
             for (arena, rows) in arenas(ir) {
                 if rows.as_array().is_some_and(|rows| !rows.is_empty()) {
                     populated.insert(arena);
@@ -401,7 +416,7 @@ mod tests {
         }
     }
 
-    /// Assembly joints, which the wire omits and placements depend on, survive any number of
+    /// Design joint features and their derived solver rows survive any number of
     /// passes through the document.
     #[test]
     fn assembly_joints_survive_repeated_passes() {
@@ -409,15 +424,33 @@ mod tests {
             "object": "root:origin", "subelements": []},
             "frame": crate::placement::IDENTITY, "detached": false});
         let mut ir = cadmpeg_ir::examples::unit_cube().unwrap();
-        ir.model.assembly_joints = serde_json::from_value(serde_json::json!([
+        let mut wire = to_value(&ir).unwrap();
+        wire["model"]["features"] = serde_json::json!([{
+            "id":"f3d:model:feature#joint", "ordinal":u64::MAX,
+            "definition":{"kind":"operation","value":{"kind":"assembly_joint","value":{"joint":"f3d:model:joint#1"}}},
+            "dependencies":[],"source_properties":{},"source_content":[],"outputs":[]
+        }]);
+        wire["model"]["assembly_joints"] = serde_json::json!([
             {"id": "f3d:model:joint#1", "operands": {"kind": "pair", "value":
                 {"kind": {"kind": "fixed"}, "connectors": [root, root]}},
-             "suppressed": false, "drives": []}]))
-        .unwrap();
-        assert_eq!(ir.model.assembly_joints.len(), 1);
+             "suppressed": false, "drives": []}]);
+        ir = from_value(wire).unwrap();
+        assert_eq!(crate::joint_features::joints(&ir).count(), 1);
         let once = from_value(to_value(&ir).unwrap()).unwrap();
         let twice = from_str(&to_string(&once).unwrap()).unwrap();
         assert_eq!(arenas(&once), arenas(&ir));
         assert_eq!(arenas(&twice), arenas(&ir));
+        assert_eq!(
+            to_value(&twice).unwrap()["model"]["assembly_joints"][0]["ordinal"],
+            serde_json::json!(u64::MAX)
+        );
+        assert_eq!(
+            serde_json::to_value(&once.design).unwrap(),
+            serde_json::to_value(&ir.design).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&twice.design).unwrap(),
+            serde_json::to_value(&ir.design).unwrap()
+        );
     }
 }

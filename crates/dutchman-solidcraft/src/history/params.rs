@@ -45,7 +45,7 @@ pub(crate) fn map(
         .collect();
     let cells: BTreeMap<&str, String> = model
         .ir
-        .model
+        .design
         .spreadsheets
         .iter()
         .flat_map(|sheet| sheet.cells())
@@ -1233,10 +1233,18 @@ mod map_tests {
             .enumerate()
             .map(|(i, p)| json!({"address": format!("A{}", i+1), "parameter": p.id}))
             .collect();
-        wire["model"]["spreadsheets"] = json!([{
-            "id": "f3d:model:spreadsheet#1", "feature": "f3d:model:feature#1", "cells": cells,
+        wire["design"]["spreadsheets"] = json!([{
+            "id": "f3d:model:spreadsheet#1", "cells": cells,
             "column_widths": [], "row_heights": [], "merged_ranges": [],
         }]);
+        let features = wire["design"]["features"].as_array_mut().unwrap();
+        features.retain(|feature| feature["id"] != "f3d:model:feature#1");
+        features.push(json!({
+            "id": "f3d:model:feature#1", "name": "Sheet",
+            "definition": {"operation": {
+                "kind": "spreadsheet", "value": "f3d:model:spreadsheet#1",
+            }},
+        }));
         dutchman_core::Model {
             ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
             ..model

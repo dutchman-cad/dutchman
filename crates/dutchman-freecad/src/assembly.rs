@@ -38,7 +38,7 @@ pub(crate) fn finish(
         || assembly.held.len() > MAX_PLACEMENTS
         || model.ir.model.product_definitions.len() > MAX_PLACEMENTS
         || model.ir.model.occurrences.len() > MAX_PLACEMENTS
-        || model.ir.model.assembly_joints.len() > MAX_PLACEMENTS
+        || dutchman_core::joint_features::joints(&model.ir).count() > MAX_PLACEMENTS
     {
         return Err(Error::Encode(
             "assembly size exceeds the macro limit".to_owned(),
@@ -59,7 +59,11 @@ pub(crate) fn finish(
     let mut rows = Vec::new();
     let mut held = assembly.held.clone();
     if import_only {
-        if !assembly.joints.is_empty() || !model.ir.model.assembly_joints.is_empty() {
+        if !assembly.joints.is_empty()
+            || dutchman_core::joint_features::joints(&model.ir)
+                .next()
+                .is_some()
+        {
             report.push(
                 Severity::Info,
                 "joints",

@@ -1,7 +1,8 @@
 //! Exact neutral curves placed in millimetre page space.
 
 use crate::entities::Entity;
-use cadmpeg_ir::drawings::{Drawing, DrawingCurveGeometry};
+use cadmpeg_ir::drawings::DrawingCurveGeometry;
+use dutchman_core::drawing_records::Drawing;
 
 pub(crate) fn curve(
     geometry: &DrawingCurveGeometry,
@@ -11,7 +12,7 @@ pub(crate) fn curve(
     let [x, y] = drawing.position?.get();
     let scale = drawing.scale.map_or(1.0, |s| s.get());
     let angle = drawing.rotation.map_or(0.0, |r| r.get());
-    Some(placed_curve(geometry, [x + ox, y + oy], scale, angle))
+    placed_curve(geometry, [x + ox, y + oy], scale, angle)
 }
 
 pub(crate) fn placed_curve(
@@ -19,14 +20,14 @@ pub(crate) fn placed_curve(
     [x, y]: [f64; 2],
     scale: f64,
     angle: f64,
-) -> Entity {
+) -> Option<Entity> {
     let place = |[u, v]: [f64; 2]| {
         [
             x + scale * (u * angle.cos() - v * angle.sin()),
             y + scale * (u * angle.sin() + v * angle.cos()),
         ]
     };
-    match geometry {
+    Some(match geometry {
         DrawingCurveGeometry::Line { start, end } => Entity::Line {
             start: place(start.get()),
             end: place(end.get()),
@@ -60,6 +61,19 @@ pub(crate) fn placed_curve(
                 end_degrees: b + angle.to_degrees(),
             }
         }
+        DrawingCurveGeometry::Polyline { .. }
+        | DrawingCurveGeometry::Ellipse { .. }
+        | DrawingCurveGeometry::Nurbs { .. } => return None,
+    })
+}
+
+/// New curve arms have no prior DXF mapping; keep the supported set explicit.
+pub(crate) fn unsupported_kind(geometry: &DrawingCurveGeometry) -> Option<&'static str> {
+    match geometry {
+        DrawingCurveGeometry::Polyline { .. } => Some("polyline"),
+        DrawingCurveGeometry::Ellipse { .. } => Some("ellipse"),
+        DrawingCurveGeometry::Nurbs { .. } => Some("NURBS"),
+        _ => None,
     }
 }
 
@@ -67,7 +81,7 @@ pub(crate) fn placed_curve(
 mod tests {
     use super::*;
     use cadmpeg_ir::{
-        drawings::{DrawingId, DrawingKind},
+        drawings::DrawingId,
         scalar::{Angle, PositiveLength, PositiveReal},
         units::FiniteVector,
     };
@@ -81,7 +95,7 @@ mod tests {
         let mut drawing = Drawing::new(
             DrawingId::mint("synthetic:test:drawing#view").unwrap(),
             cadmpeg_ir::ids::Identity::new("synthetic:test:object#view").unwrap(),
-            DrawingKind::View,
+            dutchman_core::drawing_records::DrawingKind::View,
             Some("View".into()),
             Some("native".into()),
         );
@@ -102,12 +116,12 @@ mod tests {
             middle: FiniteVector::new([0.0, -1.0]).unwrap(),
             end: FiniteVector::new([-1.0, 0.0]).unwrap(),
         };
-        let Entity::Arc {
+        let Some(Entity::Arc {
             radius,
             start_degrees,
             end_degrees,
             ..
-        } = placed_curve(&arc, [0.0, 0.0], 2.0, 0.0)
+        }) = placed_curve(&arc, [0.0, 0.0], 2.0, 0.0)
         else {
             panic!("arc expected")
         };

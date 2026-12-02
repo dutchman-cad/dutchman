@@ -6,7 +6,8 @@ mod geometry;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cadmpeg_ir::drawings::{CurveSource, CurveVisibility, Drawing, DrawingKind};
+use cadmpeg_ir::drawings::{CurveSource, CurveVisibility};
+use dutchman_core::drawing_records::{Drawing, DrawingKind};
 use dutchman_core::{Error, Model, Report, Severity, Stage};
 use entities::{Document, Entity};
 
@@ -40,6 +41,9 @@ pub fn safe_name(name: &str) -> String {
 }
 
 fn name(drawing: &Drawing) -> &str {
+    if let Some(name) = &drawing.source_name {
+        return name;
+    }
     drawing
         .object
         .as_str()
@@ -52,12 +56,10 @@ fn name(drawing: &Drawing) -> &str {
 /// Match a complete name to one decoded drawing, never a model sub-element or
 /// an external/instance target. Ambiguous names stay unresolved.
 fn drawing_target<'a>(
-    link: &cadmpeg_ir::ReferenceSelection,
+    link: &dutchman_core::drawing_records::DrawingLink,
     objects: &BTreeMap<&str, Option<&'a str>>,
 ) -> Option<&'a str> {
-    if !matches!(link.target, cadmpeg_ir::ReferenceTarget::Unresolved)
-        || link.native.as_ref()?.codec.as_str() != "fcstd"
-    {
+    if link.native.as_ref()?.codec.as_str() != "fcstd" {
         return None;
     }
     objects.get(link.native_text()?).copied().flatten()
@@ -69,9 +71,13 @@ pub fn pages(
     selected: Option<&str>,
     report: &mut Report,
 ) -> Result<Vec<Page>, Error> {
-    let drawings = &model.ir.model.drawings;
+    let mut records = dutchman_core::drawing_records::read(&model.ir).map_err(Error::Encode)?;
+    let annotation_records =
+        dutchman_core::drawing_annotations::read(&model.ir, &mut records, report)
+            .map_err(Error::Encode)?;
+    let drawings = &records;
     if drawings.len() > 100_000
-        || model.ir.model.semantic_annotations.len() > 100_000
+        || annotation_records.len() > 100_000
         || drawings.iter().map(|d| d.curves.len()).sum::<usize>() > 100_000
         || drawings
             .iter()
@@ -114,10 +120,7 @@ pub fn pages(
             .and_modify(|target| *target = None)
             .or_insert(Some(drawing.id.as_str()));
     }
-    let annotations: BTreeMap<_, _> = model
-        .ir
-        .model
-        .semantic_annotations
+    let annotations: BTreeMap<_, _> = annotation_records
         .iter()
         .map(|a| (a.object.as_str(), a))
         .collect();
@@ -174,7 +177,7 @@ pub fn pages(
             let visible = drawing.visible;
             // A page's or view collection's views are typed drawing ids, in source order.
             for view in drawing.views.iter().rev() {
-                let child_offset = if drawing.kind == DrawingKind::Projection {
+                let child_offset = if drawing.is_group {
                     drawing.position.map_or(offset, |p| {
                         let [x, y] = p.get();
                         let [ox, oy] = offset;
@@ -197,16 +200,15 @@ pub fn pages(
                 if let Some(links) = drawing.relationships.get(role) {
                     for link in links.iter().rev() {
                         if let Some(target) = drawing_target(link, &objects) {
-                            let child_offset =
-                                if drawing.kind == DrawingKind::Projection && role == "Views" {
-                                    drawing.position.map_or(offset, |p| {
-                                        let [x, y] = p.get();
-                                        let [ox, oy] = offset;
-                                        [x + ox, y + oy]
-                                    })
-                                } else {
-                                    offset
-                                };
+                            let child_offset = if drawing.is_group && role == "Views" {
+                                drawing.position.map_or(offset, |p| {
+                                    let [x, y] = p.get();
+                                    let [ox, oy] = offset;
+                                    [x + ox, y + oy]
+                                })
+                            } else {
+                                offset
+                            };
                             queue.push((target, child_offset));
                         } else {
                             notes.push(
@@ -252,10 +254,13 @@ pub fn pages(
                             ));
                         }
                         for curve in &template.curves {
-                            document.entities.push((
-                                "FRAME".into(),
-                                geometry::placed_curve(curve, [0.0, 0.0], 1.0, 0.0),
-                            ));
+                            if let Some(entity) =
+                                geometry::placed_curve(curve, [0.0, 0.0], 1.0, 0.0)
+                            {
+                                document.entities.push(("FRAME".into(), entity));
+                            } else {
+                                notes.push_coded(Severity::Dropped, name(drawing), "dutchman/drawing.curve-not-supported", format!("{} template curves are not supported yet; supported primitives are retained", geometry::unsupported_kind(curve).unwrap_or("unresolved")));
+                            }
                         }
                         for text in &template.texts {
                             // A text with no stored height has no size to write.
@@ -284,16 +289,19 @@ pub fn pages(
                     if drawing.curves.is_empty() {
                         notes.push_at(Stage::Project, Severity::Dropped, name(drawing), "view curves are unavailable in the neutral drawing; no model projection is substituted");
                     }
+                    if !drawing.curves.is_empty() && drawing.scale.is_none() {
+                        notes.push_coded(Severity::Degraded, name(drawing), "dutchman/drawing.scale-unstated", "the effective view scale is unavailable; curves use 1:1 scale; set a fixed scale in the source drawing to retain its paper size");
+                    }
                     for curve in &drawing.curves {
                         if curve.displayed == Some(false) {
                             continue;
                         }
                         let suffix = match curve.source {
-                            CurveSource::ProjectedModelEdge => "",
-                            CurveSource::Cosmetic => "_COSMETIC",
-                            CurveSource::CenterLine => "_CENTER",
+                            None => "",
+                            Some(CurveSource::Cosmetic) => "_COSMETIC",
+                            Some(CurveSource::CenterLine) => "_CENTER",
                         };
-                        let hidden = curve.visibility == CurveVisibility::Hidden;
+                        let hidden = curve.visibility == Some(CurveVisibility::Hidden);
                         let layer = format!(
                             "VIEW_{}_{}{}{}",
                             drawing_order
@@ -308,8 +316,12 @@ pub fn pages(
                         if hidden {
                             document.hidden_layers.insert(layer.clone());
                         }
-                        if curve.source == CurveSource::CenterLine {
+                        if curve.source == Some(CurveSource::CenterLine) {
                             document.center_layers.insert(layer.clone());
+                        }
+                        if let Some(kind) = geometry::unsupported_kind(&curve.geometry) {
+                            notes.push_coded(Severity::Dropped, name(drawing), "dutchman/drawing.curve-not-supported", format!("{kind} drawing curves are not supported yet; supported view curves are retained"));
+                            continue;
                         }
                         if let Some(entity) = geometry::curve(&curve.geometry, drawing, offset) {
                             document.entities.push((layer, entity));
@@ -344,6 +356,30 @@ pub fn pages(
                             let height = annotation.text_style.height.map_or(2.5, |h| h.get());
                             let angle = drawing.rotation.map_or(0.0, |r| r.get());
                             let rotation = angle.to_degrees();
+                            let line_count = annotation
+                                .text
+                                .iter()
+                                .flat_map(|fragment| fragment.split('\n'))
+                                .take(100_001)
+                                .count();
+                            if line_count > 100_000 {
+                                return Err(Error::Encode(
+                                    "drawing exceeds 100,000 text lines".into(),
+                                ));
+                            }
+                            let preceding = u32::try_from(line_count.saturating_sub(1))
+                                .map_err(|_| Error::Encode("drawing has too many lines".into()))?;
+                            let block_shift = annotation.anchor.map_or(0.0, |anchor| match anchor
+                                .vertical
+                            {
+                                cadmpeg_ir::pmi::VerticalAnchor::Middle => {
+                                    f64::from(preceding) * height * 1.4 / 2.0
+                                }
+                                cadmpeg_ir::pmi::VerticalAnchor::Bottom => {
+                                    f64::from(preceding) * height * 1.4
+                                }
+                                _ => 0.0,
+                            });
                             let mut line_index = 0_u32;
                             let mut written_lines = 0_u32;
                             for fragment in &annotation.text {
@@ -362,26 +398,37 @@ pub fn pages(
                                         ));
                                     }
                                     if !line.is_empty() {
-                                        let offset = f64::from(line_index) * height * 1.4;
-                                        document.entities.push((
-                                            "ANNOTATIONS".into(),
-                                            Entity::Text {
-                                                position: [
-                                                    x + offset * angle.sin(),
-                                                    y - offset * angle.cos(),
-                                                ],
+                                        let offset =
+                                            f64::from(line_index) * height * 1.4 - block_shift;
+                                        let position =
+                                            [x + offset * angle.sin(), y - offset * angle.cos()];
+                                        let entity = if let Some(anchor) = annotation.anchor {
+                                            Entity::AnchoredText {
+                                                position,
                                                 height,
                                                 rotation,
                                                 text: line.to_owned(),
-                                            },
-                                        ));
+                                                anchor,
+                                            }
+                                        } else {
+                                            Entity::Text {
+                                                position,
+                                                height,
+                                                rotation,
+                                                text: line.to_owned(),
+                                            }
+                                        };
+                                        if entity.approximate_baseline() {
+                                            notes.push_coded(Severity::Degraded, name(drawing), "dutchman/drawing.mtext-baseline", "long text uses the MTEXT bottom anchor; exact font baseline placement is not supported yet");
+                                        }
+                                        document.entities.push(("ANNOTATIONS".into(), entity));
                                         written_lines = written_lines.saturating_add(1);
                                     }
                                     line_index = line_index.saturating_add(1);
                                 }
                             }
                             notes.push(Severity::Info, name(drawing), format!("kept {written_lines} text entities across {line_index} lines at the page position on ANNOTATIONS"));
-                            notes.push(Severity::Degraded, name(drawing), "text keeps neutral physical height when available, otherwise 2.5 mm, with line spacing at 1.4 times height; font family, alignment and rich styling are not mapped yet");
+                            notes.push(Severity::Degraded, name(drawing), "text keeps neutral physical height when available, otherwise 2.5 mm, with line spacing at 1.4 times height; font family and rich styling are not mapped yet");
                         } else {
                             notes.push(Severity::Dropped, name(drawing), "annotation has no resolved text or page position in SemanticAnnotation / Drawing");
                         }
@@ -399,15 +446,29 @@ pub fn pages(
                         if let Some((label, [x, y])) = dimensions::label(annotation)
                             .zip(dimensions::text_position(drawing, annotation))
                         {
-                            document.entities.push((
-                                "DIMENSIONS".into(),
-                                Entity::Text {
+                            let height = annotation.text_style.height.map_or(2.5, |h| h.get());
+                            let rotation = drawing
+                                .rotation
+                                .map_or(0.0, |angle| angle.get().to_degrees());
+                            let entity = match annotation.anchor {
+                                Some(anchor) => Entity::AnchoredText {
                                     position: [x, y],
-                                    height: annotation.text_style.height.map_or(2.5, |h| h.get()),
-                                    rotation: 0.0,
+                                    height,
+                                    rotation,
+                                    text: label,
+                                    anchor,
+                                },
+                                None => Entity::Text {
+                                    position: [x, y],
+                                    height,
+                                    rotation,
                                     text: label,
                                 },
-                            ));
+                            };
+                            if entity.approximate_baseline() {
+                                notes.push_coded(Severity::Degraded, name(drawing), "dutchman/drawing.mtext-baseline", "long text uses the MTEXT bottom anchor; exact font baseline placement is not supported yet");
+                            }
+                            document.entities.push(("DIMENSIONS".into(), entity));
                             written_dimensions += 1;
                             if dimensions::lines(annotation, Some([x, y]), &mut document.entities) {
                                 lined_dimensions += 1;
@@ -492,7 +553,7 @@ pub fn pages(
             .filter(|d| reached.contains(d.id.as_str()))
             .map(|d| d.object.as_str())
             .collect();
-        for annotation in &model.ir.model.semantic_annotations {
+        for annotation in &annotation_records {
             if !reached_objects.contains(annotation.object.as_str()) {
                 report.push(
                     Severity::Dropped,
@@ -512,7 +573,7 @@ mod reference_tests {
 
     use super::*;
 
-    fn reference(wire: &str) -> cadmpeg_ir::ReferenceSelection {
+    fn reference(wire: &str) -> dutchman_core::drawing_records::DrawingLink {
         cadmpeg_ir::design::read::from_str(wire, &Default::default()).unwrap()
     }
 

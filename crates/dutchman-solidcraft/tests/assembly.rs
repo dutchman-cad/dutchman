@@ -1336,6 +1336,10 @@ fn solidcraft_reads_each_joint_as_built_and_solves_without_moving_anything() {
 /// to A by `kind` about a vertical axis through (20, 0, 0), each connector frame given in its
 /// own part, the second facing the first.
 fn hinged(kind: Value) -> Model {
+    hinged_with_sense(kind, None)
+}
+
+fn hinged_with_sense(kind: Value, sense: Option<&str>) -> Model {
     let mut model = with_components(false);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     // The hinge at (20, 0, 0): 20 mm along A (at the origin), 10 mm back from B (at x = 30).
@@ -1380,6 +1384,11 @@ fn hinged(kind: Value) -> Model {
             side(Some(1), facing(-10.0))
         ),
     ]);
+    if let Some(sense) = sense {
+        wire["model"]["assembly_joints"][1]["operands"]["value"]["frame_sense"] = json!(sense);
+        wire["model"]["assembly_joints"][1]["operands"]["value"]["connectors"][1]["frame"][1][3] =
+            json!(4.0);
+    }
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
@@ -1518,14 +1527,7 @@ fn joint_offsets_keep_the_written_snaps_closed() {
         ),
     ] {
         for sense in ["opposed", "aligned"] {
-            let mut model = hinged(kind.clone());
-            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-            wire["model"]["assembly_joints"][1]["operands"]["value"]["frame_sense"] = json!(sense);
-            // Start off the joint axis so each kind must place the unposed second part.
-            wire["model"]["assembly_joints"][1]["operands"]["value"]["connectors"][1]["frame"][1]
-                [3] = json!(4.0);
-            model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-            model.assembly = dutchman_core::local_assembly(&model).unwrap();
+            let model = hinged_with_sense(kind.clone(), Some(sense));
             let (bytes, _) = written(&model);
             let doc = document(&bytes);
             let joint = &doc["assembly"]["joints"][1];
@@ -1618,6 +1620,11 @@ fn grounded_hinge() -> Model {
         wire["model"]["assembly_joints"][0]["operands"]["value"]["connectors"][1].clone();
     wire["model"]["assembly_joints"][0]["operands"] =
         serde_json::json!({"kind": "grounded", "value": {"connector": connector}});
+    let replaced = wire["model"]["assembly_joints"][0]["_feature"].clone();
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|feature| feature["id"] != replaced);
     for (index, y) in [5.0, 35.0].into_iter().enumerate() {
         wire["model"]["occurrences"][index]["transform"] = serde_json::json!([
             [0.0, -1.0, 0.0, 15.0],

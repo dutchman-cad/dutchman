@@ -121,7 +121,7 @@ fn loss(report: &mut Report, subject: &str, reason: &str, has_step: bool, code: 
 fn part_studio_bodies(model: &mut Model) {
     use cadmpeg_ir::products::Storage;
     let rows = &model.ir.model;
-    if rows.occurrences.len() < 2 || !rows.assembly_joints.is_empty() {
+    if rows.occurrences.len() < 2 || crate::joint_features::joints(&model.ir).next().is_some() {
         return;
     }
     let mut roots = rows.product_definitions.iter().filter(|d| d.is_root());

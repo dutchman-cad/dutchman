@@ -46,6 +46,100 @@ topology_arenas!(
     procedural_curves,
 );
 
+/// Keep the design-only records a selected feature or evaluation needs. Current
+/// states name only geometry in this fragment; stored deltas retain their own
+/// complete records and their base chain.
+fn design_dependencies(
+    source: &Design,
+    keep: &dyn Fn(&str) -> bool,
+) -> std::collections::BTreeSet<String> {
+    use cadmpeg_ir::design::container::Container;
+    use cadmpeg_ir::design::evaluation::StateBase;
+    use cadmpeg_ir::design::feature::FeatureOperation;
+    use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+    let mut required = std::collections::BTreeSet::new();
+    for feature in &source.features {
+        if !keep(feature.id.as_str()) {
+            continue;
+        }
+        if let FeatureOperation::Spreadsheet(sheet) = &feature.definition.operation {
+            required.insert(sheet.as_str().to_owned());
+            if let Some(sheet) = source.spreadsheets.iter().find(|row| row.id == *sheet) {
+                required.extend(
+                    sheet
+                        .cells()
+                        .iter()
+                        .map(|cell| cell.parameter.as_str().to_owned()),
+                );
+            }
+        }
+    }
+    let by_id: std::collections::BTreeMap<_, _> = source
+        .evaluations
+        .iter()
+        .map(|row| (row.id.as_str(), row))
+        .collect();
+    let mut pending: Vec<_> = source
+        .evaluations
+        .iter()
+        .filter(|row| {
+            keep(row.id.as_str())
+                || match &row.of {
+                    Evaluated::State(Position::After(Member::Feature(id)))
+                    | Evaluated::Tool(id) => keep(id.as_str()),
+                    _ => false,
+                }
+        })
+        .map(|row| row.id.as_str())
+        .collect();
+    while let Some(id) = pending.pop() {
+        if !required.insert(id.to_owned()) {
+            continue;
+        }
+        let Some(row) = by_id.get(id) else { continue };
+        required.insert(row.scope.as_str().to_owned());
+        if let Some(configuration) = &row.configuration {
+            required.insert(configuration.as_str().to_owned());
+        }
+        if let Some(content) = &row.content {
+            if let StateBase::Evaluation(base) = &content.base {
+                pending.push(base.as_str());
+            }
+        }
+    }
+    // Containers carry their original order. Other members can remain outside a
+    // component fragment, just as its original document root can.
+    for _ in 0..64 {
+        let before = required.len();
+        for container in &source.containers {
+            let selected = match container {
+                Container::Ordered { members, .. } => members.iter().any(|member| match member {
+                    Member::Feature(id) => keep(id.as_str()),
+                    Member::Container(id) => required.contains(id.as_str()),
+                }),
+                Container::Unordered { members, .. } | Container::Unstated { members, .. } => {
+                    members.iter().any(|member| match member {
+                        Member::Feature(id) => keep(id.as_str()),
+                        Member::Container(id) => required.contains(id.as_str()),
+                    })
+                }
+            };
+            if selected {
+                required.insert(container.id().as_str().to_owned());
+            }
+        }
+        if before == required.len() {
+            break;
+        }
+    }
+    for scope in &source.scopes {
+        if scope.roots.iter().any(|id| required.contains(id.as_str())) {
+            required.insert(scope.definition.as_str().to_owned());
+        }
+    }
+    required
+}
+
 macro_rules! design_arenas {
     ($($field:ident),* $(,)?) => {
         #[cfg(test)]
@@ -55,8 +149,13 @@ macro_rules! design_arenas {
         /// restates, so a slice that keeps a model row keeps its design record. Naming every
         /// arena here keeps the selection explicit.
         pub(crate) fn design(source: &Design, keep: &dyn Fn(&str) -> bool) -> Design {
+            let required = design_dependencies(source, keep);
+            let keep_design = |id: &str| keep(id) || required.contains(id);
             let mut selected = Design::default();
-            $(selected.$field = pick(&source.$field, keep);)*
+            $(selected.$field = pick(&source.$field, &keep_design);)*
+            for scope in &mut selected.scopes {
+                for current in &mut scope.current { current.bodies.retain(|body| keep(body.as_str())); }
+            }
             selected.names = source.names
                     .entries()
                     .iter()
@@ -131,12 +230,9 @@ model_arenas!(
     spatial_sketches,
     spatial_sketch_entities,
     spatial_sketch_constraints,
-    spreadsheets,
     product_definitions,
     occurrences,
-    assembly_joints,
     drawings,
-    semantic_annotations,
     tessellations,
     appearances,
     appearance_bindings,
@@ -152,7 +248,6 @@ model_arenas!(
     solver_settings,
     declared_measures,
     point_clouds,
-    history_bodies,
 );
 
 #[cfg(test)]

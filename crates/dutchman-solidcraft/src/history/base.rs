@@ -47,8 +47,8 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     if found != Some("resolved") {
         // A body stored only earlier in the timeline has no body in the final model for the
         // selection to resolve to; the source still keeps it as this feature's history body.
-        if let Some(nest) = produced(feature, ctx) {
-            return import_produced(feature, nest, ctx);
+        if let Some(nest) = produced(feature, ctx)? {
+            return import_produced(feature, &nest, ctx);
         }
         return Err(super::unsupported_selection("body", found));
     }
@@ -57,8 +57,8 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         .and_then(Value::as_array)
         .map(|ids| ids.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    if let (Some(nest), [body]) = (history_body(feature, &ids, ctx), ids.as_slice()) {
-        return import_history_body(feature, body, nest, ctx);
+    if let (Some(nest), [body]) = (history_body(feature, &ids, ctx)?, ids.as_slice()) {
+        return import_history_body(feature, body, &nest, ctx);
     }
     place(feature, &ids, ctx)
 }
@@ -259,15 +259,14 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
     if ctx.named_bodies.iter().any(|(id, _)| id.as_str() == *body) {
         return Err("its output already has body history".to_owned());
     }
-    if let Some(nest) = history_body(feature, &ids, ctx) {
-        return import_history_body(feature, body, nest, ctx);
+    if let Some(nest) = history_body(feature, &ids, ctx)? {
+        return import_history_body(feature, body, &nest, ctx);
     }
     // Ambiguous history bodies cannot establish which result belongs here.
     if ctx.source.is_some_and(|model| {
-        model.ir.model.history_bodies.iter().any(|nest| {
-            nest.produced_by
-                .as_ref()
-                .is_some_and(|by| Some(by.as_str()) == feature.get("id").and_then(Value::as_str))
+        feature.get("id").and_then(Value::as_str).is_some_and(|id| {
+            dutchman_core::history_state::produced(&model.ir, id)
+                .map_or(true, |bodies| !bodies.is_empty())
         })
     }) || feature.get("ordinal").and_then(Value::as_u64).is_none()
     {
@@ -289,31 +288,32 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
 /// history body the source keeps for it, nested with its own topology. cadmpeg keeps one
 /// only when a later feature changes the body. None for a base feature of several bodies,
 /// or when the source keeps none or more than one.
-fn history_body<'a>(
+fn history_body(
     feature: &Value,
     ids: &[&str],
-    ctx: &Context<'a>,
-) -> Option<&'a cadmpeg_ir::history_body::HistoryBody> {
+    ctx: &Context,
+) -> Result<Option<dutchman_core::history_state::StoredBody>, String> {
     let [_] = ids else {
-        return None;
+        return Ok(None);
     };
     produced(feature, ctx)
 }
 
-fn produced<'a>(
+fn produced(
     feature: &Value,
-    ctx: &Context<'a>,
-) -> Option<&'a cadmpeg_ir::history_body::HistoryBody> {
-    let id = feature.get("id").and_then(Value::as_str)?;
-    let mut nests = ctx.source?.ir.model.history_bodies.iter().filter(|nest| {
-        nest.produced_by
-            .as_ref()
-            .is_some_and(|by| by.as_str() == id)
-    });
-    match (nests.next(), nests.next()) {
-        (Some(nest), None) => Some(nest),
+    ctx: &Context,
+) -> Result<Option<dutchman_core::history_state::StoredBody>, String> {
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let Some(source) = ctx.source else {
+        return Ok(None);
+    };
+    let mut bodies = dutchman_core::history_state::produced(&source.ir, id)?.into_iter();
+    Ok(match (bodies.next(), bodies.next()) {
+        (Some(body), None) => Some(body),
         _ => None,
-    }
+    })
 }
 
 /// Imports a base feature's own body, `nest`, in place of the design's final body `body`.
@@ -323,7 +323,7 @@ fn produced<'a>(
 fn import_history_body(
     feature: &Value,
     body: &str,
-    nest: &cadmpeg_ir::history_body::HistoryBody,
+    nest: &dutchman_core::history_state::StoredBody,
     ctx: &mut Context,
 ) -> Result<Value, String> {
     let id = ctx.id();
@@ -333,14 +333,14 @@ fn import_history_body(
         .unwrap_or_else(|| format!("Base Feature{id}"));
     let model = ctx.source.ok_or("its source geometry is not available")?;
     let part = nested_model(model, nest, &name);
-    let part = dutchman_core::with_bodies(&part, &[nest.topology.body.id.as_str()], name.clone())
+    let part = dutchman_core::with_bodies(&part, &[nest.body.id.as_str()], name.clone())
         .map_err(|why| format!("base feature \"{name}\": its own body {why}"))?;
     let text = step::restate(&part, &mut Report::default())
         .map_err(|err| format!("base feature \"{name}\": {err}"))?;
     let names = super::faces::import_names(ctx, &[body], Some(&text));
     if let [name] = names.as_slice() {
         // The nest's id is a second id for the body `import_names` just named.
-        let alias = nest.topology.body.id.as_str().to_owned();
+        let alias = nest.body.id.as_str().to_owned();
         ctx.body_aliases.insert(alias.clone());
         ctx.named_bodies.push((alias, name.clone()));
     }
@@ -361,11 +361,15 @@ fn import_history_body(
 
 /// A model holding only the body of the history body `nest`, with `model`'s source and
 /// tolerances. The nest's references resolve among its own records.
-fn nested_model(model: &Model, nest: &cadmpeg_ir::history_body::HistoryBody, name: &str) -> Model {
+fn nested_model(
+    model: &Model,
+    nest: &dutchman_core::history_state::StoredBody,
+    name: &str,
+) -> Model {
     let mut ir = cadmpeg_ir::CadIr::empty();
     ir.source.clone_from(&model.ir.source);
     ir.tolerances.clone_from(&model.ir.tolerances);
-    ir.geometry = nest.topology.to_topology();
+    ir.geometry = nest.topology.clone();
     Model {
         ir,
         fidelity: None,
@@ -380,7 +384,7 @@ fn nested_model(model: &Model, nest: &cadmpeg_ir::history_body::HistoryBody, nam
 
 fn import_produced(
     feature: &Value,
-    nest: &cadmpeg_ir::history_body::HistoryBody,
+    nest: &dutchman_core::history_state::StoredBody,
     ctx: &mut Context,
 ) -> Result<Value, String> {
     let id = ctx.id();
@@ -389,7 +393,6 @@ fn import_produced(
         .unwrap_or_else(|| format!("Base Feature{id}"));
     let text = nest_step("base feature", &name, nest, ctx)?;
     let base = nest
-        .topology
         .body
         .name
         .as_deref()
@@ -403,7 +406,7 @@ fn import_produced(
         n += 1;
     }
     ctx.named_bodies
-        .push((nest.topology.body.id.as_str().to_owned(), body.clone()));
+        .push((nest.body.id.as_str().to_owned(), body.clone()));
     ctx.builds = true;
     Ok(json!({
         "id": id,
@@ -431,13 +434,13 @@ fn require_history_version(ctx: &Context) -> Result<(), String> {
 fn nest_step(
     label: &str,
     name: &str,
-    nest: &cadmpeg_ir::history_body::HistoryBody,
+    nest: &dutchman_core::history_state::StoredBody,
     ctx: &Context,
 ) -> Result<String, String> {
     require_history_version(ctx)?;
     let model = ctx.source.ok_or("its source geometry is not available")?;
     let part = nested_model(model, nest, name);
-    let nest_body = nest.topology.body.id.as_str();
+    let nest_body = nest.body.id.as_str();
     let part = dutchman_core::with_bodies(&part, &[nest_body], name.to_owned())
         .map_err(|why| format!("{label} \"{name}\": {why}"))?;
     let text = step::restate(&part, &mut Report::default())
@@ -459,12 +462,13 @@ pub(super) fn import_consumed(
     target: &str,
     ctx: &mut Context,
 ) -> Result<Option<String>, String> {
-    let id = feature.get("id").and_then(Value::as_str);
-    let mut nests = ctx
-        .source
-        .into_iter()
-        .flat_map(|model| &model.ir.model.history_bodies)
-        .filter(|nest| id.is_some() && nest.consumed_by.as_ref().map(|by| by.as_str()) == id);
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let Some(model) = ctx.source else {
+        return Ok(None);
+    };
+    let mut nests = dutchman_core::history_state::consumed(&model.ir, id)?.into_iter();
     let nest = match (nests.next(), nests.next()) {
         (Some(nest), None) => nest,
         (None, _) => return Ok(None),
@@ -481,7 +485,7 @@ pub(super) fn import_consumed(
         let made = ctx
             .named_bodies
             .iter()
-            .find(|(known, _)| known == nest.topology.body.id.as_str())
+            .find(|(known, _)| known == nest.body.id.as_str())
             .map(|(_, body)| body.clone());
         if let Some(body) = made {
             if !target.is_empty() {
@@ -492,9 +496,8 @@ pub(super) fn import_consumed(
     }
     let feature_id = ctx.id();
     let label = format!("{} import", name(feature).unwrap_or("Split"));
-    let text = nest_step("split", &label, nest, ctx)?;
+    let text = nest_step("split", &label, &nest, ctx)?;
     let base = nest
-        .topology
         .body
         .name
         .as_deref()

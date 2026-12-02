@@ -2329,9 +2329,7 @@ fn a_measured_difference_keeps_the_source_base_before_the_failed_edit() {
             }}
         }),
     );
-    let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
-    wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
-    wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#0");
+    copy_base_evaluation(&mut wire, json!("f3d:model:feature#0"));
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     let writer = SolidCraftWriter::new()
         .evaluator(std::sync::Arc::new(MeasuredReplayDifference("position")));
@@ -2825,10 +2823,11 @@ fn helical_handedness_and_reversal_replay_on_the_correct_side_of_the_axis() {
 fn freecad_f13a_keeps_its_helix_and_replays_at_the_recipe_volume() {
     let input =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/F13a-freecad-1.1.4.FCStd");
+    let mut decode_report = Report::default();
     let model = dutchman_core::read(
         dutchman_core::Format::FreeCadDocument,
         &input,
-        &mut Report::default(),
+        &mut decode_report,
     )
     .unwrap();
     let (document, report) = convert(
@@ -2839,9 +2838,13 @@ fn freecad_f13a_keeps_its_helix_and_replays_at_the_recipe_volume() {
     );
     assert!(
         history_line(&report).starts_with("2 of 2 features rebuilt"),
-        "{}",
+        "{}; decode: {decode_report:?}",
         history_line(&report)
     );
+    assert!(decode_report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some("dutchman/history.tool-evaluation-omitted")));
     let coil = document["features"]
         .as_array()
         .unwrap()
@@ -7384,13 +7387,10 @@ fn cc0_freecad_mirror_and_full_turn_match_recipe_volumes() {
             history_line(&report)
         );
         assert!(types(&document).iter().any(|(kind, _)| kind == "pattern"));
-        let model = if file == "P08b.FCStd" {
-            assert_eq!(document["features"][4]["pattern"]["count"], "7");
+        if file == "P08b.FCStd" {
+            // cadmpeg main now omits the duplicate endpoint and keeps eight distinct holes.
+            assert_eq!(document["features"][4]["pattern"]["count"], "8");
             assert_eq!(document["features"][4]["pattern"]["angle"], "360 deg");
-            // The pinned decoder resolves Z_Axis as +Z now (it resolved it as -Y before cadmpeg
-            // main 4062d266) and still includes a duplicate endpoint where the recipe has eight
-            // distinct holes. Never repair native decoding in the mapper: expose the gap and
-            // isolate it in this neutral test model.
             assert!(
                 (document["features"][4]["pattern"]["axis"][2]
                     .as_f64()
@@ -7399,46 +7399,7 @@ fn cc0_freecad_mirror_and_full_turn_match_recipe_volumes() {
                     .abs()
                     < 1e-9
             );
-            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-            for feature in wire["model"]["features"].as_array_mut().unwrap() {
-                if feature["name"] == "PolarPattern" {
-                    feature["definition"]["value"]["operation"]["value"]["pattern"]["axis_dir"] =
-                        json!({"x": 0.0, "y": 0.0, "z": 1.0});
-                }
-            }
-            if let Some(cli) = cli.clone() {
-                let axis_only = Model {
-                    ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
-                    ..model.clone()
-                };
-                let (_, report) = convert(
-                    &axis_only,
-                    &SolidCraftWriter::new().verification(Verification::With(cli)),
-                );
-                // A measured difference removes the unconfirmed body-building recipe.
-                assert_eq!(report.outcome().unwrap().mode, Mode::Import);
-                assert!(
-                    history_line(&report).contains("replay differs"),
-                    "{}",
-                    history_line(&report)
-                );
-                assert!(history_line(&report).contains("volume"));
-            }
-            for feature in wire["model"]["features"].as_array_mut().unwrap() {
-                if feature["name"] == "PolarPattern" {
-                    feature["definition"]["value"]["operation"]["value"]["pattern"]["angles"] =
-                        json!((0..8)
-                            .map(|i| i as f64 * std::f64::consts::TAU / 8.0)
-                            .collect::<Vec<_>>());
-                }
-            }
-            Model {
-                ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
-                ..model
-            }
-        } else {
-            model
-        };
+        }
         if let Some(cli) = cli {
             let (design, report) = written_with(
                 &model,
@@ -9139,6 +9100,19 @@ fn pasted_copies_are_imported_where_the_paste_stands_in_the_timeline() {
     );
 }
 
+/// Copy the saved base state and place it after the requested producer.
+fn copy_base_evaluation(wire: &mut Value, producer: Value) {
+    let model = based_cube_changed_later(true);
+    let mut evaluation = serde_json::to_value(&model.ir.design.evaluations[0]).unwrap();
+    evaluation["of"] = json!({"kind":"state", "value": {
+        "kind":"after", "value":{"kind":"feature", "value":producer},
+    }});
+    wire["design"]["evaluations"]
+        .as_array_mut()
+        .unwrap()
+        .push(evaluation);
+}
+
 /// The based cube with a later shell of its body, which changes it, and, when `nested`, the
 /// base feature's own body as the source keeps it: a history body with a nest of its own.
 fn based_cube_changed_later(nested: bool) -> Model {
@@ -9165,7 +9139,7 @@ fn based_cube_changed_later(nested: bool) -> Model {
         }
         wire["model"]["history_bodies"] = json!([{
             "id": "synthetic:history-body:nest#h0",
-            "produced_by": "f3d:model:feature#1",
+            "produced_by": "f3d:model:feature#1", "state_of": body,
             "state": {"ordinal": 1, "identifier": 7},
             "topology": topology,
         }]);
@@ -9217,9 +9191,9 @@ fn a_base_feature_imports_its_own_body_when_the_source_keeps_it() {
     // A second history body for the same base feature leaves it unclear which is its own.
     let mut doubled = based_cube_changed_later(true);
     let mut wire = dutchman_core::ir_wire::to_value(&doubled.ir).unwrap();
-    let mut second = wire["model"]["history_bodies"][0].clone();
+    let mut second = wire["design"]["evaluations"][0].clone();
     second["id"] = json!("synthetic:history-body:nest#h1");
-    wire["model"]["history_bodies"]
+    wire["design"]["evaluations"]
         .as_array_mut()
         .unwrap()
         .push(second);
@@ -9244,9 +9218,7 @@ fn fallback_cube(stored: bool, later: bool, op: &str) -> Model {
             .retain(|f| f["ordinal"].as_u64() < Some(2));
     }
     if stored {
-        let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
-        wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
-        wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#2");
+        copy_base_evaluation(&mut wire, json!("f3d:model:feature#2"));
     }
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     model
@@ -9454,9 +9426,7 @@ fn an_ordinary_loft_refusal_keeps_its_reason_with_a_stored_result() {
         .find(|row| row["definition"]["value"]["kind"] == "loft")
         .unwrap()["id"]
         .clone();
-    let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
-    wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
-    wire["model"]["history_bodies"][0]["produced_by"] = producer;
+    copy_base_evaluation(&mut wire, producer);
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(
         &model,
@@ -9476,9 +9446,8 @@ fn an_ordinary_loft_refusal_keeps_its_reason_with_a_stored_result() {
 fn measured_inference_precedes_an_eligible_stored_result() {
     let mut model = unresolved_square_selection(&[]);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
-    wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
-    wire["model"]["history_bodies"][0]["produced_by"] = wire["model"]["features"][1]["id"].clone();
+    let producer = wire["model"]["features"][1]["id"].clone();
+    copy_base_evaluation(&mut wire, producer);
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     let mut report = Report::default();
     report.push_coded(
@@ -13539,12 +13508,13 @@ fn split_of_a_consumed_cube(kept: bool) -> Model {
     let text = serde_json::to_string(&wire["geometry"]["bodies"][0]).unwrap();
     let nest_body: Value =
         serde_json::from_str(&text.replace("synthetic:cube:", "synthetic:nest:")).unwrap();
+    let input_body = nest_body["id"].clone();
     topology.insert("body".to_owned(), nest_body);
     let features = wire["model"]["features"].as_array_mut().unwrap();
     features.retain(|feature| feature["ordinal"].as_u64() >= Some(2));
     let split = features.iter_mut().find(|f| f["name"] == "Split").unwrap();
     split["definition"]["value"]["value"]["targets"] = json!({"kind": "historical", "value": {
-        "state": "synthetic:history-input:state#0", "bodies": ["synthetic:history-input:body#0"], "native": "n"}});
+        "state": "synthetic:history-input:state#0", "bodies": [input_body], "native": "n"}});
     if kept {
         wire["model"]["history_bodies"] = json!([{
             "id": "synthetic:history-body:nest#h0",
@@ -13601,7 +13571,19 @@ fn a_split_of_a_body_that_exists_only_earlier_imports_it_first() {
 fn split_of_a_based_cube() -> Model {
     let model = split_of_a_consumed_cube(true);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#1");
+    wire["design"]["evaluations"][0]["of"] = json!({"kind":"state", "value": {
+        "kind":"after", "value":{"kind":"feature", "value":"f3d:model:feature#1"},
+    }});
+    let container = wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["value"]["members"][0]["value"] == "f3d:model:feature#4")
+        .unwrap();
+    container["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"kind":"feature", "value":"f3d:model:feature#1"}));
     wire["model"]["features"].as_array_mut().unwrap().insert(
         0,
         json!({"id": "f3d:model:feature#1", "ordinal": 0, "name": "Base Feature 1",
@@ -13682,9 +13664,9 @@ fn a_split_reuses_a_base_import_selected_by_the_final_body_identity() {
 fn a_split_with_several_consumed_history_bodies_is_refused_by_name() {
     let model = split_of_a_consumed_cube(true);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let mut other = wire["model"]["history_bodies"][0].clone();
+    let mut other = wire["design"]["evaluations"][0].clone();
     other["id"] = json!("synthetic:history-body:other#h1");
-    wire["model"]["history_bodies"]
+    wire["design"]["evaluations"]
         .as_array_mut()
         .unwrap()
         .push(other);
@@ -17972,9 +17954,7 @@ fn face_extrudes_on_imported_history_bases_require_matching_results() {
                 "bodies": [body], "native": "synthetic:base#1"
             }}}
         }});
-        let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
-        wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
-        wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#2");
+        copy_base_evaluation(&mut wire, json!("f3d:model:feature#2"));
         model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         let writer = SolidCraftWriter::new()
             .replay(Verification::With(cli.clone()))
@@ -18201,9 +18181,7 @@ fn offset_faces_count_live_bodies_instead_of_source_aliases() {
         }});
         // The historical base import binds both the final source ID and its
         // historical ID to the same written body name through the real mapper.
-        let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
-        wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
-        wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#2");
+        copy_base_evaluation(&mut wire, json!("f3d:model:feature#2"));
         if second_body {
             // A new-body extrude adds a genuinely distinct live body through
             // generated_bodies, alongside the imported body's two aliases.
@@ -20146,7 +20124,7 @@ fn an_unprojected_design_only_history_is_refused_instead_of_silently_mapping_not
             "definition": {"operation": {"kind": "stored", "value": {
                 "bodies": ["synthetic:cube:body#0"],
                 "tessellations": [],
-                "origin": {"kind": "base"}
+                "origin": {"kind": "base"}, "native_options": {}, "source_settings": {}
             }}}
         }))
         .unwrap(),
@@ -22084,9 +22062,9 @@ fn unproved_consumed_boolean_tools_remain_blocked_on_every_target() {
         let mut model = consumed_boolean_tool(producer);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         if proof == "ambiguous bodies" {
-            let mut other = wire["model"]["history_bodies"][0].clone();
+            let mut other = wire["design"]["evaluations"][0].clone();
             other["id"] = json!("synthetic:history-body:tool#1");
-            wire["model"]["history_bodies"]
+            wire["design"]["evaluations"]
                 .as_array_mut()
                 .unwrap()
                 .push(other);

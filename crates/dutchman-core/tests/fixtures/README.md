@@ -340,3 +340,11 @@ The GUI's Onshape STEP-save tests build temporary ZIP bundles in Rust
 (`crates/dutchman-gui/src/onshape.rs` and `src/app.rs`): a synthetic manifest and
 opaque synthetic STEP attachment bytes, with and without the attachment. No CAD
 file from another source is used or stored for these tests.
+
+The design-evaluation port tests in `src/test_history.rs` and `src/history_state.rs`
+build their geometry with cadmpeg's public `examples::unit_cube` generator at
+`d731d422bbb5cc4177192091aba1223b3c2770b9` (`crates/cadmpeg-ir/src/examples.rs`).
+Their feature, scope, evaluation, and delta records are constructed in Rust with
+synthetic identities. Drawing-frame and PMI tests in `src/drawing_records.rs` and
+`src/drawing_annotations.rs` similarly construct typed sheet, group, view, and
+presentation records in Rust. No external CAD files or private geometry are used.

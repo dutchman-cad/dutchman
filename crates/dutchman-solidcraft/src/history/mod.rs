@@ -966,24 +966,23 @@ impl<'a> Context<'a> {
     }
 
     /// A feature's output in current geometry, or its own uniquely bound history state.
-    fn output_body(&self, feature: &Value, id: &str) -> Option<&'a Value> {
+    fn output_body(&self, feature: &Value, id: &str) -> Option<Value> {
         if let Some(body) = self.row("bodies", id) {
-            return Some(body);
+            return Some(body.clone());
         }
         if !crate::VersionGate::ScopedBodies.supported(self.target_version) {
             return None;
         }
         let producer = feature.get("id")?.as_str()?;
-        let mut bodies = self.arena("history_bodies").iter().filter(|body| {
-            body.get("produced_by").and_then(Value::as_str) == Some(producer)
-                && (body.pointer("/topology/body/id").and_then(Value::as_str) == Some(id)
-                    || body.get("state_of").and_then(Value::as_str) == Some(id))
-        });
+        let mut bodies = dutchman_core::history_state::produced(&self.source?.ir, producer)
+            .ok()?
+            .into_iter()
+            .filter(|state| state.body.id.as_str() == id);
         let body = bodies.next()?;
         if bodies.next().is_some() {
             return None;
         }
-        body.pointer("/topology/body")
+        serde_json::to_value(body.body).ok()
     }
 
     /// A row of a CADIR arena by id.

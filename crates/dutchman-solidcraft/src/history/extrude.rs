@@ -873,7 +873,7 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     else {
         return generated_body_name(feature, ctx);
     };
-    let rows: Vec<Option<&Value>> = outputs
+    let rows: Vec<Option<Value>> = outputs
         .iter()
         .map(|id| Some(ctx.output_body(feature, id.as_str()?)))
         .collect::<Option<_>>()?;
@@ -888,11 +888,9 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
         }
         if !ctx.confirming_consumed_bodies {
             let producer = feature.get("id")?.as_str()?;
-            let mut bodies = ctx.source?.ir.model.history_bodies.iter().filter(|body| {
-                body.produced_by
-                    .as_ref()
-                    .is_some_and(|id| id.as_str() == producer)
-            });
+            let mut bodies = dutchman_core::history_state::produced(&ctx.source?.ir, producer)
+                .ok()?
+                .into_iter();
             bodies.next()?;
             if bodies.next().is_some() {
                 return None;
@@ -909,7 +907,8 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     let given: Vec<Option<String>> = rows
         .iter()
         .map(|row| {
-            row.and_then(|row| row.get("name"))
+            row.as_ref()
+                .and_then(|row| row.get("name"))
                 .and_then(Value::as_str)
                 .filter(|name| !name.trim().is_empty())
                 .map(str::to_owned)
@@ -930,7 +929,7 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
         })
         .collect();
     for ((row, output), name) in rows.iter().zip(outputs).zip(&names) {
-        if let Some(look) = row.and_then(|row| row.get("color")).and_then(look) {
+        if let Some(look) = row.as_ref().and_then(|row| row.get("color")).and_then(look) {
             ctx.looks.insert(name.clone(), look);
         }
         if let Some(id) = output.as_str() {

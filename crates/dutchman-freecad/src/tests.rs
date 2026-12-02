@@ -869,8 +869,9 @@ fn joint_attachment_offsets_grounding_and_operand_refusals_are_explicit() {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let mut offset = IDENTITY;
     offset[0][3] = 5.0;
-    wire["model"]["assembly_joints"][0]["operands"]["value"]["offset_frames"] =
-        json!([offset, IDENTITY]);
+    // A construction's resolved frame includes its attachment offset.
+    wire["design"]["features"][0]["definition"]["operation"]["value"]["connectors"][0]
+        ["resolved"]["origin"]["x"] = json!(offset[0][3]);
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     let (script, _) = written(&model, FreeCadWriter::new());
     assert_eq!(assembly_data(&script)["joints"][0]["frame_a"][0][3], 5.0);
@@ -909,8 +910,13 @@ fn joint_attachment_offsets_grounding_and_operand_refusals_are_explicit() {
 
     let mut model = raw_joint_model(json!({"kind": "ball"}));
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["model"]["assembly_joints"][0]["operands"]["value"]["connectors"][0]["operand"]
-        ["container"]["occurrence_path"] = json!(["NestedPart"]);
+    wire["design"]["features"][0]["definition"]["operation"]["value"]["connectors"][0]["inputs"][0]
+        ["reference"]["value"]["picks"]["value"][0]["context"]["value"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"occurrence":{"kind":"occurrence","value":"synthetic:test:occurrence#nested"}}),
+        );
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     let (script, report) = written(&model, FreeCadWriter::new());
     assert!(assembly_data(&script)["joints"]
@@ -995,9 +1001,18 @@ fn off_axis_model(definition: Value, ground: Option<usize>) -> Model {
     assembly.joints[0].frame_b = frame_b;
     assembly.held = ground.map(|part| vec![vec![part]]).unwrap_or_default();
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let connectors = &mut wire["model"]["assembly_joints"][0]["operands"]["value"]["connectors"];
-    connectors[0]["frame"] = json!(axis);
-    connectors[1]["frame"] = json!(frame_b);
+    let connectors =
+        &mut wire["design"]["features"][0]["definition"]["operation"]["value"]["connectors"];
+    for (connector, frame) in connectors
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip([axis, frame_b])
+    {
+        let [a, b, c] = frame;
+        connector["resolved"] = json!({"origin":{"x":a[3],"y":b[3],"z":c[3]},
+            "x_axis":[a[0],b[0],c[0]],"y_axis":[a[1],b[1],c[1]],"z_axis":[a[2],b[2],c[2]]});
+    }
     if let Some(part) = ground {
         let name = ["base", "arm"][part];
         wire["model"]["assembly_joints"]

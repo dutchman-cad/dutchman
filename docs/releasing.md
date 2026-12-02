@@ -298,12 +298,12 @@ to match bit for bit first.
 
 ## Stable and nightly
 
-The post-0.4.0 pin candidate pins `raykholo/cadmpeg` at `aa695f0b9087a9a1900aec74b3c64e87242eac3e`
-at tag `dutchman-pin-2026-11-29d`: cadmpeg main `eb433d5686` plus Fusion-history
-PRs #2034, #1458, #2063, #2171, #2144, #2160, #2200, #2172, #2450,
-#2206 (thread units and faces), #2516, #2296, #2545 and #1731 (native Fusion CAM arenas), plus a stack fix.
-The #2144 settlement fix is `88d3e9c3c4`; #2206 includes `1ae1fc94f4`. Move back to cadmpeg
-main as those PRs merge. This tagged fork stack is an exception to the stable-release policy below.
+The current pin candidate uses cadmpeg main revision
+`d731d422bbb5cc4177192091aba1223b3c2770b9`, mirrored at `raykholo/cadmpeg`.
+The four direct cadmpeg dependencies and all transitive cadmpeg lockfile entries
+use this revision. The design-model API migration and its validation are tracked
+in `PORT-NOTES.md`. The mirror URL remains an exception to the stable-release
+source policy below.
 
 A stable release depends on cadmpeg at one commit of its `main` branch, taken from cadmpeg's
 own repository (`https://github.com/cadmpeg/cadmpeg`) and pinned as the same `rev` for every

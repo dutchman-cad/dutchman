@@ -217,7 +217,7 @@ pub(super) fn resolve(
     };
     if let Some(assembly) = &mut assembly {
         if joints.is_empty()
-            && model.ir.model.assembly_joints.is_empty()
+            && crate::joint_features::joints(&model.ir).next().is_none()
             && objects.iter().any(|object| {
                 object.get("type_name").and_then(Value::as_str) == Some("Assembly::JointGroup")
                     && object
@@ -233,12 +233,7 @@ pub(super) fn resolve(
         }
         for joint in joints {
             let id = joint.get("id").and_then(Value::as_str);
-            if !model
-                .ir
-                .model
-                .assembly_joints
-                .iter()
-                .any(|row| row.native_ref.as_deref() == id)
+            if !crate::joint_features::joints(&model.ir).any(|row| row.native_ref.as_deref() == id)
             {
                 assembly.joint_notes.push(JointNote {
                     text: "FreeCAD Assembly joint not carried: its neutral operands and frames are not supported yet; stored part placements are retained".to_owned(),

@@ -32,6 +32,13 @@ pub enum Entity {
         control_points: Vec<[f64; 2]>,
         weights: Vec<f64>,
     },
+    AnchoredText {
+        position: [f64; 2],
+        height: f64,
+        rotation: f64,
+        text: String,
+        anchor: cadmpeg_ir::pmi::TextAnchor,
+    },
     Text {
         position: [f64; 2],
         height: f64,
@@ -190,7 +197,57 @@ fn escaped(text: &str) -> String {
 }
 
 impl Entity {
+    pub(crate) fn approximate_baseline(&self) -> bool {
+        matches!(self, Self::AnchoredText { text, anchor, .. }
+            if anchor.vertical == cadmpeg_ir::pmi::VerticalAnchor::Baseline && escaped(text).len() > 250)
+    }
+
     fn write(&self, out: &mut String, layer: &str, handle: usize) -> Result<(), Error> {
+        if let Self::AnchoredText {
+            position,
+            height,
+            rotation,
+            text,
+            anchor,
+        } = self
+        {
+            let mut encoded = String::new();
+            Self::Text {
+                position: *position,
+                height: *height,
+                rotation: *rotation,
+                text: text.clone(),
+            }
+            .write(&mut encoded, layer, handle)?;
+            let horizontal = match anchor.horizontal {
+                cadmpeg_ir::pmi::HorizontalAnchor::Left => 0,
+                cadmpeg_ir::pmi::HorizontalAnchor::Center => 1,
+                cadmpeg_ir::pmi::HorizontalAnchor::Right => 2,
+            };
+            if escaped(text).len() > 250 {
+                let row = match anchor.vertical {
+                    cadmpeg_ir::pmi::VerticalAnchor::Top => 0,
+                    cadmpeg_ir::pmi::VerticalAnchor::Middle => 1,
+                    _ => 2,
+                };
+                // MTEXT already has one attachment tag; replace its default
+                // rather than emitting two conflicting group-code 71 values.
+                let attachment = format!("\n71\n{}\n", row * 3 + horizontal + 1);
+                out.push_str(&encoded.replacen("\n71\n7\n", &attachment, 1));
+            } else {
+                out.push_str(&encoded);
+                let vertical = match anchor.vertical {
+                    cadmpeg_ir::pmi::VerticalAnchor::Baseline => 0,
+                    cadmpeg_ir::pmi::VerticalAnchor::Bottom => 1,
+                    cadmpeg_ir::pmi::VerticalAnchor::Middle => 2,
+                    cadmpeg_ir::pmi::VerticalAnchor::Top => 3,
+                };
+                tag(out, 72, horizontal);
+                tag(out, 73, vertical);
+                point(out, 11, *position)?;
+            }
+            return Ok(());
+        }
         if let Self::Text { text, .. } = self {
             if text.chars().take(4097).count() > 4096 || text.contains(['\n', '\r']) {
                 return Err(Error::Encode(
@@ -205,7 +262,7 @@ impl Entity {
             Self::Polyline { .. } => "LWPOLYLINE",
             Self::Spline { .. } => "SPLINE",
             Self::Text { text, .. } if escaped(text).len() > 250 => "MTEXT",
-            Self::Text { .. } => "TEXT",
+            Self::Text { .. } | Self::AnchoredText { .. } => "TEXT",
         };
         tag(out, 0, kind);
         tag(out, 5, format!("{handle:X}"));
@@ -282,6 +339,9 @@ impl Entity {
                 for p in control_points {
                     point(out, 10, *p)?;
                 }
+            }
+            Self::AnchoredText { .. } => {
+                return Err(Error::Encode("text anchor could not be written".into()))
             }
             Self::Text {
                 position,
@@ -444,5 +504,47 @@ mod tests {
             *start = [f64::NAN, 0.0];
         }
         assert!(document.encode().is_err());
+    }
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    use super::*;
+    use cadmpeg_ir::pmi::{HorizontalAnchor, TextAnchor, VerticalAnchor};
+
+    #[test]
+    fn explicit_text_anchors_are_written_as_dxf_justification() {
+        let mut document = Document::default();
+        document.layers.insert("NOTES".to_owned());
+        document.entities.push((
+            "NOTES".to_owned(),
+            Entity::AnchoredText {
+                position: [12.0, 34.0],
+                height: 2.5,
+                rotation: 0.0,
+                text: "Note".to_owned(),
+                anchor: TextAnchor {
+                    horizontal: HorizontalAnchor::Center,
+                    vertical: VerticalAnchor::Top,
+                },
+            },
+        ));
+        let text = String::from_utf8(document.encode().unwrap()).unwrap();
+        assert!(text.contains("72\n1\n73\n3\n11\n12\n21\n34\n"));
+        document.entities[0].1 = Entity::AnchoredText {
+            position: [12.0, 34.0],
+            height: 2.5,
+            rotation: 0.0,
+            text: "long note ".repeat(40),
+            anchor: TextAnchor {
+                horizontal: HorizontalAnchor::Right,
+                vertical: VerticalAnchor::Baseline,
+            },
+        };
+        assert!(document.entities[0].1.approximate_baseline());
+        let text = String::from_utf8(document.encode().unwrap()).unwrap();
+        assert!(text.contains("0\nMTEXT\n"));
+        assert_eq!(text.matches("\n71\n").count(), 1);
+        assert!(text.contains("\n71\n9\n"));
     }
 }

@@ -1,6 +1,6 @@
 //! Dimension labels use neutral measurements and replacement text only.
 
-use cadmpeg_ir::semantic_annotations::{AnnotationDimensionKind, SemanticAnnotation};
+use dutchman_core::drawing_annotations::{AnnotationDimensionKind, SemanticAnnotation};
 
 pub(crate) fn label(annotation: &SemanticAnnotation) -> Option<String> {
     if let Some(text) = &annotation.text_override {
@@ -40,7 +40,7 @@ pub(crate) fn label(annotation: &SemanticAnnotation) -> Option<String> {
 
 /// A typed page origin takes precedence over the legacy annotation position.
 pub(crate) fn text_position(
-    drawing: &cadmpeg_ir::drawings::Drawing,
+    drawing: &dutchman_core::drawing_records::Drawing,
     annotation: &SemanticAnnotation,
 ) -> Option<[f64; 2]> {
     drawing.position.map(|p| p.get()).or_else(|| {
@@ -69,8 +69,16 @@ pub(crate) fn lines(
     }) else {
         return false;
     };
-    let a = a.get();
-    let b = b.get();
+    let angle = annotation.frame_rotation;
+    let rotate = |[x, y]: [f64; 2], angle: f64| {
+        [
+            angle.cos() * x - angle.sin() * y,
+            angle.sin() * x + angle.cos() * y,
+        ]
+    };
+    let [x, y] = rotate([x, y], -angle);
+    let a = rotate(a.get(), -angle);
+    let b = rotate(b.get(), -angle);
     let [ax, ay] = a;
     let [bx, by] = b;
     let (start, end, extensions) = match annotation.dimension_kind {
@@ -98,7 +106,15 @@ pub(crate) fn lines(
     if length <= 1e-12 {
         return false;
     }
-    let mut line = |start, end| entities.push(("DIMENSIONS".into(), Entity::Line { start, end }));
+    let mut line = |start, end| {
+        entities.push((
+            "DIMENSIONS".into(),
+            Entity::Line {
+                start: rotate(start, angle),
+                end: rotate(end, angle),
+            },
+        ))
+    };
     if extensions {
         line(a, start);
         line(b, end);
@@ -132,7 +148,7 @@ pub(crate) fn lines(
 mod tests {
     use super::*;
     use cadmpeg_ir::scalar::FiniteReal;
-    use cadmpeg_ir::semantic_annotations::{SemanticAnnotationId, SemanticAnnotationKind};
+    use dutchman_core::drawing_annotations::{SemanticAnnotationId, SemanticAnnotationKind};
 
     #[test]
     fn angular_labels_keep_degrees_and_signed_tolerances() {
@@ -179,16 +195,16 @@ mod tests {
 mod anchor_tests {
     use super::*;
     use crate::entities::Entity;
-    use cadmpeg_ir::semantic_annotations::{SemanticAnnotationId, SemanticAnnotationKind};
     use cadmpeg_ir::units::FiniteVector;
+    use dutchman_core::drawing_annotations::{SemanticAnnotationId, SemanticAnnotationKind};
 
     #[test]
     fn dimension_page_position_is_read_without_a_model_position() {
         let object = cadmpeg_ir::ids::Identity::new("synthetic:test:object#dimension").unwrap();
-        let mut drawing = cadmpeg_ir::drawings::Drawing::new(
+        let mut drawing = dutchman_core::drawing_records::Drawing::new(
             cadmpeg_ir::drawings::DrawingId::mint("synthetic:test:drawing#dimension").unwrap(),
             object.clone(),
-            cadmpeg_ir::drawings::DrawingKind::Dimension,
+            dutchman_core::drawing_records::DrawingKind::Dimension,
             None,
             None,
         );
@@ -220,6 +236,31 @@ mod anchor_tests {
         assert!(annotation.position.is_none());
         annotation.position = Some(FiniteVector::new([90.0, 80.0, 70.0]).unwrap());
         assert_eq!(text_position(&drawing, &annotation), position);
+    }
+
+    #[test]
+    fn a_rotated_dimension_uses_its_hosts_sheet_axes() {
+        let mut annotation = SemanticAnnotation::new(
+            SemanticAnnotationId::mint("synthetic:test:annotation#turned").unwrap(),
+            cadmpeg_ir::ids::Identity::new("synthetic:test:object#turned").unwrap(),
+            SemanticAnnotationKind::Dimension,
+            None,
+            None,
+        );
+        annotation.dimension_kind = Some(AnnotationDimensionKind::HorizontalDistance);
+        annotation.frame_rotation = std::f64::consts::FRAC_PI_2;
+        annotation.reference_anchors = vec![
+            FiniteVector::new([10.0, 20.0]).unwrap(),
+            FiniteVector::new([10.0, 30.0]).unwrap(),
+        ];
+        let mut entities = Vec::new();
+        assert!(lines(&annotation, Some([5.0, 25.0]), &mut entities));
+        let Entity::Line { start, end } = &entities[2].1 else {
+            panic!("dimension line")
+        };
+        for (actual, expected) in start.iter().chain(end).zip([5.0, 20.0, 5.0, 30.0]) {
+            assert!((actual - expected).abs() < 1e-10);
+        }
     }
 
     #[test]

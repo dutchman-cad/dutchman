@@ -428,6 +428,10 @@ Explicit output paths keep their given extension. The container format stays `so
 | `names` | Every name the conversion met, sorted: the paths and folders it read from, and the names the design gives its parts, components, bodies, features, sketches, parameters and properties. For tools that take names out of a report before it is shared (the anonymous report does); absent when there were none. |
 | `losses` | What did not survive intact. `level` is `Info` (no effect on geometry), `Degraded` (carried in a weaker form) or `Dropped` (left out). `code` is a stable cadmpeg or Dutchman loss code when available, else `null`; `subject` says what was affected; `message` is for people. `stage` and `upstream` say where it arose (below). `summary` is one plain sentence for the person who opens the design: what is missing or different and, when there is something to do, what to do; for a note without a plain sentence it is the `message`. `shown_by_default` is `false` for notes that change nothing the person sees (records STEP has no place for, a placement statistic or any other count of nothing); the app, plugin and command line leave those out of their default view, and the app's Details, and keep them in the saved full log or behind `--verbose`. Every note stays in `losses`, and `code`, `subject` and `message` are unchanged. |
 
+Cadmpeg's design-model migration keeps these report fields and their meanings.
+If a geometry-only retry leaves out joint definitions with the design history,
+`dutchman/joints.geometry-fallback` names that loss; stored placements remain.
+
 An empty leaf retains its component and joints and adds a `Degraded` loss whose
 `subject` is `part N`, using the anonymous catalog number from `diagnose` and `--part`.
 Assembly holders are not empty leaves. A STEP finding with code
@@ -2385,3 +2389,9 @@ empty. A decoder loss scoped to that sketch supplies its known cause, when prese
 When the decoded model provides no cause, it explicitly says the cause is
 unknown. The same explanation appears in the CLI history row and the app's
 history notes. Consumers must not interpret a non-null reason as a blocked status.
+
+`dutchman/history.tool-evaluation-omitted` names auxiliary stored tool evaluations
+that cadmpeg rejects because the feature builds no tool body. Dutchman omits the
+rejected cache and dependent deltas and validates the remaining model again;
+feature recipes and final geometry remain usable only if that validation passes.
+Checks requiring the omitted states are skipped.

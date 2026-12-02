@@ -680,20 +680,14 @@ mod tests {
             second,
             Occurrence::new(occurrence("child"), definition("part"), Some(at(2.))),
         ];
-        model.ir.model.assembly_joints = vec![cadmpeg_ir::products::AssemblyJoint::grounded(
-            cadmpeg_ir::products::JointId::mint("test:model:joint#second-child").unwrap(),
-            cadmpeg_ir::products::JointConnector {
-                operand: cadmpeg_ir::products::JointOperand::nested_occurrence(
-                    occurrence("b"),
-                    vec!["child".to_owned()],
-                    "b",
-                    Vec::new(),
-                ),
-                frame: cadmpeg_ir::transform::Transform::identity(),
-                detached: false,
-            },
-            None,
-        )];
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["assembly_joints"] = json!([{
+            "id":"test:model:joint#second-child", "suppressed":false,"drives":[],
+            "operands":{"kind":"grounded","value":{"connector":{
+                "operand":{"container":{"kind":"occurrence","occurrence":occurrence("b"),"occurrence_path":[occurrence("child")]},"object":"b","subelements":[]},
+                "frame":crate::placement::IDENTITY,"detached":false}}}
+        }]);
+        model.ir = crate::ir_wire::from_value(wire).unwrap();
         for (offset, base) in [(7., Some(at(2.))), (2., Some(at(2.))), (7., None)] {
             model.ir.model.occurrences[1].overrides[0].transform = Some(at(offset));
             model.ir.model.occurrences[2].transform = base;

@@ -1412,15 +1412,11 @@ pub(crate) fn geometry_only(ir: &mut cadmpeg_ir::CadIr) {
         assets,
         product_definitions,
         occurrences,
-        assembly_joints,
         tessellations,
         appearances,
         appearance_bindings,
         attributes,
     );
-    for joint in &mut ir.model.assembly_joints {
-        joint.driving_parameter = None;
-    }
     // The sketches are gone, so what a definition owned must not name them.
     for definition in &mut ir.model.product_definitions {
         definition.sketches.clear();
@@ -1445,43 +1441,144 @@ fn omit_inconsistent_history_states(
     if errors.is_empty() {
         return;
     }
-    let mut bodies = BTreeSet::new();
+    let geometric = |finding: &cadmpeg_ir::report::check::Finding| {
+        finding.check == Check::GeometricConsistency
+            || (finding.check == Check::Design
+                && finding.rule.as_str().starts_with("geometry_consistency."))
+    };
+    let holder = |finding: &cadmpeg_ir::report::check::Finding| {
+        if finding.check == Check::Design {
+            finding.entity.clone()
+        } else {
+            finding.related.first().cloned()
+        }
+    };
+    let mut states = BTreeSet::new();
     for finding in errors {
-        let body = finding.related.first().and_then(|id| {
-            ir.model
-                .history_bodies
+        let id = holder(finding);
+        let state = id.as_ref().and_then(|id| {
+            ir.design
+                .evaluations
                 .iter()
-                .find(|body| body.id.as_str() == id)
+                .find(|state| state.id.as_str() == id)
         });
-        let Some(body) = body.filter(|_| finding.check == Check::GeometricConsistency) else {
+        let Some(state) = state.filter(|_| geometric(finding)) else {
             return;
         };
-        bodies.insert(body.id.as_str().to_owned());
+        states.insert(state.id.as_str().to_owned());
+    }
+    // A dependent delta cannot be resolved after its base's content is removed.
+    loop {
+        let before = states.len();
+        for state in &ir.design.evaluations {
+            if state.content.as_ref().is_some_and(|content| matches!(&content.base,
+                cadmpeg_ir::design::evaluation::StateBase::Evaluation(base) if states.contains(base.as_str()))) {
+                states.insert(state.id.as_str().to_owned());
+            }
+        }
+        if before == states.len() {
+            break;
+        }
     }
     let steps: BTreeSet<_> = ir
-        .model
-        .history_bodies
+        .design
+        .evaluations
         .iter()
-        .filter(|body| bodies.contains(body.id.as_str()))
-        .filter_map(|body| body.produced_by.as_ref().or(body.consumed_by.as_ref()))
-        .map(|id| id.as_str().to_owned())
+        .filter(|state| states.contains(state.id.as_str()))
+        .filter_map(|state| match &state.of {
+            cadmpeg_ir::design::refs::Evaluated::State(
+                cadmpeg_ir::design::refs::Position::After(
+                    cadmpeg_ir::design::refs::Member::Feature(id),
+                ),
+            ) => Some(id.as_str().to_owned()),
+            cadmpeg_ir::design::refs::Evaluated::Tool(id) => Some(id.as_str().to_owned()),
+            _ => None,
+        })
         .collect();
     for step in &steps {
         report.push_at(Stage::Project, Severity::Degraded, step.clone(), format!(
             "{} history steps' stored states left out: this step's stored states were left out because their edges don't meet their vertices within cadmpeg's tolerance; history checks that need them are skipped", steps.len()
         ));
     }
-    ir.model
-        .history_bodies
-        .retain(|body| !bodies.contains(body.id.as_str()));
+    // A current evaluation cannot legally have no content. Remove the complete
+    // failed chain instead of leaving an internally inconsistent status record.
+    ir.design
+        .evaluations
+        .retain(|state| !states.contains(state.id.as_str()));
     findings.retain(|finding| {
         !(finding.severity >= CadmpegSeverity::Error
-            && finding.check == Check::GeometricConsistency
-            && finding
-                .related
-                .first()
-                .is_some_and(|id| bodies.contains(id)))
+            && geometric(finding)
+            && holder(finding).is_some_and(|id| states.contains(&id)))
     });
+}
+
+/// A rejected auxiliary tool cache must not discard an otherwise usable recipe.
+/// Drop only the evaluation named by this specific validator finding and its deltas;
+/// the caller revalidates the complete remaining model before using any history.
+fn omit_rejected_tool_states(
+    ir: &mut cadmpeg_ir::CadIr,
+    findings: &[cadmpeg_ir::report::check::Finding],
+    report: &mut Report,
+) -> bool {
+    use cadmpeg_ir::design::{evaluation::StateBase, refs::Evaluated};
+    use cadmpeg_ir::report::check::Check;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut removed = BTreeSet::new();
+    let mut reasons = Vec::new();
+    for finding in findings {
+        if finding.severity < CadmpegSeverity::Error
+            || finding.check != Check::Design
+            || finding.rule.as_str() != "design.evaluation-evaluates-tool-body-operation-evaluation"
+        {
+            continue;
+        }
+        let Some(state) = ir
+            .design
+            .evaluations
+            .iter()
+            .find(|state| finding.entity.as_deref() == Some(state.id.as_str()))
+        else {
+            continue;
+        };
+        let Evaluated::Tool(feature) = &state.of else {
+            continue;
+        };
+        removed.insert(state.id.clone());
+        reasons.push((feature.clone(), finding.message.clone()));
+    }
+    if removed.is_empty() {
+        return false;
+    }
+    let mut dependents: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for state in &ir.design.evaluations {
+        if let Some(StateBase::Evaluation(base)) =
+            state.content.as_ref().map(|content| &content.base)
+        {
+            dependents
+                .entry(base.clone())
+                .or_default()
+                .push(state.id.clone());
+        }
+    }
+    let mut pending: Vec<_> = removed.iter().cloned().collect();
+    while let Some(base) = pending.pop() {
+        for id in dependents.get(&base).into_iter().flatten() {
+            if removed.insert(id.clone()) {
+                pending.push(id.clone());
+            }
+        }
+    }
+    ir.design
+        .evaluations
+        .retain(|state| !removed.contains(&state.id));
+    for (feature, reason) in reasons {
+        report.push_coded(Severity::Dropped, feature.as_str(),
+            "dutchman/history.tool-evaluation-omitted", format!(
+                "{} stored evaluations omitted after cadmpeg rejected a tool state: {reason}; feature recipes and final geometry are retained if they pass validation; checks needing the omitted states are skipped", removed.len()
+            ));
+    }
+    true
 }
 
 pub(crate) fn validate_decoded(
@@ -1492,6 +1589,18 @@ pub(crate) fn validate_decoded(
     report: &mut Report,
 ) -> Result<(), Error> {
     if depth == DecodeDepth::Geometry {
+        let joints = crate::joint_features::joints(ir).count();
+        let grounds = ir
+            .design
+            .scopes
+            .iter()
+            .flat_map(|scope| scope.occurrences.values())
+            .filter(|state| state.grounded == Some(true))
+            .count();
+        if joints != 0 || grounds != 0 {
+            report.push_coded(Severity::Dropped, "joints", "dutchman/joints.geometry-fallback",
+                "assembly joint definitions are left out with the design history during the geometry-only retry; stored part placements are retained");
+        }
         geometry_only(ir);
     }
 
@@ -1502,6 +1611,10 @@ pub(crate) fn validate_decoded(
         .map_err(|err| decode_error(&err))?;
     let mut validation =
         validate_neutral_for_decode(&ctx, ir, Vec::new()).map_err(|err| decode_error(&err))?;
+    if omit_rejected_tool_states(ir, &validation.findings, report) {
+        validation =
+            validate_neutral_for_decode(&ctx, ir, Vec::new()).map_err(|err| decode_error(&err))?;
+    }
     ctx.finish_session().map_err(|err| decode_error(&err))?;
     omit_inconsistent_history_states(ir, &mut validation.findings, report);
     if !validation.is_ok() {
@@ -1552,9 +1665,14 @@ pub(crate) fn check_facts(
         sketches,
         sketch_constraints,
         spatial_sketches,
-        spatial_sketch_constraints,
-        spreadsheets
+        spatial_sketch_constraints
     );
+    design.extend(ir.design.features.iter().map(|row| row.id.as_str()));
+    design.extend(ir.design.containers.iter().map(|row| row.id().as_str()));
+    design.extend(ir.design.evaluations.iter().map(|row| row.id.as_str()));
+    design.extend(ir.design.parameters.iter().map(|row| row.id.as_str()));
+    design.extend(ir.design.scopes.iter().map(|row| row.definition.as_str()));
+    design.extend(ir.design.spreadsheets.iter().map(|sheet| sheet.id.as_str()));
     design.extend(
         ir.model
             .sketch_entities
@@ -2106,20 +2224,9 @@ mod tests {
             serde_json::from_value(serde_json::json!({"id": "test:design:configuration#1", "parameter_overrides": {"test:design:parameter#0": "HoleOffset + 1 mm"}, "properties": {"HoleOffset": "2 mm"}, "ordinal": 0, "active": false, "parameter_values": {}, "feature_states": {}}))
             .unwrap(),
         );
-        let mut joint = cadmpeg_ir::products::AssemblyJoint::grounded(
-            cadmpeg_ir::products::JointId::mint("test:assembly:joint#1").unwrap(),
-            cadmpeg_ir::products::JointConnector {
-                operand: cadmpeg_ir::products::JointOperand::root(
-                    source.ir.geometry.bodies[0].id.as_str(),
-                    Vec::new(),
-                ),
-                frame: cadmpeg_ir::transform::Transform::identity(),
-                detached: false,
-            },
-            None,
-        );
-        joint.driving_parameter = Some(source.ir.model.parameters[0].id.clone());
-        source.ir.model.assembly_joints.push(joint.clone());
+        // Grounding is occurrence state in the new design model. This fallback
+        // fixture has one body and no placed occurrences, so there is no ground
+        // constraint to retain after dropping its damaged design history.
 
         let mut report = Report::default();
         let mut model = source.clone();
@@ -2138,8 +2245,7 @@ mod tests {
             .populated_arena(cadmpeg_core::decode::ArenaClass::Design)
             .is_none());
         assert!(model.ir.model.feature_regeneration_parent(&child).is_none());
-        joint.driving_parameter = None;
-        assert_eq!(model.ir.model.assembly_joints, vec![joint]);
+        assert!(crate::joint_features::joints(&model.ir).next().is_none());
         assert!(report.losses().iter().any(|loss| {
             loss.severity == Severity::Degraded
                 && loss.stage == Stage::Project
@@ -2394,16 +2500,46 @@ mod tests {
     }
 
     #[test]
+    fn geometry_retry_names_the_loss_of_design_joints() {
+        let mut ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let geometry = ir.geometry.clone();
+        let frame = serde_json::json!({"kind":"frame","inputs":[],"after":[],"resolved_in":{},
+            "resolved":{"origin":{"x":0.0,"y":0.0,"z":0.0},
+                "x_axis":[1.0,0.0,0.0],"y_axis":[0.0,1.0,0.0],"z_axis":[0.0,0.0,1.0]}});
+        ir.design.features.push(serde_json::from_value(serde_json::json!({
+            "id":"test:design:feature#joint", "definition":{"operation":{"kind":"joint","value":{
+                "connectors":[frame,frame],"alignment":{"kind":"aligned"},"native_options":{},"source_settings":{},
+                "kind":{"kind":"motion","value":{"motion":{"kind":"rigid"},"offset":{},"limits":[],"drives":[]}}
+            }}}})).unwrap());
+        let mut report = Report::default();
+        validate_decoded(&mut ir, DecodeDepth::Geometry, &policy(), 0, &mut report).unwrap();
+        assert!(ir.design.features.is_empty());
+        assert_eq!(ir.geometry, geometry);
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("dutchman/joints.geometry-fallback")));
+    }
+
+    #[test]
     fn decode_gate_accepts_only_history_geometry_failures() {
         for (history, final_model) in [(true, false), (false, true), (true, true)] {
-            let mut ir = cadmpeg_ir::examples::unit_cube_with_history_body().unwrap();
+            let mut ir = crate::test_history::cube();
             let move_point = |point: &mut cadmpeg_ir::topology::Point| {
                 let mut wire = serde_json::to_value(&*point).unwrap();
                 wire["position"] = serde_json::json!({"x": 100.0, "y": 100.0, "z": 100.0});
                 *point = serde_json::from_value(wire).unwrap();
             };
             if history {
-                move_point(&mut ir.model.history_bodies[0].topology.points[0]);
+                move_point(
+                    &mut ir.design.evaluations[0]
+                        .content
+                        .as_mut()
+                        .unwrap()
+                        .delta
+                        .records
+                        .points[0],
+                );
             }
             if final_model {
                 move_point(&mut ir.geometry.points[0]);
@@ -2415,9 +2551,20 @@ mod tests {
             assert_eq!(ir.geometry, geometry);
             if final_model {
                 assert!(report.losses().is_empty());
-                assert_eq!(ir.model.history_bodies.len(), 1);
+                assert_eq!(
+                    ir.design
+                        .evaluations
+                        .iter()
+                        .filter(|state| state.content.is_some())
+                        .count(),
+                    1
+                );
             } else {
-                assert!(ir.model.history_bodies.is_empty());
+                assert!(ir
+                    .design
+                    .evaluations
+                    .iter()
+                    .all(|state| state.content.is_none()));
                 assert_eq!(
                     report
                         .losses()
@@ -2431,46 +2578,86 @@ mod tests {
     }
 
     #[test]
+    fn a_rejected_auxiliary_tool_state_keeps_the_valid_recipe_and_geometry() {
+        use cadmpeg_ir::design::refs::Evaluated;
+        let mut ir = crate::test_history::cube();
+        let original = ir.design.evaluations[0].clone();
+        let mut tool = original.clone();
+        tool.id =
+            cadmpeg_ir::design::ids::EvaluationId::mint("test:design:evaluation#tool").unwrap();
+        tool.of = Evaluated::Tool(ir.model.features[0].id.clone());
+        ir.design.evaluations.push(tool);
+        let geometry = ir.geometry.clone();
+        let features = ir.design.features.clone();
+        let mut report = Report::default();
+        let result = validate_decoded(&mut ir, DecodeDepth::Design, &policy(), 0, &mut report);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(ir.design.evaluations, vec![original]);
+        assert_eq!(ir.geometry, geometry);
+        assert_eq!(ir.design.features, features);
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("dutchman/history.tool-evaluation-omitted")));
+    }
+
+    #[test]
     fn history_state_exception_is_scoped_and_counts_steps() {
         use cadmpeg_ir::report::check::{Check, Finding};
         for count in [1, 2] {
             for final_error in [false, true] {
-                let mut ir = cadmpeg_ir::examples::unit_cube_with_history_body().unwrap();
+                let mut ir = crate::test_history::cube();
                 if count == 2 {
-                    let mut body = ir.model.history_bodies[0].clone();
-                    body.id = cadmpeg_ir::ids::HistoryBodyId::mint("test:history-body:nest#second")
-                        .unwrap();
-                    body.produced_by = Some(
+                    let mut body = ir.design.evaluations[0].clone();
+                    body.id = cadmpeg_ir::design::ids::EvaluationId::mint(
+                        "test:history-body:nest#second",
+                    )
+                    .unwrap();
+                    body.of = cadmpeg_ir::design::refs::Evaluated::Tool(
                         cadmpeg_ir::features::FeatureId::mint("test:model:feature#second").unwrap(),
                     );
-                    ir.model.history_bodies.push(body);
+                    ir.design.evaluations.push(body);
                 }
                 let mut findings: Vec<_> = ir
-                    .model
-                    .history_bodies
+                    .design
+                    .evaluations
                     .iter()
                     .map(|body| Finding {
-                        check: Check::GeometricConsistency,
-                        rule: cadmpeg_ir::rule_name!("test.geometry"),
+                        check: Check::Design,
+                        rule: cadmpeg_ir::rule_name!(
+                            "geometry_consistency.edge-curve-endpoints-miss-edge-vertex"
+                        ),
                         severity: CadmpegSeverity::Error,
                         message: "synthetic geometric mismatch".into(),
-                        entity: None,
-                        related: vec![body.id.as_str().to_owned()],
+                        entity: Some(body.id.as_str().to_owned()),
+                        related: vec!["test:geometry:edge#0".to_owned()],
                     })
                     .collect();
                 if final_error {
                     let mut finding = findings[0].clone();
                     finding.related.clear();
+                    finding.entity = None;
                     findings.push(finding);
                 }
                 let mut report = Report::default();
                 omit_inconsistent_history_states(&mut ir, &mut findings, &mut report);
                 if final_error {
-                    assert_eq!(ir.model.history_bodies.len(), count);
+                    assert_eq!(
+                        ir.design
+                            .evaluations
+                            .iter()
+                            .filter(|state| state.content.is_some())
+                            .count(),
+                        count
+                    );
                     assert!(report.losses().is_empty());
                     assert!(!findings.is_empty());
                 } else {
-                    assert!(ir.model.history_bodies.is_empty());
+                    assert!(ir
+                        .design
+                        .evaluations
+                        .iter()
+                        .all(|state| state.content.is_none()));
                     assert!(findings.is_empty());
                     assert_eq!(report.losses().len(), count);
                     assert!(report

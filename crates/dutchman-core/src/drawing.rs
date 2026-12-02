@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
 
-use cadmpeg_ir::drawings::{Drawing, DrawingKind};
+use crate::drawing_records::{Drawing, DrawingKind};
 
 use crate::{Format, Model, Report, Severity, Stage};
 
@@ -289,17 +289,18 @@ pub struct Plan {
 }
 
 fn name(drawing: &Drawing) -> &str {
+    if let Some(name) = &drawing.source_name {
+        return name;
+    }
     let object = drawing.object.as_str();
     object.rsplit('#').next().unwrap_or(object)
 }
 
 fn drawing_target<'a>(
-    link: &cadmpeg_ir::ReferenceSelection,
+    link: &crate::drawing_records::DrawingLink,
     objects: &BTreeMap<&str, Option<&'a str>>,
 ) -> Option<&'a str> {
-    if !matches!(link.target, cadmpeg_ir::ReferenceTarget::Unresolved)
-        || link.native.as_ref()?.codec.as_str() != "fcstd"
-    {
+    if link.native.as_ref()?.codec.as_str() != "fcstd" {
         return None;
     }
     objects.get(link.native_text()?).copied().flatten()
@@ -341,7 +342,18 @@ pub fn scale_text(scale: f64) -> Option<String> {
 /// Reads the pages of a FreeCAD TechDraw drawing into a plan of sheets and views, recording
 /// everything it leaves out in `report` under the codes in [`code`].
 pub fn plan(model: &Model, report: &mut Report) -> Plan {
-    let drawings = &model.ir.model.drawings;
+    let mut records = match crate::drawing_records::read(&model.ir) {
+        Ok(records) => records,
+        Err(reason) => {
+            report.push_coded(Severity::Dropped, "drawing", code::LIMIT, reason);
+            return Plan::default();
+        }
+    };
+    if let Err(reason) = crate::drawing_annotations::read(&model.ir, &mut records, report) {
+        report.push_coded(Severity::Dropped, "drawing", code::LIMIT, reason);
+        return Plan::default();
+    }
+    let drawings = &records;
     let mut plan = Plan::default();
     if drawings.len() > MAX_OBJECTS {
         report.push_coded(
@@ -425,7 +437,7 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
             // cadmpeg states the drawing records a page shows or a view collection holds as
             // typed ids; they take the place of the Views link list.
             for target in drawing.views.iter().rev() {
-                if drawing.kind == DrawingKind::Projection {
+                if drawing.is_group {
                     let [x, y] = drawing.position.map_or([0.0, 0.0], |p| p.get());
                     queue.push((
                         target.as_str(),
@@ -480,8 +492,7 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
                     );
                 }
                 DrawingKind::View | DrawingKind::Projection => {
-                    let is_group =
-                        drawing.kind == DrawingKind::Projection && !drawing.views.is_empty();
+                    let is_group = drawing.is_group;
                     if is_group {
                         continue;
                     }
@@ -800,13 +811,13 @@ mod tests {
         assert!(sniff_bytes(Format::DxfDrawing, b"  0\nSECTION\n  2\nHEADER\n", 20).matches_suffix);
     }
 
+    use crate::drawing_records::DrawingLink as ReferenceSelection;
     use cadmpeg_core::text::NonBlankString;
     use cadmpeg_ir::design::names::{CodecId, NativeName, NativeNameValue};
     use cadmpeg_ir::drawings::{DrawingId, ProjectionAngle};
     use cadmpeg_ir::ids::Identity;
     use cadmpeg_ir::scalar::PositiveReal;
     use cadmpeg_ir::units::{FiniteVector, NonzeroVector};
-    use cadmpeg_ir::ReferenceSelection;
 
     fn link(target: &str) -> ReferenceSelection {
         ReferenceSelection::unresolved(NativeName {
@@ -880,9 +891,9 @@ mod tests {
             configuration_geometry: Default::default(),
             merge_bodies: false,
         };
-        let drawings = &mut model.ir.model.drawings;
-        drawings.extend([page, group, front]);
+        let mut drawings = vec![page, group, front];
         drawings.extend(others);
+        model.ir.model.drawings = crate::drawing_records::write(&drawings);
         model
     }
 
@@ -983,7 +994,9 @@ mod tests {
 
         let mut model = group_model(None, vec![member("Right", RIGHT.0, RIGHT.1, [80.0, 0.0])]);
         if let Some(page) = model.ir.model.drawings.first_mut() {
-            page.projection = Some(ProjectionAngle::First);
+            if let cadmpeg_ir::drawings::DrawingDefinition::Sheet(sheet) = &mut page.definition {
+                sheet.projection = Some(ProjectionAngle::First);
+            }
         }
         let mut report = Report::default();
         let plan = plan(&model, &mut report);
@@ -1035,13 +1048,15 @@ mod tests {
         second.position = FiniteVector::new([150.0, 250.0]);
         hold(&mut second, &["Front2", "Right2"]);
         links(&mut second, "Anchor", &["Front2"]);
-        let drawings = &mut model.ir.model.drawings;
+        let mut drawing_records = crate::drawing_records::read(&model.ir).unwrap();
+        let drawings = &mut drawing_records;
         if let Some(page) = drawings.first_mut() {
             hold(page, &["Group", "Second"]);
         }
         drawings.push(second);
         drawings.push(member("Front2", FRONT.0, FRONT.1, [0.0, 0.0]));
         drawings.push(member("Right2", RIGHT.0, RIGHT.1, [-80.0, 0.0]));
+        model.ir.model.drawings = crate::drawing_records::write(drawings);
         let mut report = Report::default();
         let plan = plan(&model, &mut report);
         assert_eq!(plan.projection, Some(Angle::Third));
@@ -1053,7 +1068,8 @@ mod tests {
     #[test]
     fn a_drawing_without_groups_has_no_projection_angle() {
         let mut model = group_model(None, vec![]);
-        let drawings = &mut model.ir.model.drawings;
+        let mut drawing_records = crate::drawing_records::read(&model.ir).unwrap();
+        let drawings = &mut drawing_records;
         drawings.retain(|d| d.kind == DrawingKind::Page);
         if let Some(page) = drawings.first_mut() {
             hold(page, &["Front"]);
@@ -1061,6 +1077,7 @@ mod tests {
         let mut front = member("Front", FRONT.0, FRONT.1, [100.0, 100.0]);
         front.kind = DrawingKind::View;
         drawings.push(front);
+        model.ir.model.drawings = crate::drawing_records::write(drawings);
         let mut report = Report::default();
         let plan = plan(&model, &mut report);
         assert_eq!(plan.projection, None);
