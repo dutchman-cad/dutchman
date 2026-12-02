@@ -533,8 +533,8 @@ fn decode_unguarded(
 
     // A design of decoded mesh bodies alone is read: writers that keep meshes (SolidCraft)
     // write them, the others refuse it with `mesh_only_refusal`.
-    let meshes_only = !drawings
-        && mesh_only_error(format, &ir, decode_report.geometry_transferred()).is_some();
+    let meshes_only =
+        !drawings && mesh_only_error(format, &ir, decode_report.geometry_transferred()).is_some();
     if let Some(error) =
         undecoded_mesh_only_error(format, &ir, &decode_report.losses).filter(|_| !drawings)
     {

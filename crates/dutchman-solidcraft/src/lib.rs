@@ -2623,15 +2623,16 @@ mod mesh_only_tests {
         let result = SolidCraftWriter::default().write(&model, &mut out, &mut report);
         result.unwrap();
         assert!(!out.is_empty());
-        assert!(report
-            .losses()
-            .iter()
-            .any(|row| row.to_string().contains("mesh kept as a mesh body (4 triangles)")));
+        assert!(report.losses().iter().any(|row| row
+            .to_string()
+            .contains("mesh kept as a mesh body (4 triangles)")));
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(out)).unwrap();
         let document: serde_json::Value =
             serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
         assert_eq!(document["features"][0]["type"], "mesh_import");
-        let part = document["features"][0]["meshes"][0]["mesh_blob"].as_str().unwrap();
+        let part = document["features"][0]["meshes"][0]["mesh_blob"]
+            .as_str()
+            .unwrap();
         assert!(part.starts_with("blobs/") && part.ends_with(".mesh"));
         assert!(archive.by_name(part).is_ok());
     }

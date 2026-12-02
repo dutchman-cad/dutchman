@@ -68,7 +68,11 @@ pub(crate) fn bodies(model: &Model, version: SolidCraftVersion) -> Vec<MeshBody>
                 color,
                 visible,
                 ..
-            } => (name.as_ref().map(|name| name.as_str().to_owned()), *color, *visible),
+            } => (
+                name.as_ref().map(|name| name.as_str().to_owned()),
+                *color,
+                *visible,
+            ),
             Meshed::Display { .. } | Meshed::Unresolved if only_meshes => (None, None, None),
             _ => continue,
         };
@@ -79,7 +83,11 @@ pub(crate) fn bodies(model: &Model, version: SolidCraftVersion) -> Vec<MeshBody>
             continue;
         }
         let corner_normals = if version >= NORMALS_FROM {
-            normals(&tessellation.per_corner_normals(), &corners, triangles.len())
+            normals(
+                &tessellation.per_corner_normals(),
+                &corners,
+                triangles.len(),
+            )
         } else {
             Vec::new()
         };
@@ -190,7 +198,10 @@ pub(crate) fn blob(body: &MeshBody) -> (String, Vec<u8>) {
     for value in &body.corner_normals {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
-    let name = format!("blobs/{}.mesh", crate::container::hex(&Sha256::digest(&bytes)));
+    let name = format!(
+        "blobs/{}.mesh",
+        crate::container::hex(&Sha256::digest(&bytes))
+    );
     (name, bytes)
 }
 
@@ -238,7 +249,8 @@ pub(crate) fn add_to_design(
     stand_up: bool,
     report: &mut Report,
 ) -> Result<(), Error> {
-    let bad = || Error::Encode("cannot add the mesh bodies: the design document is malformed".to_owned());
+    let bad =
+        || Error::Encode("cannot add the mesh bodies: the design document is malformed".to_owned());
     let fields = doc.as_object_mut().ok_or_else(bad)?;
     let used = |name: &str| -> u64 {
         fields
@@ -300,7 +312,11 @@ pub(crate) fn add_to_design(
             "transform": transform,
         }),
     );
-    push(fields, "features", feature(model, feature_id, component, bodies));
+    push(
+        fields,
+        "features",
+        feature(model, feature_id, component, bodies),
+    );
     fields.insert("next_id".to_owned(), json!(feature_id + 1));
     for body in bodies {
         report.push(
@@ -333,7 +349,9 @@ pub(crate) fn add_to_container(
 ) -> Result<Vec<u8>, Error> {
     use std::io::Write;
     let encode = |err: &dyn std::fmt::Display| {
-        Error::Encode(format!("cannot add the mesh bodies to the design container: {err}"))
+        Error::Encode(format!(
+            "cannot add the mesh bodies to the design container: {err}"
+        ))
     };
     let mut source = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| encode(&e))?;
     let mut doc: Value = {
@@ -483,7 +501,9 @@ mod tests {
             "components": [{"id": 1, "name": "Scan", "parent": 0}],
             "occurrences": [{"id": 2, "name": "Scan:1", "component": 1, "parent": 0}],
             "features": [{"id": 3, "name": "Scan", "type": "import", "component": 1}]});
-        let bytes = crate::container::Container::empty().finish(&solids).unwrap();
+        let bytes = crate::container::Container::empty()
+            .finish(&solids)
+            .unwrap();
         let mut report = Report::default();
         let joined = add_to_container(&bytes, &model, &found, false, &mut report).unwrap();
         let mut archive = zip::ZipArchive::new(Cursor::new(joined)).unwrap();
@@ -500,7 +520,11 @@ mod tests {
         assert_eq!(document["next_id"], 7);
         let (name, bytes) = blob(&found[0]);
         let mut part = Vec::new();
-        archive.by_name(&name).unwrap().read_to_end(&mut part).unwrap();
+        archive
+            .by_name(&name)
+            .unwrap()
+            .read_to_end(&mut part)
+            .unwrap();
         assert_eq!(part, bytes);
     }
 
