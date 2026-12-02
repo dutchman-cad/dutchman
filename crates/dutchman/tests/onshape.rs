@@ -2887,15 +2887,7 @@ fn empty_external_configuration_uses_the_default_query_and_reference_prefix() {
         response(200, sketch_information(OTHER_MID)),
     ]);
     let output = dir.path().join("empty-config.onshape-bundle");
-    let report = fetch_approved(
-        &mut mock,
-        &auth,
-        &source(AS),
-        &output,
-        &cache,
-        &estimate,
-    )
-    .unwrap();
+    let report = fetch_approved(&mut mock, &auth, &source(AS), &output, &cache, &estimate).unwrap();
     assert!(mock.replies.is_empty());
     assert_eq!(report.calls, 4);
     let mut archive = open_bundle_path(&output);
@@ -2905,11 +2897,18 @@ fn empty_external_configuration_uses_the_default_query_and_reference_prefix() {
         .map(|name| name.unwrap().into_owned())
         .filter(|name| name.starts_with(&prefix))
         .collect();
-    assert!(files.iter().any(|name| name == &format!("{prefix}manifest.json")));
-    assert!(files.iter().any(|name| name == &format!("{prefix}partstudios/{OTHER_ELEMENT}/features.json")));
+    assert!(files
+        .iter()
+        .any(|name| name == &format!("{prefix}manifest.json")));
+    assert!(files
+        .iter()
+        .any(|name| name == &format!("{prefix}partstudios/{OTHER_ELEMENT}/features.json")));
     assert!(!files.iter().any(|name| name.contains("/config-")));
     assert_eq!(
-        zip_value(&mut archive, "manifest.json")["external"].as_array().unwrap().len(),
+        zip_value(&mut archive, "manifest.json")["external"]
+            .as_array()
+            .unwrap()
+            .len(),
         2
     );
     let mut idle = Mock::default();
