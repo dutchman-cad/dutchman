@@ -3,7 +3,7 @@
   <img alt="Dutchman Convert" src="assets/logo/dutchman-lockup-night.png#gh-dark-mode-only" width="252">
 </h1>
 
-Converts Fusion, Inventor, SolidWorks, FreeCAD, CATIA, Creo, NX, Rhino, Creo View, ACIS, STEP, OpenSCAD scripts, and offline Onshape bundles into SolidCraft designs, keeping editable features where they map.
+Converts Fusion, Inventor, SolidWorks, FreeCAD, CATIA, Creo, NX, Rhino, Creo View, Alibre Design, ACIS, STEP, OpenSCAD scripts, and offline Onshape bundles into SolidCraft designs, keeping editable features where they map.
 
 <a href="https://dutchmancad.xyz/view.html?src=https://raw.githubusercontent.com/dutchman-cad/dutchman/main/docs/images/readme-result-day.png&alt=Dutchman%20Convert%20in%20Day%20theme%3A%20a%20CC0%20FreeCAD%20bracket%20converted%2C%20with%20its%20mapped%20feature%20history%20and%20Open%20in%20SolidCraft"><img alt="Dutchman Convert in Day theme: a CC0 FreeCAD bracket converted, with its mapped feature history and Open in SolidCraft" src="docs/images/readme-result-day.png#gh-light-mode-only" width="100%"></a>
 <a href="https://dutchmancad.xyz/view.html?src=https://raw.githubusercontent.com/dutchman-cad/dutchman/main/docs/images/readme-result-night.png&alt=Dutchman%20Convert%20in%20Night%20theme%3A%20the%20same%20CC0%20bracket%20conversion%20and%20its%20result%20card"><img alt="Dutchman Convert in Night theme: the same CC0 bracket conversion and its result card" src="docs/images/readme-result-night.png#gh-dark-mode-only" width="100%"></a>
@@ -130,13 +130,14 @@ Early development: **Reads** says whether a format's geometry can be read, and e
 | Creo part | `.prt`, `.prt.N` | Reads geometry | L1 | Geometry; solids and surfaces SolidCraft can import |
 | NX part | `.prt` | Reads geometry | L1 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Creo View | `.pvz` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
+| Alibre Design part | `.AD_PRT`, `.AD_SMP` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Rhino | `.3dm` | Reads geometry | L2 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | ACIS | `.sat`, `.sab`, `.smt`, `.smb` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | STEP | `.step`, `.stp` | Reads geometry | L8 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Onshape bundle | `.onshape-bundle` | Reads geometry | – | One offline Part Studio; geometry and editable history where features map |
 | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
 | OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
-| Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the electronics module (`dutchman-electronics`, included in every Dutchman download; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later) |
+| Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the electronics module (`dutchman-electronics`, included in every Dutchman download; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards) |
 | Unidentified part (Creo or NX) | `.prt` | Recognized, not read yet | – | Not yet |
 | Inventor drawing | `.idw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
 | SolidWorks drawing | `.slddrw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
@@ -144,6 +145,9 @@ Early development: **Reads** says whether a format's geometry can be read, and e
 | DWG drawing | `.dwg` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
 | DXF drawing | `.dxf` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
 | Solid Edge drawing | `.dft` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+| Solid Edge part | `.par` | Reads geometry | L2 | Geometry; the feature history isn't read yet, so no history is written |
+| Solid Edge sheet-metal part | `.psm` | Reads geometry | L2 | Geometry; the feature history isn't read yet, so no history is written |
+| Solid Edge assembly | `.asm` | Reads geometry | L2 | The bodies the file holds; component placements aren't read yet, so none are written |
 
 FreeCAD TechDraw pages are written into the converted SolidCraft design as a drawing (sheets and views), and also convert to DXF (`--to dxf`): page curves, dimension labels, annotations, and templates, with unsupported content reported as Dropped.
 
@@ -154,7 +158,7 @@ Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro
 
 Electronics module updates are available from the [module releases](https://github.com/dutchman-cad/dutchman-electronics/releases).
 
-Designs open in SolidCraft 0.18.2 to 0.52; 0.52 is the newest known target.
+Designs open in SolidCraft 0.18.2 to 0.53; 0.52 is the default because 0.53's evaluation is slow (0.53 stays supported).
 
 A design Dutchman can't finish reading is stopped after 20 minutes with no progress (60 in all); in a Fusion `.f3z` archive it's left out and named, and the rest converts. Set `DUTCHMAN_DESIGN_TIME_LIMIT` to more minutes to give a large design longer.
 
@@ -227,6 +231,7 @@ For other clients:
 - [The FreeCAD add-on](docs/freecad-addon.md): open other CAD formats in FreeCAD through Dutchman.
 - [The desktop app](docs/desktop.md): presets, estimates, the SolidCraft version pill, and updates.
 - [The command line](docs/command-line.md): options, `inspect`, `contents`, whole folders, and watching a folder.
+- [Keep a converted design up to date](docs/keep-up-to-date.md): `dutchman sync` converts a design again when its source file changes.
 - [Choosing what to keep](docs/presets.md): Fast, Standard, Full, and the memory and time estimate.
 - [Troubleshooting](docs/troubleshooting.md): common problems and diagnostic logs.
 - [Find what breaks in a large private file](docs/diagnose.md): `dutchman diagnose` ranks the failing, slow and large parts by number, and `--part` converts one.

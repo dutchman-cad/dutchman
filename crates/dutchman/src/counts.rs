@@ -28,6 +28,7 @@ words!(SourceFormat {
     CreoPart => "creo_part",
     NxPart => "nx_part",
     CreoView => "creo_view",
+    AlibrePart => "alibre_part",
     Rhino => "rhino",
     Acis => "acis",
     Step => "step",
@@ -42,6 +43,9 @@ words!(SourceFormat {
     DwgDrawing => "dwg_drawing",
     DxfDrawing => "dxf_drawing",
     SolidEdgeDrawing => "solid_edge_drawing",
+    SolidEdgePart => "solid_edge_part",
+    SolidEdgeSheetMetal => "solid_edge_sheet_metal",
+    SolidEdgeAssembly => "solid_edge_assembly",
     Unknown => "unknown"
 });
 words!(Kind {
@@ -387,7 +391,7 @@ pub fn report(input: &Value) -> Report {
             }
         }
     }
-    let mut version = env!("CARGO_PKG_VERSION")
+    let mut version = crate::BUILD_VERSION
         .split(['.', '-', '+'])
         .filter_map(|s| s.parse::<u64>().ok());
     Report {

@@ -332,7 +332,7 @@ pub fn bundle_title(document: &str, tab: Option<&str>) -> Option<String> {
 }
 
 /// The document id and root element a bundle's manifest names; `None` for anything else.
-fn bundle_design(path: &Path) -> Option<(String, String)> {
+pub fn bundle_design(path: &Path) -> Option<(String, String)> {
     let file = std::fs::File::open(path).ok()?;
     let mut zip = zip::ZipArchive::new(file).ok()?;
     let entry = zip.by_name("manifest.json").ok()?;
@@ -427,7 +427,18 @@ pub fn run_with_progress(
             progress,
             options.assembly_step,
         );
-        finish(result, setup.retitle)
+        let report = finish(result, setup.retitle)?;
+        dutchman_core::safe_output::write_own(
+            &report.output.with_extension("onshape-source-url"),
+            options.document_url.as_bytes(),
+        )
+        .map_err(|_| {
+            Error::new(
+                ErrorKind::Io,
+                "Could not save the source link. Fetch again to retry.",
+            )
+        })?;
+        Ok(report)
     });
     crate::json::onshape_fetch(&result)
 }

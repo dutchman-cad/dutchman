@@ -7,6 +7,13 @@ Candidate and stable tags also run the full CI matrix and release builds; the st
 rebuild does not replace the promoted candidate files. PRs run fast Linux checks, and the
 merge queue runs the full matrix once per group. Pushes to `main` keep their existing checks.
 
+## Links that must resolve before a release
+
+- The CAD Lifeboat download link, `LIFEBOAT_DOWNLOAD_URL` in
+  `crates/dutchman-gui/src/onshape/lifeboat.rs`, today
+  `https://github.com/cad-lifeboat/lifeboat/releases/latest`. The app shows it when CAD Lifeboat
+  cannot be started. Open it signed out and check that it shows a release.
+
 ## Choosing the version
 
 Pick the version bump by this rule before cutting the first release candidate.
@@ -64,8 +71,13 @@ Release notes get a "Breaking changes" section whenever there is a breaking chan
    Bump the version in its own small pull request, before the first candidate. Set the
    workspace `version` in `Cargo.toml` to `X.Y.Z` (and the `version` of the `dutchman-core` and
    `dutchman-solidcraft` workspace dependencies), and run `cargo build` so `Cargo.lock` follows.
-   Candidates carry the final version, so the programs, archives and installer say `X.Y.Z` and
-   "rc" appears only in the tag name. Only quick checks run on the bump. Leave the README's
+   `Cargo.toml` keeps `X.Y.Z` for candidates too, so the archives and installer file names say
+   `X.Y.Z`. The programs of a candidate build call themselves `X.Y.Z-rc.N`: `release-build.yml`
+   sets `DUTCHMAN_PRERELEASE=rc.N` from the tag, and `dutchman --version`, the desktop app's
+   version and About text, the reports' version fields and the update check all read it through
+   `dutchman_launcher::BUILD_VERSION`. Because `X.Y.Z-rc.N` sorts below `X.Y.Z`, a tester on a
+   candidate is offered the final release. A final or source build leaves the variable unset
+   and reports `X.Y.Z`. Only quick checks run on the bump. Leave the README's
    download table alone: it links the latest published release's version-less files
    (`releases/latest/download/`), which the release uploads beside the versioned ones, so it
    follows a release only once that release is published (a test checks the table).
@@ -286,6 +298,13 @@ to match bit for bit first.
 
 ## Stable and nightly
 
+The post-0.4.0 pin candidate pins `raykholo/cadmpeg` at `aa695f0b9087a9a1900aec74b3c64e87242eac3e`
+at tag `dutchman-pin-2026-11-29d`: cadmpeg main `eb433d5686` plus Fusion-history
+PRs #2034, #1458, #2063, #2171, #2144, #2160, #2200, #2172, #2450,
+#2206 (thread units and faces), #2516, #2296, #2545 and #1731 (native Fusion CAM arenas), plus a stack fix.
+The #2144 settlement fix is `88d3e9c3c4`; #2206 includes `1ae1fc94f4`. Move back to cadmpeg
+main as those PRs merge. This tagged fork stack is an exception to the stable-release policy below.
+
 A stable release depends on cadmpeg at one commit of its `main` branch, taken from cadmpeg's
 own repository (`https://github.com/cadmpeg/cadmpeg`) and pinned as the same `rev` for every
 cadmpeg crate in the workspace `Cargo.toml`. Move the pin after a batch of
@@ -337,6 +356,10 @@ plugin. Its `version` must equal the workspace version and `min_app_version` the
 `min_host_version`; a unit test checks both, and that the package is `dutchman-plugin-<version>.zip`,
 the release's plugin file. The Workshop reads the file from the default branch and the package from
 the release tagged `v<version>`, so a version bump changes the listing file in the same pull request.
+
+The listing's `files` also names the picture: an entry with `"role": "image"` and a `path` inside the
+repository (`docs/workshop/workshop-card.png`, 1200 x 900). The Workshop uses the first image as the
+listing's cover.
 
 ## Container image
 

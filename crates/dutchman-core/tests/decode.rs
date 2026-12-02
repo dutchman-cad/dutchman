@@ -33,8 +33,8 @@ fn reading_a_files_bytes_gives_the_model_reading_its_path_does() {
     assert_eq!(from_bytes.name, from_path.name);
     assert_eq!(from_bytes.source_file, from_path.source_file);
     assert_eq!(
-        serde_json::to_value(&from_bytes.ir).unwrap(),
-        serde_json::to_value(&from_path.ir).unwrap()
+        dutchman_core::ir_wire::to_value(&from_bytes.ir).unwrap(),
+        dutchman_core::ir_wire::to_value(&from_path.ir).unwrap()
     );
 
     // A file whose extension names no format Dutchman reads is refused.
@@ -210,6 +210,16 @@ fn recognises_all_format_extensions_and_shared_part_contents() {
         ("nx.prt", b"SPLMSSTR", Format::NxPart),
         ("nx.prt.3", b"SPLMSSTR", Format::NxPart),
         ("x.pvz", b"PK\x03\x04", Format::CreoView),
+        (
+            "x.AD_PRT",
+            b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
+            Format::AlibrePart,
+        ),
+        (
+            "x.AD_SMP",
+            b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
+            Format::AlibrePart,
+        ),
         ("x.3dm", b"3D Geometry File Format       80", Format::Rhino),
         ("x.sat", b"700 0 0 0\n", Format::Acis),
         ("x.sab", b"ACIS BinaryFile", Format::Acis),

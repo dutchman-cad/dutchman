@@ -148,12 +148,6 @@ fn disabled_pass_and_platforms() {
     s.tick(true, true);
     assert_eq!(s.snapshot.generation, 0);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert!(!fusion::Fusion {
-        installed: "0.4.1".into(),
-        known_bad: vec![],
-        os: "linux".into()
-    }
-    .applicable());
     assert_eq!(policy::Policy.cadence(), 86400);
     let Checked::Offer(o) = solidcraft::SolidCraft {
         installed: Some([0, 18]),
@@ -166,13 +160,6 @@ fn disabled_pass_and_platforms() {
         o.action,
         Action::Releases("https://github.com/tangency-labs/solidcraft/releases".into())
     );
-}
-
-#[test]
-fn flag_off_constructs_nothing() {
-    super::with_test_enabled(false, || {
-        assert!(super::start(|| panic!("must remain lazy")).is_none());
-    });
 }
 
 #[test]
@@ -347,25 +334,31 @@ fn migrates_validated_policy_and_cache_round_trips() {
     assert!(cache.save(directory.path()).is_err());
 }
 #[test]
-fn enabled_entry_point_constructs_engine() {
-    super::with_test_enabled(true, || {
-        assert!(super::start(|| Scheduler::new(
-            context(),
-            vec![],
-            Preferences::default(),
-            std::time::Duration::ZERO
-        ))
-        .is_some());
-    });
-}
-
-#[test]
 fn development_build_comparison_does_not_offer_older_stable_versions() {
-    assert!(version("0.3.0") < installed_version("v0.4.0-rc.2+build"));
-    assert_eq!(installed_version("0.4.0-rc.2"), Some((0, 4, 0)));
+    assert!(!newer("0.3.0", "v0.4.0-rc.2+build"));
     assert!(newer("0.4.0", "0.4.0-rc.2"));
     assert!(!newer("0.4.0", "0.4.0+build-pre"));
     assert!(!newer("0.3.0", "unknown"));
+}
+
+#[test]
+fn update_check_orders_candidates_before_their_final_release() {
+    // 0.2.0-rc.1 < 0.2.0-rc.2 < 0.2.0 < 0.2.1
+    assert!(newer("0.2.0", "0.2.0-rc.1"));
+    assert!(newer("0.2.0", "0.2.0-rc.2"));
+    assert!(newer("0.2.1", "0.2.0"));
+    assert!(newer("0.2.1", "0.2.0-rc.2"));
+    assert!(!newer("0.2.0", "0.2.0"));
+    assert!(!newer("0.2.0", "0.2.1"));
+    // an rc tester is offered the final release of the same version
+    assert!(newer("0.5.0", "0.5.0-rc.1"));
+    assert!(newer("0.5.0", "0.5.0-nightly.abc1234"));
+    // a final build is never offered a candidate, nor is a candidate offered an older rc
+    assert!(!newer("0.5.0-rc.1", "0.4.0"));
+    assert!(!newer("0.5.0-rc.2", "0.5.0-rc.1"));
+    assert!(!newer("0.5.0-rc.1", "0.5.0"));
+    assert!(!newer("0.5.0-rc.1", ""));
+    assert!(newer("0.5.0", ""));
 }
 
 #[test]
@@ -386,41 +379,6 @@ fn superseded_generation_cannot_replace_endpoint_cache() {
     c.transport = Arc::new(Supersede(c.cache.clone()));
     assert!(c.fetch("app", "one", |_| Ok(())).is_err());
     assert!(c.cache.lock().unwrap().get("app", "one").is_none());
-}
-
-#[test]
-fn concurrent_policy_blocks_exporter_before_snapshot_publication() {
-    struct Daily;
-    impl Source for Daily {
-        fn id(&self) -> &'static str {
-            "policy"
-        }
-        fn check(&self, _: &Context) -> Result<Checked, String> {
-            Ok(Checked::Silent(
-                br#"{"fusion_exporter_known_bad":["2.0.0"]}"#.to_vec(),
-            ))
-        }
-    }
-    let mut s = Scheduler::new(
-        context(),
-        vec![
-            Arc::new(Fake("fusion", false)),
-            Arc::new(Daily),
-            Arc::new(Fake("healthy", false)),
-        ],
-        Preferences::default(),
-        std::time::Duration::from_secs(1),
-    );
-    s.tick(true, true);
-    for _ in 0..1000 {
-        if s.snapshot.generation > 0 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        s.tick(false, true);
-    }
-    assert!(!s.snapshot.offers.contains_key("fusion"));
-    assert!(s.snapshot.offers.contains_key("healthy"));
 }
 
 #[test]
@@ -456,4 +414,16 @@ fn app_offer_waits_for_package_manager_and_matches_its_notes() {
     ));
     source.installed = "3.0.0-rc.1".into();
     assert!(matches!(source.check(&c).unwrap(), Checked::Current));
+}
+
+#[test]
+fn legacy_reminder_survives_restart_until_the_offered_version_is_known() {
+    let preferences = Preferences::migrate(&serde_json::json!({"remind_at":200}), "0.4.1");
+    let mut preferences: Preferences =
+        serde_json::from_slice(&serde_json::to_vec(&preferences).unwrap()).unwrap();
+    preferences.bind_legacy_app_reminder("v0.4.4");
+    assert!(!preferences.eligible("app", "v0.4.4", 199));
+    assert!(preferences.eligible("app", "v0.4.4", 200));
+    preferences.bind_legacy_app_reminder("v0.4.5");
+    assert!(preferences.eligible("app", "v0.4.5", 199));
 }

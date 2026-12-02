@@ -48,6 +48,7 @@ The installer needs no administrator rights. It installs `dutchman-gui.exe`, `du
 and `dutchman-mcp.exe` in `%LOCALAPPDATA%\Programs\Dutchman`, adds that folder to your user
 PATH, and adds **Dutchman Convert** to Start. Open a new terminal to use `dutchman --version`.
 Installed apps shows **Dutchman Convert**, its version, publisher **Dutchman CAD**, and icon.
+The programs carry their C runtime, so a fresh Windows needs no Visual C++ redistributable.
 Newer installers upgrade this copy in place; older versions are refused. Uninstall through
 Windows Settings removes the programs, shortcut, and PATH entry, and keeps
 `%LOCALAPPDATA%\Dutchman` (including diagnostic logs) and the app's versioned settings in
@@ -65,6 +66,14 @@ first launch with **Windows protected your PC**:
 2. Click **Run anyway**.
 
 Windows remembers the approval for that download. A new version may ask again.
+
+#### "VCRUNTIME140.dll was not found"
+
+Dutchman 0.4.0 and the electronics module 0.1.4 need Microsoft's Visual C++ runtime, and their
+installers don't bring it. On a Windows PC that doesn't already have it, Dutchman doesn't start
+and Windows says **VCRUNTIME140.dll was not found**. Install Microsoft's free
+[Visual C++ Redistributable 2015-2022 (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist),
+then start Dutchman again. A fixed release that needs no extra install is coming.
 
 #### Smart App Control
 
@@ -361,9 +370,9 @@ it says so under the check option:
 
 Dutchman is made for the current SolidCraft (any release from the last two weeks);
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
-`convert`, `convert-all`, or `watch`. The current window is 0.43–0.52; roundtrip
+`convert`, `convert-all`, or `watch`. The current window is 0.43–0.53; roundtrip
 checks cover the 0.18.2 opens-in floor and newest release. Each design targets the found CLI's version,
-even with `--no-verify`, else the newest release known at build time (currently 0.52).
+even with `--no-verify`, else the default (currently 0.52, because 0.53's evaluation is slow).
 Versions below 0.18.2 and malformed versions are refused. Older targets remain accepted
 down to 0.18.2. Features that need a newer release block history with a named reason
 and preserve the original geometry as for other blockers.

@@ -304,7 +304,9 @@ jobs:
     # bots). Warm build: about 6 min against 12 on GitHub. Set the repository variable FLYER to
     # 'off' to send these runs back to GitHub.
     runs-on: ${{ (matrix.os == 'ubuntu-latest' && needs.changes.outputs.flyer == 'true') && fromJSON('["self-hosted", "flyer"]') || matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || (needs.changes.outputs.flyer == 'true' && 25 || 45) }}
+    # 35 on flyer while a new cadmpeg revision builds cold (about 27 min); back to 25 once the
+    # cadmpeg decode slowdown in debug builds is fixed.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || (needs.changes.outputs.flyer == 'true' && 35 || 45) }}
     env:
       # Debug info is most of a cold Windows build's time and is not needed to run the tests.
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -580,6 +582,8 @@ jobs:
           mkdir -p build-context/image/amd64/licences
           cp bin/dutchman bin/dutchman-mcp bin/dutchman-web LICENSE NOTICE build-context/image/amd64/
           cp licences/*.txt build-context/image/amd64/licences/
+          # The image bundles the electronics module and its notices, as the release archive does.
+          scripts/fetch-electronics.sh x86_64-unknown-linux-gnu build-context/image/amd64
       - uses: docker/setup-buildx-action@v4
         timeout-minutes: 5
       - name: Build the source Dockerfile
@@ -619,6 +623,13 @@ jobs:
             dutchman:ci convert --json generated_unit_cube.f3d /out/cube.solidcraft | tee report.json
           grep -q '"ok":true' report.json
           test -s "$RUNNER_TEMP/cube.solidcraft"
+      - name: Convert a circuit board through the bundled electronics module
+        timeout-minutes: 5
+        run: |
+          fixtures="$PWD/crates/dutchman-core/tests/fixtures"
+          docker run --rm -v "$fixtures:/work:ro" -v "$RUNNER_TEMP:/out" --user "$(id -u):$(id -g)" \
+            dutchman:ci convert electronics-smoke.kicad_pcb /out/board.sc --no-verify
+          test -s "$RUNNER_TEMP/board.sc"
       - name: Start the MCP server in the image
         timeout-minutes: 2
         run: |
@@ -730,7 +741,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SOLIDCRAFT_CACHE: solidcraft-cache
         run: |
-          # "newest" follows NEWEST_SOLIDCRAFT (0.52); retain the separate 0.18.2 floor job.
+          # "newest" follows NEWEST_SOLIDCRAFT (0.53); retain the separate 0.18.2 floor job.
           if [ "$SOLIDCRAFT_VERSION" = newest ]; then
             SOLIDCRAFT_VERSION=$(sed -n 's/^pub const NEWEST_SOLIDCRAFT: \[u64; 2\] = \[0, \([0-9]*\)\];$/0.\1/p' crates/dutchman-solidcraft/src/verify.rs)
             [[ $SOLIDCRAFT_VERSION =~ ^0\.[0-9]+$ ]] || { echo "NEWEST_SOLIDCRAFT not found" >&2; exit 1; }
@@ -751,7 +762,7 @@ jobs:
       - name: Replay histories in SolidCraft
         run: |
           export SOLIDCRAFT_CLI="$PWD/solidcraft-${SOLIDCRAFT_VERSION}-linux-x86_64/bin/solidcraft-cli"
-          cargo test --locked -p dutchman-solidcraft --test history --test assembly --test topological_edges
+          cargo test --locked -p dutchman-solidcraft --test history --test assembly --test topological_edges --test drawing
       - name: Test written-design comparison in SolidCraft
         if: matrix.solidcraft.version == 'newest'
         env:

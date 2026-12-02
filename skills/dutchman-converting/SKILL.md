@@ -1,6 +1,6 @@
 ---
 name: dutchman-converting
-description: Use when someone wants a CAD file (Fusion, Inventor, SolidWorks, FreeCAD, CATIA, NX, Creo View, Rhino, ACIS, STEP or offline Onshape bundle) turned into a SolidCraft design (.sc) with Dutchman, through the dutchman-mcp tools or the dutchman command. Covers inspecting first, reader status and refusals (including IGES and Creo), converting one file or a folder, checking the result in SolidCraft, explaining losses in plain words, and making private minimum reproductions of failures.
+description: Use when someone wants a CAD file (Fusion, Inventor, SolidWorks, FreeCAD, CATIA, NX, Creo View, Alibre Design, Rhino, ACIS, STEP or offline Onshape bundle) turned into a SolidCraft design (.sc) with Dutchman, through the dutchman-mcp tools or the dutchman command. Covers inspecting first, reader status and refusals (including IGES and Creo), converting one file or a folder, checking the result in SolidCraft, explaining losses in plain words, and making private minimum reproductions of failures.
 ---
 
 Onshape history dependencies follow consumed operands in their stored order. Deterministic
@@ -99,6 +99,11 @@ their selected face; up-to-next ends require the stored construction proofs.
 A planar face at a slant to the sketch, for either a start or an end, needs
 SolidCraft 0.44 or newer as the target. Older targets keep a named loss and the
 final geometry. Symmetric non-blind bounds remain named losses.
+Planar up-to-face ends bounded by circles or mixed lines/arcs need SolidCraft
+0.52 or newer. Fusion also supports starts at those planar faces and resolved
+analytic curved ends at that version. If `history/extent-face-inferred` appears,
+review the inferred Fusion starting face in SolidCraft; a unique complete body
+and surface comparison confirmed it.
 Fillets and chamfers blend exactly the edges Onshape blended, which needs a SolidCraft 0.40 or newer target; an older target names
 that version in the loss. Variable expressions use earlier
 variables and bounded arithmetic with compatible units, and become SolidCraft parameters
@@ -354,7 +359,7 @@ workers, reduced for dense parts or a large retained preparation queue.
 Call `formats` for the installed build's formats, status `words` and `converts`.
 Its `level` adds cadmpeg's published headline (`L0`–`L9`), or `null` when none is
 published; reader status still determines whether conversion can be attempted.
-Fusion, Inventor, SolidWorks parts, FreeCAD, CATIA, NX, Creo View, Rhino, ACIS, STEP and offline Onshape bundles
+Fusion, Inventor, SolidWorks parts, FreeCAD, CATIA, NX, Creo View, Alibre Design, Rhino, ACIS, STEP and offline Onshape bundles
 can convert geometry. Creo and NX parts are identified by contents
 (they share `.prt`); both convert their geometry, without feature history. SolidWorks
 assemblies are recognized without a reader. `input.words` appears on
@@ -532,10 +537,10 @@ A bend without its mapped attached plate remains blocked.
   `report_key` files go to their specified paths, which may be outside it.
 - `solidcraft_version: "0.25.1"` (CLI `--solidcraft-version 0.25.1` on `convert`,
   `convert-all`, or `watch`) chooses the target release. It must be x.y.z and at least
-  0.18.2. The default is the found CLI's version capped at newest known, else the newest known at build time
-  (currently 0.52), even with CLI `--no-verify` or MCP `verify: false`.
+  0.18.2. The default is the found CLI's version capped at the default, else the default
+  (currently 0.52, because 0.53's evaluation is slow), even with CLI `--no-verify` or MCP `verify: false`.
   Dutchman targets the current SolidCraft with a rolling 14-day window (currently
-  0.43–0.52); older targets get simplified features with a named reason.
+  0.43–0.53); older targets get simplified features with a named reason.
 - `preset: "fast"` when the user wants only the shape. `history: false` (also
   `import_only: true`) removes history while keeping the preset's reference sketches and
   joints. Leave `verify` at its default.
@@ -762,7 +767,8 @@ magnitudes at their solved positions. Their signed parameters and expressions re
 available; a dependent magnitude parameter drives each negative distance in SolidCraft.
 
 When a sketch reports `constraints not carried`, translate the count and reason as lost
-editability: the solved geometry remains exact. Coordinate, intersection, coradial,
+editability: the solved geometry remains exact. The bracketed `#N` labels (with a quoted
+source name, such as `#4 "d3"`, when there is one) say which constraints to add again. Coordinate, intersection, coradial,
 endpoint tangency, curvature, point symmetry, regular polygon, and repeated dimensions can
 now carry across. Static patterns keep point and radius associations, but driving count
 or span parameters still need a loss. Bounded parabolas and hyperbolas, elliptical arcs
@@ -817,6 +823,7 @@ history statuses, counts and report fields are unchanged.
 
 Constant-radius fillets and equal-setback chamfers map when the feature's own input edge
 geometry proves which edge each one acts on in SolidCraft's replay before the blend.
+A Fusion chord-length fillet maps on the same terms, as SolidCraft's chord fillet.
 Picks on several bodies become one independent blend per body with numbered source names;
 the report still has one mapped feature outcome for the source feature.
 Unused FreeCAD binders and datum helpers are `not_needed`, with the Info note

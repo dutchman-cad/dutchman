@@ -47,6 +47,55 @@ macro_rules! texts {
 }
 
 texts! {
+    UpdatesPromptAppName => "updates.prompt_app_name",
+    UpdatesPromptElectronicsName => "updates.prompt_electronics_name",
+    UpdatesPromptFusionName => "updates.prompt_fusion_name",
+    UpdatesFusionNote => "updates.fusion_note",
+    UpdatesLifeboatInstalled => "updates.lifeboat_installed",
+    UpdatesLifeboatUnknown => "updates.lifeboat_unknown",
+    UpdatesPromptSolidCraftName => "updates.prompt_solidcraft_name",
+    UpdatesSettingsAppName => "updates.settings_app_name",
+    UpdatesSettingsElectronicsName => "updates.settings_electronics_name",
+    UpdatesSettingsFusionName => "updates.settings_fusion_name",
+    UpdatesSettingsSolidCraftName => "updates.settings_solidcraft_name",
+    UpdatesProgressAppName => "updates.progress_app_name",
+    UpdatesProgressElectronicsName => "updates.progress_electronics_name",
+    UpdatesProgressFusionName => "updates.progress_fusion_name",
+    UpdatesProgressSolidCraftName => "updates.progress_solidcraft_name",
+    UpdatesPromptFallback => "updates.prompt_fallback",
+    UpdatesSettingsFallback => "updates.settings_fallback",
+    UpdatesPromptVersions => "updates.prompt_versions" [installed, version],
+    UpdatesAutomatic => "updates.automatic",
+    SettingsShowButtons => "settings.show_buttons",
+    SettingsDonate => "settings.donate",
+    SettingsDiscord => "settings.discord",
+    SettingsDonateAccessibility => "settings.donate_accessibility",
+    SettingsDiscordAccessibility => "settings.discord_accessibility",
+    UpdatesRowUpdate => "updates.row_update",
+    UpdatesRowSkip => "updates.row_skip",
+    UpdatesRowUpdateAccessible => "updates.row_update_accessible" [name],
+    UpdatesRowSkipAccessible => "updates.row_skip_accessible" [name],
+    UpdatesSettingsVersions => "updates.settings_versions" [installed, version],
+    UpdatesInstalling => "updates.installing" [name],
+    UpdatesStopped => "updates.stopped",
+    UpdatesExportBusy => "updates.exportbusy",
+    UpdatesChooseModule => "updates.choosemodule",
+    UpdatesModuleDownload => "updates.moduledownload",
+    UpdatesModulePlatform => "updates.moduleplatform",
+    UpdatesModuleFolder => "updates.modulefolder",
+
+    UpdatesClose => "updates.close",
+    UpdatesTitle => "updates.title",
+    UpdatesRestart => "updates.restart",
+    UpdatesSolidCraftHint => "updates.solidcrafthint",
+    UpdatesUpdate => "updates.update",
+    UpdatesRemind => "updates.remind",
+    UpdatesSkip => "updates.skip",
+    UpdatesCheck => "updates.check",
+    UpdatesCurrent => "updates.current",
+    UpdatesCurrentRecommended => "updates.current_recommended" [version],
+    UpdatesUnchecked => "updates.unchecked",
+    UpdatesSkipped => "updates.skipped" [version],
     BoardLeftOutMany => "board_models.left_out_many",
     BoardLeftOutOne => "board_models.left_out_one",
     BoardFromFile => "board_models.from_file",
@@ -77,6 +126,78 @@ texts! {
 
     OnshapeSaveStep => "onshape.save_step",
     OnshapeNoStep => "onshape.no_step",
+
+    // The Export from Fusion window.
+    FusionWindowTitle => "fusion_window.title",
+    FusionWindowListFailed => "fusion_window.list_failed",
+    FusionWindowTryAgain => "fusion_window.try_again",
+    FusionWindowReadingList => "fusion_window.reading_list",
+    FusionWindowListing => "fusion_window.listing",
+    FusionWindowAsking => "fusion_window.asking",
+    FusionWindowStopping => "fusion_window.stopping",
+    FusionWindowStop => "fusion_window.stop",
+    FusionWindowStopWaiting => "fusion_window.stop_waiting",
+    FusionWindowStopWaitingHelp => "fusion_window.stop_waiting_help",
+    FusionWindowNoDesigns => "fusion_window.no_designs",
+    FusionWindowChoose => "fusion_window.choose",
+    FusionWindowSearch => "fusion_window.search",
+    FusionWindowSearchHint => "fusion_window.search_hint",
+    FusionWindowSelectAllShown => "fusion_window.select_all_shown",
+    FusionWindowClear => "fusion_window.clear",
+    FusionWindowShown => "fusion_window.shown" [shown, total],
+    FusionWindowUnreadable => "fusion_window.unreadable" [count],
+    FusionWindowListStopped => "fusion_window.list_stopped",
+    FusionWindowExportOne => "fusion_window.export_one",
+    FusionWindowExportMany => "fusion_window.export_many" [count],
+    FusionWindowListAgain => "fusion_window.list_again",
+    FusionWindowAppMissingTitle => "fusion_window.app_missing_title",
+    FusionWindowAppMissingBody => "fusion_window.app_missing_body",
+    FusionWindowAppInstall => "fusion_window.app_install",
+    FusionWindowAppInstallNote => "fusion_window.app_install_note",
+    FusionWindowAppReleases => "fusion_window.app_releases",
+    FusionWindowAppInstalledTitle => "fusion_window.app_installed_title",
+    FusionWindowAppInstalledBody => "fusion_window.app_installed_body",
+    FusionWindowAppOpen => "fusion_window.app_open",
+    FusionWindowAppOpenFailed => "fusion_window.app_open_failed",
+    FusionWindowAppInstalling => "fusion_window.app_installing",
+    FusionWindowAppDoneOpened => "fusion_window.app_done_opened",
+    FusionWindowAppDoneInstaller => "fusion_window.app_done_installer",
+    FusionWindowAppDoneInstallerBody => "fusion_window.app_done_installer_body",
+    FusionWindowAppWaiting => "fusion_window.app_waiting",
+    FusionWindowDesignOf => "fusion_window.design_of" [number, total],
+    FusionWindowDesign => "fusion_window.design" [number],
+    FusionWindowDone => "fusion_window.done" [count],
+    FusionWindowFailedSoFar => "fusion_window.failed_so_far" [count],
+    FusionWindowWaiting => "fusion_window.waiting",
+    FusionWindowStoppingAfter => "fusion_window.stopping_after",
+    FusionWindowSomeFailed => "fusion_window.some_failed" [failed, exported],
+    FusionWindowTryFailedAgain => "fusion_window.try_failed_again",
+    FusionWindowConvert => "fusion_window.convert",
+    FusionWindowChooseOther => "fusion_window.choose_other",
+    FusionWindowContinue => "fusion_window.continue",
+
+    PrivacyNoticeTitle => "privacy.notice_title",
+    PrivacyNotice => "privacy.notice",
+    PrivacyNoticeSettings => "privacy.notice_settings",
+    PrivacyNoticeYes => "privacy.notice_yes",
+    PrivacyNoticeNo => "privacy.notice_no",
+    PrivacyHeading => "privacy.heading",
+    PrivacyShare => "privacy.share",
+    PrivacyExplain => "privacy.explain",
+    PrivacySourceBuild => "privacy.source_build",
+    PrivacyDoNotTrack => "privacy.do_not_track",
+    PrivacyNoTelemetry => "privacy.no_telemetry",
+    PrivacyPolicy => "privacy.policy",
+    PrivacyUpdatesOff => "privacy.updates_off",
+    PrivacyShowPending => "privacy.show_pending",
+    PrivacyHidePending => "privacy.hide_pending",
+    PrivacyPendingTitle => "privacy.pending_title",
+    PrivacyPendingIntro => "privacy.pending_intro",
+    PrivacyPendingDay => "privacy.pending_day" [day],
+    PrivacyNothingPending => "privacy.nothing_pending",
+    PrivacyResetId => "privacy.reset_id",
+    PrivacyResetHelp => "privacy.reset_help",
+    PrivacyReadError => "privacy.read_error" [error],
     /// The title of the diagnosis window.
     DiagnoseTitle => "diagnose.title",
     DiagnoseWorksLocally => "diagnose.works_locally",
@@ -91,6 +212,40 @@ texts! {
     DiagnoseReportReady => "diagnose.report_ready",
     DiagnoseOpenFolder => "diagnose.open_folder",
     DiagnoseClose => "diagnose.close",
+    /// The "Is there a problem?" panel's heading, also pinned at the top while it scrolls away.
+    ReportPanelQuestion => "report_panel.question",
+    /// The file the panel is about, by name.
+    ReportPanelAbout => "report_panel.about" [name],
+    /// Under the heading before any file has been converted.
+    ReportPanelNoFileIntro => "report_panel.no_file_intro",
+    /// Under the heading while the file it is about is still converting.
+    ReportPanelRunningIntro => "report_panel.running_intro",
+    /// The private file or bundle the panel's steps would send.
+    ReportPanelPrivateAttachment => "report_panel.private_attachment" [name],
+    /// The STEP card's advice when no finished file is chosen.
+    ReportPanelStepHint => "report_panel.step_hint",
+    /// The DM card's hint when no finished file is chosen.
+    ReportPanelDmGeneral => "report_panel.dm_general",
+    /// Shown on the Discord card once its invite has opened.
+    ReportPanelJoinDone => "report_panel.join_done",
+    /// Shown on the DM card once its message is copied, for a file dragged into the DM.
+    ReportPanelDmDoneDrag => "report_panel.dm_done_drag",
+    /// Shown on the DM card once its message is copied, for a file sent by upload link.
+    ReportPanelDmDoneLink => "report_panel.dm_done_link",
+    /// Shown on the DM card once its message is copied, with no file to send.
+    ReportPanelDmDone => "report_panel.dm_done",
+    /// Shown under the GitHub link once the blank form opened.
+    ReportPanelGithubOpened => "report_panel.github_opened",
+    /// The muted label that starts the row of report buttons.
+    ReportPanelNotOnDiscord => "report_panel.not_on_discord",
+    /// The button that reviews a report, then sends it.
+    ReportPanelCloudReport => "report_panel.cloud_report",
+    /// Why that button is disabled while the file is still converting.
+    ReportPanelCloudReportWait => "report_panel.cloud_report_wait",
+    /// The folded section with the anonymous summary, the prompt and Diagnose.
+    ReportPanelMore => "report_panel.more",
+    /// Shown in the report review once a claim code is copied for updates on a sent report.
+    ReportPanelUpdatesCopied => "report_panel.updates_copied",
     /// The heading of the folder check page.
     DoctorTitle => "doctor.title",
     /// The title of the folder dialog.
@@ -187,16 +342,81 @@ texts! {
     ReportConsentSendFilePrivately => "report_consent.send_file_privately",
     ReportConsentSendBundlePrivately => "report_consent.send_bundle_privately",
     ReportConsentDiscordUpdates => "report_consent.discord_updates",
+    // The link download errors, from paste.rs.
+    DownloadCannotOpen => "download.cannot_open",
+    DownloadUnreachable => "download.unreachable",
+    DownloadHttpsOnly => "download.https_only",
+    DownloadTooManyRedirects => "download.too_many_redirects",
+    DownloadBadRedirect => "download.bad_redirect",
+    DownloadHttpStatus => "download.http_status" [status],
+    DownloadNotFollowed => "download.not_followed",
+    DownloadTooLarge => "download.too_large",
+    DownloadCannotSave => "download.cannot_save",
+    DownloadStopped => "download.stopped",
+    DownloadNoFolder => "download.no_folder",
+    DownloadFetchStopped => "download.fetch_stopped",
     /// The Electronics module's line in Settings when no module is found.
     ModuleUpdateNotFound => "module_update.not_found",
     ModuleUpdateIncluded => "module_update.included" [version],
     ModuleUpdateModulesFolder => "module_update.modules_folder" [version],
+    // Retain main's catalog ID; the combined pass replaces this separate control.
+    #[allow(dead_code)]
     ModuleUpdateCheck => "module_update.check",
+    #[allow(dead_code)] // Retained catalog id for the translated module panel.
     ModuleUpdateUpToDate => "module_update.up_to_date",
+    #[allow(dead_code)] // Retained catalog id for the translated module panel.
     ModuleUpdateAvailable => "module_update.available" [version],
+    // Retain main's catalog ID; the combined pass replaces this separate control.
+    #[allow(dead_code)]
     ModuleUpdateInstall => "module_update.install",
+    #[allow(dead_code)] // Retained catalog id for the translated module panel.
     ModuleUpdateUpdated => "module_update.updated" [version],
     ModuleUpdateFailed => "module_update.failed",
+    // Dutchman Sync's desktop notifications.
+    SyncNotifyUpdatedTitle => "sync_notify.updated_title",
+    SyncNotifyUpdatedBody => "sync_notify.updated_body" [name],
+    SyncNotifyFailedTitle => "sync_notify.failed_title",
+    /// `{reason}` is the converter's message, in English.
+    SyncNotifyFailedBody => "sync_notify.failed_body" [name, reason],
+    /// The reason when the converter gave none.
+    SyncNotifyFailedNoReason => "sync_notify.failed_no_reason",
+    SyncNotifyChangedTitle => "sync_notify.changed_title",
+    SyncNotifyChangedBody => "sync_notify.changed_body" [name],
+    SyncNotifyCannotWatchTitle => "sync_notify.cannot_watch_title",
+    /// `{reason}` is the engine's message, in English.
+    SyncNotifyCannotWatchBody => "sync_notify.cannot_watch_body" [folder, reason],
+    /// The Sync tray menu's pause item while syncing; it names the next action.
+    SyncTrayPause => "sync_tray.pause",
+    SyncTrayResume => "sync_tray.resume",
+    SyncTrayOpenSync => "sync_tray.open_sync",
+    SyncTrayAddFolder => "sync_tray.add_folder",
+    SyncTrayOpenApp => "sync_tray.open_app",
+    SyncTrayQuit => "sync_tray.quit",
+    /// The tray icon's tooltip, and its title on Linux.
+    SyncTrayTooltip => "sync_tray.tooltip",
+    /// Why a Fusion export or design list stopped, by the exporter's reason code.
+    FusionExportInvalidJob => "fusion_export.invalid_job",
+    FusionExportUnsupportedProtocol => "fusion_export.unsupported_protocol",
+    FusionExportFolderBusy => "fusion_export.folder_busy",
+    FusionExportOutputUnusable => "fusion_export.output_unusable",
+    FusionExportNotFound => "fusion_export.not_found",
+    FusionExportNotSignedIn => "fusion_export.not_signed_in",
+    FusionExportFailing => "fusion_export.failing",
+    FusionExportDiskFull => "fusion_export.disk_full",
+    FusionExportOutputMissing => "fusion_export.output_missing",
+    FusionExportOutputUnwritable => "fusion_export.output_unwritable",
+    FusionExportMemory => "fusion_export.memory",
+    FusionExportAccountChanged => "fusion_export.account_changed",
+    FusionExportInterrupted => "fusion_export.interrupted",
+    FusionExportCanceled => "fusion_export.canceled",
+    /// Found by Dutchman itself: the exporter went away during a job.
+    FusionExportAgentGone => "fusion_export.agent_gone",
+    /// Found by Dutchman itself: the exporter never took the job.
+    FusionExportNoAnswer => "fusion_export.no_answer",
+    /// A reason code this version doesn't know, with no error name from the exporter.
+    FusionExportUnexpectedError => "fusion_export.unexpected_error",
+    /// The same, with the error name the exporter gave (never a design or path).
+    FusionExportUnexpectedErrorNamed => "fusion_export.unexpected_error_named" [message],
 }
 
 /// A language the app has a catalog for.

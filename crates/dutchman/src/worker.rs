@@ -216,6 +216,10 @@ fn minutes(limit: Option<Duration>) -> String {
 /// runaway allocation keeps moving its memory and would otherwise never count as stuck.
 const CEILING_TIMES: u32 = 3;
 
+/// The most designs tracked as read at once. A parallel archive read has a few in flight; the
+/// cap only bounds what a child's events can make the parent hold.
+const MAX_DESIGNS_READ_AT_ONCE: usize = 4096;
+
 /// What a stuck design ran past, as a phrase: "20 minutes with no progress, or 60 minutes in
 /// all".
 fn limit_phrase(limit: Option<Duration>) -> String {
@@ -383,6 +387,8 @@ impl ConvertOptions {
                     "dxf"
                 } else if self.to == crate::OutputFormat::Fcstd {
                     "fcstd"
+                } else if self.to == crate::OutputFormat::Solidworks {
+                    "solidworks"
                 } else {
                     "freecad"
                 }
@@ -612,13 +618,15 @@ fn convert_isolated_inner(
     if !left_out.is_empty() {
         mark_left_out(&mut report, &job.input, &left_out, limits);
     }
-    crate::link::write_for_report(
-        &job.input,
-        &job.output,
-        options,
-        source.as_ref(),
-        &mut report,
-    );
+    if !options.no_link_record {
+        crate::link::write_for_report(
+            &job.input,
+            &job.output,
+            options,
+            source.as_ref(),
+            &mut report,
+        );
+    }
     drop(copies);
     report
 }
@@ -801,7 +809,8 @@ fn convert_once(
 ) -> (Value, Option<Option<String>>) {
     let mut options = options.clone();
     options.replace = job.replace;
-    // The parent records the original source, rather than a private worker copy.
+    // This process writes the link record, naming the file the job was asked to convert and not
+    // a private copy with a stuck design left out.
     options.no_link_record = true;
     let mut command = Command::new(program);
     #[cfg(unix)]
@@ -1066,9 +1075,11 @@ fn describe_exit(
 /// stuck-design limit restarts at every stage change and every design start or finish.
 struct Reading {
     stage: Stage,
-    design: Option<String>,
+    /// The designs being read, oldest first, each with its start. A parallel archive read has
+    /// several at once; the oldest is the one a stop names.
+    designs: Vec<(String, Instant)>,
     since: Instant,
-    /// When this design (or this stage, before any design) began; progress does not move it.
+    /// When this stage began, or the last design finished; progress does not move it.
     began: Instant,
     /// A Fusion archive: its preparation before the first design (a whole-archive read that took
     /// 54 minutes on a 396 MB archive, memory moving throughout) is not one design, so the
@@ -1085,7 +1096,7 @@ impl Reading {
     fn new(archive: bool) -> Self {
         Self {
             stage: Stage::Input,
-            design: None,
+            designs: Vec::new(),
             since: Instant::now(),
             began: Instant::now(),
             archive,
@@ -1119,20 +1130,35 @@ impl Reading {
         }
     }
 
-    fn design(&mut self, design: Option<String>) {
-        self.design = design;
+    /// A design started: it gets the ceiling from now. A repeated start of a design still
+    /// being read restarts it.
+    fn start(&mut self, design: &str) {
         self.since = Instant::now();
-        self.began = self.since;
+        self.designs.retain(|(name, _)| name != design);
+        if self.designs.len() < MAX_DESIGNS_READ_AT_ONCE {
+            self.designs.push((design.to_owned(), self.since));
+        }
+    }
+
+    /// A design finished or failed.
+    fn end(&mut self, design: &str) {
+        self.since = Instant::now();
+        self.designs.retain(|(name, _)| name != design);
+        if self.designs.is_empty() {
+            self.began = self.since;
+        }
     }
 
     /// The design read past `limit` with no progress, or past [`CEILING_TIMES`] the limit in
     /// all (`Some(None)` when none is named).
     fn stuck(&self, limit: Duration) -> Option<Option<String>> {
         let reading = matches!(self.stage, Stage::Decode | Stage::Project);
-        let ceiling = !self.archive || self.design.is_some();
+        let oldest = self.designs.first();
+        let ceiling = !self.archive || oldest.is_some();
+        let began = oldest.map_or(self.began, |(_, start)| *start);
         let over = self.since.elapsed() > limit
-            || (ceiling && self.began.elapsed() > limit.saturating_mul(CEILING_TIMES));
-        (reading && over).then(|| self.design.clone())
+            || (ceiling && began.elapsed() > limit.saturating_mul(CEILING_TIMES));
+        (reading && over).then(|| oldest.map(|(name, _)| name.clone()))
     }
 }
 
@@ -1161,11 +1187,11 @@ fn follow_stages(
             if let Ok(mut reading) = reading.lock() {
                 if let Some(design) = record.get("dutchman_member").and_then(Value::as_str) {
                     match record.get("event").and_then(Value::as_str) {
-                        Some("start") => reading.design(Some(design.to_owned())),
-                        Some("finish") => reading.design(None),
+                        Some("start") => reading.start(design),
+                        Some("finish") => reading.end(design),
                         Some("fail") => {
                             reading.failed_design = Some(design.to_owned());
-                            reading.design(None);
+                            reading.end(design);
                         }
                         _ => {}
                     }
@@ -1790,7 +1816,7 @@ mod left_out_tests {
         reading.stage(Stage::Decode);
         std::thread::sleep(Duration::from_millis(5));
         assert_eq!(reading.stuck(none), Some(None));
-        reading.design(Some("Part.f3d".into()));
+        reading.start("Part.f3d");
         assert_eq!(reading.stuck(Duration::from_secs(60)), None);
         std::thread::sleep(Duration::from_millis(5));
         assert_eq!(reading.stuck(none), Some(Some("Part.f3d".into())));
@@ -1812,7 +1838,7 @@ mod left_out_tests {
         let limit = Duration::from_millis(250);
         let mut reading = Reading::new(false);
         reading.stage(Stage::Decode);
-        reading.design(Some("Runaway.f3d".into()));
+        reading.start("Runaway.f3d");
         let began = Instant::now();
         let mut bytes = 1u64 << 30;
         // Memory grows past the progress mark every few ms, as a runaway allocation would.
@@ -1828,7 +1854,8 @@ mod left_out_tests {
         assert_eq!(stopped.0.as_deref(), Some("Runaway.f3d"));
         assert!(stopped.1 >= limit * 3, "{:?}", stopped.1);
         // A new design starts its own allowance.
-        reading.design(Some("Next.f3d".into()));
+        reading.end("Runaway.f3d");
+        reading.start("Next.f3d");
         assert_eq!(reading.stuck(limit), None);
 
         // An archive's preparation before its first design, memory moving all the while, runs
@@ -1855,12 +1882,30 @@ mod left_out_tests {
             );
             if archive {
                 // Its first design gets the ceiling from the moment it starts.
-                reading.design(Some("Heavy.f3d".into()));
+                reading.start("Heavy.f3d");
                 std::thread::sleep(limit * 3 + Duration::from_millis(10));
                 reading.memory(bytes + PROGRESS_BYTES);
                 assert_eq!(reading.stuck(limit), Some(Some("Heavy.f3d".into())));
             }
         }
+    }
+
+    #[test]
+    fn designs_read_at_once_keep_their_own_allowance() {
+        let limit = Duration::from_millis(250);
+        let mut reading = Reading::new(true);
+        reading.stage(Stage::Decode);
+        reading.start("Slow.f3d");
+        std::thread::sleep(limit * 2);
+        // A design read alongside finishes: the slow one keeps its start and its name.
+        reading.start("Quick.f3d");
+        reading.end("Quick.f3d");
+        std::thread::sleep(limit + Duration::from_millis(10));
+        reading.progress();
+        assert_eq!(reading.stuck(limit), Some(Some("Slow.f3d".into())));
+        // With every design finished, the archive is between designs again: no ceiling.
+        reading.end("Slow.f3d");
+        assert_eq!(reading.stuck(limit), None);
     }
 }
 

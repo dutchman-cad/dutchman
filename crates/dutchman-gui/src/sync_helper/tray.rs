@@ -12,25 +12,22 @@ use std::sync::Arc;
 
 use super::controller::Msg;
 use super::icon;
+use crate::i18n::{self, Locale, Text};
 
-/// The menu's labels, one place for both backends.
-pub const PAUSE: &str = "Pause";
-pub const RESUME: &str = "Resume";
-pub const ADD_FOLDER: &str = "Add folder\u{2026}";
-pub const OPEN_SYNC: &str = "Open Sync";
-pub const OPEN_APP: &str = "Open Dutchman";
-pub const QUIT: &str = "Quit Dutchman Sync";
-pub const TOOLTIP: &str = "Dutchman Sync";
-
-/// Shared menu model used to verify labels and action routing without a desktop.
-pub fn menu_model(paused: bool) -> [(&'static str, Msg); 5] {
+/// The menu's labels and what each item does, in menu order: one place for both backends.
+pub(crate) fn menu_model(locale: Locale, paused: bool) -> [(&'static str, Msg); 5] {
     [
-        (pause_label(paused), Msg::TogglePause),
-        (OPEN_SYNC, Msg::ShowWindow),
-        (ADD_FOLDER, Msg::ShowWindow),
-        (OPEN_APP, Msg::OpenApp),
-        (QUIT, Msg::Quit),
+        (pause_label(locale, paused), Msg::TogglePause),
+        (i18n::text(locale, Text::SyncTrayOpenSync), Msg::ShowWindow),
+        (i18n::text(locale, Text::SyncTrayAddFolder), Msg::ShowWindow),
+        (i18n::text(locale, Text::SyncTrayOpenApp), Msg::OpenApp),
+        (i18n::text(locale, Text::SyncTrayQuit), Msg::Quit),
     ]
+}
+
+/// The tray icon's tooltip, also its title on Linux.
+fn tooltip(locale: Locale) -> &'static str {
+    i18n::text(locale, Text::SyncTrayTooltip)
 }
 
 /// What the controller does to the tray.
@@ -42,12 +39,15 @@ pub trait TrayControl: Send + Sync {
 }
 
 /// The menu label for the pause item.
-pub fn pause_label(paused: bool) -> &'static str {
-    if paused {
-        RESUME
-    } else {
-        PAUSE
-    }
+pub(crate) fn pause_label(locale: Locale, paused: bool) -> &'static str {
+    i18n::text(
+        locale,
+        if paused {
+            Text::SyncTrayResume
+        } else {
+            Text::SyncTrayPause
+        },
+    )
 }
 
 /// Shows the tray and runs `controller` until it returns, then returns. `Err` when the
@@ -56,9 +56,6 @@ pub fn run(
     messages: Sender<Msg>,
     controller: impl FnOnce(Arc<dyn TrayControl>) + Send + 'static,
 ) -> Result<(), String> {
-    if !dutchman::features::Settings::load().sync {
-        return Ok(());
-    }
     backend::run(messages, controller)
 }
 
@@ -102,6 +99,8 @@ mod backend {
     }
 
     struct Tray {
+        /// The app language, read once when the tray starts.
+        locale: Locale,
         messages: Sender<Msg>,
         proxy: EventLoopProxy<UserEvent>,
         items: Option<Items>,
@@ -112,18 +111,20 @@ mod backend {
         fn build(&self) -> Result<Items, String> {
             let rgba = icon::mark_rgba(64).ok_or("cannot draw the tray icon")?;
             let icon = Icon::from_rgba(rgba, 64, 64).map_err(|e| e.to_string())?;
-            let pause = MenuItem::new(PAUSE, true, None);
-            let add = MenuItem::new(ADD_FOLDER, true, None);
-            let open = MenuItem::new(OPEN_APP, true, None);
-            let quit = MenuItem::new(QUIT, true, None);
+            let [(pause, _), (sync, _), (add, _), (open, _), (quit, _)] =
+                menu_model(self.locale, false);
+            let pause = MenuItem::new(pause, true, None);
+            let add = MenuItem::new(add, true, None);
+            let open = MenuItem::new(open, true, None);
+            let quit = MenuItem::new(quit, true, None);
             let menu = Menu::new();
             let separator = PredefinedMenuItem::separator();
-            let sync = MenuItem::new(OPEN_SYNC, true, None);
+            let sync = MenuItem::new(sync, true, None);
             let all: [&dyn IsMenuItem; 6] = [&pause, &sync, &add, &open, &separator, &quit];
             menu.append_items(&all).map_err(|e| e.to_string())?;
             let tray = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
-                .with_tooltip(TOOLTIP)
+                .with_tooltip(tooltip(self.locale))
                 .with_icon(icon)
                 .build()
                 .map_err(|e| e.to_string())?;
@@ -188,7 +189,7 @@ mod backend {
                 }
                 UserEvent::SetPaused(paused) => {
                     if let Some(items) = &self.items {
-                        items.pause.set_text(pause_label(paused));
+                        items.pause.set_text(pause_label(self.locale, paused));
                     }
                 }
                 UserEvent::Exit => event_loop.exit(),
@@ -206,9 +207,10 @@ mod backend {
             .map_err(|e| format!("cannot start the event loop: {e}"))?;
         let proxy = event_loop.create_proxy();
         let forward = event_loop.create_proxy();
-        MenuEvent::set_event_handler(Some(move |event| {
+        // muda 0.22 shares one handler between menus, so it takes an `Arc`.
+        MenuEvent::set_event_handler(Some(Arc::new(move |event| {
             let _ = forward.send_event(UserEvent::Menu(event));
-        }));
+        })));
         // A click on the icon opens the window; on macOS the click opens the menu instead.
         #[cfg(target_os = "windows")]
         {
@@ -232,6 +234,7 @@ mod backend {
             .spawn(move || controller(control))
             .map_err(|e| format!("cannot start the controller: {e}"))?;
         let mut tray = Tray {
+            locale: i18n::current_locale(),
             messages,
             proxy,
             items: None,
@@ -257,6 +260,8 @@ mod backend {
     use std::sync::Mutex;
 
     struct SyncTray {
+        /// The app language, read once when the tray starts.
+        locale: Locale,
         messages: Sender<Msg>,
         paused: bool,
         pixmap: Vec<u8>,
@@ -281,7 +286,7 @@ mod backend {
             "dutchman-sync".to_owned()
         }
         fn title(&self) -> String {
-            TOOLTIP.to_owned()
+            tooltip(self.locale).to_owned()
         }
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
             vec![ksni::Icon {
@@ -294,7 +299,7 @@ mod backend {
             let _ = self.messages.send(Msg::ShowWindow);
         }
         fn menu(&self) -> Vec<MenuItem<Self>> {
-            let mut items: Vec<_> = menu_model(self.paused)
+            let mut items: Vec<_> = menu_model(self.locale, self.paused)
                 .into_iter()
                 .map(|(label, msg)| self.item(label, msg))
                 .collect();
@@ -330,6 +335,7 @@ mod backend {
             .map(|rgba| icon::argb(&rgba))
             .unwrap_or_default();
         let tray = SyncTray {
+            locale: i18n::current_locale(),
             messages,
             paused: false,
             pixmap,
@@ -353,17 +359,38 @@ mod tests {
 
     #[test]
     fn the_pause_item_names_the_next_action() {
-        assert_eq!(pause_label(false), "Pause");
-        assert_eq!(pause_label(true), "Resume");
+        assert_eq!(pause_label(Locale::En, false), "Pause");
+        assert_eq!(pause_label(Locale::En, true), "Resume");
         assert_eq!(
-            menu_model(false),
+            menu_model(Locale::En, false),
             [
-                (PAUSE, Msg::TogglePause),
-                (OPEN_SYNC, Msg::ShowWindow),
-                (ADD_FOLDER, Msg::ShowWindow),
-                (OPEN_APP, Msg::OpenApp),
-                (QUIT, Msg::Quit)
+                ("Pause", Msg::TogglePause),
+                ("Open Sync", Msg::ShowWindow),
+                ("Add folder\u{2026}", Msg::ShowWindow),
+                ("Open Dutchman", Msg::OpenApp),
+                ("Quit Dutchman Sync", Msg::Quit)
             ]
         );
+    }
+
+    #[test]
+    fn the_menu_reads_as_before_in_a_language_with_every_string_pending() {
+        assert_eq!(
+            menu_model(Locale::De, false),
+            [
+                ("Pause", Msg::TogglePause),
+                ("Open Sync", Msg::ShowWindow),
+                ("Add folder\u{2026}", Msg::ShowWindow),
+                ("Open Dutchman", Msg::OpenApp),
+                ("Quit Dutchman Sync", Msg::Quit)
+            ]
+        );
+        assert_eq!(
+            menu_model(Locale::De, true)[0],
+            ("Resume", Msg::TogglePause)
+        );
+        assert_eq!(pause_label(Locale::De, true), "Resume");
+        assert_eq!(tooltip(Locale::De), "Dutchman Sync");
+        assert_eq!(tooltip(Locale::En), "Dutchman Sync");
     }
 }

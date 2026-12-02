@@ -61,6 +61,9 @@ pub mod code {
     pub const WRITE_NO_DESIGN: &str = "drawing.write.no_design";
     /// More objects than Dutchman reads from one drawing.
     pub const LIMIT: &str = "drawing.limit";
+    /// A projection group's view is written as a view of its own, not projected from its
+    /// group's front view; it keeps its direction, place and scale.
+    pub const VIEW_WRITTEN_AS_BASE: &str = "drawing.view.written_as_base";
 }
 
 /// The most sheets, views and drawing objects read from one file.
@@ -197,6 +200,62 @@ pub struct ViewPlan {
     pub direction: [f64; 3],
     /// The way up the paper.
     pub up: [f64; 3],
+    /// When the view is projected from another view of its sheet, which one and on which side.
+    pub projected: Option<Projected>,
+}
+
+/// First- or third-angle projection: which side of its parent a projected view sits on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Angle {
+    /// The view of the model's right side sits on the parent's left.
+    First,
+    /// The view of the model's right side sits on the parent's right.
+    Third,
+}
+
+impl Angle {
+    /// The name SolidCraft's drawing commands take.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Angle::First => "first",
+            Angle::Third => "third",
+        }
+    }
+}
+
+/// The side of its parent a projected view sits on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// Left of the parent.
+    Left,
+    /// Right of the parent.
+    Right,
+    /// Above the parent.
+    Above,
+    /// Below the parent.
+    Below,
+}
+
+impl Side {
+    /// The name SolidCraft's drawing commands take.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Side::Left => "left",
+            Side::Right => "right",
+            Side::Above => "above",
+            Side::Below => "below",
+        }
+    }
+}
+
+/// A view projected from another view of the same sheet. SolidCraft derives its direction from
+/// the parent's and the drawing's [`Angle`], and its scale from the parent's unless it has its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Projected {
+    /// The parent view's index in its sheet's views; the parent is never projected itself.
+    pub parent: usize,
+    /// The side of the parent it sits on.
+    pub side: Side,
 }
 
 /// One sheet to draw.
@@ -225,10 +284,13 @@ pub struct Plan {
     pub dimensions_read: usize,
     /// Notes, balloons, leaders, symbols and images read.
     pub annotations_read: usize,
+    /// The drawing's projection angle, set when a view is written as projected.
+    pub projection: Option<Angle>,
 }
 
 fn name(drawing: &Drawing) -> &str {
-    drawing.object.rsplit('#').next().unwrap_or(&drawing.object)
+    let object = drawing.object.as_str();
+    object.rsplit('#').next().unwrap_or(object)
 }
 
 fn drawing_target<'a>(
@@ -297,7 +359,6 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
         .iter()
         .filter(|d| d.kind == DrawingKind::Page)
         .collect();
-    pages.sort_by_key(|d| d.order);
     plan.sheets_read = pages.len();
     if pages.len() > MAX_SHEETS {
         report.push_coded(
@@ -349,32 +410,49 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
                 "the page's template (border and title block) is not carried; SolidCraft's own border and title block are used",
             );
         }
-        let mut queue = vec![(page.id.as_str(), [0.0_f64, 0.0])];
+        let mut queue: Vec<(&str, [f64; 2], Option<&Drawing>)> =
+            vec![(page.id.as_str(), [0.0_f64, 0.0], None)];
         let mut visited = BTreeSet::new();
         let mut order = Vec::new();
-        while let Some((id, offset)) = queue.pop() {
+        while let Some((id, offset, group)) = queue.pop() {
             if !visited.insert(id) || visited.len() > MAX_OBJECTS {
                 continue;
             }
             let Some(drawing) = by_id.get(id).copied() else {
                 continue;
             };
-            order.push((drawing, offset));
-            for role in ["Views", "Group"] {
-                for link in drawing.relationships.get(role).into_iter().flatten().rev() {
-                    if let Some(target) = drawing_target(link, &objects) {
-                        let child = if drawing.kind == DrawingKind::Projection && role == "Views" {
-                            let [x, y] = drawing.position.map_or([0.0, 0.0], |p| p.get());
-                            [offset[0] + x, offset[1] + y]
-                        } else {
-                            offset
-                        };
-                        queue.push((target, child));
-                    }
+            order.push((drawing, offset, group));
+            // cadmpeg states the drawing records a page shows or a view collection holds as
+            // typed ids; they take the place of the Views link list.
+            for target in drawing.views.iter().rev() {
+                if drawing.kind == DrawingKind::Projection {
+                    let [x, y] = drawing.position.map_or([0.0, 0.0], |p| p.get());
+                    queue.push((
+                        target.as_str(),
+                        [offset[0] + x, offset[1] + y],
+                        Some(drawing),
+                    ));
+                } else {
+                    queue.push((target.as_str(), offset, None));
+                }
+            }
+            for link in drawing
+                .relationships
+                .get("Group")
+                .into_iter()
+                .flatten()
+                .rev()
+            {
+                if let Some(target) = drawing_target(link, &objects) {
+                    queue.push((target, offset, None));
                 }
             }
         }
-        for (drawing, offset) in order {
+        // Projection group members, as (view index on this sheet, group), and each written
+        // view's index by its drawing id.
+        let mut members: Vec<(usize, &Drawing)> = Vec::new();
+        let mut index_of: BTreeMap<&str, usize> = BTreeMap::new();
+        for (drawing, offset, group) in order {
             match drawing.kind {
                 DrawingKind::Page | DrawingKind::Template => {}
                 DrawingKind::Dimension => plan.dimensions_read += 1,
@@ -402,11 +480,8 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
                     );
                 }
                 DrawingKind::View | DrawingKind::Projection => {
-                    let is_group = drawing.kind == DrawingKind::Projection
-                        && drawing
-                            .relationships
-                            .get("Views")
-                            .is_some_and(|v| !v.is_empty());
+                    let is_group =
+                        drawing.kind == DrawingKind::Projection && !drawing.views.is_empty();
                     if is_group {
                         continue;
                     }
@@ -494,16 +569,31 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
                         );
                     }
                     let [x, y] = drawing.position.map_or([0.0, 0.0], |p| p.get());
+                    let index = sheet_plan.views.len();
+                    index_of.insert(drawing.id.as_str(), index);
+                    if let Some(group) = group.filter(|_| drawing.kind == DrawingKind::Projection) {
+                        members.push((index, group));
+                    }
                     sheet_plan.views.push(ViewPlan {
                         name: name(drawing).to_owned(),
                         position_mm: [offset[0] + x, offset[1] + y],
                         scale,
                         direction,
                         up,
+                        projected: None,
                     });
                 }
             }
         }
+        link_projections(
+            &mut sheet_plan,
+            &members,
+            &index_of,
+            page,
+            &objects,
+            &mut plan.projection,
+            report,
+        );
         plan.sheets.push(sheet_plan);
     }
     if plan.dimensions_read > 0 {
@@ -526,6 +616,149 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
         );
     }
     plan
+}
+
+fn negated(a: [f64; 3]) -> [f64; 3] {
+    [-a[0], -a[1], -a[2]]
+}
+
+/// Whether two unit vectors point the same way.
+fn same(a: [f64; 3], b: [f64; 3]) -> bool {
+    dot(a, b) > 0.9999
+}
+
+/// The side of `parent` that `view` sits on when it is projected from it in `angle`, or why it
+/// cannot be: its direction must be the parent's turned a quarter turn left, right, up or down,
+/// with the frame that turn gives, and its place on the side the angle puts that direction.
+fn side_of(parent: &ViewPlan, view: &ViewPlan, angle: Angle) -> Result<Side, &'static str> {
+    let up = parent.up;
+    let right = cross(parent.direction, up);
+    // The side in third-angle projection, and whether the turn keeps the parent's up.
+    let (third, keeps_up) = if same(view.direction, negated(right)) {
+        (Side::Right, true)
+    } else if same(view.direction, right) {
+        (Side::Left, true)
+    } else if same(view.direction, negated(up)) {
+        (Side::Above, false)
+    } else if same(view.direction, up) {
+        (Side::Below, false)
+    } else {
+        return Err("it does not look at the model from the left, right, top or bottom of its group's front view");
+    };
+    let turned = if keeps_up {
+        !same(view.up, up)
+    } else {
+        !same(cross(view.direction, view.up), right)
+    };
+    if turned {
+        return Err("it is turned on the paper from the way its group's front view projects it");
+    }
+    let side = match (angle, third) {
+        (Angle::Third, side) => side,
+        (Angle::First, Side::Right) => Side::Left,
+        (Angle::First, Side::Left) => Side::Right,
+        (Angle::First, Side::Above) => Side::Below,
+        (Angle::First, Side::Below) => Side::Above,
+    };
+    let dx = view.position_mm[0] - parent.position_mm[0];
+    let dy = view.position_mm[1] - parent.position_mm[1];
+    let placed = match side {
+        Side::Right => dx > 0.0,
+        Side::Left => dx < 0.0,
+        Side::Above => dy > 0.0,
+        Side::Below => dy < 0.0,
+    };
+    if placed {
+        Ok(side)
+    } else {
+        Err("it is not on the side of its group's front view that its direction takes in the projection angle")
+    }
+}
+
+/// Links each projection group member of a sheet to its group's anchor (front) view, so it is
+/// written as a projected view, and settles the drawing's projection angle from the first group
+/// that has one. A member that cannot be linked stays a view of its own, with the reason noted.
+fn link_projections(
+    sheet: &mut SheetPlan,
+    members: &[(usize, &Drawing)],
+    index_of: &BTreeMap<&str, usize>,
+    page: &Drawing,
+    objects: &BTreeMap<&str, Option<&str>>,
+    projection: &mut Option<Angle>,
+    report: &mut Report,
+) {
+    let mut groups: Vec<(&Drawing, Vec<usize>)> = Vec::new();
+    for (index, group) in members {
+        match groups.iter_mut().find(|(g, _)| g.id == group.id) {
+            Some((_, indexes)) => indexes.push(*index),
+            None => groups.push((group, vec![*index])),
+        }
+    }
+    let angle_of = |angle: cadmpeg_ir::drawings::ProjectionAngle| match angle {
+        cadmpeg_ir::drawings::ProjectionAngle::First => Angle::First,
+        cadmpeg_ir::drawings::ProjectionAngle::Third => Angle::Third,
+    };
+    for (group, indexes) in groups {
+        let anchor = group
+            .relationships
+            .get("Anchor")
+            .and_then(|links| links.first())
+            .and_then(|link| drawing_target(link, objects))
+            .and_then(|id| index_of.get(id).copied())
+            .filter(|anchor| indexes.contains(anchor));
+        let parent = anchor.and_then(|anchor| sheet.views.get(anchor).cloned());
+        // The group's own angle, else its page's, else the one its views are placed in.
+        let group_angle = group
+            .projection
+            .or(page.projection)
+            .map(angle_of)
+            .or_else(|| {
+                let parent = parent.as_ref()?;
+                indexes.iter().find_map(|index| {
+                    let view = sheet.views.get(*index)?;
+                    [Angle::Third, Angle::First]
+                        .into_iter()
+                        .find(|angle| side_of(parent, view, *angle).is_ok())
+                })
+            });
+        for index in indexes {
+            if Some(index) == anchor {
+                continue;
+            }
+            let outcome = match (&parent, group_angle) {
+                (None, _) => Err("its group's front view is not written"),
+                (Some(_), None) => Err("its place does not give the projection angle"),
+                (Some(parent), Some(angle)) => {
+                    let drawing_angle = projection.unwrap_or(angle);
+                    if angle == drawing_angle {
+                        sheet
+                            .views
+                            .get(index)
+                            .ok_or("the view is not written")
+                            .and_then(|view| side_of(parent, view, angle))
+                    } else {
+                        Err("its group uses the other projection angle than the drawing; a SolidCraft drawing takes one angle")
+                    }
+                }
+            };
+            let Some(view) = sheet.views.get_mut(index) else {
+                continue;
+            };
+            match (outcome, anchor, group_angle) {
+                (Ok(side), Some(parent), Some(angle)) => {
+                    *projection = Some(projection.unwrap_or(angle));
+                    view.projected = Some(Projected { parent, side });
+                }
+                (Err(why), ..) => report.push_coded(
+                    Severity::Info,
+                    view.name.clone(),
+                    code::VIEW_WRITTEN_AS_BASE,
+                    format!("the view is written as a view of its own, not projected from its group's front view: {why}"),
+                ),
+                _ => {}
+            }
+        }
+    }
 }
 
 /// The loss stage the drawing codes are recorded at.
@@ -565,5 +798,273 @@ mod tests {
         let sniff = sniff_bytes(Format::SolidEdgeDrawing, &dft, 30);
         assert!(sniff.matches_suffix && sniff.solid_edge_draft);
         assert!(sniff_bytes(Format::DxfDrawing, b"  0\nSECTION\n  2\nHEADER\n", 20).matches_suffix);
+    }
+
+    use cadmpeg_core::text::NonBlankString;
+    use cadmpeg_ir::design::names::{CodecId, NativeName, NativeNameValue};
+    use cadmpeg_ir::drawings::{DrawingId, ProjectionAngle};
+    use cadmpeg_ir::ids::Identity;
+    use cadmpeg_ir::scalar::PositiveReal;
+    use cadmpeg_ir::units::{FiniteVector, NonzeroVector};
+    use cadmpeg_ir::ReferenceSelection;
+
+    fn link(target: &str) -> ReferenceSelection {
+        ReferenceSelection::unresolved(NativeName {
+            codec: CodecId::new("fcstd").unwrap(),
+            value: NativeNameValue::Text(NonBlankString::new(target).unwrap()),
+        })
+    }
+
+    fn object(name: &str, kind: DrawingKind) -> Drawing {
+        Drawing::new(
+            DrawingId::mint(format!("fcstd:model:drawing#{name}:entity")).unwrap(),
+            Identity::new(format!("fcstd:model:object#{name}")).unwrap(),
+            kind,
+            Some("TechDraw::Synthetic".to_owned()),
+            None,
+        )
+    }
+
+    /// The typed ids cadmpeg states for a page's or a group's `Views`.
+    fn hold(drawing: &mut Drawing, names: &[&str]) {
+        drawing.views = names
+            .iter()
+            .map(|n| DrawingId::mint(format!("fcstd:model:drawing#{n}:entity")).unwrap())
+            .collect();
+    }
+
+    fn links(drawing: &mut Drawing, role: &str, targets: &[&str]) {
+        drawing.relationships.insert(
+            NonBlankString::new(role).unwrap(),
+            targets.iter().map(|t| link(t)).collect(),
+        );
+    }
+
+    /// A projection group member: `toward` is TechDraw's direction (toward the viewer) and `x`
+    /// the paper's right in the model.
+    fn member(name: &str, toward: [f64; 3], x: [f64; 3], at: [f64; 2]) -> Drawing {
+        let mut view = object(name, DrawingKind::Projection);
+        view.direction = NonzeroVector::new(toward);
+        view.x_direction = NonzeroVector::new(x);
+        view.position = FiniteVector::new(at);
+        view.scale = PositiveReal::new(0.5);
+        view
+    }
+
+    const FRONT: ([f64; 3], [f64; 3]) = ([0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    const RIGHT: ([f64; 3], [f64; 3]) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    const LEFT: ([f64; 3], [f64; 3]) = ([-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]);
+    const TOP: ([f64; 3], [f64; 3]) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+
+    /// A page holding one projection group at (150, 100) anchored on `Front` at its origin, and
+    /// the group's other members.
+    fn group_model(angle: Option<ProjectionAngle>, others: Vec<Drawing>) -> Model {
+        let mut page = object("Page", DrawingKind::Page);
+        hold(&mut page, &["Group"]);
+        let mut group = object("Group", DrawingKind::Projection);
+        group.position = FiniteVector::new([150.0, 100.0]);
+        group.projection = angle;
+        group.scale = PositiveReal::new(0.5);
+        let mut names = vec!["Front"];
+        names.extend(others.iter().map(name));
+        hold(&mut group, &names);
+        links(&mut group, "Anchor", &["Front"]);
+        let front = member("Front", FRONT.0, FRONT.1, [0.0, 0.0]);
+        let mut model = Model {
+            ir: cadmpeg_ir::CadIr::empty(),
+            fidelity: None,
+            name: "synthetic".to_owned(),
+            source_file: None,
+            assembly: None,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            merge_bodies: false,
+        };
+        let drawings = &mut model.ir.model.drawings;
+        drawings.extend([page, group, front]);
+        drawings.extend(others);
+        model
+    }
+
+    fn view<'a>(plan: &'a Plan, name: &str) -> &'a ViewPlan {
+        plan.sheets[0]
+            .views
+            .iter()
+            .find(|v| v.name == name)
+            .unwrap()
+    }
+
+    fn codes<'a>(report: &'a Report, subject: &str) -> Vec<&'a str> {
+        report
+            .losses()
+            .iter()
+            .filter(|loss| loss.subject == subject)
+            .filter_map(|loss| loss.code.as_deref())
+            .collect()
+    }
+
+    fn front_index(plan: &Plan) -> usize {
+        plan.sheets[0]
+            .views
+            .iter()
+            .position(|v| v.name == "Front")
+            .unwrap()
+    }
+
+    #[test]
+    fn third_angle_members_are_projected_from_the_anchor() {
+        let mut top = member("Top", TOP.0, TOP.1, [0.0, 60.0]);
+        top.scale = PositiveReal::new(1.0);
+        let model = group_model(
+            Some(ProjectionAngle::Third),
+            vec![member("Right", RIGHT.0, RIGHT.1, [80.0, 0.0]), top],
+        );
+        let mut report = Report::default();
+        let plan = plan(&model, &mut report);
+        assert_eq!(plan.projection, Some(Angle::Third));
+        let parent = front_index(&plan);
+        let front = view(&plan, "Front");
+        assert_eq!(front.projected, None);
+        assert_eq!(front.position_mm, [150.0, 100.0]);
+        assert_eq!(front.scale.as_deref(), Some("1:2"));
+        let right = view(&plan, "Right");
+        assert_eq!(
+            right.projected,
+            Some(Projected {
+                parent,
+                side: Side::Right
+            })
+        );
+        assert_eq!(right.position_mm, [230.0, 100.0]);
+        // Same scale as the parent: inherited.
+        assert_eq!(right.scale, front.scale);
+        let top = view(&plan, "Top");
+        assert_eq!(
+            top.projected,
+            Some(Projected {
+                parent,
+                side: Side::Above
+            })
+        );
+        // A scale of its own, which the writer sets after projecting it.
+        assert_eq!(top.scale.as_deref(), Some("1:1"));
+        assert!(!codes(&report, "Right").contains(&code::VIEW_WRITTEN_AS_BASE));
+        assert_eq!(plan.by_kind[1], 3);
+    }
+
+    #[test]
+    fn first_angle_members_sit_on_the_other_side() {
+        let model = group_model(
+            Some(ProjectionAngle::First),
+            vec![
+                member("Right", RIGHT.0, RIGHT.1, [-80.0, 0.0]),
+                member("Top", TOP.0, TOP.1, [0.0, -60.0]),
+                member("Left", LEFT.0, LEFT.1, [80.0, 0.0]),
+            ],
+        );
+        let mut report = Report::default();
+        let plan = plan(&model, &mut report);
+        assert_eq!(plan.projection, Some(Angle::First));
+        let sides: Vec<_> = ["Right", "Top", "Left"]
+            .iter()
+            .map(|n| view(&plan, n).projected.map(|p| p.side))
+            .collect();
+        assert_eq!(
+            sides,
+            [Some(Side::Left), Some(Side::Below), Some(Side::Right)]
+        );
+    }
+
+    #[test]
+    fn the_angle_is_read_from_the_page_or_the_places() {
+        let model = group_model(None, vec![member("Right", RIGHT.0, RIGHT.1, [-80.0, 0.0])]);
+        let mut report = Report::default();
+        assert_eq!(plan(&model, &mut report).projection, Some(Angle::First));
+
+        let mut model = group_model(None, vec![member("Right", RIGHT.0, RIGHT.1, [80.0, 0.0])]);
+        if let Some(page) = model.ir.model.drawings.first_mut() {
+            page.projection = Some(ProjectionAngle::First);
+        }
+        let mut report = Report::default();
+        let plan = plan(&model, &mut report);
+        // The page says first angle, where a right view goes on the left: this one is not.
+        assert_eq!(plan.projection, None);
+        assert_eq!(view(&plan, "Right").projected, None);
+        assert!(codes(&report, "Right").contains(&code::VIEW_WRITTEN_AS_BASE));
+    }
+
+    #[test]
+    fn a_rotated_member_is_projected_and_its_rotation_noted() {
+        let mut right = member("Right", RIGHT.0, RIGHT.1, [80.0, 0.0]);
+        right.rotation = Some(cadmpeg_ir::scalar::Angle::QUARTER_TURN);
+        let model = group_model(Some(ProjectionAngle::Third), vec![right]);
+        let mut report = Report::default();
+        let plan = plan(&model, &mut report);
+        assert_eq!(
+            view(&plan, "Right").projected.map(|p| p.side),
+            Some(Side::Right)
+        );
+        assert!(codes(&report, "Right").contains(&code::VIEW_ROTATION_DROPPED));
+    }
+
+    #[test]
+    fn members_that_cannot_be_projected_stay_views_of_their_own() {
+        let turned = member("Turned", RIGHT.0, [0.0, 0.0, 1.0], [80.0, 0.0]);
+        let iso = member("Iso", [1.0, -1.0, 1.0], [1.0, 1.0, 0.0], [80.0, 80.0]);
+        let model = group_model(Some(ProjectionAngle::Third), vec![turned, iso]);
+        let mut report = Report::default();
+        let plan = plan(&model, &mut report);
+        assert_eq!(plan.projection, None);
+        for name in ["Turned", "Iso"] {
+            let view = view(&plan, name);
+            assert_eq!(view.projected, None);
+            assert_eq!(view.scale.as_deref(), Some("1:2"));
+            assert!(codes(&report, name).contains(&code::VIEW_WRITTEN_AS_BASE));
+        }
+        assert_eq!(plan.sheets[0].views.len(), 3);
+    }
+
+    #[test]
+    fn a_group_in_the_other_angle_is_written_as_views_of_their_own() {
+        let mut model = group_model(
+            Some(ProjectionAngle::Third),
+            vec![member("Right", RIGHT.0, RIGHT.1, [80.0, 0.0])],
+        );
+        let mut second = object("Second", DrawingKind::Projection);
+        second.projection = Some(ProjectionAngle::First);
+        second.position = FiniteVector::new([150.0, 250.0]);
+        hold(&mut second, &["Front2", "Right2"]);
+        links(&mut second, "Anchor", &["Front2"]);
+        let drawings = &mut model.ir.model.drawings;
+        if let Some(page) = drawings.first_mut() {
+            hold(page, &["Group", "Second"]);
+        }
+        drawings.push(second);
+        drawings.push(member("Front2", FRONT.0, FRONT.1, [0.0, 0.0]));
+        drawings.push(member("Right2", RIGHT.0, RIGHT.1, [-80.0, 0.0]));
+        let mut report = Report::default();
+        let plan = plan(&model, &mut report);
+        assert_eq!(plan.projection, Some(Angle::Third));
+        assert!(view(&plan, "Right").projected.is_some());
+        assert_eq!(view(&plan, "Right2").projected, None);
+        assert!(codes(&report, "Right2").contains(&code::VIEW_WRITTEN_AS_BASE));
+    }
+
+    #[test]
+    fn a_drawing_without_groups_has_no_projection_angle() {
+        let mut model = group_model(None, vec![]);
+        let drawings = &mut model.ir.model.drawings;
+        drawings.retain(|d| d.kind == DrawingKind::Page);
+        if let Some(page) = drawings.first_mut() {
+            hold(page, &["Front"]);
+        }
+        let mut front = member("Front", FRONT.0, FRONT.1, [100.0, 100.0]);
+        front.kind = DrawingKind::View;
+        drawings.push(front);
+        let mut report = Report::default();
+        let plan = plan(&model, &mut report);
+        assert_eq!(plan.projection, None);
+        assert_eq!(view(&plan, "Front").projected, None);
+        assert!(!codes(&report, "Front").contains(&code::VIEW_WRITTEN_AS_BASE));
     }
 }

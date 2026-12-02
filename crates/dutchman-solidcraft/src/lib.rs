@@ -50,8 +50,8 @@ use serde_json::{json, Value};
 pub use verify::{
     cached_solidcraft_version, chosen_cli, discover, find_cli, search_report, solidcraft_minor,
     solidcraft_status, solidcraft_version, target_loses_history, usable_cli, Discovery, NoCli,
-    Place, SolidCraftVersion, Verification, VersionGate, CLI_ENV, DEFAULT_TIMEOUT,
-    NEWEST_SOLIDCRAFT, OLDEST_SOLIDCRAFT, VOLUME_TOLERANCE, WINDOW_OLDEST,
+    Place, SolidCraftVersion, Verification, VersionGate, CLI_ENV, DEFAULT_SOLIDCRAFT,
+    DEFAULT_TIMEOUT, NEWEST_SOLIDCRAFT, OLDEST_SOLIDCRAFT, VOLUME_TOLERANCE, WINDOW_OLDEST,
 };
 
 #[cfg(not(target_family = "wasm"))]
@@ -67,7 +67,7 @@ fn slow_part(name: &str) {
         if let Some(release) = std::env::var_os("DUTCHMAN_TEST_SLOW_PART_RELEASE") {
             // Let integration tests keep the step alive until they observe a heartbeat.
             // Bound the wait even if the test process exits before releasing it.
-            let started = std::time::Instant::now();
+            let started = dutchman_core::time::Instant::now();
             while !std::path::Path::new(&release).exists()
                 && started.elapsed() < Duration::from_secs(60)
             {
@@ -110,7 +110,7 @@ pub struct SolidCraftWriter {
     prepare_hook: Option<fn(&Model)>,
     #[cfg(test)]
     prepare_available: Option<u64>,
-    plan_deadline: Option<std::time::Instant>,
+    plan_deadline: Option<dutchman_core::time::Instant>,
     import_only: bool,
     import_only_reason: String,
     sketches: bool,
@@ -476,7 +476,13 @@ impl SolidCraftWriter {
             return self.convertible(&flat);
         }
         match &model.assembly {
-            Some(assembly) if any_part(assembly) || assembly.placements.is_empty() => Ok(()),
+            Some(assembly)
+                if any_part(assembly)
+                    || assembly.placements.is_empty()
+                    || geometry_free_assembly(model) =>
+            {
+                Ok(())
+            }
             Some(_) => {
                 Err("none of the assembly's parts has geometry SolidCraft can import".to_owned())
             }
@@ -499,19 +505,19 @@ impl SolidCraftWriter {
         &self,
         model: &Model,
         report: &mut Report,
-        deadline: std::time::Instant,
+        deadline: dutchman_core::time::Instant,
     ) -> Option<Outcome> {
         let mut bounded = self.clone();
         bounded.plan_deadline = Some(deadline);
         let outcome = bounded.plan(model, report);
-        (std::time::Instant::now() < deadline).then_some(outcome)
+        (dutchman_core::time::Instant::now() < deadline).then_some(outcome)
     }
 
     /// Maps history without writing output or replaying geometry.
     pub fn plan(&self, model: &Model, report: &mut Report) -> Outcome {
         if self
             .plan_deadline
-            .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+            .is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline)
         {
             return empty_outcome();
         }
@@ -534,7 +540,7 @@ impl SolidCraftWriter {
             return empty_outcome();
         }
         if let Some(assembly) = &model.assembly {
-            return assembly::plan(self, assembly, report);
+            return assembly::plan(self, model, assembly, report);
         }
         if parameters_only(model) {
             return parameters_outcome(model);
@@ -980,6 +986,8 @@ impl SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<Check, Error> {
+        let started = dutchman_core::time::Instant::now();
+        let mut checkpoint_verified = false;
         if let Some(why) = why {
             let error = why
                 .strip_prefix("replay differs (")
@@ -991,7 +999,29 @@ impl SolidCraftWriter {
             let measured = why.starts_with("replay differs (")
                 && !error.starts_with("the pattern instance set could not be verified:");
             if !identified && measured {
-                Self::stop_geometry_difference(mapping, why);
+                // Localize a complete replay mismatch before removing any history.
+                // Removing the first body here loses the checkpoints that can prove
+                // an earlier prefix and identify a later failing extent.
+                let stop = self
+                    .selected_evaluator(&self.verification)
+                    .ok()
+                    .and_then(|cli| {
+                        mapping.result.as_ref().ok().and_then(|history| {
+                            self.checkpoint_stop(
+                                model,
+                                history,
+                                step,
+                                cli.as_ref(),
+                                self.timeout.saturating_sub(started.elapsed()),
+                            )
+                        })
+                    });
+                if let Some(Some((source, reason))) = stop {
+                    history::shorten(mapping, source, reason);
+                    checkpoint_verified = true;
+                } else {
+                    Self::stop_geometry_difference(mapping, why);
+                }
             } else if !identified && !unconfirmed_stop(mapping) {
                 if let Ok(history) = &mut mapping.result {
                     history.stop = Some(why);
@@ -999,7 +1029,6 @@ impl SolidCraftWriter {
             }
         }
         let cli = self.selected_evaluator(&self.verification);
-        let started = dutchman_core::time::Instant::now();
         let _checking = progress.map(|p| {
             p.step(
                 dutchman_core::StepKind::CheckingPrefix,
@@ -1008,7 +1037,6 @@ impl SolidCraftWriter {
                 Some(dutchman_core::progress_words::prefix_limit()),
             )
         });
-        let mut checkpoint_verified = false;
         for _ in 0..64 {
             let Ok(history) = &mapping.result else { break };
             let summary = partial_summary(history);
@@ -1480,6 +1508,41 @@ pub(crate) struct Measuring<'a, 'p> {
 }
 
 impl history::infer::Host for Measuring<'_, '_> {
+    fn extent_fit(&mut self, prefix: &history::History, budget: Duration) -> history::infer::Fit {
+        use history::infer::{Fit, Measure};
+        let started = dutchman_core::time::Instant::now();
+        let Ok(cli) = self.writer.selected_evaluator(&self.writer.verification) else {
+            return Fit::Unknown;
+        };
+        let mut writer = self.writer.clone();
+        writer.timeout = writer.timeout.min(budget);
+        writer.evaluator = Some(std::sync::Arc::new(evaluator::Budgeted::new(cli, budget)));
+        let Ok(design) = writer.history_design(self.model, prefix, self.step, Live::History, false)
+        else {
+            return Fit::Unknown;
+        };
+        match writer.check_measurements(self.model, prefix, self.step, &design, self.progress, true)
+        {
+            Ok(verify::Outcome::Matches) => {}
+            Ok(verify::Outcome::Differs(why)) => return Fit::Differs(why),
+            _ => return Fit::Unknown,
+        }
+        let Some(remaining) = budget.checked_sub(started.elapsed()) else {
+            return Fit::Unknown;
+        };
+        let Ok(cli) = writer.selected_evaluator(&writer.verification) else {
+            return Fit::Unknown;
+        };
+        match verify::body_set_deviation(cli.as_ref(), remaining, &design, prefix.next_id) {
+            Some(Ok(deviation)) => Fit::Matches(Measure {
+                against: dutchman_core::InferredAgainst::OriginalShape,
+                deviation: Some(deviation),
+            }),
+            Some(Err(why)) => Fit::Differs(why),
+            None => Fit::Unknown,
+        }
+    }
+
     fn fit(
         &mut self,
         prefix: &history::History,
@@ -1587,7 +1650,7 @@ fn through_last(history: &history::History, after: &[u64]) -> Option<history::Hi
 /// The reason a checkpoint walk stops at a feature whose checkpoint it could not check.
 const CHECKPOINT_UNVERIFIED: &str = "source checkpoint could not be verified after this feature";
 
-/// Cuts the history before its first feature whose whole-sketch profile nothing confirmed.
+/// Cuts the history before its first selection needing complete replay confirmation.
 /// False when it has none.
 fn unconfirmed_stop(mapping: &mut history::Mapping) -> bool {
     let Some((source, why)) = mapping
@@ -1680,6 +1743,7 @@ fn no_decoded_history(features: &[FeatureOutcome]) -> Option<String> {
 /// as a design of parameters alone.
 fn parameters_only(model: &Model) -> bool {
     model.assembly.is_none()
+        && model.ir.model.sketches.is_empty()
         && !model.ir.model.parameters.is_empty()
         && model.ir.model.features.is_empty()
         && matches!(step::restatable(model), Err(Error::NoGeometry(_)))
@@ -1693,18 +1757,16 @@ fn sketches_only(model: &Model) -> bool {
         && model.ir.geometry.bodies.is_empty()
         && model.ir.geometry.faces.is_empty()
         && !model.ir.model.sketches.is_empty()
-        && model.ir.model.features.iter().any(|feature| {
-            feature.suppressed != Some(true)
-                && matches!(
-                    feature.evaluation.definition().operation(),
-                    FeatureOperation::Sketch { .. }
-                )
-        })
         && model.ir.model.features.iter().all(|feature| {
             feature.suppressed == Some(true)
                 || matches!(
                     feature.evaluation.definition().operation(),
-                    FeatureOperation::Sketch { .. } | FeatureOperation::TreeNode { .. }
+                    FeatureOperation::Sketch { .. }
+                        | FeatureOperation::TreeNode { .. }
+                        | FeatureOperation::DatumPrincipalPlane { .. }
+                        | FeatureOperation::DatumPlane { .. }
+                        | FeatureOperation::DatumOffsetPlane { .. }
+                        | FeatureOperation::Native { .. }
                 )
         })
 }
@@ -1715,6 +1777,17 @@ fn any_part(assembly: &dutchman_core::Assembly) -> bool {
         Some(sub) => any_part(sub),
         None => step::restatable(part).is_ok(),
     })
+}
+
+/// A placement-only design may deliberately retain unavailable linked components.
+fn geometry_free_assembly(model: &Model) -> bool {
+    model.ir.geometry.bodies.is_empty()
+        && model.assembly.as_ref().is_some_and(|assembly| {
+            assembly.parts.iter().all(|part| {
+                part.ir.geometry.bodies.is_empty()
+                    && (part.assembly.is_none() || geometry_free_assembly(part))
+            })
+        })
 }
 
 /// What the report says when an assembly is written as one part by [`flattened_assembly`].
@@ -2007,11 +2080,12 @@ impl Writer for SolidCraftWriter {
             }
             let mapping = history::map_with_sketches(model, report, self.resolved_version(), true);
             let history = mapping.result.map_err(Error::Encode)?;
-            if let Some(reason) = &history.stop {
-                return Err(Error::Encode(format!(
-                    "cannot write the sketch-only design: {reason}"
-                )));
-            }
+            report.push(
+                Severity::Info,
+                GEOMETRY,
+                "the design contains sketches and no bodies",
+            );
+            report.push(Severity::Info, HISTORY, self.history_summary(&history));
             let bytes = self.history_design_report(
                 model,
                 &history,
@@ -2021,8 +2095,22 @@ impl Writer for SolidCraftWriter {
                 report,
             )?;
             report.set_outcome(Outcome {
-                mode: Mode::History,
-                check: self.check_sketches(&bytes, final_evaluator.as_ref()),
+                mode: if history.stop.is_some() {
+                    Mode::PartialHistory
+                } else {
+                    Mode::History
+                },
+                check: match &history.stop {
+                    Some(reason) => {
+                        let replay = match self.check_sketches(&bytes, final_evaluator.as_ref()) {
+                            Check::Verified => "sketches replayed without errors or bodies".to_owned(),
+                            Check::Partial(why) | Check::Differs(why) | Check::Unverified(why)
+                            | Check::Flattened(why) | Check::NotApplicable(why) => why,
+                        };
+                        Check::Partial(format!("sketches retained; source history not supported yet: {reason}; {replay}"))
+                    },
+                    None => self.check_sketches(&bytes, final_evaluator.as_ref()),
+                },
                 features: mapping.features,
             });
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;

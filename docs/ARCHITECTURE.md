@@ -182,7 +182,7 @@ conversion, history mapping, and component extraction.
   moves; the nightly build takes cadmpeg's `main` instead.
 - `cadmpeg-registry` with `default-features = false`; each crate turns on the codecs it
   needs. `dutchman-core` has a feature per input format (`fusion`, `inventor`, `solidworks`,
-  `catia`, `creo`, `nx`, `rhino`, `step`, `iges`, `sat`, `pvz`), all of them in its default
+  `catia`, `creo`, `nx`, `rhino`, `step`, `iges`, `sat`, `pvz`, `solidedge`, `alibre`), all of them in its default
   `formats` feature, which `dutchman`, `dutchman-gui` and `dutchman-web` turn on; its
   `freecad` feature controls whether FreeCAD inputs are accepted. `dutchman-solidcraft` turns
   on the `step` codec for the STEP its Imports keep. A build that reads only some formats (the
@@ -218,8 +218,8 @@ source. SolidCraft upgrades older formats on open and refuses newer ones, so a p
 format provides the 0.18.2 compatibility floor. This stays `solidcraft/23` for 0.28
 targets too: its format 45 additions (nested Browser groups, point cloud properties and
 filters, and print faces) are not used by Dutchman. Feature mapping also respects the writer's
-target SolidCraft release: the found CLI's version capped at newest known, even with verification off, else
-`NEWEST_SOLIDCRAFT` (currently 0.52), unless an explicit target is supplied.
+target SolidCraft release: the found CLI's version capped at the default, even with verification off, else
+`DEFAULT_SOLIDCRAFT` (currently 0.52; `NEWEST_SOLIDCRAFT` is 0.53 and stays supported, but its evaluation is slow), unless an explicit target is supplied.
 `WINDOW_OLDEST` (currently 0.43.0) marks the oldest release in the rolling 14-day window;
 older targets down to the floor remain accepted with the existing feature gates. The
 CLI's `--solidcraft-version x.y.z` selects a target on `convert`, `convert-all`, and `watch`.
@@ -722,13 +722,11 @@ against SolidCraft's `craft:plugin` importer interface (no WASI). Its single ABI
 streams host file capabilities into `dutchman_core::source`, then uses the normal SolidCraft
 writer. See [plugin architecture, contract and sandbox constraints](plugin.md).
 
-## Internal Sync rollout
+## Sync
 
-Sync is being landed in small slices. The single rollout reader is
-`dutchman::features::Settings::load()`: `sync` is false unless
-`DUTCHMAN_FEATURE_SYNC=1`. Keep this internal setting out of visible settings
-and help until acceptance. With it off, conversion neither snapshots sources
-for Sync nor writes link records or adds link report fields. With it on, the
-shared conversion path records source identity before conversion; isolated
-workers suppress their own records so the parent records the original input.
-See `SYNC-LANDING.md` for the sequence and acceptance requirements.
+Sync ships in 0.5.0 with no rollout setting. Every conversion records the source's identity
+before converting and writes a link record beside the design (`--no-link-record` opts out).
+Isolated workers suppress their own records so the parent records the original input. The
+`dutchman sync` command, the app's changed-designs list and the `dutchman-sync` tray helper
+share `dutchman::sync` and the per-user `sync-state.json` (`dutchman::sync_state`). See
+[Keep a converted design up to date](keep-up-to-date.md).

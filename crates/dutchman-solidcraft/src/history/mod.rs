@@ -73,6 +73,8 @@ pub(crate) struct History {
     pub(crate) rest_from: Option<String>,
     /// The source row that emitted each feature, including auxiliary features.
     pub(crate) sources: BTreeMap<u64, usize>,
+    /// Native sketch identities for emitted sketches, including independent references.
+    pub(crate) sketch_sources: BTreeMap<u64, String>,
     /// The centres of the bodies the source stores in the state right after a feature, by the
     /// id of the feature it became. Absent when the source doesn't say, which is not "none".
     pub(crate) stored_bodies: BTreeMap<u64, Vec<crate::verify::StoredBody>>,
@@ -114,10 +116,10 @@ pub(crate) struct History {
     /// profile. Which of them it takes isn't stated, so each is kept only when SolidCraft's
     /// check confirms the replay ([`History::first_unconfirmed`]).
     pub(crate) unconfirmed: BTreeSet<u64>,
-    /// Ids of features whose profile region Dutchman chose by measuring every candidate
-    /// ([`infer`]). A final shape that differs from the source suspects them as it suspects
+    /// What Dutchman inferred for each feature by measuring every candidate ([`infer`]).
+    /// A final shape that differs from the source suspects these features as it suspects
     /// unconfirmed profiles, so the timeline keeps no more than it would without them.
-    pub(crate) measured: BTreeSet<u64>,
+    pub(crate) measured: BTreeMap<u64, &'static str>,
     /// What each source row can do to the body's extent, by row, to tell whether the features
     /// after a stop can still make a retained prefix bigger ([`History::unreachable_prefix`]).
     pub(crate) growth: Vec<Growth>,
@@ -297,8 +299,8 @@ impl History {
             .map(Vec::as_slice)
     }
 
-    /// The source row of the first kept feature whose whole-sketch profile nothing has
-    /// confirmed, and why it can't stay unconfirmed.
+    /// The source row of the first kept feature whose selection needs confirmation,
+    /// and why it cannot stay unconfirmed.
     pub(crate) fn first_unconfirmed(&self) -> Option<(usize, String)> {
         self.features.iter().find_map(|feature| {
             let id = feature.get("id").and_then(Value::as_u64)?;
@@ -308,13 +310,12 @@ impl History {
                     "feature \"{name}\": its profile is the whole of a sketch with several \
                      profiles, and SolidCraft's check could not confirm which it takes"
                 )
-            } else if self.measured.contains(&id) {
+            } else {
+                let kind = self.measured.get(&id)?;
                 format!(
-                    "feature \"{name}\": its profile region was inferred by measurement, and \
+                    "feature \"{name}\": its {kind} was inferred by measurement, and \
                      the complete replay does not match the source"
                 )
-            } else {
-                return None;
             };
             Some((*self.sources.get(&id)?, why))
         })
@@ -360,7 +361,7 @@ pub(crate) fn imported_restated(
     if !name_all && model.ir.model.appearance_bindings.is_empty() {
         return Ok(History::default());
     }
-    let wire = serde_json::to_value(&model.ir)
+    let wire = dutchman_core::ir_wire::to_value(&model.ir)
         .map_err(|err| dutchman_core::Error::Encode(format!("cannot map appearances: {err}")))?;
     let mut ctx = Context::new(wire.get("model").unwrap_or(&Value::Null))
         .with_geometry(wire.get("geometry").unwrap_or(&Value::Null));
@@ -449,6 +450,10 @@ impl History {
         prefix: &str,
         taken: &mut std::collections::BTreeSet<String>,
     ) {
+        self.sketch_sources = std::mem::take(&mut self.sketch_sources)
+            .into_iter()
+            .filter_map(|(id, source)| Some((id.checked_add(offset)?, source)))
+            .collect();
         let mut renamed = BTreeMap::new();
         for param in &self.params {
             let Some(name) = param.get("name").and_then(Value::as_str) else {
@@ -595,8 +600,9 @@ impl History {
     }
 
     /// Keeps CADIR's component disambiguation and STEP's numbered default names
-    /// in separate allocation sets, updating features and looks together.
-    pub(crate) fn rename_bodies(&mut self, label: &str, taken: &mut BodyNames) {
+    /// in separate allocation sets, updating features and looks together. Returns whether
+    /// automatic cleanup names need another replay after renaming.
+    pub(crate) fn rename_bodies(&mut self, label: &str, taken: &mut BodyNames) -> bool {
         let names: std::collections::BTreeSet<String> = self
             .features
             .iter()
@@ -656,8 +662,15 @@ impl History {
         }
         if renamed.is_empty() {
             self.preserve_import_names();
-            return;
+            return false;
         }
+        // Automatic names depend on the explicit names already in the replay state.
+        // Renaming an explicit body can change an automatic collision suffix, so those
+        // cleanup operands must be measured again rather than textually renamed.
+        let replay_cleanup = self
+            .replayed_bodies
+            .as_ref()
+            .is_some_and(|bodies| bodies.iter().any(|name| !names.contains(name)));
         let rename = |name: &str| {
             renamed
                 .get(name)
@@ -705,6 +718,7 @@ impl History {
             .map(|(name, base)| (rename(&name), base))
             .collect();
         self.preserve_import_names();
+        replay_cleanup
     }
 }
 
@@ -818,9 +832,9 @@ struct Context<'a> {
     final_body: bool,
     /// Set by the feature being mapped: a selection the source does not record was inferred.
     inferred: Option<dutchman_core::Inferred>,
-    /// Set by the feature being mapped: that selection was chosen by measuring every
-    /// candidate, so a final shape that differs suspects it first.
-    measured: bool,
+    /// The selection's label when it was chosen by measuring every candidate.
+    /// A final shape that differs suspects it first.
+    measured: Option<&'static str>,
 }
 
 impl<'a> Context<'a> {
@@ -878,7 +892,7 @@ impl<'a> Context<'a> {
             reapplied: BTreeSet::new(),
             final_body: false,
             inferred: None,
-            measured: false,
+            measured: None,
         }
     }
 
@@ -949,6 +963,27 @@ impl<'a> Context<'a> {
             .map(|(_, known)| known)
             .chain(self.generated_bodies.iter().map(|(_, known)| known))
             .any(|known| known == name)
+    }
+
+    /// A feature's output in current geometry, or its own uniquely bound history state.
+    fn output_body(&self, feature: &Value, id: &str) -> Option<&'a Value> {
+        if let Some(body) = self.row("bodies", id) {
+            return Some(body);
+        }
+        if !crate::VersionGate::ScopedBodies.supported(self.target_version) {
+            return None;
+        }
+        let producer = feature.get("id")?.as_str()?;
+        let mut bodies = self.arena("history_bodies").iter().filter(|body| {
+            body.get("produced_by").and_then(Value::as_str) == Some(producer)
+                && (body.pointer("/topology/body/id").and_then(Value::as_str) == Some(id)
+                    || body.get("state_of").and_then(Value::as_str) == Some(id))
+        });
+        let body = bodies.next()?;
+        if bodies.next().is_some() {
+            return None;
+        }
+        body.pointer("/topology/body")
     }
 
     /// A row of a CADIR arena by id.
@@ -1092,11 +1127,39 @@ pub(crate) struct Mapping {
     keep_sketches: bool,
 }
 
+/// An empty mapped sketch is a retained placeholder, not evidence of source geometry.
+fn empty_sketch_reason(mapped: &Value) -> Option<String> {
+    if mapped.get("type").and_then(Value::as_str) != Some("sketch") {
+        return None;
+    }
+    let points_empty = mapped
+        .pointer("/sketch/points")
+        .and_then(Value::as_array)
+        .is_some_and(|points| {
+            points
+                .iter()
+                .all(|point| point.get("id").and_then(Value::as_str) == Some("origin"))
+        });
+    let curves_empty = mapped
+        .pointer("/sketch/curves")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty);
+    let text_empty = mapped
+        .pointer("/sketch/links")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty);
+    let empty = points_empty && curves_empty && text_empty;
+    empty.then(|| "Empty sketch placeholder: cadmpeg supplied no drawable sketch geometry; the decoded model does not identify whether this sketch was empty in the source or its curves were not read yet".to_owned())
+}
+
 /// Helper decisions remain useful even when other features flatten the history.
 pub(crate) fn helper_notes(report: &Report) -> Report {
     let mut kept = Report::default();
     for loss in report.losses().iter().filter(|loss| {
-        loss.severity == Severity::Info && loss.detail.starts_with("helper not converted:")
+        loss.severity == Severity::Info
+            && (loss.detail.starts_with("helper not converted:")
+                || (loss.subject == "history"
+                    && loss.detail.contains(": Empty sketch placeholder:")))
     }) {
         kept.push_at(
             loss.stage,
@@ -1184,7 +1247,7 @@ pub(crate) fn map_until(
     target_version: crate::SolidCraftVersion,
     keep_sketches: bool,
     source_losses: &[dutchman_core::Loss],
-    deadline: Option<std::time::Instant>,
+    deadline: Option<dutchman_core::time::Instant>,
 ) -> Mapping {
     map_checked_until(
         model,
@@ -1207,7 +1270,7 @@ fn map_checked_until(
     check: &mut infer::Check<'_>,
     progress: Option<&dutchman_core::Progress<'_>>,
     source_losses: &[dutchman_core::Loss],
-    deadline: Option<std::time::Instant>,
+    deadline: Option<dutchman_core::time::Instant>,
 ) -> Mapping {
     let mut features_out = Vec::new();
     let mut references = History::default();
@@ -1436,9 +1499,9 @@ fn map_into(
     check: &mut infer::Check<'_>,
     progress: Option<&dutchman_core::Progress<'_>>,
     source_losses: &[dutchman_core::Loss],
-    deadline: Option<std::time::Instant>,
+    deadline: Option<dutchman_core::time::Instant>,
 ) -> Result<History, String> {
-    if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+    if deadline.is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline) {
         return Err("planning time budget reached".to_owned());
     }
     if model.ir.model.features.is_empty() && !model.ir.design.features.is_empty() {
@@ -1446,8 +1509,8 @@ fn map_into(
             "CADIR v11 design-only history is not mapped: the design layer's history was not projected into model history (the design-history entries of the report say why)".to_owned(),
         );
     }
-    let mut document =
-        serde_json::to_value(&model.ir).map_err(|err| format!("cannot read the model: {err}"))?;
+    let mut document = dutchman_core::ir_wire::to_value(&model.ir)
+        .map_err(|err| format!("cannot read the model: {err}"))?;
     check_version(&document)?;
     if let Some(model) = document.get_mut("model") {
         profile::resolve_sketch_features(model, target_version);
@@ -1510,13 +1573,28 @@ fn map_into(
                 .map(str::to_owned)
         })
         .collect();
+    // 3D sketches a `spatial_sketch` feature binds. Once a sketch with no stated plane was left
+    // out, the others a feature uses are mapped just before it on targets that carry 3D sketches
+    // as sketches; every other history keeps its output.
+    let bound_spatial: std::collections::BTreeSet<String> = ctx
+        .arena("features")
+        .iter()
+        .filter(|feature| operation_kind(feature) == Some("spatial_sketch"))
+        .filter_map(|feature| {
+            operation(feature)
+                .get("sketch")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    let mut unresolved_sketches = false;
     let timeline = progress.map(|p| p.features(features.len() as u64));
     let growth: Vec<Growth> = features.iter().map(|feature| growth_of(feature)).collect();
     for (position, feature) in features.into_iter().enumerate() {
         if let Some(timeline) = &timeline {
             timeline.at(position as u64 + 1, name(feature));
         }
-        if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+        if deadline.is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline) {
             return Err("planning time budget reached".to_owned());
         }
         let outcome = |status, reason: Option<String>| FeatureOutcome {
@@ -1576,7 +1654,38 @@ fn map_into(
             ));
             continue;
         }
-        map_unbound_sketches(feature, &bound, &mut ctx, report, &mut history, references);
+        if kind(feature) == "sketch"
+            && operation(feature)
+                .pointer("/sketch/kind")
+                .and_then(Value::as_str)
+                == Some("unresolved")
+        {
+            // The source states no plane or 3D curves for this sketch (a Fusion sketch on a
+            // non-planar face reads this way). Later features name the curves they use
+            // directly, so they still map; only this sketch is a loss.
+            let reason =
+                "a sketch whose plane or 3D curves the source does not state is not supported yet";
+            report.push_coded(
+                Severity::Degraded,
+                describe(feature),
+                "history/sketch-unresolved",
+                format!(
+                    "left out: {reason}; later features that use its curves continue with them"
+                ),
+            );
+            out.push(outcome(FeatureStatus::LeftOut, Some(reason.to_owned())));
+            unresolved_sketches = true;
+            continue;
+        }
+        map_unbound_sketches(
+            feature,
+            &bound,
+            (modern_spatial && unresolved_sketches).then_some(&bound_spatial),
+            &mut ctx,
+            report,
+            &mut history,
+            references,
+        );
         let builds = ctx.builds;
         let named_bodies = ctx.named_bodies.len();
         let unnamed_bodies = ctx.unnamed_bodies;
@@ -1625,7 +1734,7 @@ fn map_into(
             ctx.profile_unverified = false;
             ctx.profile_mismatch = false;
             ctx.inferred = None;
-            ctx.measured = false;
+            ctx.measured = None;
             report.push_coded(
                 Severity::Degraded,
                 describe(feature),
@@ -1686,6 +1795,13 @@ fn map_into(
                                 .and_then(Value::as_str)
                                 .and_then(|id| ctx.row("sketches", id))
                         };
+                    if let (Some(source), Some(output)) =
+                        (source, mapped.get("id").and_then(Value::as_u64))
+                    {
+                        if let Some(source) = source.get("id").and_then(Value::as_str) {
+                            references.sketch_sources.insert(output, source.to_owned());
+                        }
+                    }
                     if let (Some(source), Some(id)) =
                         (source, mapped.get("id").and_then(Value::as_u64))
                     {
@@ -1701,8 +1817,31 @@ fn map_into(
                 if let Some(id) = feature.get("id").and_then(Value::as_str) {
                     ctx.feature_names.insert(id.to_owned(), name);
                 }
+                let empty_reason = empty_sketch_reason(&mapped).map(|fallback| {
+                    let sketch_id = operation(feature)
+                        .pointer("/sketch/sketch")
+                        .and_then(Value::as_str);
+                    source_losses
+                        .iter()
+                        .find(|loss| sketch_id.is_some_and(|id| loss.subject == id))
+                        .map(|loss| format!("Empty sketch placeholder: {}", loss.detail))
+                        .unwrap_or(fallback)
+                });
+                if let Some(reason) = &empty_reason {
+                    report.push(
+                        Severity::Info,
+                        "history",
+                        format!(
+                            "Sketch {}: {reason}",
+                            feature
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("(unnamed)")
+                        ),
+                    );
+                }
                 history.features.push(mapped);
-                let mut kept = outcome(FeatureStatus::Mapped, None);
+                let mut kept = outcome(FeatureStatus::Mapped, empty_reason);
                 kept.output.ids = history
                     .features
                     .iter()
@@ -1747,7 +1886,7 @@ fn map_into(
                 ctx.profile_unverified = false;
                 ctx.final_body = false;
                 ctx.inferred = None;
-                ctx.measured = false;
+                ctx.measured = None;
                 if std::mem::take(&mut ctx.profile_mismatch) {
                     report.push_coded(
                         Severity::Degraded,
@@ -1764,11 +1903,11 @@ fn map_into(
                 out.push(outcome(FeatureStatus::Blocked, Some(reason)));
             }
         }
-        let measured = std::mem::take(&mut ctx.measured);
+        let measured = ctx.measured.take();
         for emitted in history.features.iter().skip(before) {
             if let Some(id) = emitted.get("id").and_then(Value::as_u64) {
-                if measured {
-                    history.measured.insert(id);
+                if let Some(kind) = measured {
+                    history.measured.insert(id, kind);
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
                 if let Some(centers) = out
@@ -1791,7 +1930,7 @@ fn map_into(
     // Some decoders supply sketches without timeline rows. Their resolved frames are
     // independent of replayed topology; unresolved attachments are refused by sketch::map.
     for sketch in ctx.arena("sketches") {
-        if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+        if deadline.is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline) {
             return Err("planning time budget reached".to_owned());
         }
         let Some(id) = sketch.get("id").and_then(Value::as_str) else {
@@ -1808,6 +1947,9 @@ fn map_into(
                 if let Some(fields) = mapped.as_object_mut() {
                     fields.insert("name".to_owned(), Value::String(name));
                 }
+                if let Some(output) = mapped.get("id").and_then(Value::as_u64) {
+                    references.sketch_sources.insert(output, id.to_owned());
+                }
                 references.features.push(mapped.clone());
                 if sketch.get("visible").and_then(Value::as_bool) == Some(false) {
                     if let Some(id) = mapped.get("id").and_then(Value::as_u64) {
@@ -1823,14 +1965,56 @@ fn map_into(
             ),
         }
     }
+    // A sketch the source states no plane for may still keep its curves as a 3D sketch. When
+    // one was left out above, keep the 3D sketches nothing used as reference geometry, unless a
+    // planar sketch of the same source sketch is already kept.
+    if keep_sketches && modern_spatial && unresolved_sketches {
+        let planar: std::collections::BTreeSet<&str> = ctx
+            .arena("sketches")
+            .iter()
+            .filter_map(|sketch| sketch.get("native_ref").and_then(Value::as_str))
+            .collect();
+        for sketch in ctx.arena("spatial_sketches") {
+            let Some(id) = sketch.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let twin = sketch
+                .get("native_ref")
+                .and_then(Value::as_str)
+                .is_some_and(|native| planar.contains(native));
+            if twin || bound_spatial.contains(id) || ctx.spatial.contains_key(id) {
+                continue;
+            }
+            let feature = serde_json::json!({"name": sketch.get("name")});
+            let definition = serde_json::json!({"sketch": id});
+            match spatial::map(&feature, &definition, &mut ctx, report) {
+                Ok(mut mapped) => {
+                    let name = ctx.unique_name(&mapped, history.features.iter());
+                    if let Some(fields) = mapped.as_object_mut() {
+                        fields.insert("name".to_owned(), Value::String(name));
+                    }
+                    references.features.push(mapped.clone());
+                    if sketch.get("visible").and_then(Value::as_bool) == Some(false) {
+                        if let Some(id) = mapped.get("id").and_then(Value::as_u64) {
+                            history.hidden.push(id);
+                        }
+                    }
+                    history.features.push(mapped);
+                }
+                Err(why) => report.push(
+                    Severity::Degraded,
+                    describe(&feature),
+                    format!("3D sketch left out: {why}"),
+                ),
+            }
+        }
+    }
     params::unsigned_dimensions(references, &ctx);
     references.next_id = ctx.next_id;
-    // A complete sketch-only design has no source bodies to rebuild. Other
-    // histories still need a body builder, including any stopped sketch prefix.
-    let complete_sketches = keep_sketches
-        && crate::sketches_only(model)
-        && blocked.is_none()
-        && !history.features.is_empty();
+    // A sketch-only design has no source bodies to rebuild, even when native
+    // timeline operations remain blocked. Other histories still need a body builder.
+    let complete_sketches =
+        keep_sketches && crate::sketches_only(model) && !history.features.is_empty();
     if !ctx.builds && !complete_sketches {
         return Err(blocked.unwrap_or_else(|| {
             if no_timeline {
@@ -1858,6 +2042,11 @@ fn map_into(
         .sheet_rules
         .iter()
         .map(sheet::SheetRule::value)
+        .collect();
+    history.sketch_sources = ctx
+        .sketches
+        .iter()
+        .map(|(source, mapped)| (mapped.feature, source.clone()))
         .collect();
     history.next_id = ctx.next_id;
     history.pattern_replay_required = ctx.pattern_replay_required;
@@ -1896,7 +2085,7 @@ pub(crate) fn sketches_where(
     if count == 0 {
         return (kept, 0);
     }
-    if model.ir.check_scope().is_err() || !IR_VERSIONS.contains(&model.ir.ir_version()) {
+    if !model.ir.scope_violations().is_empty() || !IR_VERSIONS.contains(&model.ir.ir_version()) {
         return (kept, count);
     }
     // Reference sketches read only the neutral arenas in `wire::SKETCH_ARENAS`. Keep those
@@ -1962,6 +2151,11 @@ pub(crate) fn sketches_where(
             report.push_at(loss.stage, loss.severity, &loss.subject, &loss.detail);
         }
     }
+    kept.sketch_sources = ctx
+        .sketches
+        .iter()
+        .map(|(source, mapped)| (mapped.feature, source.clone()))
+        .collect();
     kept.next_id = ctx.next_id;
     (kept, left_out)
 }
@@ -2285,7 +2479,7 @@ pub(crate) fn prove_blends(
                                 .take(added.saturating_add(1))
                                 .filter_map(|feature| feature.get("id").and_then(Value::as_u64))
                             {
-                                history.measured.insert(id);
+                                history.measured.insert(id, "profile region");
                             }
                             if let Some(outcome) = mapping.features.get_mut(pending.outcome) {
                                 outcome.inferred = Some(inferred);
@@ -2476,9 +2670,13 @@ pub(crate) fn prove_blends(
 /// Maps, just before `feature`, each sketch it uses that the source keeps without a timeline
 /// row (`bound` holds those that have one) and that is not mapped yet, so the feature finds it.
 /// A sketch that does not map is left for the feature to refuse with its own reason.
+/// `bound_spatial` holds the 3D sketches a timeline row binds, and is `None` when the other 3D
+/// sketches are not mapped this way (before 0.44, or when no sketch with an unstated plane was
+/// left out).
 fn map_unbound_sketches(
     feature: &Value,
     bound: &std::collections::BTreeSet<String>,
+    bound_spatial: Option<&std::collections::BTreeSet<String>>,
     ctx: &mut Context,
     report: &mut Report,
     history: &mut History,
@@ -2487,15 +2685,29 @@ fn map_unbound_sketches(
     let mut used = Vec::new();
     collect_strings(operation(feature), &mut used);
     for id in used {
-        if bound.contains(&id) || ctx.sketches.contains_key(&id) {
-            continue;
-        }
-        let Some(sketch) = ctx.row("sketches", &id) else {
-            continue;
+        let planar = !bound.contains(&id) && !ctx.sketches.contains_key(&id);
+        let (sketch, mapped) = match ctx.row("sketches", &id) {
+            Some(sketch) if planar => {
+                let source = serde_json::json!({"name": sketch.get("name")});
+                let definition = serde_json::json!({"sketch": {"kind": "planar", "sketch": id}});
+                (sketch, sketch::map(&source, &definition, ctx, report))
+            }
+            Some(_) => continue,
+            None => {
+                let Some(sketch) = ctx.row("spatial_sketches", &id) else {
+                    continue;
+                };
+                if bound_spatial.is_none_or(|bound| bound.contains(&id))
+                    || ctx.spatial.contains_key(&id)
+                {
+                    continue;
+                }
+                let source = serde_json::json!({"name": sketch.get("name")});
+                let definition = serde_json::json!({"sketch": id});
+                (sketch, spatial::map(&source, &definition, ctx, report))
+            }
         };
-        let source = serde_json::json!({"name": sketch.get("name")});
-        let definition = serde_json::json!({"sketch": {"kind": "planar", "sketch": id}});
-        let Ok(mut mapped) = sketch::map(&source, &definition, ctx, report) else {
+        let Ok(mut mapped) = mapped else {
             continue;
         };
         let name = ctx.unique_name(&mapped, history.features.iter());
@@ -3089,7 +3301,9 @@ mod tests {
             };
             let whole = SketchWire::new();
             whole
-                .set(Some(serde_json::to_value(&model.ir.model).unwrap()))
+                .set(Some(
+                    dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"].clone(),
+                ))
                 .unwrap();
             let subset = SketchWire::new();
             let (mut a_notes, mut b_notes) = (Report::default(), Report::default());
@@ -3283,6 +3497,24 @@ mod tests {
             history.features[4]["targets"],
             json!(["Part (Second)", "Other"])
         );
+    }
+
+    #[test]
+    fn renamed_prefix_requires_fresh_automatic_cleanup_names() {
+        let mut history = History {
+            features: vec![
+                json!({"type":"extrude", "body_names":["Body 1"]}),
+                json!({"type":"extrude", "operation":"new_body"}),
+            ],
+            replayed_bodies: Some(vec!["Body 1".into(), "Body 1 (2)".into()]),
+            ..History::default()
+        };
+        let mut taken = ["Body 1".to_owned()].into_iter().collect();
+        assert!(history.rename_bodies("Panel", &mut taken));
+        assert_eq!(history.features[0]["body_names"], json!(["Body 1 (Panel)"]));
+        // An entirely explicit prefix can still use the textual rename directly.
+        history.replayed_bodies = Some(vec!["Body 1 (Panel)".into()]);
+        assert!(!history.rename_bodies("Panel", &mut taken));
     }
 
     #[test]
@@ -3786,9 +4018,9 @@ mod tests {
         let mut source = cube();
         source.ir = cadmpeg_ir::examples::unit_cube().unwrap();
         source.fidelity = None;
-        let mut wire = serde_json::to_value(&source.ir).unwrap();
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
         let template = wire["geometry"].clone();
-        for (prefix, label) in [("skin", "Skin"), ("other", "Other")] {
+        for (prefix, label) in [("skin", "Skin"), ("zother", "Other")] {
             let text = serde_json::to_string(&template)
                 .unwrap()
                 .replace("synthetic:cube:", &format!("synthetic:{prefix}:"));
@@ -3805,8 +4037,24 @@ mod tests {
                     .extend(copy[arena].as_array().unwrap().iter().cloned());
             }
         }
-        wire["geometry"]["bodies"][0]["name"] = json!("Solid");
-        source.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+        // The reader holds each arena in id order, which the appended copies are not in.
+        for arena in wire["geometry"].as_object_mut().unwrap().values_mut() {
+            if let Some(rows) = arena.as_array_mut() {
+                rows.sort_by_key(|row| row["id"].as_str().unwrap_or_default().to_owned());
+            }
+        }
+        let first = wire["geometry"]["bodies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|body| {
+                body["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("synthetic:cube:"))
+            })
+            .unwrap();
+        wire["geometry"]["bodies"][first]["name"] = json!("Solid");
+        source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         let model = &wire["model"];
         let mut ctx = Context::new(model).with_geometry(&wire["geometry"]);
         ctx.source = Some(&source);
@@ -3815,7 +4063,7 @@ mod tests {
                 .to_string()
                 .replace("b#1", "synthetic:cube:body#0")
                 .replace("b#2", "synthetic:skin:body#0")
-                .replace("b#3", "synthetic:other:body#0"),
+                .replace("b#3", "synthetic:zother:body#0"),
         )
         .unwrap();
         let stored = json!({"id": "f#1", "ordinal": 0, "name": "Composite1", "suppressed": false, "outputs": outputs, "definition": {"kind": "operation", "value": {"kind": "stored_geometry", "value": {}}}, "dependencies": [], "source_properties": {}, "source_content": []});
@@ -3838,7 +4086,7 @@ mod tests {
         let sheets = stored_outputs(json!(["b#2", "b#3"])).unwrap();
         assert_eq!(
             sheets["_bodies"],
-            json!(["synthetic:skin:body#0", "synthetic:other:body#0"])
+            json!(["synthetic:skin:body#0", "synthetic:zother:body#0"])
         );
         assert_eq!(sheets["body_names"], json!(["Skin", "Other"]));
     }
@@ -3907,6 +4155,21 @@ mod tests {
         assert_eq!(source, 2);
         assert!(
             why.starts_with("feature \"Extrude 4\": its profile is the whole of a sketch"),
+            "{why}"
+        );
+        history.unconfirmed.clear();
+        history.measured.insert(3, "profile region");
+        let (source, why) = history.first_unconfirmed().unwrap();
+        assert_eq!(source, 2);
+        assert!(
+            why.contains("its profile region was inferred by measurement"),
+            "{why}"
+        );
+        history.measured.insert(2, "starting face");
+        let (source, why) = history.first_unconfirmed().unwrap();
+        assert_eq!(source, 1);
+        assert!(
+            why.contains("its starting face was inferred by measurement"),
             "{why}"
         );
     }

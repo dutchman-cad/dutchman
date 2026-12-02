@@ -592,30 +592,18 @@ fn inspect_json_names_what_blocks_a_solidworks_history() {
             "reason": "the model has no solids or surfaces SolidCraft can import"})
     );
     assert_eq!(report["mode"], "import");
-    assert_eq!(report["verification"]["status"], "flattened");
+    // cadmpeg#2608 ignores encoder-generated Keywords, which are not native history.
+    assert_eq!(report["verification"]["status"], "not_applicable");
     assert_eq!(
         report["verification"]["reason"],
-        "feature \"Boss\": unresolved profiles are not mapped yet"
+        "the design carries no feature history"
     );
-    let features: Vec<_> = report["history"]["features"]
+    assert_eq!(report["history"]["features"], serde_json::json!([]));
+    assert!(report["losses"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|f| {
-            (
-                f["name"].as_str().unwrap(),
-                f["kind"].as_str().unwrap(),
-                f["status"].as_str().unwrap(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        features,
-        [
-            ("Boss", "extrude", "blocked"),
-            ("Profile", "native", "blocked")
-        ]
-    );
+        .any(|loss| { loss["code"] == "sldprt/history.summary-ignored" }));
 }
 
 #[test]
@@ -650,29 +638,9 @@ fn contents_json_lists_bodies_features_and_parameters() {
         "--json",
         &fixture("body_history.sldprt"),
     ]));
-    let features: Vec<_> = solidworks["features"]["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| {
-            (
-                f["name"].as_str().unwrap(),
-                f["kind"].as_str().unwrap(),
-                f["verdict"].as_str().unwrap(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        features,
-        [
-            ("Boss", "extrude", "not_supported_yet"),
-            ("Profile", "native", "after_blocker")
-        ]
-    );
-    assert_eq!(
-        solidworks["features"]["items"][0]["reason"],
-        "unresolved profiles are not mapped yet"
-    );
+    // cadmpeg#2608 does not mistake the encoder's Keywords summary for native features.
+    assert_eq!(solidworks["features"]["items"], serde_json::json!([]));
+    assert_eq!(solidworks["features"]["count"], 0);
 
     let text = dutchman(&["contents", &fixture("generated_unit_cube.f3d")]);
     assert_eq!(text.status.code(), Some(0));
@@ -1093,6 +1061,7 @@ fn convert_says_what_it_wrote_and_cuts_long_notes_short() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     // Records STEP has no place for change nothing the person sees: they wait for --verbose.
     assert!(!stderr.contains("step/native."), "{stderr}");
+    assert!(!stderr.contains("export/native."), "{stderr}");
     assert!(!stderr.contains("source-native record(s)"), "{stderr}");
     assert!(
         stderr.contains("so no declared identity was verified. …\n"),
@@ -1117,13 +1086,11 @@ fn convert_says_what_it_wrote_and_cuts_long_notes_short() {
         "{stderr}"
     );
     assert!(
-        stderr.contains(
-            "step/native.passthrough-record-omitted: 2 uninterpreted passthrough record(s)"
-        ),
+        stderr.contains("sldprt/history.summary-ignored"),
         "{stderr}"
     );
     assert!(
-        stderr.contains("step/native.source-record-omitted: 1 source-native record(s)"),
+        stderr.contains("cadmpeg wrote that member, and no SolidWorks part holds it"),
         "{stderr}"
     );
     assert!(!stderr.contains("--verbose prints"), "{stderr}");
@@ -1635,7 +1602,7 @@ mod external_tools {
             file.write_all(
                 br#"#!/bin/sh
 if [ "$1" = "--version" ]; then
-    printf 'solidcraft-cli 0.52.2\n'
+    printf 'solidcraft-cli 0.53.2\n'
     exit 0
 fi
 printf 'replay\n' >> "$DUTCHMAN_TEST_REPLAY_MARKER"
@@ -1653,7 +1620,7 @@ exit 1
             "-o",
             output.to_str().unwrap(),
             "--solidcraft-version",
-            "0.52.2",
+            "0.53.2",
             "--json",
         ];
         // Preflight fits while the calibrated check does not.
@@ -2301,15 +2268,16 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
     );
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(report["pages"][0]["name"], "Page");
+    // cadmpeg#2701: restore lines_and_text when dimension text positions are read.
     assert_eq!(
         report["pages"][0]["dimension_representation"],
-        "lines_and_text"
+        "omitted_missing_ir"
     );
-    assert_eq!(report["pages"][0]["entities_per_layer"]["DIMENSIONS"], 8);
+    assert_eq!(report["pages"][0]["entities_per_layer"]["DIMENSIONS"], 0);
     assert_eq!(report["pages"][0]["entities_per_layer"]["FRAME"], 6);
     assert_eq!(report["pages"][0]["entities_per_layer"]["TITLE_BLOCK"], 1);
     assert_eq!(report["pages"][0]["entities_per_layer"]["ANNOTATIONS"], 2);
-    assert_eq!(report["pages"][0]["entities_per_layer"]["VIEW_2_Front"], 0);
+    assert_eq!(report["pages"][0]["entities_per_layer"]["VIEW_0_Front"], 0);
     let losses = report["pages"][0]["losses"].as_array().unwrap();
     for subject in ["Front", "Top"] {
         assert!(
@@ -2319,6 +2287,15 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
             "{losses:?}"
         );
     }
+    assert!(
+        losses.iter().any(|loss| loss["subject"] == "Length"
+            && loss["level"] == "Dropped"
+            && loss["upstream"] == "cadmpeg"
+            && loss["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("resolved text position"))),
+        "{losses:?}"
+    );
     let output = folder.path().join("box-Page.dxf");
     let text = std::fs::read_to_string(&output).unwrap();
     let lines: Vec<_> = text.lines().collect();
@@ -2328,7 +2305,7 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
         .iter()
         .map(|[code, value]| (*code, *value))
         .collect();
-    assert_eq!(pairs.iter().filter(|p| **p == ("0", "TEXT")).count(), 4);
+    assert_eq!(pairs.iter().filter(|p| **p == ("0", "TEXT")).count(), 3);
     assert_eq!(
         pairs.iter().filter(|p| **p == ("8", "ANNOTATIONS")).count(),
         2
@@ -2366,17 +2343,18 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
         .model
         .drawings
         .iter()
-        .find(|drawing| drawing.object.ends_with("#Note"))
+        .find(|drawing| drawing.object.as_str().ends_with("#Note"))
         .unwrap()
         .object
         .clone();
-    model.ir.model.view_presentations.push(
-        serde_json::from_value(serde_json::json!({
-            "id": "test:dxf:presentation#note", "object": note, "order": 0, "visible": false,
-            "properties": {}
-        }))
-        .unwrap(),
-    );
+    model
+        .ir
+        .model
+        .drawings
+        .iter_mut()
+        .find(|drawing| drawing.object == note)
+        .unwrap()
+        .visible = Some(false);
     let pages = dutchman_dxf::pages(&model, None, &mut dutchman_core::Report::default()).unwrap();
     assert_eq!(pages[0].entities_per_layer["ANNOTATIONS"], 0);
     assert!(pages[0]
@@ -2384,13 +2362,20 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
         .losses()
         .iter()
         .any(|loss| loss.subject == "Note" && loss.detail.contains("hidden")));
-    model.ir.model.view_presentations[0].visible = Some(true);
+    model
+        .ir
+        .model
+        .drawings
+        .iter_mut()
+        .find(|drawing| drawing.object == note)
+        .unwrap()
+        .visible = Some(true);
     model
         .ir
         .model
         .semantic_annotations
         .iter_mut()
-        .find(|annotation| annotation.object.ends_with("#Note"))
+        .find(|annotation| annotation.object.as_str().ends_with("#Note"))
         .unwrap()
         .text = vec!["first".into(), "".into(), "third".into()];
     let pages = dutchman_dxf::pages(&model, None, &mut dutchman_core::Report::default()).unwrap();
@@ -2487,12 +2472,13 @@ fn drawing_only_pages_support_selection_and_output_rules() {
 #[cfg(feature = "freecad")]
 #[test]
 fn neutral_techdraw_fixtures_keep_templates_dimensions_and_units() {
+    // cadmpeg#2701: restore lines_and_text when dimension text positions are read.
     for (fixture, value, dimension_entities, frame_entities) in [
-        ("techdraw", Some("30"), 8, 6),
+        ("techdraw", Some("30"), 0, 6),
         ("techdraw-pages", None, 0, 6),
-        ("cadmpeg-techdraw-views", Some("30"), 24, 8),
-        ("cadmpeg-techdraw-dimensions", Some("R7"), 35, 8),
-        ("cadmpeg-techdraw-variants", Some("R11"), 43, 8),
+        ("cadmpeg-techdraw-views", Some("30"), 0, 8),
+        ("cadmpeg-techdraw-dimensions", Some("R7"), 0, 8),
+        ("cadmpeg-techdraw-variants", Some("R11"), 0, 8),
     ] {
         let input = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join(format!("../dutchman-core/tests/fixtures/{fixture}.FCStd"));
@@ -2521,12 +2507,33 @@ fn neutral_techdraw_fixtures_keep_templates_dimensions_and_units() {
             assert!(page.entities_per_layer["ANNOTATIONS"] > 0, "{fixture}");
             assert!(text.contains("100\nAcDbText\n"), "{fixture}");
             assert!(text.contains("40\n4\n"), "template text height: {fixture}");
+            let dimension_texts: Vec<_> = text
+                .split("0\nTEXT\n")
+                .skip(1)
+                .filter(|entity| entity.contains("8\nDIMENSIONS\n"))
+                .collect();
             if let Some(value) = value {
-                assert!(text.contains(&format!("1\n{value}\n")), "{fixture}: {text}");
-                assert!(page.entities_per_layer["DIMENSIONS"] > 1, "{fixture}");
                 assert!(
-                    text.contains("100\nAcDbEntity\n8\nDIMENSIONS\n100\nAcDbLine\n"),
-                    "dimension lines: {fixture}"
+                    dimension_texts
+                        .iter()
+                        .all(|entity| !entity.contains(&format!("1\n{value}\n"))),
+                    "{fixture}: {text}"
+                );
+                assert_eq!(
+                    page.dimension_representation, "omitted_missing_ir",
+                    "{fixture}"
+                );
+                assert!(
+                    !text.contains("100\nAcDbEntity\n8\nDIMENSIONS\n"),
+                    "dimension entities: {fixture}"
+                );
+                assert!(
+                    page.report
+                        .losses()
+                        .iter()
+                        .any(|loss| loss.severity == dutchman_core::Severity::Dropped
+                            && loss.detail.contains("resolved text position")),
+                    "{fixture}"
                 );
                 assert!(
                     page.report
@@ -2539,7 +2546,9 @@ fn neutral_techdraw_fixtures_keep_templates_dimensions_and_units() {
             }
             if fixture.contains("variants") {
                 for label in ["42", "\\U+230022", "40"] {
-                    assert!(text.contains(&format!("1\n{label}\n")));
+                    assert!(dimension_texts
+                        .iter()
+                        .all(|entity| !entity.contains(&format!("1\n{label}\n"))));
                 }
             }
             if fixture.contains("views")
@@ -2551,13 +2560,15 @@ fn neutral_techdraw_fixtures_keep_templates_dimensions_and_units() {
                 assert!(text.contains("0\nARC\n"));
             }
             if fixture.contains("dimensions") || fixture.contains("variants") {
-                assert_eq!(page.dimension_representation, "partial_lines_and_text");
-                assert!(text.contains("1\n90\\U+00B0\n"));
+                assert_eq!(page.dimension_representation, "omitted_missing_ir");
+                assert!(dimension_texts
+                    .iter()
+                    .all(|entity| !entity.contains("1\n90\\U+00B0\n")));
                 assert!(page
                     .report
                     .losses()
                     .iter()
-                    .any(|loss| loss.detail.contains("text only")));
+                    .any(|loss| loss.detail.contains("resolved text position")));
             }
         }
     }
@@ -2575,7 +2586,7 @@ fn neutral_view_curves_keep_placement_visibility_and_source_layers() {
         .model
         .drawings
         .iter_mut()
-        .find(|d| d.object.ends_with("#Front"))
+        .find(|d| d.object.as_str().ends_with("#Front"))
         .unwrap();
     for (source, visibility, displayed) in [
         ("cosmetic", "hidden", true),
@@ -2592,15 +2603,15 @@ fn neutral_view_curves_keep_placement_visibility_and_source_layers() {
     }
     let pages = dutchman_dxf::pages(&model, None, &mut dutchman_core::Report::default()).unwrap();
     let page = &pages[0];
-    assert_eq!(page.entities_per_layer["VIEW_2_Front_COSMETIC_HIDDEN"], 1);
-    assert_eq!(page.entities_per_layer["VIEW_2_Front_CENTER"], 1);
-    assert_eq!(page.entities_per_layer["VIEW_2_Front"], 0);
+    assert_eq!(page.entities_per_layer["VIEW_0_Front_COSMETIC_HIDDEN"], 1);
+    assert_eq!(page.entities_per_layer["VIEW_0_Front_CENTER"], 1);
+    assert_eq!(page.entities_per_layer["VIEW_0_Front"], 0);
     let text = std::str::from_utf8(&page.bytes).unwrap();
     assert!(text.contains(
-        "8\nVIEW_2_Front_COSMETIC_HIDDEN\n100\nAcDbLine\n10\n67\n20\n184\n11\n71\n21\n188\n"
+        "8\nVIEW_0_Front_COSMETIC_HIDDEN\n100\nAcDbLine\n10\n67\n20\n184\n11\n71\n21\n188\n"
     ));
-    assert!(text.contains("2\nVIEW_2_Front_COSMETIC_HIDDEN\n70\n0\n62\n7\n6\nHIDDEN\n"));
-    assert!(text.contains("2\nVIEW_2_Front_CENTER\n70\n0\n62\n7\n6\nCENTER\n"));
+    assert!(text.contains("2\nVIEW_0_Front_COSMETIC_HIDDEN\n70\n0\n62\n7\n6\nHIDDEN\n"));
+    assert!(text.contains("2\nVIEW_0_Front_CENTER\n70\n0\n62\n7\n6\nCENTER\n"));
 }
 
 #[test]
@@ -2644,7 +2655,7 @@ fn a_check_stopped_for_memory_keeps_the_design_unverified() {
     let cli = dir.path().join("solidcraft-cli");
     std::fs::write(
         &cli,
-        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'solidcraft-cli 0.52.2'; exit 0; fi\nsleep 30\n",
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'solidcraft-cli 0.53.2'; exit 0; fi\nsleep 30\n",
     )
     .unwrap();
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -3307,11 +3318,11 @@ fn narrow_result(out: &std::path::Path) -> serde_json::Value {
     serde_json::from_slice(&std::fs::read(out.join("diagnose/narrow.json")).unwrap()).unwrap()
 }
 
-/// How many features the history of `body_history.sldprt` has.
+/// How many features the history of `onshape-revolve.onshape-bundle` has.
 fn history_of_fixture() -> u64 {
     let dir = tempfile::tempdir().unwrap();
     // A fault at the first feature makes the run say how many there are.
-    let file = fixture("body_history.sldprt");
+    let file = fixture("onshape-revolve.onshape-bundle");
     let fault = narrow_fault(1);
     let out = narrow(
         &file,
@@ -3332,7 +3343,7 @@ fn narrow_finds_the_first_failing_feature_and_says_each_step() {
     let total = history_of_fixture();
     assert!(total >= 2, "the fixture needs a history: {total}");
     let dir = tempfile::tempdir().unwrap();
-    let file = fixture("body_history.sldprt");
+    let file = fixture("onshape-revolve.onshape-bundle");
     let fault = narrow_fault(2);
     let out = narrow(
         &file,
@@ -3358,7 +3369,7 @@ fn narrow_finds_the_first_failing_feature_and_says_each_step() {
         std::fs::read_to_string(dir.path().join("diagnose/kit/next-steps.md")).unwrap(),
     ];
     for text in &shared {
-        assert!(!text.contains("body_history"), "{text}");
+        assert!(!text.contains("onshape-revolve"), "{text}");
         assert!(!text.contains(dir.path().to_str().unwrap()), "{text}");
     }
     assert!(shared[4].contains("--same-failure"));
@@ -3366,7 +3377,7 @@ fn narrow_finds_the_first_failing_feature_and_says_each_step() {
 
 #[test]
 fn narrow_resumes_after_it_is_killed_without_repeating_finished_trials() {
-    let file = fixture("body_history.sldprt");
+    let file = fixture("onshape-revolve.onshape-bundle");
     let fault = narrow_fault(2);
     let dir = tempfile::tempdir().unwrap();
     // Dies, as a crash or a reboot would, once two trials are on disk.
@@ -3419,7 +3430,7 @@ fn narrow_resumes_after_it_is_killed_without_repeating_finished_trials() {
 
 #[test]
 fn narrow_survives_a_feature_that_crashes_or_hangs_the_converter() {
-    let file = fixture("body_history.sldprt");
+    let file = fixture("onshape-revolve.onshape-bundle");
     // A crash can take a while to end on a loaded machine, as the system saves a core dump.
     for (fault, outcome, limit) in [("crash", "failed", "60"), ("hang", "timed_out", "2")] {
         let dir = tempfile::tempdir().unwrap();
@@ -3901,7 +3912,7 @@ fn history_check_skips_for_low_memory_but_off_and_force_remain_explicit() {
         "-o",
         output.to_str().unwrap(),
         "--solidcraft-version",
-        "0.52.2",
+        "0.53.2",
         "--json",
     ];
     let out = dutchman_with(&args, &env);
@@ -3947,7 +3958,7 @@ fn history_check_skips_for_low_memory_but_off_and_force_remain_explicit() {
             "--out-dir",
             dir.path().to_str().unwrap(),
             "--solidcraft-version",
-            "0.52.2",
+            "0.53.2",
             "--json",
         ],
         &env,
@@ -3974,7 +3985,7 @@ fn low_memory_keeps_editable_history_unverified_and_the_original_shape_visible()
             "-o",
             output.to_str().unwrap(),
             "--solidcraft-version",
-            "0.52.2",
+            "0.53.2",
             "--part",
             "1",
             "--stop-at-feature",
@@ -4022,7 +4033,7 @@ fn automatic_assembly_workers_use_the_synthetic_free_memory_budget() {
             output.to_str().unwrap(),
             "--no-verify",
             "--solidcraft-version",
-            "0.52.2",
+            "0.53.2",
             "--json",
         ],
         &[("DUTCHMAN_TEST_MEMORY", "100000000,500000000")],

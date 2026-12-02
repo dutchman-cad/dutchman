@@ -2115,8 +2115,10 @@ pub(super) fn ring_area(ring: &[P2]) -> f64 {
     sum.abs() / 2.0
 }
 
-/// Used only for nesting; never supplies sketch geometry or area measurements.
-fn nesting_boundary(members: &[Value], entities: &[&Value]) -> Option<(Vec<P2>, f64)> {
+/// Used only for nesting; never supplies sketch geometry or area measurements. The second
+/// value is how far the sampled ring can lie from its exact curves, and the third is whether
+/// the loop has no spline, so that bound is only the chords of its circles and arcs.
+fn nesting_boundary(members: &[Value], entities: &[&Value]) -> Option<(Vec<P2>, f64, bool)> {
     if !members.iter().any(|m| {
         m.get("entity")
             .and_then(Value::as_str)
@@ -2125,7 +2127,20 @@ fn nesting_boundary(members: &[Value], entities: &[&Value]) -> Option<(Vec<P2>, 
             .and_then(Value::as_str)
             == Some("nurbs")
     }) {
-        return Some((polygon(members, entities)?, 0.0));
+        let mut chord = 0.0_f64;
+        for member in members {
+            let entity = entity_named(entities, member.get("entity")?.as_str()?)?;
+            let geometry = entity.get("geometry")?;
+            let sweep = match geometry.get("kind")?.as_str()? {
+                "arc" => (number(geometry.get("end_angle"))?
+                    - number(geometry.get("start_angle"))?)
+                .abs(),
+                _ => std::f64::consts::TAU,
+            };
+            let samples = samples_at(entity, false)?.len();
+            chord = chord.max(chord_error(geometry, sweep, samples)?);
+        }
+        return Some((polygon(members, entities)?, chord, true));
     }
 
     if members.len() > MAX_LINES {
@@ -2167,7 +2182,7 @@ fn nesting_boundary(members: &[Value], entities: &[&Value]) -> Option<(Vec<P2>, 
     }
     ring.dedup_by(|a, b| super::sketch::distance(*a, *b) <= EPS);
     ring.pop();
-    (ring.len() >= 3).then_some((ring, error + 2.0 * EPS))
+    (ring.len() >= 3).then_some((ring, error + 2.0 * EPS, false))
 }
 
 /// The outer loops and holes of the source loops `wanted` (indices into the sketch's profile
@@ -2188,7 +2203,7 @@ pub(super) fn nesting(
         .iter()
         .map(|&index| nesting_boundary(loops.get(index)?, entities))
         .collect::<Option<Vec<_>>>()?;
-    let polygons: Vec<_> = boundaries.iter().map(|(ring, _)| ring.clone()).collect();
+    let polygons: Vec<_> = boundaries.iter().map(|(ring, _, _)| ring.clone()).collect();
     if polygons.iter().map(Vec::len).sum::<usize>() > MAX_POINTS
         || polygons.iter().any(|ring| self_crossing(ring))
     {
@@ -2198,9 +2213,15 @@ pub(super) fn nesting(
     // boundary supply no unique nesting tree.
     for (i, a) in polygons.iter().enumerate() {
         for (j, b) in polygons.iter().enumerate().skip(i + 1) {
-            let clearance = tolerance(a).max(tolerance(b)) * 10_000.0
-                + boundaries.get(i)?.1
-                + boundaries.get(j)?.1;
+            let (first, second) = (boundaries.get(i)?, boundaries.get(j)?);
+            let wide = tolerance(a).max(tolerance(b)) * 10_000.0;
+            // Loops of lines, circles and arcs touch only within their chord error, so a ring
+            // a few millimeters wide on a big disc is a gap, not a shared boundary.
+            let clearance = if first.2 && second.2 {
+                wide.min(2.0 * (first.1 + second.1) + tolerance(a).max(tolerance(b)) * 100.0)
+            } else {
+                wide + first.1 + second.1
+            };
             if edges(a).any(|(p, q)| {
                 on_boundary(p, b, clearance)
                     || edges(b)
@@ -2248,6 +2269,22 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn thin_ring_on_a_large_disc_nests_but_touching_circles_do_not() {
+        let circle = |id: &str, r: f64| json!({"id":id,"geometry":{"kind":"circle","center":{"u":0,"v":0},"radius":r}});
+        let run = |outer: f64, inner: f64| {
+            let entities = [circle("a", outer), circle("b", inner)];
+            let profiles = json!({"profiles": [[{"entity": "a"}], [{"entity": "b"}]]});
+            nesting(&profiles, &entities.iter().collect::<Vec<_>>(), &[0, 1])
+        };
+        // A ring 3.175 mm wide on a 315 mm disc, as a washer or a drum rim has.
+        assert_eq!(run(157.675, 154.5), Some(vec![(0, vec![1])]));
+        assert_eq!(run(100.0, 99.0), Some(vec![(0, vec![1])]));
+        // Within the chord error of one another the loops touch: no unique nesting.
+        assert!(run(157.675, 157.675).is_none());
+        assert!(run(157.675, 157.6).is_none());
+    }
 
     #[test]
     fn spline_nesting_supports_holes_outer_loops_mixed_edges_and_islands() {

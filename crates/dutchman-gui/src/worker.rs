@@ -33,10 +33,7 @@ pub enum Message {
         inventor: bool,
     },
     /// Files and folders chosen in a dialog, for what it was opened for.
-    Picked {
-        pick: Pick,
-        paths: Vec<PathBuf>,
-    },
+    Picked { pick: Pick, paths: Vec<PathBuf> },
     /// Estimates for one snapshot of the queued inputs and choices.
     Estimated {
         generation: u64,
@@ -50,17 +47,14 @@ pub enum Message {
         jobs: Vec<Job>,
     },
     /// A finished file, and its size when it can be read.
-    Sized {
-        input: PathBuf,
-        size: Option<u64>,
-    },
+    Sized { input: PathBuf, size: Option<u64> },
     /// The design result is still available, but its local report could not be saved.
     ReportSaveFailed(String),
     /// A job of the run started or finished.
     Progress(Event),
     /// The run is over: every job finished, or it was stopped.
     Done,
-    SyncUpdateAll(Vec<dutchman::sync::Entry>),
+    /// What a look at the designs with link records under `folder` found.
     SyncScanned {
         folder: PathBuf,
         entries: Vec<dutchman::sync::Entry>,
@@ -165,7 +159,7 @@ impl Run {
             .get_or_insert(dutchman::telemetry::EntryPoint::App);
         let writer = options.writer();
         let flag = Arc::clone(&stop);
-        spawn_with_settings(move || {
+        std::thread::spawn(move || {
             let send = |message: Message| {
                 let _ = messages.send(message);
                 ctx.request_repaint();
@@ -254,7 +248,7 @@ impl Run {
         let flag = Arc::clone(&stop);
         let input = job.input.clone();
         let output = job.output.clone();
-        spawn_with_settings(move || {
+        std::thread::spawn(move || {
             let send = |message: Message| {
                 let _ = messages.send(message);
                 ctx.request_repaint();
@@ -296,9 +290,6 @@ impl Run {
         ctx: egui::Context,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
-        if !dutchman::features::Settings::load().sync {
-            return Run { stop };
-        }
         let flag = Arc::clone(&stop);
         let context = dutchman::sync::Context {
             program: converter_program(),
@@ -310,7 +301,7 @@ impl Run {
             no_verify: options.no_verify,
             solidcraft: options.solidcraft.clone(),
         };
-        spawn_with_settings(move || {
+        std::thread::spawn(move || {
             let send = |message: Message| {
                 let _ = messages.send(message);
                 ctx.request_repaint();
@@ -372,10 +363,7 @@ impl Run {
 /// Looks at the designs with link records under `folder` without blocking a frame: reading a
 /// large source to compare it can take a while.
 pub fn scan_sync(folder: PathBuf, messages: Sender<Message>, ctx: egui::Context) {
-    if !dutchman::features::Settings::load().sync {
-        return;
-    }
-    spawn_with_settings(move || {
+    std::thread::spawn(move || {
         let entries = dutchman::sync::scan(&folder);
         let _ = messages.send(Message::SyncScanned { folder, entries });
         ctx.request_repaint();
@@ -391,7 +379,7 @@ pub fn estimates(
     messages: Sender<Message>,
     ctx: egui::Context,
 ) {
-    spawn_with_settings(move || {
+    std::thread::spawn(move || {
         let plan = batch::plan(&inputs, std::path::Path::new(""));
         let _ = messages.send(Message::ProjectSummary {
             generation,
@@ -426,7 +414,7 @@ pub fn estimates(
 
 /// Opens a file dialog in the background and sends what was picked.
 pub fn pick(kind: Pick, messages: Sender<Message>, ctx: egui::Context) {
-    spawn_with_settings(move || {
+    std::thread::spawn(move || {
         let dialog = rfd::AsyncFileDialog::new();
         let paths: Vec<PathBuf> = pollster::block_on(async {
             match kind {
@@ -592,7 +580,7 @@ pub fn download_links(
     messages: Sender<Message>,
     ctx: egui::Context,
 ) {
-    spawn_with_settings(move || {
+    std::thread::spawn(move || {
         let results = links
             .iter()
             .map(|input| {
@@ -600,37 +588,6 @@ pub fn download_links(
             })
             .collect();
         let _ = messages.send(Message::Downloaded(results));
-        ctx.request_repaint();
-    });
-}
-
-// In-process acceptance workers inherit the caller's scoped rollout setting.
-fn spawn_with_settings(run: impl FnOnce() + Send + 'static) {
-    #[cfg(any(test, feature = "test-support"))]
-    let settings = dutchman::features::Settings::load();
-    std::thread::spawn(move || {
-        #[cfg(any(test, feature = "test-support"))]
-        dutchman::features::with_test_settings(settings, run);
-        #[cfg(not(any(test, feature = "test-support")))]
-        run();
-    });
-}
-
-/// Scans all listed output folders before an explicit Update all.
-pub fn scan_sync_updates(folders: Vec<PathBuf>, messages: Sender<Message>, ctx: egui::Context) {
-    if !dutchman::features::Settings::load().sync {
-        return;
-    }
-    spawn_with_settings(move || {
-        let mut seen = std::collections::BTreeSet::new();
-        let entries = folders
-            .iter()
-            .flat_map(|f| dutchman::sync::scan(f))
-            .filter(|e| {
-                e.status == dutchman::sync::ScanStatus::Changed && seen.insert(e.record.clone())
-            })
-            .collect();
-        let _ = messages.send(Message::SyncUpdateAll(entries));
         ctx.request_repaint();
     });
 }
@@ -643,12 +600,21 @@ mod tests {
     fn share_links_read_bounded_synthetic_shortcuts_without_network() {
         let folder = tempfile::tempdir().unwrap();
         for (name, contents) in [
-            ("share.url", "[InternetShortcut]\nURL=https://a360.co/synthetic\n"),
-            ("share.webloc", "<?xml version=\"1.0\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist><dict><key>URL</key><string>https://a360.co/synthetic</string></dict></plist>"),
+            (
+                "share.url",
+                "[InternetShortcut]\nURL=https://a360.co/synthetic\n",
+            ),
+            (
+                "share.webloc",
+                "<?xml version=\"1.0\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist><dict><key>URL</key><string>https://a360.co/synthetic</string></dict></plist>",
+            ),
         ] {
             let path = folder.path().join(name);
             std::fs::write(&path, contents).unwrap();
-            assert_eq!(share_link(path.to_str().unwrap()).unwrap(), "https://a360.co/synthetic");
+            assert_eq!(
+                share_link(path.to_str().unwrap()).unwrap(),
+                "https://a360.co/synthetic"
+            );
         }
         let path = folder.path().join("large.url");
         std::fs::write(&path, "x".repeat(8193)).unwrap();
@@ -924,7 +890,12 @@ mod tests {
         assert_eq!(reports.len(), 1);
         let report = reports.first().unwrap();
         assert_eq!(report.pointer("/ok"), Some(&serde_json::json!(false)));
-        assert_eq!(report.pointer("/error/message").and_then(Value::as_str), Some("Dutchman doesn't convert IGES yet: open it in SolidCraft directly (File > Import)."));
+        assert_eq!(
+            report.pointer("/error/message").and_then(Value::as_str),
+            Some(
+                "Dutchman doesn't convert IGES yet: open it in SolidCraft directly (File > Import)."
+            )
+        );
         assert!(dutchman::json::fixtures_pitch(&reports).is_none());
         assert!(!outputs.join("design.solidcraft").exists());
         let saved: Value =

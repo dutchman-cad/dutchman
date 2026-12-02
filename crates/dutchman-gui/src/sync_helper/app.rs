@@ -11,11 +11,11 @@ use dutchman::sync_state;
 use super::controller::{self, Msg, Shell};
 use super::engine::{RealEngine, Supervisor};
 use super::instance;
-struct Silent;
-impl super::engine::Notifier for Silent {
-    fn notify(&self, _: &str, _: &str) {}
-}
+use super::notify::Desktop;
 use super::tray::{self, TrayControl};
+
+/// The window's argument: open the folder window and nothing else.
+pub const WINDOW_ARG: &str = "--window";
 
 /// The converter program: the `dutchman` command beside this program (or in the macOS app's
 /// Helpers folder), else this program itself, which converts one file in a child of its own
@@ -58,7 +58,20 @@ struct TrayShell {
 
 impl Shell for TrayShell {
     fn show_window(&mut self) {
-        eprintln!("dutchman-sync: the Sync window is not supported yet in this build");
+        // Ask the existing window to restore and focus itself.
+        if let Some(child) = &mut self.window {
+            if matches!(child.try_wait(), Ok(None)) {
+                if let Some(state) = sync_state::path() {
+                    let _ = std::fs::write(state.with_extension("show"), b"show");
+                }
+                return;
+            }
+        }
+        self.window = Command::new(&self.exe)
+            .arg(WINDOW_ARG)
+            .spawn()
+            .map_err(|e| eprintln!("dutchman-sync: cannot open the window: {e}"))
+            .ok();
     }
 
     fn open_app(&mut self) {
@@ -91,9 +104,6 @@ impl Shell for TrayShell {
 
 /// Runs Dutchman Sync in the tray. `background` is set when the system started it at login.
 pub fn run_tray(background: bool) -> Result<(), String> {
-    if !dutchman::features::Settings::load().sync {
-        return Ok(());
-    }
     let exe = std::env::current_exe().map_err(|e| format!("cannot find the program: {e}"))?;
     let state_file = sync_state::path().ok_or("cannot find the per-user config folder")?;
     let dir = state_file
@@ -127,12 +137,7 @@ pub fn run_tray(background: bool) -> Result<(), String> {
         settings: WatchSettings::new(converter(&exe)),
     });
     let result = tray::run(messages, move |control| {
-        let Some(mut supervisor) =
-            Supervisor::load(|| (engine, Arc::new(Silent), Some(state_file.clone())))
-        else {
-            control.exit();
-            return;
-        };
+        let mut supervisor = Supervisor::new(engine, Arc::new(Desktop), Some(state_file.clone()));
         let mut shell = TrayShell {
             exe,
             control,

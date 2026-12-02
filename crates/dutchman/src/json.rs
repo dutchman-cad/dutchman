@@ -59,7 +59,7 @@ pub(crate) fn repro_anonymous(
         16_777_216..=268_435_455 => "16_to_256_mib",
         _ => "256_mib_or_more",
     });
-    json!({"schema": REPRO, "versions": {"dutchman": env!("CARGO_PKG_VERSION"), "cadmpeg": crate::anon::CADMPEG_VERSION},
+    json!({"schema": REPRO, "versions": {"dutchman": crate::BUILD_VERSION, "cadmpeg": crate::anon::CADMPEG_VERSION},
         "input": {"format": Format::from_path(input).map(|f| f.id()), "size_class": size_class},
         "status": if failure.is_null() { "no_failure_to_reproduce" } else { "failure" },
         "failure": failure, "narrowing": narrowing, "retained_unit_kinds": kinds})
@@ -105,12 +105,7 @@ pub fn fixtures_pitch<'a>(reports: impl IntoIterator<Item = &'a Value>) -> Optio
     let mut programs = std::collections::BTreeSet::new();
     for report in reports {
         let input = report.get("input");
-        // The test-file recipes are for CAD programs: none cover IGES or circuit boards yet.
-        let format = input.and_then(|i| i.get("format")).and_then(Value::as_str);
-        if [Format::Iges, Format::ModuleBoard]
-            .iter()
-            .any(|f| format == Some(f.id()))
-        {
+        if input.and_then(|i| i.get("format")).and_then(Value::as_str) == Some(Format::Iges.id()) {
             continue;
         }
         if report.get("ok").and_then(Value::as_bool) == Some(false)
@@ -568,6 +563,7 @@ pub fn ensure_reason(report: &mut Value) {
         return;
     }
     let unplaced = unplaced_message(report);
+    let missing = missing_links_message(report);
     let Some(fields) = report.as_object_mut() else {
         return;
     };
@@ -577,6 +573,20 @@ pub fn ensure_reason(report: &mut Value) {
             .is_none_or(|s| s.trim().is_empty())
     };
     if !fields.contains_key("error") {
+        if let Some(why) = missing {
+            // Linked components absent from the file are the cause; its sentence already
+            // carries the count and what to do.
+            let message = match unplaced {
+                Some(unplaced) => format!("{why} {unplaced}"),
+                None => why,
+            };
+            fields.insert(
+                "reason".into(),
+                json!({"stage": "project", "kind": "incomplete",
+                       "code": "missing_linked_components", "message": message}),
+            );
+            return;
+        }
         if let Some(mut message) = unplaced {
             let count = |key: &str| {
                 fields
@@ -1565,7 +1575,7 @@ pub fn solidcraft_values(
         })
         .unwrap_or_default();
     json!({"target": target.minor(), "found": found,
-        "known_newest": dutchman_solidcraft::SolidCraftVersion::default().minor(),
+        "known_newest": format!("{}.{}", dutchman_solidcraft::NEWEST_SOLIDCRAFT[0], dutchman_solidcraft::NEWEST_SOLIDCRAFT[1]),
         "status": dutchman_solidcraft::solidcraft_status(target, found.as_deref())})
 }
 
@@ -1759,23 +1769,23 @@ mod tests {
     #[test]
     fn installed_version_notices_are_pure_and_non_blocking() {
         for (found, status, notice) in [
-            (Some("0.53.0"), "newer", Some("SolidCraft 0.53 is newer than this Dutchman knows. Designs are written for 0.52 and open fine in 0.53.")),
+            (Some("0.54.0"), "newer", Some("SolidCraft 0.54 is newer than this Dutchman knows. Designs are written for 0.52 and open fine in 0.54.")),
             (Some("0.17.9"), "too_old", Some("SolidCraft 0.17 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
             (Some("0.18.1"), "current", None),
             (Some("0.50.9"), "current", None),
-            (Some("0.52.2"), "current", None),
-            (Some("0.52.9"), "current", None),
+            (Some("0.53.2"), "current", None),
+            (Some("0.53.9"), "current", None),
             (Some("0.24.0"), "older_loses_history", Some("Designs are written for SolidCraft 0.24, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.25.1"), "older_loses_history", Some("Designs are written for SolidCraft 0.25, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.26.0"), "older_loses_history", Some("Designs are written for SolidCraft 0.26, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.27.1"), "older_loses_history", Some("Designs are written for SolidCraft 0.27, the version you have. A newer SolidCraft keeps more of their history.")),
-            (Some("0.52.0"), "current", None),
+            (Some("0.53.0"), "current", None),
             (Some("0.18.2"), "older_loses_history", Some("Designs are written for SolidCraft 0.18, the version you have. A newer SolidCraft keeps more of their history.")),
             (None, "none_found", None),
         ] {
             let mut report = json!({"solidcraft": solidcraft_values(None, found.map(str::to_owned))});
             assert_eq!(report["solidcraft"]["status"], status);
-            assert_eq!(report["solidcraft"]["known_newest"], "0.52");
+            assert_eq!(report["solidcraft"]["known_newest"], "0.53");
             assert_eq!(solidcraft_notice(&report).as_deref(), notice);
             report["error"] = json!({"message": "conversion failed"});
             assert!(solidcraft_notice(&report).is_none());
@@ -1788,7 +1798,7 @@ mod tests {
     #[test]
     fn cli_version_lines_are_normalized_like_the_writer() {
         for (line, version) in [
-            ("solidcraft-cli 0.52.0", Some("0.52.0")),
+            ("solidcraft-cli 0.53.0", Some("0.53.0")),
             ("solidcraft-cli v0.26.0-beta", Some("0.26.0")),
             ("solidcraft-cli 0.25", Some("0.25.0")),
             ("not a version", None),
@@ -1810,7 +1820,7 @@ mod tests {
         conversion_choices(&mut report, Path::new("missing.ipt"), &options);
         assert_eq!(
             report["solidcraft"],
-            json!({"target": "0.25", "found": null, "known_newest": "0.52", "status": "none_found"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.53", "status": "none_found"})
         );
     }
 
@@ -1836,7 +1846,7 @@ mod tests {
         assert_eq!(writer.resolved_version(), target);
         assert_eq!(
             solidcraft_info(&options).unwrap(),
-            json!({"target": "0.25", "found": null, "known_newest": "0.52", "status": "none_found"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.53", "status": "none_found"})
         );
         assert!(options.reported_solidcraft_version().is_none());
         assert!(!dir.path().join("solidcraft-cli.spawned").exists());
@@ -1844,20 +1854,20 @@ mod tests {
 
     #[test]
     fn solidcraft_versions_report_target_found_and_absence() {
-        let target = "0.52.0".parse().unwrap();
+        let target = "0.53.0".parse().unwrap();
         for (found, line) in [
             (
                 Some("0.26.0".to_owned()),
-                "Target SolidCraft 0.52 (found 0.26.0)",
+                "Target SolidCraft 0.53 (found 0.26.0)",
             ),
             (
-                Some("0.52.1".to_owned()),
-                "Target SolidCraft 0.52 (found 0.52.1)",
+                Some("0.53.1".to_owned()),
+                "Target SolidCraft 0.53 (found 0.53.1)",
             ),
-            (None, "Target SolidCraft 0.52 (none found)"),
+            (None, "Target SolidCraft 0.53 (none found)"),
         ] {
             let report = json!({"solidcraft": solidcraft_values(Some(target), found.clone())});
-            assert_eq!(report["solidcraft"]["target"], "0.52");
+            assert_eq!(report["solidcraft"]["target"], "0.53");
             assert_eq!(report["solidcraft"]["found"], json!(found));
             assert_eq!(solidcraft_line(&report).as_deref(), Some(line));
             let mut refused = report.clone();
@@ -2038,27 +2048,6 @@ mod tests {
         );
         assert!(fixtures_pitch([&iges]).is_none());
         assert_eq!(fixtures_pitch([&iges, &creo]), fixtures_pitch([&creo]));
-    }
-
-    #[test]
-    fn board_results_do_not_invite_test_files_in_single_or_mixed_runs() {
-        let board = input(Path::new("board.PcbDoc"));
-        assert_eq!(board["format"], Format::ModuleBoard.id());
-        let refused = json!({"ok": false, "input": board});
-        let flattened = json!({"ok": true, "input": board,
-            "verification": {"status": "flattened"}});
-        let creo = error(
-            CONVERT,
-            input(Path::new("design.prt")),
-            &Error::NotSupportedYet {
-                format: Format::CreoPart,
-            },
-        );
-        assert!(fixtures_pitch([&refused]).is_none());
-        assert!(fixtures_pitch([&flattened]).is_none());
-        let mixed = fixtures_pitch([&refused, &flattened, &creo]);
-        assert_eq!(mixed, fixtures_pitch([&creo]));
-        assert!(!mixed.unwrap().contains("Circuit board"));
     }
 
     #[test]
@@ -2542,7 +2531,7 @@ mod compact_loss_tests {
             }
         }
         fn records(mut model: Model, keys: &[u32]) -> Model {
-            let mut wire = serde_json::to_value(&model.ir).unwrap();
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
             wire["model"]["features"] =
                 json!(keys.iter().map(|key| json!({
                 "id": format!("synthetic:model:feature#{key}"), "ordinal": key,
@@ -2559,7 +2548,7 @@ mod compact_loss_tests {
                     "dependencies": [], "properties": {}
                 }))
                 .collect::<Vec<_>>());
-            model.ir = serde_json::from_value(wire).unwrap();
+            model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
             model
         }
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))

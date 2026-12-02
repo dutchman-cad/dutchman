@@ -51,7 +51,7 @@ name its root with `root_element`; conversion starts with that studio.
 A Part Studio with several parts converts as one design holding every part as a
 body, with one shared history, as in Onshape. Its STEP export lists each part as a
 product of its own; when every part sits once in the Part Studio's own frame, those
-products are not written as an assembly. Each part keeps its name and color when
+products are not written as an assembly: the design's root product holds every part's bodies. Each part keeps its name and color when
 the bundle proves which feature made it: exactly one named part appears across that
 feature, and exactly one body in the STEP export has that name. Otherwise SolidCraft
 names the part, its color is left out, and the conversion says how many parts were
@@ -365,8 +365,15 @@ private report flow. Nothing is uploaded until you choose **Send**.
 
 To share a document with us, send the .onshape-bundle; never send your keys.
 
-The main button now reads **Onshape connected ✓**. Its initial state comes from the
-local credential store, without a network connection test. Open it to see
+The main button now reads **Onshape connected ✓**. Its initial state comes from a flag in
+the app's settings file (`onshape_keys_saved`), written when you save keys in the app and
+cleared when you disconnect. It holds no secret, and starting the app does not open the
+credential store, so macOS does not ask for Keychain access at launch. Dutchman reads the
+keys only when you act on Onshape: Connect Onshape, pasting an Onshape link, or a fetch.
+The window then says why: "Dutchman reads your Onshape keys from the Keychain to fetch from
+Onshape." If the keys turn out to be gone, the button goes back to **Connect Onshape**. Keys
+saved with `dutchman onshape login` or set in the environment show as connected once you
+open Onshape. No network connection test runs. Open it to see
 **Connected to Onshape as <name>**, **Change keys**, and **Disconnect**. The key fields
 appear only when connecting or choosing **Change keys**. **Disconnect** forgets the
 saved keys and changes the main button back to **Connect Onshape**.
@@ -646,3 +653,20 @@ When a bundle carries a captured STEP, the desktop uses it automatically for
 local matching-STEP checks. The result card hides **Add matching STEP** and the
 report panel omits the request for a STEP export. Sketch-only bundles keep those
 prompts. This uses the existing attachment without contacting Onshape.
+
+## Without an API key: CAD Lifeboat
+
+Install and open the CAD Lifeboat app on the same computer. In Dutchman's Onshape panel,
+paste a document link and choose **Open with CAD Lifeboat (no API key)**. Company Onshape
+links work too. Sign in inside CAD Lifeboat. Dutchman saves the export in its output folder,
+as an API fetch does, in a folder named after the document; when no output folder is
+set yet, it asks for one. Dutchman sends the request through local files and does not
+contact Onshape for this path. You can send a request before CAD Lifeboat is open: Dutchman
+says so and offers **Open CAD Lifeboat**, or a download link when CAD Lifeboat is not installed.
+
+Dutchman shows progress and offers **Stop**. If Onshape asks CAD Lifeboat to slow down,
+Dutchman shows the time on this computer when it carries on by itself. When finished,
+Dutchman opens the saved bundle that matches the tab in your link, or the first saved
+bundle. Any other saved bundles get their own **Open** buttons. Saved files stay on your
+computer even when you stop an export. With saved API keys, the API fetch stays the
+default and the CAD Lifeboat button is a small secondary choice.
