@@ -13663,6 +13663,108 @@ fn a_split_of_a_base_features_body_does_not_import_it_twice() {
     assert_eq!(split["body"], imports[0]["body_names"][0]);
 }
 
+/// A consumed history body with no producer, which is the earlier state of a model body the
+/// history already names (the Base Feature's final body): the Split works on that body.
+#[test]
+fn a_consumed_body_without_a_producer_reuses_the_body_it_is_a_state_of() {
+    let consumed = split_of_a_consumed_cube(true);
+    let nests = dutchman_core::ir_wire::to_value(&consumed.ir).unwrap();
+    let middle = cube_right(&split_cube(0.0, false, None)) - 5.0;
+    let model = split_cube(middle, false, None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let split = feature_row(&mut wire, "f3d:model:feature#4");
+    split["definition"]["value"]["value"]["targets"] = json!({"kind": "native", "value": "n"});
+    wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
+    wire["model"]["history_bodies"][0]["state_of"] = json!("synthetic:cube:body#0");
+    let model = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
+    let (document, report) = convert(&model, &split_writer());
+    let features = document["features"].as_array().unwrap();
+    // The extrusion already made the body: no second copy is imported, the Split takes it.
+    assert!(
+        !features
+            .iter()
+            .any(|f| f["type"] == "import" && f["suppressed"] == false),
+        "{features:?}\n{}",
+        history_line(&report)
+    );
+    let split = features
+        .iter()
+        .find(|f| f["type"] == "split")
+        .unwrap_or_else(|| panic!("{features:?}\n{}", history_line(&report)));
+    let extrude = features.iter().find(|f| f["type"] == "extrude").unwrap();
+    assert_eq!(split["body"], extrude["body_names"][0]);
+}
+
+/// Replays the whole cube, except that a design holding a Split replays as its lower half
+/// (the whole history too, so it differs from the source's cube and the checkpoints are walked).
+#[derive(Debug, Default)]
+struct HalfAfterSplit {
+    inner: RecordedEvaluator,
+}
+
+impl dutchman_solidcraft::SolidCraftEvaluator for HalfAfterSplit {
+    fn evaluate(
+        &self,
+        design: &[u8],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let split = document["features"].as_array().unwrap().iter().any(|f| {
+            f["type"] == "split" && f.get("suppressed").and_then(Value::as_bool) != Some(true)
+        });
+        if !split || !matches!(label, "prefix" | "history") {
+            return self.inner.evaluate(design, timeout, label);
+        }
+        Ok(json!({
+            "bodies": [{"volume_mm3": 500.0, "area_mm2": 400.0,
+                "bbox": {"min": [0, 0, 0], "max": [5, 10, 10]}}],
+            "timeline": [{"name": "Original geometry", "error": Value::Null, "warning": ""}],
+            "total": {"faces": 6}
+        }))
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.inner.run(design, commands, timeout, label)
+    }
+}
+
+/// The source states the bodies after the Split, not after the import it emits ahead of it:
+/// the checkpoint must not compare the import helper (a whole body) with the stored half.
+#[test]
+fn a_split_checkpoint_is_not_taken_at_the_import_helper_before_it() {
+    let model = split_of_a_consumed_cube(true);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let split = feature_row(&mut wire, "f3d:model:feature#4");
+    split["source_properties"] = json!({"body_centers": "1:2.5,5,5", "body_centers_exact": "1"});
+    let model = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
+    let writer = SolidCraftWriter::new()
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_40_0))
+        .evaluator(std::sync::Arc::new(HalfAfterSplit::default()));
+    let (_, report) = convert(&model, &writer);
+    // The replay differs from the fixture's whole cube at the end, which walks the
+    // checkpoints; none of them may stop at the import.
+    assert!(
+        !history_line(&report).contains("body differs from the source after this feature"),
+        "{}",
+        history_line(&report)
+    );
+}
+
 #[test]
 fn a_split_reuses_a_base_import_selected_by_the_final_body_identity() {
     let model = split_of_a_based_cube();
@@ -18085,6 +18187,91 @@ fn face_extrude(up: bool, change: impl FnOnce(&mut Value)) -> Model {
         ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
         ..model
     }
+}
+
+/// `face_extrude`'s cube with a revolve of its top face (as it was before) about an axis in that
+/// face's plane, 5 mm outside the face: the profile is a face, not a sketch region.
+fn face_revolve(extent: Value) -> Model {
+    face_revolve_about(extent, -5.0)
+}
+
+/// `face_revolve` with the axis at `y`.
+fn face_revolve_about(extent: Value, y: f64) -> Model {
+    face_extrude(true, |definition| {
+        let profile = definition["profile"]["value"].clone();
+        *definition = json!({"kind": "revolve", "value": {"construction": {"kind": "resolved", "value": {
+            "profile": profile,
+            "axis": {"origin": {"x": 0.0, "y": y, "z": 10.0}, "direction": {"x": 1.0, "y": 0.0, "z": 0.0}},
+            "extent": extent,
+        }}, "op": "new_body"}});
+    })
+}
+
+#[test]
+fn a_revolve_of_a_historical_face_waits_for_the_replay_that_proves_the_face() {
+    let angle = |kind: &str, angle: f64| json!({"kind": kind, "termination": {"kind": "angle", "angle": angle}});
+    for extent in [
+        angle("one_sided", std::f64::consts::TAU),
+        angle("symmetric", 1.0),
+        angle("one_sided", 1.0),
+    ] {
+        let (_, report) = convert(
+            &face_revolve(extent),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).contains("replay of the history before it"),
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
+#[test]
+fn a_one_sided_partial_revolve_of_a_face_across_its_axis_is_refused() {
+    let partial = json!({"kind": "one_sided", "termination": {"kind": "angle", "angle": 1.0}});
+    let (_, report) = convert(
+        &face_revolve_about(partial, 5.0),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("the face must lie on one side of the oriented axis"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn solidcraft_revolves_a_historical_face() {
+    let Some(cli) = solidcraft() else { return };
+    let full = json!({"kind": "one_sided", "termination": {"kind": "angle", "angle": std::f64::consts::TAU}});
+    let (bytes, report) = written_with(&face_revolve(full), &replaying(&cli));
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    // The 10 mm face turned about an axis 5 mm beside it: pi * (15^2 - 5^2) * 10 mm^3, beside
+    // the untouched 1000 mm^3 cube.
+    let want = std::f64::consts::PI * 200.0 * 10.0;
+    let volume = volumes(&cli, &bytes);
+    assert!(
+        volume.iter().any(|v| (v - want).abs() < 1e-2 * want),
+        "{volume:?}"
+    );
+    // A quarter turn, whichever side the face's sketch lands on, is a quarter of that.
+    let quarter = json!({"kind": "one_sided", "termination": {"kind": "angle", "angle": std::f64::consts::FRAC_PI_2}});
+    let (bytes, report) = written_with(&face_revolve(quarter), &replaying(&cli));
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let volume = volumes(&cli, &bytes);
+    assert!(
+        volume.iter().any(|v| (v - want / 4.0).abs() < 1e-2 * want),
+        "{volume:?}"
+    );
 }
 
 /// The example cube with a delete-face feature whose face is the top of the cube as it was

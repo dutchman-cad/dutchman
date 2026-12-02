@@ -1927,17 +1927,28 @@ fn map_into(
             }
         }
         let measured = ctx.measured.take();
+        // The stored state is the one after the whole source feature, so only the last
+        // feature emitted for it carries it; helpers that precede it (an import of a body
+        // the feature then splits) are not checkpoints.
+        let last_emitted = history
+            .features
+            .iter()
+            .skip(before)
+            .rev()
+            .find_map(|emitted| emitted.get("id").and_then(Value::as_u64));
         for emitted in history.features.iter().skip(before) {
             if let Some(id) = emitted.get("id").and_then(Value::as_u64) {
                 if let Some(kind) = measured {
                     history.measured.insert(id, kind);
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
-                if let Some(centers) = out
-                    .last()
-                    .and_then(|outcome| compared_state(outcome, feature))
-                {
-                    history.stored_bodies.insert(id, centers);
+                if Some(id) == last_emitted {
+                    if let Some(centers) = out
+                        .last()
+                        .and_then(|outcome| compared_state(outcome, feature))
+                    {
+                        history.stored_bodies.insert(id, centers);
+                    }
                 }
                 if !imported_body && whole_of_several(feature, &ctx) {
                     history.unconfirmed.insert(id);
@@ -2559,6 +2570,18 @@ pub(crate) fn prove_blends(
                             fields.insert(key.to_owned(), value.clone());
                         }
                     }
+                    // A one-sided partial revolve was signed for the assumed side.
+                    if let Some(fields) = history
+                        .features
+                        .get_mut(pending.feature.saturating_add(inserted))
+                        .and_then(Value::as_object_mut)
+                        .filter(|fields| fields.contains_key(revolve::FACE_SIDE))
+                    {
+                        if let Some(angle) = fields.get("angle").and_then(Value::as_str) {
+                            let flipped = revolve::negated(angle);
+                            fields.insert("angle".to_owned(), json!(flipped));
+                        }
+                    }
                     if index.saturating_add(1) < blends.len() {
                         // The extrude now runs the other way, so later proofs need a replay
                         // of the history as it will be written, not the one before the flip.
@@ -2612,6 +2635,9 @@ pub(crate) fn prove_blends(
             }
         }
         let at = pending.feature.saturating_add(inserted);
+        if let Some(fields) = history.features.get_mut(at).and_then(Value::as_object_mut) {
+            fields.remove(revolve::FACE_SIDE);
+        }
         let shape_result = history
             .features
             .get_mut(at)

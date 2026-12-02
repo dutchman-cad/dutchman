@@ -22,14 +22,14 @@ dutchman-solidworks = { path = "crates/dutchman-solidworks", version = "0.4.1" }
 clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 dutchman-pilot = { git = "https://github.com/dutchman-cad/pilot", rev = "a91cadeeaadf22b343e936c38f9dd4fc007dcfc3" }
 aho-corasick = "1.1"
-# Fork stack tagged dutchman-pin-2026-11-30j (see the tag message).
+# Fork stack tagged dutchman-pin-2026-12-02k2 (see the tag message).
 # The PR list is in docs/releasing.md. Move back to cadmpeg main as those PRs merge.
-cadmpeg-codec-f3d = { git = "https://github.com/raykholo/cadmpeg", rev = "afd8ff603617bf8ff18fb2a09446ec687ae5632c" }
-cadmpeg-core = { git = "https://github.com/raykholo/cadmpeg", rev = "afd8ff603617bf8ff18fb2a09446ec687ae5632c" }
-cadmpeg-ir = { git = "https://github.com/raykholo/cadmpeg", rev = "afd8ff603617bf8ff18fb2a09446ec687ae5632c" }
+cadmpeg-codec-f3d = { git = "https://github.com/raykholo/cadmpeg", rev = "8460f16016eca15e524fab9f6298dafe6d264fbb" }
+cadmpeg-core = { git = "https://github.com/raykholo/cadmpeg", rev = "8460f16016eca15e524fab9f6298dafe6d264fbb" }
+cadmpeg-ir = { git = "https://github.com/raykholo/cadmpeg", rev = "8460f16016eca15e524fab9f6298dafe6d264fbb" }
 # Each crate turns on the cadmpeg codecs it needs: dutchman-core per input format (its
 # `formats` feature for all of them), dutchman-solidcraft the STEP writer.
-cadmpeg-registry = { git = "https://github.com/raykholo/cadmpeg", rev = "afd8ff603617bf8ff18fb2a09446ec687ae5632c", default-features = false }
+cadmpeg-registry = { git = "https://github.com/raykholo/cadmpeg", rev = "8460f16016eca15e524fab9f6298dafe6d264fbb", default-features = false }
 # The OpenSCAD language reader (clean-room, std and serde only), from SolidCraft's public repository.
 solidcraft-scad = { git = "https://github.com/raykholo/solidcraft", tag = "scad-2026-12-02" }
 getrandom = "0.4"
