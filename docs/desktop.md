@@ -770,6 +770,17 @@ scene rows do not select placements; older decoders can omit the arena.
 Settings shows **Electronics module** with the program path, or “not found” and the
 search order: beside Dutchman, the per-user modules folder, then PATH. This text is read-only.
 
+SolidCraft can open a converted design's actions directly in Dutchman:
+[Set up Send to App](send-to-app.md).
+
+
+When Dutchman Sync is installed, **Keep this folder up to date** starts the helper
+when switched on, including when it was stopped. Switching off saves the folder
+setting. Quitting Sync turns the switch off within a second.
+Sync's first-run source/output picker closes after **Start** and shows a notification.
+Open its status window from the tray or launcher. At startup, Auto-update off leaves
+sources alone; Auto-update on prepares only sources without an output.
+See [Keep a converted design up to date](keep-up-to-date.md).
 On macOS, the replaced file goes to the Trash without asking for Finder access.
 If moving it to the Trash fails, or `DUTCHMAN_NO_TRASH` is set, it stays beside
 the new file as `name.replaced-<time>.sc`.

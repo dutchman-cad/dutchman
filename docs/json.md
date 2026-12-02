@@ -2275,6 +2275,34 @@ resolved non-construction profile curves; this is not supported yet". The decode
 supply the actual profile curves. An empty profile table can still use the complete bound
 sketch when its non-construction curves are decoded; no loop or contour is guessed.
 
+The shared settings file uses `dutchman.sync-state/1`: `folders` contains output, optional
+source, auto_update, enabled and optional last_checked. Top-level `paused` and
+`start_at_login` default to false. A link record source path falls back to absolute when
+no shared parent beyond the root exists, including across Windows drives.
+
+### Sync helper state
+
+The per-user `sync-state.json` (`dutchman.sync-state/1`) now adds `designs` to
+each folder (defaults to an empty array for older state files). Each entry has
+`design` (output path), `program` (source program or extension), `status`
+(`up_to_date`, `changed`, `updating`, `failed`, `missing`, `onshape`), `percent` (0–100),
+`report` (optional local JSON report path), and `update_requested` (manual update
+request). These local paths and reports are private; they are not anonymous reports.
+
+Onshape Sync sources in 0.5.0 report `onshape` in `dutchman.sync-event/1` and
+helper design status. The event message and desktop status read
+“Onshape source: refresh it by fetching again”.
+They are never fetched or converted by Sync. Link records gain nullable
+`source.url`, the original Onshape fetch URL when saved metadata is available.
+It contains no credentials; fetching again uses the normal estimate and approval flow.
+
+Sync's shared state includes `theme` (`light`, `dark`, or `system`; absent means
+System). Link records accept a SolidCraft minor (`X.Y`, meaning `X.Y.0`) as well
+as a full release; newly written records retain the full target release.
+
+Link records may include `source.original_path`, the absolute source location at conversion.
+When a record is copied, Sync tries its relative source first, this original location next,
+then matching records in registered output folders.
 ### SolidWorks orientation behavior change
 
 SolidWorks parts and assemblies with no recorded up axis now use the format's Y-up

@@ -83,7 +83,7 @@ impl Observer for Forward<'_> {
         sync_state::read()
             .folders
             .iter()
-            .find(|f| f.output == self.folder)
+            .find(|f| sync_state::same_folder(&f.output, self.folder))
             .is_some_and(|f| {
                 f.designs
                     .iter()
@@ -108,7 +108,7 @@ impl Engine for RealEngine {
         if !folder.auto_update {
             return;
         }
-        let plan = dutchman::batch::plan(std::slice::from_ref(source), &folder.output);
+        let plan = dutchman::batch::plan_sync(std::slice::from_ref(source), &folder.output);
         for job in plan.jobs {
             if stop.load(Ordering::Relaxed) {
                 return;
@@ -281,7 +281,7 @@ struct Activity {
 
 impl Supervisor {
     /// `state_path` is where "last checked" is written; `None` writes nothing.
-    fn new(
+    pub fn new(
         engine: Arc<dyn Engine>,
         notifier: Arc<dyn Notifier>,
         state_path: Option<PathBuf>,
@@ -294,17 +294,6 @@ impl Supervisor {
             locale: Locale::default(),
             activity: Arc::new(Activity::default()),
         }
-    }
-
-    /// Consult the rollout setting before constructing any engine or supervisor.
-    pub fn load(
-        factory: impl FnOnce() -> (Arc<dyn Engine>, Arc<dyn Notifier>, Option<PathBuf>),
-    ) -> Option<Self> {
-        if !dutchman::features::Settings::load().sync {
-            return None;
-        }
-        let (engine, notifier, path) = factory();
-        Some(Self::new(engine, notifier, path))
     }
 
     /// No folder is in its first conversion pass. A regeneration of a watched design is seen
@@ -344,7 +333,8 @@ impl Supervisor {
         for path in gone {
             if let Some(running) = self.running.remove(&path) {
                 running.stop.store(true, Ordering::Relaxed);
-                let _ = running.join.join();
+                // The thread ends within a scan; it is not waited for here.
+                drop(running.join);
             }
         }
         for (path, folder) in wanted {
@@ -448,17 +438,12 @@ fn write_report(path: &Path, report: &serde_json::Value) -> Result<(), String> {
 
 /// Publishes an outcome without overwriting folder controls.
 fn publish(path: &Path, output: &Path, observed: &Observed) -> Result<(), String> {
-    use std::io::Read;
-    let record = std::fs::File::open(dutchman::link::path_for(&observed.design))
+    let record = std::fs::read(dutchman::link::path_for(&observed.design))
         .ok()
-        .and_then(|file| {
-            let mut bytes = Vec::new();
-            file.take((1 << 20) + 1).read_to_end(&mut bytes).ok()?;
-            if bytes.len() > 1 << 20 {
-                return None;
-            }
-            serde_json::from_slice::<serde_json::Value>(&bytes).ok()
-        });
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    if record.is_none() {
+        return Ok(());
+    }
     let source = record
         .as_ref()
         .and_then(|r| r.pointer("/source/path"))
@@ -538,17 +523,21 @@ fn record_checked(
         return;
     }
     *last = Some(Instant::now());
+    let entries = dutchman::sync::scan(output);
+    let _ = sync_state::update_at(path, |state| {
+        if let Some(folder) = state.folder_mut(output) {
+            folder.designs.retain(|design| {
+                entries.iter().any(|entry| {
+                    !entry.source.as_os_str().is_empty() && entry.output == design.design
+                })
+            });
+        }
+    });
     let _ = sync_state::update_at(path, |state| {
         if let Some(folder) = state.folder_mut(output) {
             folder.last_checked = Some(rfc3339(SystemTime::now()));
         }
     });
-}
-
-impl Drop for Supervisor {
-    fn drop(&mut self) {
-        self.stop_all();
-    }
 }
 
 #[cfg(test)]
@@ -586,6 +575,61 @@ pub mod tests {
         assert_eq!(std::fs::read_dir(output).unwrap().count(), 0);
     }
 
+    #[test]
+    fn real_engine_restart_preserves_existing_designs_and_selects_new_sources() {
+        let Some(program) = std::env::var_os("DUTCHMAN_SYNC_TEST_PROGRAM") else {
+            // The batched lane runner supplies the real CLI.
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("cad");
+        let output = dir.path().join("out");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&output).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dutchman-core/tests/fixtures");
+        let input = source.join("existing.f3d");
+        std::fs::copy(fixture.join("generated_unit_cube.f3d"), &input).unwrap();
+        let mut folder = Folder {
+            source: Some(source.clone()),
+            output: output.clone(),
+            auto_update: true,
+            enabled: true,
+            last_checked: None,
+            designs: Vec::new(),
+        };
+        let engine = RealEngine {
+            settings: WatchSettings::new(PathBuf::from(program)),
+        };
+        let stop = AtomicBool::new(false);
+        let mut events = |_| {};
+        engine.prepare(&folder, &stop, &mut events);
+        let design = output.join("existing.sc");
+        let before = std::fs::read(&design).unwrap();
+        let record = std::fs::read(output.join("existing.link.json")).unwrap();
+        std::fs::write(&input, b"changed source").unwrap();
+        std::fs::copy(
+            fixture.join("generated_unit_cube.f3d"),
+            source.join("new.f3d"),
+        )
+        .unwrap();
+        folder.auto_update = false;
+        engine.prepare(&folder, &stop, &mut events);
+        assert_eq!(std::fs::read(&design).unwrap(), before);
+        assert_eq!(
+            std::fs::read(output.join("existing.link.json")).unwrap(),
+            record
+        );
+        assert!(!output.join("new.sc").exists());
+        folder.auto_update = true;
+        engine.prepare(&folder, &stop, &mut events);
+        assert!(output.join("new.sc").is_file());
+        assert_eq!(std::fs::read(&design).unwrap(), before);
+        assert_eq!(
+            std::fs::read(output.join("existing.link.json")).unwrap(),
+            record
+        );
+    }
+
     /// What a fake engine was asked.
     #[derive(Debug, PartialEq, Eq)]
     pub enum Call {
@@ -612,16 +656,10 @@ pub mod tests {
             events: &mut dyn FnMut(Event),
         ) {
             let _ = self.calls.send(Call::Watch(folder.to_path_buf()));
-            // The fake runs on a worker thread, so opt in on that thread too.
-            dutchman::features::with_test_settings(
-                dutchman::features::Settings { sync: true },
-                || {
-                    for observed in &self.script {
-                        events(Event::Design(observed.clone()));
-                    }
-                    events(Event::Scanned);
-                },
-            );
+            for observed in &self.script {
+                events(Event::Design(observed.clone()));
+            }
+            events(Event::Scanned);
             let _ = self
                 .auto_seen
                 .send((folder.to_path_buf(), auto_update.load(Ordering::Relaxed)));
@@ -821,103 +859,112 @@ pub mod tests {
 
     #[test]
     fn a_scan_records_last_checked_in_the_shared_state() {
-        dutchman::features::with_test_settings(dutchman::features::Settings { sync: true }, || {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join(sync_state::FILE_NAME);
-            let on = state(&[("/a", true, true)], false);
-            sync_state::write_to(&path, &on).unwrap();
-            let mut rig = rig(Vec::new(), Some(path.clone()));
-            rig.supervisor.reconcile(&on);
-            rig.auto.recv_timeout(WAIT).unwrap();
-            rig.supervisor.stop_all();
-            let after = sync_state::read_from(&path);
-            let checked = after.folders.first().unwrap().last_checked.clone().unwrap();
-            assert!(checked.ends_with('Z') && checked.len() == 20, "{checked}");
-            assert!(after.folders.first().unwrap().enabled);
-        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(sync_state::FILE_NAME);
+        let on = state(&[("/a", true, true)], false);
+        sync_state::write_to(&path, &on).unwrap();
+        let mut rig = rig(Vec::new(), Some(path.clone()));
+        rig.supervisor.reconcile(&on);
+        rig.auto.recv_timeout(WAIT).unwrap();
+        rig.supervisor.stop_all();
+        let after = sync_state::read_from(&path);
+        let checked = after.folders.first().unwrap().last_checked.clone().unwrap();
+        assert!(checked.ends_with('Z') && checked.len() == 20, "{checked}");
+        assert!(after.folders.first().unwrap().enabled);
+    }
+
+    fn write_link_record(design: &Path) {
+        std::fs::write(
+            dutchman::link::path_for(design),
+            serde_json::json!({
+                "schema": dutchman::link::SCHEMA,
+                "source": {"path": "example.f3d"},
+                "output": {"file": "example.sc"}
+            })
+            .to_string(),
+        )
+        .unwrap();
     }
 
     #[test]
     fn publishing_preserves_controls_and_replaces_outcomes() {
-        dutchman::features::with_test_settings(dutchman::features::Settings { sync: true }, || {
-            let dir = tempfile::tempdir().unwrap();
-            let file = dir.path().join(sync_state::FILE_NAME);
-            let mut state = State::default();
-            state.add_folder(dir.path().into(), None);
-            state.folders[0].auto_update = false;
-            sync_state::write_to(&file, &state).unwrap();
-            let mut event = observed("example.sc", Status::Changed, "");
-            publish(&file, dir.path(), &event).unwrap();
-            event.status = Status::SourceMissing;
-            publish(&file, dir.path(), &event).unwrap();
-            let state = sync_state::read_from(&file);
-            assert!(!state.folders[0].auto_update);
-            assert_eq!(state.folders[0].designs.len(), 1);
-            assert_eq!(state.folders[0].designs[0].status, "missing");
-        });
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(sync_state::FILE_NAME);
+        let mut state = State::default();
+        state.add_folder(dir.path().into(), None);
+        state.folders[0].auto_update = false;
+        sync_state::write_to(&file, &state).unwrap();
+        let mut event = observed("example.sc", Status::Changed, "");
+        event.design = dir.path().join("example.sc");
+        write_link_record(&event.design);
+        publish(&file, dir.path(), &event).unwrap();
+        event.status = Status::SourceMissing;
+        publish(&file, dir.path(), &event).unwrap();
+        let state = sync_state::read_from(&file);
+        assert!(!state.folders[0].auto_update);
+        assert_eq!(state.folders[0].designs.len(), 1);
+        assert_eq!(state.folders[0].designs[0].status, "missing");
     }
 
     #[test]
     fn a_report_write_failure_does_not_hide_the_failed_status() {
-        dutchman::features::with_test_settings(dutchman::features::Settings { sync: true }, || {
-            let dir = tempfile::tempdir().unwrap();
-            let file = dir.path().join(sync_state::FILE_NAME);
-            let mut state = State::default();
-            state.add_folder(dir.path().into(), None);
-            sync_state::write_to(&file, &state).unwrap();
-            let mut event = observed("example.sc", Status::Failed, "Cannot write the design");
-            std::fs::write(dir.path().join("sync-reports"), b"blocked").unwrap();
-            event.report = Some(serde_json::json!({"ok": false}));
-            publish(&file, dir.path(), &event).unwrap();
-            let state = sync_state::read_from(&file);
-            assert_eq!(state.folders[0].designs[0].status, "failed");
-            assert!(state.folders[0].designs[0].report.is_none());
-        });
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(sync_state::FILE_NAME);
+        let mut state = State::default();
+        state.add_folder(dir.path().into(), None);
+        sync_state::write_to(&file, &state).unwrap();
+        let mut event = observed("example.sc", Status::Failed, "Cannot write the design");
+        event.design = dir.path().join("example.sc");
+        write_link_record(&event.design);
+        std::fs::write(dir.path().join("sync-reports"), b"blocked").unwrap();
+        event.report = Some(serde_json::json!({"ok": false}));
+        publish(&file, dir.path(), &event).unwrap();
+        let state = sync_state::read_from(&file);
+        assert_eq!(state.folders[0].designs[0].status, "failed");
+        assert!(state.folders[0].designs[0].report.is_none());
     }
 
     #[test]
     fn reports_stay_in_state_folder_and_are_removed_after_success() {
-        dutchman::features::with_test_settings(dutchman::features::Settings { sync: true }, || {
-            let dir = tempfile::tempdir().unwrap();
-            let output = dir.path().join("designs");
-            std::fs::create_dir(&output).unwrap();
-            let file = dir.path().join("config").join(sync_state::FILE_NAME);
-            let mut state = State::default();
-            state.add_folder(output.clone(), None);
-            sync_state::write_to(&file, &state).unwrap();
-            let mut event = observed("example.sc", Status::Failed, "Cannot update");
-            event.design = output.join("example.sc");
-            let neighbor = event.design.with_extension("sync-report.json");
-            std::fs::write(&neighbor, b"user file").unwrap();
-            event.report = Some(serde_json::json!({"ok": false}));
-            publish(&file, &output, &event).unwrap();
-            let report = sync_state::read_from(&file).folders[0].designs[0]
-                .report
-                .clone()
-                .unwrap();
-            assert_eq!(report, report_path(&file, &event.design));
-            assert!(report.starts_with(file.parent().unwrap()));
-            assert_ne!(report, report_path(&file, &output.join("other/example.sc")));
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&std::fs::read(&report).unwrap())
-                    .unwrap(),
-                event.report.clone().unwrap()
-            );
-            event.report = Some(serde_json::json!({"ok": false, "retry": true}));
-            publish(&file, &output, &event).unwrap();
-            assert_eq!(
-                std::fs::read_dir(report.parent().unwrap()).unwrap().count(),
-                1
-            );
-            event.status = Status::Unchanged;
-            event.report = None;
-            publish(&file, &output, &event).unwrap();
-            assert!(!report.exists());
-            assert!(sync_state::read_from(&file).folders[0].designs[0]
-                .report
-                .is_none());
-            assert_eq!(std::fs::read(neighbor).unwrap(), b"user file");
-        });
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("designs");
+        std::fs::create_dir(&output).unwrap();
+        let file = dir.path().join("config").join(sync_state::FILE_NAME);
+        let mut state = State::default();
+        state.add_folder(output.clone(), None);
+        sync_state::write_to(&file, &state).unwrap();
+        let mut event = observed("example.sc", Status::Failed, "Cannot update");
+        event.design = output.join("example.sc");
+        write_link_record(&event.design);
+        let neighbor = event.design.with_extension("sync-report.json");
+        std::fs::write(&neighbor, b"user file").unwrap();
+        event.report = Some(serde_json::json!({"ok": false}));
+        publish(&file, &output, &event).unwrap();
+        let report = sync_state::read_from(&file).folders[0].designs[0]
+            .report
+            .clone()
+            .unwrap();
+        assert_eq!(report, report_path(&file, &event.design));
+        assert!(report.starts_with(file.parent().unwrap()));
+        assert_ne!(report, report_path(&file, &output.join("other/example.sc")));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&report).unwrap()).unwrap(),
+            event.report.clone().unwrap()
+        );
+        event.report = Some(serde_json::json!({"ok": false, "retry": true}));
+        publish(&file, &output, &event).unwrap();
+        assert_eq!(
+            std::fs::read_dir(report.parent().unwrap()).unwrap().count(),
+            1
+        );
+        event.status = Status::Unchanged;
+        event.report = None;
+        publish(&file, &output, &event).unwrap();
+        assert!(!report.exists());
+        assert!(sync_state::read_from(&file).folders[0].designs[0]
+            .report
+            .is_none());
+        assert_eq!(std::fs::read(neighbor).unwrap(), b"user file");
     }
 
     #[test]

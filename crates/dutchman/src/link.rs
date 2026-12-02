@@ -93,7 +93,7 @@ pub fn stamp_unchanged(record: &Value, meta: &std::fs::Metadata) -> bool {
 
 /// The source as it is before converting, unless no record will be written.
 pub(crate) fn snapshot(input: &Path, options: &ConvertOptions) -> Option<Source> {
-    (crate::features::Settings::load().sync && !options.no_link_record).then(|| Source::read(input))
+    (!options.no_link_record).then(|| Source::read(input))
 }
 
 /// Writes the record of a successful conversion beside its output and names it in `report`
@@ -107,8 +107,7 @@ pub(crate) fn write_for_report(
     source: Option<&Source>,
     report: &mut Value,
 ) {
-    if !crate::features::Settings::load().sync
-        || options.no_link_record
+    if options.no_link_record
         || report.get("ok").and_then(Value::as_bool) != Some(true)
         || !output.is_file()
     {
@@ -144,6 +143,7 @@ pub fn write_file(path: &Path, record: &Value) -> Result<(), String> {
     text.push('\n');
     watch::atomic_write(path, text.as_bytes())
         .map_err(|err| format!("cannot write {}: {err}", path.display()))?;
+    crate::from_solidcraft::remember(path);
     Ok(())
 }
 
@@ -152,7 +152,7 @@ pub fn record(
     input: &Path,
     output: &Path,
     options: &ConvertOptions,
-    _report: &Value,
+    report: &Value,
     source: &Source,
 ) -> Result<Value, String> {
     let output_digest = watch::hash(output)
@@ -175,7 +175,8 @@ pub fn record(
         "schema": SCHEMA,
         "source": {
             "path": source_path(&folder, input)?,
-            "url": if input.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("onshape-bundle")) {
+            "original_path": std::path::absolute(input).map_err(|e| e.to_string())?,
+            "url": if crate::sync::is_onshape(input) {
                 fetch_url(input)
             } else { None },
             "sha256": source.sha256,
@@ -186,14 +187,14 @@ pub fn record(
         "output": {"file": file_name, "sha256": output_digest},
         "dutchman": dutchman,
         "cadmpeg": {"version": crate::anon::CADMPEG_VERSION},
-        "options": options_json(options, &folder)?,
+        "options": options_json(options, report, &folder)?,
         "converted_at": rfc3339(SystemTime::now()),
     }))
 }
 
 /// The options that change what is written, and the folders part files are searched in (named
 /// like the source: relative to `folder`, else absolute), so a later run can convert the same way.
-fn options_json(options: &ConvertOptions, folder: &Path) -> Result<Value, String> {
+fn options_json(options: &ConvertOptions, _report: &Value, folder: &Path) -> Result<Value, String> {
     let choices = options.choices();
     let target = options
         .solidcraft_version

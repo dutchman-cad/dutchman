@@ -427,7 +427,18 @@ pub fn run_with_progress(
             progress,
             options.assembly_step,
         );
-        finish(result, setup.retitle)
+        let report = finish(result, setup.retitle)?;
+        dutchman_core::safe_output::write_own(
+            &report.output.with_extension("onshape-source-url"),
+            options.document_url.as_bytes(),
+        )
+        .map_err(|_| {
+            Error::new(
+                ErrorKind::Io,
+                "Could not save the source link. Fetch again to retry.",
+            )
+        })?;
+        Ok(report)
     });
     crate::json::onshape_fetch(&result)
 }

@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use clap::Args;
@@ -23,6 +24,15 @@ pub const SCHEMA: &str = "dutchman.sync-event/1";
 pub struct Command {
     /// Folder to search, with its subfolders, for link records (`<design>.link.json`).
     pub folder: PathBuf,
+    /// Keep running: wait for a source to be saved and settle, then convert it again.
+    #[arg(long)]
+    pub watch: bool,
+    /// With --watch: seconds between scans.
+    #[arg(long, default_value = "5")]
+    pub interval: std::num::NonZeroU64,
+    /// With --watch: seconds a source's size and modification time must stay unchanged.
+    #[arg(long, default_value_t = 10)]
+    pub settle: u64,
     /// Seconds allowed per conversion.
     #[arg(long, default_value_t = worker::DEFAULT_TIMEOUT.as_secs())]
     pub timeout: u64,
@@ -103,10 +113,9 @@ pub struct Context {
     pub solidcraft: Option<PathBuf>,
 }
 
-/// Runs once over the folder. `Ok(false)` when a design
+/// Runs once over the folder, or until a signal with `--watch`. `Ok(false)` when a design
 /// failed to update.
 pub fn run(command: &Command) -> Result<bool, String> {
-    ensure_enabled()?;
     let folder = std::path::absolute(&command.folder).map_err(|e| e.to_string())?;
     if !folder.is_dir() {
         return Err(format!("{} is not a folder", command.folder.display()));
@@ -126,6 +135,26 @@ pub fn run(command: &Command) -> Result<bool, String> {
         no_verify: command.no_verify,
         solidcraft: command.solidcraft.clone(),
     };
+    if command.watch {
+        let stop = Arc::new(AtomicBool::new(false));
+        let signal = Arc::clone(&stop);
+        ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))
+            .map_err(|e| format!("cannot listen for shutdown: {e}"))?;
+        let mut printer = Printer {
+            command,
+            folder: &folder,
+        };
+        return watch_folder(
+            &Timing {
+                settle: Duration::from_secs(command.settle),
+                interval: Duration::from_secs(command.interval.get()),
+            },
+            &folder,
+            &context,
+            &stop,
+            &mut printer,
+        );
+    }
     let records = find_records(&folder);
     if records.is_empty() && !command.json {
         eprintln!("dutchman: no link records under {}", folder.display());
@@ -212,6 +241,56 @@ fn load(record_path: &Path) -> Result<Design, String> {
         source.to_path_buf()
     } else {
         folder.join(source)
+    };
+    let mut candidates = vec![source.clone()];
+    if let Some(original) = record
+        .pointer("/source/original_path")
+        .and_then(Value::as_str)
+    {
+        let original = PathBuf::from(original);
+        if original.is_absolute() {
+            candidates.push(original);
+        }
+    }
+    let folders = crate::sync_state::read()
+        .folders
+        .into_iter()
+        .map(|f| f.output)
+        .chain(crate::from_solidcraft::remembered_folders());
+    for output in folders {
+        if let Ok(relative) = record_path.strip_prefix(&folder) {
+            let other_record = output.join(relative);
+            if other_record != record_path {
+                if let Ok(bytes) = std::fs::File::open(&other_record).and_then(|file| {
+                    let mut bytes = Vec::new();
+                    file.take((1 << 20) + 1).read_to_end(&mut bytes)?;
+                    Ok(bytes)
+                }) {
+                    if bytes.len() > 1 << 20 {
+                        continue;
+                    }
+                    if let Ok(other) = serde_json::from_slice::<Value>(&bytes) {
+                        if other.get("source") == record.get("source") {
+                            if let Some(path) =
+                                other.pointer("/source/path").and_then(Value::as_str)
+                            {
+                                candidates.push(output.join(path));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let source = if is_onshape(&source) {
+        // A missing Onshape snapshot still requires an explicit fetch.
+        source
+    } else {
+        candidates
+            .iter()
+            .find(|p| p.is_file())
+            .cloned()
+            .unwrap_or(source)
     };
     Ok(Design {
         output: folder.join(file),
@@ -331,9 +410,6 @@ pub struct Entry {
 /// Looks at every design with a link record under `folder`, in path order, and says how it
 /// stands. Converts nothing and writes nothing.
 pub fn scan(folder: &Path) -> Vec<Entry> {
-    if !crate::features::Settings::load().sync {
-        return Vec::new();
-    }
     find_records(folder)
         .into_iter()
         .map(|record| {
@@ -379,7 +455,6 @@ pub fn update(
     stop: Option<&AtomicBool>,
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Result<Value, (String, Option<Value>)> {
-    ensure_enabled().map_err(|why| (why, None))?;
     let design = load(&entry.record).map_err(|why| (why, None))?;
     if is_onshape(&design.source) {
         return Err((ONSHAPE_STATUS.to_owned(), None));
@@ -387,7 +462,7 @@ pub fn update(
     let meta = std::fs::metadata(&design.source)
         .ok()
         .filter(std::fs::Metadata::is_file)
-        .ok_or_else(|| (format!("{} not found", design.source.display()), None))?;
+        .ok_or_else(|| (format!("Source unavailable. Looked for {}. Restore the source there or convert it again to create a new link record.", design.source.display()), None))?;
     let digest = watch::hash(&design.source).map_err(|e| {
         (
             format!("cannot read {}: {e}", design.source.display()),
@@ -401,7 +476,7 @@ pub fn update(
 fn missing(design: &Design) -> Outcome {
     Outcome::new(
         Event::SourceMissing,
-        format!("{} not found", design.source.display()),
+        format!("Source unavailable. Looked for {}. Restore the source there or convert it again to create a new link record.", design.source.display()),
     )
 }
 
@@ -590,55 +665,15 @@ fn emit(
     // that cannot be read is named by itself.
     let path = load(record).map_or_else(|_| record.to_path_buf(), |design| design.output);
     let path = path.strip_prefix(folder).unwrap_or(&path);
-    use std::io::Write;
-    let (event_name, label) = outcome.event.names();
-    let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let event = serde_json::json!({
-        "schema": SCHEMA, "event": event_name, "path": path.to_string_lossy(),
-        "elapsed_ms": elapsed, "message": outcome.message, "report": outcome.report
-    });
-    let mut stdout = std::io::stdout().lock();
-    if command.json {
-        writeln!(stdout, "{event}")
-    } else {
-        writeln!(
-            stdout,
-            "{label} {} ({elapsed} ms) {}",
-            one_line(&path.to_string_lossy()),
-            one_line(&outcome.message)
-        )
-    }
-    .and_then(|()| stdout.flush())
-    .map_err(|e| e.to_string())
-}
-
-fn ensure_enabled() -> Result<(), String> {
-    if crate::features::Settings::load().sync {
-        Ok(())
-    } else {
-        Err("Sync is not enabled in this build.".into())
-    }
-}
-
-/// Onshape snapshots require an explicit fetch.
-pub const ONSHAPE_STATUS: &str = "Onshape source: refresh it by fetching again";
-
-/// Whether a local snapshot comes from Onshape.
-pub fn is_onshape(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("onshape-bundle"))
-}
-
-fn one_line(text: &str) -> String {
-    text.chars()
-        .flat_map(|c| {
-            if c.is_control() {
-                c.escape_default().collect::<Vec<_>>()
-            } else {
-                vec![c]
-            }
-        })
-        .collect()
+    watch::write_event(
+        SCHEMA,
+        command.json,
+        outcome.event.names(),
+        path,
+        started,
+        &outcome.message,
+        outcome.report.as_ref(),
+    )
 }
 
 /// What a source (or record) looked like when last seen.
@@ -646,6 +681,7 @@ fn one_line(text: &str) -> String {
 struct Stamp {
     size: u64,
     modified: SystemTime,
+    digest: Option<String>,
 }
 
 fn stamp(path: &Path) -> Option<Stamp> {
@@ -653,6 +689,10 @@ fn stamp(path: &Path) -> Option<Stamp> {
     Some(Stamp {
         size: meta.len(),
         modified: meta.modified().ok()?,
+        digest: path
+            .file_name()
+            .filter(|n| meta.len() <= 1 << 20 && n.to_string_lossy().ends_with(".link.json"))
+            .and_then(|_| watch::hash(path).ok()),
     })
 }
 
@@ -695,6 +735,18 @@ trait Sink {
     }
     /// A scan of the folder ended.
     fn scanned(&mut self) {}
+}
+
+/// Prints each event, as `dutchman sync --watch` does.
+struct Printer<'a> {
+    command: &'a Command,
+    folder: &'a Path,
+}
+
+impl Sink for Printer<'_> {
+    fn event(&mut self, record: &Path, started: Instant, outcome: &Outcome) -> Result<(), String> {
+        emit(self.command, self.folder, record, started, outcome)
+    }
 }
 
 fn watch_folder(
@@ -932,7 +984,13 @@ impl Sink for Forward<'_> {
         self.0.requested(design)
     }
     fn event(&mut self, record: &Path, _started: Instant, outcome: &Outcome) -> Result<(), String> {
-        let design = load(record).map_or_else(|_| record.to_path_buf(), |design| design.output);
+        let design = match load(record) {
+            Ok(design) => design.output,
+            Err(_) => {
+                eprintln!("Dutchman Sync: {}", outcome.message);
+                return Ok(());
+            }
+        };
         self.0.event(Observed {
             design,
             status: match outcome.event {
@@ -962,7 +1020,6 @@ pub fn watch(
     stop: &AtomicBool,
     observer: &mut dyn Observer,
 ) -> Result<(), String> {
-    ensure_enabled()?;
     let folder = std::path::absolute(folder).map_err(|e| e.to_string())?;
     if !folder.is_dir() {
         return Err(format!("{} is not a folder", folder.display()));
@@ -995,5 +1052,115 @@ fn progress_percent(stage: dutchman_core::Stage) -> u8 {
         Stage::Project => 40,
         Stage::SolidCraft => 95,
         Stage::Write => 80,
+    }
+}
+
+/// Status shared by Sync surfaces; checking never spends Onshape API calls.
+pub const ONSHAPE_STATUS: &str = "Onshape source: refresh it by fetching again";
+
+/// Whether a local snapshot comes from Onshape.
+pub fn is_onshape(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("onshape-bundle"))
+}
+
+/// The saved fetch link, without opening or decoding the native snapshot.
+pub fn fetch_link(record: &Path) -> Option<String> {
+    let design = load(record).ok()?;
+    design
+        .record
+        .pointer("/source/url")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod progress_tests {
+    #[test]
+    fn conversion_stages_report_intermediate_progress() {
+        use dutchman_core::Stage;
+        let values = [
+            Stage::Input,
+            Stage::Decode,
+            Stage::Project,
+            Stage::Map,
+            Stage::Write,
+            Stage::SolidCraft,
+        ]
+        .map(super::progress_percent);
+        assert_eq!(values, [0, 10, 40, 60, 80, 95]);
+    }
+}
+
+#[cfg(test)]
+mod windows_acceptance_tests {
+    use super::*;
+
+    #[test]
+    fn copied_record_uses_original_source_and_detects_record_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("part.sldprt");
+        std::fs::write(&source, b"synthetic").unwrap();
+        let record = dir.path().join("copy.link.json");
+        let value = serde_json::json!({
+            "schema": link::SCHEMA,
+            "source": {"path": "missing/part.sldprt", "original_path": source},
+            "output": {"file": "copy.sc"}
+        });
+        std::fs::write(&record, value.to_string()).unwrap();
+        assert_eq!(load(&record).unwrap().source, source);
+        let before = stamp(&record);
+        let mut changed = value;
+        changed["output"]["file"] = serde_json::json!("next.sc");
+        std::fs::write(&record, changed.to_string()).unwrap();
+        assert!(before != stamp(&record));
+    }
+
+    #[test]
+    fn malformed_records_are_not_designs() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join("x.link.json");
+        struct Rows(usize);
+        impl Observer for Rows {
+            fn event(&mut self, _: Observed) {
+                self.0 += 1;
+            }
+        }
+        let mut rows = Rows(0);
+        for bytes in [
+            "{}",
+            "{ not json",
+            "",
+            r#"{"schema":"dutchman.link/1","source":{}}"#,
+        ] {
+            std::fs::write(&record, bytes).unwrap();
+            assert!(read_entry(&record).is_err());
+            Forward(&mut rows)
+                .event(
+                    &record,
+                    Instant::now(),
+                    &Outcome::new(Event::Failed, "Cannot read record"),
+                )
+                .unwrap();
+        }
+        assert_eq!(rows.0, 0);
+    }
+
+    #[test]
+    fn sync_keeps_each_source_in_a_mixed_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["fusion.f3d", "part.sldprt", "assembly.sldasm", "free.FCStd"] {
+            std::fs::write(dir.path().join(name), b"synthetic").unwrap();
+        }
+        let plan = batch::plan_sync(&[dir.path().to_path_buf()], &dir.path().join("out"));
+        assert_eq!(plan.jobs.len(), 4);
+        assert_eq!(
+            plan.jobs
+                .iter()
+                .map(|j| &j.output)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            4
+        );
     }
 }

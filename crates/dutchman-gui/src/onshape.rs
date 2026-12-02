@@ -800,6 +800,14 @@ pub(crate) fn fetch_with_step(
         if let Err(note) = keep_step(&final_path) {
             progress.note(&note);
         }
+        // Sync reads the link back to refresh the bundle; the file goes by the final name.
+        dutchman_core::safe_output::write_own(
+            &final_path.with_extension("onshape-source-url"),
+            options.document_url.as_bytes(),
+        )
+        .map_err(|e| {
+            format!("Could not save the source link: {e}. Fetch the link again to retry.")
+        })?;
         Ok(final_path)
     } else {
         Err(failure_message(&report))

@@ -56,9 +56,6 @@ pub fn run(
     messages: Sender<Msg>,
     controller: impl FnOnce(Arc<dyn TrayControl>) + Send + 'static,
 ) -> Result<(), String> {
-    if !dutchman::features::Settings::load().sync {
-        return Ok(());
-    }
     backend::run(messages, controller)
 }
 

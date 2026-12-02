@@ -56,6 +56,8 @@ enum OnshapeCommand {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Open a design received from SolidCraft in the desktop app.
+    FromSolidcraft { file: PathBuf },
     /// Write Markdown and CSV summaries from saved per-file reports in an output folder.
     BatchReport { folder: PathBuf },
     /// Scan and plan within budgets without writing a design.
@@ -219,6 +221,8 @@ enum Command {
     },
     /// Convert files dropped into an inbox, polling until shutdown.
     Watch(dutchman::watch::Command),
+    /// Convert designs again when their source files change, using the link records beside them.
+    Sync(dutchman::sync::Command),
     #[command(external_subcommand)]
     External(Vec<OsString>),
     /// Drive SolidCraft from plain-language requests with Pilot.
@@ -454,15 +458,10 @@ fn run_cli() -> ExitCode {
         .find(|(_, arg)| *arg != "--verbose" && *arg != "--quiet" && *arg != "--yes")
     {
         let name = arg.to_str().unwrap_or("");
-        if name == "sync" && !dutchman::features::Settings::load().sync {
-            eprintln!("dutchman: Sync is not enabled in this build.");
-            return ExitCode::FAILURE;
-        }
         let builtin = Cli::command()
             .get_subcommands()
             .any(|cmd| cmd.get_name() == name)
-            || matches!(name, "pilot" | "help")
-            || name == "sync" && dutchman::features::Settings::load().sync;
+            || matches!(name, "pilot" | "help");
         if name == "pilot" || !builtin && !name.starts_with('-') {
             if let Some(path) =
                 dutchman_launcher::find_tool(if name == "printers" { "print" } else { name })
@@ -480,11 +479,6 @@ fn run_cli() -> ExitCode {
     }
     // Name the command `dutchman` in every usage line, also where argv[0] is `dutchman.exe`.
     let mut command = Cli::command().bin_name("dutchman");
-    if dutchman::features::Settings::load().sync {
-        command = command.subcommand(<dutchman::sync::Command as clap::Args>::augment_args(
-            clap::Command::new("sync").about("Update linked designs whose sources changed."),
-        ));
-    }
     if args.len() == 1
         || args
             .iter()
@@ -513,20 +507,6 @@ fn run_cli() -> ExitCode {
         .external_subcommand_value_parser(None::<clap::builder::ValueParser>)
         .allow_external_subcommands(false);
     let matches = command.get_matches_from(&args);
-    if let Some(("sync", matches)) = matches.subcommand() {
-        let settings = match dutchman::sync::Command::from_arg_matches(matches) {
-            Ok(settings) => settings,
-            Err(error) => error.exit(),
-        };
-        return match dutchman::sync::run(&settings) {
-            Ok(true) => ExitCode::SUCCESS,
-            Ok(false) => ExitCode::FAILURE,
-            Err(why) => {
-                eprintln!("dutchman: {why}");
-                ExitCode::FAILURE
-            }
-        };
-    }
     let cli = match Cli::from_arg_matches(&matches) {
         Ok(cli) => cli,
         Err(err) => err.exit(),
@@ -540,6 +520,31 @@ fn run_cli() -> ExitCode {
         return contents_command(&cli.command, quiet, verbose);
     }
     match cli.command {
+        Command::FromSolidcraft { file } => {
+            let program = dutchman_launcher::find_tool("gui").or_else(|| {
+                let executable = std::env::current_exe().ok()?;
+                if !cfg!(target_os = "macos") {
+                    return None;
+                }
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                dutchman::macos_desktop(&executable, home.as_deref())
+            });
+            let Some(program) = program else {
+                eprintln!("Install the Dutchman desktop app, then try again.");
+                return ExitCode::FAILURE;
+            };
+            match std::process::Command::new(program)
+                .arg("from-solidcraft")
+                .arg(file)
+                .spawn()
+            {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(why) => {
+                    eprintln!("Cannot open Dutchman: {why}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::BatchReport { folder } => match dutchman::batch_report::write_folder(&folder) {
             Ok(count) => {
                 println!("Batch report: {count} files. Written dutchman-batch-report.md and dutchman-batch-report.csv.");
@@ -901,6 +906,14 @@ fn run_cli() -> ExitCode {
             }
         },
         Command::Watch(command) => match dutchman::watch::run_with_progress(command, quiet) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(err) => {
+                eprintln!("dutchman: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Sync(command) => match dutchman::sync::run(&command) {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::FAILURE,
             Err(err) => {
@@ -2148,6 +2161,17 @@ fn onshape_status() -> ExitCode {
 #[cfg(test)]
 mod output_tests {
     use super::*;
+
+    #[test]
+    fn from_solidcraft_parses_one_design_path() {
+        let cli =
+            Cli::try_parse_from(["dutchman", "from-solidcraft", "design with spaces.sc"]).unwrap();
+        assert!(
+            matches!(cli.command, Command::FromSolidcraft { file } if file == Path::new("design with spaces.sc"))
+        );
+        assert!(Cli::try_parse_from(["dutchman", "from-solidcraft"]).is_err());
+        assert!(Cli::try_parse_from(["dutchman", "from-solidcraft", "a.sc", "b.sc"]).is_err());
+    }
 
     #[test]
     fn json_before_the_command_reads_as_the_commands_own_flag() {

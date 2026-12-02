@@ -235,8 +235,9 @@ pub struct ConvertOptions {
     /// rebuilds its history step by step, for `solidcraft-cli run`.
     #[arg(long)]
     pub write_replay: bool,
-    /// Internal worker opt-out for experimental Sync records.
-    #[arg(long, hide = true)]
+    /// Do not write `<design>.link.json` beside the output (the record of which source file, and
+    /// which of its bytes, the output was converted from; `dutchman sync` and SolidCraft read it).
+    #[arg(long)]
     pub no_link_record: bool,
     /// Check FreeCAD macro output by running FreeCAD headlessly.
     #[arg(long, conflicts_with = "no_verify")]
@@ -898,7 +899,9 @@ fn convert_prepared(
         fields.insert("solidcraft".to_owned(), solidcraft);
     }
     json::conversion_choices(&mut report, input, options);
-    link::write_for_report(input, output, options, source.as_ref(), &mut report);
+    if !options.no_link_record {
+        link::write_for_report(input, output, options, source.as_ref(), &mut report);
+    }
     drawings::attach(input, options, &mut report);
     report
 }
@@ -1317,6 +1320,56 @@ mod option_tests {
 #[cfg(test)]
 #[path = "../tests/support/net.rs"]
 mod test_support;
+
+pub mod from_solidcraft;
+
+/// Locate the macOS desktop executable in its bundle or standard install folders.
+pub fn macos_desktop(
+    exe: &std::path::Path,
+    home: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    let bundled = exe
+        .ancestors()
+        .find(|path| path.extension().is_some_and(|ext| ext == "app"))
+        .map(|app| app.join("Contents/MacOS/Dutchman"));
+    let user =
+        home.map(|home| home.join("Applications/Dutchman Convert.app/Contents/MacOS/Dutchman"));
+    [
+        bundled,
+        user,
+        Some(std::path::PathBuf::from(
+            "/Applications/Dutchman Convert.app/Contents/MacOS/Dutchman",
+        )),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|path| path.is_file())
+}
+
+#[cfg(test)]
+mod macos_desktop_tests {
+    #[test]
+    fn finds_user_install_and_prefers_running_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir
+            .path()
+            .join("Applications/Dutchman Convert.app/Contents/MacOS/Dutchman");
+        std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+        std::fs::write(&user, b"synthetic").unwrap();
+        assert_eq!(
+            super::macos_desktop(&dir.path().join("bin/dutchman"), Some(dir.path())),
+            Some(user)
+        );
+        let bundle = dir.path().join("Elsewhere.app/Contents");
+        std::fs::create_dir_all(bundle.join("MacOS")).unwrap();
+        let app = bundle.join("MacOS/Dutchman");
+        std::fs::write(&app, b"synthetic").unwrap();
+        assert_eq!(
+            super::macos_desktop(&bundle.join("Helpers/dutchman"), Some(dir.path())),
+            Some(app)
+        );
+    }
+}
 
 #[cfg(all(test, target_os = "macos"))]
 mod macos_retirement_tests {
