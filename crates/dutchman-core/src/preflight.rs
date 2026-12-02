@@ -1,7 +1,8 @@
 //! Bounded prefix evidence and budgeted design decoding for host planners.
 
+use crate::time::Instant;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Serialize;
 

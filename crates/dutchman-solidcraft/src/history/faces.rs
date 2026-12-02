@@ -55,44 +55,58 @@ pub(super) fn pick(
         .and_then(Value::as_str)
         .and_then(|id| ctx.row("surfaces", id))
         .ok_or("its face surface is missing")?;
-    let face_normal = v3(surface.pointer("/geometry/value/normal"))
-        .and_then(super::sketch::unit)
-        .ok_or("its face normal is missing")?;
     if surface
         .pointer("/geometry/value/kind")
         .and_then(Value::as_str)
         != Some("plane")
     {
-        return Err("an extrude face not parallel to its sketch is not supported yet".to_owned());
+        return Err(
+            "a nonplanar extrude terminating or starting face is not supported yet".to_owned(),
+        );
     }
-    let tilted = flat_face(face_normal, normal, slanted)?;
-    let earlier = ctx.named_bodies.iter().any(|(body, _)| {
-        ctx.row("bodies", body).is_some_and(|body| {
-            faces(ctx, body)
-                .iter()
-                .any(|face| face.get("id").and_then(Value::as_str) == Some(id))
+    let face_normal = v3(surface.pointer("/geometry/value/normal"))
+        .and_then(super::sketch::unit)
+        .ok_or("its face normal is missing")?;
+    let body = ctx
+        .named_bodies
+        .iter()
+        .find_map(|(body, _)| {
+            ctx.row("bodies", body).filter(|body| {
+                faces(ctx, body)
+                    .iter()
+                    .any(|face| face.get("id").and_then(Value::as_str) == Some(id))
+            })
         })
-    });
-    if !earlier {
-        return Err("its selected face is not on an earlier named body".to_owned());
+        .ok_or("its selected face is not on an earlier named body")?;
+    // Preserve the polygon picker for straight boundaries. Circular trims need
+    // evaluated boundary samples; their vertices alone do not define the interior.
+    // Replay still compares the resulting body with the source checkpoint.
+    let classified = face.pointer("/loops/kind").and_then(Value::as_str) == Some("classified");
+    let outer = if classified {
+        let inner = face
+            .pointer("/loops/inner")
+            .and_then(Value::as_array)
+            .ok_or("its face inner loops are missing")?;
+        if !inner.is_empty() {
+            return Err("a terminating face with holes is not supported yet".to_owned());
+        }
+        face.pointer("/loops/outer").and_then(Value::as_str)
+    } else {
+        face.pointer("/loops/loops")
+            .and_then(Value::as_array)
+            .filter(|loops| loops.len() == 1)
+            .ok_or("a terminating face with holes is not supported yet")?
+            .first()
+            .and_then(Value::as_str)
     }
-    // The colour picker approximates loops by their vertices. For a feature end,
-    // require a straight polygon without holes so the pick is proven inside it.
-    let loops = face
-        .pointer("/loops/loops")
-        .and_then(Value::as_array)
-        .filter(|loops| loops.len() == 1)
-        .ok_or("a terminating face with holes is not supported yet")?;
-    let lp = loops
-        .first()
-        .and_then(Value::as_str)
-        .and_then(|id| ctx.row("loops", id))
-        .ok_or("its face loop is missing")?;
-    for coedge in lp
+    .ok_or("its face loop is missing")?;
+    let lp = ctx.row("loops", outer).ok_or("its face loop is missing")?;
+    let boundary = lp
         .pointer("/boundary/coedges")
         .and_then(Value::as_array)
-        .ok_or("its face boundary is missing")?
-    {
+        .ok_or("its face boundary is missing")?;
+    let mut curved = false;
+    for coedge in boundary {
         let edge = coedge
             .as_str()
             .and_then(|id| ctx.row("coedges", id))
@@ -105,17 +119,263 @@ pub(super) fn pick(
             .and_then(Value::as_str)
             .and_then(|id| ctx.row("curves", id))
             .ok_or("its face curve is missing")?;
-        if curve
+        match curve
             .pointer("/geometry/value/kind")
             .and_then(Value::as_str)
-            != Some("line")
         {
-            return Err("a terminating face with curved edges is not supported yet".to_owned());
+            Some("line") => {}
+            Some("circle") => curved = true,
+            _ => {
+                return Err(
+                    "an extrude face boundary other than lines and circles is not supported yet"
+                        .to_owned(),
+                )
+            }
         }
     }
+    if curved || classified {
+        if boundary.len() > 128 {
+            return Err(
+                "an extrude face with more than 128 boundary edges is not supported yet".to_owned(),
+            );
+        }
+        if !crate::VersionGate::CircularFaceExtent.supported(ctx.target_version) {
+            return Err(if curved {
+                "a circular extrude face boundary needs SolidCraft 0.52 or newer as the target"
+            } else {
+                "a classified extrude face boundary needs SolidCraft 0.52 or newer as the target"
+            }
+            .to_owned());
+        }
+        let tilted = flat_face(
+            placed_normal(body, face_normal)
+                .ok_or("its selected face has no resolved placed normal")?,
+            normal,
+            slanted,
+        )?;
+        return surface
+            .get("geometry")
+            .and_then(|geometry| uv::point(ctx, face, geometry))
+            .and_then(|point| placed(body, point))
+            .map(|point| (point, tilted))
+            .ok_or_else(|| {
+                if curved {
+                    "its circular face boundary has no resolved planar interior point"
+                } else {
+                    "its classified face boundary has no resolved planar interior point"
+                }
+                .to_owned()
+            });
+    }
+    let tilted = flat_face(face_normal, normal, slanted)?;
     point_on(ctx, face)
         .map(|point| (point, tilted))
         .ok_or_else(|| "its face has no resolved planar interior point".to_owned())
+}
+
+/// To Object can terminate on analytic curved surfaces in SolidCraft 0.52.
+/// Unlike a start, an end needs no single flat start height. Never substitute
+/// the vertex-only appearance fallback for an unresolved curved trim.
+pub(super) fn end_pick(
+    ctx: &Context,
+    feature: &Value,
+    selection: Option<&Value>,
+    normal: V3,
+    slanted: bool,
+) -> Result<V3, String> {
+    let why = match pick(ctx, feature, selection, normal, slanted) {
+        Ok((point, _)) => return Ok(point),
+        Err(why) => why,
+    };
+    let selection = selection.ok_or_else(|| why.clone())?;
+    let ids = match selection.get("kind").and_then(Value::as_str) {
+        Some("faces") => selection.get("value"),
+        Some("resolved") => selection.pointer("/value/faces"),
+        _ => return Err(why),
+    }
+    .and_then(Value::as_array)
+    .filter(|ids| ids.len() == 1)
+    .ok_or_else(|| why.clone())?;
+    let id = ids
+        .first()
+        .and_then(Value::as_str)
+        .ok_or_else(|| why.clone())?;
+    let face = ctx.row("faces", id).ok_or_else(|| why.clone())?;
+    let geometry = face
+        .get("surface")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.row("surfaces", id))
+        .and_then(|s| s.get("geometry"))
+        .ok_or_else(|| why.clone())?;
+    match geometry.pointer("/value/kind").and_then(Value::as_str) {
+        Some("plane") => return Err(why),
+        Some("cylinder" | "cone" | "sphere" | "torus") => {}
+        Some(kind) => {
+            return Err(format!(
+                "an extrude ending on a {kind} surface is not supported yet"
+            ))
+        }
+        None => return Err(why),
+    }
+    if !crate::VersionGate::CurvedTerminalFace.supported(ctx.target_version) {
+        return Err(
+            "a curved extrude terminating face needs SolidCraft 0.52 or newer as the target"
+                .to_owned(),
+        );
+    }
+    let body = ctx
+        .named_bodies
+        .iter()
+        .find_map(|(body, _)| {
+            ctx.row("bodies", body).filter(|body| {
+                faces(ctx, body)
+                    .iter()
+                    .any(|f| f.get("id").and_then(Value::as_str) == Some(id))
+            })
+        })
+        .ok_or("its selected face is not on an earlier named body")?;
+    uv::point(ctx, face, geometry)
+        .and_then(|point| placed(body, point))
+        .ok_or_else(|| "its curved terminating face has no resolved interior trim point".to_owned())
+}
+
+/// A body's trim chart is local, while feature picks and sketch normals are in
+/// model space. Transform two tangent directions to handle affine placements too.
+fn placed_normal(body: &Value, normal: V3) -> Option<V3> {
+    use super::sketch::{cross, unit};
+    let helper = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        .into_iter()
+        .min_by(|a, b| dot(*a, normal).abs().total_cmp(&dot(*b, normal).abs()))?;
+    let u = unit(cross(helper, normal))?;
+    let v = cross(normal, u);
+    let origin = placed(body, [0.0; 3])?;
+    let direction = |p| {
+        let [x, y, z] = placed(body, p)?;
+        let [ox, oy, oz] = origin;
+        Some([x - ox, y - oy, z - oz])
+    };
+    unit(cross(direction(u)?, direction(v)?))
+}
+
+/// Parallel input planes on the same earlier body, for a circular start whose
+/// decoded reference disagrees with the source result. These are candidates,
+/// never a replacement selection without a unique complete replay comparison.
+pub(super) fn circular_start_candidates(feature: &Value, ctx: &Context) -> Option<Vec<Value>> {
+    if !crate::VersionGate::CircularFaceExtent.supported(ctx.target_version) {
+        return None;
+    }
+    let definition = super::operation(feature);
+    if super::operation_kind(feature) != Some("extrude")
+        || definition.get("op").and_then(Value::as_str) != Some("new_body")
+        || definition.pointer("/start/kind").and_then(Value::as_str) != Some("from_face")
+        || definition.pointer("/extent/kind").and_then(Value::as_str) != Some("one_sided")
+        || definition
+            .pointer("/extent/side/termination/kind")
+            .and_then(Value::as_str)
+            != Some("blind")
+    {
+        return None;
+    }
+    let selection = definition.pointer("/start/face")?;
+    let ids = match selection.get("kind").and_then(Value::as_str)? {
+        "faces" => selection.get("value"),
+        "resolved" => selection.pointer("/value/faces"),
+        _ => return None,
+    }?
+    .as_array()?;
+    let [id] = ids.as_slice() else { return None };
+    let id = id.as_str()?;
+    let face = ctx.row("faces", id)?;
+    let surface = ctx.row("surfaces", face.get("surface")?.as_str()?)?;
+    if surface
+        .pointer("/geometry/value/kind")
+        .and_then(Value::as_str)
+        != Some("plane")
+    {
+        return None;
+    }
+    let normal = v3(surface.pointer("/geometry/value/normal")).and_then(super::sketch::unit)?;
+    let outer = face
+        .pointer("/loops/outer")
+        .and_then(Value::as_str)
+        .or_else(|| face.pointer("/loops/loops")?.as_array()?.first()?.as_str())?;
+    let circular = ctx
+        .row("loops", outer)?
+        .pointer("/boundary/coedges")?
+        .as_array()?
+        .iter()
+        .take(128)
+        .any(|id| {
+            (|| {
+                let edge = ctx.row("coedges", id.as_str()?)?.get("edge")?.as_str()?;
+                let curve = ctx
+                    .row("edges", edge)?
+                    .pointer("/carrier/curve")?
+                    .as_str()?;
+                ctx.row("curves", curve)?
+                    .pointer("/geometry/value/kind")?
+                    .as_str()
+            })() == Some("circle")
+        });
+    if !circular {
+        return None;
+    }
+    let body = ctx.named_bodies.iter().find_map(|(body, _)| {
+        ctx.row("bodies", body).filter(|body| {
+            faces(ctx, body)
+                .iter()
+                .any(|face| face.get("id").and_then(Value::as_str) == Some(id))
+        })
+    })?;
+    let mut candidates = vec![feature.clone()];
+    for face in faces(ctx, body) {
+        let Some(other) = face
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|other| *other != id)
+        else {
+            continue;
+        };
+        let Some(surface) = face
+            .get("surface")
+            .and_then(Value::as_str)
+            .and_then(|id| ctx.row("surfaces", id))
+        else {
+            continue;
+        };
+        if surface
+            .pointer("/geometry/value/kind")
+            .and_then(Value::as_str)
+            != Some("plane")
+        {
+            continue;
+        }
+        let Some(other_normal) =
+            v3(surface.pointer("/geometry/value/normal")).and_then(super::sketch::unit)
+        else {
+            continue;
+        };
+        if dot(normal, other_normal).abs() < 1.0 - 1e-8 {
+            continue;
+        }
+        let mut candidate = feature.clone();
+        let path = if feature.pointer("/definition/kind").and_then(Value::as_str)
+            == Some("post_process")
+        {
+            "/definition/value/operation/value/start/face"
+        } else {
+            "/definition/value/value/start/face"
+        };
+        let target = candidate.pointer_mut(path)?;
+        *target = json!({"kind":"faces", "value":[other]});
+        candidates.push(candidate);
+        // A ninth entry marks an incomplete set. The recorded reference may
+        // still pass, but an inference must never use the truncated candidates.
+        if candidates.len() > super::infer::EXTENT_PLANES {
+            break;
+        }
+    }
+    Some(candidates)
 }
 
 /// Whether a flat face is at a slant to the sketch, refusing what the target cannot reach.

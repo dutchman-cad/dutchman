@@ -17,6 +17,21 @@ pub fn prepare_ordered<T: Sync, R: Send, E, F>(
 where
     F: Fn(&T) -> Result<R, E> + Sync,
 {
+    prepare_ordered_on_stack(items, workers, None, prepare)
+}
+
+/// [`prepare_ordered`] with `stack` bytes of stack for each worker, for work as deep as a
+/// decoder's. `None` keeps the standard library's default.
+#[cfg(not(target_family = "wasm"))]
+pub fn prepare_ordered_on_stack<T: Sync, R: Send, E, F>(
+    items: &[T],
+    workers: usize,
+    stack: Option<usize>,
+    prepare: F,
+) -> Vec<Option<R>>
+where
+    F: Fn(&T) -> Result<R, E> + Sync,
+{
     let next = AtomicUsize::new(0);
     let results: Vec<Mutex<Option<R>>> = items.iter().map(|_| Mutex::new(None)).collect();
     std::thread::scope(|scope| {
@@ -36,7 +51,12 @@ where
                     }
                 }
             };
-            if let Ok(handle) = std::thread::Builder::new().spawn_scoped(scope, work) {
+            let builder = std::thread::Builder::new();
+            let builder = match stack {
+                Some(bytes) => builder.stack_size(bytes),
+                None => builder,
+            };
+            if let Ok(handle) = builder.spawn_scoped(scope, work) {
                 handles.push(handle);
             }
         }
@@ -48,6 +68,20 @@ where
         .into_iter()
         .map(|slot| slot.into_inner().ok().flatten())
         .collect()
+}
+
+/// Serial preparation in a plugin, on the caller's own stack.
+#[cfg(target_family = "wasm")]
+pub fn prepare_ordered_on_stack<T: Sync, R: Send, E, F>(
+    items: &[T],
+    workers: usize,
+    _stack: Option<usize>,
+    prepare: F,
+) -> Vec<Option<R>>
+where
+    F: Fn(&T) -> Result<R, E> + Sync,
+{
+    prepare_ordered(items, workers, prepare)
 }
 
 /// Serial preparation in a plugin, preserving the native retry contract.

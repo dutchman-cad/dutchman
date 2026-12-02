@@ -5,8 +5,9 @@ name: Release branch
 # github:dutchman-cad/dutchman/latest-release, or a git dependency) always gets the newest release.
 # Release candidates and drafts never move it. Runs on demand for a published tag too.
 #
-# The branch only ever moves forward: if the release is older than what the branch already
-# holds (a fix release for an older line), the branch stays where it is and the run says so.
+# The branch only moves to a newer version number: if the release is older than what the branch
+# already holds (a fix release for an older line), the branch stays where it is and the run says
+# so. scripts/release-branch.sh does the move; this workflow checks that the release is published.
 
 on:
   release:
@@ -48,14 +49,4 @@ jobs:
             echo "$TAG is a draft or a prerelease; the latest-release branch is unchanged."
             exit 0
           fi
-          commit=$(git rev-list -n 1 "refs/tags/$TAG")
-          if git ls-remote --exit-code origin refs/heads/latest-release >/dev/null; then
-            git fetch -q origin latest-release
-            current=$(git rev-parse FETCH_HEAD)
-            if ! git merge-base --is-ancestor "$current" "$commit"; then
-              echo "The latest-release branch is at $current, which $TAG does not contain; it is unchanged."
-              exit 0
-            fi
-          fi
-          git push origin "$commit:refs/heads/latest-release"
-          echo "The latest-release branch now points at $TAG ($commit)."
+          scripts/release-branch.sh "$TAG"

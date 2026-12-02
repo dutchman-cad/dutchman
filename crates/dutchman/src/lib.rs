@@ -4,12 +4,9 @@
 //!
 //! This is the front ends' shared code, not a stable library API.
 
-/// The version of this build as the apps show it: the package version, or a nightly's own
-/// version when the nightly workflow sets `DUTCHMAN_NIGHTLY_VERSION`.
-pub const BUILD_VERSION: &str = match option_env!("DUTCHMAN_NIGHTLY_VERSION") {
-    Some(version) => version,
-    None => env!("CARGO_PKG_VERSION"),
-};
+/// The version of this build as the apps show and compare it (`X.Y.Z`, `X.Y.Z-rc.N` for a release
+/// candidate, a nightly's own version): see [`dutchman_launcher::BUILD_VERSION`].
+pub use dutchman_launcher::BUILD_VERSION;
 
 pub mod anon;
 pub mod batch;
@@ -21,10 +18,14 @@ pub mod diagnostics;
 pub mod doctor;
 pub mod drawings;
 pub mod dxf;
+pub mod features;
 pub mod formats;
+pub mod inputs;
 pub mod investigate;
 pub mod issue;
 pub mod json;
+pub mod link;
+pub mod mark;
 pub mod mcp;
 pub mod onshape;
 pub mod preflight;
@@ -37,9 +38,13 @@ pub mod saved_report;
 pub(crate) mod schedule;
 pub mod share_links;
 pub mod stop;
+pub mod sync;
+pub mod sync_state;
 pub mod tool_library;
 pub mod watch;
 pub mod worker;
+
+pub mod telemetry;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -61,6 +66,9 @@ pub enum OutputFormat {
     Fcstd,
     /// FreeCAD TechDraw pages as ASCII DXF (convert command).
     Dxf,
+    /// A SolidWorks rebuild macro (`.swb`). Not supported yet.
+    #[value(hide = true)]
+    Solidworks,
 }
 
 impl OutputFormat {
@@ -70,6 +78,7 @@ impl OutputFormat {
             Self::Freecad => "FCMacro",
             Self::Fcstd => "FCStd",
             Self::Dxf => "dxf",
+            Self::Solidworks => "swb",
         }
     }
 }
@@ -87,6 +96,7 @@ pub enum OutputWriter {
     SolidCraft(SolidCraftWriter),
     FreeCad(dutchman_freecad::run::FreeCadRunner),
     Dxf,
+    SolidWorks(dutchman_solidworks::SolidWorksWriter),
 }
 
 impl Writer for OutputWriter {
@@ -99,6 +109,7 @@ impl Writer for OutputWriter {
             Self::SolidCraft(writer) => writer.companion_files(encoded),
             Self::FreeCad(writer) => writer.companion_files(encoded),
             Self::Dxf => Ok(Vec::new()),
+            Self::SolidWorks(writer) => writer.companion_files(encoded),
         }
     }
 
@@ -108,6 +119,7 @@ impl Writer for OutputWriter {
             Self::SolidCraft(writer) => writer.extension(),
             Self::FreeCad(writer) => writer.extension(),
             Self::Dxf => "dxf",
+            Self::SolidWorks(writer) => writer.extension(),
         }
     }
 
@@ -117,6 +129,7 @@ impl Writer for OutputWriter {
             Self::SolidCraft(writer) => writer.accepts_extension(extension),
             Self::FreeCad(writer) => writer.accepts_extension(extension),
             Self::Dxf => extension.eq_ignore_ascii_case(self.extension()),
+            Self::SolidWorks(writer) => writer.accepts_extension(extension),
         }
     }
 
@@ -147,6 +160,12 @@ impl Writer for OutputWriter {
             Self::SolidCraft(writer) => writer.write_with_progress(model, out, report, progress),
             Self::FreeCad(writer) => writer.write_with_progress(model, out, report, progress),
             Self::Dxf => Err(Error::Encode("DXF page output uses dutchman convert --to dxf; convert-all and the single-file Writer are not supported yet".into())),
+            Self::SolidWorks(writer) => {
+                if !crate::features::solidworks_macro() {
+                    return Err(Error::Encode("SolidWorks macro output is not supported yet; convert to SolidCraft or FreeCAD instead".into()));
+                }
+                writer.write_with_progress(model, out, report, progress)
+            }
         }
     }
 }
@@ -154,6 +173,10 @@ impl Writer for OutputWriter {
 /// How a design is converted.
 #[derive(Clone, Debug, clap::Args)]
 pub struct ConvertOptions {
+    #[arg(skip)]
+    pub telemetry_entry: Option<telemetry::EntryPoint>,
+    #[arg(skip)]
+    pub telemetry_fusion_inputs: Vec<PathBuf>,
     /// Part positions: smart, last-shown, or first-placed.
     #[arg(long, value_name = "MODE", default_value_t = dutchman_core::PartPositions::Smart)]
     pub part_positions: dutchman_core::PartPositions,
@@ -213,6 +236,10 @@ pub struct ConvertOptions {
     /// rebuilds its history step by step, for `solidcraft-cli run`.
     #[arg(long)]
     pub write_replay: bool,
+    /// Do not write `<design>.link.json` beside the output (the record of which source file, and
+    /// which of its bytes, the output was converted from; `dutchman sync` and SolidCraft read it).
+    #[arg(long)]
+    pub no_link_record: bool,
     /// Check FreeCAD macro output by running FreeCAD headlessly.
     #[arg(long, conflicts_with = "no_verify")]
     pub verify: bool,
@@ -247,6 +274,25 @@ pub struct ConvertOptions {
     /// not hold; may be given more than once.
     #[arg(long = "search", value_name = "DIR")]
     pub search: Vec<PathBuf>,
+    /// Which copper layers a circuit board is read with: outer (top and bottom only) or all
+    /// (inner copper layers too, when the electronics module supports `--copper all`).
+    #[arg(long, value_name = "LAYERS", default_value_t = dutchman_core::CopperLayers::Outer)]
+    pub copper: dutchman_core::CopperLayers,
+    /// Circuit board part bodies: board models (default) or Dutchman standard packages.
+    #[arg(long, value_name = "MODE", default_value_t = dutchman_core::BoardBodies::File)]
+    pub board_bodies: dutchman_core::BoardBodies,
+    /// Whether the desktop user explicitly selected a bodies mode.
+    #[arg(skip)]
+    pub board_bodies_explicit: bool,
+    /// Solder mask shape: conformal or flat.
+    #[arg(long, value_name = "MODE", default_value_t = dutchman_core::BoardMask::Conformal)]
+    pub board_mask: dutchman_core::BoardMask,
+    /// Convert a named circuit board variant.
+    #[arg(long, value_name = "NAME")]
+    pub board_variant: Option<String>,
+    /// Folder containing circuit board 3D models.
+    #[arg(long, value_name = "DIR")]
+    pub models_dir: Option<std::path::PathBuf>,
     /// Convert only this part of the design (set by `convert --part`).
     #[arg(skip)]
     pub part: Option<dutchman_core::PartSelection>,
@@ -255,6 +301,8 @@ pub struct ConvertOptions {
 impl Default for ConvertOptions {
     fn default() -> Self {
         Self {
+            telemetry_entry: None,
+            telemetry_fusion_inputs: Vec::new(),
             threads: 0,
             diagnostics: None,
             diagnostics_default: false,
@@ -272,6 +320,7 @@ impl Default for ConvertOptions {
             solidcraft_version: None,
             no_verify: false,
             write_replay: false,
+            no_link_record: false,
             verify: false,
             freecad_timeout: 300,
             replace: false,
@@ -281,6 +330,12 @@ impl Default for ConvertOptions {
             no_stand_up: false,
             project: None,
             search: Vec::new(),
+            copper: dutchman_core::CopperLayers::Outer,
+            board_bodies: Default::default(),
+            board_bodies_explicit: false,
+            board_mask: Default::default(),
+            board_variant: None,
+            models_dir: None,
             part: None,
         }
     }
@@ -370,6 +425,11 @@ impl ConvertOptions {
             part_positions: self.effective_part_positions(),
             project: self.project.clone(),
             also: self.search.clone(),
+            copper: self.copper,
+            board_bodies: self.board_bodies,
+            board_mask: self.board_mask,
+            board_variant: self.board_variant.clone(),
+            models_dir: self.models_dir.clone(),
         }
     }
 
@@ -384,6 +444,9 @@ impl ConvertOptions {
     fn output_writer(&self) -> OutputWriter {
         match self.to {
             OutputFormat::Dxf => OutputWriter::Dxf,
+            OutputFormat::Solidworks => {
+                OutputWriter::SolidWorks(dutchman_solidworks::SolidWorksWriter::new())
+            }
             OutputFormat::Solidcraft => OutputWriter::SolidCraft(
                 SolidCraftWriter::new()
                     .threads(self.threads)
@@ -420,6 +483,33 @@ pub struct PreparedWriter {
     memory_stop: bool,
     check_history_memory: bool,
     history_check_bytes: Option<u64>,
+    /// The source and options the "made by Dutchman" record of a `.sc` names.
+    made: Option<(PathBuf, Value, String)>,
+}
+
+impl PreparedWriter {
+    /// Writes the design, then adds the mark to it when it is a SolidCraft design: a stamp that
+    /// cannot be added leaves the design as written (it is then simply not marked).
+    fn write_marked(
+        &self,
+        model: &Model,
+        out: &mut dyn std::io::Write,
+        report: &mut Report,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> Result<(), Error> {
+        let Some((input, options, target)) = &self.made else {
+            return self.write_unmarked(model, out, report, progress);
+        };
+        let mut bytes = Vec::new();
+        self.write_unmarked(model, &mut bytes, report, progress)?;
+        let stamped = mark::Made::of(input, options.clone(), target.clone())
+            .and_then(|made| mark::stamp(&bytes, &made).ok());
+        out.write_all(stamped.as_deref().unwrap_or(&bytes))
+            .map_err(|source| Error::Io {
+                path: PathBuf::new(),
+                source,
+            })
+    }
 }
 
 impl Writer for PreparedWriter {
@@ -448,6 +538,18 @@ impl Writer for PreparedWriter {
     }
 
     fn write_with_progress(
+        &self,
+        model: &Model,
+        out: &mut dyn std::io::Write,
+        report: &mut Report,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> Result<(), Error> {
+        self.write_marked(model, out, report, progress)
+    }
+}
+
+impl PreparedWriter {
+    fn write_unmarked(
         &self,
         model: &Model,
         out: &mut dyn std::io::Write,
@@ -575,6 +677,15 @@ impl ConvertOptions {
                 ));
             }
         }
+        let mark_target = solidcraft
+            .as_ref()
+            .and_then(|info| info.get("target"))
+            .map(|target| {
+                target
+                    .as_str()
+                    .map_or_else(|| target.to_string(), str::to_owned)
+            })
+            .unwrap_or_default();
         PreparedWriter {
             usual_stages,
             writer: options.output_writer(),
@@ -590,7 +701,23 @@ impl ConvertOptions {
                 && !self.no_verify
                 && self.to == OutputFormat::Solidcraft,
             memory_stop,
+            made: (self.to == OutputFormat::Solidcraft)
+                .then(|| (input.to_path_buf(), self.mark_options(), mark_target)),
         }
+    }
+
+    /// The options of this conversion that the mark records.
+    fn mark_options(&self) -> Value {
+        json!({
+            "preset": format!("{:?}", self.preset).to_lowercase(),
+            "import_only": self.import_only,
+            "no_sketches": self.no_sketches,
+            "no_joints": self.no_joints,
+            "verify": !self.no_verify,
+            "stand_up": self.stand_up,
+            "part_positions": format!("{:?}", self.effective_part_positions()).to_lowercase(),
+            "stored_placements": self.stored_placements,
+        })
     }
 
     fn preflight(&self, input: &Path, available: Option<u64>) -> PreparedWriter {
@@ -601,6 +728,59 @@ impl ConvertOptions {
         };
         self.prepare_writer(input, note)
     }
+}
+
+/// Sends a file a conversion replaces to the trash or recycle bin with the system's own tool
+/// (`gio trash`, NSFileManager on macOS, the Recycle Bin through PowerShell); if it fails,
+/// keeps the file beside the new one as `name.replaced-<time>.sc`. Set `DUTCHMAN_NO_TRASH` to
+/// always keep it beside. The file is never deleted.
+fn retire_to_trash(path: &Path) -> std::io::Result<()> {
+    if std::env::var_os("DUTCHMAN_NO_TRASH").is_none() && move_to_trash(path) && !path.exists() {
+        return Ok(());
+    }
+    dutchman_core::safe_output::keep_as_replaced(path)
+}
+
+/// Uses Foundation directly: no Apple Events or Finder Automation permission.
+#[cfg(target_os = "macos")]
+fn move_to_trash(path: &Path) -> bool {
+    use objc2_foundation::{NSFileManager, NSURL};
+    let Ok(path) = std::path::absolute(path) else {
+        return false;
+    };
+    let Some(url) = NSURL::from_file_path(path) else {
+        return false;
+    };
+    NSFileManager::defaultManager()
+        .trashItemAtURL_resultingItemURL_error(&url, None)
+        .is_ok()
+}
+
+/// Paths are passed as arguments or environment data, never interpolated into scripts.
+#[cfg(not(target_os = "macos"))]
+fn move_to_trash(path: &Path) -> bool {
+    use std::process::{Command, Stdio};
+    let mut command = if cfg!(windows) {
+        let mut command = Command::new("powershell");
+        command.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:DUTCHMAN_TRASH_PATH, 'OnlyErrorDialogs', 'SendToRecycleBin')",
+        ]);
+        command
+    } else {
+        let mut command = Command::new("gio");
+        command.args(["trash", "--"]).arg(path);
+        command
+    };
+    command
+        .env("DUTCHMAN_TRASH_PATH", path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// Where to write the design `output`: itself when `replace` is set or nothing is in its slot
@@ -642,7 +822,9 @@ pub fn convert_options_with_progress(
     search: &PartSearch,
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Value {
-    convert_options_with_observer(input, output, options, replace, search, on_progress, None)
+    telemetry::conversion(input, telemetry::entry(input, options), || {
+        convert_options_with_observer(input, output, options, replace, search, on_progress, None)
+    })
 }
 
 pub(crate) fn convert_options_with_observer(
@@ -697,6 +879,8 @@ fn convert_prepared(
     progress: &dutchman_core::Progress<'_>,
     writer: PreparedWriter,
 ) -> Value {
+    let source = link::snapshot(input, options);
+    dutchman_core::safe_output::set_retire(retire_to_trash);
     let converted = match options.part {
         Some(part) => dutchman_core::convert_part_with_progress(
             input, output, &writer, replace, search, part, progress,
@@ -716,6 +900,9 @@ fn convert_prepared(
         fields.insert("solidcraft".to_owned(), solidcraft);
     }
     json::conversion_choices(&mut report, input, options);
+    if !options.no_link_record {
+        link::write_for_report(input, output, options, source.as_ref(), &mut report);
+    }
     drawings::attach(input, options, &mut report);
     report
 }
@@ -758,6 +945,7 @@ pub fn convert(
     if dutchman_core::Format::from_path(input).is_some_and(dutchman_core::Format::is_drawing) {
         return drawings::convert_unread(input);
     }
+    dutchman_core::safe_output::set_retire(retire_to_trash);
     match dutchman_core::convert_traced(input, output, writer, replace, search, &mut |_| {}) {
         Ok(report) => convert_success(input, output, &report),
         Err(err) => json::error(json::CONVERT, json::input(input), &err),
@@ -773,6 +961,7 @@ pub fn convert_with_progress(
     search: &PartSearch,
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Value {
+    dutchman_core::safe_output::set_retire(retire_to_trash);
     let progress = dutchman_core::Progress::new(on_progress);
     if dutchman_core::Format::from_path(input).is_some_and(dutchman_core::Format::is_drawing) {
         return drawings::convert_unread(input);
@@ -798,6 +987,12 @@ pub fn convert_success(input: &Path, output: &Path, report: &Report) -> Value {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("FCStd"))
     {
         dutchman_freecad::run::DOCUMENT_FORMAT
+    } else if output
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("swb"))
+    {
+        dutchman_solidworks::FORMAT
     } else {
         dutchman_solidcraft::FORMAT
     };
@@ -1077,8 +1272,114 @@ mod option_tests {
         let fast = writer(choices::Preset::Fast);
         assert!(!fast.memory_stop && fast.without_history.is_none());
     }
+
+    #[test]
+    fn solidworks_output_stays_hidden_and_off_until_enabled() {
+        use clap::ValueEnum;
+        let hidden = OutputFormat::Solidworks.to_possible_value().unwrap();
+        assert!(hidden.is_hide_set());
+        assert_eq!(
+            OutputFormat::from_str("solidworks", true),
+            Ok(OutputFormat::Solidworks)
+        );
+        let model = Model {
+            ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+            fidelity: None,
+            name: "Synthetic".to_owned(),
+            source_file: None,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            merge_bodies: false,
+            assembly: None,
+        };
+        let writer = ConvertOptions {
+            to: OutputFormat::Solidworks,
+            ..Default::default()
+        }
+        .writer();
+        assert_eq!(writer.extension(), "swb");
+        let gate = "SolidWorks macro output is not supported yet";
+        let write = || {
+            let mut out = Vec::new();
+            writer.write(&model, &mut out, &mut Report::default())
+        };
+        let off = crate::features::with_solidworks_macro(false, write).unwrap_err();
+        assert!(off.to_string().contains(gate), "{off}");
+        // Enabled, the writer itself runs: the cube has no history for it to rebuild.
+        let on = crate::features::with_solidworks_macro(true, write).unwrap_err();
+        assert!(!on.to_string().contains(gate), "{on}");
+        assert!(on.to_string().contains("SolidWorks"), "{on}");
+        let report = convert_success(
+            Path::new("in.f3d"),
+            Path::new("out.swb"),
+            &Report::default(),
+        );
+        assert_eq!(report["output"]["format"], dutchman_solidworks::FORMAT);
+    }
 }
 
 #[cfg(test)]
 #[path = "../tests/support/net.rs"]
 mod test_support;
+
+pub mod from_solidcraft;
+
+/// Locate the macOS desktop executable in its bundle or standard install folders.
+pub fn macos_desktop(
+    exe: &std::path::Path,
+    home: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    let bundled = exe
+        .ancestors()
+        .find(|path| path.extension().is_some_and(|ext| ext == "app"))
+        .map(|app| app.join("Contents/MacOS/Dutchman"));
+    let user =
+        home.map(|home| home.join("Applications/Dutchman Convert.app/Contents/MacOS/Dutchman"));
+    [
+        bundled,
+        user,
+        Some(std::path::PathBuf::from(
+            "/Applications/Dutchman Convert.app/Contents/MacOS/Dutchman",
+        )),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|path| path.is_file())
+}
+
+#[cfg(test)]
+mod macos_desktop_tests {
+    #[test]
+    fn finds_user_install_and_prefers_running_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir
+            .path()
+            .join("Applications/Dutchman Convert.app/Contents/MacOS/Dutchman");
+        std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+        std::fs::write(&user, b"synthetic").unwrap();
+        assert_eq!(
+            super::macos_desktop(&dir.path().join("bin/dutchman"), Some(dir.path())),
+            Some(user)
+        );
+        let bundle = dir.path().join("Elsewhere.app/Contents");
+        std::fs::create_dir_all(bundle.join("MacOS")).unwrap();
+        let app = bundle.join("MacOS/Dutchman");
+        std::fs::write(&app, b"synthetic").unwrap();
+        assert_eq!(
+            super::macos_desktop(&bundle.join("Helpers/dutchman"), Some(dir.path())),
+            Some(app)
+        );
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_retirement_tests {
+    #[test]
+    fn missing_file_falls_back_without_creating_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing ' \" design.sc");
+        assert!(!super::move_to_trash(&path));
+        assert!(super::retire_to_trash(&path).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+}

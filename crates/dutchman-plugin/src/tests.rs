@@ -77,9 +77,26 @@ fn member_lookup_stays_relative_and_handles_stored_windows_names() {
             == Path::new("parts/Pin.ipt")),
         Some(std::path::PathBuf::from("parts/Pin.ipt"))
     );
+    // SolidCraft refuses any hidden name in a folder read, and a refusal ends the import, so
+    // a stored path that goes through one (a synced drive's `.shortcut-targets-by-id`) is never
+    // asked for: the shorter tails are, and the part beside the assembly is found.
+    let asked = std::cell::RefCell::new(Vec::new());
+    let found = resolve(
+        r"C:\Drive\.shortcut-targets-by-id\abc\Parts\Swerve\Gear.iam",
+        Path::new(""),
+        &|p| {
+            asked.borrow_mut().push(p.to_path_buf());
+            p == Path::new("Gear.iam")
+        },
+    );
+    assert_eq!(found, Some(std::path::PathBuf::from("Gear.iam")));
+    assert!(asked
+        .borrow()
+        .iter()
+        .all(|p| !p.to_string_lossy().contains("shortcut")));
     assert_eq!(
         resolve(".part.ipt", Path::new(""), &|p| p == Path::new(".part.ipt")),
-        Some(std::path::PathBuf::from(".part.ipt"))
+        None
     );
     for name in ["../secret", "/etc/passwd", ".", "..", "C:secret"] {
         let found = resolve(name, Path::new(""), &|p| p == Path::new(name));
@@ -309,7 +326,7 @@ fn manifest_tells_people_where_to_open_files() {
     let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
     assert_eq!(
         manifest["description"],
-        "Open Fusion, Inventor, SolidWorks or FreeCAD files with File > Open."
+        "Open Fusion, Inventor, SolidWorks or FreeCAD files, or downloaded Onshape bundles, with File > Open. Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case."
     );
 }
 
@@ -428,4 +445,336 @@ fn a_failure_carries_the_full_convert_report_with_its_reason_codes() {
     // A very long reason never makes the report unbounded.
     let long = Error::Decode("x ".repeat(50_000));
     assert!(crate::notice::failure_in("a.ipt", &long).len() < 6_000);
+}
+
+fn manifest() -> Value {
+    serde_json::from_str(include_str!("../plugin.json")).unwrap()
+}
+
+const PLATE: &[u8] =
+    include_bytes!("../../dutchman-core/tests/fixtures/onshape-plate-fillet.onshape-bundle");
+const CUSTOM: &[u8] =
+    include_bytes!("../../dutchman-core/tests/fixtures/onshape-unsupported.onshape-bundle");
+
+fn convert_bundle(name: &str, bytes: &'static [u8]) -> (Vec<u8>, Value) {
+    let (design, report) = convert(
+        name,
+        Options::default(),
+        &|_, _| Ok(bytes.into()),
+        &|_, _| None,
+        None,
+    )
+    .unwrap();
+    (design, serde_json::from_str(&report).unwrap())
+}
+
+#[test]
+fn downloaded_onshape_bundles_open_offline_with_the_reader_losses() {
+    for (name, bytes) in [
+        ("plate.onshape-bundle", PLATE),
+        ("custom.onshape-bundle", CUSTOM),
+    ] {
+        let (design, report) = convert_bundle(name, bytes);
+        let document = document(&design);
+        assert!(
+            !document["features"].as_array().unwrap().is_empty(),
+            "{name}"
+        );
+        // Every loss the Onshape reader reports reaches the plugin's report, as with
+        // `dutchman convert`.
+        let mut read = dutchman_core::Report::default();
+        dutchman_core::read_bytes(
+            dutchman_core::Format::OnshapeBundle,
+            Path::new(name),
+            bytes,
+            &mut read,
+        )
+        .unwrap();
+        let reasons: Vec<&str> = report["details"]["losses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|loss| loss["reason"].as_str())
+            .collect();
+        for loss in read.losses() {
+            assert!(
+                reasons.iter().any(|reason| reason.contains(&loss.detail)),
+                "{name}: {} missing from {report:#}",
+                loss.detail
+            );
+        }
+    }
+    let (_, report) = convert_bundle("custom.onshape-bundle", CUSTOM);
+    assert!(
+        report.to_string().contains("onshape/history.not-supported"),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_file_that_is_not_an_onshape_bundle_gets_a_plain_refusal() {
+    let error = convert(
+        "plate.onshape-bundle",
+        Options::default(),
+        &|_, _| Ok(CUBE.into()),
+        &|_, _| None,
+        None,
+    )
+    .unwrap_err();
+    let text = crate::notice::failure_in("plate.onshape-bundle", &error);
+    let lower = text.to_lowercase();
+    assert!(
+        !lower.contains("corrupt") && !lower.contains("invalid"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_manifest_asks_for_no_network_access() {
+    let manifest = manifest();
+    let permissions: Vec<_> = manifest["runtime"]["permissions"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(permissions, ["input_folder"]);
+    assert!(!manifest.to_string().to_lowercase().contains("network"));
+}
+
+#[test]
+fn manifest_registers_one_importer_for_every_format_dutchman_reads() {
+    let manifest = manifest();
+    let entries = manifest["runtime"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    let entry = &entries[0];
+    assert_eq!(
+        (entry["name"].as_str(), entry["kind"].as_str()),
+        (Some("convert"), Some("importer"))
+    );
+    let extensions: Vec<_> = entry["extensions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        extensions,
+        [
+            "f3d",
+            "f3z",
+            "ipt",
+            "iam",
+            "sldprt",
+            "sldasm",
+            "fcstd",
+            "onshapebundle"
+        ]
+    );
+    // Each registered extension is a file the plugin converts, and the other way round.
+    for extension in &extensions {
+        let name = format!("design.{extension}");
+        let format = dutchman_core::Format::from_path(Path::new(&name)).unwrap();
+        assert!(
+            !matches!(format, dutchman_core::Format::Step),
+            "{extension}: not a native CAD format"
+        );
+    }
+    // The manifest has an input form for exactly the plugin's options and nothing else.
+    let mut properties: Vec<_> = entry["input_schema"]["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    properties.sort();
+    assert_eq!(
+        properties,
+        [
+            "editable_history",
+            "include_hidden_bodies",
+            "parts_folder",
+            "up_axis"
+        ]
+    );
+}
+
+#[test]
+fn manifest_asks_for_the_file_first_and_a_read_only_parts_folder() {
+    let manifest = manifest();
+    let entry = &manifest["runtime"]["entries"][0];
+    assert_eq!(entry["file_first"], true);
+    let folder = &entry["input_schema"]["properties"][crate::PARTS_FOLDER];
+    assert_eq!(folder["type"], "string");
+    assert_eq!(folder["format"], "directory");
+    // Read only, and never a default: SolidCraft counts only a folder the person picks.
+    assert_eq!(folder["x-solidcraft-grant"], "read");
+    assert!(folder.get("default").is_none());
+    // The install grant for assemblies whose parts sit beside them stays.
+    assert_eq!(manifest["runtime"]["permissions"]["input_folder"], true);
+    assert!(manifest["runtime"]["permissions"].get("files").is_none());
+}
+
+#[test]
+fn manifest_names_the_oldest_solidcraft_that_serves_what_it_uses() {
+    let manifest = manifest();
+    let minimum = manifest["min_host_version"].as_str().unwrap();
+    // A strict semantic version with a patch number, as SolidCraft requires.
+    let parts: Vec<_> = minimum.split('.').collect();
+    assert_eq!(parts.len(), 3, "{minimum}");
+    assert!(parts.iter().all(|p| p.parse::<u32>().is_ok()), "{minimum}");
+    // Importer support (#20425) first shipped in SolidCraft 0.50.0; 0.49.1 lacks it.
+    let numbers: Vec<u32> = parts.iter().map(|p| p.parse().unwrap()).collect();
+    // The static `craft:host/limits` import (capability `host@0.1`) first shipped in 0.52.0.
+    assert!(numbers >= vec![0, 52, 0], "{minimum}");
+    let capabilities: Vec<_> = manifest["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.as_str().unwrap())
+        .collect();
+    // Everything the component imports or exports is required: a static import cannot be optional.
+    assert_eq!(
+        capabilities,
+        [
+            "dialog@0.1",
+            "evaluate@0.2",
+            "folders@0.1",
+            "formats@0.2",
+            "host@0.1",
+            "user-storage@0.1"
+        ]
+    );
+    assert!(manifest.get("optional_capabilities").is_none());
+}
+
+#[test]
+fn only_the_three_dialog_options_are_saved_and_offered() {
+    use crate::settings::{encode, field_defaults};
+    let options = Options {
+        editable_history: false,
+        up_axis: crate::UpAxis::StandUp,
+        include_hidden_bodies: true,
+        parts_folder: Some("/a/folder/that/is/not/saved".into()),
+    };
+    let saved = encode(&options);
+    assert_eq!(
+        serde_json::from_str::<Value>(&saved).unwrap(),
+        serde_json::json!({"editable_history":false,"up_axis":"stand_up","include_hidden_bodies":true})
+    );
+    // What is saved comes back as the form's defaults, and the manifest offers every one.
+    let offered: Value = serde_json::from_str(&field_defaults(Some(&saved))).unwrap();
+    let schema = &manifest()["runtime"]["entries"][0]["input_schema"]["properties"];
+    for (field, default) in [
+        ("editable_history", serde_json::json!(false)),
+        ("up_axis", serde_json::json!("stand_up")),
+        ("include_hidden_bodies", serde_json::json!(true)),
+    ] {
+        assert_eq!(offered["fields"][field]["default"], default);
+        assert!(schema.get(field).is_some());
+    }
+    assert!(offered["fields"].get(crate::PARTS_FOLDER).is_none());
+    assert!(
+        serde_json::from_str::<Options>(&saved).is_ok(),
+        "stored options are valid options"
+    );
+    // The automatic axis, the default, is saved and offered like the others.
+    let automatic = encode(&Options::default());
+    assert_eq!(
+        serde_json::from_str::<Value>(&field_defaults(Some(&automatic))).unwrap()["fields"]
+            ["up_axis"]["default"],
+        "auto"
+    );
+    // Nothing, damage or unknown values change nothing; one valid value still applies.
+    for stored in [
+        None,
+        Some("not json"),
+        Some("[]"),
+        Some("{}"),
+        Some(r#"{"up_axis":"left"}"#),
+    ] {
+        assert_eq!(field_defaults(stored), r#"{"fields":{}}"#, "{stored:?}");
+    }
+    assert_eq!(
+        field_defaults(Some(
+            r#"{"editable_history":"yes","include_hidden_bodies":false}"#
+        )),
+        r#"{"fields":{"include_hidden_bodies":{"default":false}}}"#
+    );
+}
+
+#[test]
+fn picked_folder_refusal_names_its_own_grant_and_not_the_install_grant() {
+    let text = crate::notice::parts_folder_access("rig.sldasm", "no approved directory");
+    for needle in [
+        "parts folder for rig.sldasm",
+        "\"Folder with the parts\"",
+        "not granted",
+        "never writes",
+        "no approved directory",
+    ] {
+        assert!(text.contains(needle), "{needle}: {text}");
+    }
+    assert!(!text.contains("input folder"), "{text}");
+    // The field's title in the message is the title in the manifest.
+    assert_eq!(
+        manifest()["runtime"]["entries"][0]["input_schema"]["properties"][crate::PARTS_FOLDER]
+            ["title"],
+        "Folder with the parts"
+    );
+}
+
+/// `std::time::Instant::now()` panics on wasm32-unknown-unknown, where the plugin runs. History
+/// inference and the host check read it and the guest hit `unreachable` on a large Fusion design
+/// (#1243).
+/// Code on the plugin's path takes its clock from `dutchman_core::time`; the few uses left are
+/// command-line-only (the SolidCraft CLI runner, version probing, and a test).
+#[test]
+fn the_plugin_path_never_reads_the_std_clock() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let native_only = [
+        "dutchman-core/src/time.rs",
+        "dutchman-core/src/package.rs",
+        // Runs a board module as a process, which the plugin cannot start.
+        "dutchman-core/src/module.rs",
+        // Compiled out on wasm.
+        "dutchman-solidcraft/src/drawing.rs",
+        "dutchman-solidcraft/src/compare.rs",
+        "dutchman-solidcraft/src/version_cache.rs",
+    ];
+    let mut found = Vec::new();
+    let mut folders = vec![
+        root.join("dutchman-core/src"),
+        root.join("dutchman-solidcraft/src"),
+    ];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let relative = path
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if !relative.ends_with(".rs") || native_only.contains(&relative.as_str()) {
+                continue;
+            }
+            for (number, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("");
+                // The CLI runner stages a file and starts a process: it never runs in the guest.
+                let cli = relative == "dutchman-solidcraft/src/evaluator.rs"
+                    && code.contains("let deadline = std::time::Instant::now() + timeout;");
+                if code.contains("std::time::") && code.contains("Instant") && !cli {
+                    found.push(format!("{relative}:{}", number + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "use dutchman_core::time::Instant, which never panics on wasm32: {found:?}"
+    );
 }

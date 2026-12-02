@@ -795,6 +795,7 @@ mod tests {
             source_file: None,
             assembly: None,
             source_step: None,
+            configuration_geometry: Default::default(),
             merge_bodies: false,
         }
     }
@@ -1100,6 +1101,7 @@ mod tests {
                 source_file: None,
                 assembly: None,
                 source_step: None,
+                configuration_geometry: Default::default(),
                 merge_bodies: false,
             },
             &mut current,
@@ -1120,6 +1122,7 @@ mod tests {
                 source_file: None,
                 assembly: None,
                 source_step: None,
+                configuration_geometry: Default::default(),
                 merge_bodies: false,
             },
             &mut stored,

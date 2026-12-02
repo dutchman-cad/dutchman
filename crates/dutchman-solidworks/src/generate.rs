@@ -1,0 +1,546 @@
+//! Turns mapped history rows into a SolidWorks VBA macro. Names and sizes are data: names only
+//! ever appear inside VBA string literals, sizes only as plain decimal numbers.
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
+
+use serde_json::Value;
+
+/// More rows than this are refused before any macro text is built.
+const MAX_ROWS: usize = 100_000;
+/// Sketch entities written per VBA procedure, well under VBA's procedure size limit.
+const ENTITIES_PER_SUB: usize = 200;
+/// The largest size written, in millimeters (1000 km).
+const MAX_SIZE_MM: f64 = 1e9;
+/// How deep parameter names may refer to other parameters.
+const MAX_PARAMETER_DEPTH: usize = 32;
+
+/// Code every macro shares, after the module declarations: setup, the Front plane lookup and
+/// the sketch helpers.
+const PRELUDE: &str = r#"
+Private Sub Fail(ByVal What As String)
+    MsgBox "Dutchman's rebuild stopped: " & What & ". The features before it are kept.", vbExclamation
+    End
+End Sub
+
+Private Sub StartPart()
+    Set swApp = Application.SldWorks
+    Set Part = swApp.NewPart
+    If Part Is Nothing Then Fail "SolidWorks did not open a new part; set a default part template in the system options"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.DisplayWhenAdded = False
+End Sub
+
+Private Sub FinishPart()
+    Part.SketchManager.AddToDB = False
+    Part.SketchManager.DisplayWhenAdded = True
+    Part.ClearSelection2 True
+    Part.ViewZoomtofit2
+End Sub
+
+' The part template's first reference plane, which is its Front plane (normal +Z).
+Private Function FrontPlane() As Object
+    Dim Feat As Object
+    Set Feat = Part.FirstFeature
+    Do While Not Feat Is Nothing
+        If Feat.GetTypeName2 = "RefPlane" Then
+            Set FrontPlane = Feat
+            Exit Function
+        End If
+        Set Feat = Feat.GetNextFeature
+    Loop
+    Fail "the new part has no reference plane to sketch on"
+End Function
+
+Private Sub OpenSketch()
+    Part.ClearSelection2 True
+    If Not FrontPlane().Select2(False, 0) Then Fail "the Front plane could not be selected"
+    Part.SketchManager.InsertSketch True
+End Sub
+
+Private Function CloseSketch(ByVal Title As String) As Object
+    Part.SketchManager.InsertSketch True
+    Dim Feat As Object
+    Set Feat = Part.FeatureByPositionReverse(0)
+    If Feat Is Nothing Then Fail "sketch " & Title & " was not created"
+    Feat.Name = Title
+    Set CloseSketch = Feat
+End Function
+
+Private Sub Placed(ByVal Seg As Object, ByVal Construction As Boolean)
+    If Seg Is Nothing Then Fail "a sketch curve could not be drawn"
+    If Construction Then Seg.ConstructionGeometry = True
+End Sub
+
+Private Sub AddLine(ByVal X1 As Double, ByVal Y1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Construction As Boolean)
+    Placed Part.SketchManager.CreateLine(X1, Y1, 0, X2, Y2, 0), Construction
+End Sub
+
+Private Sub AddCircle(ByVal XC As Double, ByVal YC As Double, ByVal R As Double, ByVal Construction As Boolean)
+    Placed Part.SketchManager.CreateCircleByRadius(XC, YC, 0, R), Construction
+End Sub
+
+' A counterclockwise arc from the first point to the second around the center.
+Private Sub AddArc(ByVal XC As Double, ByVal YC As Double, ByVal X1 As Double, ByVal Y1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Construction As Boolean)
+    Placed Part.SketchManager.CreateArc(XC, YC, 0, X1, Y1, 0, X2, Y2, 0, 1), Construction
+End Sub
+
+' A blind extrusion of every closed region of the sketch.
+Private Function Extrude(ByVal Sketch As Object, ByVal Title As String, ByVal Depth As Double, ByVal Reverse As Boolean, ByVal Merge As Boolean) As Object
+    Part.ClearSelection2 True
+    If Not Sketch.Select2(False, 0) Then Fail "the sketch for " & Title & " could not be selected"
+    Dim Feat As Object
+    Set Feat = Part.FeatureManager.FeatureExtrusion2(True, False, Reverse, 0, 0, Depth, 0, False, False, False, False, 0, 0, False, False, False, False, Merge, True, True, 0, 0, False)
+    If Feat Is Nothing Then Fail "extrusion " & Title & " could not be created"
+    Feat.Name = Title
+    Set Extrude = Feat
+End Function
+"#;
+
+/// The macro for a part's mapped rows, or why they cannot be written yet. Also returns notes for
+/// the report: what the macro writes differently from the source.
+pub(crate) fn macro_text(
+    rows: &[Value],
+    parameters: &BTreeMap<String, String>,
+) -> Result<(String, Vec<(String, String)>), String> {
+    if rows.len() > MAX_ROWS {
+        return Err(format!(
+            "{} history rows are more than the {MAX_ROWS} SolidWorks output supports yet",
+            rows.len()
+        ));
+    }
+    let mut names = BTreeSet::new();
+    let mut made = HashMap::new();
+    let mut procedures = Vec::new();
+    let mut notes = Vec::new();
+    let mut solid = false;
+    for row in rows {
+        let name = text(row, "name").unwrap_or("unnamed");
+        if row.get("suppressed").and_then(Value::as_bool) == Some(true) {
+            notes.push((
+                name.to_owned(),
+                "left out of the SolidWorks macro because it is suppressed".to_owned(),
+            ));
+            continue;
+        }
+        if !names.insert(name) {
+            return Err(format!(
+                "feature {name:?}: duplicate feature names are not supported yet in SolidWorks output"
+            ));
+        }
+        let slot = procedures.len();
+        let id = row.get("id").cloned().unwrap_or(Value::Null);
+        let kind = text(row, "type").unwrap_or("unknown");
+        let body = match kind {
+            "sketch" => sketch(row, name, slot, &mut notes),
+            "extrude" => extrude(row, name, slot, &made, parameters, &mut solid),
+            other => Err(format!(
+                "{other} features are not supported yet in SolidWorks output"
+            )),
+        }
+        .map_err(|reason| format!("feature {name:?}: {reason}"))?;
+        if kind == "sketch" {
+            made.insert(id.to_string(), slot);
+        }
+        procedures.push(body);
+    }
+    if procedures.is_empty() {
+        return Err("the part has no history to rebuild in SolidWorks".to_owned());
+    }
+    let mut out = String::new();
+    out.push_str("' Dutchman SolidWorks rebuild macro. Run it from Tools > Macro > Run.\n");
+    let _ = writeln!(
+        out,
+        "' It opens a new part and rebuilds {} features from the converted design's history.",
+        procedures.len()
+    );
+    // VBA takes module declarations only before the first procedure.
+    out.push_str("Option Explicit\n\nDim swApp As Object\nDim Part As Object\n");
+    let _ = writeln!(
+        out,
+        "Dim Made(0 To {}) As Object",
+        procedures.len().saturating_sub(1)
+    );
+    out.push_str(PRELUDE);
+    out.push_str("\nSub main()\n    StartPart\n");
+    for index in 0..procedures.len() {
+        let _ = writeln!(out, "    Feature{}", index + 1);
+    }
+    out.push_str("    FinishPart\nEnd Sub\n");
+    for (index, body) in procedures.iter().enumerate() {
+        let number = index + 1;
+        let _ = write!(
+            out,
+            "\nPrivate Sub Feature{number}()\n    Dim Title As String\n"
+        );
+        for line in &body.head {
+            out.push_str(line);
+        }
+        for chunk in 1..=body.helpers.len() {
+            let _ = writeln!(out, "    Feature{number}Part{chunk}");
+        }
+        for line in &body.tail {
+            out.push_str(line);
+        }
+        out.push_str("End Sub\n");
+        for (chunk, lines) in body.helpers.iter().enumerate() {
+            let _ = write!(out, "\nPrivate Sub Feature{number}Part{}()\n", chunk + 1);
+            out.push_str(lines);
+            out.push_str("End Sub\n");
+        }
+    }
+    Ok((out, notes))
+}
+
+/// One feature's procedure: its first lines, helper procedures it calls in order (for long
+/// sketches), then its last lines.
+struct Procedure {
+    head: Vec<String>,
+    helpers: Vec<String>,
+    tail: Vec<String>,
+}
+
+fn text<'a>(row: &'a Value, key: &str) -> Option<&'a str> {
+    row.get(key).and_then(Value::as_str)
+}
+
+fn sketch(
+    row: &Value,
+    name: &str,
+    slot: usize,
+    notes: &mut Vec<(String, String)>,
+) -> Result<Procedure, String> {
+    on_front_plane(row.get("plane"))?;
+    let geometry = row.get("sketch").ok_or("the sketch has no geometry")?;
+    let points: Vec<(f64, f64)> = geometry
+        .get("points")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(|point| {
+            let pos = point.get("pos").and_then(Value::as_array);
+            let coordinate =
+                |index: usize| pos.and_then(|pos| pos.get(index)).and_then(Value::as_f64);
+            match (coordinate(0), coordinate(1)) {
+                (Some(u), Some(v)) => Ok((u, v)),
+                _ => Err("a sketch point has no position".to_owned()),
+            }
+        })
+        .collect::<Result<_, _>>()?;
+    let point = |curve: &Value, key: &str| -> Result<(String, String), String> {
+        let (u, v) = curve
+            .get(key)
+            .and_then(Value::as_u64)
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| points.get(index))
+            .ok_or("a sketch curve refers to a point the sketch does not have")?;
+        Ok((meters(*u)?, meters(*v)?))
+    };
+    let mut lines = Vec::new();
+    for curve in geometry
+        .get("curves")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    {
+        let construction = if curve.get("construction").and_then(Value::as_bool) == Some(true) {
+            "True"
+        } else {
+            "False"
+        };
+        let line = match text(curve, "type").unwrap_or("unknown") {
+            "line" => {
+                let ((x1, y1), (x2, y2)) = (point(curve, "a")?, point(curve, "b")?);
+                format!("    AddLine {x1}, {y1}, {x2}, {y2}, {construction}\n")
+            }
+            "circle" => {
+                let (xc, yc) = point(curve, "c")?;
+                let radius = curve
+                    .get("r")
+                    .and_then(Value::as_f64)
+                    .ok_or("a sketch circle has no radius")?;
+                format!(
+                    "    AddCircle {xc}, {yc}, {}, {construction}\n",
+                    meters(radius)?
+                )
+            }
+            "arc" => {
+                let (center, start, end) =
+                    (point(curve, "c")?, point(curve, "a")?, point(curve, "b")?);
+                if start == end {
+                    // A closed arc is the whole circle through its start point.
+                    let radius = radius_mm(curve, &points)?;
+                    format!(
+                        "    AddCircle {}, {}, {}, {construction}\n",
+                        center.0,
+                        center.1,
+                        meters(radius)?
+                    )
+                } else {
+                    format!(
+                        "    AddArc {}, {}, {}, {}, {}, {}, {construction}\n",
+                        center.0, center.1, start.0, start.1, end.0, end.1
+                    )
+                }
+            }
+            other => {
+                return Err(format!(
+                    "{other} sketch curves are not supported yet in SolidWorks output"
+                ));
+            }
+        };
+        lines.push(line);
+    }
+    if geometry
+        .get("constraints")
+        .and_then(Value::as_array)
+        .is_some_and(|constraints| !constraints.is_empty())
+    {
+        notes.push((
+            name.to_owned(),
+            "the SolidWorks macro draws this sketch without its constraints or dimensions"
+                .to_owned(),
+        ));
+    }
+    let mut head = vec!["    OpenSketch\n".to_owned()];
+    let mut helpers = Vec::new();
+    if lines.len() <= ENTITIES_PER_SUB {
+        head.extend(lines);
+    } else {
+        helpers.extend(lines.chunks(ENTITIES_PER_SUB).map(<[String]>::concat));
+    }
+    let tail = vec![
+        string_variable("Title", name),
+        format!("    Set Made({slot}) = CloseSketch(Title)\n"),
+    ];
+    Ok(Procedure {
+        head,
+        helpers,
+        tail,
+    })
+}
+
+fn radius_mm(curve: &Value, points: &[(f64, f64)]) -> Result<f64, String> {
+    let at = |key: &str| {
+        curve
+            .get(key)
+            .and_then(Value::as_u64)
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| points.get(index))
+            .copied()
+            .ok_or("a sketch curve refers to a point the sketch does not have")
+    };
+    let (center, start) = (at("c")?, at("a")?);
+    Ok((start.0 - center.0).hypot(start.1 - center.1))
+}
+
+/// Slice one rebuilds sketches on the XY plane only, which is the template's Front plane.
+fn on_front_plane(plane: Option<&Value>) -> Result<(), String> {
+    let unsupported = || "sketches off the XY plane are not supported yet in SolidWorks output";
+    let plane = plane.ok_or_else(unsupported)?;
+    if text(plane, "type") == Some("origin") {
+        return if text(plane, "name") == Some("XY") {
+            Ok(())
+        } else {
+            Err(unsupported().to_owned())
+        };
+    }
+    let frame = plane.get("plane").ok_or_else(unsupported)?;
+    let is = |key: &str, expected: [f64; 3]| {
+        frame
+            .get(key)
+            .and_then(Value::as_array)
+            .filter(|values| values.len() == 3)
+            .is_some_and(|values| {
+                values.iter().zip(expected).all(|(value, expected)| {
+                    value.as_f64().is_some_and(|v| (v - expected).abs() < 1e-12)
+                })
+            })
+    };
+    if is("origin", [0.0; 3]) && is("x_dir", [1.0, 0.0, 0.0]) && is("y_dir", [0.0, 1.0, 0.0]) {
+        Ok(())
+    } else {
+        Err(unsupported().to_owned())
+    }
+}
+
+fn extrude(
+    row: &Value,
+    name: &str,
+    slot: usize,
+    made: &HashMap<String, usize>,
+    parameters: &BTreeMap<String, String>,
+    solid: &mut bool,
+) -> Result<Procedure, String> {
+    let unsupported = |what: &str| format!("{what} are not supported yet in SolidWorks output");
+    let sketch = row
+        .get("sketch")
+        .map(Value::to_string)
+        .and_then(|id| made.get(&id))
+        .ok_or("the extrusion's sketch is not in the rebuilt history")?;
+    match row.get("profiles") {
+        None => {}
+        Some(profiles) if text(profiles, "type") == Some("all") => {}
+        Some(_) => return Err(unsupported("extrusions of selected sketch regions")),
+    }
+    let merge = match text(row, "operation").unwrap_or("unknown") {
+        "join" => "True",
+        "new_body" if !*solid => "False",
+        "new_body" => return Err(unsupported("extrusions that start a second body")),
+        "cut" => return Err(unsupported("cut extrusions")),
+        "intersect" => return Err(unsupported("intersecting extrusions")),
+        other => return Err(unsupported(&format!("{other} extrusions"))),
+    };
+    let extent = row
+        .get("extent")
+        .and_then(Value::as_object)
+        .ok_or("the extrusion has no extent")?;
+    if let Some(key) = extent
+        .keys()
+        .find(|key| !matches!(key.as_str(), "direction" | "distance"))
+    {
+        let what = match key.as_str() {
+            "distance2" => "two-sided extrusions",
+            "through_all" => "through-all extrusions",
+            "taper" => "tapered extrusions",
+            "start_offset" | "from" => "extrusions that start off the sketch plane",
+            "to" | "to_offset" => "extrusions up to a face or plane",
+            _ => "these extrusion extents",
+        };
+        return Err(unsupported(what));
+    }
+    let reverse = match extent.get("direction").and_then(Value::as_str) {
+        None | Some("positive") => "False",
+        Some("negative") => "True",
+        Some("symmetric") => return Err(unsupported("symmetric extrusions")),
+        Some(other) => return Err(unsupported(&format!("{other} extrusion directions"))),
+    };
+    let distance = extent
+        .get("distance")
+        .and_then(Value::as_str)
+        .ok_or("the extrusion has no distance")?;
+    let depth = quantity(distance, parameters, 0)?;
+    if depth <= 0.0 {
+        return Err(unsupported("extrusions without a positive depth"));
+    }
+    *solid = true;
+    Ok(Procedure {
+        head: Vec::new(),
+        helpers: Vec::new(),
+        tail: vec![
+            string_variable("Title", name),
+            format!(
+                "    Set Made({slot}) = Extrude(Made({sketch}), Title, {}, {reverse}, {merge})\n",
+                meters(depth)?
+            ),
+        ],
+    })
+}
+
+/// A size the mapper wrote, in millimeters. Mirrors the FreeCAD macro's reading: a leading minus
+/// negates, a parameter name is its solved value, and one `/` divides.
+pub(crate) fn quantity(
+    value: &str,
+    parameters: &BTreeMap<String, String>,
+    depth: usize,
+) -> Result<f64, String> {
+    if depth > MAX_PARAMETER_DEPTH {
+        return Err("parameters that refer to each other this deeply are not supported yet in SolidWorks output".to_owned());
+    }
+    let text = value.trim().trim_matches(|c| c == '(' || c == ')').trim();
+    let (sign, name) = match text.strip_prefix('-') {
+        Some(rest) => (-1.0, rest.trim()),
+        None => (1.0, text),
+    };
+    let name = name.trim_matches(|c| c == '(' || c == ')').trim();
+    if let Some(solved) = parameters.get(name) {
+        return Ok(sign * quantity(solved, parameters, depth + 1)?);
+    }
+    if let Some((first, second)) = value.split_once('/') {
+        let divisor = quantity(second, parameters, depth + 1)?;
+        if divisor == 0.0 {
+            return Err(format!("the size {value:?} divides by zero"));
+        }
+        return Ok(quantity(first, parameters, depth + 1)? / divisor);
+    }
+    let split = name
+        .find(|c: char| c.is_ascii_alphabetic())
+        .unwrap_or(name.len());
+    let (number, unit) = name.split_at(split);
+    let number: f64 = number
+        .trim()
+        .parse()
+        .map_err(|_| format!("the size {value:?} is not supported yet in SolidWorks output"))?;
+    let scale = match unit.trim() {
+        "" | "mm" => 1.0,
+        "cm" => 10.0,
+        "m" => 1000.0,
+        "in" => 25.4,
+        _ => {
+            return Err(format!(
+                "the size {value:?} is not supported yet in SolidWorks output"
+            ));
+        }
+    };
+    let mm = sign * number * scale;
+    if mm.is_finite() {
+        Ok(mm)
+    } else {
+        Err(format!(
+            "the size {value:?} is not supported yet in SolidWorks output"
+        ))
+    }
+}
+
+/// Millimeters as a VBA literal in meters, the unit SolidWorks' API takes.
+pub(crate) fn meters(mm: f64) -> Result<String, String> {
+    if !mm.is_finite() || mm.abs() > MAX_SIZE_MM {
+        return Err("sizes beyond 1000 km are not supported yet in SolidWorks output".to_owned());
+    }
+    let text = format!("{:.12}", mm / 1000.0);
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    Ok(match text {
+        "-0" | "" => "0".to_owned(),
+        text => text.to_owned(),
+    })
+}
+
+/// VBA statements that set `variable` to `value`, in short pieces so no line nears VBA's
+/// line length limit however long or unusual the name.
+pub(crate) fn string_variable(variable: &str, value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    let mut out = String::new();
+    if chars.is_empty() {
+        let _ = writeln!(out, "    {variable} = \"\"");
+    }
+    for (index, chunk) in chars.chunks(32).enumerate() {
+        if index == 0 {
+            let _ = write!(out, "    {variable} = ");
+        } else {
+            let _ = write!(out, "    {variable} = {variable} & ");
+        }
+        out.push_str(&quoted(chunk));
+        out.push('\n');
+    }
+    out
+}
+
+/// A VBA string expression for `chars`. Printable ASCII stays literal (quotes doubled); anything
+/// else is spelled with `ChrW`, so no character can end the string or the line.
+fn quoted(chars: &[char]) -> String {
+    let mut out = String::from("\"");
+    for &c in chars {
+        match c {
+            '"' => out.push_str("\"\""),
+            ' '..='~' => out.push(c),
+            other => {
+                let mut units = [0u16; 2];
+                for unit in other.encode_utf16(&mut units) {
+                    let _ = write!(out, "\" & ChrW({unit}) & \"");
+                }
+            }
+        }
+    }
+    out.push('"');
+    out
+}

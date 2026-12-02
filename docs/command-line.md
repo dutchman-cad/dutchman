@@ -88,9 +88,14 @@ Targets before SolidCraft 0.25.1 get `.solidcraft` by default.
 `--to dxf` writes one `part-PageName.dxf` per TechDraw page; see
 [TechDraw drawing output](freecad.md#techdraw-to-dxf). If a model default exists, Dutchman
 writes the next free name (`part (2).sc`) and leaves it as it is. A default
-that is the input itself is always refused. An existing file is never replaced unless you pass
-`--replace` (`--force` means the same). A name that differs from an existing one only in capitals or in how an accented letter is stored counts as that file, because macOS and Windows keep one file for both; the old `--no-clobber` is accepted and does nothing,
-and `--force` conflicts with it. The report names the file actually written. Built-in commands win
+that is the input itself is always refused. An existing file is replaced only when Dutchman made
+it from the same input and nothing has changed since (the `dutchman.json` entry inside the
+design); anything else is kept and the
+new design is numbered, with a line saying why. `--replace` (`--force` means the same) replaces any
+existing file without asking, sending it to the trash (or keeping it beside the new one as
+`name.replaced-<time>.sc`); `DUTCHMAN_NO_TRASH=1` always keeps it beside. The old `--no-clobber` is
+accepted and does nothing, and `--force` conflicts with it. The report names the file actually
+written. Built-in commands win
 over files with the same name; use `dutchman convert pilot` for a file named `pilot`.
 Installed tools take precedence over bare files; otherwise an existing file or a recognized
 CAD extension selects conversion.
@@ -100,20 +105,22 @@ CAD extension selects conversion.
 | Option | What it does |
 |---|---|
 | `--preset fast`, `--preset standard`, `--preset full` | What to keep; Standard is the default. See [Choosing what to keep](presets.md). |
+| `--no-link-record` | Do not write the [link record](#link-records) beside the design. |
 | `--no-history`, `--import-only` | Leave feature history out; keep geometry and the preset's reference sketches. |
 | `--no-sketches` | Leave reference sketches out; sketches needed by retained history stay. |
 | `--no-joints` | Leave assembly joints out and retain the selected placements before joint solving. |
 | `--part-positions MODE` | Part positions: `smart` (default), `last-shown`, or `first-placed`. |
+| `--copper LAYERS` | Circuit boards: `outer` (default) reads the top and bottom copper; `all` also reads each inner copper layer, as its own overlay named like `Inner copper (In1.Cu)`. It passes `--copper all` to `dutchman-electronics read`; a module too old to know it is read for the outer layers, and the report says so. |
 | `--stored-placements` | Alias of `--part-positions first-placed`: place parts where they were first placed, ignoring later moves. |
 | `--stand-up`, `--keep-axes` | The up axis. By default (automatic) a design is stood up (+90° about +X, so +Y becomes SolidCraft's +Z) when its source states that it is Y-up, as a Fusion export's manifest does; a design that is Z-up, or whose up axis is unknown, keeps its axes. `--stand-up` always rotates; `--keep-axes` never rotates (`--no-stand-up` is the same option). The report's `up_axis` states what was found, where, and what was done. |
 | `--no-memory-check` | Bypass the memory refusal, Standard's history budget, and automatic history-check skipping. |
 | `--yes` | Never prompt to switch presets; refuse an over-budget conversion with exit 2. |
 | `--solidcraft PATH` | The `solidcraft-cli` that checks a converted history. Default: `$SOLIDCRAFT_CLI`, else `solidcraft-cli` on `PATH` or beside `dutchman`, else the one inside an installed SolidCraft app (macOS `SolidCraft*.app`, newest first; Windows `Program Files\SolidCraft`, else the install folder recorded in the registry). The same search runs in the desktop app; see [How Dutchman finds SolidCraft](desktop.md#how-dutchman-finds-solidcraft). When none is found, the report's `solidcraft.search` lists the places tried. |
-| `--solidcraft-version x.y.z` | Target SolidCraft release, at least 0.18.2. Default: the found CLI's version capped at newest known, even with `--no-verify`, else the newest known at build time (currently 0.49). |
+| `--solidcraft-version x.y.z` | Target SolidCraft release, at least 0.18.2. Default: the found CLI's version capped at the default, even with `--no-verify`, else the default (currently 0.52, because 0.53's evaluation is slow; 0.53 stays supported). |
 | `--no-verify` | Write the history without checking it in SolidCraft. Cannot be combined with `--solidcraft`. |
 | `--write-replay` | For a `.sc` design, also write `<design>.replay.json` beside it (the design's name with `.replay.json` in place of `.sc`): the command script that rebuilds the history step by step. See [Replay a history by hand](troubleshooting.md#replay-a-history-by-hand). Works with `convert` and `convert-all`; the JSON report names it as `replay_script`. |
 | `--verify-timeout SECONDS` | How long each SolidCraft check may run before the history is written unverified. Default 120. |
-| `--replace` | Replace an existing design at the output. Without it nothing already there is replaced: a taken name gets the next free one (`part (2).sc`, `part (3).sc`), and the `.report.json`, `.failed.json` and `.replay.json` beside it, the logs and the anonymous report follow the same rule. The report states the path written. |
+| `--replace` | Replace any existing design at the output, without asking; the old file goes to the trash. Without it only a design Dutchman made from the same input, unchanged since, is replaced: a taken name gets the next free one (`part (2).sc`, `part (3).sc`), and the `.report.json`, `.failed.json` and `.replay.json` beside it, the logs and the anonymous report follow the same rule. The report states the path written. |
 | `--no-clobber` | Does nothing: not replacing is the default. Kept so existing scripts work. |
 | `--project DIR` | The project folder an assembly's part files are searched in when they are not at their stored paths. Default: the nearest folder above the assembly holding an `.ipj`, else two folders up. See [Finding the part files](inventor.md#finding-the-part-files). |
 | `--search DIR` | Another folder to search for part files the project folder does not hold, such as a shared library. May be given more than once. |
@@ -423,7 +430,8 @@ Large batches:
   geometry. See [Testing Dutchman on your library](testing-your-library.md) and
   [the report's fields](report-anon.md).
 
-Everything runs on your machine: Dutchman makes no network connections.
+Everything runs on your machine: Dutchman makes no network connections. The command line
+never sends usage statistics; see [Privacy](privacy.md).
 
 FreeCAD assemblies can link Bodies and Parts in sibling `.FCStd` documents. Dutchman
 tries the assembly's folder first, then the same project and `--search` folders used for
@@ -437,6 +445,58 @@ paths it stores, else anywhere under the project folder, the nearest folder abov
 
 When whatever reads Dutchman's output stops early (`dutchman … | head`), Dutchman ends quietly
 with status 141, as other command-line tools do, instead of printing a panic.
+
+## Link records
+
+Every conversion that writes a design also writes `<output stem>.link.json` beside it
+(`part.sc` gets `part.link.json`). The record says which source file the design came from and
+which bytes of it, so a later run can tell that the source changed, and so SolidCraft can find
+the source again. [`dutchman sync`](keep-up-to-date.md) reads it to re-convert changed sources
+in place.
+
+```json
+{
+  "schema": "dutchman.link/1",
+  "source": {"path": "../in/part.f3d", "sha256": "...", "size": 41210,
+             "modified": "2026-11-22T09:15:00Z", "read_at": "2026-11-22T09:15:03Z"},
+  "output": {"file": "part.sc", "sha256": "..."},
+  "dutchman": {"version": "0.2.10", "commit": "..."},
+  "cadmpeg": {"version": "0.3.1+f1338aa"},
+  "options": {"to": "solidcraft", "preset": "standard", "history": true, "sketches": true,
+              "joints": true, "part_positions": "smart", "stand_up": null,
+              "solidcraft_version": "0.44.1", "part": null, "project": null, "search": []},
+  "converted_at": "2026-11-22T09:15:07Z"
+}
+```
+
+- `source.path` is relative to the output's folder (with `/` separators) when the two share
+  a folder above the root, otherwise absolute. `sha256` and `size` describe the source as it was
+  when the conversion began, so a file saved during the conversion shows as changed afterwards.
+- `options` holds what changes the result, and the `project` and `search` folders an
+  assembly's part files are looked for in (named like the source), so a later run converts the
+  same way. `dutchman.commit` is present in builds that know the commit they were made from.
+  `source.read_at` is when the source was read: a size and time are only trusted as "not
+  changed" when they are older than that by a margin.
+- The record is written whole or not at all. A failed conversion, a refused overwrite and a
+  conversion that wrote no file leave an existing record as it was. `dutchman watch` writes
+  it with each published design and owns it like the design.
+- Converting the same source with the same options again rewrites the same record, apart from
+  `converted_at`. Component, body and feature names and ids in the design are the same too.
+- The record holds the source's path. Share a design without its `.link.json` if that path
+  should stay private. Pass `--no-link-record` (MCP: `link_record: false`) to write none. The
+  desktop app always writes one, since keeping designs up to date relies on it; the hosted web
+  converter writes none.
+
+## Keep designs up to date: sync
+
+```sh
+dutchman sync FOLDER [--json] [--no-verify] [--timeout SECONDS]
+dutchman sync FOLDER --watch [--interval SECONDS] [--settle SECONDS]
+```
+
+Finds every link record under `FOLDER`, compares its source's SHA-256 with the record, and
+converts again only the sources that changed, with the options the record holds. See
+[Keep a converted design up to date](keep-up-to-date.md).
 
 ## Watch a folder
 
@@ -522,7 +582,7 @@ Dutchman is made for the current SolidCraft (any release from the last two weeks
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
 `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The target defaults to the found CLI's version, even with `--no-verify`, else the
-newest minor known at build time (currently 0.49). The current window is 0.40–0.49.
+default minor (currently 0.52, because 0.53's evaluation is slow). The current window is 0.43–0.53.
 Constant-radius FreeCAD helices keep editable sketch-profile coils only for targets
 0.25 patch 1 or newer; older targets preserve the original geometry and report the version needed.
 Onshape fillets and chamfers blend exactly the edges Onshape blended (its tangent chain resolved
@@ -547,10 +607,10 @@ than falling back to the writer's older pinned `WINDOW_OLDEST` value.
 
 
 SolidCraft conversion reports include the selected target and the discovered CLI version,
-even with verification off. Text output includes `Target SolidCraft 0.49 (found 0.49.0)`,
+even with verification off. Text output includes `Target SolidCraft 0.52 (found 0.53.2)`,
 or `(none found)` when no version can be read. `--solidcraft-version` overrides the target;
-otherwise the found supported version is used, capped at the newest known release, falling
-back to 0.49. Successful conversions print the same installed-version notice beside the
+otherwise the found supported version is used, capped at the default (0.52, because 0.53's evaluation is slow), falling
+back to 0.52. Successful conversions print the same installed-version notice beside the
 target line, with the SolidCraft download URL for too-old releases. The CLI never checks
 for Dutchman updates over the network. Failed or refused files print neither line.
 No installed release means no notice. Other output
@@ -615,6 +675,10 @@ Both summaries list each relative input path, output path, outcome (Full
 history, Partial N of M, Geometry only, or Failed), and first reason. Counts
 exclude features that need no rebuilding when the saved report provides those
 counts. The output folder's most recent report for each input wins. The desktop
-app offers the same export through **Batch report** under **Output folder**.
+app offers the same export through **Batch report** under **2. Choose where to save them**.
 Summaries contain names, paths, and reasons; keep them local unless you choose
 to share them. See [the report contract](json.md#whole-folder-summaries).
+
+On macOS, the replaced file goes to the Trash without asking for Finder access.
+If moving it to the Trash fails, or `DUTCHMAN_NO_TRASH` is set, it stays beside
+the new file as `name.replaced-<time>.sc`.

@@ -216,7 +216,7 @@ impl Store {
     pub fn find(&self) -> Result<Option<(Credentials, Source)>> {
         match ((self.env)("ONSHAPE_ACCESS_KEY"), (self.env)("ONSHAPE_SECRET_KEY")) {
             (Some(access), Some(secret)) => {
-                return Credentials::new(access, secret).map(|c| Some((c, Source::Environment)))
+                return Credentials::new(access, secret).and_then(|keys| keys.with_host((self.env)("DUTCHMAN_ONSHAPE_HOST").as_deref())).map(|c| Some((c, Source::Environment)))
             }
             (None, None) => {}
             _ => {

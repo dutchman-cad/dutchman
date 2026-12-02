@@ -158,6 +158,14 @@ class Window(unittest.TestCase):
                 self.assertIn("solidcraft-window:", err)
                 self.assertEqual(snapshot(self.root), before)
 
+    def test_accepts_the_newest_entry_inside_a_json_matrix(self):
+        files = dict(FILES)
+        files[window.CI] = (
+            "        solidcraft: ${{ fromJSON(cond && '[{\"version\":\"0.18.2\"},"
+            "{\"version\":\"newest\"}]' || '[{\"version\":\"0.18.2\"}]') }}\n"
+        )
+        self.assertEqual(len(window.MATRIX.findall(files[window.CI])), 1)
+
     def test_rejects_bad_arguments(self):
         build(self.root)
         for args in [("0.29", "0.28.1"), ("0.29", "0.29"), ("29", "29.0.0"), ("0.27", "0.27.0")]:

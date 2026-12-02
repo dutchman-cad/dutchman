@@ -90,7 +90,7 @@ pub fn fill(report: &Value, anonymous: &Value) -> Issue {
         ("format", format.to_owned()),
         (
             "dutchman-version",
-            format!("dutchman {}, desktop app", env!("CARGO_PKG_VERSION")),
+            format!("dutchman {}, desktop app", crate::BUILD_VERSION),
         ),
         ("os", system()),
         ("what-happened", happened.to_owned()),
@@ -112,7 +112,7 @@ pub fn narrowed(format: &str, signature: &Signature) -> String {
         ("format", format.to_owned()),
         (
             "dutchman-version",
-            format!("dutchman {}", env!("CARGO_PKG_VERSION")),
+            format!("dutchman {}", crate::BUILD_VERSION),
         ),
         ("os", system()),
         (

@@ -5,21 +5,23 @@ use dutchman_core::{
 };
 use std::io::{Read, Seek};
 
-/// SolidCraft's default "Max plugin fuel" ceiling. A package runs with exactly the fuel its
-/// manifest declares and cannot read what the host would allow, so asking for more would make a
-/// default install refuse the plugin for every file. Designs whose estimate exceeds this go to
-/// the Dutchman app instead.
+/// The budget a package declares in its manifest: `runtime.limits` in `plugin.json`. A host
+/// without the `host@0.1` limits query, and every native test, judges against this. When the
+/// host answers, [`use_host_limits`] replaces it with what the host reports.
 pub(crate) const PLUGIN_FUEL: u64 = 100_000_000_000;
 
-/// The guest's linear memory: `runtime.limits.memory_mib` in the manifest, which SolidCraft grants
-/// when its Max plugin memory preference allows it. The plugin cannot read that preference, so
-/// the declared figure is the budget; a test keeps the two equal.
-#[cfg(test)]
+/// The guest's linear memory the manifest declares: `runtime.limits.memory_mib`.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) const GUEST_MEMORY_MIB: u64 = 2048;
 
 /// What the memory estimate may spend of the guest's memory. The rest is the stack, the output
-/// design being written, and the allocator's slack.
+/// design being written, and the allocator's slack. This is a share of the memory the host
+/// reports (1.7 GB of 2048 MiB); [`peak_share`] keeps the ratio when the host grants more.
 pub(crate) const PEAK_BYTES: u64 = 1_700_000_000;
+
+/// A 32-bit WebAssembly guest addresses at most 4 GiB, whatever a host reports or grants.
+#[cfg(any(test, target_arch = "wasm32"))]
+const WASM32_CEILING: u64 = 4 << 30;
 
 /// Memory, then time, then fuel: the existing estimate gates against this budget.
 pub(crate) const PLUGIN_BUDGET: Budget = Budget {
@@ -27,11 +29,53 @@ pub(crate) const PLUGIN_BUDGET: Budget = Budget {
     seconds: 300,
     fuel: PLUGIN_FUEL,
 };
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Budget {
     pub peak_bytes: u64,
     pub seconds: u64,
     pub fuel: u64,
+}
+
+/// The part of `memory_bytes` the estimate may spend, in the ratio of the manifest's 1.7 GB to
+/// its 2048 MiB, with the memory capped at the wasm32 ceiling.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn peak_share(memory_bytes: u64) -> u64 {
+    let memory = u128::from(memory_bytes.min(WASM32_CEILING));
+    let share = memory * u128::from(PEAK_BYTES) / u128::from(GUEST_MEMORY_MIB << 20);
+    u64::try_from(share).unwrap_or(u64::MAX)
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+impl Budget {
+    /// The budget for what the host's `limits::get()` reports. A host with no fuel or time
+    /// limit reports `u64::MAX` for it, which no estimate exceeds, so that gate never fires.
+    /// Memory is always gated: 4 GiB is the most a wasm32 guest can address.
+    pub(crate) fn from_host(fuel_left: u64, deadline_ms: u64, memory_bytes: u64) -> Self {
+        Self {
+            peak_bytes: peak_share(memory_bytes),
+            seconds: deadline_ms / 1000,
+            fuel: fuel_left,
+        }
+    }
+}
+
+thread_local! {
+    static HOST_BUDGET: std::cell::Cell<Option<Budget>> = const { std::cell::Cell::new(None) };
+}
+
+/// Judge designs against what the host reports from now on (the guest runs on one thread).
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn use_host_limits(fuel_left: u64, deadline_ms: u64, memory_bytes: u64) {
+    HOST_BUDGET.set(Some(Budget::from_host(
+        fuel_left,
+        deadline_ms,
+        memory_bytes,
+    )));
+}
+
+/// The budget in force: the host's when it was read, else the manifest's.
+pub(crate) fn budget() -> Budget {
+    HOST_BUDGET.get().unwrap_or(PLUGIN_BUDGET)
 }
 pub(crate) const DOWNLOAD: &str = "https://github.com/dutchman-cad/dutchman/releases/latest";
 
@@ -41,7 +85,7 @@ pub(crate) fn check<R: Read + Seek>(
     reader: R,
     history: bool,
 ) -> Result<(), Error> {
-    check_with(format, size, reader, history, PLUGIN_BUDGET)
+    check_with(format, size, reader, history, budget())
 }
 fn check_with<R: Read + Seek>(
     format: Format,
@@ -236,7 +280,7 @@ const BYTES_PER_FILE_BYTE: u64 = 60;
 impl PartsLoad {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn new(main_bytes: u64) -> Self {
-        Self::with_peak(main_bytes, PEAK_BYTES)
+        Self::with_peak(main_bytes, budget().peak_bytes)
     }
     pub(crate) fn with_peak(main_bytes: u64, peak_bytes: u64) -> Self {
         Self {
@@ -444,6 +488,61 @@ mod tests {
             Some(PLUGIN_BUDGET.fuel)
         );
         assert_eq!(PLUGIN_FUEL, 100_000_000_000);
+    }
+
+    #[test]
+    fn the_host_budget_replaces_the_constants() {
+        // SolidCraft 0.53: no fuel or time limit, 4 GiB of memory.
+        let open = Budget::from_host(u64::MAX, u64::MAX, 4 << 30);
+        assert_eq!(open.fuel, u64::MAX);
+        assert_eq!(open.seconds, u64::MAX / 1000);
+        // The manifest's ratio on 4 GiB: 3.4 GB, twice 1.7 GB.
+        assert_eq!(open.peak_bytes, 3_400_000_000);
+        // A design of ten thousand billion steps and a day of work passes those two gates.
+        let sizes = Sizes {
+            format: Format::FusionArchive,
+            bytes: 60_000_000,
+            members: 40,
+        };
+        assert!(check_sizes(sizes, 40, true, PLUGIN_BUDGET).is_err());
+        let message = check_sizes(
+            sizes,
+            40,
+            true,
+            Budget {
+                peak_bytes: u64::MAX,
+                ..open
+            },
+        );
+        assert!(message.is_ok(), "{message:?}");
+        // An older host reports the manifest's own figures and gets today's budget back.
+        assert_eq!(
+            Budget::from_host(PLUGIN_FUEL, 300_000, GUEST_MEMORY_MIB << 20),
+            PLUGIN_BUDGET
+        );
+    }
+
+    #[test]
+    fn memory_is_capped_at_the_wasm32_ceiling_whatever_the_host_says() {
+        assert_eq!(peak_share(u64::MAX), peak_share(4 << 30));
+        assert_eq!(peak_share(0), 0);
+        let budget = Budget::from_host(u64::MAX, u64::MAX, 4 << 30);
+        let sizes = Sizes {
+            format: Format::InventorPart,
+            bytes: 150_000_000,
+            members: 0,
+        };
+        let message = check_sizes(sizes, 1, true, budget).unwrap_err().to_string();
+        assert!(message.contains("of memory"), "{message}");
+        assert!(message.contains("Dutchman app"), "{message}");
+    }
+
+    #[test]
+    fn host_limits_are_what_check_judges_against() {
+        assert_eq!(budget(), PLUGIN_BUDGET);
+        use_host_limits(u64::MAX, u64::MAX, 4 << 30);
+        assert_eq!(budget().peak_bytes, 3_400_000_000);
+        HOST_BUDGET.set(None);
     }
 
     #[test]

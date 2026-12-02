@@ -48,22 +48,23 @@ topology_arenas!(
 
 macro_rules! design_arenas {
     ($($field:ident),* $(,)?) => {
+        #[cfg(test)]
+        pub(crate) const DESIGN_ARENAS: &[&str] = &[$(concat!("design.", stringify!($field))),*];
         /// The design records of `source` whose identity `keep` accepts, and the names of the
         /// entities `keep` accepts. A design record shares the identity of the `model` record it
         /// restates, so a slice that keeps a model row keeps its design record. Naming every
-        /// arena here is checked: a new arena in the reader stops this compiling.
+        /// arena here keeps the selection explicit.
         pub(crate) fn design(source: &Design, keep: &dyn Fn(&str) -> bool) -> Design {
-            let Design { $($field),*, names } = source;
-            Design {
-                $($field: pick($field, keep)),*,
-                names: names
+            let mut selected = Design::default();
+            $(selected.$field = pick(&source.$field, keep);)*
+            selected.names = source.names
                     .entries()
                     .iter()
                     .filter(|(entity, _)| keep(entity.id()))
                     .map(|(entity, entry)| (entity.clone(), entry.clone()))
                     .collect::<std::collections::BTreeMap<_, _>>()
-                    .into(),
-            }
+                    .into();
+            selected
         }
     };
 }
@@ -136,8 +137,6 @@ model_arenas!(
     assembly_joints,
     drawings,
     semantic_annotations,
-    presentation_documents,
-    view_presentations,
     tessellations,
     appearances,
     appearance_bindings,
@@ -159,6 +158,20 @@ model_arenas!(
 #[cfg(test)]
 mod tests {
     use cadmpeg_ir::document::{ArenaHome, ArenaName};
+
+    /// Non-exhaustive design records still require selecting every registered arena.
+    #[test]
+    fn every_design_arena_is_selected() {
+        let mut registered: Vec<&str> = ArenaName::ALL
+            .iter()
+            .filter(|arena| arena.home() == ArenaHome::Design)
+            .map(|arena| arena.as_str())
+            .collect();
+        let mut named = super::DESIGN_ARENAS.to_vec();
+        registered.sort_unstable();
+        named.sort_unstable();
+        assert_eq!(registered, named);
+    }
 
     /// Every arena of the `model` home is named, so none is silently dropped from a slice.
     #[test]

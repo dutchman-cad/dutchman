@@ -15,7 +15,7 @@ use dutchman_web::Config;
 ///
 /// Set DUTCHMAN_WEB_PASSWORD to ask every browser for a user name and password.
 #[derive(Parser)]
-#[command(name = "dutchman-web", version)]
+#[command(name = "dutchman-web", version = dutchman::BUILD_VERSION)]
 struct Args {
     /// The address and port to listen on. 0.0.0.0 listens on every network.
     #[arg(long, env = "DUTCHMAN_WEB_LISTEN", default_value = "127.0.0.1:8080")]

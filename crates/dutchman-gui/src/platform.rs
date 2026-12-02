@@ -173,13 +173,23 @@ pub fn open(path: &Path) -> Result<(), String> {
 /// else its folder.
 pub fn reveal(path: &Path) -> Result<(), String> {
     if cfg!(target_os = "macos") {
-        spawn(Command::new("open").arg("-R").arg(path))
+        spawn(&mut unix_reveal_command(path, true))
     } else if cfg!(windows) {
         explorer(path, true)
     } else {
-        let folder = path.parent().unwrap_or(path);
-        spawn(Command::new("xdg-open").arg(folder))
+        spawn(&mut unix_reveal_command(path, false))
     }
+}
+
+// Keep paths as single arguments, including spaces and shell metacharacters.
+fn unix_reveal_command(path: &Path, macos: bool) -> Command {
+    let mut command = Command::new(if macos { "open" } else { "xdg-open" });
+    if macos {
+        command.arg("-R").arg(path);
+    } else {
+        command.arg(path.parent().unwrap_or(path));
+    }
+    command
 }
 
 /// Starts `command` and reaps it in the background.
@@ -336,6 +346,23 @@ fn log_controls_in(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reveal_commands_select_on_mac_and_open_parent_on_linux() {
+        let path = std::path::Path::new("/tmp/a folder/design;name.sc");
+        let mac = super::unix_reveal_command(path, true);
+        assert_eq!(mac.get_program(), "open");
+        assert_eq!(
+            mac.get_args().collect::<Vec<_>>(),
+            vec![std::ffi::OsStr::new("-R"), path.as_os_str()]
+        );
+        let linux = super::unix_reveal_command(path, false);
+        assert_eq!(linux.get_program(), "xdg-open");
+        assert_eq!(
+            linux.get_args().collect::<Vec<_>>(),
+            vec![std::ffi::OsStr::new("/tmp/a folder")]
+        );
+    }
+
     use super::*;
 
     fn none(_: &Path) -> bool {

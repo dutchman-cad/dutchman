@@ -3,6 +3,89 @@ use super::*;
 
 type LoadedPart = Result<(usize, std::rc::Rc<Model>), (Stage, String)>;
 
+/// Select resolved occurrence geometry before constructing the component tree.
+pub(super) fn select_configuration(model: &mut Model, requested: &str, report: &mut Report) {
+    let Some(selected) = model.configuration_geometry.get(requested) else {
+        return;
+    };
+    let mut selected = selected.as_ref().clone();
+    let Some(bodies) = selected
+        .model
+        .configurations
+        .iter()
+        .find(|configuration| configuration.name.as_deref() == Some(requested))
+        .and_then(|configuration| configuration.bodies.clone())
+    else {
+        return;
+    };
+    selected
+        .geometry
+        .bodies
+        .retain(|body| bodies.contains(&body.id));
+    for definition in &mut selected.model.product_definitions {
+        definition.bodies.retain(|id| bodies.contains(id));
+    }
+    // The history writer does not accept configuration feature/parameter overrides yet.
+    // Preserve saved history only when this is already the saved active state.
+    let saved = selected
+        .model
+        .configurations
+        .iter()
+        .filter(|c| c.active)
+        .count()
+        == 1
+        && selected
+            .model
+            .configurations
+            .iter()
+            .any(|c| c.active && c.name.as_deref() == Some(requested));
+    if !saved {
+        let configurations = std::mem::take(&mut selected.model.configurations);
+        crate::decode::geometry_only(&mut selected);
+        selected.model.configurations = configurations;
+        report.push_at(Stage::Project, Severity::Degraded, "history", format!("configuration \"{requested}\" uses its resolved geometry without history; configuration-specific feature states and parameter values are not supported yet by the history writer"));
+    }
+    for c in &mut selected.model.configurations {
+        c.active = c.name.as_deref() == Some(requested);
+    }
+    if saved {
+        crate::design_history::project(&mut selected, report);
+    }
+    model.ir = selected;
+    model.name = format!("{} [{requested}]", model.name);
+}
+
+/// An active flag proves identity only when exactly one configuration is active.
+fn report_configuration_fallback(
+    model: &Model,
+    requested: &str,
+    occurrence: Option<&str>,
+    report: &mut Report,
+) {
+    let mut active = model
+        .ir
+        .model
+        .configurations
+        .iter()
+        .filter(|config| config.active);
+    let first = active.next();
+    let unique = active.next().is_none();
+    if unique && first.is_some_and(|config| config.name.as_deref() == Some(requested)) {
+        return;
+    }
+    let available = first
+        .filter(|_| unique)
+        .and_then(|config| config.name.as_deref())
+        .map(|name| format!("configuration \"{name}\""))
+        .unwrap_or_else(|| "configuration whose identity could not be confirmed".to_owned());
+    report.push_at(
+        Stage::Map,
+        Severity::Degraded,
+        format!("occurrence \"{}\"", occurrence.unwrap_or("unnamed")),
+        format!("configuration \"{requested}\" could not be selected; placed the file's available {available}; the requested body membership could not be resolved"),
+    );
+}
+
 pub(super) fn resolve(
     model: &Model,
     input: &Path,
@@ -21,7 +104,7 @@ pub(super) fn resolve(
     }
     let folder = input_folder(input);
     let mut external = ExternalParts::new();
-    let mut files: BTreeMap<PathBuf, LoadedPart> = BTreeMap::new();
+    let mut files: BTreeMap<(PathBuf, Option<String>), LoadedPart> = BTreeMap::new();
     let mut unresolved = Vec::new();
     for row in rows {
         if scope(row) == Some("local") {
@@ -33,6 +116,7 @@ pub(super) fn resolve(
             .pointer("/prototype/document/path")
             .and_then(Value::as_str);
         let file = stored.map(file_name);
+        let configuration = row.pointer("/prototype/object").and_then(Value::as_str);
         let result = (|| {
             let stored = stored.ok_or((
                 Stage::Input,
@@ -56,71 +140,70 @@ pub(super) fn resolve(
                 );
             }
             let count = files.len();
-            let loaded = match files.entry(found.path.clone()) {
-                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    let loaded = if count >= MAX_PARTS {
-                        Err((
-                            Stage::Input,
-                            format!("over Dutchman's limit of {MAX_PARTS} part files"),
-                        ))
-                    } else {
-                        let key = found
-                            .path
-                            .canonicalize()
-                            .unwrap_or_else(|_| found.path.clone());
-                        if open.contains(&key) {
-                            Err((
-                                Stage::Input,
-                                "the assembly places itself through its sub-assemblies".to_owned(),
-                            ))
-                        } else if let Some(Err(error)) = reads.get(&key) {
-                            Err(error.clone())
-                        } else if !reads.contains_key(&key) && reads.len() >= MAX_PARTS {
+            let loaded =
+                match files.entry((found.path.clone(), configuration.map(str::to_owned))) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        let loaded = if count >= MAX_PARTS {
                             Err((
                                 Stage::Input,
                                 format!("over Dutchman's limit of {MAX_PARTS} part files"),
                             ))
                         } else {
-                            let mut part_report = Report::default();
-                            let loaded = read_cached(
-                                format,
-                                &found.path,
-                                &mut part_report,
-                                decode,
-                                finder,
-                                open,
-                                reads,
-                            )
-                            .map(std::rc::Rc::new)
-                            .map_err(|err| (err.stage(), err.to_string()));
-                            report.append_prefixed(part_report, file.unwrap_or(stored));
-                            if let Err(error) = &loaded {
-                                reads.entry(key).or_insert_with(|| Err(error.clone()));
+                            let key = found
+                                .path
+                                .canonicalize()
+                                .unwrap_or_else(|_| found.path.clone());
+                            let cache_key = (key.clone(), configuration.map(str::to_owned));
+                            if open.contains(&key) {
+                                Err((
+                                    Stage::Input,
+                                    "the assembly places itself through its sub-assemblies"
+                                        .to_owned(),
+                                ))
+                            } else if let Some(Err(error)) = reads.get(&cache_key) {
+                                Err(error.clone())
+                            } else if !reads.keys().any(|(path, _)| path == &key)
+                                && reads
+                                    .keys()
+                                    .map(|(path, _)| path)
+                                    .collect::<std::collections::BTreeSet<_>>()
+                                    .len()
+                                    >= MAX_PARTS
+                            {
+                                Err((
+                                    Stage::Input,
+                                    format!("over Dutchman's limit of {MAX_PARTS} part files"),
+                                ))
+                            } else {
+                                let mut part_report = Report::default();
+                                let loaded = read_cached(
+                                    format,
+                                    &found.path,
+                                    &mut part_report,
+                                    decode,
+                                    finder,
+                                    open,
+                                    reads,
+                                    configuration,
+                                )
+                                .map(std::rc::Rc::new)
+                                .map_err(|err| (err.stage(), err.to_string()));
+                                report.append_prefixed(part_report, file.unwrap_or(stored));
+                                if let Err(error) = &loaded {
+                                    reads.entry(cache_key).or_insert_with(|| Err(error.clone()));
+                                }
+                                loaded.map(|part| (count, part))
                             }
-                            loaded.map(|part| (count, part))
-                        }
-                    };
-                    entry.insert(loaded)
+                        };
+                        entry.insert(loaded)
+                    }
                 }
-            }
-            .as_ref()
-            .map_err(Clone::clone)?;
-            // The reader supplies the saved active configuration, with no option to select
-            // another. Only claim the requested configuration when that identity is proven.
+                .as_ref()
+                .map_err(Clone::clone)?;
+            // A resolved membership selects the requested state; otherwise report the fallback.
             if let Some(requested) = row.pointer("/prototype/object").and_then(Value::as_str) {
-                let matched = loaded
-                    .1
-                    .ir
-                    .model
-                    .configurations
-                    .iter()
-                    .any(|config| config.active && config.name.as_deref() == Some(requested));
-                if !matched {
-                    report.push_at(Stage::Map, Severity::Degraded,
-                        format!("occurrence \"{}\"", name.as_deref().unwrap_or("unnamed")),
-                        format!("configuration \"{requested}\" could not be selected; placed the file's available active configuration"));
-                }
+                report_configuration_fallback(&loaded.1, requested, name.as_deref(), report);
             }
             Ok(loaded.clone())
         })();
@@ -216,7 +299,7 @@ mod tests {
     }
 
     fn assembly_wire(cube: &Model, rows: Vec<Value>) -> Value {
-        let mut wire = serde_json::to_value(&cube.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&cube.ir).unwrap();
         wire["geometry"]["bodies"] = json!([]);
         wire["model"]["product_definitions"] = json!([]);
         wire["model"]["occurrences"] = json!(rows);
@@ -228,6 +311,101 @@ mod tests {
             ir: crate::test_products::read(&assembly_wire(cube, rows)),
             ..cube.clone()
         }
+    }
+
+    #[test]
+    fn resolved_configurations_place_distinct_bodies_and_components() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("part.sldprt"), []).unwrap();
+        let mut part = cube();
+        let mut second = part.ir.geometry.bodies[0].clone();
+        second.id = "synthetic:model:body#alternate".try_into().unwrap();
+        part.ir.geometry.bodies.push(second);
+        part.ir.model.configurations.clear();
+        for (ordinal, name) in ["Short", "Tall"].iter().enumerate() {
+            part.ir.model.configurations.push(serde_json::from_value(json!({
+                "id": format!("synthetic:design:configuration#{ordinal}"), "ordinal": ordinal,
+                "name": name, "active": ordinal == 0, "bodies": [part.ir.geometry.bodies[ordinal].id],
+                "properties": {}, "parameter_overrides": {}, "parameter_values": {}, "feature_states": {}
+            })).unwrap());
+        }
+        part.ir.model.configurations.push(serde_json::from_value(json!({
+            "id": "synthetic:design:configuration#2", "ordinal": 2,
+            "name": "Unresolved", "active": false,
+            "properties": {}, "parameter_overrides": {}, "parameter_values": {}, "feature_states": {}
+        })).unwrap());
+        assert!(part
+            .ir
+            .model
+            .configurations
+            .last()
+            .is_some_and(
+                |configuration| configuration.name.as_deref() == Some("Unresolved")
+                    && configuration.bodies.is_none()
+            ));
+        part.configuration_geometry = crate::decode::retain_configuration_geometry(&part.ir);
+        let expected: Vec<_> = part
+            .ir
+            .geometry
+            .bodies
+            .iter()
+            .map(|b| b.id.clone())
+            .collect();
+        part.ir.geometry.bodies.truncate(1);
+        let mut rows = Vec::new();
+        for (i, name) in ["Short", "Tall", "Unresolved"].iter().enumerate() {
+            let mut row = occurrence(i, "part.sldprt", json!({"kind":"root"}));
+            row["prototype"]["object"] = json!(name);
+            rows.push(row);
+        }
+        let source = assembly(&part, rows);
+        let reads = Cell::new(0);
+        let decode = |_: Format, _: &Path, _: &mut Report| {
+            reads.set(reads.get() + 1);
+            Ok(part.clone())
+        };
+        let mut report = Report::default();
+        let result = resolve(
+            &source,
+            &dir.path().join("top.sldasm"),
+            &mut report,
+            &decode,
+            &Finder::new(&PartSearch::project(dir.path())),
+            &mut Vec::new(),
+            &mut SolidWorksReads::new(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            reads.get(),
+            1,
+            "configuration selections share one native decode"
+        );
+        assert_eq!(result.parts.len(), 3);
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("Tall") && loss.detail.contains("without history")));
+        for (i, expected) in [
+            expected[0].clone(),
+            expected[1].clone(),
+            expected[0].clone(),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let model = &result.parts[result.placements[i].part];
+            assert_eq!(model.ir.geometry.bodies.len(), 1);
+            assert_eq!(&model.ir.geometry.bodies[0].id, expected);
+        }
+        assert_ne!(result.identities[0], result.identities[1]);
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|l| l.detail.contains("Unresolved")
+                    && l.detail.contains("could not be selected"))
+        );
     }
 
     #[test]
@@ -272,6 +450,37 @@ mod tests {
     }
 
     #[test]
+    fn configuration_fallback_names_both_states_for_each_occurrence() {
+        let mut part = cube();
+        part.ir.model.configurations = vec![serde_json::from_value(json!({
+            "id": "synthetic:part:configuration#saved", "name": "Saved", "active": true,
+            "ordinal": 0, "properties": {}, "parameter_overrides": {},
+            "parameter_values": {}, "feature_states": {}
+        }))
+        .unwrap()];
+        let mut report = Report::default();
+        report_configuration_fallback(&part, "Saved", Some("matching"), &mut report);
+        assert!(report.losses().is_empty());
+        for occurrence in ["first", "second"] {
+            report_configuration_fallback(&part, "Alternate", Some(occurrence), &mut report);
+        }
+        assert_eq!(report.losses().len(), 2);
+        for loss in report.losses() {
+            assert_eq!(loss.severity, Severity::Degraded);
+            assert!(loss.detail.contains("configuration \"Alternate\""));
+            assert!(loss.detail.contains("available configuration \"Saved\""));
+        }
+        let mut other = part.ir.model.configurations[0].clone();
+        other.id = "synthetic:part:configuration#other".try_into().unwrap();
+        part.ir.model.configurations.push(other);
+        report_configuration_fallback(&part, "Saved", None, &mut report);
+        assert_eq!(report.losses().len(), 3);
+        assert!(report.losses()[2]
+            .detail
+            .contains("identity could not be confirmed"));
+    }
+
+    #[test]
     fn windows_paths_search_repeats_failures_and_configuration_losses() {
         let dir = tempfile::tempdir().unwrap();
         let search = tempfile::tempdir().unwrap();
@@ -289,7 +498,7 @@ mod tests {
                 occurrence(5, "bad.sldprt", json!({"kind":"root"})),
             ],
         );
-        let mut wire = serde_json::to_value(&source.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&source.ir).unwrap();
         let prototype = wire["model"]["occurrences"][1]["prototype"].clone();
         wire["model"]["product_definitions"]
             .as_array_mut()
@@ -328,9 +537,10 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(reads.get(), 3);
-        assert_eq!(resolved.parts.len(), 2);
+        // Configuration requests have distinct writer identities, including named fallbacks.
+        assert_eq!(resolved.parts.len(), 3);
         assert_eq!(resolved.placements.len(), 3);
-        assert_eq!(resolved.placements[0].part, resolved.placements[1].part);
+        assert_ne!(resolved.placements[0].part, resolved.placements[1].part);
         assert_eq!(resolved.placements[1].transform[0][3], 60.0);
         assert_eq!(resolved.left_out.len(), 2);
         let losses: Vec<_> = report
@@ -395,10 +605,13 @@ mod tests {
                 Vec::new(),
             )
             .unwrap()
-            .with_source_object(Some(serde_json::from_value(json!({
-                "format":"sldprt", "object_id":"synthetic-object", "name":"Synthetic display name",
-                "instance_path":["Synthetic Folder/Synthetic Part"]
-            })).unwrap())),
+            .with_source_object(Some(
+                serde_json::from_value(json!({
+                    "format":"sldprt", "object_id":"synthetic-object",
+                    "instance_path":["Synthetic Folder/Synthetic Part"]
+                }))
+                .unwrap(),
+            )),
         );
         for (key, target) in [
             (
@@ -430,7 +643,6 @@ mod tests {
             &mut Vec::new(),
         )
         .unwrap();
-        assert!(report.names().contains("Synthetic display name"));
         assert!(report.names().contains("Synthetic Part"));
         assert!(result.ir.model.tessellations.is_empty());
         assert_eq!(result.ir.model.appearance_bindings.len(), 1);

@@ -2,13 +2,16 @@
 //! where update checks may run. The bundled copy is used until a newer one is read, and
 //! whenever one cannot be used. The request says nothing about any file.
 
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
-
-use dutchman::report_policy::{ReportPolicy, REFRESH_URL};
+use dutchman::report_policy::ReportPolicy;
+#[cfg(test)]
+use dutchman::report_policy::REFRESH_URL;
+#[cfg(test)]
 use eframe::egui;
 use serde_json::{json, Value};
 
-use crate::update::{self, Response};
+use crate::update;
+#[cfg(test)]
+use crate::update::Response;
 
 const HOUR: u64 = 3600;
 const DAY: u64 = 24 * HOUR;
@@ -20,8 +23,6 @@ pub struct Refresher {
     text: Option<String>,
     etag: Option<String>,
     next: u64,
-    rx: Option<Receiver<Result<Response, String>>>,
-    allowed: bool,
 }
 
 impl Refresher {
@@ -55,11 +56,27 @@ impl Refresher {
             } else {
                 next
             },
-            rx: None,
-            allowed,
         }
     }
 
+    pub(crate) fn accept(&mut self, bytes: &[u8]) {
+        if self
+            .text
+            .as_ref()
+            .is_some_and(|text| text.as_bytes() == bytes)
+        {
+            return;
+        }
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            if let Ok(policy) = ReportPolicy::parse(text) {
+                self.policy = policy;
+                self.text = Some(text.into());
+                // The combined cache owns the new ETag; never pair it with the legacy tag.
+                self.etag = None;
+                self.next = 0;
+            }
+        }
+    }
     pub fn policy(&self) -> &ReportPolicy {
         &self.policy
     }
@@ -69,33 +86,12 @@ impl Refresher {
         json!({"text": self.text, "etag": self.etag, "next": self.next})
     }
 
-    /// Takes in a finished refresh and, when one is due and `enabled`, starts the next.
-    pub fn tick(&mut self, ctx: &egui::Context, enabled: bool) {
-        if let Some(rx) = &self.rx {
-            let result = match rx.try_recv() {
-                Ok(result) => Some(result),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(Err("stopped".to_owned())),
-            };
-            if let Some(result) = result {
-                self.rx = None;
-                self.apply(result, update::now());
-            }
-        }
-        if self.allowed && enabled && self.rx.is_none() && update::now() >= self.next {
-            let etag = self.etag.clone();
-            let (tx, rx) = channel();
-            self.rx = Some(rx);
-            let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(update::fetch(REFRESH_URL, etag.as_deref()));
-                ctx.request_repaint();
-            });
-        }
-    }
+    #[cfg(test)]
+    pub fn tick(&mut self, _ctx: &egui::Context, _enabled: bool) {}
 
     /// A failed request tries again in an hour. A copy that was read but cannot be used, such
     /// as one of a newer schema, leaves the bundled copy in use until tomorrow's look.
+    #[cfg(test)]
     fn apply(&mut self, result: Result<Response, String>, now: u64) {
         match result {
             Err(_) => {
@@ -197,7 +193,7 @@ mod tests {
         let mut off = Refresher::with(Some(&online.saved()), false, NOW);
         assert_eq!(&off.policy, ReportPolicy::bundled());
         off.tick(&egui::Context::default(), true);
-        assert!(off.rx.is_none());
+        assert!(off.text.is_none());
     }
 
     #[test]

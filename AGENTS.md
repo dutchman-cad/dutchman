@@ -60,6 +60,10 @@ helps avoid duplicate work (it isn't a reservation).
 4. Title and commit messages in the imperative, sentence case, saying what changes for the user.
 5. Open it against `main` and make sure CI passes. If it needs an unmerged cadmpeg change,
    keep it a draft until Dutchman's pin includes that change.
+6. No long-lived feature branches. A big feature merges to `main` in small pull requests behind
+   an off-by-default setting that stays out of the docs and visible settings; the pull request
+   that meets the feature's "Done means" turns it on and adds the docs and changelog fragment. A
+   branch with unmerged work older than 7 days must be landed in part or closed.
 
 ## Test files
 

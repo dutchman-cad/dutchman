@@ -109,7 +109,7 @@ fn the_entry_is_only_offered_where_fusion_runs_or_in_a_test() {
 }
 
 #[test]
-fn without_the_exporter_the_window_waits_for_it() {
+fn without_the_exporter_the_window_does_not_wait_until_the_app_is_started() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
@@ -121,8 +121,8 @@ fn without_the_exporter_the_window_waits_for_it() {
     h.run_steps(5);
     assert_eq!(h.state().fusion_export_stage(), Stage::NoAgent);
     assert!(h
-        .query_by_label_contains("Waiting for the Fusion exporter")
-        .is_some());
+        .query_by_label_contains("Waiting for the Fusion add-in")
+        .is_none());
 }
 
 #[test]

@@ -43,7 +43,9 @@ PROTECTED = re.compile(r"solidcraft/\d+|format \d+")
 
 CONSTANT = re.compile(r"(pub const NEWEST_SOLIDCRAFT: \[u64; 2\] = \[0, )(\d+)(\];)")
 OLDEST = re.compile(r"pub const WINDOW_OLDEST: \[u64; 3\] = \[0, (\d+), (\d+)\];")
-MATRIX = re.compile(r"(?m)^\s+- version: newest[ \t]*$")
+# The CI matrix names the newest entry either as YAML (`- version: newest`) or inside the
+# fromJSON matrix string (`{"version":"newest"}`).
+MATRIX = re.compile(r'(?m)^\s+- version: newest[ \t]*$|\{"version":\s*"newest"\}')
 # Version-like text in Rust tests: a whole quoted version, or one named by its context.
 RUST_VERSION = re.compile(
     r'"0\.(\d+)(\.\d+)?"'
@@ -179,10 +181,13 @@ def run(root, minor, patch):
                 raise Fail(f"{rel}: does not mention 0.{new}")
             put(rel, text)
 
-    put_text = changelog(new, oldest)
-    (root / CHANGELOG).parent.mkdir(parents=True, exist_ok=True)
-    if not (root / CHANGELOG).is_file() or (root / CHANGELOG).read_text() != put_text:
-        changes[CHANGELOG] = put_text
+    # A run that changes nothing else (the window is already current) writes no changelog
+    # fragment either, so the scheduled refresh opens no empty pull request.
+    if changes:
+        put_text = changelog(new, oldest)
+        (root / CHANGELOG).parent.mkdir(parents=True, exist_ok=True)
+        if not (root / CHANGELOG).is_file() or (root / CHANGELOG).read_text() != put_text:
+            changes[CHANGELOG] = put_text
 
     # Nothing may still name the previous newest minor.
     if delta:

@@ -68,6 +68,12 @@ pub(super) fn capture_references<C: HttpClient>(
             continue;
         }
         let source = DocumentUrl {
+            host: fetcher
+                .session
+                .origin
+                .strip_prefix("https://")
+                .unwrap_or("")
+                .to_owned(),
             document,
             kind: "v".into(),
             version,

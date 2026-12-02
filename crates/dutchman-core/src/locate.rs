@@ -40,6 +40,12 @@ pub struct PartSearch {
     /// More folders, searched with their subfolders, in order, for files the project folder
     /// does not hold.
     pub also: Vec<PathBuf>,
+    /// Which copper layers a circuit board is read with (the electronics module's `--copper`).
+    pub copper: crate::module::CopperLayers,
+    pub board_bodies: crate::module::BoardBodies,
+    pub board_mask: crate::module::BoardMask,
+    pub board_variant: Option<String>,
+    pub models_dir: Option<std::path::PathBuf>,
 }
 
 impl PartSearch {
@@ -50,6 +56,11 @@ impl PartSearch {
             part_positions: crate::PartPositions::Smart,
             project: Some(project.into()),
             also: Vec::new(),
+            copper: Default::default(),
+            board_bodies: Default::default(),
+            board_mask: Default::default(),
+            board_variant: None,
+            models_dir: None,
         }
     }
 }
@@ -985,6 +996,11 @@ pub(crate) mod tests {
             part_positions: crate::PartPositions::Smart,
             project: None,
             also: vec![dir.path().join("Library")],
+            copper: Default::default(),
+            board_bodies: Default::default(),
+            board_mask: Default::default(),
+            board_variant: None,
+            models_dir: None,
         });
         let screw = finder.locate(r"C:\Lib\Screw.ipt", &arm(&dir)).unwrap();
         assert!(

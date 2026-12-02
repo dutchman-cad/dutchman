@@ -107,7 +107,7 @@ fn read_result(folder: &Path) -> Option<Failure> {
             .and_then(|v| v.get("tag"))
             .and_then(|v| v.as_str())
             .filter(|tag| version(tag).is_some())
-            .unwrap_or(concat!("v", env!("CARGO_PKG_VERSION")))
+            .unwrap_or(&format!("v{}", dutchman::BUILD_VERSION))
             .into(),
         error: format!(
             "The Windows update did not finish. Read {} and open the release page to retry.",

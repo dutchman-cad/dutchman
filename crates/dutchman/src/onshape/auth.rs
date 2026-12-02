@@ -8,6 +8,7 @@ use super::{Error, ErrorKind, Result};
 pub struct Credentials {
     access: String,
     secret: String,
+    host: String,
 }
 
 impl std::fmt::Debug for Credentials {
@@ -38,7 +39,20 @@ impl Credentials {
         if !secret.bytes().all(|b| b.is_ascii_graphic()) {
             return refuse("The Onshape secret key contains a space, tab or line break inside it; paste it again on one line.");
         }
-        Ok(Self { access, secret })
+        Ok(Self {
+            access,
+            secret,
+            host: super::DEFAULT_HOST.into(),
+        })
+    }
+
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    pub fn with_host(mut self, host: Option<&str>) -> Result<Self> {
+        self.host = super::validate_host(host.unwrap_or(super::DEFAULT_HOST))?;
+        Ok(self)
     }
 
     pub fn from_file(path: &Path) -> Result<Self> {
@@ -80,12 +94,26 @@ impl Credentials {
         })?;
         let a = value.get("access_key").and_then(serde_json::Value::as_str);
         let s = value.get("secret_key").and_then(serde_json::Value::as_str);
-        Self::new(a.unwrap_or_default().into(), s.unwrap_or_default().into())
+        let host = match value.get("host") {
+            None => None,
+            Some(value) => Some(
+                value
+                    .as_str()
+                    .ok_or_else(|| Error::new(ErrorKind::Url, super::HOST_HELP))?,
+            ),
+        };
+        Self::new(a.unwrap_or_default().into(), s.unwrap_or_default().into())?.with_host(host)
     }
 
     /// The form [`Self::from_json`] reads. It holds the keys: write it only to a private place.
     pub fn to_json(&self) -> String {
-        serde_json::json!({"access_key": self.access, "secret_key": self.secret}).to_string()
+        let mut value = serde_json::Map::new();
+        value.insert("access_key".into(), self.access.clone().into());
+        value.insert("secret_key".into(), self.secret.clone().into());
+        if self.host != super::DEFAULT_HOST {
+            value.insert("host".into(), self.host.clone().into());
+        }
+        serde_json::Value::Object(value).to_string()
     }
 
     pub(super) fn scope(&self) -> String {

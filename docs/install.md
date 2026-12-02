@@ -2,6 +2,22 @@
 
 Dutchman installs as three programs: `dutchman` (the command line), `dutchman-mcp` (the MCP server), and `dutchman-gui` (the desktop app, Dutchman Convert). Release archives, the Windows installer, the macOS disk image, Homebrew, and Scoop install all three; `cargo install` and Docker leave out the desktop app.
 
+## Circuit boards: the electronics module
+
+Every Dutchman download since 0.4.0 includes `dutchman-electronics` beside the program.
+It reads Altium boards (`.PcbDoc`) and projects (`.PrjPcb`), and KiCad 9 and 10 boards
+(`.kicad_pcb`, file version 20241229 or later). Open older KiCad boards in KiCad 9 or 10
+and save them before converting.
+
+Use Settings → Check for update to update the electronics module into your per-user
+modules folder. That folder survives Dutchman updates. Settings shows the selected version
+and whether it comes from the download or your modules folder.
+See [Modules](modules.md) for the folder paths and search order.
+
+Source builds need the separate
+[electronics module](https://github.com/dutchman-cad/dutchman-electronics/releases).
+Put its program beside Dutchman or in your per-user modules folder.
+
 ## Included guidance
 
 Every release archive (including the Windows ZIP) includes `skills/`, the `docs/` Markdown,
@@ -20,7 +36,7 @@ these guides stay beside the programs. Portable Windows updates refresh them too
 ## Windows: the installer
 
 Download `dutchman-VERSION-x86_64-pc-windows-msvc.msi` and its `.msi.sha256` from the
-[latest release](https://github.com/dutchman-cad/dutchman/latest-releases/latest). The README links
+[latest release](https://github.com/dutchman-cad/dutchman/releases/latest). The README links
 the same files under versionless names. Check the hash in PowerShell before opening it:
 
 ```powershell
@@ -32,6 +48,7 @@ The installer needs no administrator rights. It installs `dutchman-gui.exe`, `du
 and `dutchman-mcp.exe` in `%LOCALAPPDATA%\Programs\Dutchman`, adds that folder to your user
 PATH, and adds **Dutchman Convert** to Start. Open a new terminal to use `dutchman --version`.
 Installed apps shows **Dutchman Convert**, its version, publisher **Dutchman CAD**, and icon.
+The programs carry their C runtime, so a fresh Windows needs no Visual C++ redistributable.
 Newer installers upgrade this copy in place; older versions are refused. Uninstall through
 Windows Settings removes the programs, shortcut, and PATH entry, and keeps
 `%LOCALAPPDATA%\Dutchman` (including diagnostic logs) and the app's versioned settings in
@@ -49,6 +66,14 @@ first launch with **Windows protected your PC**:
 2. Click **Run anyway**.
 
 Windows remembers the approval for that download. A new version may ask again.
+
+#### "VCRUNTIME140.dll was not found"
+
+Dutchman 0.4.0 and the electronics module 0.1.4 need Microsoft's Visual C++ runtime, and their
+installers don't bring it. On a Windows PC that doesn't already have it, Dutchman doesn't start
+and Windows says **VCRUNTIME140.dll was not found**. Install Microsoft's free
+[Visual C++ Redistributable 2015-2022 (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist),
+then start Dutchman again. A fixed release that needs no extra install is coming.
 
 #### Smart App Control
 
@@ -187,7 +212,7 @@ Links named `dutchman-mcp` and `dutchman-web` work the same way.
 
 ## From a release archive
 
-Each [release](https://github.com/dutchman-cad/dutchman/latest-releases) has archives for the
+Each [release](https://github.com/dutchman-cad/dutchman/releases) has archives for the
 platforms below. Each archive holds `dutchman` (the command), `dutchman-mcp` (the
 [MCP server](mcp.md)), `dutchman-gui` (the desktop app, from 0.1.1 on), `LICENSE`, `NOTICE`,
 `README.md` and the font licenses, with a `.sha256` file beside it.
@@ -211,7 +236,7 @@ target for another release or machine):
 
 ```sh
 VERSION=0.2.6 TARGET=x86_64-unknown-linux-gnu
-base=https://github.com/dutchman-cad/dutchman/latest-releases/download/v$VERSION
+base=https://github.com/dutchman-cad/dutchman/releases/download/v$VERSION
 curl -fLO "$base/dutchman-$VERSION-$TARGET.tar.gz"
 curl -fLO "$base/dutchman-$VERSION-$TARGET.tar.gz.sha256"
 sha256sum -c dutchman-$VERSION-$TARGET.tar.gz.sha256
@@ -237,7 +262,7 @@ On macOS, download the latest universal archive and its checksum, check it, and 
 All three programs run on Apple silicon and Intel:
 
 ```sh
-base=https://github.com/dutchman-cad/dutchman/latest-releases/latest/download
+base=https://github.com/dutchman-cad/dutchman/releases/latest/download
 curl -fLO "$base/dutchman-macos-universal.tar.gz"
 curl -fLO "$base/dutchman-macos-universal.tar.gz.sha256"
 shasum -a 256 -c dutchman-macos-universal.tar.gz.sha256
@@ -279,11 +304,13 @@ Expand-Archive dutchman-VERSION-x86_64-pc-windows-msvc.zip -DestinationPath .
 
 - **Stable** releases (`v0.2.6`, …) are the ones to use. Each is built against one tested
   commit of cadmpeg, the library that reads the native files.
-- **Nightly** is one pre-release, [`nightly`](https://github.com/dutchman-cad/dutchman/latest-releases/tag/nightly),
+- **Nightly** is one pre-release, [`nightly`](https://github.com/dutchman-cad/dutchman/releases/tag/nightly),
   rebuilt each day from Dutchman's latest code against cadmpeg's latest code, and published
   only when every test passes. Its notes give both commits and the date. Its archives are
   named `dutchman-nightly-TARGET` and install the same way. Use it when an issue says a fix is
   merged but not in a release yet; go back to stable once a stable release has it.
+
+Every Dutchman download includes the electronics module. Circuit boards convert with nothing extra to install.
 
 ## From source
 
@@ -297,6 +324,8 @@ That builds the newest code on `main`. To build the newest published release ins
 `--branch latest-release`: the `latest-release` branch always points at the latest release. A Nix flake or
 other package manager that follows a branch can use the same branch
 (`github:dutchman-cad/dutchman/latest-release`), or a tag such as `v0.3.0` to pin one release.
+
+Source builds need the separate [electronics module](https://github.com/dutchman-cad/dutchman-electronics/releases) for circuit boards. Put its program beside Dutchman or on `PATH`.
 
 This installs both `dutchman` and `dutchman-mcp`. Check the install:
 
@@ -341,9 +370,9 @@ it says so under the check option:
 
 Dutchman is made for the current SolidCraft (any release from the last two weeks);
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
-`convert`, `convert-all`, or `watch`. The current window is 0.40–0.49; roundtrip
+`convert`, `convert-all`, or `watch`. The current window is 0.43–0.53; roundtrip
 checks cover the 0.18.2 opens-in floor and newest release. Each design targets the found CLI's version,
-even with `--no-verify`, else the newest release known at build time (currently 0.49).
+even with `--no-verify`, else the default (currently 0.52, because 0.53's evaluation is slow).
 Versions below 0.18.2 and malformed versions are refused. Older targets remain accepted
 down to 0.18.2. Features that need a newer release block history with a named reason
 and preserve the original geometry as for other blockers.
@@ -365,3 +394,5 @@ For packagers: the std-only `dutchman-launcher` crate provides a tiny front comm
 installations that ship with Pilot alone. Install its binary as `dutchman`;
 `dutchman --version` identifies it as `dutchman launcher <version>`. Install Dutchman Convert
 for the conversion commands.
+
+Use Settings → Check for update to update the electronics module into your per-user modules folder.

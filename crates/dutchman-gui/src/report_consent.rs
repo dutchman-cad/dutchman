@@ -1,4 +1,5 @@
 //! Click-driven report review. Network work is always off the UI thread.
+use crate::i18n::{self, Locale, Text};
 use dutchman::report_send::{self, Prepared};
 use eframe::egui;
 use serde_json::Value;
@@ -25,6 +26,8 @@ pub struct Card {
     pub log_ready: bool,
     pub prepared: Prepared,
     pub folder: PathBuf,
+    /// The language the review is drawn in.
+    locale: Locale,
     summary: bool,
     public_test: bool,
     status: String,
@@ -43,6 +46,7 @@ impl Card {
             summary: prepared.bundle_sha256.is_none(),
             prepared,
             folder,
+            locale: Locale::default(),
             public_test: false,
             status: String::new(),
             failed: false,
@@ -62,6 +66,7 @@ impl Consent {
         let Some(rx) = &card.rx else {
             return;
         };
+        let locale = card.locale;
         match rx.try_recv() {
             Ok(result) => {
                 card.sent = result
@@ -70,12 +75,12 @@ impl Consent {
                 card.failed = !card.sent;
                 card.status = match result {
                     Ok(value) if value.get("sent").and_then(Value::as_bool) == Some(true) => {
-                        "Sent. The report was received.".into()
+                        i18n::text(locale, Text::ReportConsentSent).into()
                     }
                     Ok(value) => value
                         .get("summary")
                         .and_then(Value::as_str)
-                        .unwrap_or("It did not go through. Your report is kept locally.")
+                        .unwrap_or(i18n::text(locale, Text::ReportConsentNotSent))
                         .into(),
                     Err(error) => error,
                 };
@@ -83,7 +88,7 @@ impl Consent {
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 card.failed = true;
-                card.status = "It did not go through. Your report is kept locally.".into();
+                card.status = i18n::text(locale, Text::ReportConsentNotSent).into();
                 card.rx = None;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -98,50 +103,78 @@ impl Consent {
         let card = self.card.as_mut()?;
         let mut open = true;
         let mut private = None;
-        ui.label(egui::RichText::new(REVIEW_TITLE).strong());
-        ui.label(format!("Report {}", card.prepared.report_id));
+        let locale = card.locale;
+        let t = |text| i18n::text(locale, text);
+        ui.label(egui::RichText::new(t(Text::ReportConsentTitle)).strong());
+        ui.label(i18n::format(
+            locale,
+            Text::ReportConsentReportId,
+            &[("id", &card.prepared.report_id)],
+        ));
         if card.prepared.signature == report_send::CONVERTED_PROBLEM_SIGNATURE {
-            ui.label("This file converted, but the result is wrong.");
+            ui.label(t(Text::ReportConsentConvertedWrong));
         }
-        ui.label("Descriptions are not supported by anonymous reports yet. Describe the problem in the private DM or GitHub form; leave out private names and paths.");
+        ui.label(t(Text::ReportConsentNoDescriptions));
         if let Some(log) = &card.log {
-            ui.label("This run's log contains no names or contents from the design. It is kept locally; Send uploads only the summary or bundle reviewed below.");
+            ui.label(t(Text::ReportConsentLogPrivacy));
             if let Err(message) = crate::platform::log_controls(ui, log, card.log_ready) {
                 card.status = message;
             }
         }
         if card.prepared.bundle_sha256.is_some() {
-            ui.label("Bundles contain geometry and are used privately to reproduce the problem.");
-            ui.radio_value(&mut card.summary, false, "Send the bundle");
+            ui.label(t(Text::ReportConsentBundlePrivacy));
+            ui.radio_value(&mut card.summary, false, t(Text::ReportConsentSendBundle));
         }
-        ui.radio_value(&mut card.summary, true, "Anonymous summary only");
+        ui.radio_value(&mut card.summary, true, t(Text::ReportConsentSummaryOnly));
         if card.prepared.bundle_sha256.is_none() {
-            ui.label("No bundle is available yet. The summary contains no design geometry.");
+            ui.label(t(Text::ReportConsentNoBundle));
         } else {
-            ui.label(format!(
-                "Gzip bundle: {} bytes (send limit {} bytes)",
-                card.prepared.bundle_size,
-                report_send::MAX_BUNDLE
+            ui.label(i18n::format(
+                locale,
+                Text::ReportConsentBundleSize,
+                &[
+                    ("size", &card.prepared.bundle_size.to_string()),
+                    ("limit", &report_send::MAX_BUNDLE.to_string()),
+                ],
             ));
             if let Some(size) = card.prepared.request_size("bundle", card.public_test) {
-                ui.label(format!(
-                    "Upload request: {size} bytes (limit 25 MiB, including overhead)"
+                ui.label(i18n::format(
+                    locale,
+                    Text::ReportConsentRequestSize,
+                    &[("size", &size.to_string())],
                 ));
             }
             if card.file.is_some() {
-                ui.label("Onshape bundles contain the document. To share a document with us, send the .onshape-bundle; never send your keys.");
+                ui.label(t(Text::ReportConsentOnshapeBundle));
             }
             for part in &card.prepared.parts {
-                ui.label(format!("{}: {} bytes", part.role, part.bytes));
+                ui.label(i18n::format(
+                    locale,
+                    Text::ReportConsentPart,
+                    &[("role", &part.role), ("bytes", &part.bytes.to_string())],
+                ));
             }
             if let Some(entries) = card.prepared.manifest.as_array() {
                 for entry in entries {
-                    ui.label(format!(
-                        "{}: {} rows, {} bytes — {}",
-                        entry["arena"].as_str().unwrap_or("arena"),
-                        entry["rows"],
-                        entry["serialized_bytes"],
-                        entry["description"].as_str().unwrap_or("retained records")
+                    ui.label(i18n::format(
+                        locale,
+                        Text::ReportConsentManifestEntry,
+                        &[
+                            (
+                                "arena",
+                                entry["arena"]
+                                    .as_str()
+                                    .unwrap_or(t(Text::ReportConsentUnnamedArena)),
+                            ),
+                            ("rows", &entry["rows"].to_string()),
+                            ("bytes", &entry["serialized_bytes"].to_string()),
+                            (
+                                "description",
+                                entry["description"]
+                                    .as_str()
+                                    .unwrap_or(t(Text::ReportConsentRetainedRecords)),
+                            ),
+                        ],
                     ));
                 }
             }
@@ -149,13 +182,20 @@ impl Consent {
                 ui.label(report_send::SIZE_NOTICE);
             }
         }
-        ui.checkbox(
-            &mut card.public_test,
-            "You may use this report in a public test case",
-        );
-        ui.label(format!("Anonymous summary: {} bytes — app version, operating system, file format, source app, problem signature, your sharing choices and a code for updates", card.prepared.metadata("summary", card.public_test).to_string().len()));
+        ui.checkbox(&mut card.public_test, t(Text::ReportConsentPublicTest));
+        let summary_bytes = card
+            .prepared
+            .metadata("summary", card.public_test)
+            .to_string()
+            .len()
+            .to_string();
+        ui.label(i18n::format(
+            locale,
+            Text::ReportConsentSummarySize,
+            &[("bytes", &summary_bytes)],
+        ));
         let choice = if card.summary { "summary" } else { "bundle" };
-        egui::CollapsingHeader::new("Exact metadata to send")
+        egui::CollapsingHeader::new(t(Text::ReportConsentExactMetadata))
             .default_open(true)
             .show(ui, |ui| {
                 let metadata = card.prepared.metadata(choice, card.public_test);
@@ -170,11 +210,19 @@ impl Consent {
                     .selectable(true),
                 );
             });
-        ui.label(format!("Kept locally: {}", card.folder.display()));
+        ui.label(i18n::format(
+            locale,
+            Text::ReportConsentKeptLocally,
+            &[("path", &card.folder.display().to_string())],
+        ));
         let can_send =
             card.rx.is_none() && !card.sent && (card.summary || card.prepared.can_send_bundle());
         ui.horizontal_wrapped(|ui| {
-            let label = if card.failed { "Retry" } else { "Send" };
+            let label = if card.failed {
+                t(Text::ReportConsentRetry)
+            } else {
+                t(Text::ReportConsentSend)
+            };
             let palette = crate::theme::palette(ui);
             if ui
                 .add_enabled(can_send, crate::report_panel::filled(palette, label))
@@ -187,7 +235,7 @@ impl Consent {
                 let (tx, rx) = channel();
                 card.rx = Some(rx);
                 card.failed = false;
-                card.status = "Sending…".into();
+                card.status = t(Text::ReportConsentSending).into();
                 if !self.ids.contains(&prepared.report_id) {
                     self.ids.push(prepared.report_id.clone());
                 }
@@ -212,17 +260,19 @@ impl Consent {
                     ctx.request_repaint();
                 });
             }
-            if ui.button(CLOSE_REVIEW).clicked() {
+            if ui.button(t(Text::ReportConsentClose)).clicked() {
                 open = false;
             }
         });
         ui.label(&card.status);
         // The other ways go back to the panel's steps, never to another window.
-        if ui.button("Send the whole file privately").clicked() {
+        if ui.button(t(Text::ReportConsentSendFilePrivately)).clicked() {
             private = Some(Action::Private(card.row, card.file.clone()));
         }
         if card.prepared.bundle_sha256.is_some()
-            && ui.button("Send this bundle privately").clicked()
+            && ui
+                .button(t(Text::ReportConsentSendBundlePrivately))
+                .clicked()
         {
             private = Some(Action::Private(
                 card.row,
@@ -233,12 +283,12 @@ impl Consent {
                 ),
             ));
         }
-        if ui.button("Get updates on Discord").clicked() {
+        if ui.button(t(Text::ReportConsentDiscordUpdates)).clicked() {
             ctx.copy_text(card.prepared.claim());
             ctx.open_url(egui::OpenUrl::new_tab(
                 dutchman::report_policy::ReportPolicy::bundled().dm_url(),
             ));
-            card.status = crate::report_panel::UPDATES_COPIED.into();
+            card.status = t(Text::ReportPanelUpdatesCopied).into();
         }
         if ui
             .button(dutchman::present::REPORT_BUTTON)
@@ -258,9 +308,10 @@ impl Consent {
     }
 }
 
-/// The heading of the review, at the top of it.
+/// The heading of the review, at the top of it, in English: `report_consent.title` in the
+/// catalogs. Tests outside the crate look for it.
 pub const REVIEW_TITLE: &str = "Send a problem report";
-/// Closes the review without sending.
+/// The button that closes the review without sending, in English: `report_consent.close`.
 pub const CLOSE_REVIEW: &str = "Close the review";
 
 #[cfg(test)]
@@ -322,6 +373,144 @@ mod tests {
             .to_string()
             .contains("jsonl"));
         assert!(!card.folder.join("submission.json").exists());
+    }
+
+    #[test]
+    fn the_english_names_other_tests_look_for_match_the_catalog() {
+        assert_eq!(
+            i18n::text(Locale::En, Text::ReportConsentTitle),
+            REVIEW_TITLE
+        );
+        assert_eq!(
+            i18n::text(Locale::En, Text::ReportConsentClose),
+            CLOSE_REVIEW
+        );
+    }
+
+    #[test]
+    fn a_language_with_every_string_pending_shows_the_english_review() {
+        struct Synthetic;
+        impl dutchman::report_send::BundleSource for Synthetic {
+            fn parts(&self) -> Result<Vec<dutchman::report_send::BundlePart>, String> {
+                Ok(vec![dutchman::report_send::BundlePart {
+                    role: "CADIR fragment".into(),
+                    bytes: b"synthetic numbers".to_vec(),
+                }])
+            }
+            fn manifest(&self) -> Value {
+                serde_json::json!([
+                    {"arena": "model.points", "rows": 2, "serialized_bytes": 100, "description": "Point positions"},
+                    {"rows": 1, "serialized_bytes": 8}
+                ])
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let prepared = Prepared::new(
+            "0123456789abcdef",
+            "f3d",
+            "check",
+            Some(&Synthetic),
+            dir.path(),
+        )
+        .unwrap();
+        let mut card = Card::new(0, prepared, dir.path().into());
+        card.locale = Locale::De;
+        card.file = Some(dir.path().join("synthetic.onshape-bundle"));
+        let report = format!("Report {}", card.prepared.report_id);
+        let bundle = format!(
+            "Gzip bundle: {} bytes (send limit {} bytes)",
+            card.prepared.bundle_size,
+            report_send::MAX_BUNDLE
+        );
+        let request = card
+            .prepared
+            .request_size("bundle", false)
+            .map(|size| format!("Upload request: {size} bytes (limit 25 MiB, including overhead)"));
+        let part = card
+            .prepared
+            .parts
+            .first()
+            .map(|part| format!("{}: {} bytes", part.role, part.bytes))
+            .unwrap();
+        let summary = format!("Anonymous summary: {} bytes — app version, operating system, file format, source app, problem signature, your sharing choices and a code for updates", card.prepared.metadata("summary", false).to_string().len());
+        let kept = format!("Kept locally: {}", dir.path().display());
+        let state = Consent {
+            card: Some(card),
+            ..Default::default()
+        };
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1000.0, 1400.0))
+            .build_state(
+                |ctx, state: &mut Consent| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        egui::ScrollArea::vertical().show(ui, |ui| state.ui(ui));
+                    });
+                },
+                state,
+            );
+        harness.run_steps(3);
+        for label in [
+            REVIEW_TITLE,
+            &report,
+            "Descriptions are not supported by anonymous reports yet. Describe the problem in the private DM or GitHub form; leave out private names and paths.",
+            "Bundles contain geometry and are used privately to reproduce the problem.",
+            "Send the bundle",
+            "Anonymous summary only",
+            &bundle,
+            "Onshape bundles contain the document. To share a document with us, send the .onshape-bundle; never send your keys.",
+            &part,
+            "model.points: 2 rows, 100 bytes — Point positions",
+            "arena: 1 rows, 8 bytes — retained records",
+            "You may use this report in a public test case",
+            &summary,
+            "Exact metadata to send",
+            &kept,
+            "Send",
+            CLOSE_REVIEW,
+            "Send the whole file privately",
+            "Send this bundle privately",
+            "Get updates on Discord",
+        ] {
+            harness.get_by_label(label);
+        }
+        if let Some(request) = &request {
+            harness.get_by_label(request);
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_send_reads_as_before_in_a_language_with_every_string_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let prepared =
+            Prepared::new("0123456789abcdef", "f3d", "decode", None, dir.path()).unwrap();
+        let mut card = Card::new(0, prepared, dir.path().to_path_buf());
+        card.locale = Locale::De;
+        let mut consent = Consent {
+            card: Some(card),
+            ..Default::default()
+        };
+        let mut status_after = |answer: Option<Result<Value, String>>| {
+            let (tx, rx) = channel();
+            if let Some(answer) = answer {
+                tx.send(answer).unwrap();
+            }
+            drop(tx);
+            let card = consent.card.as_mut().unwrap();
+            card.rx = Some(rx);
+            consent.poll();
+            let card = consent.card.as_ref().unwrap();
+            (card.status.clone(), card.failed)
+        };
+        assert_eq!(
+            status_after(Some(Ok(serde_json::json!({"sent": true})))),
+            ("Sent. The report was received.".to_string(), false)
+        );
+        let not_sent = "It did not go through. Your report is kept locally.".to_string();
+        assert_eq!(
+            status_after(Some(Ok(serde_json::json!({"sent": false})))),
+            (not_sent.clone(), true)
+        );
+        assert_eq!(status_after(None), (not_sent, true));
     }
 
     #[test]

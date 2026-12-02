@@ -234,21 +234,26 @@ fn connect_receives_only_the_budget_left_after_dns() {
 
 #[test]
 fn actual_request_bounds_tls_and_slow_body_with_remaining_budget() {
+    // The budget leaves a slow CI runner time to connect and read the headers. The server
+    // holds the rest of its answer until the client gives up, or for 10 s, so only the
+    // deadline can end the request in time.
+    let budget = Duration::from_millis(1000);
     for tls in [true, false] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         listener.set_nonblocking(true).unwrap();
+        let (release, held) = mpsc::channel::<()>();
         let server = std::thread::spawn(move || {
-            let end = Instant::now() + Duration::from_secs(2);
+            let end = Instant::now() + Duration::from_secs(5);
             let mut socket = crate::test_support::accept_blocking(&listener, end).unwrap();
             socket
-                .set_read_timeout(Some(Duration::from_secs(2)))
+                .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
             let _ = socket.read(&mut [0; 4096]);
             if !tls {
                 let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\nx");
             }
-            std::thread::sleep(Duration::from_millis(350));
+            let _ = held.recv_timeout(Duration::from_secs(10));
             let _ = socket.write_all(b"x");
         });
         let began = Instant::now();
@@ -259,8 +264,8 @@ fn actual_request_bounds_tls_and_slow_body_with_remaining_budget() {
         })
         .unwrap();
         // Direct transport injection tests deadlines locally; production fetch always screens first.
-        let response = bounded(began + Duration::from_millis(150), move || {
-            request(url, vec![address], began + Duration::from_millis(150))
+        let response = bounded(began + budget, move || {
+            request(url, vec![address], began + budget)
         });
         if tls {
             assert_eq!(response.unwrap_err(), NETWORK);
@@ -272,7 +277,8 @@ fn actual_request_bounds_tls_and_slow_body_with_remaining_budget() {
                 .read_to_string(&mut body)
                 .is_err());
         }
-        assert!(began.elapsed() < Duration::from_millis(600));
+        assert!(began.elapsed() < Duration::from_secs(4));
+        release.send(()).unwrap();
         server.join().unwrap();
     }
 }

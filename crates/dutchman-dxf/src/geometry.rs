@@ -80,10 +80,9 @@ mod tests {
         };
         let mut drawing = Drawing::new(
             DrawingId::mint("synthetic:test:drawing#view").unwrap(),
-            "view".into(),
+            cadmpeg_ir::ids::Identity::new("synthetic:test:object#view").unwrap(),
             DrawingKind::View,
-            "View".into(),
-            0,
+            Some("View".into()),
             Some("native".into()),
         );
         drawing.position = Some(FiniteVector::new([90.0, 30.0]).unwrap());

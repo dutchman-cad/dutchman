@@ -22,10 +22,7 @@ fn cube_step() -> Vec<u8> {
     let encoder = build_encoder(Format::Step);
     let (_, target) = encoder.targets().default().unwrap();
     let plan = encoder
-        .plan(
-            EncodeInput::new(&ir, None),
-            TargetRequest::Explicit(target.id.as_str()),
-        )
+        .plan(EncodeInput::new(&ir, None).with_target(TargetRequest::Explicit(target.id.as_str())))
         .unwrap();
     let mut bytes = Vec::new();
     plan.write_to(&mut bytes).unwrap();
@@ -174,4 +171,134 @@ fn a_module_that_cannot_run_info_is_named() {
     let text = text(&out);
     assert!(text.contains("installed but could not be run"), "{text}");
     assert!(!text.contains("unknown"), "{text}");
+}
+
+/// A read that lists the board and `lib.ts` (beside the project's `package.json`, one folder
+/// above the board) as `source_inputs`, with the SHA-256 they have at read time. A listed file
+/// that is gone is listed with an empty hash, as a module that could not read it would.
+const READ_WITH_INPUTS: &str = r#"cp "$cube" "$out/board.step"
+h() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") 2>/dev/null | cut -d' ' -f1; }
+root="$(dirname "$in")/.."
+printf '%s' '{"schema":"dutchman.parts/1","name":"Tiny board","models":[{"id":"b","file":"board.step","name":"Board"}],"parts":[{"name":"Board","model":"b"}],"source_inputs":[{"path":"boards/tiny.PcbDoc","sha256":"'$(h "$in")'","role":"entry"},{"path":"lib.ts","sha256":"'$(h "$root/lib.ts")'","role":"import"}]}' > "$out/manifest.json"
+cat "$out/manifest.json""#;
+
+/// `project/` (a `package.json`, `lib.ts`, `boards/tiny.PcbDoc`) converted to `out/tiny.sc` by
+/// the fake module.
+fn project_converted() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    module(dir.path(), READ_WITH_INPUTS);
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(project.join("boards")).unwrap();
+    std::fs::create_dir_all(dir.path().join("out")).unwrap();
+    std::fs::write(project.join("package.json"), "{}").unwrap();
+    std::fs::write(project.join("lib.ts"), "export const a = 1").unwrap();
+    let input = project.join("boards/tiny.PcbDoc");
+    std::fs::write(&input, b"board").unwrap();
+    let output = dir.path().join("out/tiny.sc");
+    let out = convert(Some(dir.path()), &input, &output);
+    assert!(out.status.success(), "{}", text(&out));
+    (dir, input, output)
+}
+
+fn scan_one(dir: &Path) -> dutchman::sync::Entry {
+    let mut entries = dutchman::sync::scan(&dir.join("out"));
+    assert_eq!(entries.len(), 1);
+    entries.remove(0)
+}
+
+#[test]
+fn the_link_record_keeps_the_inputs_a_board_was_built_from() {
+    let (dir, _, output) = project_converted();
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(output.with_extension("link.json")).unwrap())
+            .unwrap();
+    let inputs = &record["source"]["inputs"];
+    assert_eq!(inputs["root_up"], 1, "{record}");
+    let files = inputs["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[1]["path"], "lib.ts");
+    assert_eq!(files[1]["sha256"].as_str().unwrap().len(), 64);
+    drop(dir);
+}
+
+#[test]
+fn an_unedited_board_project_is_not_changed() {
+    let (dir, _, _) = project_converted();
+    let entry = scan_one(dir.path());
+    assert_eq!(entry.status, dutchman::sync::ScanStatus::Current);
+    assert_eq!(entry.input_change, None);
+}
+
+#[test]
+fn editing_an_imported_file_counts_as_a_change() {
+    let (dir, _, _) = project_converted();
+    std::fs::write(dir.path().join("project/lib.ts"), "export const a = 2").unwrap();
+    let entry = scan_one(dir.path());
+    assert_eq!(entry.status, dutchman::sync::ScanStatus::Changed);
+    let change = entry.input_change.unwrap();
+    assert_eq!((change.path.as_str(), change.missing), ("lib.ts", false));
+    assert_eq!(change.to_string(), "input file lib.ts changed");
+}
+
+#[test]
+fn deleting_an_imported_file_counts_as_a_change_with_its_own_wording() {
+    let (dir, _, _) = project_converted();
+    std::fs::remove_file(dir.path().join("project/lib.ts")).unwrap();
+    let entry = scan_one(dir.path());
+    assert_eq!(entry.status, dutchman::sync::ScanStatus::Changed);
+    let change = entry.input_change.unwrap();
+    assert!(change.missing);
+    assert_eq!(change.to_string(), "input file lib.ts is missing");
+}
+
+#[test]
+fn sync_converts_again_after_an_imported_file_changed_and_then_settles() {
+    let (dir, _, output) = project_converted();
+    std::fs::write(dir.path().join("project/lib.ts"), "export const a = 2").unwrap();
+    let before = std::fs::read(output.with_extension("link.json")).unwrap();
+    let out = {
+        let _guard = EXECUTABLE_PUBLICATION.lock().unwrap();
+        Command::new(env!("CARGO_BIN_EXE_dutchman"))
+            .args(["sync", "--no-verify"])
+            .arg(dir.path().join("out"))
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("updated"),
+        "{}",
+        text(&out)
+    );
+    assert_ne!(
+        before,
+        std::fs::read(output.with_extension("link.json")).unwrap()
+    );
+    let entry = scan_one(dir.path());
+    assert_eq!(entry.status, dutchman::sync::ScanStatus::Current);
+}
+
+#[test]
+fn a_design_with_no_recorded_inputs_is_checked_by_its_chosen_file_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    module(dir.path(), GOOD_READ);
+    let input = board(dir.path());
+    std::fs::create_dir_all(dir.path().join("out")).unwrap();
+    let output = dir.path().join("out/tiny.sc");
+    let out = convert(Some(dir.path()), &input, &output);
+    assert!(out.status.success(), "{}", text(&out));
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(output.with_extension("link.json")).unwrap())
+            .unwrap();
+    assert!(record["source"].get("inputs").is_none(), "{record}");
+    assert_eq!(
+        scan_one(dir.path()).status,
+        dutchman::sync::ScanStatus::Current
+    );
+    std::fs::write(&input, b"edited").unwrap();
+    assert_eq!(
+        scan_one(dir.path()).status,
+        dutchman::sync::ScanStatus::Changed
+    );
 }

@@ -40,7 +40,11 @@ pub const MAX_MANIFEST_BYTES: usize = 16 << 20;
 /// The most STEP bytes one package may bring in, counting each model file once.
 pub const MAX_PACKAGE_BYTES: u64 = 4 << 30;
 /// The most overlays one package may carry.
-pub const MAX_OVERLAYS: usize = 16;
+pub const MAX_OVERLAYS: usize = 64;
+/// The overlay kinds Dutchman can load that a module sends only when told to
+/// (`read --accept-overlay <kind>`, once for each). A module that does not know the option
+/// sends none of them, and the board is still right without them. Add a new kind here.
+pub const ACCEPTED_OVERLAY_KINDS: &[&str] = &["laminate"];
 /// The most areas one overlay may carry.
 pub const MAX_AREAS: usize = 100_000;
 /// The most points all the areas of one package may carry.
@@ -65,6 +69,8 @@ const BARE_COPPER: [f64; 3] = [0.83, 0.64, 0.22];
 /// White, the default for silkscreen.
 const SILKSCREEN: [f64; 3] = [1.0, 1.0, 1.0];
 /// Solder mask green, the default for a mask overlay.
+/// Board laminate (FR-4), the default for a laminate overlay.
+const LAMINATE: [f64; 3] = [0.76, 0.69, 0.45];
 const SOLDER_MASK: [f64; 3] = [0.05, 0.45, 0.22];
 
 #[derive(Deserialize)]
@@ -110,6 +116,9 @@ struct PartEntry {
     roughness: Option<f64>,
     #[serde(default)]
     notes: Vec<Value>,
+    /// The folder the part goes in, when it names one.
+    #[serde(default)]
+    group: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -122,6 +131,12 @@ struct OverlayEntry {
     part: Option<String>,
     #[serde(default)]
     side: Option<String>,
+    /// The board layer an `inner` overlay is, such as `In1.Cu`.
+    #[serde(default)]
+    layer: Option<String>,
+    /// The folder the overlay goes in, when it names one.
+    #[serde(default)]
+    group: Option<Value>,
     #[serde(default)]
     z: Option<f64>,
     #[serde(default)]
@@ -177,7 +192,10 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
             manifest.len()
         )));
     }
-    let manifest: Manifest = serde_json::from_slice(manifest)
+    let details: Value = serde_json::from_slice(manifest)
+        .map_err(|e| refuse(format!("The package manifest could not be read: {e}")))?;
+    read_model_sources(&details, report)?;
+    let manifest: Manifest = serde_json::from_value(details)
         .map_err(|err| refuse(format!("the package manifest is not valid: {err}")))?;
     if manifest.schema != PARTS_SCHEMA {
         return Err(refuse(format!(
@@ -272,6 +290,8 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
         stored_placements: Vec::new(),
     };
     let mut names = Names::default();
+    // The folder each placement (by index) goes in; a placement not listed is at the top level.
+    let mut groups: BTreeMap<usize, String> = BTreeMap::new();
     let mut read: BTreeMap<String, Option<usize>> = BTreeMap::new();
     let mut total_bytes = 0u64;
     // The part each placed name became, with its transform, for the overlays.
@@ -476,6 +496,13 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
         }
         // The first part of a name is the one an overlay on that name follows.
         placed.entry(entry.name.clone()).or_insert(transform);
+        if let Some(group) = group_of(
+            entry.group.as_ref(),
+            &format!("part \"{}\"", clip(&entry.name, 64)),
+            report,
+        ) {
+            groups.insert(assembly.placements.len(), group);
+        }
         assembly.placements.push(Placement {
             unproven: false,
             name: Some(name),
@@ -492,10 +519,12 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
         &dropped_parts,
         &mut names,
         &mut assembly,
+        &mut groups,
         report,
     );
 
     drop_unplaced_parts(&mut assembly);
+    put_in_folders(&mut assembly, &groups, report);
     if assembly.placements.is_empty() {
         return Err(refuse(
             "the package places no parts Dutchman could read".to_owned(),
@@ -517,8 +546,148 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
         source_file: None,
         assembly: Some(assembly),
         source_step: None,
+        configuration_geometry: Default::default(),
         merge_bodies: false,
     })
+}
+
+/// The most folders one package may make.
+const MAX_GROUPS: usize = 64;
+
+/// The folder a part or overlay names: its `group` text, trimmed. A missing or blank group is
+/// the top level; one that is not text is the top level too, with a `Degraded` note.
+fn group_of(group: Option<&Value>, subject: &str, report: &mut Report) -> Option<String> {
+    match group? {
+        Value::Null => None,
+        Value::String(text) => {
+            let text = text.trim();
+            (!text.is_empty()).then(|| clip(text, 200))
+        }
+        _ => {
+            report.push_at(
+                Stage::Input,
+                Severity::Degraded,
+                subject.to_owned(),
+                "its group is not text; it is placed at the top level".to_owned(),
+            );
+            None
+        }
+    }
+}
+
+/// Puts the placements of each group in a folder: a sub-assembly named after the group, placed
+/// at the origin, holding those placements with their own transforms. Placements with no group
+/// stay at the top level, in their order; a folder sits where its first placement was.
+fn put_in_folders(assembly: &mut Assembly, groups: &BTreeMap<usize, String>, report: &mut Report) {
+    if groups.is_empty() {
+        return;
+    }
+    let mut order: Vec<&String> = Vec::new();
+    for group in groups.values() {
+        if !order.contains(&group) {
+            order.push(group);
+        }
+    }
+    let old = std::mem::take(&mut assembly.placements);
+    let mut folders: Vec<(String, Assembly, BTreeMap<usize, usize>)> = Vec::new();
+    let mut slots: Vec<Option<Placement>> = Vec::new();
+    for (at, placement) in old.into_iter().enumerate() {
+        let group = groups.get(&at).filter(|group| {
+            let known = order.iter().position(|g| g == group).unwrap_or(usize::MAX);
+            if known >= MAX_GROUPS {
+                report.push_at(
+                    Stage::Input,
+                    Severity::Degraded,
+                    format!("group \"{}\"", clip(group, 64)),
+                    format!("the package has more than {MAX_GROUPS} groups; this one is placed at the top level"),
+                );
+            }
+            known < MAX_GROUPS
+        });
+        let Some(group) = group else {
+            slots.push(Some(placement));
+            continue;
+        };
+        let folder = match folders.iter().position(|(name, _, _)| name == group) {
+            Some(folder) => folder,
+            None => {
+                folders.push((
+                    group.clone(),
+                    Assembly {
+                        own_part: None,
+                        parts: Vec::new(),
+                        definitions: Vec::new(),
+                        identities: Vec::new(),
+                        placements: Vec::new(),
+                        joints: Vec::new(),
+                        left_out: Vec::new(),
+                        held: Vec::new(),
+                        joint_notes: Vec::new(),
+                        stored_placements: Vec::new(),
+                    },
+                    BTreeMap::new(),
+                ));
+                slots.push(None);
+                // The folder's slot is the first one it took; remember it by its index.
+                folders.len() - 1
+            }
+        };
+        let Some((_, inner, copied)) = folders.get_mut(folder) else {
+            slots.push(Some(placement));
+            continue;
+        };
+        let part = match copied.get(&placement.part) {
+            Some(part) => *part,
+            None => {
+                let Some(source) = assembly.parts.get(placement.part) else {
+                    slots.push(Some(placement));
+                    continue;
+                };
+                inner.parts.push(source.clone());
+                inner
+                    .definitions
+                    .push(assembly.definitions.get(placement.part).cloned().flatten());
+                inner
+                    .identities
+                    .push(assembly.identities.get(placement.part).cloned().flatten());
+                copied.insert(placement.part, inner.parts.len() - 1);
+                inner.parts.len() - 1
+            }
+        };
+        inner.placements.push(Placement { part, ..placement });
+    }
+    // Folders take the slots left empty, in the order they were made.
+    let mut folders = folders.into_iter();
+    for slot in slots.iter_mut().filter(|slot| slot.is_none()) {
+        let Some((name, inner, _)) = folders.next() else {
+            break;
+        };
+        assembly.parts.push(Model {
+            ir: cadmpeg_ir::CadIr::empty(),
+            fidelity: None,
+            name: name.clone(),
+            source_file: None,
+            assembly: Some(inner),
+            source_step: None,
+            configuration_geometry: Default::default(),
+            merge_bodies: false,
+        });
+        assembly.definitions.push(None);
+        assembly.identities.push(None);
+        *slot = Some(Placement {
+            unproven: false,
+            name: Some(name),
+            part: assembly.parts.len() - 1,
+            transform: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+            hidden: false,
+        });
+    }
+    assembly.placements = slots.into_iter().flatten().collect();
+    drop_unplaced_parts(assembly);
 }
 
 /// Removes the parts no placement uses, such as a model every placement painted with its own
@@ -924,6 +1093,7 @@ impl Notes {
 // ---------------------------------------------------------------------------------------------
 
 /// Adds each overlay as a sheet part placed with the part it names.
+#[allow(clippy::too_many_arguments)]
 fn overlays(
     list: &[Value],
     scale: f64,
@@ -931,13 +1101,14 @@ fn overlays(
     dropped_parts: &BTreeSet<String>,
     names: &mut Names,
     assembly: &mut Assembly,
+    groups: &mut BTreeMap<usize, String>,
     report: &mut Report,
 ) {
     let mut points_left = MAX_OVERLAY_POINTS;
     let mut work_left = MAX_RING_WORK;
     let mut faces_left = MAX_SOLID_FACES;
     for value in list {
-        let entry: OverlayEntry = match serde_json::from_value(value.clone()) {
+        let mut entry: OverlayEntry = match serde_json::from_value(value.clone()) {
             Ok(entry) => entry,
             Err(err) => {
                 report.push_at(
@@ -949,7 +1120,36 @@ fn overlays(
                 continue;
             }
         };
+        // An inner overlay carries the board layer it is: "Inner copper (In1.Cu)".
+        if entry.side.as_deref() == Some("inner") {
+            if let Some(layer) = entry
+                .layer
+                .as_deref()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+            {
+                if !entry.name.contains(layer) {
+                    entry.name = format!("{} ({layer})", entry.name);
+                }
+            }
+        }
         let subject = format!("overlay \"{}\"", clip(&entry.name, 64));
+        if let Some(side) = entry
+            .side
+            .as_deref()
+            .filter(|side| !matches!(*side, "top" | "bottom" | "inner"))
+        {
+            report.push_at(
+                Stage::Input,
+                Severity::Degraded,
+                subject.clone(),
+                format!(
+                    "its side `{}` is not top, bottom or inner; it is left out",
+                    clip(side, 32)
+                ),
+            );
+            continue;
+        }
         let dropped = |report: &mut Report, why: String| {
             report.push_at(Stage::Input, Severity::Dropped, subject.clone(), why);
         };
@@ -960,11 +1160,12 @@ fn overlays(
             },
             "silkscreen" => SILKSCREEN,
             "mask" => SOLDER_MASK,
+            "laminate" => LAMINATE,
             other => {
                 dropped(
                     report,
                     format!(
-                        "its kind `{}` is not copper, silkscreen or mask; it is left out",
+                        "its kind `{}` is not copper, silkscreen, mask or laminate; it is left out",
                         clip(other, 32)
                     ),
                 );
@@ -1201,6 +1402,9 @@ fn overlays(
                         subject.clone(),
                         format!("its name is already a part's; it is placed as \"{name}\""),
                     );
+                }
+                if let Some(group) = group_of(entry.group.as_ref(), &subject, report) {
+                    groups.insert(assembly.placements.len(), group);
                 }
                 assembly.placements.push(Placement {
                     unproven: false,
@@ -1937,6 +2141,9 @@ fn solid_step(
     )
 }
 
+#[cfg(all(test, unix))]
+pub(crate) use tests::box_step;
+
 #[cfg(test)]
 #[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -2060,6 +2267,23 @@ mod tests {
         report.losses().iter().any(|l| {
             l.severity == severity && format!("{} {}", l.subject, l.detail).contains(needle)
         })
+    }
+
+    #[test]
+    fn model_sources_survive_package_read() {
+        let dir = package("model-sources");
+        write_models(&dir);
+        let value = manifest(json!({
+            "model_sources":{"embedded":0,"file":0,"project":0,"kicad":2,"user":0,"standard":0,"board":0,"missing":0},
+            "missing_models":[],"kicad_install_found":true,"kicad_version_used":"10.0"
+        }));
+        let (model, report) = read(&dir, &value);
+        assert!(model.is_ok());
+        let details = report.board_model_details.unwrap();
+        assert_eq!(details["board_model_sources"]["kicad"], 2);
+        assert_eq!(details["board_missing_models"], json!([]));
+        assert_eq!(details["kicad_install_found"], true);
+        assert_eq!(details["kicad_version_used"], "10.0");
     }
 
     #[test]
@@ -2296,6 +2520,225 @@ mod tests {
             .losses()
             .iter()
             .all(|l| l.severity != Severity::Dropped));
+    }
+
+    #[test]
+    fn inner_overlays_keep_their_layer_name_and_unknown_sides_are_left_out() {
+        let dir = package("inner");
+        write_models(&dir);
+        let area = json!([{"outer": square(2.0), "holes": []}]);
+        let mut inner = overlay("Inner copper", area.clone());
+        inner["side"] = json!("inner");
+        inner["layer"] = json!("In1.Cu");
+        inner["z"] = json!(0.4);
+        inner["thickness"] = json!(0.035);
+        let mut inner2 = inner.clone();
+        inner2["layer"] = json!("In2.Cu");
+        inner2["z"] = json!(1.2);
+        let mut odd = overlay("Odd", area);
+        odd["side"] = json!("sideways");
+        let (model, report) = read(&dir, &manifest(json!({"overlays": [inner, inner2, odd]})));
+        let assembly = model.unwrap().assembly.unwrap();
+        let names: Vec<_> = assembly.parts.iter().map(|p| p.name.clone()).collect();
+        assert!(
+            names.contains(&"Inner copper (In1.Cu)".to_owned()),
+            "{names:?}"
+        );
+        assert!(
+            names.contains(&"Inner copper (In2.Cu)".to_owned()),
+            "{names:?}"
+        );
+        assert!(!names.iter().any(|n| n == "Odd"), "{names:?}");
+        let step_of = |name: &str| {
+            let part = assembly.parts.iter().find(|p| p.name == name).unwrap();
+            part.source_step.clone().unwrap()
+        };
+        // Placed by z and thickness: a prism from 0.4 up to 0.435.
+        let step = step_of("Inner copper (In1.Cu)");
+        assert!(step.contains("0.4") && step.contains("0.43"), "{step}");
+        assert!(step_of("Inner copper (In2.Cu)").contains("1.2"));
+        let losses = report.losses();
+        let note = losses
+            .iter()
+            .find(|l| l.detail.contains("not top, bottom or inner"))
+            .expect("a note names the unknown side");
+        assert_eq!(note.severity, Severity::Degraded);
+        assert!(losses.iter().all(|l| l.severity != Severity::Dropped));
+    }
+
+    fn grouped(group_c1: Value, group_c2: Value, group_overlay: Value) -> Value {
+        let mut m = manifest(json!({}));
+        m["parts"][1]["group"] = group_c1;
+        m["parts"][2]["group"] = group_c2;
+        let mut copper = overlay("Copper top", json!([{"outer": square(2.0), "holes": []}]));
+        copper["group"] = group_overlay;
+        m["overlays"] = json!([copper]);
+        m
+    }
+
+    fn top_names(assembly: &Assembly) -> Vec<String> {
+        assembly
+            .placements
+            .iter()
+            .map(|p| p.name.clone().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn groups_become_folders_holding_their_parts_with_their_own_transforms() {
+        let dir = package("groups");
+        write_models(&dir);
+        let m = grouped(
+            json!("Components top"),
+            json!("Components top"),
+            json!("Layers"),
+        );
+        let (model, report) = read(&dir, &m);
+        let assembly = model.unwrap().assembly.unwrap();
+        // Board stays at the top level; the two folders follow.
+        assert_eq!(top_names(&assembly), ["Board", "Components top", "Layers"]);
+        let folder = |name: &str| {
+            assembly
+                .parts
+                .iter()
+                .find(|p| p.name == name)
+                .and_then(|p| p.assembly.as_ref())
+                .unwrap()
+        };
+        let components = folder("Components top");
+        let names: Vec<_> = components
+            .placements
+            .iter()
+            .map(|p| p.name.clone().unwrap())
+            .collect();
+        assert_eq!(names, ["C1", "C2"]);
+        // The cube is one part inside the folder, placed twice with the transforms it had.
+        assert_eq!(components.parts.len(), 1);
+        assert_eq!(components.placements[0].transform[0][3], 10.0);
+        assert_eq!(components.placements[1].transform[1][3], 5.0);
+        let layers = folder("Layers");
+        assert_eq!(layers.placements.len(), 1);
+        assert_eq!(layers.placements[0].name.as_deref(), Some("Copper top"));
+        let board = &assembly.placements[0];
+        assert_eq!(layers.placements[0].transform, board.transform);
+        // The folders sit at the origin.
+        assert_eq!(assembly.placements[1].transform[0][3], 0.0);
+        assert!(report
+            .losses()
+            .iter()
+            .all(|l| l.severity != Severity::Dropped));
+    }
+
+    #[test]
+    fn without_groups_nothing_is_folded() {
+        let dir = package("no-groups");
+        write_models(&dir);
+        let (model, _) = read(&dir, &manifest(json!({})));
+        let assembly = model.unwrap().assembly.unwrap();
+        assert_eq!(top_names(&assembly).len(), 3);
+        assert!(assembly.parts.iter().all(|p| p.assembly.is_none()));
+    }
+
+    #[test]
+    fn a_blank_or_unusable_group_stays_at_the_top_level() {
+        let dir = package("odd-groups");
+        write_models(&dir);
+        let m = grouped(json!("  "), json!(7), json!(null));
+        let (model, report) = read(&dir, &m);
+        let assembly = model.unwrap().assembly.unwrap();
+        assert_eq!(assembly.placements.len(), 4);
+        assert!(assembly.parts.iter().all(|p| p.assembly.is_none()));
+        assert!(mentions(
+            &report,
+            Severity::Degraded,
+            "its group is not text"
+        ));
+    }
+
+    #[test]
+    fn laminate_is_an_opaque_body_and_an_unknown_kind_is_skipped_with_a_note() {
+        let dir = package("laminate");
+        write_models(&dir);
+        let area = json!([{"outer": square(2.0), "holes": []}]);
+        let mut top = overlay("Laminate top", area.clone());
+        top["kind"] = json!("laminate");
+        top.as_object_mut().unwrap().remove("finish");
+        top["z"] = json!(1.6);
+        top["thickness"] = json!(0.1);
+        let mut bottom = top.clone();
+        bottom["name"] = json!("Laminate bottom");
+        bottom["side"] = json!("bottom");
+        bottom["z"] = json!(0.0);
+        let mut odd = overlay("Odd", area.clone());
+        odd["kind"] = json!("hologram");
+        let mut mask = overlay("Mask top", area);
+        mask["kind"] = json!("mask");
+        mask["opacity"] = json!(0.6);
+        let (model, report) = read(
+            &dir,
+            &manifest(json!({"overlays": [top, bottom, odd, mask]})),
+        );
+        let assembly = model.unwrap().assembly.unwrap();
+        let names: Vec<_> = assembly.parts.iter().map(|p| p.name.clone()).collect();
+        assert!(names.contains(&"Laminate top".to_owned()), "{names:?}");
+        assert!(names.contains(&"Laminate bottom".to_owned()), "{names:?}");
+        assert!(names.contains(&"Mask top".to_owned()));
+        assert!(!names.contains(&"Odd".to_owned()));
+        let step_of = |name: &str| {
+            let part = assembly.parts.iter().find(|p| p.name == name).unwrap();
+            part.source_step.clone().unwrap()
+        };
+        assert!(step_of("Laminate top").contains("COLOUR_RGB('',0.76,0.69,0.45)"));
+        // The mask's opacity is the module's own value, passed through as transparency 0.4.
+        assert!(step_of("Mask top").contains("0.4"));
+        assert!(mentions(&report, Severity::Dropped, "hologram"));
+    }
+
+    #[test]
+    fn a_standard_body_and_its_leads_land_in_one_folder_with_their_own_colors() {
+        let dir = package("leads");
+        write_models(&dir);
+        let mut m = manifest(json!({}));
+        m["parts"] = json!([
+            {"name": "Board", "model": "board"},
+            {"name": "U1", "model": "cube", "color": "#202020", "group": "Components top",
+             "transform": [[1,0,0,10],[0,1,0,5],[0,0,1,1.6]]},
+            {"name": "U1 leads", "model": "cube", "color": "#c0c0c0", "group": "Components top",
+             "transform": [[1,0,0,10],[0,1,0,5],[0,0,1,1.6]]},
+        ]);
+        let (model, _) = read(&dir, &m);
+        let assembly = model.unwrap().assembly.unwrap();
+        assert_eq!(assembly.placements.len(), 2, "the board and one folder");
+        let folder = assembly
+            .parts
+            .iter()
+            .find(|p| p.name == "Components top")
+            .and_then(|p| p.assembly.as_ref())
+            .unwrap();
+        let names: Vec<_> = folder
+            .placements
+            .iter()
+            .map(|p| p.name.clone().unwrap())
+            .collect();
+        assert_eq!(names, ["U1", "U1 leads"]);
+        // Two colors, so two colored copies of the model.
+        assert_eq!(folder.parts.len(), 2);
+        // A colored copy is written from its geometry with the color bound to its bodies, so it
+        // carries no STEP text; its identity names the color.
+        let identity = |name: &str| {
+            let placement = folder
+                .placements
+                .iter()
+                .find(|p| p.name.as_deref() == Some(name))
+                .unwrap();
+            folder.identities[placement.part].clone().unwrap()
+        };
+        assert!(identity("U1").contains("202020"), "{}", identity("U1"));
+        assert!(identity("U1 leads").contains("c0c0c0"));
+        for part in &folder.parts {
+            assert!(part.source_step.is_none());
+            assert!(!part.ir.geometry.bodies.is_empty());
+        }
     }
 
     #[test]
@@ -3126,5 +3569,172 @@ mod tests {
         assert_eq!(parse_color("ff0000"), None);
         assert_eq!(parse_color("#ff00"), None);
         assert_eq!(parse_color("#gg0000"), None);
+    }
+}
+
+/// Read optional electronics model provenance. Older modules omit these fields.
+pub(crate) fn read_model_sources(value: &Value, report: &mut Report) -> Result<(), Error> {
+    let bad = || {
+        Error::Module("The electronics module's model-source report is not supported yet; update the module and try again.".into())
+    };
+    if let Some(parts) = value.get("parts").and_then(Value::as_array) {
+        if parts.len() > MAX_PLACEMENTS {
+            return Err(bad());
+        }
+        for part in parts {
+            if part.get("model_source").is_some_and(|s| {
+                !matches!(
+                    s.as_str(),
+                    Some("embedded" | "file" | "project" | "kicad" | "user" | "standard" | "board")
+                )
+            }) {
+                return Err(bad());
+            }
+        }
+    }
+    let mut fields = serde_json::Map::new();
+    if let Some(sources) = value.get("model_sources") {
+        let object = sources.as_object().ok_or_else(bad)?;
+        let keys = [
+            "embedded", "file", "project", "kicad", "user", "standard", "board", "missing",
+        ];
+        if object.len() != keys.len()
+            || keys.iter().any(|key| {
+                object
+                    .get(*key)
+                    .and_then(Value::as_u64)
+                    .is_none_or(|n| n > MAX_PLACEMENTS as u64)
+            })
+        {
+            return Err(bad());
+        }
+        fields.insert("board_model_sources".into(), sources.clone());
+    }
+    if let Some(missing) = value.get("missing_models") {
+        let rows = missing.as_array().ok_or_else(bad)?;
+        if rows.len() > MAX_PLACEMENTS {
+            return Err(bad());
+        }
+        for row in rows {
+            let row = row.as_object().ok_or_else(bad)?;
+            if row.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "designator" | "footprint" | "link" | "fallback"
+                )
+            }) {
+                return Err(bad());
+            }
+            for key in ["designator", "footprint", "link"] {
+                if row
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .is_none_or(|s| s.len() > 4096 || s.chars().any(char::is_control))
+                {
+                    return Err(bad());
+                }
+            }
+            if row
+                .get("fallback")
+                .is_some_and(|s| !s.is_null() && s.as_str() != Some("standard"))
+            {
+                return Err(bad());
+            }
+        }
+        let cleaned = rows
+            .iter()
+            .filter_map(Value::as_object)
+            .map(|row| {
+                let mut row = row.clone();
+                if row.get("fallback").is_some_and(Value::is_null) {
+                    row.remove("fallback");
+                }
+                Value::Object(row)
+            })
+            .collect();
+        fields.insert("board_missing_models".into(), Value::Array(cleaned));
+    }
+    if let Some(found) = value.get("kicad_install_found") {
+        if !found.is_boolean() {
+            return Err(bad());
+        }
+        fields.insert("kicad_install_found".into(), found.clone());
+    }
+    if let Some(version) = value.get("kicad_version_used") {
+        if version
+            .as_str()
+            .is_none_or(|s| s.len() > 128 || s.chars().any(char::is_control))
+        {
+            return Err(bad());
+        }
+        fields.insert("kicad_version_used".into(), version.clone());
+    }
+    if !fields.is_empty() {
+        report.board_model_details = Some(fields);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod model_source_tests {
+    use super::*;
+    #[test]
+    fn supplied_module_manifest() {
+        let value: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/electronics-0.1.4.json")).unwrap();
+        let mut report = Report::default();
+        read_model_sources(&value, &mut report).unwrap();
+        let details = report.board_model_details.unwrap();
+        assert_eq!(details["board_model_sources"]["kicad"], 7);
+        assert_eq!(details["kicad_install_found"], true);
+        assert_eq!(details["kicad_version_used"], "10.0");
+        assert_eq!(details["board_missing_models"], serde_json::json!([]));
+        let missing: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/electronics-0.1.4-missing.json"
+        ))
+        .unwrap();
+        let mut report = Report::default();
+        read_model_sources(&missing, &mut report).unwrap();
+        let details = report.board_model_details.unwrap();
+        assert_eq!(details["board_model_sources"]["standard"], 3);
+        assert_eq!(details["board_model_sources"]["missing"], 4);
+        assert_eq!(details["kicad_install_found"], false);
+        assert!(details["board_missing_models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r
+                .get("fallback")
+                .is_none_or(|f| f.as_str() == Some("standard"))));
+    }
+    #[test]
+    fn bounds_types_and_old_modules() {
+        let mut report = Report::default();
+        read_model_sources(&serde_json::json!({}), &mut report).unwrap();
+        assert!(report.board_model_details.is_none());
+        // Repeated placements may exceed the distinct-model limit in older packages.
+        let repeated = serde_json::json!({"parts": vec![serde_json::json!({"name":"R","model":"m"}); MAX_PARTS + 1]});
+        read_model_sources(&repeated, &mut report).unwrap();
+        assert!(report.board_model_details.is_none());
+        let good = serde_json::json!({"model_sources":{"embedded":1,"file":2,"project":3,"kicad":4,"user":5,"standard":6,"board":7,"missing":1},"missing_models":[{"designator":"U1","footprint":"QFN","link":"model.step","fallback":"standard"}],"kicad_install_found":false,"kicad_version_used":"9"});
+        let mut over = good.clone();
+        over["model_sources"]["kicad"] = serde_json::json!(MAX_PLACEMENTS + 1);
+        assert!(read_model_sources(&over, &mut report).is_err());
+        over = good.clone();
+        over["missing_models"] = serde_json::json!(vec![Value::Null; MAX_PLACEMENTS + 1]);
+        assert!(read_model_sources(&over, &mut report).is_err());
+        read_model_sources(&good, &mut report).unwrap();
+        assert_eq!(report.board_model_details.as_ref().unwrap().len(), 4);
+        for (key, value) in [
+            ("model_sources", serde_json::json!({"missing":1})),
+            ("missing_models", serde_json::json!([{"designator":"x"}])),
+            ("kicad_install_found", serde_json::json!("false")),
+            ("kicad_version_used", serde_json::json!("x".repeat(129))),
+        ] {
+            let mut bad = good.clone();
+            bad[key] = value;
+            assert!(read_model_sources(&bad, &mut report).is_err());
+        }
     }
 }

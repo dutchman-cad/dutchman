@@ -8,6 +8,10 @@ use serde_json::Value;
 use crate::Error;
 
 pub(super) const SCHEMA: &str = "dutchman.onshape-bundle/1";
+pub(super) fn supported_schema(schema: Option<&str>) -> bool {
+    matches!(schema, Some(SCHEMA | "onshape-bundle/1"))
+}
+
 const MEMBERS: usize = 4096;
 const JSON_BYTES: u64 = 32 << 20;
 const EXPANDED_BYTES: u64 = 256 << 20;
@@ -543,6 +547,14 @@ fn schema_response(name: &str, prefix: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::reference_manifest;
+
+    #[test]
+    fn neutral_and_legacy_schema_are_equivalent() {
+        assert!(super::supported_schema(Some(super::SCHEMA)));
+        assert!(super::supported_schema(Some("onshape-bundle/1")));
+        assert!(!super::supported_schema(Some("onshape-bundle/2")));
+        assert!(!super::supported_schema(None));
+    }
 
     #[test]
     fn captured_manifest_admission_bounds_paths_and_nesting() {

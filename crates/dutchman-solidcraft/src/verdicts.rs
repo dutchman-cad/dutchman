@@ -173,6 +173,7 @@ impl SolidCraftWriter {
             source_file: model.source_file.clone(),
             assembly: None,
             source_step: None,
+            configuration_geometry: Default::default(),
             merge_bodies: false,
         };
         let mut verdicts = self.part_verdicts(&own, model, Some(format!("assembly: {path}")));

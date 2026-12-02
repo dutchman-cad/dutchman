@@ -112,18 +112,11 @@ pub(crate) fn read(wire: &Value) -> cadmpeg_ir::CadIr {
             .entry("storage")
             .or_insert(json!({"kind":"embedded"}));
         fields.entry("bom_properties").or_insert(json!({}));
-        for field in [
-            "bodies",
-            "sketches",
-            "tessellations",
-            "occurrences",
-            "instance_bodies",
-            "representations",
-        ] {
+        for field in ["bodies", "sketches", "occurrences", "instance_bodies"] {
             fields.entry(field).or_insert(json!([]));
         }
     }
     model["product_definitions"] = json!(definitions);
     model["occurrences"] = json!(rows);
-    cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap()
+    crate::ir_wire::from_str(&wire.to_string()).unwrap()
 }
