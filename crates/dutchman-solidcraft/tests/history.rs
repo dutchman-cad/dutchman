@@ -995,13 +995,17 @@ fn loft_settings_audit_preserves_source_order_and_two_section_mode() {
             assert!(history_line(&report).contains("3 of 3 features rebuilt"));
             let features = document["features"].as_array().unwrap();
             let loft = features.iter().find(|f| f["type"] == "loft").unwrap();
-            for (section, expected) in loft["sections"].as_array().unwrap().iter().zip(
-                if reversed {
-                    ["Top sketch", "Base sketch"]
-                } else {
-                    ["Base sketch", "Top sketch"]
-                },
-            ) {
+            for (section, expected) in
+                loft["sections"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .zip(if reversed {
+                        ["Top sketch", "Base sketch"]
+                    } else {
+                        ["Base sketch", "Top sketch"]
+                    })
+            {
                 let sketch = features.iter().find(|f| f["name"] == expected).unwrap();
                 assert_eq!(section["sketch"], sketch["id"]);
             }
