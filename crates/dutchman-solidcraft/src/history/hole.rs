@@ -827,8 +827,7 @@ impl Round {
     /// Its radial component must enter the material; tangencies have no entry.
     fn drills_inward(&self, position: V3, direction: V3) -> bool {
         self.on_face(position)
-            && unit(self.radial(position).0)
-                .is_some_and(|outward| dot(outward, direction) < -1e-9)
+            && unit(self.radial(position).0).is_some_and(|outward| dot(outward, direction) < -1e-9)
     }
 
     /// Where a hole axis along a radius meets the cylinder, and the way it drills in. An axis
