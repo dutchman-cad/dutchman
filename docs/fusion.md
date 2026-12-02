@@ -18,6 +18,12 @@ starts remain not supported yet.
 Independent F3Z member decodes state their own document root, so minimum-reproduction
 checks validate each member as a complete document.
 
+Face partitions made by one datum plane can retain editable history on SolidCraft
+0.52 or newer for surface intersection with an extended tool, when the historical input faces
+have resolved boundaries and lie
+on one uniquely named earlier body. Other splitting tools and incomplete face
+selections retain the imported final shape with a named reason.
+
 Linked components whose designs are absent from the file are left out and reported,
 including unresolved placeholders in definition-owned product structure. Export the
 assembly as `.f3z`, or put the linked designs' `.f3d` files beside it. Breaking a link

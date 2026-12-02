@@ -2948,6 +2948,7 @@ fn map_feature(
         // Draft still needs the geometry of its own input faces.
         Some("draft") => Err("draft waits on input face geometry".to_owned()),
         Some("combine") => modify::combine(feature, definition, ctx).map(Mapped::Feature),
+        Some("split_face") => modify::split_face(feature, definition, ctx).map(Mapped::Feature),
         Some("split_body") => modify::split(feature, definition, ctx).map(Mapped::Feature),
         Some("delete_body") => modify::remove(feature, definition, ctx).map(Mapped::Feature),
         Some("mirror_shape") => Err(

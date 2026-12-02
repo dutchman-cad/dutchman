@@ -24957,3 +24957,179 @@ fn whole_sketch_sheet_extrudes_keep_open_curves() {
     assert_eq!(surface["curves"].as_array().unwrap().len(), 1);
     assert!(surface.get("profiles").is_none());
 }
+
+/// Synthetic input face on a cube, partitioned by a datum plane; the stored final
+/// solid deliberately has the same volume, because splitting faces removes no material.
+fn datum_split_face() -> Model {
+    let model = face_extrude(true, |definition| {
+        *definition = json!({"kind": "split_face", "value": {
+            "method": {"kind": "surface_intersection", "extend": true},
+            "targets": {"kind": "historical", "value": {
+                "state": "test:face:feature-input#3", "faces": ["test:face:historical-face#target"],
+                "native": "synthetic selection"}},
+            "tool": {"kind": "plane", "value": {"plane": "f3d:model:feature#99"}}
+        }});
+    });
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    features.last_mut().unwrap()["ordinal"] = json!(3);
+    features.last_mut().unwrap()["dependencies"] =
+        json!(["f3d:model:feature#2", "f3d:model:feature#99"]);
+    features.insert(
+        features.len() - 1,
+        json!({"id": "f3d:model:feature#99", "ordinal": 2,
+        "name": "Partition plane", "suppressed": false, "dependencies": [], "outputs": [],
+        "source_properties": {}, "source_content": [], "definition": {"kind": "operation",
+        "value": {"kind": "datum_plane", "value": {"frame": {
+            "origin": {"x": 4.0, "y": 0.0, "z": 0.0},
+            "normal": {"x": 1.0, "y": 0.0, "z": 0.0},
+            "u_axis": {"x": 0.0, "y": 1.0, "z": 0.0}}}}}}),
+    );
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn split_face_history_maps_a_datum_plane_and_preserves_volume() {
+    let model = datum_split_face();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (document, report) = convert(&model, &writer);
+    let split = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["type"] == "split_face")
+        .unwrap_or_else(|| panic!("{}", history_line(&report)));
+    assert_eq!(split["plane"]["plane"]["origin"], json!([4.0, 0.0, 0.0]));
+    assert_eq!(split["faces"].as_array().unwrap().len(), 1);
+    assert!(split["body"].is_string());
+    if let Some(cli) = solidcraft() {
+        let evaluated = evaluated(&cli, &written_with(&model, &writer).0);
+        let got = evaluated["bodies"].as_array().unwrap();
+        assert_eq!(got.len(), 1);
+        assert!(
+            (got[0]["volume_mm3"].as_f64().unwrap() - 1000.0).abs() < 1e-4,
+            "{got:?}"
+        );
+        assert_eq!(
+            got[0]["faces"], 7,
+            "the top face must be partitioned: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn split_face_history_refuses_old_targets_and_missing_input_geometry() {
+    let model = datum_split_face();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.51.2".parse().unwrap()));
+    let (document, report) = convert(&model, &writer);
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "split_face"));
+    assert!(
+        history_line(&report).contains("SolidCraft 0.52"),
+        "{}",
+        history_line(&report)
+    );
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["feature_input_topologies"][0]["edge_geometry"] = json!([]);
+    let changed = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
+    let (document, _) = convert(
+        &changed,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "split_face"));
+}
+
+#[test]
+fn split_face_history_does_not_use_final_faces_or_native_tools() {
+    let model = datum_split_face();
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    for final_faces in [true, false] {
+        let mut changed = wire.clone();
+        let feature = changed["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["definition"]["value"]["kind"] == "split_face")
+            .unwrap();
+        if final_faces {
+            feature["definition"]["value"]["value"]["targets"] = cube_faces(&["top"]);
+        } else {
+            feature["definition"]["value"]["value"]["tool"] =
+                json!({"kind": "path", "value": {"kind": "native", "value": "synthetic tool"}});
+        }
+        let changed = Model {
+            ir: dutchman_core::ir_wire::from_str(&changed.to_string()).unwrap(),
+            ..model.clone()
+        };
+        let (document, report) = convert(
+            &changed,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(!document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "split_face"));
+        let reason = history_line(&report);
+        assert!(
+            reason.contains(if final_faces {
+                "split input face"
+            } else {
+                "other than one datum plane"
+            }),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn split_face_history_does_not_guess_projection_or_tool_extension() {
+    let model = datum_split_face();
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    for method in [
+        json!({"kind": "unresolved"}),
+        json!({"kind": "closest_point"}),
+        json!({"kind": "surface_intersection", "extend": false}),
+    ] {
+        let mut changed = wire.clone();
+        changed["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["definition"]["value"]["kind"] == "split_face")
+            .unwrap()["definition"]["value"]["value"]["method"] = method;
+        let changed = Model {
+            ir: dutchman_core::ir_wire::from_str(&changed.to_string()).unwrap(),
+            ..model.clone()
+        };
+        let (document, report) = convert(
+            &changed,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(!document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "split_face"));
+        assert!(
+            history_line(&report).contains("projection methods"),
+            "{}",
+            history_line(&report)
+        );
+    }
+}
