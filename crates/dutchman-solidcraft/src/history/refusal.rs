@@ -19,7 +19,7 @@ pub(super) fn report(feature: &Value, reason: &str, report: &mut Report) {
         report.push_coded(
             Severity::Degraded,
             super::describe(feature),
-            *code,
+            code,
             format!("{explanation} The imported final geometry is retained. {reason}"),
         );
     }
