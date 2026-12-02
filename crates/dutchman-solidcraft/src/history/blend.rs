@@ -37,6 +37,8 @@
 //! keeps whichever way puts its edges there, on that body and along its input edges
 //! ([`cut_as`]).
 
+use std::collections::BTreeSet;
+
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Map, Value};
 
@@ -258,8 +260,13 @@ pub(super) fn map(
     // SolidCraft blends take one size each: one feature per group, in source order. A later
     // group's edges may be shortened by an earlier one where they meet.
     let mut mapped = Vec::new();
-    for (index, group) in groups.iter().enumerate() {
-        mapped.push(self::group(feature, kind, group, ctx, report, index > 0)?);
+    let mut taken: Vec<(Value, BTreeSet<(String, String)>)> = Vec::new();
+    for group in &folded(feature, groups, ctx) {
+        let Some(group) = without_taken(group, &mut taken) else {
+            continue;
+        };
+        let trimmed = !mapped.is_empty();
+        mapped.push(self::group(feature, kind, &group, ctx, report, trimmed)?);
     }
     let last = mapped.len().saturating_sub(1);
     let mut main = None;
@@ -273,6 +280,172 @@ pub(super) fn map(
         ctx.blends.push(pending);
     }
     main.ok_or_else(|| "its edge groups are missing".to_owned())
+}
+
+/// `groups` with each group folded into the group before it when both have the same size, select
+/// edges of one input topology, and an edge of each runs on smoothly into an edge of the other.
+/// The source blends such groups together. As two SolidCraft blends, the first would run its
+/// round on along the second group's edges and leave the second no edge to pick.
+fn folded(feature: &Value, groups: &[Value], ctx: &Context) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for group in groups {
+        if let Some(last) = out.last_mut() {
+            if let Some(ids) = smooth_continuation(feature, last, group, ctx) {
+                if let Some(list) = last
+                    .pointer_mut("/edges/value/edges")
+                    .and_then(Value::as_array_mut)
+                {
+                    for id in ids {
+                        if !list.contains(&id) {
+                            list.push(id);
+                        }
+                    }
+                    continue;
+                }
+            }
+        }
+        out.push(group.clone());
+    }
+    out
+}
+
+/// The edge ids of `later` when it continues `earlier` smoothly ([`folded`]), else `None`.
+fn smooth_continuation(
+    feature: &Value,
+    earlier: &Value,
+    later: &Value,
+    ctx: &Context,
+) -> Option<Vec<Value>> {
+    let size = |group: &Value| {
+        json!([
+            group.get("radius"),
+            group.get("spec"),
+            group.get("tangency_weight")
+        ])
+    };
+    let selection = |group: &Value| {
+        group
+            .get("edges")
+            .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
+            .cloned()
+    };
+    let (first, mut second) = (selection(earlier)?, selection(later)?);
+    let state = |s: &Value| s.pointer("/value/state").cloned();
+    if size(earlier) != size(later) || state(&first)? != state(&second)? {
+        return None;
+    }
+    // Only the later group's own edges can continue the earlier ones: an edge both list runs on
+    // into itself, and is left to `without_taken`.
+    let held = first.pointer("/value/edges").and_then(Value::as_array)?;
+    let own: Vec<Value> = second
+        .pointer("/value/edges")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter(|id| !held.contains(id))
+        .cloned()
+        .collect();
+    if own.is_empty() {
+        return None;
+    }
+    *second.pointer_mut("/value/edges")? = Value::Array(own);
+    let (a, _) = historical(feature, &first, ctx, false).ok()?;
+    let (b, _) = historical(feature, &second, ctx, false).ok()?;
+    let ends = |input: &Input| -> Option<[(V3, V3); 2]> {
+        Some([
+            (input.ends.0, end_tangent(input, input.ends.0)?),
+            (input.ends.1, end_tangent(input, input.ends.1)?),
+        ])
+    };
+    let meets = a.iter().filter_map(ends).any(|x| {
+        b.iter().filter_map(ends).any(|y| {
+            x.iter().any(|(p, t)| {
+                y.iter()
+                    .any(|(q, u)| near(*p, *q) && unit(*u).is_some_and(|u| parallel(*t, u)))
+            })
+        })
+    });
+    if !meets {
+        return None;
+    }
+    second
+        .pointer("/value/edges")
+        .and_then(Value::as_array)
+        .cloned()
+}
+
+/// The direction of open `input` at its end `end`: a line's own, or an arc's tangent there.
+/// `None` for a closed edge, which runs on into nothing else.
+fn end_tangent(input: &Input, end: V3) -> Option<V3> {
+    if input.is_closed() || near(input.ends.0, input.ends.1) {
+        return None;
+    }
+    if input.straight {
+        return Some(sub(input.ends.1, input.ends.0));
+    }
+    let (center, normal) = circle_through(input.point, input.ends)?;
+    Some(cross(normal, sub(end, center)))
+}
+
+/// `group` without the historical edges an earlier group of the same size already takes, or
+/// `None` when it takes no edge of its own. A source can list an edge twice, once by itself and
+/// once through a face set; blending it twice would ask SolidCraft for a second blend on an
+/// edge the first has already replaced. Groups of different sizes keep every edge.
+fn without_taken(
+    group: &Value,
+    taken: &mut Vec<(Value, BTreeSet<(String, String)>)>,
+) -> Option<Value> {
+    let size = json!([
+        group.get("radius"),
+        group.get("spec"),
+        group.get("tangency_weight")
+    ]);
+    let selection = group.get("edges");
+    let state = selection
+        .and_then(|s| s.pointer("/value/state"))
+        .and_then(Value::as_str);
+    let edges = selection
+        .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
+        .and_then(|s| s.pointer("/value/edges"))
+        .and_then(Value::as_array);
+    let (Some(state), Some(edges)) = (state, edges) else {
+        return Some(group.clone());
+    };
+    let ids: Vec<(String, String)> = edges
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|edge| (state.to_owned(), edge.to_owned()))
+        .collect();
+    if ids.len() != edges.len() {
+        return Some(group.clone());
+    }
+    let slot = match taken.iter().position(|(known, _)| *known == size) {
+        Some(slot) => slot,
+        None => {
+            taken.push((size, BTreeSet::new()));
+            taken.len().saturating_sub(1)
+        }
+    };
+    let seen = &mut taken.get_mut(slot)?.1;
+    let own: Vec<(String, String)> = ids.into_iter().filter(|id| !seen.contains(id)).collect();
+    if own.is_empty() {
+        return None;
+    }
+    if own.len() == edges.len() {
+        seen.extend(own);
+        return Some(group.clone());
+    }
+    let mut kept = group.clone();
+    if let Some(list) = kept
+        .pointer_mut("/edges/value/edges")
+        .and_then(Value::as_array_mut)
+    {
+        list.retain(|edge| {
+            edge.as_str()
+                .is_some_and(|edge| own.iter().any(|(_, id)| id == edge))
+        });
+    }
+    seen.extend(own);
+    Some(kept)
 }
 
 /// One edge group of a blend as a SolidCraft blend, with the proof its edges wait for.
@@ -304,6 +477,12 @@ fn group(
                 out.insert("radius".to_owned(), json!(length(law.get("radius"))?));
                 out.insert("style".to_owned(), json!({"type": "constant"}));
             }
+            Some("chordal") => {
+                // SolidCraft's chord style takes the same width the source gives: the distance
+                // between the fillet's two contact lines, whatever angle the faces meet at.
+                out.insert("radius".to_owned(), json!(length(law.get("chord_length"))?));
+                out.insert("style".to_owned(), json!({"type": "chord"}));
+            }
             Some("variable") => {
                 // A radius law needs a source binding to an ordered, directed
                 // chain. Carrier sample order alone does not supply that binding.
@@ -313,7 +492,10 @@ fn group(
                 );
             }
             _ => {
-                return Err("fillets other than constant-radius are not supported yet".to_owned());
+                return Err(
+                    "fillets other than constant-radius or chord-length are not supported yet"
+                        .to_owned(),
+                );
             }
         }
     }
@@ -1728,19 +1910,10 @@ fn right_angle(edge: &ReplayedEdge, edges: &[ReplayedEdge]) -> bool {
 /// The length of the circular arc from `ends.0` through `point` to `ends.1`, when `tangent`
 /// is the tangent at `point` of the circle through the three; `None` for any other curve.
 fn arc_length(point: V3, ends: Segment, tangent: V3) -> Option<f64> {
-    let a = sub(ends.0, point);
-    let b = sub(ends.1, point);
-    let normal = cross(a, b);
-    let n2 = dot(normal, normal);
-    if !n2.is_finite() || n2 <= TOLERANCE * TOLERANCE * dot(a, a) * dot(b, b) {
-        return None;
-    }
-    let towards = sub(scale(b, dot(a, a)), scale(a, dot(b, b)));
-    let offset = scale(cross(towards, normal), 1.0 / (2.0 * n2));
-    let center = add(point, offset);
+    let (center, normal) = circle_through(point, ends)?;
     let radius = distance(point, center);
     let out = unit(sub(point, center))?;
-    if dot(out, tangent).abs() > ANGLE || dot(unit(normal)?, tangent).abs() > ANGLE {
+    if dot(out, tangent).abs() > ANGLE || dot(normal, tangent).abs() > ANGLE {
         return None;
     }
     let angle = |p: V3, q: V3| {
@@ -1750,6 +1923,21 @@ fn arc_length(point: V3, ends: Segment, tangent: V3) -> Option<f64> {
     };
     let length = radius * (angle(ends.0, point) + angle(point, ends.1));
     (length.is_finite() && length > 0.0).then_some(length)
+}
+
+/// The center and unit normal of the circle through `ends.0`, `point` and `ends.1`; `None`
+/// when the three are too close to a line.
+fn circle_through(point: V3, ends: Segment) -> Option<(V3, V3)> {
+    let a = sub(ends.0, point);
+    let b = sub(ends.1, point);
+    let normal = cross(a, b);
+    let n2 = dot(normal, normal);
+    if !n2.is_finite() || n2 <= TOLERANCE * TOLERANCE * dot(a, a) * dot(b, b) {
+        return None;
+    }
+    let towards = sub(scale(b, dot(a, a)), scale(a, dot(b, b)));
+    let offset = scale(cross(towards, normal), 1.0 / (2.0 * n2));
+    Some((add(point, offset), unit(normal)?))
 }
 
 /// Whether SolidCraft's edge is straight: as long as its chord.
@@ -2532,7 +2720,6 @@ mod tests {
     fn unsupported_radius_laws_never_reach_body_splitting() {
         for radius in [
             json!({"kind": "variable"}),
-            json!({"kind": "chordal"}),
             json!({"kind": "asymmetric"}),
             json!({"kind": "unresolved"}),
             json!({"kind": "setback"}),
@@ -2629,6 +2816,155 @@ mod tests {
         assert_ne!(first["id"], main["id"]);
         let pending: Vec<_> = ctx.blends.iter().map(|p| (p.extra, p.trimmed)).collect();
         assert_eq!(pending, [(Some(0), false), (None, true)]);
+    }
+
+    #[test]
+    fn a_group_of_the_same_size_drops_the_edges_an_earlier_one_took() {
+        let sample = |edge: &str, start: [f64; 3], end: [f64; 3]| {
+            let p = |c: [f64; 3]| json!({"x": c[0], "y": c[1], "z": c[2]});
+            let mid = [(start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0, 0.0];
+            json!({"edge": edge, "start": p(start), "end": p(end), "interior": p(mid), "tangent": p([end[0] - start[0], end[1] - start[1], 0.0]), "faces": []})
+        };
+        let model = json!({"feature_input_topologies": [{"id": "st", "input_of": "f", "edges": ["a", "b"], "edge_geometry": [sample("a", [0.0; 3], [10.0, 0.0, 0.0]),
+                sample("b", [10.0, 0.0, 0.0], [10.0, 10.0, 0.0])], "bodies": [], "faces": [], "vertices": []}]});
+        let group = |edges: &[&str], radius: f64| {
+            json!({"edges": {"kind": "historical", "value": {"state": "st", "edges": edges, "native": "n"}},
+                "radius": {"kind": "constant", "radius": radius}})
+        };
+        let map = |groups: Value| {
+            let definition = json!({"kind": "fillet", "value": {"groups": groups}});
+            let mut ctx = Context::testing(&model);
+            let feature = json!({"id": "f", "name": "Fillet", "definition": {"kind": "operation", "value": definition}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": [], "ordinal": 0});
+            let main = super::map(
+                &feature,
+                super::super::operation(&feature),
+                &mut ctx,
+                &mut dutchman_core::Report::default(),
+            )
+            .unwrap();
+            (main, ctx.extra.clone(), ctx.blends.len())
+        };
+        // A face set that repeats the first group's edges adds nothing: one blend.
+        let (main, extra, pending) = map(json!([group(&["a", "b"], 3.0), group(&["a", "b"], 3.0)]));
+        assert_eq!(main["edges"], json!([[5.0, 0.0, 0.0], [10.0, 5.0, 0.0]]));
+        assert!(extra.is_empty(), "{extra:?}");
+        assert_eq!(pending, 1);
+        // One repeated edge: the later group keeps only its own.
+        let (main, extra, _) = map(json!([group(&["a"], 3.0), group(&["a", "b"], 3.0)]));
+        assert_eq!(main["edges"], json!([[10.0, 5.0, 0.0]]));
+        assert_eq!(extra.len(), 1);
+        // A different size is another blend, even on the same edge.
+        let (main, extra, _) = map(json!([group(&["a"], 3.0), group(&["a"], 2.0)]));
+        assert_eq!(main["radius"], "2 mm");
+        assert_eq!(main["edges"], json!([[5.0, 0.0, 0.0]]));
+        assert_eq!(extra.len(), 1);
+    }
+
+    #[test]
+    fn same_size_groups_that_run_on_smoothly_into_each_other_are_one_blend() {
+        // The top edges of a box whose vertical corner edge at the origin was rounded at 2 mm:
+        // the front edge, the corner round's top arc and the left edge run on smoothly into
+        // each other; the right edge meets the front edge at a right angle.
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let p = |c: [f64; 3]| json!({"x": c[0], "y": c[1], "z": c[2]});
+        let line = |edge: &str, start: [f64; 3], end: [f64; 3]| {
+            let mid = [0, 1, 2].map(|i| (start[i] + end[i]) / 2.0);
+            json!({"edge": edge, "start": p(start), "end": p(end), "interior": p(mid), "tangent": p([0, 1, 2].map(|i| end[i] - start[i])), "faces": []})
+        };
+        let arc = json!({"edge": "arc", "start": p([2.0, 0.0, 10.0]), "end": p([0.0, 2.0, 10.0]),
+            "interior": p([2.0 - 2.0 * h, 2.0 - 2.0 * h, 10.0]), "tangent": p([-h, h, 0.0]), "faces": []});
+        let model = json!({"feature_input_topologies": [{"id": "st", "input_of": "f",
+            "edges": ["front", "arc", "left", "right"],
+            "edge_geometry": [line("front", [2.0, 0.0, 10.0], [10.0, 0.0, 10.0]), arc,
+                line("left", [0.0, 2.0, 10.0], [0.0, 10.0, 10.0]),
+                line("right", [10.0, 0.0, 10.0], [10.0, 10.0, 10.0])],
+            "bodies": [], "faces": [], "vertices": []}]});
+        let group = |edges: &[&str], radius: f64| {
+            json!({"edges": {"kind": "historical", "value": {"state": "st", "edges": edges, "native": "n"}},
+                "radius": {"kind": "constant", "radius": radius}})
+        };
+        let map = |groups: Value| {
+            let definition = json!({"kind": "fillet", "value": {"groups": groups}});
+            let mut ctx = Context::testing(&model);
+            let feature = json!({"id": "f", "name": "Fillet", "definition": {"kind": "operation", "value": definition}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": [], "ordinal": 0});
+            let main = super::map(
+                &feature,
+                super::super::operation(&feature),
+                &mut ctx,
+                &mut dutchman_core::Report::default(),
+            )
+            .unwrap();
+            (main, ctx.extra.len(), ctx.blends.len())
+        };
+        let (main, extra, pending) = map(json!([
+            group(&["front"], 1.0),
+            group(&["arc", "left"], 1.0)
+        ]));
+        assert_eq!(
+            main["edges"],
+            json!([
+                [6.0, 0.0, 10.0],
+                [2.0 - 2.0 * h, 2.0 - 2.0 * h, 10.0],
+                [0.0, 6.0, 10.0]
+            ])
+        );
+        assert_eq!(main["radius"], "1 mm");
+        assert!(main.get("tangent_chain").is_none(), "{main}");
+        assert_eq!((extra, pending), (0, 1));
+        // A chain told in three groups is still one blend.
+        let (main, extra, _) = map(json!([
+            group(&["left"], 1.0),
+            group(&["arc"], 1.0),
+            group(&["front"], 1.0)
+        ]));
+        assert_eq!(main["edges"].as_array().map(Vec::len), Some(3));
+        assert_eq!(extra, 0);
+        // Another size stays its own blend, as does an edge met at a corner.
+        assert_eq!(
+            map(json!([
+                group(&["front"], 1.0),
+                group(&["arc", "left"], 0.5)
+            ]))
+            .1,
+            1
+        );
+        assert_eq!(
+            map(json!([group(&["front"], 1.0), group(&["right"], 1.0)])).1,
+            1
+        );
+        // An edge the later group repeats does not run on into itself: the corner stays two.
+        assert_eq!(
+            map(json!([
+                group(&["front"], 1.0),
+                group(&["front", "right"], 1.0)
+            ]))
+            .1,
+            1
+        );
+        // Only the group just before is folded into: a group of another size between keeps
+        // the source order.
+        let (_, extra, pending) = map(json!([
+            group(&["front"], 1.0),
+            group(&["right"], 2.0),
+            group(&["arc"], 1.0)
+        ]));
+        assert_eq!((extra, pending), (2, 3));
+
+        // An arc's end runs along its circle's tangent there.
+        let quarter = super::Input {
+            point: [2.0 - 2.0 * h, 2.0 - 2.0 * h, 10.0],
+            ends: ([2.0, 0.0, 10.0], [0.0, 2.0, 10.0]),
+            tangent: [-h, h, 0.0],
+            length: std::f64::consts::PI,
+            straight: false,
+            circle: None,
+        };
+        let along = |end: [f64; 3], direction: [f64; 3]| {
+            super::end_tangent(&quarter, end).is_some_and(|t| super::parallel(t, direction))
+        };
+        assert!(along(quarter.ends.0, [1.0, 0.0, 0.0]));
+        assert!(along(quarter.ends.1, [0.0, 1.0, 0.0]));
+        assert!(!along(quarter.ends.0, [0.0, 1.0, 0.0]));
     }
 
     #[test]

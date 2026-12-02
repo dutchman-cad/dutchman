@@ -33,6 +33,11 @@ Onshape installation is used by this reader.
 dutchman convert bracket.onshape-bundle bracket.sc
 ```
 
+The [SolidCraft plugin](solidcraft-plugin.md) opens the same bundle with **File > Open**, with
+the same reader and the same report. It stays offline too: the plugin asks for no network
+access, and making a bundle (`dutchman onshape fetch` or the app) still happens outside
+SolidCraft.
+
 The ZIP follows `dutchman.onshape-bundle/1`: `manifest.json`,
 `partstudios/<eid>/features.json`, `bodydetails/index.json` and the required
 `bodydetails/<i>.json` responses, plus `export.step` when the Part Studio has bodies.
@@ -46,7 +51,7 @@ name its root with `root_element`; conversion starts with that studio.
 A Part Studio with several parts converts as one design holding every part as a
 body, with one shared history, as in Onshape. Its STEP export lists each part as a
 product of its own; when every part sits once in the Part Studio's own frame, those
-products are not written as an assembly. Each part keeps its name and color when
+products are not written as an assembly: the design's root product holds every part's bodies. Each part keeps its name and color when
 the bundle proves which feature made it: exactly one named part appears across that
 feature, and exactly one body in the STEP export has that name. Otherwise SolidCraft
 names the part, its color is left out, and the conversion says how many parts were
@@ -354,7 +359,7 @@ My account > Developer > API keys > Create new API key. Name it `dutchman` (any 
 and **Application can read your documents**. Leave write, delete, purchase and share unticked.
 Paste the access key and the secret key (the secret is masked), and choose
 **Test connection**, then **Save**. Save switches the dialog to
-**Paste your Onshape Part Studio link** and focuses its link field. Paste your link and choose
+**Paste your Onshape document link (Part Studio or assembly)** and focuses its link field. Paste your link and choose
 **Open** to fetch and convert it. If the clipboard already contains an Onshape link,
 Dutchman fills it in for you; otherwise the field is empty with a faint URL hint.
 An output folder already selected for local files is reused; otherwise Dutchman asks
@@ -366,8 +371,15 @@ private report flow. Nothing is uploaded until you choose **Send**.
 
 To share a document with us, send the .onshape-bundle; never send your keys.
 
-The main button now reads **Onshape connected ✓**. Its initial state comes from the
-local credential store, without a network connection test. Open it to see
+The main button now reads **Onshape connected ✓**. Its initial state comes from a flag in
+the app's settings file (`onshape_keys_saved`), written when you save keys in the app and
+cleared when you disconnect. It holds no secret, and starting the app does not open the
+credential store, so macOS does not ask for Keychain access at launch. Dutchman reads the
+keys only when you act on Onshape: Connect Onshape, pasting an Onshape link, or a fetch.
+The window then says why: "Dutchman reads your Onshape keys from the Keychain to fetch from
+Onshape." If the keys turn out to be gone, the button goes back to **Connect Onshape**. Keys
+saved with `dutchman onshape login` or set in the environment show as connected once you
+open Onshape. No network connection test runs. Open it to see
 **Connected to Onshape as <name>**, **Change keys**, and **Disconnect**. The key fields
 appear only when connecting or choosing **Change keys**. **Disconnect** forgets the
 saved keys and changes the main button back to **Connect Onshape**.
@@ -399,6 +411,16 @@ variables, then the credential store, then the private file.
 Do not paste keys into chat, URLs, command arguments, shell history, logs, or issue
 reports. Dutchman signs API-key requests with Onshape's HMAC-SHA256 scheme and never
 prints, logs, caches, or bundles credentials.
+
+### Onshape Enterprise
+
+Links on `<company>.onshape.com` use API keys created on that same domain
+under My account > Developer. Connect with
+`dutchman onshape login --host <company>.onshape.com` (an HTTPS address also works),
+or fill in **Company Onshape address (Enterprise only)** in the app's API keys area.
+For scripts, set `DUTCHMAN_ONSHAPE_HOST=<company>.onshape.com` beside
+`ONSHAPE_ACCESS_KEY` and `ONSHAPE_SECRET_KEY`. Leaving the host unset uses
+`cad.onshape.com`. Keys for a different host stop a fetch before any API calls.
 
 ### OAuth bearer tokens
 
@@ -599,9 +621,65 @@ include no server error bodies.
 ### Privacy
 
 Fetch only documents you own. This command does not search, scrape, or enumerate
-public documents. Its requests go directly to `cad.onshape.com`; nothing is sent to
+public documents. Its requests go directly to the link’s Onshape host; nothing is sent to
 Dutchman or uploaded to us. Keys are used in memory for signing and are never
 printed, logged, or added to a bundle. Known credential/account fields and responses
 echoing either key are refused. Raw document metadata containing owners or account
 information is not cached or bundled. Bundles and caches contain private design
 names, identifiers, and geometry; review them before sharing.
+
+### Save the captured STEP
+
+On a desktop result card, choose **Save STEP** beside **Show bundle** to save the
+selected Part Studio's captured final shape. The save dialog starts beside the bundle
+with the same name and a `.step` extension, and asks before replacing an existing file.
+Saving is atomic and uses no API calls. For a sketch-only Part Studio the button is
+disabled with a plain explanation: sketch-only Part Studios have no solid shape;
+assemblies need the optional STEP fetch.
+By default an assembly bundle has no single captured assembly STEP attachment.
+
+In **Connect Onshape**, enable **Also fetch an assembly STEP for assembly links (uses 2 to 22
+more API calls, depending on how long Onshape takes)** to capture an assembly’s placed parts in
+a single STEP. The checkbox starts off and is remembered in GUI settings. **Open** starts
+fetching immediately; the option only applies when the fetched document is an assembly.
+
+Submission, polling and download consume the yearly allowance; slow translations need
+additional polls. The STEP is kept beside the bundle, remains available through
+**Save STEP**, and is not converted. An optional STEP failure does not prevent bundle
+conversion. CLI uses `--assembly-step`; MCP uses `assembly_step: true`.
+
+With assembly STEP enabled, the bundle also holds the opaque `assembly.step`
+attachment; it is not passed to the converter as a separate input.
+
+The desktop retains fetched bundles beside converted output and also keeps their
+captured Part Studio or assembly STEP. Existing STEP files are preserved; use
+**Save STEP** to choose another path or confirm replacement. CLI/MCP have no
+keep-source option; their Part Studio fetch behavior is unchanged (the STEP remains
+in the bundle unless saved by the desktop).
+
+A fresh assembly STEP export adds 2–22 API calls: one submission, zero to 20
+status polls, and one download. The final workspace consistency check also runs
+without this option, so it is not an additional call. Cached exports need fewer
+calls; HTTP retries can spend additional calls within the configured budget.
+
+When a bundle carries a captured STEP, the desktop uses it automatically for
+local matching-STEP checks. The result card hides **Add matching STEP** and the
+report panel omits the request for a STEP export. Sketch-only bundles keep those
+prompts. This uses the existing attachment without contacting Onshape.
+
+## Without an API key: CAD Lifeboat
+
+Install and open the CAD Lifeboat app on the same computer. In Dutchman's Onshape panel,
+paste a document link and choose **Open with CAD Lifeboat (no API key)**. Company Onshape
+links work too. Sign in inside CAD Lifeboat. Dutchman saves the export in its output folder,
+as an API fetch does, in a folder named after the document; when no output folder is
+set yet, it asks for one. Dutchman sends the request through local files and does not
+contact Onshape for this path. You can send a request before CAD Lifeboat is open: Dutchman
+says so and offers **Open CAD Lifeboat**, or a download link when CAD Lifeboat is not installed.
+
+Dutchman shows progress and offers **Stop**. If Onshape asks CAD Lifeboat to slow down,
+Dutchman shows the time on this computer when it carries on by itself. When finished,
+Dutchman opens the saved bundle that matches the tab in your link, or the first saved
+bundle. Any other saved bundles get their own **Open** buttons. Saved files stay on your
+computer even when you stop an export. With saved API keys, the API fetch stays the
+default and the CAD Lifeboat button is a small secondary choice.

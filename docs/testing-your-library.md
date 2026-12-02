@@ -5,7 +5,7 @@ broke. You convert everything on your own machine and choose what, if anything, 
 an **anonymous report**, which says what converted and what did not, by cause, with no file
 names, paths, part names or geometry in it, or a report you review and send from the app.
 
-If you used 0.1.3's report-anon.json, re-run with 0.1.4 before sharing it.
+If you have a report-anon.json from an older release, re-run with the newest release before sharing it.
 
 Fusion (`.f3d`, `.f3z`) libraries are the main target. Inventor (`.ipt`, `.iam`) and
 SolidWorks (`.sldprt`) and FreeCAD (`.FCStd`) files are welcome too,
@@ -35,7 +35,8 @@ sending anything anywhere. The button only copies text; nothing is sent.
   program: itself (one copy per file, so one bad file cannot stop the run) and, if you have it,
   SolidCraft's command-line tool to check the results. On macOS and Windows it also runs `ps` or
   `tasklist` to measure how much memory each file takes. The app's update check says nothing
-  about your files; `DUTCHMAN_UPDATE_CHECK=0` turns it off.
+  about your files; `DUTCHMAN_UPDATE_CHECK=0` turns it off. The desktop app can also share
+  daily conversion counts, only if you say yes when it asks; see [Privacy](privacy.md).
 - Your files are never changed. The converted designs go to a folder you name.
 - Nothing about your files is sent anywhere unless you send it yourself, after reviewing it.
 
@@ -46,7 +47,7 @@ sending anything anywhere. The button only copies text; nothing is sent.
    `dutchman` command inside it, which the guide shows how to put on your `PATH`); elsewhere, the release archive. Check that `dutchman --version`
    prints the version.
 2. Optional, recommended: install a current SolidCraft (any release from the last
-   two weeks, currently 0.42–0.51). Older targets down to 0.18.2 get simplified features. With it, Dutchman checks every converted design
+   two weeks, currently 0.43–0.53). Older targets down to 0.18.2 get simplified features. With it, Dutchman checks every converted design
    in SolidCraft: whether a feature history replays to the same shape, and whether the
    geometry shows whole, with a volume. Dutchman finds the command-line tool inside an
    installed SolidCraft app (`SolidCraft.app` on macOS, under Program Files on Windows). If

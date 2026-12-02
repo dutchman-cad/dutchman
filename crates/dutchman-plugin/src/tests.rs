@@ -326,7 +326,7 @@ fn manifest_tells_people_where_to_open_files() {
     let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
     assert_eq!(
         manifest["description"],
-        "Open Fusion, Inventor, SolidWorks or FreeCAD files with File > Open. Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case."
+        "Open Fusion, Inventor, SolidWorks or FreeCAD files, or downloaded Onshape bundles, with File > Open. Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case."
     );
 }
 
@@ -451,6 +451,97 @@ fn manifest() -> Value {
     serde_json::from_str(include_str!("../plugin.json")).unwrap()
 }
 
+const PLATE: &[u8] =
+    include_bytes!("../../dutchman-core/tests/fixtures/onshape-plate-fillet.onshape-bundle");
+const CUSTOM: &[u8] =
+    include_bytes!("../../dutchman-core/tests/fixtures/onshape-unsupported.onshape-bundle");
+
+fn convert_bundle(name: &str, bytes: &'static [u8]) -> (Vec<u8>, Value) {
+    let (design, report) = convert(
+        name,
+        Options::default(),
+        &|_, _| Ok(bytes.into()),
+        &|_, _| None,
+        None,
+    )
+    .unwrap();
+    (design, serde_json::from_str(&report).unwrap())
+}
+
+#[test]
+fn downloaded_onshape_bundles_open_offline_with_the_reader_losses() {
+    for (name, bytes) in [
+        ("plate.onshape-bundle", PLATE),
+        ("custom.onshape-bundle", CUSTOM),
+    ] {
+        let (design, report) = convert_bundle(name, bytes);
+        let document = document(&design);
+        assert!(
+            !document["features"].as_array().unwrap().is_empty(),
+            "{name}"
+        );
+        // Every loss the Onshape reader reports reaches the plugin's report, as with
+        // `dutchman convert`.
+        let mut read = dutchman_core::Report::default();
+        dutchman_core::read_bytes(
+            dutchman_core::Format::OnshapeBundle,
+            Path::new(name),
+            bytes,
+            &mut read,
+        )
+        .unwrap();
+        let reasons: Vec<&str> = report["details"]["losses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|loss| loss["reason"].as_str())
+            .collect();
+        for loss in read.losses() {
+            assert!(
+                reasons.iter().any(|reason| reason.contains(&loss.detail)),
+                "{name}: {} missing from {report:#}",
+                loss.detail
+            );
+        }
+    }
+    let (_, report) = convert_bundle("custom.onshape-bundle", CUSTOM);
+    assert!(
+        report.to_string().contains("onshape/history.not-supported"),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_file_that_is_not_an_onshape_bundle_gets_a_plain_refusal() {
+    let error = convert(
+        "plate.onshape-bundle",
+        Options::default(),
+        &|_, _| Ok(CUBE.into()),
+        &|_, _| None,
+        None,
+    )
+    .unwrap_err();
+    let text = crate::notice::failure_in("plate.onshape-bundle", &error);
+    let lower = text.to_lowercase();
+    assert!(
+        !lower.contains("corrupt") && !lower.contains("invalid"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_manifest_asks_for_no_network_access() {
+    let manifest = manifest();
+    let permissions: Vec<_> = manifest["runtime"]["permissions"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(permissions, ["input_folder"]);
+    assert!(!manifest.to_string().to_lowercase().contains("network"));
+}
+
 #[test]
 fn manifest_registers_one_importer_for_every_format_dutchman_reads() {
     let manifest = manifest();
@@ -469,7 +560,16 @@ fn manifest_registers_one_importer_for_every_format_dutchman_reads() {
         .collect();
     assert_eq!(
         extensions,
-        ["f3d", "f3z", "ipt", "iam", "sldprt", "sldasm", "fcstd"]
+        [
+            "f3d",
+            "f3z",
+            "ipt",
+            "iam",
+            "sldprt",
+            "sldasm",
+            "fcstd",
+            "onshapebundle"
+        ]
     );
     // Each registered extension is a file the plugin converts, and the other way round.
     for extension in &extensions {
@@ -525,7 +625,8 @@ fn manifest_names_the_oldest_solidcraft_that_serves_what_it_uses() {
     assert!(parts.iter().all(|p| p.parse::<u32>().is_ok()), "{minimum}");
     // Importer support (#20425) first shipped in SolidCraft 0.50.0; 0.49.1 lacks it.
     let numbers: Vec<u32> = parts.iter().map(|p| p.parse().unwrap()).collect();
-    assert!(numbers >= vec![0, 50, 0], "{minimum}");
+    // The static `craft:host/limits` import (capability `host@0.1`) first shipped in 0.52.0.
+    assert!(numbers >= vec![0, 52, 0], "{minimum}");
     let capabilities: Vec<_> = manifest["capabilities"]
         .as_array()
         .unwrap()
@@ -540,6 +641,7 @@ fn manifest_names_the_oldest_solidcraft_that_serves_what_it_uses() {
             "evaluate@0.2",
             "folders@0.1",
             "formats@0.2",
+            "host@0.1",
             "user-storage@0.1"
         ]
     );
@@ -619,5 +721,60 @@ fn picked_folder_refusal_names_its_own_grant_and_not_the_install_grant() {
         manifest()["runtime"]["entries"][0]["input_schema"]["properties"][crate::PARTS_FOLDER]
             ["title"],
         "Folder with the parts"
+    );
+}
+
+/// `std::time::Instant::now()` panics on wasm32-unknown-unknown, where the plugin runs. History
+/// inference and the host check read it and the guest hit `unreachable` on a large Fusion design
+/// (#1243).
+/// Code on the plugin's path takes its clock from `dutchman_core::time`; the few uses left are
+/// command-line-only (the SolidCraft CLI runner, version probing, and a test).
+#[test]
+fn the_plugin_path_never_reads_the_std_clock() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let native_only = [
+        "dutchman-core/src/time.rs",
+        "dutchman-core/src/package.rs",
+        // Runs a board module as a process, which the plugin cannot start.
+        "dutchman-core/src/module.rs",
+        // Compiled out on wasm.
+        "dutchman-solidcraft/src/drawing.rs",
+        "dutchman-solidcraft/src/compare.rs",
+        "dutchman-solidcraft/src/version_cache.rs",
+    ];
+    let mut found = Vec::new();
+    let mut folders = vec![
+        root.join("dutchman-core/src"),
+        root.join("dutchman-solidcraft/src"),
+    ];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let relative = path
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if !relative.ends_with(".rs") || native_only.contains(&relative.as_str()) {
+                continue;
+            }
+            for (number, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("");
+                // The CLI runner stages a file and starts a process: it never runs in the guest.
+                let cli = relative == "dutchman-solidcraft/src/evaluator.rs"
+                    && code.contains("let deadline = std::time::Instant::now() + timeout;");
+                if code.contains("std::time::") && code.contains("Instant") && !cli {
+                    found.push(format!("{relative}:{}", number + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "use dutchman_core::time::Instant, which never panics on wasm32: {found:?}"
     );
 }

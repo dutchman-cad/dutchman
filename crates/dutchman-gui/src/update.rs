@@ -1,7 +1,7 @@
 //! Bounded, conditional release checks. Network work stays off the UI thread.
 use std::io::Read;
 use std::path::Path;
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::mpsc::channel;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
@@ -11,6 +11,7 @@ mod notes;
 pub(crate) mod package;
 use package::{Action, Install, Job, Phase};
 
+#[cfg(test)]
 const FEED: &str = "https://github.com/dutchman-cad/dutchman/releases.atom";
 const API: &str = "https://api.github.com/repos/dutchman-cad/dutchman/releases/latest";
 const RELEASES: &str = "https://github.com/dutchman-cad/dutchman/releases";
@@ -69,13 +70,13 @@ fn notes_fixes(text: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn parse_feed(body: &[u8]) -> Result<Option<Release>, String> {
+pub(crate) fn parse_feed(body: &[u8]) -> Result<Option<Release>, String> {
     Ok(feed_entries(body)?
         .into_iter()
         .max_by_key(|r| version(&r.tag)))
 }
 
-fn feed_entries(body: &[u8]) -> Result<Vec<Release>, String> {
+pub(crate) fn feed_entries(body: &[u8]) -> Result<Vec<Release>, String> {
     if body.len() > MAX_BYTES {
         return Err("Release feed is too large.".into());
     }
@@ -126,10 +127,10 @@ pub(crate) enum Response {
     },
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 struct Checked {
-    clear_release: bool,
-    release: Option<Release>,
     etag: Option<String>,
+    release: Option<Release>,
 }
 
 /// Asks for the newest stable release.
@@ -140,13 +141,14 @@ struct Checked {
 /// reader pressed Update or Check now) sends no ETag and compares with this build, not with
 /// what an earlier check found, so a newer release always replaces a cached one and a release
 /// no longer offered is dropped.
+#[cfg(test)]
 fn check(
     fetch: &impl Fn(&str, Option<&str>) -> Result<Response, String>,
     known: &str,
     etag: Option<&str>,
     fresh: bool,
 ) -> Result<Checked, String> {
-    let current = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let current = format!("v{}", dutchman::BUILD_VERSION);
     let (known, etag) = if fresh {
         (current.as_str(), None)
     } else {
@@ -155,7 +157,6 @@ fn check(
     match fetch(FEED, etag) {
         Ok(Response::Unchanged) => {
             return Ok(Checked {
-                clear_release: false,
                 release: None,
                 etag: etag.map(str::to_owned),
             })
@@ -163,13 +164,12 @@ fn check(
         Ok(Response::Body { bytes, etag }) => {
             if let Ok(top) = parse_feed(&bytes) {
                 let newer = top
-                    .filter(|r| version(&r.tag) > version(known))
+                    .filter(|r| dutchman_launcher::is_newer(&r.tag, known))
                     .map(|mut release| {
                         release.download = download_url(&release.tag);
                         release
                     });
                 return Ok(Checked {
-                    clear_release: fresh && newer.is_none(),
                     release: newer,
                     etag,
                 });
@@ -177,7 +177,7 @@ fn check(
         }
         Err(_) => {}
     }
-    check_api(fetch, known, fresh)
+    check_api(fetch, known)
 }
 
 /// The file this installation downloads from a release, or the release page when its name is not known.
@@ -208,7 +208,6 @@ fn asset_name(tag: &str, os: &str, arch: &str, appimage: bool) -> Option<String>
 fn check_api(
     fetch: &impl Fn(&str, Option<&str>) -> Result<Response, String>,
     known: &str,
-    fresh: bool,
 ) -> Result<Checked, String> {
     let Response::Body { bytes, .. } = fetch(API, None)? else {
         return Err("Release details could not be read.".into());
@@ -242,9 +241,8 @@ fn check_api(
             .then(|| url.to_owned())
         })
         .unwrap_or_else(|| download_url(tag));
-    let newer = version(tag) > version(known);
+    let newer = dutchman_launcher::is_newer(tag, known);
     Ok(Checked {
-        clear_release: fresh && !newer,
         release: newer.then(|| Release {
             fixes_reports: {
                 let mut fixes = report_fixes(&value);
@@ -261,6 +259,21 @@ fn check_api(
     })
 }
 
+/// Pure API adapter used by the combined scheduler.
+pub(crate) fn combined_api(bytes: &[u8], current: &str) -> Result<Option<Release>, String> {
+    check_api(
+        &|_, _| {
+            Ok(Response::Body {
+                bytes: bytes.to_vec(),
+                etag: None,
+            })
+        },
+        current,
+    )
+    .map(|c| c.release)
+}
+
+#[cfg(test)]
 fn check_package(
     fetch: &impl Fn(&str, Option<&str>) -> Result<Response, String>,
     install: &Install,
@@ -273,22 +286,19 @@ fn check_package(
         .ok_or("No package metadata source was found.")?;
     let Response::Body { bytes, etag } = fetch(source, etag)? else {
         return Ok(Checked {
-            clear_release: false,
             release: None,
             etag: etag.map(str::to_owned),
         });
     };
     let tag = package::parse_version(install, &bytes)?;
-    if version(&tag) <= version(current) {
+    if !dutchman_launcher::is_newer(&tag, current) {
         return Ok(Checked {
-            clear_release: true,
             release: None,
             etag,
         });
     }
     if tag == known {
         return Ok(Checked {
-            clear_release: false,
             release: None,
             etag,
         });
@@ -300,7 +310,6 @@ fn check_package(
         _ => None,
     };
     Ok(Checked {
-        clear_release: false,
         release: Some(Release {
             fixes_reports: feed_release
                 .as_ref()
@@ -401,7 +410,7 @@ pub(crate) fn fetch_with(
     let agent = agent(timeouts, 5);
     let mut request = agent.get(url).set(
         "User-Agent",
-        concat!("Dutchman-update-check/", env!("CARGO_PKG_VERSION")),
+        &format!("Dutchman-update-check/{}", dutchman::BUILD_VERSION),
     );
     if let Some(etag) = etag {
         request = request.set("If-None-Match", etag);
@@ -449,7 +458,6 @@ pub(crate) fn now() -> u64 {
 enum Click {
     None,
     Checking,
-    UpToDate,
     Failed(String),
 }
 
@@ -477,12 +485,11 @@ fn failure_text(error: &str) -> String {
     }
 }
 
-type Fetcher = std::sync::Arc<dyn Fn(&str, Option<&str>) -> Result<Response, String> + Send + Sync>;
-
 pub struct Updater {
     pub report_ids: Vec<String>,
-    electronics: crate::module_update::Updater,
     install: Install,
+    pub(crate) combined: crate::updates::desktop::Desktop,
+    pub(crate) activity: bool,
     job: Job,
     closing: bool,
     scoop_confirm: bool,
@@ -493,35 +500,52 @@ pub struct Updater {
     skipped: String,
     remind_at: u64,
     release: Option<Release>,
-    etag: Option<String>,
-    next: u64,
-    rx: Option<Receiver<Result<Checked, String>>>,
     /// The check in flight was asked for by the reader, so it ignores earlier results.
-    fresh: bool,
     /// The reader asked from the update window, which then shows the outcome.
-    window_check: bool,
     click: Click,
-    fetcher: Fetcher,
     pub open: bool,
     settings: bool,
     /// Bumped while the window is closed, so each opening starts its notes at the top.
     notes_epoch: u32,
-    status: String,
     allowed: bool,
+    off_reason: &'static str,
     /// Whether the header shows the Donate and Discord buttons; chosen in Settings and saved
     /// with the update choices.
     pub show_donate: bool,
     pub show_discord: bool,
+    /// Usage statistics: the first-start notice, Settings > Privacy and the sender.
+    privacy: crate::privacy::Privacy,
 }
 
 impl Updater {
+    #[cfg(all(test, feature = "test-support"))]
+    pub(crate) fn preview_updates(
+        snapshot: crate::updates::model::Snapshot,
+        locale: crate::i18n::Locale,
+    ) -> Self {
+        let mut updater = Self::new(None);
+        updater.combined.scheduler.snapshot = snapshot;
+        updater.combined.scheduler.preferences = Default::default();
+        updater.combined.locale = locale;
+        updater.combined.directory_for_preview();
+        updater.settings = true;
+        updater.allowed = true;
+        updater.automatic = true;
+        updater
+    }
     pub fn new(settings: Option<&Value>) -> Self {
+        Self::new_with_policy(settings, None)
+    }
+    pub(crate) fn new_with_policy(settings: Option<&Value>, policy: Option<&Value>) -> Self {
         let get = |key| settings.and_then(|v| v.get(key));
         let install = Install::current();
         let failure = package::windows_startup(&install);
+        let combined = crate::updates::desktop::Desktop::new(settings, policy);
+        let automatic = combined.scheduler.preferences.automatic;
         let mut updater = Self {
+            combined,
+            activity: false,
             report_ids: Vec::new(),
-            electronics: Default::default(),
             install,
             job: Job::new(),
             closing: false,
@@ -529,24 +553,23 @@ impl Updater {
             msi_needs_confirm: false,
             msi_finish_confirmed: false,
             windows_failure: false,
-            automatic: get("automatic").and_then(Value::as_bool).unwrap_or(true),
+            automatic,
             show_donate: get("show_donate").and_then(Value::as_bool).unwrap_or(true),
             show_discord: get("show_discord").and_then(Value::as_bool).unwrap_or(true),
+            privacy: crate::privacy::Privacy::new(),
             skipped: get("skipped").and_then(Value::as_str).unwrap_or("").into(),
             remind_at: get("remind_at").and_then(Value::as_u64).unwrap_or(0),
             release: None,
-            etag: None,
-            next: 0,
-            rx: None,
-            fresh: false,
-            window_check: false,
             click: Click::None,
-            fetcher: std::sync::Arc::new(fetch),
             open: false,
             settings: false,
             notes_epoch: 0,
-            status: String::new(),
             allowed: network_allowed(),
+            off_reason: if std::env::var("DUTCHMAN_UPDATE_CHECK").ok().as_deref() == Some("0") {
+                "DUTCHMAN_UPDATE_CHECK=0"
+            } else {
+                "source build"
+            },
         };
         if let Some(failure) = failure {
             updater.release = Some(Release {
@@ -569,7 +592,10 @@ impl Updater {
     }
     /// Do not start a conversion while an MSI download is preparing to close the app.
     pub fn blocks_conversions(&self) -> bool {
-        (self.install.action() == Action::Msi && self.job.holds_release())
+        self.combined.installing()
+            || self.job.busy()
+            || self.privacy.uploading()
+            || (self.install.action() == Action::Msi && self.job.holds_release())
             || (matches!(self.install.action(), Action::Zip | Action::AppImage)
                 && matches!(
                     self.job.snapshot().phase,
@@ -593,6 +619,26 @@ impl Updater {
     }
     pub fn newer_known(&self) -> bool {
         self.release.is_some()
+            || self
+                .combined
+                .scheduler
+                .snapshot
+                .offers
+                .get("app")
+                .is_some_and(|offer| {
+                    self.combined.scheduler.preferences.eligible(
+                        "app",
+                        &offer.version,
+                        self.combined.context().clock.now(),
+                    )
+                })
+    }
+    pub fn show_offers(&mut self) {
+        if self.release.is_some() {
+            self.open = true;
+        } else {
+            self.combined.prompt.open = true;
+        }
     }
     pub fn saved(&self) -> Value {
         serde_json::json!({"automatic": self.automatic, "skipped": self.skipped, "remind_at": self.remind_at,
@@ -604,46 +650,17 @@ impl Updater {
             .is_some_and(|r| r.tag != self.skipped && time >= self.remind_at)
     }
     /// Starts a check. A `fresh` one asks GitHub now and ignores every earlier result.
-    fn start(&mut self, ctx: &egui::Context, fresh: bool) {
-        if !self.allowed
-            || self.job.holds_release()
-            || (self.rx.is_some() && (self.fresh || !fresh))
-        {
-            return;
+    fn start(&mut self, _ctx: &egui::Context, _fresh: bool) {
+        if self.allowed && self.automatic && !self.job.holds_release() {
+            self.combined.scheduler.poll(true);
         }
-        let current = format!("v{}", env!("CARGO_PKG_VERSION"));
-        let known = match (&self.release, fresh) {
-            (Some(r), false) => r.tag.clone(),
-            _ => current.clone(),
-        };
-        let etag = if fresh { None } else { self.etag.clone() };
-        let install = self.install.clone();
-        let fetcher = self.fetcher.clone();
-        let (tx, rx) = channel();
-        self.rx = Some(rx);
-        self.fresh = fresh;
-        self.status = "Checking for updates…".into();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let fetch = |url: &str, etag: Option<&str>| fetcher(url, etag);
-            let result = if install.source().is_some() {
-                check_package(&fetch, &install, &current, &known, etag.as_deref())
-            } else {
-                check(&fetch, &known, etag.as_deref(), fresh)
-            };
-            let _ = tx.send(result);
-            ctx.request_repaint();
-        });
     }
-    /// The Update button: always asks GitHub for the latest release at this moment.
     fn press(&mut self, ctx: &egui::Context) {
-        self.open = true;
-        self.window_check = true;
-        self.click = Click::Checking;
-        self.start(ctx, true);
-        if !(self.rx.is_some() && self.fresh) {
-            // Nothing could be asked (checks are off, or an update is already installing).
-            self.click = Click::None;
+        if self.release.is_some() {
+            self.open = true;
+        } else {
+            self.start(ctx, true);
+            self.combined.prompt.open = true;
         }
     }
     pub fn tick(&mut self, ctx: &egui::Context) {
@@ -668,60 +685,19 @@ impl Updater {
         if self.job.holds_release() {
             return;
         }
-        if let Some(rx) = &self.rx {
-            let result = match rx.try_recv() {
-                Ok(r) => Some(r),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => {
-                    Some(Err("The update check stopped. Try Check now again.".into()))
-                }
-            };
-            if let Some(result) = result {
-                self.rx = None;
-                let fresh = std::mem::take(&mut self.fresh);
-                let window = std::mem::take(&mut self.window_check);
-                self.next = now().saturating_add(HOUR);
-                match result {
-                    Ok(checked) => {
-                        self.etag = checked.etag;
-                        if checked.clear_release {
-                            self.release = None;
-                        }
-                        if let Some(release) = checked.release {
-                            self.release = Some(release);
-                        }
-                        self.status = if self.release.is_some() {
-                            "An update is available."
-                        } else {
-                            "Dutchman is up to date."
-                        }
-                        .into();
-                        if fresh && self.release.is_some() {
-                            self.open = true;
-                        }
-                        if window {
-                            self.click = if self.release.is_some() {
-                                Click::None
-                            } else {
-                                Click::UpToDate
-                            };
-                        }
-                    }
-                    Err(error) => {
-                        let text = failure_text(&error);
-                        self.status = text.clone();
-                        if window {
-                            self.click = Click::Failed(text);
-                        }
-                    }
-                }
-            }
+        self.combined.scheduler.preferences.automatic = self.automatic;
+        self.combined.poll(ctx, self.activity);
+        if self.combined.installing() {
+            self.settings = true;
         }
-        if self.allowed && self.automatic && now() >= self.next {
-            self.start(ctx, false);
-        }
-        if self.allowed && self.automatic {
-            ctx.request_repaint_after(Duration::from_secs(self.next.saturating_sub(now()).max(1)));
+        if let Some(offer) = self.combined.app.take() {
+            self.release = Some(Release {
+                fixes_reports: self.combined.app_fixes(&offer.version),
+                tag: offer.version.clone(),
+                notes: crate::updates::model::summary(&offer.summary),
+                download: download_url(&offer.version),
+            });
+            self.open = true;
         }
     }
     /// Whether the header shows its Update pill.
@@ -745,23 +721,142 @@ impl Updater {
                 self.press(ui.ctx());
             }
         }
-        if crate::theme::header_button(ui, "Settings").clicked() {
+        let waiting = self
+            .combined
+            .scheduler
+            .snapshot
+            .offers
+            .contains_key("electronics");
+        let settings = crate::theme::header_button(ui, "Settings");
+        if waiting {
+            // A small dot on the pill's corner says a module update is waiting.
+            let r = settings.rect;
+            let center = egui::pos2(r.right() - 8.0, r.top() + 8.0);
+            let painter = ui.painter();
+            painter.circle_filled(center, 6.5, ui.visuals().panel_fill);
+            painter.circle_filled(center, 5.0, ui.visuals().hyperlink_color);
+            settings.ctx.accesskit_node_builder(settings.id, |node| {
+                node.set_label("Settings, update available");
+            });
+        }
+        if settings.clicked() {
             self.settings = true;
         }
     }
     /// `top` is the bottom edge of the header, so the update window opens below its controls.
     #[cfg(feature = "test-support")]
+    pub fn preview_current(&mut self) {
+        // A deterministic release-build preview: no automatic request can run.
+        self.allowed = true;
+        self.automatic = true;
+        self.preview_module(0);
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn preview_checks_off(&mut self, environment: bool) {
+        self.allowed = false;
+        self.off_reason = if environment {
+            "DUTCHMAN_UPDATE_CHECK=0"
+        } else {
+            "source build"
+        };
+    }
+
+    #[cfg(feature = "test-support")]
     pub fn preview_module(&mut self, state: u8) {
-        self.electronics.preview(state);
+        self.combined.preview_without_storage();
+        self.combined.scheduler.snapshot.generation = 1;
+        self.combined.scheduler.snapshot.electronics = Some(if state == 2 {
+            crate::module_update::Installed::ModulesFolder("0.2.0".into())
+        } else {
+            crate::module_update::Installed::Included("0.1.0".into())
+        });
+        self.combined.scheduler.snapshot.module_updated = (state == 2).then(|| "0.2.0".into());
+        self.combined
+            .scheduler
+            .snapshot
+            .offers
+            .remove("electronics");
+        if state == 1 {
+            self.combined.scheduler.snapshot.offers.insert(
+                "electronics".into(),
+                crate::updates::model::Offer {
+                    item: "electronics".into(),
+                    installed: "0.1.0".into(),
+                    version: "0.2.0".into(),
+                    summary: "A newer electronics module is available.".into(),
+                    action: crate::updates::model::Action::Releases(RELEASES.into()),
+                },
+            );
+        }
+        self.settings = true;
+    }
+
+    /// A usage-statistics request is in flight (at most five seconds); conversions wait for it.
+    pub fn telemetry_uploading(&self) -> bool {
+        self.privacy.uploading()
+    }
+    /// A conversion batch (or Sync regeneration batch) finished.
+    pub fn telemetry_batch_finished(&mut self) {
+        self.privacy.batch_finished();
+    }
+    /// Called every frame with whether conversion, Sync, diagnosis and Fusion export are idle.
+    pub fn telemetry_poll(&mut self, idle: bool) {
+        self.privacy
+            .poll(idle, crate::telemetry_send::updates_allowed(self.automatic));
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn preview_privacy(
+        &mut self,
+        config: std::path::PathBuf,
+        controls: (Option<String>, Option<String>),
+        german: bool,
+    ) {
+        let policy = config.join("policy.json");
+        let env = std::sync::Arc::new(move || {
+            Some(dutchman_telemetry::TelemetryEnv {
+                enabled_build: true,
+                config: config.join("config"),
+                policy: policy.clone(),
+                do_not_track: controls.0.clone(),
+                no_telemetry: controls.1.clone(),
+                today: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |t| t.as_secs() / 86400),
+            })
+        });
+        self.privacy =
+            crate::privacy::Privacy::with_env(env, crate::telemetry_send::Uploader::production());
+        if german {
+            self.privacy.set_locale(crate::i18n::Locale::De);
+        }
+    }
+
+    /// Opens Settings, where Privacy is.
+    #[cfg(feature = "test-support")]
+    pub fn preview_settings(&mut self) {
         self.settings = true;
     }
 
     pub fn windows(&mut self, ctx: &egui::Context, can_restart: bool, top: f32) {
+        if self.privacy.notice(ctx).is_some() {
+            self.settings = true;
+        }
+        self.privacy.viewer(ctx);
         if !self.open {
             self.notes_epoch = self.notes_epoch.wrapping_add(1);
         }
         let mut settings = self.settings;
         egui::Window::new("Settings")
+            .fade_in(false)
+            .fade_out(false)
+            .min_width(560.0)
+            .frame(
+                egui::Frame::window(&ctx.style())
+                    .fill(ctx.style().visuals.window_fill().to_opaque()),
+            )
+            .default_width(640.0)
             .open(&mut settings)
             .collapsible(false)
             .show(ctx, |ui| {
@@ -770,38 +865,93 @@ impl Updater {
                     node.set_role(egui::accesskit::Role::Heading);
                     node.set_label("Updates");
                 });
-                ui.add_enabled(
-                    self.allowed,
-                    egui::Checkbox::new(&mut self.automatic, "Check for updates automatically"),
-                );
-                if ui
-                    .add_enabled(
-                        self.allowed && self.rx.is_none() && !self.job.holds_release(),
-                        egui::Button::new("Check now"),
-                    )
-                    .clicked()
-                {
-                    self.start(ctx, true);
-                }
+                let locale = self.combined.locale;
+                crate::theme::control_row(ui, |ui| {
+                    let changed = ui
+                        .add_enabled(
+                            self.allowed,
+                            egui::Checkbox::new(
+                                &mut self.automatic,
+                                crate::i18n::text(locale, crate::i18n::Text::UpdatesAutomatic),
+                            ),
+                        )
+                        .changed();
+                    self.combined.scheduler.preferences.automatic = self.automatic;
+                    if changed {
+                        self.combined.persist();
+                    }
+                    if crate::updates::settings::check(ui, self.allowed, self.automatic, locale) {
+                        self.combined.scheduler.poll(true);
+                    }
+                });
+                ui.push_id("combined-update-rows", |ui| {
+                    if let Some(action) = crate::updates::settings::show(
+                        ui,
+                        &self.combined.scheduler.snapshot,
+                        &self.combined.scheduler.preferences,
+                        self.allowed,
+                        self.activity || self.combined.installing(),
+                        self.combined.locale,
+                    ) {
+                        use crate::updates::settings::Action;
+                        match action {
+                            Action::Update(id) => self.combined.request_item(&id, self.activity),
+                            Action::Skip(id) => {
+                                if let Some(offer) =
+                                    self.combined.scheduler.snapshot.offers.get(&id)
+                                {
+                                    self.combined
+                                        .scheduler
+                                        .preferences
+                                        .skip(&id, &offer.version);
+                                }
+                                self.combined.persist();
+                            }
+                        }
+                    }
+                    if let Some(progress) = self.combined.progress() {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(progress);
+                        });
+                    }
+                });
                 if !self.allowed {
-                    ui.label(
-                        "Update checks are off for source builds or when DUTCHMAN_UPDATE_CHECK=0.",
-                    );
+                    ui.label(format!(
+                        "Dutchman {}. Update checks are off ({}).",
+                        dutchman::BUILD_VERSION,
+                        self.off_reason
+                    ));
                 }
-                if !self.status.is_empty() {
-                    ui.label(&self.status);
-                }
-                // Background results add/remove module controls (including its spinner).
-                // Keep their automatic IDs from shifting the header checkbox IDs, so an
-                // accessibility click queued before a result still reaches its checkbox.
-                ui.push_id("electronics-settings", |ui| self.electronics.ui(ui));
                 let heading = ui.heading("Header buttons");
                 heading.ctx.accesskit_node_builder(heading.id, |node| {
                     node.set_role(egui::accesskit::Role::Heading);
                     node.set_label("Header buttons");
                 });
-                ui.checkbox(&mut self.show_donate, "Show the Donate button");
-                ui.checkbox(&mut self.show_discord, "Show the Discord button");
+                crate::theme::control_row(ui, |ui| {
+                    use crate::i18n::{self, Text};
+                    ui.label(i18n::text(locale, Text::SettingsShowButtons));
+                    for (value, label, accessible) in [
+                        (
+                            &mut self.show_donate,
+                            Text::SettingsDonate,
+                            Text::SettingsDonateAccessibility,
+                        ),
+                        (
+                            &mut self.show_discord,
+                            Text::SettingsDiscord,
+                            Text::SettingsDiscordAccessibility,
+                        ),
+                    ] {
+                        let response = ui.checkbox(value, i18n::text(locale, label));
+                        response.ctx.accesskit_node_builder(response.id, |node| {
+                            node.set_label(i18n::text(locale, accessible))
+                        });
+                    }
+                });
+                ui.add_space(12.0);
+                let updates_on = crate::telemetry_send::updates_allowed(self.automatic);
+                self.privacy.settings_ui(ui, updates_on);
             });
         self.settings = settings;
         let mut open = self.open;
@@ -820,13 +970,6 @@ impl Updater {
                             ui.spinner();
                             ui.label("Checking for updates…");
                         });
-                    }
-                    Click::UpToDate => {
-                        ui.heading("Dutchman is up to date");
-                        ui.label(format!(
-                            "You have the newest version, {}.",
-                            env!("CARGO_PKG_VERSION")
-                        ));
                     }
                     Click::Failed(text) => {
                         ui.heading("Could not check for updates");
@@ -887,10 +1030,15 @@ impl Updater {
                         }
                         if ui.add_enabled(!self.job.busy(), egui::Button::new("Skip this version")).clicked() {
                             self.skipped = release.tag.clone();
+                            self.combined.scheduler.preferences.skip("app", &release.tag);
+                            self.combined.persist();
                             self.open = false;
                         }
                         if ui.add_enabled(!self.job.busy(), egui::Button::new("Remind me later")).on_hover_text("Hide updates for three days").clicked() {
                             self.remind_at = now().saturating_add(THREE_DAYS);
+                            self.combined.scheduler.preferences.remind("app", &release.tag, now());
+                            self.combined.prompt.allow_reminder("app", &release.tag);
+                            self.combined.persist();
                             self.open = false;
                         }
                     });
@@ -902,6 +1050,7 @@ impl Updater {
         }
     }
     fn package_ui(&mut self, ui: &mut egui::Ui, release: &Release, can_restart: bool) {
+        let can_restart = can_restart && !crate::updates::desktop::fusion_busy();
         if matches!(
             self.install.action(),
             Action::Msi | Action::Zip | Action::AppImage
@@ -939,10 +1088,16 @@ impl Updater {
                         if !can_restart {
                             ui.label("Finish the current conversion before updating.");
                         }
-                    } else if ui.button(self.install.label()).clicked() {
+                    } else if ui
+                        .add_enabled(can_restart, egui::Button::new(self.install.label()))
+                        .clicked()
+                    {
                         self.scoop_confirm = true;
                     }
-                } else if ui.button(self.install.label()).clicked() {
+                } else if ui
+                    .add_enabled(can_restart, egui::Button::new(self.install.label()))
+                    .clicked()
+                {
                     self.skipped.clear();
                     self.remind_at = 0;
                     self.job
@@ -1027,7 +1182,10 @@ impl Updater {
                 } else {
                     ui.label("Download and verify the ZIP, replace the programs, then restart when you are ready.");
                 }
-                if ui.button(self.install.label()).clicked() {
+                if ui
+                    .add_enabled(can_restart, egui::Button::new(self.install.label()))
+                    .clicked()
+                {
                     self.msi_needs_confirm = false;
                     self.msi_finish_confirmed = false;
                     self.skipped.clear();
@@ -1160,6 +1318,7 @@ impl Updater {
     }
     /// Supplies a release without networking for UI previews and GPU screenshots.
     pub fn preview(&mut self, release: Release) {
+        self.combined.preview_without_storage();
         self.allowed = false;
         self.install = Install::Direct;
         self.release = Some(release);

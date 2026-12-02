@@ -26,9 +26,16 @@ struct Mock {
     sleeps: Vec<Duration>,
     bodies: Vec<Vec<u8>>,
     authorizations: Vec<String>,
+    expected_origin: Option<String>,
 }
 impl HttpClient for Mock {
     fn send(&mut self, request: &Request) -> Result<Response> {
+        assert_eq!(
+            request.origin,
+            self.expected_origin
+                .as_deref()
+                .unwrap_or("https://cad.onshape.com")
+        );
         assert!(request.headers["Authorization"].starts_with("On testACCESS123456:HmacSHA256:"));
         self.authorizations
             .push(request.headers["Authorization"].clone());
@@ -900,6 +907,8 @@ fn report_handles_non_utf8_output_paths_without_panicking() {
     use std::os::unix::ffi::OsStringExt;
     let output = std::path::PathBuf::from(std::ffi::OsString::from_vec(vec![b'x', 0xff]));
     let result = Ok(FetchReport {
+        assembly_step_note: None,
+        assembly_step: None,
         output,
         title: None,
         microversion: MID.into(),
@@ -1559,12 +1568,35 @@ mod store {
     }
 
     #[test]
+    fn enterprise_login_checks_and_saves_company_host() {
+        let system = Fake::default();
+        let store = Store::new(env(&[]), Some(Box::new(system)), None);
+        let mut client = Mock {
+            expected_origin: Some("https://acme.onshape.com".into()),
+            ..Mock::default()
+        };
+        client
+            .replies
+            .push_back(response(200, json!({"name":"Ada"})));
+        login(
+            &store,
+            &mut client,
+            ACCESS.into(),
+            SECRET.into(),
+            Some("acme.onshape.com"),
+        )
+        .unwrap();
+        assert_eq!(store.load().unwrap().host(), "acme.onshape.com");
+        assert_eq!(client.sent.len(), 1);
+    }
+
+    #[test]
     fn login_tests_the_keys_before_saving_and_never_prints_them() {
         let system = Fake::default();
         let store = Store::new(env(&[]), Some(Box::new(system.clone())), None);
         let mut rejected = Mock::default();
         rejected.replies.push_back(response(401, json!({})));
-        let error = login(&store, &mut rejected, ACCESS.into(), SECRET.into()).unwrap_err();
+        let error = login(&store, &mut rejected, ACCESS.into(), SECRET.into(), None).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Auth);
         assert!(!system.has());
         let shown = format!("{error} {error:?}");
@@ -1574,7 +1606,8 @@ mod store {
         accepted
             .replies
             .push_back(response(200, json!({"name": "Ada Lovelace"})));
-        let (user, source) = login(&store, &mut accepted, ACCESS.into(), SECRET.into()).unwrap();
+        let (user, source) =
+            login(&store, &mut accepted, ACCESS.into(), SECRET.into(), None).unwrap();
         assert_eq!(
             (user.as_str(), source),
             ("Ada Lovelace", Source::SystemStore)
@@ -1587,7 +1620,7 @@ mod store {
             .replies
             .push_back(response(200, json!({"name": "Ada Lovelace"})));
         match status(&store, &mut again).unwrap() {
-            Connection::Connected { user, source } => {
+            Connection::Connected { user, source, .. } => {
                 assert_eq!(
                     (user.as_str(), source),
                     ("Ada Lovelace", Source::SystemStore)
@@ -1938,7 +1971,7 @@ fn a_sketch_only_part_studio_fetches_without_step_and_keeps_every_sketch_kind() 
         .collect();
     assert!(onshape_losses.is_empty(), "{onshape_losses:?}");
     assert!(model.source_step.is_none());
-    let wire = serde_json::to_value(&model.ir.model).unwrap();
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"].clone();
     let mut kinds: Vec<_> = wire["sketch_entities"]
         .as_array()
         .unwrap()
@@ -2028,12 +2061,24 @@ fn a_sketch_only_part_studio_fetches_without_step_and_keeps_every_sketch_kind() 
 /// All identities and REST responses here are invented; no account or socket is used.
 #[test]
 fn derived_fetch_captures_a_pinned_other_document_studio_and_reuses_its_cache() {
+    derived_fetch_for_host("cad.onshape.com");
+}
+
+#[test]
+fn enterprise_fetch_routes_references_and_step_downloads_to_company() {
+    derived_fetch_for_host("acme.onshape.com");
+}
+
+fn derived_fetch_for_host(host: &str) {
     const OTHER: &str = "777777777777777777777777";
     const OTHER_VERSION: &str = "888888888888888888888888";
     const OTHER_ELEMENT: &str = "999999999999999999999999";
     const OTHER_MID: &str = "aaaaaaaaaaaaaaaaaaaaaaaa";
     let dir = tempfile::tempdir().unwrap();
     let mut mock = prepare(PS, "PARTSTUDIO");
+    mock.expected_origin = Some(format!("https://{host}"));
+    let mut document = source(PS);
+    document.host = host.into();
     mock.replies.extend([
         response(200,json!({"sourceMicroversion":MID,"features":[{"featureId":"derived","featureType":"importDerived","parameters":[{"parameterId":"partStudio","value":{"documentId":OTHER,"versionId":OTHER_VERSION,"elementId":OTHER_ELEMENT}}]}]})),
         response(200,json!({"microversion":OTHER_MID})),
@@ -2054,7 +2099,15 @@ fn derived_fetch_captures_a_pinned_other_document_studio_and_reuses_its_cache() 
         Response{status:200,headers:BTreeMap::new(),body:b"ISO-10303-21; host synthetic geometry".to_vec()},
         response(200, sketch_information(MID)),
     ]);
-    let fetched = run(&mut mock, &dir, PS, 50).unwrap();
+    let fetched = fetch(
+        &mut mock,
+        &credentials().with_host(Some(host)).unwrap(),
+        &document,
+        &dir.path().join("test.onshape-bundle"),
+        &dir.path().join("cache"),
+        50,
+    )
+    .unwrap();
     assert!(mock.replies.is_empty(), "{:?}", mock.sent);
     let sketch_requests: Vec<_> = mock
         .sent
@@ -2112,7 +2165,15 @@ fn derived_fetch_captures_a_pinned_other_document_studio_and_reuses_its_cache() 
         .filter(|(_, path, _)| path.contains(OTHER))
         .all(|(_, path, _)| !path.contains("/w/") && !path.contains(&format!("/v/{VID}/"))));
     let mut cached = Mock::default();
-    let second = run(&mut cached, &dir, PS, 50).unwrap();
+    let second = fetch(
+        &mut cached,
+        &credentials().with_host(Some(host)).unwrap(),
+        &document,
+        &dir.path().join("test.onshape-bundle"),
+        &dir.path().join("cache"),
+        50,
+    )
+    .unwrap();
     assert_eq!(second.calls, 0);
     assert!(cached.sent.is_empty());
 }
@@ -2307,7 +2368,7 @@ fn face_sketch_matrix() -> Value {
 #[test]
 fn a_fetched_face_sketch_uses_its_stored_placement_during_offline_reading() {
     let (model, report) = fetched_face_sketch(Some(face_sketch_matrix()));
-    let wire = serde_json::to_value(&model.ir).unwrap();
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     assert_eq!(
         wire["model"]["sketches"][0]["placement"]["frame"]["origin"],
         json!({"x":40.0,"y":70.0,"z":5.0})
@@ -2363,7 +2424,7 @@ fn a_fetched_face_sketch_with_a_malformed_matrix_keeps_the_final_shape() {
 }
 
 fn assert_face_sketch_refused(model: &dutchman_core::Model, report: &dutchman_core::Report) {
-    let wire = serde_json::to_value(&model.ir).unwrap();
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     assert!(model.ir.model.sketches.is_empty());
     assert_eq!(
         wire["model"]["features"][0]["definition"]["value"]["kind"],
@@ -2814,12 +2875,43 @@ fn empty_external_configuration_uses_the_default_query_and_reference_prefix() {
         response(200, json!({"sourceMicroversion":OTHER_MID,"features":[]})),
         root_features,
     ]);
-    let _ = estimate_calls(&mut mock, &auth, &source(AS), &cache).unwrap();
+    let estimate = estimate_calls(&mut mock, &auth, &source(AS), &cache).unwrap();
     assert_eq!(mock.sent.len(), 7);
     assert!(mock
         .sent
         .iter()
         .all(|(_, _, query)| !query.contains("configuration=")));
+    mock.replies.extend([
+        response(200, json!({"sourceMicroversion":OTHER_MID,"configurationParameters":[],"currentConfiguration":[]})),
+        response(200, json!({"variables":[]})),
+        response(200, sketch_information(OTHER_MID)),
+    ]);
+    let output = dir.path().join("empty-config.onshape-bundle");
+    let report = fetch_approved(
+        &mut mock,
+        &auth,
+        &source(AS),
+        &output,
+        &cache,
+        &estimate,
+    )
+    .unwrap();
+    assert!(mock.replies.is_empty());
+    assert_eq!(report.calls, 4);
+    let mut archive = open_bundle_path(&output);
+    let prefix = format!("references/{OTHER}/{OTHER_VERSION}/{OTHER_ELEMENT}/");
+    let files: Vec<_> = archive
+        .file_names()
+        .map(|name| name.unwrap().into_owned())
+        .filter(|name| name.starts_with(&prefix))
+        .collect();
+    assert!(files.iter().any(|name| name == &format!("{prefix}manifest.json")));
+    assert!(files.iter().any(|name| name == &format!("{prefix}partstudios/{OTHER_ELEMENT}/features.json")));
+    assert!(!files.iter().any(|name| name.contains("/config-")));
+    assert_eq!(
+        zip_value(&mut archive, "manifest.json")["external"].as_array().unwrap().len(),
+        2
+    );
     let mut idle = Mock::default();
     let repeated = estimate_calls(&mut idle, &auth, &source(AS), &cache).unwrap();
     assert!(idle.sent.is_empty());
@@ -3398,4 +3490,271 @@ fn a_continued_fetch_estimates_only_the_calls_it_has_left() {
         counted.0,
         (1..=4).map(|sent| (sent, Some(4))).collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn optional_assembly_step_uses_translation_poll_download_and_failure_is_nonfatal() {
+    for mode in [
+        "off",
+        "enterprise",
+        "on",
+        "extra-poll",
+        "existing",
+        "failed",
+        "immediate",
+        "last-poll",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mock = assembly_mock();
+        if matches!(
+            mode,
+            "enterprise" | "on" | "extra-poll" | "existing" | "immediate" | "last-poll"
+        ) {
+            mock.replies.extend([
+                response(200, json!({"id":"job1","requestState":"ACTIVE"})),
+                response(
+                    200,
+                    json!({"id":"job1","requestState":"DONE","resultExternalDataIds":["file1"]}),
+                ),
+                Response {
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body: b"synthetic placed STEP".to_vec(),
+                },
+            ]);
+        } else if mode == "failed" {
+            mock.replies
+                .push_back(response(200, json!({"requestState":"FAILED"})));
+        }
+        if mode == "extra-poll" {
+            mock.replies.insert(
+                6,
+                response(200, json!({"id":"job1","requestState":"ACTIVE"})),
+            );
+        }
+        if mode == "immediate" {
+            mock.replies.remove(5);
+        }
+        if mode == "last-poll" {
+            for _ in 0..19 {
+                mock.replies.insert(
+                    6,
+                    response(200, json!({"id":"job1","requestState":"ACTIVE"})),
+                );
+            }
+        }
+        let output = dir.path().join("assembly.onshape-bundle");
+        if mode == "existing" {
+            std::fs::write(output.with_extension("step"), b"existing STEP").unwrap();
+        }
+        let mut document = source(AS);
+        let mut keys = credentials();
+        if mode == "enterprise" {
+            document.host = "acme.onshape.com".into();
+            keys = keys.with_host(Some("acme.onshape.com")).unwrap();
+            mock.expected_origin = Some(document.api_base());
+        }
+        let report = fetch_authenticated_with_assembly_step(
+            &mut mock,
+            &FetchAuth::ApiKeys(keys),
+            &document,
+            &output,
+            &dir.path().join("cache"),
+            50,
+            mode != "off",
+        )
+        .unwrap();
+        assert!(output.exists());
+        if mode == "off" {
+            assert_eq!(mock.sent.len(), 5);
+            assert!(!output.with_extension("step").exists());
+        } else if matches!(
+            mode,
+            "enterprise" | "on" | "extra-poll" | "existing" | "immediate" | "last-poll"
+        ) {
+            assert_eq!(
+                mock.sent.len(),
+                match mode {
+                    "extra-poll" => 9,
+                    "immediate" => 7,
+                    "last-poll" => 27,
+                    _ => 8,
+                }
+            );
+            assert_eq!(report.calls as usize, mock.sent.len());
+            assert_eq!(mock.sent[5].0, "POST");
+            assert_eq!(
+                mock.sent[5].1,
+                format!("/api/v17/assemblies/d/{DID}/v/{VID}/e/{AS}/export/step")
+            );
+            if mode != "immediate" {
+                assert_eq!(mock.sent[6].1, "/api/v17/translations/job1");
+            }
+            if mode == "existing" {
+                assert_eq!(
+                    std::fs::read(output.with_extension("step")).unwrap(),
+                    b"existing STEP"
+                );
+                assert!(report.assembly_step_note.is_some());
+                assert!(report.assembly_step.is_none());
+            } else {
+                assert_eq!(
+                    std::fs::read(output.with_extension("step")).unwrap(),
+                    b"synthetic placed STEP"
+                );
+                assert!(report.assembly_step_note.is_none());
+            }
+        } else {
+            assert!(report
+                .assembly_step_note
+                .unwrap()
+                .contains("Bundle conversion is still available"));
+        }
+        assert!(mock.replies.is_empty());
+    }
+}
+#[test]
+fn enterprise_document_host_validation() {
+    for host in ["cad.onshape.com", "acme.onshape.com", "ACME.Onshape.com"] {
+        for kind in ["w", "v"] {
+            let parsed = DocumentUrl::parse(
+                &format!("https://{host}/documents/{DID}/{kind}/{VID}/e/{PS}"),
+                None,
+            )
+            .unwrap();
+            assert_eq!(parsed.host, host.to_ascii_lowercase());
+            assert_eq!(
+                parsed.api_base(),
+                format!("https://{}", host.to_ascii_lowercase())
+            );
+        }
+    }
+    for authority in [
+        "onshape.com",
+        "a.b.onshape.com",
+        "onshape.com.evil.com",
+        "evilonshape.com",
+        "-acme.onshape.com",
+        "acme-.onshape.com",
+        "acme.onshape.com:443",
+        "user@acme.onshape.com",
+        "127.0.0.1",
+        "[::1]",
+        &format!("{}.onshape.com", "a".repeat(64)),
+    ] {
+        assert!(DocumentUrl::parse(
+            &format!("https://{authority}/documents/{DID}/w/{VID}/e/{PS}"),
+            None
+        )
+        .is_err());
+    }
+    for (scheme, suffix) in [("http", ""), ("https", "?x=y"), ("https", "#fragment")] {
+        assert!(DocumentUrl::parse(
+            &format!("{scheme}://acme.onshape.com/documents/{DID}/w/{VID}/e/{PS}{suffix}"),
+            None
+        )
+        .is_err());
+    }
+}
+
+#[test]
+fn credential_hosts_preserve_old_storage_and_round_trip() {
+    let old = format!(r#"{{"access_key":"{ACCESS}","secret_key":"{SECRET}"}}"#);
+    let keys = Credentials::from_json(old.as_bytes()).unwrap();
+    assert_eq!(keys.host(), DEFAULT_HOST);
+    assert_eq!(keys.to_json(), old);
+    let keys = keys.with_host(Some("https://ACME.onshape.com/")).unwrap();
+    assert_eq!(
+        Credentials::from_json(keys.to_json().as_bytes())
+            .unwrap()
+            .host(),
+        "acme.onshape.com"
+    );
+}
+
+#[test]
+fn enterprise_account_and_mismatches_use_the_key_host() {
+    let keys = credentials().with_host(Some("acme.onshape.com")).unwrap();
+    let mut mock = Mock {
+        expected_origin: Some("https://acme.onshape.com".into()),
+        ..Mock::default()
+    };
+    mock.replies
+        .push_back(response(200, json!({"name":"Synthetic user"})));
+    assert_eq!(session_user(&mut mock, &keys).unwrap(), "Synthetic user");
+    for (key_host, link_host) in [
+        ("acme.onshape.com", DEFAULT_HOST),
+        (DEFAULT_HOST, "acme.onshape.com"),
+    ] {
+        let keys = credentials().with_host(Some(key_host)).unwrap();
+        let mut document = source(PS);
+        document.host = link_host.into();
+        let mut mock = Mock::default();
+        let dir = tempfile::tempdir().unwrap();
+        let error = fetch(
+            &mut mock,
+            &keys,
+            &document,
+            &dir.path().join("out"),
+            dir.path(),
+            20,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.kind, ErrorKind::HostMismatch);
+        assert_eq!(error.calls, 0);
+        assert_eq!(error.message, format!("These API keys are for {key_host}; this link is on {link_host}. Create API keys on {link_host} (My account > Developer) and connect with them."));
+        assert!(mock.sent.is_empty());
+    }
+    let store = Store::new(|_| None, None, None);
+    let mut mock = Mock::default();
+    assert!(login(
+        &store,
+        &mut mock,
+        ACCESS.into(),
+        SECRET.into(),
+        Some("https://evil.example")
+    )
+    .is_err());
+    assert!(mock.sent.is_empty());
+}
+
+#[test]
+fn credential_host_store_and_account_check() {
+    let old = format!("{{\"access_key\":\"{ACCESS}\",\"secret_key\":\"{SECRET}\"}}");
+    let keys = Credentials::from_json(old.as_bytes()).unwrap();
+    assert_eq!(keys.host(), DEFAULT_HOST);
+    assert_eq!(keys.to_json(), old);
+    let keys = keys.with_host(Some("https://ACME.onshape.com")).unwrap();
+    let keys = Credentials::from_json(keys.to_json().as_bytes()).unwrap();
+    assert_eq!(keys.host(), "acme.onshape.com");
+    let mut mock = Mock {
+        expected_origin: Some("https://acme.onshape.com".into()),
+        ..Mock::default()
+    };
+    mock.replies.push_back(response(200, json!({"name":"Ada"})));
+    assert_eq!(session_user(&mut mock, &keys).unwrap(), "Ada");
+    assert_eq!(mock.sent.len(), 1);
+}
+
+#[test]
+fn optional_assembly_step_refuses_mismatched_keys_without_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut mock = Mock::default();
+    let mut document = source(AS);
+    document.host = "acme.onshape.com".into();
+    let error = fetch_authenticated_with_assembly_step(
+        &mut mock,
+        &FetchAuth::ApiKeys(credentials()),
+        &document,
+        &dir.path().join("assembly.onshape-bundle"),
+        &dir.path().join("cache"),
+        50,
+        true,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(error.calls, 0);
+    assert!(mock.sent.is_empty());
+    assert!(error.message.contains("acme.onshape.com"));
 }

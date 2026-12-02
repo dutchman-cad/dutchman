@@ -13,7 +13,27 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         linked_document: Option<&str>,
     ) -> Result<()> {
         let query = part_query("", configuration, linked_document);
-        let (path, body, cache_file) = self.step_request(source, eid, &query)?;
+        self.export_step_kind(source, eid, name, false, &query)
+    }
+
+    pub(super) fn export_assembly_step(
+        &mut self,
+        source: &DocumentUrl,
+        eid: &str,
+        name: &str,
+    ) -> Result<()> {
+        self.export_step_kind(source, eid, name, true, "")
+    }
+
+    fn export_step_kind(
+        &mut self,
+        source: &DocumentUrl,
+        eid: &str,
+        name: &str,
+        assembly: bool,
+        query: &str,
+    ) -> Result<()> {
+        let (path, body, cache_file) = self.step_request_kind(source, eid, assembly, query)?;
         if cache_file.exists() {
             let bytes = read_bounded(&cache_file, MAX_RESPONSE)?;
             self.session.credentials.check_bytes(&bytes)?;
@@ -71,10 +91,7 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
                     if job_file.exists() {
                         std::fs::remove_file(&job_file).map_err(io_error)?;
                     }
-                    return Err(Error::new(
-                        ErrorKind::Export,
-                        "Onshape could not export this Part Studio to STEP; check that its final bodies regenerate, then retry.",
-                    ));
+                    return Err(Error::new(ErrorKind::Export, "Onshape could not export this element to STEP; check that its final bodies regenerate, then retry."));
                 }
                 Some("ACTIVE") if poll < 20 => {
                     if self.session.calls >= self.session.max_calls {
@@ -110,10 +127,7 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
             .and_then(Value::as_array)
             .ok_or_else(response_error)?;
         let [file] = files.as_slice() else {
-            return Err(Error::new(
-                ErrorKind::Export,
-                "Onshape returned more or fewer than one STEP file; export the Part Studio as one grouped STEP file and retry.",
-            ));
+            return Err(Error::new(ErrorKind::Export, "Onshape returned more or fewer than one STEP file; export the element as one grouped STEP file and retry."));
         };
         let fid = resource_id(file.as_str().ok_or_else(response_error)?)?;
         self.cache_response(&result_file, fid.as_bytes())?;
@@ -121,14 +135,20 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
     }
 
     /// The export request, its body, and where its STEP file is cached.
-    fn step_request(
+    fn step_request_kind(
         &self,
         source: &DocumentUrl,
         eid: &str,
+        assembly: bool,
         query: &str,
     ) -> Result<(String, Vec<u8>, PathBuf)> {
+        let collection = if assembly {
+            "assemblies"
+        } else {
+            "partstudios"
+        };
         let path = format!(
-            "{API}/partstudios/d/{}/{}/{}/e/{eid}/export/step",
+            "{API}/{collection}/d/{}/{}/{}/e/{eid}/export/step",
             source.document, source.kind, source.version
         );
         let body = serde_json::to_vec(&json!({
@@ -156,7 +176,7 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         linked_document: Option<&str>,
     ) -> Result<u32> {
         let query = part_query("", configuration, linked_document);
-        let (_, _, cache_file) = self.step_request(source, eid, &query)?;
+        let (_, _, cache_file) = self.step_request_kind(source, eid, false, &query)?;
         Ok(if cache_file.exists() {
             0
         } else if cache_file.with_extension("result").exists() {

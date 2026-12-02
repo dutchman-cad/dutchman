@@ -130,7 +130,7 @@ pub fn run(
             }
             digest.update(format!(
                 "{}:{index}:{:?}:{:?}:{:?}:{:?}",
-                env!("CARGO_PKG_VERSION"),
+                crate::BUILD_VERSION,
                 settings.options.to_args(),
                 settings.time_limit,
                 settings.memory_limit,

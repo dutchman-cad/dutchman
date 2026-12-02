@@ -8,6 +8,7 @@ pub mod host {
         path: "wit",
         world: "dutchman-importer",
     });
+    pub use craft::host::limits;
     pub use craft::plugin::{
         clock, control, design, evaluate, folders, log, source, types, user_storage,
     };
@@ -22,6 +23,7 @@ pub mod host {
             + log::Host
             + control::Host
             + clock::Host
+            + limits::Host
             + types::Host
             + Send
             + 'static,
@@ -58,6 +60,7 @@ mod guest {
     wit_bindgen::generate!({
         path: "wit",
         world: "dutchman-importer",
+        with: { "craft:host/limits@0.1.0": generate },
     });
 
     use craft::plugin::types::{FieldFailure, PluginError};
@@ -203,6 +206,13 @@ mod guest {
                 return Err(PluginError::Cancelled);
             }
             control::progress(0.0, "Reading the design");
+            // What the host allows this import; every size check below judges against it.
+            let allowed = craft::host::limits::get();
+            crate::preflight::use_host_limits(
+                allowed.fuel_left,
+                allowed.deadline_ms,
+                allowed.memory_bytes,
+            );
             // The folder field's value is only a switch: the path is never read, and the
             // grant it names exists only if SolidCraft saw the person pick the folder.
             let parts = match options.parts_folder.as_deref() {

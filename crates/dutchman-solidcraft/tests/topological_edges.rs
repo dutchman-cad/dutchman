@@ -21,7 +21,7 @@ fn feature(id: &str, ordinal: u64, definition: Value) -> Value {
 
 fn model(wire: &Value) -> Model {
     Model {
-        ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
         fidelity: None,
         name: "Synthetic edge selections".to_owned(),
         source_file: None,
@@ -71,7 +71,7 @@ fn path_wire() -> Value {
         "profiles": [[{"entity": "test:model:sketch-entity#1", "reversed": false}]]}]);
     m["sketch_entities"] = json!([{"id": "test:model:sketch-entity#1", "sketch": "test:model:sketch#1", "construction": false,
         "geometry": {"kind": "circle", "center": {"u": 0.0, "v": 0.0}, "radius": 0.5}, "endpoint_refs": []}]);
-    m["feature_input_topologies"] = json!([{"id": "test:model:feature-input#1", "input_of": "test:model:feature#3", "bodies": [], "faces": [], "face_owners": [], "vertices": [],
+    m["feature_input_topologies"] = json!([{"id": "test:model:feature-input#1", "input_of": "test:model:feature#3", "bodies": [], "faces": [], "face_owners": [], "face_geometry": [], "body_writers": [], "vertices": [],
         "edges": ["upright", "top"], "edge_geometry": [
             sample("upright", [0.0;3], [0.0,0.0,5.0], [0.0,0.0,10.0], [0.0,0.0,1.0]),
             sample("top", [0.0,0.0,10.0], [5.0,0.0,10.0], [10.0,0.0,10.0], [1.0,0.0,0.0])]}]);
@@ -671,7 +671,7 @@ fn topological_histories_keep_the_original_position_when_the_source_cannot_be_co
             let writer = SolidCraftWriter::new()
                 .target_version(Some("0.44.1".parse().unwrap()))
                 .evaluator(std::sync::Arc::new(UnsoundOriginal));
-            let (_, document, report) = written_model(&source, &writer);
+            let (bytes, document, report) = written_model(&source, &writer);
             let hidden: Vec<_> = document["components"]
                 .as_array()
                 .unwrap()
@@ -679,34 +679,62 @@ fn topological_histories_keep_the_original_position_when_the_source_cannot_be_co
                 .filter(|component| component["history_hidden"] == true)
                 .map(|component| component["id"].clone())
                 .collect();
-            let kind = "sweep";
-            let feature = document["features"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|feature| feature["type"] == kind)
-                .unwrap();
+            // An unmeasurable source solid now refuses replacement. Checkpoint backoff
+            // may retain an earlier prefix, but must drop the unproven sweep.
             assert!(
-                hidden.contains(&feature["component"]),
+                !document["features"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|feature| feature["type"] == "sweep"),
                 "{document}\n{report:?}"
             );
-            assert!(document["features"]
+            let original = document["features"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|feature| feature["type"] == "import"
-                    && feature["suppressed"] == false
-                    && !hidden.contains(&feature["component"])));
+                .find(|feature| {
+                    feature["type"] == "import"
+                        && feature["suppressed"] == false
+                        && !hidden.contains(&feature["component"])
+                })
+                .unwrap();
+            // Compare the actual source payload, including its distant placement, with
+            // an import-only conversion rather than trusting the evaluator's bounds.
+            let (import_bytes, import_document, _) =
+                written_model(&source, &writer.import_only(true));
+            let imported = import_document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|feature| feature["type"] == "import")
+                .unwrap();
+            let payload = |bytes: &[u8], feature: &Value| {
+                let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+                let mut step = Vec::new();
+                archive
+                    .by_name(feature["step_blob"].as_str().unwrap())
+                    .unwrap()
+                    .read_to_end(&mut step)
+                    .unwrap();
+                step
+            };
+            assert_eq!(payload(&bytes, original), payload(&import_bytes, imported));
+            assert_ne!(
+                report.outcome().unwrap().check,
+                dutchman_core::Check::Verified
+            );
             assert!(
                 report
                     .losses()
                     .iter()
-                    .any(|loss| loss.detail.contains("kept hidden beside the original")),
+                    .any(|loss| loss.detail.contains("keeping the original geometry")),
                 "{report:?}"
             );
         }
     }
-    // Ordinary histories keep their existing verification behavior.
+    // Ordinary histories also refuse replacement when checking finds an unmeasurable
+    // source solid. Explicitly disabling verification keeps the existing opt-out.
     for verification in [Verification::Auto, Verification::Off] {
         let mut wire = sketch_wire_path(true);
         wire["model"]["features"]
@@ -718,14 +746,33 @@ fn topological_histories_keep_the_original_position_when_the_source_cannot_be_co
         wire["model"]["feature_input_topologies"] = json!([]);
         let writer = SolidCraftWriter::new()
             .target_version(Some("0.44.1".parse().unwrap()))
-            .verification(verification)
+            .verification(verification.clone())
             .evaluator(std::sync::Arc::new(UnsoundOriginal));
         let (_, document, report) = written(&wire, &writer);
-        assert!(
-            document.get("components").is_none(),
-            "{document}\n{report:?}"
-        );
-        assert_eq!(report.outcome().unwrap().mode, dutchman_core::Mode::History);
+        if verification == Verification::Auto {
+            assert!(
+                matches!(
+                    &report.outcome().unwrap().check,
+                    dutchman_core::Check::Flattened(why) if why.contains("keeping the original geometry")
+                ),
+                "{report:?}"
+            );
+            assert!(document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|feature| feature["type"] == "import" && feature["suppressed"] == false));
+        } else {
+            assert!(
+                document.get("components").is_none(),
+                "{document}\n{report:?}"
+            );
+            assert_eq!(report.outcome().unwrap().mode, dutchman_core::Mode::History);
+            assert!(matches!(
+                report.outcome().unwrap().check,
+                dutchman_core::Check::Unverified(_)
+            ));
+        }
     }
 }
 

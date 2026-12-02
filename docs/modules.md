@@ -10,6 +10,9 @@ A module is a separate program named `dutchman-<name>` (the electronics module i
 `dutchman-electronics`). Every Dutchman download since 0.4.0 bundles the electronics module beside the Dutchman executables.
 Dutchman compares the bundled and per-user copies using the SemVer version from `info --json`
 and uses the newer copy; equal versions use the bundled copy (build metadata does not break a tie).
+A Dutchman release candidate may bundle a release candidate of the module (for example 0.2.0-rc.2);
+a final Dutchman release bundles a final module. A candidate module sorts below its final version,
+so the final module replaces it when it is published.
 A copy whose info fails or whose version is not SemVer is skipped with a report note, allowing the
 other copy to run. PATH is used only when neither copy exists, even if both copies fail info.
 Non-module companion programs keep the order: beside the program, per-user folder, then PATH.
@@ -164,4 +167,24 @@ schema, more than 1,000 models, 100,000 parts or 64 overlays, or any model `file
 leaves the folder through a link. A STEP file that is missing, over 1 GiB, or that does not decode is a `Dropped`
 note naming the model, and every part that uses it is left out; the rest converts.
 
-Dutchman explicitly sends `--bodies standard|file` (default `standard`) on each board read so results do not depend on the module version. Standard replaces plain extrusions with realistic packages; file preserves drawn bodies. Both preserve real STEP models and supply missing bodies. Module 0.1.0/0.1.1 accept these values but default to file; 0.1.2 defaults to standard. Optional top-level `read_options` advertises options as objects with `values` arrays and optional `default` values. Dutchman consults known bodies, copper and accept_overlay values and ignores unknown options. When absent, the original bodies, copper and laminate values are accepted. A rejection of `--bodies` retries without that flag and records a note.
+Dutchman explicitly sends `--bodies standard|file` (default `file`) on each board read so results do not depend on the module version. File preserves the board models and fills only missing models with stand-ins per part. Standard selects Dutchman packages. Module 0.1.0/0.1.1 accept these values but default to file; 0.1.2 defaults to standard. Optional top-level `read_options` advertises options as objects with `values` arrays and optional `default` values. Dutchman consults known bodies, copper and accept_overlay values and ignores unknown options. When absent, the original bodies, copper and laminate values are accepted. A rejection of `--bodies` retries without that flag and records a note.
+
+Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`) selects a solder mask that follows copper (default), or a flat sheet. Advanced › Circuit boards offers Solder mask when the module advertises it. Older modules use their default if the option is rejected.
+
+After conversion, available variants appear on the result card. Choose Convert a variant… to convert one, or pass `--board-variant NAME` (MCP `board_variant`). The module must advertise variant support or list the selected name in its manifest. Reports add optional `board_mask` and `board_variant` strings naming the modes used, and `board_variants`, an array of available names.
+
+Electronics module 0.1.3 advertises its read options in `info --json`:
+
+```json
+{"bodies":{"values":["standard","file"],"default":"standard"},"copper":{"values":["outer","all"],"default":"outer"},"mask":{"values":["conformal","flat"],"default":"conformal"},"accept_overlay":{"values":["laminate"]}}
+```
+
+Dutchman forwards mask choices as `read INPUT --out DIR --json --mask conformal|flat`.
+Named variants use `--variant NAME`. A manifest `variants` array can contain names
+or objects with a `name` string. Info notes beginning `Available variants: ` supply
+a comma-separated list, ending before `; the base design was converted`. Dutchman
+offers these names when variant support is advertised or the manifest contains
+`variants`. When only the manifest advertises support, a base read discovers the
+available names before Dutchman requests a named variant.
+
+Dutchman passes a selected models folder as `read --models DIR`. Model resolution belongs to the electronics module. Optional bounded package fields `model_sources`, `missing_models`, `kicad_install_found` and `kicad_version_used` describe the result; see the JSON report documentation.

@@ -192,7 +192,10 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
             manifest.len()
         )));
     }
-    let manifest: Manifest = serde_json::from_slice(manifest)
+    let details: Value = serde_json::from_slice(manifest)
+        .map_err(|e| refuse(format!("The package manifest could not be read: {e}")))?;
+    read_model_sources(&details, report)?;
+    let manifest: Manifest = serde_json::from_value(details)
         .map_err(|err| refuse(format!("the package manifest is not valid: {err}")))?;
     if manifest.schema != PARTS_SCHEMA {
         return Err(refuse(format!(
@@ -2138,6 +2141,9 @@ fn solid_step(
     )
 }
 
+#[cfg(all(test, unix))]
+pub(crate) use tests::box_step;
+
 #[cfg(test)]
 #[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -2261,6 +2267,23 @@ mod tests {
         report.losses().iter().any(|l| {
             l.severity == severity && format!("{} {}", l.subject, l.detail).contains(needle)
         })
+    }
+
+    #[test]
+    fn model_sources_survive_package_read() {
+        let dir = package("model-sources");
+        write_models(&dir);
+        let value = manifest(json!({
+            "model_sources":{"embedded":0,"file":0,"project":0,"kicad":2,"user":0,"standard":0,"board":0,"missing":0},
+            "missing_models":[],"kicad_install_found":true,"kicad_version_used":"10.0"
+        }));
+        let (model, report) = read(&dir, &value);
+        assert!(model.is_ok());
+        let details = report.board_model_details.unwrap();
+        assert_eq!(details["board_model_sources"]["kicad"], 2);
+        assert_eq!(details["board_missing_models"], json!([]));
+        assert_eq!(details["kicad_install_found"], true);
+        assert_eq!(details["kicad_version_used"], "10.0");
     }
 
     #[test]
@@ -3546,5 +3569,172 @@ mod tests {
         assert_eq!(parse_color("ff0000"), None);
         assert_eq!(parse_color("#ff00"), None);
         assert_eq!(parse_color("#gg0000"), None);
+    }
+}
+
+/// Read optional electronics model provenance. Older modules omit these fields.
+pub(crate) fn read_model_sources(value: &Value, report: &mut Report) -> Result<(), Error> {
+    let bad = || {
+        Error::Module("The electronics module's model-source report is not supported yet; update the module and try again.".into())
+    };
+    if let Some(parts) = value.get("parts").and_then(Value::as_array) {
+        if parts.len() > MAX_PLACEMENTS {
+            return Err(bad());
+        }
+        for part in parts {
+            if part.get("model_source").is_some_and(|s| {
+                !matches!(
+                    s.as_str(),
+                    Some("embedded" | "file" | "project" | "kicad" | "user" | "standard" | "board")
+                )
+            }) {
+                return Err(bad());
+            }
+        }
+    }
+    let mut fields = serde_json::Map::new();
+    if let Some(sources) = value.get("model_sources") {
+        let object = sources.as_object().ok_or_else(bad)?;
+        let keys = [
+            "embedded", "file", "project", "kicad", "user", "standard", "board", "missing",
+        ];
+        if object.len() != keys.len()
+            || keys.iter().any(|key| {
+                object
+                    .get(*key)
+                    .and_then(Value::as_u64)
+                    .is_none_or(|n| n > MAX_PLACEMENTS as u64)
+            })
+        {
+            return Err(bad());
+        }
+        fields.insert("board_model_sources".into(), sources.clone());
+    }
+    if let Some(missing) = value.get("missing_models") {
+        let rows = missing.as_array().ok_or_else(bad)?;
+        if rows.len() > MAX_PLACEMENTS {
+            return Err(bad());
+        }
+        for row in rows {
+            let row = row.as_object().ok_or_else(bad)?;
+            if row.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "designator" | "footprint" | "link" | "fallback"
+                )
+            }) {
+                return Err(bad());
+            }
+            for key in ["designator", "footprint", "link"] {
+                if row
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .is_none_or(|s| s.len() > 4096 || s.chars().any(char::is_control))
+                {
+                    return Err(bad());
+                }
+            }
+            if row
+                .get("fallback")
+                .is_some_and(|s| !s.is_null() && s.as_str() != Some("standard"))
+            {
+                return Err(bad());
+            }
+        }
+        let cleaned = rows
+            .iter()
+            .filter_map(Value::as_object)
+            .map(|row| {
+                let mut row = row.clone();
+                if row.get("fallback").is_some_and(Value::is_null) {
+                    row.remove("fallback");
+                }
+                Value::Object(row)
+            })
+            .collect();
+        fields.insert("board_missing_models".into(), Value::Array(cleaned));
+    }
+    if let Some(found) = value.get("kicad_install_found") {
+        if !found.is_boolean() {
+            return Err(bad());
+        }
+        fields.insert("kicad_install_found".into(), found.clone());
+    }
+    if let Some(version) = value.get("kicad_version_used") {
+        if version
+            .as_str()
+            .is_none_or(|s| s.len() > 128 || s.chars().any(char::is_control))
+        {
+            return Err(bad());
+        }
+        fields.insert("kicad_version_used".into(), version.clone());
+    }
+    if !fields.is_empty() {
+        report.board_model_details = Some(fields);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod model_source_tests {
+    use super::*;
+    #[test]
+    fn supplied_module_manifest() {
+        let value: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/electronics-0.1.4.json")).unwrap();
+        let mut report = Report::default();
+        read_model_sources(&value, &mut report).unwrap();
+        let details = report.board_model_details.unwrap();
+        assert_eq!(details["board_model_sources"]["kicad"], 7);
+        assert_eq!(details["kicad_install_found"], true);
+        assert_eq!(details["kicad_version_used"], "10.0");
+        assert_eq!(details["board_missing_models"], serde_json::json!([]));
+        let missing: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/electronics-0.1.4-missing.json"
+        ))
+        .unwrap();
+        let mut report = Report::default();
+        read_model_sources(&missing, &mut report).unwrap();
+        let details = report.board_model_details.unwrap();
+        assert_eq!(details["board_model_sources"]["standard"], 3);
+        assert_eq!(details["board_model_sources"]["missing"], 4);
+        assert_eq!(details["kicad_install_found"], false);
+        assert!(details["board_missing_models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r
+                .get("fallback")
+                .is_none_or(|f| f.as_str() == Some("standard"))));
+    }
+    #[test]
+    fn bounds_types_and_old_modules() {
+        let mut report = Report::default();
+        read_model_sources(&serde_json::json!({}), &mut report).unwrap();
+        assert!(report.board_model_details.is_none());
+        // Repeated placements may exceed the distinct-model limit in older packages.
+        let repeated = serde_json::json!({"parts": vec![serde_json::json!({"name":"R","model":"m"}); MAX_PARTS + 1]});
+        read_model_sources(&repeated, &mut report).unwrap();
+        assert!(report.board_model_details.is_none());
+        let good = serde_json::json!({"model_sources":{"embedded":1,"file":2,"project":3,"kicad":4,"user":5,"standard":6,"board":7,"missing":1},"missing_models":[{"designator":"U1","footprint":"QFN","link":"model.step","fallback":"standard"}],"kicad_install_found":false,"kicad_version_used":"9"});
+        let mut over = good.clone();
+        over["model_sources"]["kicad"] = serde_json::json!(MAX_PLACEMENTS + 1);
+        assert!(read_model_sources(&over, &mut report).is_err());
+        over = good.clone();
+        over["missing_models"] = serde_json::json!(vec![Value::Null; MAX_PLACEMENTS + 1]);
+        assert!(read_model_sources(&over, &mut report).is_err());
+        read_model_sources(&good, &mut report).unwrap();
+        assert_eq!(report.board_model_details.as_ref().unwrap().len(), 4);
+        for (key, value) in [
+            ("model_sources", serde_json::json!({"missing":1})),
+            ("missing_models", serde_json::json!([{"designator":"x"}])),
+            ("kicad_install_found", serde_json::json!("false")),
+            ("kicad_version_used", serde_json::json!("x".repeat(129))),
+        ] {
+            let mut bad = good.clone();
+            bad[key] = value;
+            assert!(read_model_sources(&bad, &mut report).is_err());
+        }
     }
 }

@@ -2030,6 +2030,40 @@ pub(super) fn loop_regions(sketch: &Value, entities: &[&Value]) -> Option<Vec<Ve
 /// profile table) bound under even-odd nesting: material minus the holes inside it. Arcs and
 /// circles are followed as fine polygons. `None` when a loop cannot be followed, crosses itself,
 /// or touches or crosses another selected loop.
+/// Boundary ray origins for an extent proof, using the existing profile polygon sampler.
+pub(super) fn selected_samples(
+    sketch: &Value,
+    entities: &[&Value],
+    wanted: &[usize],
+) -> Option<Vec<P2>> {
+    let loops = loops(sketch);
+    if wanted.is_empty() || wanted.len() > MAX_LINES || loops.len() > MAX_LINES {
+        return None;
+    }
+    let rings = wanted
+        .iter()
+        .map(|&index| polygon(loops.get(index)?, entities))
+        .collect::<Option<Vec<_>>>()?;
+    let mut points = Vec::new();
+    for ring in rings {
+        for (a, b) in ring
+            .iter()
+            .zip(ring.iter().cycle().skip(1))
+            .take(ring.len())
+        {
+            points.push(*a);
+            points.push([
+                (a.first()? + b.first()?) * 0.5,
+                (a.get(1)? + b.get(1)?) * 0.5,
+            ]);
+            if points.len() > MAX_POINTS {
+                return None;
+            }
+        }
+    }
+    (!points.is_empty()).then_some(points)
+}
+
 pub(super) fn selected_area(sketch: &Value, entities: &[&Value], wanted: &[usize]) -> Option<f64> {
     let loops = loops(sketch);
     if wanted.is_empty() || wanted.len() > MAX_LINES || loops.len() > MAX_LINES {
@@ -2081,6 +2115,76 @@ pub(super) fn ring_area(ring: &[P2]) -> f64 {
     sum.abs() / 2.0
 }
 
+/// Used only for nesting; never supplies sketch geometry or area measurements. The second
+/// value is how far the sampled ring can lie from its exact curves, and the third is whether
+/// the loop has no spline, so that bound is only the chords of its circles and arcs.
+fn nesting_boundary(members: &[Value], entities: &[&Value]) -> Option<(Vec<P2>, f64, bool)> {
+    if !members.iter().any(|m| {
+        m.get("entity")
+            .and_then(Value::as_str)
+            .and_then(|id| entity_named(entities, id))
+            .and_then(|e| e.pointer("/geometry/kind"))
+            .and_then(Value::as_str)
+            == Some("nurbs")
+    }) {
+        let mut chord = 0.0_f64;
+        for member in members {
+            let entity = entity_named(entities, member.get("entity")?.as_str()?)?;
+            let geometry = entity.get("geometry")?;
+            let sweep = match geometry.get("kind")?.as_str()? {
+                "arc" => (number(geometry.get("end_angle"))?
+                    - number(geometry.get("start_angle"))?)
+                .abs(),
+                _ => std::f64::consts::TAU,
+            };
+            let samples = samples_at(entity, false)?.len();
+            chord = chord.max(chord_error(geometry, sweep, samples)?);
+        }
+        return Some((polygon(members, entities)?, chord, true));
+    }
+
+    if members.len() > MAX_LINES {
+        return None;
+    }
+    let mut ring = Vec::new();
+    let mut error = 0.0_f64;
+    for member in members {
+        let entity = entity_named(entities, member.get("entity")?.as_str()?)?;
+        let geometry = entity.get("geometry")?;
+        let (mut points, bound) = if geometry.get("kind")?.as_str()? == "nurbs" {
+            super::sketch::spline_boundary(geometry.get("curve"))?
+        } else {
+            let points = samples_at(entity, true)?;
+            let sweep = if geometry.get("kind")?.as_str()? == "arc" {
+                (number(geometry.get("end_angle"))? - number(geometry.get("start_angle"))?).abs()
+            } else {
+                std::f64::consts::TAU
+            };
+            let bound = chord_error(geometry, sweep, points.len())?;
+            (points, bound)
+        };
+        error = error.max(bound);
+        if member.get("reversed").and_then(Value::as_bool) == Some(true) {
+            points.reverse();
+        }
+        if let (Some(&last), Some(&first)) = (ring.last(), points.first()) {
+            if super::sketch::distance(last, first) > EPS {
+                return None;
+            }
+        }
+        ring.extend(points);
+        if ring.len() > MAX_POINTS {
+            return None;
+        }
+    }
+    if super::sketch::distance(*ring.first()?, *ring.last()?) > EPS {
+        return None;
+    }
+    ring.dedup_by(|a, b| super::sketch::distance(*a, *b) <= EPS);
+    ring.pop();
+    (ring.len() >= 3).then_some((ring, error + 2.0 * EPS, false))
+}
+
 /// The outer loops and holes of the source loops `wanted` (indices into the sketch's profile
 /// table) under even-odd nesting: a selected loop inside an odd number of other selected
 /// loops is a hole of the nearest one around it, one inside an even number is material. `None`
@@ -2095,10 +2199,11 @@ pub(super) fn nesting(
     if wanted.len() < 2 || wanted.len() > MAX_LINES || loops.len() > MAX_LINES {
         return None;
     }
-    let polygons = wanted
+    let boundaries = wanted
         .iter()
-        .map(|&index| polygon(loops.get(index)?, entities))
+        .map(|&index| nesting_boundary(loops.get(index)?, entities))
         .collect::<Option<Vec<_>>>()?;
+    let polygons: Vec<_> = boundaries.iter().map(|(ring, _, _)| ring.clone()).collect();
     if polygons.iter().map(Vec::len).sum::<usize>() > MAX_POINTS
         || polygons.iter().any(|ring| self_crossing(ring))
     {
@@ -2107,8 +2212,16 @@ pub(super) fn nesting(
     // The same conservative clearance as `single_region`: loops that touch, cross or share a
     // boundary supply no unique nesting tree.
     for (i, a) in polygons.iter().enumerate() {
-        for b in polygons.iter().skip(i + 1) {
-            let clearance = tolerance(a).max(tolerance(b)) * 10_000.0;
+        for (j, b) in polygons.iter().enumerate().skip(i + 1) {
+            let (first, second) = (boundaries.get(i)?, boundaries.get(j)?);
+            let wide = tolerance(a).max(tolerance(b)) * 10_000.0;
+            // Loops of lines, circles and arcs touch only within their chord error, so a ring
+            // a few millimeters wide on a big disc is a gap, not a shared boundary.
+            let clearance = if first.2 && second.2 {
+                wide.min(2.0 * (first.1 + second.1) + tolerance(a).max(tolerance(b)) * 100.0)
+            } else {
+                wide + first.1 + second.1
+            };
             if edges(a).any(|(p, q)| {
                 on_boundary(p, b, clearance)
                     || edges(b)
@@ -2156,6 +2269,104 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn thin_ring_on_a_large_disc_nests_but_touching_circles_do_not() {
+        let circle = |id: &str, r: f64| json!({"id":id,"geometry":{"kind":"circle","center":{"u":0,"v":0},"radius":r}});
+        let run = |outer: f64, inner: f64| {
+            let entities = [circle("a", outer), circle("b", inner)];
+            let profiles = json!({"profiles": [[{"entity": "a"}], [{"entity": "b"}]]});
+            nesting(&profiles, &entities.iter().collect::<Vec<_>>(), &[0, 1])
+        };
+        // A ring 3.175 mm wide on a 315 mm disc, as a washer or a drum rim has.
+        assert_eq!(run(157.675, 154.5), Some(vec![(0, vec![1])]));
+        assert_eq!(run(100.0, 99.0), Some(vec![(0, vec![1])]));
+        // Within the chord error of one another the loops touch: no unique nesting.
+        assert!(run(157.675, 157.675).is_none());
+        assert!(run(157.675, 157.6).is_none());
+    }
+
+    #[test]
+    fn spline_nesting_supports_holes_outer_loops_mixed_edges_and_islands() {
+        let spline = |id: &str, x: f64, scale: f64| {
+            json!({"id":id,"geometry":{"kind":"nurbs","curve":{
+            "degree":2,"periodic":false,"knots":[0,0,0,1,1,2,2,3,3,4,4,4],
+            "poles":{"kind":"non_rational","points": [
+                {"u":x-scale,"v":0.0},{"u":x-scale,"v":scale},{"u":x,"v":scale},
+                {"u":x+scale,"v":scale},{"u":x+scale,"v":0.0},{"u":x+scale,"v":-scale},
+                {"u":x,"v":-scale},{"u":x-scale,"v":-scale},{"u":x-scale,"v":0.0}]}}}})
+        };
+        let circle = |id: &str, r: f64| json!({"id":id,"geometry":{"kind":"circle","center":{"u":0,"v":0},"radius":r}});
+        let run = |entities: Vec<Value>, rings: Vec<Vec<&str>>| {
+            let profiles: Vec<Value> = rings
+                .iter()
+                .map(|r| json!(r.iter().map(|id| json!({"entity":id})).collect::<Vec<_>>()))
+                .collect();
+            let wanted: Vec<_> = (0..profiles.len()).collect();
+            nesting(
+                &json!({"profiles":profiles}),
+                &entities.iter().collect::<Vec<_>>(),
+                &wanted,
+            )
+        };
+        assert_eq!(
+            run(
+                vec![circle("a", 10.0), spline("b", 0.0, 2.0)],
+                vec![vec!["a"], vec!["b"]]
+            ),
+            Some(vec![(0, vec![1])])
+        );
+        assert_eq!(
+            run(
+                vec![
+                    circle("a", 10.0),
+                    spline("b", -4.0, 1.0),
+                    spline("c", 4.0, 1.0)
+                ],
+                vec![vec!["a"], vec!["b"], vec!["c"]]
+            ),
+            Some(vec![(0, vec![1, 2])])
+        );
+        assert_eq!(
+            run(
+                vec![spline("a", 0.0, 10.0), circle("b", 2.0)],
+                vec![vec!["a"], vec!["b"]]
+            ),
+            Some(vec![(0, vec![1])])
+        );
+        assert_eq!(
+            run(
+                vec![circle("a", 20.0), spline("b", 0.0, 10.0), circle("c", 2.0)],
+                vec![vec!["a"], vec!["b"], vec!["c"]]
+            ),
+            Some(vec![(0, vec![1]), (2, vec![])])
+        );
+        assert!(run(
+            vec![circle("a", 10.0), spline("b", 0.0, 9.999999)],
+            vec![vec!["a"], vec!["b"]]
+        )
+        .is_none());
+        let line = |id: &str, a: [f64; 2], b: [f64; 2]| json!({"id":id,"geometry":{"kind":"line","start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}});
+        let rectangle = vec![
+            line("a", [-10., -10.], [10., -10.]),
+            line("b", [10., -10.], [10., 10.]),
+            line("c", [10., 10.], [-10., 10.]),
+            line("d", [-10., 10.], [-10., -10.]),
+            spline("s", 0., 2.),
+        ];
+        assert_eq!(
+            run(rectangle, vec![vec!["a", "b", "c", "d"], vec!["s"]]),
+            Some(vec![(0, vec![1])])
+        );
+        let arc = json!({"id":"s","geometry":{"kind":"nurbs","curve":{"degree":2,"periodic":false,"knots":[0,0,0,1,1,1],"poles":{"kind":"non_rational","points":[{"u":-2,"v":0},{"u":0,"v":4},{"u":2,"v":0}]}}}});
+        assert_eq!(
+            run(
+                vec![circle("a", 10.), arc, line("l", [2., 0.], [-2., 0.])],
+                vec![vec!["a"], vec!["s", "l"]]
+            ),
+            Some(vec![(0, vec![1])])
+        );
+    }
 
     #[test]
     fn sketch_clockwise_arc_sampling_and_intersections_use_the_source_side() {
