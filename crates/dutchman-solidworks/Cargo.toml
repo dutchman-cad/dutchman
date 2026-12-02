@@ -14,7 +14,7 @@ dutchman-solidcraft = { workspace = true, features = ["onshape"] }
 serde_json.workspace = true
 
 [dev-dependencies]
-cadmpeg-ir = { workspace = true, features = ["examples"] }
+cadmpeg-ir.workspace = true
 
 [lints]
 workspace = true

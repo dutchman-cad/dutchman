@@ -231,7 +231,7 @@ mod tests {
 #[derive(Debug)]
 pub(crate) struct Budgeted {
     evaluator: std::sync::Arc<dyn SolidCraftEvaluator>,
-    started: std::time::Instant,
+    started: dutchman_core::time::Instant,
     budget: Duration,
 }
 
@@ -242,7 +242,7 @@ impl Budgeted {
     ) -> Self {
         Self {
             evaluator,
-            started: std::time::Instant::now(),
+            started: dutchman_core::time::Instant::now(),
             budget,
         }
     }

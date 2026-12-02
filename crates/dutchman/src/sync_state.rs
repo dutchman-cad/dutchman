@@ -54,6 +54,9 @@ pub struct Folder {
 /// What the state file holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
+    /// Shared appearance: system, light, or dark.
+    #[serde(default)]
+    pub theme: String,
     #[serde(default = "schema")]
     pub schema: String,
     #[serde(default)]
@@ -77,6 +80,7 @@ fn schema() -> String {
 impl Default for State {
     fn default() -> Self {
         Self {
+            theme: String::new(),
             schema: schema(),
             folders: Vec::new(),
             paused: false,
@@ -136,9 +140,9 @@ pub fn path() -> Option<PathBuf> {
         .or_else(|| config_dir().map(|dir| dir.join(FILE_NAME)))
 }
 
-/// Reads the state at `path`. A missing, unreadable or unreadable file, or one with another
+/// Reads the state at `path`. A missing, unreadable or corrupt file, or one with another
 /// schema's major version, is the empty state.
-fn read_unchecked(path: &Path) -> State {
+pub fn read_from(path: &Path) -> State {
     use std::io::Read;
     let Ok(file) = std::fs::File::open(path) else {
         return State::default();
@@ -182,7 +186,7 @@ fn read_unchecked(path: &Path) -> State {
 
 /// Writes `state` to `path` atomically: a temporary file in the same folder, renamed over the
 /// old one, so a reader never sees half a file.
-fn write_unchecked(path: &Path, state: &State) -> Result<(), String> {
+pub fn write_to(path: &Path, state: &State) -> Result<(), String> {
     let dir = path.parent().ok_or("the state file has no folder")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let mut json = serde_json::to_vec_pretty(state).map_err(|e| e.to_string())?;
@@ -200,36 +204,6 @@ fn write_unchecked(path: &Path, state: &State) -> Result<(), String> {
     Ok(())
 }
 
-/// Reads state only when the internal Sync rollout is enabled.
-/// While disabled, even an existing file is left unopened.
-pub fn read_from(path: &Path) -> State {
-    if !crate::features::Settings::load().sync {
-        return State::default();
-    }
-    read_unchecked(path)
-}
-
-/// Atomically writes state when the internal Sync rollout is enabled.
-pub fn write_to(path: &Path, state: &State) -> Result<(), String> {
-    require_enabled()?;
-    write_unchecked(path, state)
-}
-
-fn require_enabled() -> Result<(), String> {
-    if crate::features::Settings::load().sync {
-        Ok(())
-    } else {
-        Err("Sync is not enabled; the state has not been accessed".to_owned())
-    }
-}
-
-/// Serializes updates within this process, after checking the rollout setting.
-/// The callback is not called while Sync is disabled.
-pub fn update_at(path: &Path, change: impl FnOnce(&mut State)) -> Result<(), String> {
-    require_enabled()?;
-    update_unchecked(path, change)
-}
-
 /// Reads the shared state file.
 pub fn read() -> State {
     path().map_or_else(State::default, |path| read_from(&path))
@@ -240,16 +214,15 @@ pub fn read() -> State {
 static UPDATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Reads the state at `path`, lets `change` edit it, and writes it back.
-fn update_unchecked(path: &Path, change: impl FnOnce(&mut State)) -> Result<(), String> {
+pub fn update_at(path: &Path, change: impl FnOnce(&mut State)) -> Result<(), String> {
     let _guard = UPDATING.lock().unwrap_or_else(|e| e.into_inner());
-    let mut state = read_unchecked(path);
+    let mut state = read_from(path);
     change(&mut state);
-    write_unchecked(path, &state)
+    write_to(path, &state)
 }
 
 /// Reads the shared state file, lets `change` edit it, and writes it back.
 pub fn update(change: impl FnOnce(&mut State)) -> Result<(), String> {
-    require_enabled()?;
     let path = path().ok_or("cannot find the per-user config folder")?;
     update_at(&path, change)
 }
@@ -288,9 +261,46 @@ impl State {
     }
 }
 
+/// The one spelling of a folder that the app and Sync compare: the path with
+/// symbolic links resolved (`/tmp/x` and `/private/tmp/x` on macOS are the same folder). A
+/// folder that cannot be resolved, such as one that does not exist yet, keeps the path as
+/// given, made absolute when possible. On Windows the `\\?\` prefix that resolving adds is
+/// removed when the plain path means the same thing.
+pub fn canonical_folder(path: &Path) -> PathBuf {
+    match std::fs::canonicalize(path) {
+        Ok(resolved) => plain(resolved),
+        Err(_) => std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
+    }
+}
+
+#[cfg(windows)]
+fn plain(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        // Only a drive path (`C:\...`) is safe to shorten.
+        Some(rest) if rest.as_bytes().get(1..3) == Some(b":\\".as_slice()) => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
+#[cfg(not(windows))]
+fn plain(path: PathBuf) -> PathBuf {
+    path
+}
+
+/// Whether two spellings name the same folder.
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b
+        || canonical_folder(a)
+            .components()
+            .eq(canonical_folder(b).components())
+}
+
 fn same(a: &Path, b: &Path) -> bool {
-    let clean = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-    clean(a).components().eq(clean(b).components())
+    same_folder(a, b)
 }
 
 /// App-compatible explicit state path.
@@ -305,15 +315,13 @@ pub fn load(path: &Path) -> State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::{
-        read_unchecked as read_from, update_unchecked as update_at, write_unchecked as write_to,
-    };
 
     #[test]
     fn round_trips_every_field() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("nested").join(FILE_NAME);
         let state = State {
+            theme: "light".to_owned(),
             schema: SCHEMA.to_owned(),
             folders: vec![Folder {
                 output: PathBuf::from("/out"),
@@ -338,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_or_unreadable_reads_as_empty() {
+    fn missing_or_corrupt_reads_as_empty() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(FILE_NAME);
         assert_eq!(read_from(&file), State::default());
@@ -350,7 +358,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read_from(&file), State::default());
-        // A unreadable file is replaced by the next write.
+        // A corrupt file is replaced by the next write.
         write_to(&file, &State::default()).unwrap();
         assert_eq!(read_from(&file), State::default());
     }
@@ -416,13 +424,12 @@ mod tests {
 #[cfg(test)]
 mod app_tests {
     use super::*;
-    use super::{read_unchecked as read_from, update_unchecked as update_at};
 
     #[test]
     fn oversized_and_future_schema_settings_are_empty() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE_NAME);
-        std::fs::write(&path, vec![b' '; 4 * 1024 * 1024 + 1]).unwrap();
+        std::fs::write(&path, vec![b' '; 1_048_577]).unwrap();
         assert_eq!(read_from(&path), State::default());
         std::fs::write(
             &path,
@@ -435,6 +442,36 @@ mod app_tests {
         assert!(state.paused);
         assert!(state.is_enabled(Path::new("/ok")));
         assert_eq!(state.folders.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_spelling_of_a_folder_is_the_same_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("private").join("Converted");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = dir.path().join("tmp");
+        std::os::unix::fs::symlink(dir.path().join("private"), &link).unwrap();
+        let stored = link.join("Converted");
+        let chosen = std::fs::canonicalize(&real).unwrap();
+        assert_ne!(stored, chosen);
+        let path = dir.path().join(FILE_NAME);
+        update_at(&path, |state| state.add_folder(stored.clone(), None)).unwrap();
+        let state = read_from(&path);
+        assert!(state.is_enabled(&chosen) && state.is_enabled(&stored));
+        update_at(&path, |state| state.set_enabled(&chosen, false)).unwrap();
+        let state = read_from(&path);
+        assert_eq!(state.folders.len(), 1);
+        assert!(!state.is_enabled(&stored));
+        // A file written by an older version, with the link spelling, still matches.
+        let old = State {
+            folders: vec![Folder::new(stored.clone())],
+            ..State::default()
+        };
+        assert!(old.is_enabled(&chosen));
+        // A folder that does not exist keeps its given spelling.
+        let missing = dir.path().join("nope");
+        assert_eq!(canonical_folder(&missing), missing);
     }
 
     #[test]
@@ -472,13 +509,13 @@ mod concurrency_tests {
             for i in 0..16 {
                 let path = &path;
                 scope.spawn(move || {
-                    update_unchecked(path, |state| {
+                    update_at(path, |state| {
                         state.add_folder(PathBuf::from(format!("/output-{i}")), None);
                     })
                     .unwrap();
                 });
             }
         });
-        assert_eq!(read_unchecked(&path).folders.len(), 16);
+        assert_eq!(read_from(&path).folders.len(), 16);
     }
 }

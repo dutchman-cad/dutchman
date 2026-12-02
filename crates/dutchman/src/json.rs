@@ -59,7 +59,7 @@ pub(crate) fn repro_anonymous(
         16_777_216..=268_435_455 => "16_to_256_mib",
         _ => "256_mib_or_more",
     });
-    json!({"schema": REPRO, "versions": {"dutchman": env!("CARGO_PKG_VERSION"), "cadmpeg": crate::anon::CADMPEG_VERSION},
+    json!({"schema": REPRO, "versions": {"dutchman": crate::BUILD_VERSION, "cadmpeg": crate::anon::CADMPEG_VERSION},
         "input": {"format": Format::from_path(input).map(|f| f.id()), "size_class": size_class},
         "status": if failure.is_null() { "no_failure_to_reproduce" } else { "failure" },
         "failure": failure, "narrowing": narrowing, "retained_unit_kinds": kinds})
@@ -105,12 +105,7 @@ pub fn fixtures_pitch<'a>(reports: impl IntoIterator<Item = &'a Value>) -> Optio
     let mut programs = std::collections::BTreeSet::new();
     for report in reports {
         let input = report.get("input");
-        // The test-file recipes are for CAD programs: none cover IGES or circuit boards yet.
-        let format = input.and_then(|i| i.get("format")).and_then(Value::as_str);
-        if [Format::Iges, Format::ModuleBoard]
-            .iter()
-            .any(|f| format == Some(f.id()))
-        {
+        if input.and_then(|i| i.get("format")).and_then(Value::as_str) == Some(Format::Iges.id()) {
             continue;
         }
         if report.get("ok").and_then(Value::as_bool) == Some(false)
@@ -568,6 +563,7 @@ pub fn ensure_reason(report: &mut Value) {
         return;
     }
     let unplaced = unplaced_message(report);
+    let missing = missing_links_message(report);
     let Some(fields) = report.as_object_mut() else {
         return;
     };
@@ -577,6 +573,20 @@ pub fn ensure_reason(report: &mut Value) {
             .is_none_or(|s| s.trim().is_empty())
     };
     if !fields.contains_key("error") {
+        if let Some(why) = missing {
+            // Linked components absent from the file are the cause; its sentence already
+            // carries the count and what to do.
+            let message = match unplaced {
+                Some(unplaced) => format!("{why} {unplaced}"),
+                None => why,
+            };
+            fields.insert(
+                "reason".into(),
+                json!({"stage": "project", "kind": "incomplete",
+                       "code": "missing_linked_components", "message": message}),
+            );
+            return;
+        }
         if let Some(mut message) = unplaced {
             let count = |key: &str| {
                 fields
@@ -2041,27 +2051,6 @@ mod tests {
     }
 
     #[test]
-    fn board_results_do_not_invite_test_files_in_single_or_mixed_runs() {
-        let board = input(Path::new("board.PcbDoc"));
-        assert_eq!(board["format"], Format::ModuleBoard.id());
-        let refused = json!({"ok": false, "input": board});
-        let flattened = json!({"ok": true, "input": board,
-            "verification": {"status": "flattened"}});
-        let creo = error(
-            CONVERT,
-            input(Path::new("design.prt")),
-            &Error::NotSupportedYet {
-                format: Format::CreoPart,
-            },
-        );
-        assert!(fixtures_pitch([&refused]).is_none());
-        assert!(fixtures_pitch([&flattened]).is_none());
-        let mixed = fixtures_pitch([&refused, &flattened, &creo]);
-        assert_eq!(mixed, fixtures_pitch([&creo]));
-        assert!(!mixed.unwrap().contains("Circuit board"));
-    }
-
-    #[test]
     fn missing_inserted_designs_lead_the_report_and_every_summary() {
         let mut source = Report::default();
         source.set_completeness(Completeness {
@@ -2542,7 +2531,7 @@ mod compact_loss_tests {
             }
         }
         fn records(mut model: Model, keys: &[u32]) -> Model {
-            let mut wire = serde_json::to_value(&model.ir).unwrap();
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
             wire["model"]["features"] =
                 json!(keys.iter().map(|key| json!({
                 "id": format!("synthetic:model:feature#{key}"), "ordinal": key,
@@ -2559,7 +2548,7 @@ mod compact_loss_tests {
                     "dependencies": [], "properties": {}
                 }))
                 .collect::<Vec<_>>());
-            model.ir = serde_json::from_value(wire).unwrap();
+            model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
             model
         }
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))

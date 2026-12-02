@@ -122,7 +122,7 @@ fn answer(method: &str, params: &Value) -> Result<Value, (i64, String)> {
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "dutchman", "version": env!("CARGO_PKG_VERSION")},
+                "serverInfo": {"name": "dutchman", "version": crate::BUILD_VERSION},
                 "instructions": format!(
                     "Converts native CAD files ({}) into SolidCraft designs (.sc). Use \
                      read_report to diagnose an existing desktop or watch result without decoding; \
@@ -246,6 +246,10 @@ fn option_properties() -> Map<String, Value> {
         "overwrite": {
             "type": "boolean",
             "description": "Replace an existing .sc file at the output (default false). Without it an existing file is never replaced: the design is written to the next free name, `name (2).sc`, and the report says where.",
+        },
+        "link_record": {
+            "type": "boolean",
+            "description": "Write <output stem>.link.json beside the design: which source file, and which of its bytes, it was converted from (default true).",
         },
         "solidcraft_version": {
             "type": "string",
@@ -656,7 +660,7 @@ fn count(arguments: &Arguments, key: &str) -> Result<Option<NonZeroUsize>, Strin
     }
 }
 
-const OPTIONS: [&str; 25] = [
+const OPTIONS: [&str; 26] = [
     "diagnostics",
     "diagnostics_default",
     "threads",
@@ -680,6 +684,7 @@ const OPTIONS: [&str; 25] = [
     "stand_up",
     "no_stand_up",
     "overwrite",
+    "link_record",
     "project",
     "search",
 ];
@@ -828,7 +833,7 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         no_memory_check: flag(arguments, "no_memory_check", false)?,
         no_verify: !flag(arguments, "verify", true)?,
         write_replay: false,
-        no_link_record: false,
+        no_link_record: !flag(arguments, "link_record", true)?,
         replace: flag(arguments, "overwrite", false)?,
         no_clobber: false,
         solidcraft,

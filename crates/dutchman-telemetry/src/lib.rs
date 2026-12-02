@@ -92,6 +92,43 @@ struct State {
     revisions: BTreeMap<String, u64>,
     #[serde(default)]
     snapshots: BTreeMap<String, u64>,
+    /// Unix seconds of the last send attempt for each report day, shared by every process.
+    #[serde(default)]
+    last_attempt: BTreeMap<String, u64>,
+    /// Send attempts for each report day.
+    #[serde(default)]
+    report_sends: BTreeMap<String, u32>,
+    /// Requests made on each UTC day, whatever report day they carried.
+    #[serde(default)]
+    requests: BTreeMap<String, u32>,
+}
+/// At least this long between two send attempts for one day's report.
+pub const SPACING_SECS: u64 = 6 * 3600;
+/// Send attempts one report day gets in total.
+pub const MAX_REPORT_SENDS: u32 = 4;
+/// Requests one install makes in a UTC day, catch-up included; the server's cap is the same.
+pub const MAX_DAILY_REQUESTS: u32 = 6;
+/// The largest request body; the server's limit is the same.
+pub const MAX_BODY: usize = 32 * 1024;
+/// A send the shared file allowed. The body is the exact text Settings shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reservation {
+    pub day: String,
+    pub body: String,
+    /// The day is over, so a successful send clears it.
+    pub final_send: bool,
+}
+/// The one text for a report: what Settings > Privacy shows and what a send posts.
+pub fn report_json(report: &Report) -> String {
+    serde_json::to_string_pretty(report).unwrap_or_default()
+}
+/// Which control has the final say over usage statistics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OffReason {
+    SourceBuild,
+    DoNotTrack,
+    NoTelemetry,
+    Policy,
 }
 /// Injected controls keep tests independent of process environment and release flags.
 pub struct TelemetryEnv {
@@ -297,20 +334,29 @@ impl TelemetryEnv {
     }
 
     fn enabled(&self) -> bool {
-        self.enabled_build && (release_build() || cfg!(test))
+        self.enabled_build && (release_build() || cfg!(any(test, feature = "test-support")))
     }
-    pub fn off_explanation(&self) -> Option<&'static str> {
+    /// What turns usage statistics off, if anything. Consent cannot override it.
+    pub fn off_reason(&self) -> Option<OffReason> {
         if !self.enabled() {
-            Some("Usage statistics are disabled in source builds.")
+            Some(OffReason::SourceBuild)
         } else if switch_off(self.do_not_track.as_deref()) {
-            Some("DO_NOT_TRACK disables usage statistics.")
+            Some(OffReason::DoNotTrack)
         } else if switch_off(self.no_telemetry.as_deref()) {
-            Some("DUTCHMAN_NO_TELEMETRY disables usage statistics.")
+            Some(OffReason::NoTelemetry)
         } else if policy_off(&self.policy) {
-            Some("Organization policy disables usage statistics or could not be read. Ask your administrator to review policy.json.")
+            Some(OffReason::Policy)
         } else {
             None
         }
+    }
+    pub fn off_explanation(&self) -> Option<&'static str> {
+        self.off_reason().map(|reason| match reason {
+            OffReason::SourceBuild => "Usage statistics are disabled in source builds.",
+            OffReason::DoNotTrack => "DO_NOT_TRACK disables usage statistics.",
+            OffReason::NoTelemetry => "DUTCHMAN_NO_TELEMETRY disables usage statistics.",
+            OffReason::Policy => "Organization policy disables usage statistics or could not be read. Ask your administrator to review policy.json.",
+        })
     }
     fn off(&self) -> bool {
         switch_off(self.do_not_track.as_deref())
@@ -382,13 +428,23 @@ impl TelemetryEnv {
             state.days.clear();
             state.revisions.clear();
             state.snapshots.clear();
+            state.last_attempt.clear();
+            state.report_sends.clear();
         }
+        let oldest_send = day_string(self.today.saturating_sub(8));
+        state.requests.retain(|day, _| day > &oldest_send);
         let result = action(&mut state)?;
         state
             .revisions
             .retain(|day, _| state.days.contains_key(day));
         state
             .snapshots
+            .retain(|day, _| state.days.contains_key(day));
+        state
+            .last_attempt
+            .retain(|day, _| state.days.contains_key(day));
+        state
+            .report_sends
             .retain(|day, _| state.days.contains_key(day));
         state.v = 1;
         let bytes = loop {
@@ -437,6 +493,8 @@ impl TelemetryEnv {
                 s.days.clear();
                 s.revisions.clear();
                 s.snapshots.clear();
+                s.last_attempt.clear();
+                s.report_sends.clear();
             }
             if consent == Consent::Accepted && !self.off() && s.install_id.is_none() {
                 s.install_id = Some(uuid()?);
@@ -450,6 +508,8 @@ impl TelemetryEnv {
             s.days.clear();
             s.revisions.clear();
             s.snapshots.clear();
+            s.last_attempt.clear();
+            s.report_sends.clear();
             s.install_id = if s.consent == Consent::Accepted && !self.off() {
                 Some(uuid()?)
             } else {
@@ -552,6 +612,82 @@ impl TelemetryEnv {
         })?;
         Ok(())
     }
+    /// The days with counts waiting, oldest first. Changes nothing.
+    pub fn pending_days(&self) -> io::Result<Vec<String>> {
+        Ok(self
+            .transact(false, |s| {
+                Ok(if self.off() || s.consent != Consent::Accepted {
+                    Vec::new()
+                } else {
+                    s.days
+                        .iter()
+                        .filter(|(_, r)| !r.counts.is_empty())
+                        .map(|(day, _)| day.clone())
+                        .collect()
+                })
+            })?
+            .unwrap_or_default())
+    }
+    /// The report as it would be sent now, for display. Unlike a send, it marks nothing.
+    pub fn peek_report(&self, day: &str) -> io::Result<Option<Report>> {
+        Ok(self
+            .transact(false, |s| {
+                Ok(if self.off() || s.consent != Consent::Accepted {
+                    None
+                } else {
+                    s.days.get(day).cloned()
+                })
+            })?
+            .flatten())
+    }
+    /// Allows one send of `day`'s report at `now` (Unix seconds) and records the attempt, all
+    /// under the file lock, so two processes never send the same day together and a crash or
+    /// restart cannot repeat it. Returns `None` while off, unconsented, empty, too soon after
+    /// the last attempt, or over the day's request budget.
+    pub fn reserve_send(&self, day: &str, now: u64) -> io::Result<Option<Reservation>> {
+        let send_day = day_string(now / 86400);
+        let today = day_string(self.today);
+        Ok(self
+            .transact(false, |s| {
+                if self.off() || s.consent != Consent::Accepted {
+                    return Ok(None);
+                }
+                let Some(report) = s.days.get(day).filter(|r| !r.counts.is_empty()) else {
+                    return Ok(None);
+                };
+                let body = report_json(report);
+                if body.is_empty() || body.len() > MAX_BODY {
+                    return Ok(None);
+                }
+                // A clock set back must not block sending for days.
+                if s.last_attempt.get(day).is_some_and(|last| {
+                    now < last.saturating_add(SPACING_SECS)
+                        && *last <= now.saturating_add(SPACING_SECS)
+                }) {
+                    return Ok(None);
+                }
+                if s.requests.get(&send_day).copied().unwrap_or(0) >= MAX_DAILY_REQUESTS
+                    || s.report_sends.get(day).copied().unwrap_or(0)
+                        >= MAX_REPORT_SENDS + u32::from(day < today.as_str())
+                {
+                    return Ok(None);
+                }
+                s.last_attempt.insert(day.into(), now);
+                let sends = s.report_sends.entry(day.into()).or_default();
+                *sends = sends.saturating_add(1);
+                let requests = s.requests.entry(send_day).or_default();
+                *requests = requests.saturating_add(1);
+                if let Some(revision) = s.revisions.get(day) {
+                    s.snapshots.insert(day.into(), *revision);
+                }
+                Ok(Some(Reservation {
+                    day: day.into(),
+                    body,
+                    final_send: day < today.as_str(),
+                }))
+            })?
+            .flatten())
+    }
     pub fn pending_report(&self, day: &str) -> io::Result<Option<Report>> {
         Ok(self
             .transact(false, |s| {
@@ -596,6 +732,7 @@ fn normalize_format(format: &str) -> &str {
 }
 pub const FORMATS: &[&str] = &[
     "acis",
+    "alibre_part",
     "catia_part",
     "creo_part",
     "creo_view",
@@ -917,6 +1054,87 @@ mod tests {
             serde_json::from_str::<Report>(&golden.replace("\"v\":1", "\"extra\":0,\"v\":1"))
                 .is_err()
         );
+    }
+    #[test]
+    fn reservations_space_attempts_cap_requests_and_share_the_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        let day = day_string(e.today);
+        let noon = e.today * 86400 + 43200;
+        assert!(e.reserve_send(&day, noon).unwrap().is_none());
+        e.set_consent(Consent::Accepted).unwrap();
+        assert!(
+            e.reserve_send(&day, noon).unwrap().is_none(),
+            "nothing counted yet"
+        );
+        e.record(event()).unwrap();
+        let shown = report_json(&e.peek_report(&day).unwrap().unwrap());
+        let first = e.reserve_send(&day, noon).unwrap().unwrap();
+        assert_eq!(first.body, shown);
+        assert!(!first.final_send);
+        assert!(e
+            .reserve_send(&day, noon + SPACING_SECS - 1)
+            .unwrap()
+            .is_none());
+        assert!(e.reserve_send(&day, noon + SPACING_SECS).unwrap().is_some());
+        assert!(e
+            .reserve_send(&day, noon + 2 * SPACING_SECS)
+            .unwrap()
+            .is_some());
+        // A fourth attempt is the last one for a day that is not over.
+        assert!(e
+            .reserve_send(&day, noon + 3 * SPACING_SECS)
+            .unwrap()
+            .is_some());
+        assert!(e
+            .reserve_send(&day, noon + 4 * SPACING_SECS)
+            .unwrap()
+            .is_none());
+    }
+    #[test]
+    fn the_daily_request_budget_covers_catch_up_and_a_clock_set_back_does_not_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = env(dir.path());
+        e.set_consent(Consent::Accepted).unwrap();
+        for back in (1..=3u64).rev() {
+            e.today = 20000 - back;
+            e.record(event()).unwrap();
+        }
+        e.today = 20000;
+        e.record(event()).unwrap();
+        let now = 20000 * 86400 + 100;
+        let mut granted = 0;
+        for back in 0..=3u64 {
+            let day = day_string(20000 - back);
+            if let Some(r) = e.reserve_send(&day, now).unwrap() {
+                granted += 1;
+                assert_eq!(r.final_send, back > 0);
+            }
+        }
+        assert_eq!(granted, 4);
+        // The clock was moved a week back after an attempt: sending is not blocked for days.
+        let day = day_string(20000);
+        assert!(e.reserve_send(&day, now - 7 * 86400).unwrap().is_some());
+    }
+    #[test]
+    fn off_and_reset_clear_attempts_and_pending_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = env(dir.path());
+        e.set_consent(Consent::Accepted).unwrap();
+        e.record(event()).unwrap();
+        let day = day_string(e.today);
+        assert_eq!(e.pending_days().unwrap(), vec![day.clone()]);
+        assert!(e.reserve_send(&day, 20000 * 86400).unwrap().is_some());
+        e.reset().unwrap();
+        assert!(e.pending_days().unwrap().is_empty());
+        e.record(event()).unwrap();
+        assert!(e.reserve_send(&day, 20000 * 86400 + 1).unwrap().is_some());
+        e.do_not_track = Some("1".into());
+        assert!(e.pending_days().unwrap().is_empty());
+        assert!(e
+            .reserve_send(&day, 20000 * 86400 + 99999)
+            .unwrap()
+            .is_none());
     }
 }
 #[cfg(test)]

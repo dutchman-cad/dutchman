@@ -49,8 +49,8 @@ use serde_json::{json, Value};
 pub use verify::{
     cached_solidcraft_version, chosen_cli, discover, find_cli, search_report, solidcraft_minor,
     solidcraft_status, solidcraft_version, target_loses_history, usable_cli, Discovery, NoCli,
-    Place, SolidCraftVersion, Verification, VersionGate, CLI_ENV, DEFAULT_TIMEOUT,
-    NEWEST_SOLIDCRAFT, OLDEST_SOLIDCRAFT, VOLUME_TOLERANCE, WINDOW_OLDEST,
+    Place, SolidCraftVersion, Verification, VersionGate, CLI_ENV, DEFAULT_SOLIDCRAFT,
+    DEFAULT_TIMEOUT, NEWEST_SOLIDCRAFT, OLDEST_SOLIDCRAFT, VOLUME_TOLERANCE, WINDOW_OLDEST,
 };
 
 #[cfg(not(target_family = "wasm"))]
@@ -66,7 +66,7 @@ fn slow_part(name: &str) {
         if let Some(release) = std::env::var_os("DUTCHMAN_TEST_SLOW_PART_RELEASE") {
             // Let integration tests keep the step alive until they observe a heartbeat.
             // Bound the wait even if the test process exits before releasing it.
-            let started = std::time::Instant::now();
+            let started = dutchman_core::time::Instant::now();
             while !std::path::Path::new(&release).exists()
                 && started.elapsed() < Duration::from_secs(60)
             {
@@ -109,7 +109,7 @@ pub struct SolidCraftWriter {
     prepare_hook: Option<fn(&Model)>,
     #[cfg(test)]
     prepare_available: Option<u64>,
-    plan_deadline: Option<std::time::Instant>,
+    plan_deadline: Option<dutchman_core::time::Instant>,
     import_only: bool,
     import_only_reason: String,
     sketches: bool,
@@ -501,19 +501,19 @@ impl SolidCraftWriter {
         &self,
         model: &Model,
         report: &mut Report,
-        deadline: std::time::Instant,
+        deadline: dutchman_core::time::Instant,
     ) -> Option<Outcome> {
         let mut bounded = self.clone();
         bounded.plan_deadline = Some(deadline);
         let outcome = bounded.plan(model, report);
-        (std::time::Instant::now() < deadline).then_some(outcome)
+        (dutchman_core::time::Instant::now() < deadline).then_some(outcome)
     }
 
     /// Maps history without writing output or replaying geometry.
     pub fn plan(&self, model: &Model, report: &mut Report) -> Outcome {
         if self
             .plan_deadline
-            .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+            .is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline)
         {
             return empty_outcome();
         }
@@ -526,7 +526,7 @@ impl SolidCraftWriter {
             return empty_outcome();
         }
         if let Some(assembly) = &model.assembly {
-            return assembly::plan(self, assembly, report);
+            return assembly::plan(self, model, assembly, report);
         }
         if parameters_only(model) {
             return parameters_outcome(model);

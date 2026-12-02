@@ -60,6 +60,7 @@ container.
   history. Sketches and datums no feature uses are named in the report too.
 - **Grounded joints** hold their part fixed to the design where it is stored, as a rigid
   joint to the design; the assembly's revolute and slider joints keep their motion.
+  Grounding recorded on an occurrence's CADIR v11 design state uses that same mapping.
   Assembly-workbench joints use the same mapping as Fusion joints when cadmpeg resolves
   their operands and frames. Joints that cannot be carried are reported; the parts keep
   their stored placements.
@@ -318,6 +319,8 @@ page returns a clear error. Pages without a 3D body can be exported.
 | Annotation text, position, and text style | One TEXT or MTEXT entity per nonempty line on ANNOTATIONS; blank line spacing is preserved. Neutral physical height is kept, with 2.5 mm as fallback and line spacing at 1.4 times height. Font family, alignment and rich styling are reported as losses. |
 | Drawing visibility, with agreed `ViewPresentation.visible` as fallback | Hidden objects are left out with Info notes; conflicting flags are Degraded; page UI visibility does not filter selected pages. Curve display visibility is separate from its hidden-line class. |
 | Unsupported objects, resources, parameters, and relationships | Specific losses; unassigned drawing objects are reported at conversion level when exporting every page. |
+
+Dimension text positions from TechDraw are not read yet (cadmpeg#2701), so those dimensions are listed as omitted in DXF output.
 
 The encoder supports LINE, ARC, CIRCLE, LWPOLYLINE, exact polynomial/rational
 SPLINE (degree 1–10 with explicit knots/control points/weights), and TEXT/MTEXT.

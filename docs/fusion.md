@@ -5,7 +5,8 @@ cadmpeg's most complete native reader. This page says what Dutchman makes of wha
 gives and which upstream gaps remain. Improvements land in cadmpeg and reach Dutchman when the
 pin is bumped.
 
-State at the cadmpeg commit pinned in `Cargo.toml` (`12ade170`, after cadmpeg 0.6.12).
+State at the cadmpeg commit pinned in `Cargo.toml` (`eeccf299ef`, `dutchman-pin-2026-11-29b`):
+tagged Fusion-history fork stack.
 More thread and hole forms, healed Delete Face operations, shell wall selections, loft
 sections and rails, circular pipes, and pattern placements decode for history mapping.
 More extrude profiles and face ends, fillet edge selections, body moves, and component
@@ -75,6 +76,11 @@ their names only after that check passes; intermediate body centers cannot
 confirm them. An output ID alone is not proof. Without proof, selecting the
 tool stops editable history with "it selects a body that an earlier feature
 has not named". Older targets keep the previous mapping.
+An output missing from current geometry can bind to its exact producer's unique
+historical body. A component with no current bodies retains its last proved
+historical output, including its own bodies when it also holds child components.
+Ambiguous history states are left unresolved.
+
 A mirror of one body names its single new output for later combines.
 A generated selection can resolve through its earlier producer when that
 producer has one declared result body and one named output. Ambiguous generated
@@ -989,3 +995,8 @@ draft angle, including an undrafted side and travel against the sketch normal.
 Older targets keep the original geometry with the named draft refusal.
 Drafted extents with both ends on the same side of the sketch, and inner wires
 specified to taper like the outer wire, remain unsupported.
+
+When decoded Fusion CADIR contains CAM setups, operations or tools, conversion reports
+`f3d/cam-not-converted`: CAM setups, toolpaths and the design's tool library were not
+converted. The loss detail includes decoded record counts for each kind; these are
+record counts, not proof of complete toolpath decoding. No new JSON fields are added.

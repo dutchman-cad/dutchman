@@ -22,7 +22,7 @@ fn version_identifies_the_launcher() {
         assert!(out.status.success());
         assert_eq!(
             String::from_utf8(out.stdout).unwrap(),
-            format!("dutchman launcher {}\n", env!("CARGO_PKG_VERSION"))
+            format!("dutchman launcher {}\n", dutchman_launcher::BUILD_VERSION)
         );
     }
 }

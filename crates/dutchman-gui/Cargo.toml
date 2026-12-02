@@ -40,6 +40,8 @@ rfd = "0.17"
 serde_json.workspace = true
 sha2.workspace = true
 dutchman-launcher.workspace = true
+dutchman-telemetry = { path = "../dutchman-telemetry" }
+log = "0.4"
 flate2 = "1"
 getrandom.workspace = true
 tempfile.workspace = true
@@ -48,6 +50,13 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 roxmltree.workspace = true
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
 
+# Dutchman Sync's desktop notifications: D-Bus (the pure Rust zbus) on Linux, the Windows
+# toast API and the macOS notification centre elsewhere (MIT OR Apache-2.0).
+# notify-rust 4.18+ needs Rust 1.89; keep the workspace at 1.88.
+notify-rust = "=4.17.0"
+
+# Dutchman Sync's tray icon. Windows and macOS: tray-icon (MIT OR Apache-2.0). Linux: ksni, a
+# StatusNotifierItem over D-Bus (Unlicense), so no GTK or appindicator library is needed.
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.26", default-features = false }
 
@@ -55,6 +64,7 @@ tray-icon = { version = "0.26", default-features = false }
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
 
 [dev-dependencies]
+dutchman-telemetry = { path = "../dutchman-telemetry", features = ["test-support"] }
 dutchman = { workspace = true, features = ["test-support"] }
 ron = "0.12"
 egui_kittest = { version = "0.33", features = ["eframe", "wgpu"] }

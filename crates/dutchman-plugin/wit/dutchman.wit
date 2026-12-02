@@ -9,4 +9,7 @@ world dutchman-importer {
     include importer-dialog-plugin;
     import user-storage;
     import folders;
+    // What the host allows this import (capability `host@0.1`), so the size check judges a
+    // design against the real budget instead of a guess.
+    import craft:host/limits@0.1.0;
 }

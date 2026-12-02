@@ -289,7 +289,8 @@ pub struct Plan {
 }
 
 fn name(drawing: &Drawing) -> &str {
-    drawing.object.rsplit('#').next().unwrap_or(&drawing.object)
+    let object = drawing.object.as_str();
+    object.rsplit('#').next().unwrap_or(object)
 }
 
 fn drawing_target<'a>(
@@ -358,7 +359,6 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
         .iter()
         .filter(|d| d.kind == DrawingKind::Page)
         .collect();
-    pages.sort_by_key(|d| d.order);
     plan.sheets_read = pages.len();
     if pages.len() > MAX_SHEETS {
         report.push_coded(
@@ -422,16 +422,29 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
                 continue;
             };
             order.push((drawing, offset, group));
-            for role in ["Views", "Group"] {
-                for link in drawing.relationships.get(role).into_iter().flatten().rev() {
-                    if let Some(target) = drawing_target(link, &objects) {
-                        if drawing.kind == DrawingKind::Projection && role == "Views" {
-                            let [x, y] = drawing.position.map_or([0.0, 0.0], |p| p.get());
-                            queue.push((target, [offset[0] + x, offset[1] + y], Some(drawing)));
-                        } else {
-                            queue.push((target, offset, None));
-                        }
-                    }
+            // cadmpeg states the drawing records a page shows or a view collection holds as
+            // typed ids; they take the place of the Views link list.
+            for target in drawing.views.iter().rev() {
+                if drawing.kind == DrawingKind::Projection {
+                    let [x, y] = drawing.position.map_or([0.0, 0.0], |p| p.get());
+                    queue.push((
+                        target.as_str(),
+                        [offset[0] + x, offset[1] + y],
+                        Some(drawing),
+                    ));
+                } else {
+                    queue.push((target.as_str(), offset, None));
+                }
+            }
+            for link in drawing
+                .relationships
+                .get("Group")
+                .into_iter()
+                .flatten()
+                .rev()
+            {
+                if let Some(target) = drawing_target(link, &objects) {
+                    queue.push((target, offset, None));
                 }
             }
         }
@@ -467,11 +480,8 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
                     );
                 }
                 DrawingKind::View | DrawingKind::Projection => {
-                    let is_group = drawing.kind == DrawingKind::Projection
-                        && drawing
-                            .relationships
-                            .get("Views")
-                            .is_some_and(|v| !v.is_empty());
+                    let is_group =
+                        drawing.kind == DrawingKind::Projection && !drawing.views.is_empty();
                     if is_group {
                         continue;
                     }
@@ -793,26 +803,34 @@ mod tests {
     use cadmpeg_core::text::NonBlankString;
     use cadmpeg_ir::design::names::{CodecId, NativeName, NativeNameValue};
     use cadmpeg_ir::drawings::{DrawingId, ProjectionAngle};
+    use cadmpeg_ir::ids::Identity;
     use cadmpeg_ir::scalar::PositiveReal;
     use cadmpeg_ir::units::{FiniteVector, NonzeroVector};
     use cadmpeg_ir::ReferenceSelection;
 
     fn link(target: &str) -> ReferenceSelection {
         ReferenceSelection::unresolved(NativeName {
-            codec: CodecId::from(NonBlankString::new("fcstd").unwrap()),
+            codec: CodecId::new("fcstd").unwrap(),
             value: NativeNameValue::Text(NonBlankString::new(target).unwrap()),
         })
     }
 
-    fn object(name: &str, kind: DrawingKind, order: u32) -> Drawing {
+    fn object(name: &str, kind: DrawingKind) -> Drawing {
         Drawing::new(
             DrawingId::mint(format!("fcstd:model:drawing#{name}:entity")).unwrap(),
-            format!("fcstd:object#{name}"),
+            Identity::new(format!("fcstd:model:object#{name}")).unwrap(),
             kind,
-            "TechDraw::Synthetic".to_owned(),
-            order,
+            Some("TechDraw::Synthetic".to_owned()),
             None,
         )
+    }
+
+    /// The typed ids cadmpeg states for a page's or a group's `Views`.
+    fn hold(drawing: &mut Drawing, names: &[&str]) {
+        drawing.views = names
+            .iter()
+            .map(|n| DrawingId::mint(format!("fcstd:model:drawing#{n}:entity")).unwrap())
+            .collect();
     }
 
     fn links(drawing: &mut Drawing, role: &str, targets: &[&str]) {
@@ -824,8 +842,8 @@ mod tests {
 
     /// A projection group member: `toward` is TechDraw's direction (toward the viewer) and `x`
     /// the paper's right in the model.
-    fn member(name: &str, order: u32, toward: [f64; 3], x: [f64; 3], at: [f64; 2]) -> Drawing {
-        let mut view = object(name, DrawingKind::Projection, order);
+    fn member(name: &str, toward: [f64; 3], x: [f64; 3], at: [f64; 2]) -> Drawing {
+        let mut view = object(name, DrawingKind::Projection);
         view.direction = NonzeroVector::new(toward);
         view.x_direction = NonzeroVector::new(x);
         view.position = FiniteVector::new(at);
@@ -841,17 +859,17 @@ mod tests {
     /// A page holding one projection group at (150, 100) anchored on `Front` at its origin, and
     /// the group's other members.
     fn group_model(angle: Option<ProjectionAngle>, others: Vec<Drawing>) -> Model {
-        let mut page = object("Page", DrawingKind::Page, 0);
-        links(&mut page, "Views", &["Group"]);
-        let mut group = object("Group", DrawingKind::Projection, 1);
+        let mut page = object("Page", DrawingKind::Page);
+        hold(&mut page, &["Group"]);
+        let mut group = object("Group", DrawingKind::Projection);
         group.position = FiniteVector::new([150.0, 100.0]);
         group.projection = angle;
         group.scale = PositiveReal::new(0.5);
         let mut names = vec!["Front"];
         names.extend(others.iter().map(name));
-        links(&mut group, "Views", &names);
+        hold(&mut group, &names);
         links(&mut group, "Anchor", &["Front"]);
-        let front = member("Front", 2, FRONT.0, FRONT.1, [0.0, 0.0]);
+        let front = member("Front", FRONT.0, FRONT.1, [0.0, 0.0]);
         let mut model = Model {
             ir: cadmpeg_ir::CadIr::empty(),
             fidelity: None,
@@ -895,11 +913,11 @@ mod tests {
 
     #[test]
     fn third_angle_members_are_projected_from_the_anchor() {
-        let mut top = member("Top", 4, TOP.0, TOP.1, [0.0, 60.0]);
+        let mut top = member("Top", TOP.0, TOP.1, [0.0, 60.0]);
         top.scale = PositiveReal::new(1.0);
         let model = group_model(
             Some(ProjectionAngle::Third),
-            vec![member("Right", 3, RIGHT.0, RIGHT.1, [80.0, 0.0]), top],
+            vec![member("Right", RIGHT.0, RIGHT.1, [80.0, 0.0]), top],
         );
         let mut report = Report::default();
         let plan = plan(&model, &mut report);
@@ -939,9 +957,9 @@ mod tests {
         let model = group_model(
             Some(ProjectionAngle::First),
             vec![
-                member("Right", 3, RIGHT.0, RIGHT.1, [-80.0, 0.0]),
-                member("Top", 4, TOP.0, TOP.1, [0.0, -60.0]),
-                member("Left", 5, LEFT.0, LEFT.1, [80.0, 0.0]),
+                member("Right", RIGHT.0, RIGHT.1, [-80.0, 0.0]),
+                member("Top", TOP.0, TOP.1, [0.0, -60.0]),
+                member("Left", LEFT.0, LEFT.1, [80.0, 0.0]),
             ],
         );
         let mut report = Report::default();
@@ -959,17 +977,11 @@ mod tests {
 
     #[test]
     fn the_angle_is_read_from_the_page_or_the_places() {
-        let model = group_model(
-            None,
-            vec![member("Right", 3, RIGHT.0, RIGHT.1, [-80.0, 0.0])],
-        );
+        let model = group_model(None, vec![member("Right", RIGHT.0, RIGHT.1, [-80.0, 0.0])]);
         let mut report = Report::default();
         assert_eq!(plan(&model, &mut report).projection, Some(Angle::First));
 
-        let mut model = group_model(
-            None,
-            vec![member("Right", 3, RIGHT.0, RIGHT.1, [80.0, 0.0])],
-        );
+        let mut model = group_model(None, vec![member("Right", RIGHT.0, RIGHT.1, [80.0, 0.0])]);
         if let Some(page) = model.ir.model.drawings.first_mut() {
             page.projection = Some(ProjectionAngle::First);
         }
@@ -983,7 +995,7 @@ mod tests {
 
     #[test]
     fn a_rotated_member_is_projected_and_its_rotation_noted() {
-        let mut right = member("Right", 3, RIGHT.0, RIGHT.1, [80.0, 0.0]);
+        let mut right = member("Right", RIGHT.0, RIGHT.1, [80.0, 0.0]);
         right.rotation = Some(cadmpeg_ir::scalar::Angle::QUARTER_TURN);
         let model = group_model(Some(ProjectionAngle::Third), vec![right]);
         let mut report = Report::default();
@@ -997,8 +1009,8 @@ mod tests {
 
     #[test]
     fn members_that_cannot_be_projected_stay_views_of_their_own() {
-        let turned = member("Turned", 3, RIGHT.0, [0.0, 0.0, 1.0], [80.0, 0.0]);
-        let iso = member("Iso", 4, [1.0, -1.0, 1.0], [1.0, 1.0, 0.0], [80.0, 80.0]);
+        let turned = member("Turned", RIGHT.0, [0.0, 0.0, 1.0], [80.0, 0.0]);
+        let iso = member("Iso", [1.0, -1.0, 1.0], [1.0, 1.0, 0.0], [80.0, 80.0]);
         let model = group_model(Some(ProjectionAngle::Third), vec![turned, iso]);
         let mut report = Report::default();
         let plan = plan(&model, &mut report);
@@ -1016,20 +1028,20 @@ mod tests {
     fn a_group_in_the_other_angle_is_written_as_views_of_their_own() {
         let mut model = group_model(
             Some(ProjectionAngle::Third),
-            vec![member("Right", 3, RIGHT.0, RIGHT.1, [80.0, 0.0])],
+            vec![member("Right", RIGHT.0, RIGHT.1, [80.0, 0.0])],
         );
-        let mut second = object("Second", DrawingKind::Projection, 10);
+        let mut second = object("Second", DrawingKind::Projection);
         second.projection = Some(ProjectionAngle::First);
         second.position = FiniteVector::new([150.0, 250.0]);
-        links(&mut second, "Views", &["Front2", "Right2"]);
+        hold(&mut second, &["Front2", "Right2"]);
         links(&mut second, "Anchor", &["Front2"]);
         let drawings = &mut model.ir.model.drawings;
         if let Some(page) = drawings.first_mut() {
-            links(page, "Views", &["Group", "Second"]);
+            hold(page, &["Group", "Second"]);
         }
         drawings.push(second);
-        drawings.push(member("Front2", 11, FRONT.0, FRONT.1, [0.0, 0.0]));
-        drawings.push(member("Right2", 12, RIGHT.0, RIGHT.1, [-80.0, 0.0]));
+        drawings.push(member("Front2", FRONT.0, FRONT.1, [0.0, 0.0]));
+        drawings.push(member("Right2", RIGHT.0, RIGHT.1, [-80.0, 0.0]));
         let mut report = Report::default();
         let plan = plan(&model, &mut report);
         assert_eq!(plan.projection, Some(Angle::Third));
@@ -1044,9 +1056,9 @@ mod tests {
         let drawings = &mut model.ir.model.drawings;
         drawings.retain(|d| d.kind == DrawingKind::Page);
         if let Some(page) = drawings.first_mut() {
-            links(page, "Views", &["Front"]);
+            hold(page, &["Front"]);
         }
-        let mut front = member("Front", 2, FRONT.0, FRONT.1, [100.0, 100.0]);
+        let mut front = member("Front", FRONT.0, FRONT.1, [100.0, 100.0]);
         front.kind = DrawingKind::View;
         drawings.push(front);
         let mut report = Report::default();

@@ -3,7 +3,7 @@
 /// The mark as `size` by `size` unmultiplied RGBA pixels.
 pub fn mark_rgba(size: u32) -> Option<Vec<u8>> {
     let image = egui_extras::image::load_svg_bytes_with_size(
-        include_bytes!("../../assets/dutchman-mark.svg"),
+        include_bytes!("../../assets/dutchman-sync.svg"),
         eframe::egui::SizeHint::Size {
             width: size,
             height: size,

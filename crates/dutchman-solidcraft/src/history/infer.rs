@@ -5,7 +5,8 @@
 //! the pick can name is rebuilt in SolidCraft and measured against the source; the one
 //! candidate that matches is kept, and a tie or no match keeps the refusal.
 
-use std::time::{Duration, Instant};
+use dutchman_core::time::Instant;
+use std::time::Duration;
 
 use super::{describe, map_feature, profile, stored_body_centers, Context, History, Mapped};
 use dutchman_core::{Inferred, InferredAgainst, InferredSelection, Report, Severity};
@@ -950,7 +951,8 @@ pub(super) fn edges(
 #[cfg(test)]
 mod tests {
     use super::{choices, choose_extent_candidate, discover, Fit, Measure, MAX_CANDIDATES};
-    use std::time::{Duration, Instant};
+    use dutchman_core::time::Instant;
+    use std::time::Duration;
 
     fn extent_match() -> Fit {
         Fit::Matches(Measure {

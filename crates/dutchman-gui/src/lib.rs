@@ -15,6 +15,7 @@ pub mod platform;
 pub mod report_consent;
 pub mod report_panel;
 pub mod report_policy;
+pub mod sync_helper;
 pub mod theme;
 pub mod worker;
 
@@ -185,8 +186,13 @@ mod i18n;
 
 mod module_update;
 
-#[doc(hidden)]
-pub mod sync_helper;
+pub mod send_to_app;
+
+pub mod desktop_instance;
+
+mod privacy;
+
+mod telemetry_send;
 
 mod file_filters;
 #[doc(hidden)]

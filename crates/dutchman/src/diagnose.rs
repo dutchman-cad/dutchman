@@ -896,7 +896,7 @@ impl State {
         });
         let mut report = json!({
             "schema": SCHEMA,
-            "versions": {"dutchman": env!("CARGO_PKG_VERSION"), "cadmpeg": crate::anon::CADMPEG_VERSION},
+            "versions": {"dutchman": crate::BUILD_VERSION, "cadmpeg": crate::anon::CADMPEG_VERSION},
             "input": {"format": Format::from_path(&self.input).map(|f| f.id()), "size_class": size_class},
             "status": status,
             "limits": {"time_limit_s": self.settings.time_limit.as_secs_f64(),
