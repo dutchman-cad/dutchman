@@ -3398,7 +3398,9 @@ fn a_geometry_free_assembly_keeps_its_empty_occurrences() {
 // millimetres beside an assembly of solids. Native occurrence and Move/Align
 // decoding are not exercised by these cases.
 fn fusion_placed_mesh(frames: &[[[f64; 4]; 3]]) {
+    use cadmpeg_ir::ids::ProductDefinitionId;
     use cadmpeg_ir::math::Point3;
+    use cadmpeg_ir::products::{ProductDefinition, Storage};
     use cadmpeg_ir::tessellation::{Tessellation, TessellationId, TessellationMesh};
     use dutchman_core::placement::{compose, IDENTITY};
 
@@ -3439,23 +3441,19 @@ fn fusion_placed_mesh(frames: &[[[f64; 4]; 3]]) {
         )
         .unwrap(),
     );
+    let definition = ProductDefinitionId::mint("synthetic:model:component#mesh").unwrap();
     model.ir.model.tessellations.last_mut().unwrap().of =
         cadmpeg_ir::tessellation::Meshed::Definition {
-            definition: cadmpeg_ir::ids::ProductDefinitionId::mint(
-                "synthetic:model:component#mesh",
-            )
-            .unwrap(),
+            definition: definition.clone(),
             name: None,
             color: None,
             visible: Some(true),
         };
-    model.ir.model.product_definitions.push(
-        serde_json::from_value(json!({
-            "id": "synthetic:model:component#mesh", "kind": "part", "label": "Mesh",
-            "bodies": [], "sketches": [], "bom_properties": {}
-        }))
-        .unwrap(),
-    );
+    // Sketch ownership is omitted from the CADIR wire. Build the typed record
+    // directly instead of deserializing design-only fields as wire fields.
+    let mut product = ProductDefinition::new(definition, Storage::Embedded);
+    product.label = Some("Mesh".to_owned());
+    model.ir.model.product_definitions.push(product);
     let mut bytes = Vec::new();
     SolidCraftWriter::new()
         .stand_up(Some(true))
