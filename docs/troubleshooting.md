@@ -54,7 +54,8 @@ and requested reports.
 
 ## Windows: "VCRUNTIME140.dll was not found"
 
-Dutchman 0.4.0 on Windows needs Microsoft's Visual C++ runtime. Install the free
+Dutchman 0.4.0 on Windows needs Microsoft's Visual C++ runtime. Update to Dutchman 0.4.1 or newer,
+which starts without it, or install the free
 [Visual C++ Redistributable 2015-2022 (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
 and start Dutchman again. See [Windows: the installer](install.md#vcruntime140dll-was-not-found).
 
