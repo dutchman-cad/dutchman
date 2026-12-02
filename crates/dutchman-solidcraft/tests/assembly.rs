@@ -3393,3 +3393,213 @@ fn a_geometry_free_assembly_keeps_its_empty_occurrences() {
     let completeness = report.completeness().unwrap();
     assert_eq!(completeness.placed_empty, 2);
 }
+
+// Synthetic writer boundary: supply already placed mesh vertices in document
+// millimetres beside an assembly of solids. Native occurrence and Move/Align
+// decoding are not exercised by these cases.
+fn fusion_placed_mesh(frames: &[[[f64; 4]; 3]]) {
+    use cadmpeg_ir::math::Point3;
+    use cadmpeg_ir::tessellation::{Tessellation, TessellationId, TessellationMesh};
+    use dutchman_core::placement::{compose, IDENTITY};
+
+    let frame = frames
+        .iter()
+        .fold(IDENTITY, |parent, child| compose(&parent, child));
+    let mut child = placed_twice().assembly.unwrap().parts.remove(0);
+    for placement in frames.iter().rev() {
+        let mut parent = placed_twice();
+        let assembly = parent.assembly.as_mut().unwrap();
+        assembly.parts = vec![child];
+        assembly.placements.truncate(1);
+        assembly.placements[0].transform = *placement;
+        child = parent;
+    }
+    let mut model = child;
+    model.source_file = Some("synthetic.f3d".into());
+    let local = [[1.0, 2.0, 3.0], [5.0, 2.0, 3.0], [1.0, 7.0, 3.0]];
+    let world: Vec<_> = local
+        .iter()
+        .map(|p| frame.map(|row| row[0] * p[0] + row[1] * p[1] + row[2] * p[2] + row[3]))
+        .collect();
+    model.ir.model.tessellations.push(
+        Tessellation::new(
+            TessellationId::mint("f3d:model:tessellation#placed").unwrap(),
+            TessellationMesh::List {
+                vertices: world
+                    .iter()
+                    .map(|p| Point3 {
+                        x: p[0],
+                        y: p[1],
+                        z: p[2],
+                    })
+                    .collect(),
+                triangles: vec![[0, 1, 2]],
+            },
+            Vec::new(),
+        )
+        .unwrap(),
+    );
+    model.ir.model.tessellations.last_mut().unwrap().of =
+        cadmpeg_ir::tessellation::Meshed::Definition {
+            definition: cadmpeg_ir::ids::ProductDefinitionId::mint(
+                "synthetic:model:component#mesh",
+            )
+            .unwrap(),
+            name: None,
+            color: None,
+            visible: Some(true),
+        };
+    model.ir.model.product_definitions.push(
+        serde_json::from_value(json!({
+            "id": "synthetic:model:component#mesh", "kind": "part", "label": "Mesh",
+            "bodies": [], "sketches": [], "bom_properties": {}
+        }))
+        .unwrap(),
+    );
+    let mut bytes = Vec::new();
+    SolidCraftWriter::new()
+        .stand_up(Some(true))
+        .verification(Verification::Off)
+        .write(&model, &mut bytes, &mut Report::default())
+        .unwrap();
+    let doc = document(&bytes);
+    let features: Vec<_> = doc["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["type"] == "mesh_import")
+        .collect();
+    assert_eq!(
+        features.len(),
+        1,
+        "a placed mesh must be written exactly once"
+    );
+    let component = features[0]["component"].clone();
+    let occurrence = doc["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["component"] == component)
+        .unwrap();
+    assert_eq!(occurrence["parent"], 0);
+    // A single common stand-up, with no occurrence translation applied again.
+    assert_eq!(
+        occurrence["transform"],
+        json!([
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0]
+        ])
+    );
+    // Follow the actual solid component's output occurrence chain, including
+    // stand-up, rather than assuming that the assembly writer kept its frames.
+    let solid = doc["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["type"] == "import" && f["suppressed"] == false)
+        .unwrap();
+    let mut at = solid["component"].as_u64().unwrap();
+    let mut solid_frame = IDENTITY;
+    while at != 0 {
+        let placed = doc["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["component"].as_u64() == Some(at))
+            .unwrap();
+        let columns: [[f64; 4]; 4] = serde_json::from_value(placed["transform"].clone()).unwrap();
+        let rows = std::array::from_fn(|r| std::array::from_fn(|c| columns[c][r]));
+        solid_frame = compose(&rows, &solid_frame);
+        at = placed["parent"].as_u64().unwrap();
+    }
+    for (point, mesh_point) in local.iter().zip(&world) {
+        let solid_point = solid_frame
+            .map(|row| row[0] * point[0] + row[1] * point[1] + row[2] * point[2] + row[3]);
+        assert_eq!(solid_point, [mesh_point[0], -mesh_point[2], mesh_point[1]]);
+    }
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut blob = Vec::new();
+    archive
+        .by_name(features[0]["meshes"][0]["mesh_blob"].as_str().unwrap())
+        .unwrap()
+        .read_to_end(&mut blob)
+        .unwrap();
+    // SCMESH01: three u64 header words, then the welded vertex coordinates.
+    let positions: Vec<_> = blob[24..24 + 9 * 8]
+        .chunks_exact(8)
+        .map(|v| f64::from_le_bytes(v.try_into().unwrap()))
+        .collect();
+    assert_eq!(positions, world.into_iter().flatten().collect::<Vec<_>>());
+}
+
+const MESH_TRANSLATION: [[f64; 4]; 3] = [
+    [1.0, 0.0, 0.0, 17.0],
+    [0.0, 1.0, 0.0, -11.0],
+    [0.0, 0.0, 1.0, 6.0],
+];
+const MESH_ROTATION: [[f64; 4]; 3] = [
+    [0.0, -1.0, 0.0, 0.0],
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+];
+
+#[test]
+fn fusion_mesh_in_translated_occurrence() {
+    fusion_placed_mesh(&[MESH_TRANSLATION]);
+}
+#[test]
+fn fusion_mesh_in_rotated_occurrence() {
+    fusion_placed_mesh(&[MESH_ROTATION]);
+}
+#[test]
+fn fusion_mesh_in_two_nested_occurrences() {
+    fusion_placed_mesh(&[MESH_ROTATION, MESH_TRANSLATION]);
+}
+#[test]
+fn fusion_mesh_keeps_decoded_move_coordinates() {
+    fusion_placed_mesh(&[MESH_TRANSLATION, MESH_ROTATION, MESH_TRANSLATION]);
+}
+
+#[test]
+fn assembly_display_meshes_do_not_duplicate_placed_solids() {
+    use cadmpeg_ir::math::Point3;
+    use cadmpeg_ir::tessellation::{Tessellation, TessellationId, TessellationMesh};
+    let mut model = placed_twice();
+    model.ir.geometry.bodies.clear();
+    model.ir.model.tessellations.push(
+        Tessellation::new(
+            TessellationId::mint("synthetic:model:tessellation#display").unwrap(),
+            TessellationMesh::List {
+                vertices: vec![
+                    Point3 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    Point3 {
+                        x: 1.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    Point3 {
+                        x: 0.0,
+                        y: 1.0,
+                        z: 0.0,
+                    },
+                ],
+                triangles: vec![[0, 1, 2]],
+            },
+            Vec::new(),
+        )
+        .unwrap(),
+    );
+    let (bytes, _) = written(&model);
+    let doc = document(&bytes);
+    assert!(!doc["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "mesh_import"));
+}

@@ -2028,6 +2028,15 @@ impl Writer for SolidCraftWriter {
         let final_evaluator = self.final_evaluator();
         if let Some(assembly) = &model.assembly {
             let bytes = assembly::write(self, model, assembly, report, progress)?;
+            // Decoded Fusion tessellations are already in document coordinates.
+            // Keep them at the design root: placing them inside the solid components
+            // would apply those transforms a second time.
+            let meshes = mesh::bodies(model, self.resolved_version());
+            let bytes = if meshes.is_empty() {
+                bytes
+            } else {
+                mesh::add_to_container(&bytes, model, &meshes, self.should_stand_up(), report)?
+            };
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
             // Each part is placed any number of times, so only SolidCraft's own warnings count.
             let expected = verify::Expected {
