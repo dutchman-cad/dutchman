@@ -167,7 +167,7 @@ geometry and hands over finished areas.
   The prisms of one overlay are one part with one look, and each keeps its own volume. SolidCraft names the first
   `Body (<overlay>)` and the others `Body (2)`, `Body (3)` and so on.
 - The module sets the stacking through `z`. Dutchman moves nothing.
-- Dutchman caps the faces of all thick overlays in a package at 250,000 (each extruded area costs 2 plus its edge count,
+- Dutchman caps the faces of all thick overlays in a package at 250,000 (each extruded area costs 2 plus the number of straight or circular edges,
   holes included). An overlay that would pass the cap is drawn as a sheet, with a `Degraded` note naming it.
 - `metallic` and `roughness` are optional on every overlay and every part, each a number from 0 to 1. When given, they
   are written into the body's appearance beside the color (SolidCraft's PBR look: `metallic`, `roughness` clamped to
@@ -189,6 +189,16 @@ geometry and hands over finished areas.
 
 Loops of one area may touch at a single point (a hole touching the outer loop, or two holes touching). Points closer
 than 1e-6 mm are one point.
+
+Overlay areas can optionally include `outer_arcs` and `holes_arcs` (Electronics 0.1.4).
+Each arc is `{ "from": 0, "to": 2, "center": [1, 1], "radius": 1, "ccw": true }`:
+zero-based indices refer to the original ring before duplicate-point cleanup and follow it
+forward, wrapping; equal indices describe a full circle.
+`holes_arcs` contains one list per hole. Runs replace at least two edges and cannot overlap.
+Centers and radii use the ring's units and Y direction. Endpoints must lie on the circle
+within 0.000001 mm, intermediate vertices within 0.02 mm. An unusable list keeps that
+ring's original segments and adds a `Degraded` note. Accepted runs become circular STEP
+edges and, for thick overlays, cylindrical side faces. Omitted keys preserve existing output.
 
 Each overlay becomes one body named after it: a sheet with one planar face per area, or, with a `thickness`, a solid for each area, all in the one body (SolidCraft keeps the separate pieces together, so a board with hundreds of areas opens with one body per overlay). The `Plating` part's tubes are one body the same way. `dutchman contents` on a board lists the solids the module drew (one per area and tube), before they are joined; the converted design holds one body per overlay.
 Color and opacity apply to every face of either.
