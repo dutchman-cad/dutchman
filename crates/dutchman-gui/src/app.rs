@@ -1165,6 +1165,14 @@ impl App {
                 Message::Note(note) => {
                     self.onshape_note = Some(note);
                 }
+                Message::Estimated(calls) => {
+                    let calls = dutchman::onshape::calls_text(calls);
+                    self.set_transfer_caption(crate::i18n::format(
+                        self.onshape_locale,
+                        crate::i18n::Text::OnshapeApiEstimate,
+                        &[("calls", &calls)],
+                    ));
+                }
                 Message::Calls(sent, needed) => {
                     self.set_transfer_caption(match needed {
                         Some(needed) if needed >= sent => {

@@ -326,7 +326,7 @@ fn manifest_tells_people_where_to_open_files() {
     let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
     assert_eq!(
         manifest["description"],
-        "Open Fusion, Inventor, SolidWorks or FreeCAD files, or downloaded Onshape bundles, with File > Open. Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case."
+        "Open Fusion, Inventor, SolidWorks or FreeCAD files, and designs exported from Onshape, with File > Open. To get a design out of Onshape, export it with the Dutchman Convert app or CAD Lifeboat. Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case."
     );
 }
 

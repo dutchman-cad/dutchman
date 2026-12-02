@@ -31,7 +31,7 @@ SolidCraft's manifest allows no hyphen in an extension, so the Onshape bundle is
 `onshapebundle`. A downloaded `x.onshape-bundle` opens in SolidCraft after it is renamed
 `x.onshapebundle`; Dutchman reads both names as the same format.
 
-Open Fusion, Inventor, SolidWorks or FreeCAD files, or downloaded Onshape bundles, with
+Open Fusion, Inventor, SolidWorks or FreeCAD files, or designs exported from Onshape, with
 **File > Open**. Before reading
 native geometry, the plugin checks bounded archive indexes and the desktop app's measured
 memory/time estimate. The ceilings come from the host: at the start of each import the plugin reads

@@ -1,15 +1,26 @@
 # Dutchman in SolidCraft
 
-The Dutchman plugin lets SolidCraft open Fusion (`.f3d`, `.f3z`), Inventor (`.ipt`, `.iam`),
-SolidWorks (`.sldprt`, `.sldasm`), and FreeCAD (`.FCStd`) files directly, and downloaded
-[Onshape bundles](onshape.md) (`.onshape-bundle`). File > Open converts
-the file with the same code as the `dutchman` command and opens the result as a new, unsaved
-design with its editable history. SolidCraft shows what could not be carried over in its
-Import report window, one line per kind of loss.
+## What the plugin does
+
+The Dutchman plugin adds these to SolidCraft's **File > Open**:
+
+- Fusion files (`.f3d`, `.f3z`), Inventor files (`.ipt`, `.iam`), SolidWorks files (`.sldprt`,
+  `.sldasm`) and FreeCAD files (`.FCStd`).
+- Designs exported from Onshape. An Onshape export is a single file ending in `.onshape-bundle`
+  that holds the design and its parts. Make it with the Dutchman Convert app or CAD Lifeboat,
+  then open it here. SolidCraft's file list allows no hyphen, so rename the file to
+  `.onshapebundle` first.
+
+The file opens as a new, unsaved design with its editable history where possible. SolidCraft
+shows what could not be carried over in its Import report window, one line per kind of loss.
+The plugin works on your computer only. It has no network access, so it cannot reach Onshape.
+
+Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else,
+just in case.
 
 ## Plugin or desktop app?
 
-The plugin opens one Fusion, Inventor, SolidWorks, FreeCAD or downloaded Onshape file at a time, inside SolidCraft, with no network. The Dutchman app does the rest. When the plugin reaches a limit it says so in one line and points to the app: https://github.com/dutchman-cad/dutchman/releases/latest
+The plugin opens one Fusion, Inventor, SolidWorks, FreeCAD or downloaded Onshape file at a time, inside SolidCraft, with no network. The Dutchman Convert app does the rest: it converts whole folders, fetches designs from Onshape with or without an Onshape API key (without a key it goes through CAD Lifeboat), and keeps a folder converted with Sync. When the plugin reaches a limit it says so in one line and points to the app: https://github.com/dutchman-cad/dutchman/releases/latest
 
 | What you want | Plugin | Dutchman app |
 |---|---|---|
@@ -25,11 +36,6 @@ The plugin opens one Fusion, Inventor, SolidWorks, FreeCAD or downloaded Onshape
 | An assembly whose linked or missing parts must be found or downloaded | Only parts already in the folder you give it | Yes: folders, zips, share links, export from Fusion |
 | A very large assembly or long history | Up to what SolidCraft allows a plugin (see below) | Yes |
 | A full failure report file and the problem-report steps | Report text in the message | Yes |
-
-An Onshape bundle (a saved copy of an Onshape document, downloaded with the app) opens offline, like any other file: the plugin cannot reach Onshape. Make the
-bundle first with `dutchman onshape fetch` or the Dutchman app, then open the
-`.onshape-bundle` in SolidCraft: SolidCraft's extension list allows no hyphen, so rename the file to
-`.onshapebundle` first.
 
 It needs a SolidCraft release that includes plugin importer support (the file-first dialog,
 folder access, a plugin's minimum version, and per-user settings), on the desktop. SolidCraft's

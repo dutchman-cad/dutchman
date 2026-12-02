@@ -94,7 +94,12 @@ Fusion and Google Drive share links are not supported yet. Download those files 
 Pasting into a focused text field edits that field normally.
 
 Once connected, **Onshape connected ✓** opens the account dialog with
-**Paste your Onshape document link (Part Studio or assembly)** and **Open**. See
+**Paste your Onshape document link (Part Studio or assembly)**. Under the link, the dialog
+offers two routes. **Export without an API key (recommended)** comes first, with
+**Open with CAD Lifeboat (no API key)** as the main button (Enter in the link field does the
+same), because it uses no Onshape API calls. **Or use your own API keys** comes second, with
+its **Open** button. Before an API fetch starts the app says "This download uses about N of
+your Onshape API calls."; above 50 calls it asks you to continue first. See
 [connecting your Onshape account](onshape.md#connect-your-onshape-account).
 
 ## Project inputs
