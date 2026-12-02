@@ -24957,3 +24957,95 @@ fn whole_sketch_sheet_extrudes_keep_open_curves() {
     assert_eq!(surface["curves"].as_array().unwrap().len(), 1);
     assert!(surface.get("profiles").is_none());
 }
+
+// Synthetic Solid Edge design-layer spans; no native file or source geometry is decoded.
+#[test]
+fn solid_edge_two_sided_revolve_extents_keep_both_ends() {
+    for (first, second, expected) in [
+        (
+            std::f64::consts::FRAC_PI_4,
+            std::f64::consts::FRAC_PI_4,
+            Some(90.0),
+        ),
+        (
+            std::f64::consts::FRAC_PI_2,
+            3.0 * std::f64::consts::FRAC_PI_2,
+            Some(360.0),
+        ),
+        (0.4, 0.8, None),
+    ] {
+        let mut operation = design_revolve(1, 1.0);
+        operation["value"]["span"] = design_span(design_amount(first), design_amount(second));
+        let (document, report) = projected(design_cube(
+            vec![design_feature(1, "Protrusion", operation)],
+            &[(1, 1)],
+            None,
+        ));
+        if let Some(expected) = expected {
+            let feature = &document["features"][1];
+            assert_eq!(feature["type"], "revolve", "{report:?}");
+            let degrees: f64 = feature["angle"]
+                .as_str()
+                .unwrap()
+                .trim_end_matches(" deg")
+                .parse()
+                .unwrap();
+            assert!((degrees.abs() - expected).abs() < 1e-6);
+        } else {
+            assert!(
+                history_line(&report).contains("unequal two-sided revolves"),
+                "{report:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn solid_edge_revolve_material_search_keeps_a_precise_refusal() {
+    let mut operation = design_revolve(1, 1.0);
+    operation["value"]["span"] =
+        design_span(json!({"kind": "at_origin"}), json!({"kind": "through_all"}));
+    let (_, report) = projected(design_cube(
+        vec![design_feature(1, "Cutout", operation)],
+        &[(1, 1)],
+        None,
+    ));
+    assert!(
+        history_line(&report).contains("no material-search termination option"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn solid_edge_protrusions_and_cutouts_keep_through_all_extents() {
+    for op in ["join", "cut"] {
+        let model = design_cube(
+            vec![
+                design_feature(
+                    1,
+                    "Base",
+                    design_extrude(
+                        1,
+                        design_span(json!({"kind": "at_origin"}), design_amount(10.0)),
+                        json!({"kind": "new_body"}),
+                    ),
+                ),
+                design_feature(
+                    2,
+                    "Through",
+                    design_extrude(
+                        2,
+                        design_span(json!({"kind": "at_origin"}), json!({"kind": "through_all"})),
+                        json!({"kind": "apply", "op": {"kind": op}}),
+                    ),
+                ),
+            ],
+            &[(1, 1), (2, 2)],
+            None,
+        );
+        let (document, report) = projected(model);
+        assert_eq!(document["features"][3]["type"], "extrude", "{report:?}");
+        assert_eq!(document["features"][3]["operation"], op);
+        assert_eq!(document["features"][3]["extent"]["through_all"], true);
+    }
+}
