@@ -145,7 +145,8 @@ app, controls currently use English; there is no separate Sync language setting.
 
 - **Notifications.** A desktop notification appears when a design is updated, when an update
   fails (the previous design is kept), and, for a folder with auto-update off, when a source
-  changed.
+  changed. On Windows they come from **Dutchman Sync**, so you can turn them on or off for Sync
+  under Settings > System > Notifications.
 - **Auto-update off.** For a folder whose `auto_update` is off, Sync only detects a changed
   source and tells you; use Update or Update all changed to convert manually.
 - **Start at login.** The window has a **Start Dutchman Sync when I log in** checkbox, off by
