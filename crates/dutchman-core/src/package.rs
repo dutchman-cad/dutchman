@@ -3637,6 +3637,29 @@ pub(crate) fn read_model_sources(value: &Value, report: &mut Report) -> Result<(
                 return Err(bad());
             }
         }
+        let mut ignored: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for row in rows.iter().filter_map(Value::as_object) {
+            for key in row.keys() {
+                if !matches!(
+                    key.as_str(),
+                    "designator" | "footprint" | "link" | "fallback" | "partial"
+                ) {
+                    ignored.insert(clip(key, 64));
+                }
+            }
+        }
+        if !ignored.is_empty() {
+            let names: Vec<String> = ignored.into_iter().take(8).collect();
+            report.push_at(
+                Stage::Input,
+                Severity::Info,
+                "package",
+                format!(
+                    "the electronics module's missing-model list has fields this Dutchman does not read yet ({}); they were ignored",
+                    names.join(", ")
+                ),
+            );
+        }
         let cleaned = rows
             .iter()
             .filter_map(Value::as_object)
@@ -3696,6 +3719,9 @@ mod model_source_tests {
         let first = &details["board_missing_models"][0];
         assert_eq!(first["partial"], false);
         assert!(first.get("added_by_a_newer_module").is_none());
+        assert!(report.losses().iter().any(|l| l.severity == Severity::Info
+            && l.detail.contains("added_by_a_newer_module")
+            && l.detail.contains("ignored")));
         value["missing_models"][0]["partial"] = serde_json::json!("no");
         assert!(read_model_sources(&value, &mut Report::default()).is_err());
     }
