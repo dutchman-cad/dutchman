@@ -4663,7 +4663,9 @@ mod tests {
     #[test]
     fn a_face_extrude_chain_takes_the_end_the_next_face_shows_and_is_judged_by_the_last_result() {
         let mut mapping = base_face_chain();
-        prove_blends(&mut mapping, replay_chain, matching);
+        prove_blends(&mut mapping, replay_chain, matching, |_, _, _| {
+            infer::Fit::Unknown
+        });
         assert!(
             mapping
                 .features
@@ -4685,9 +4687,16 @@ mod tests {
     #[test]
     fn a_face_extrude_chain_whose_last_result_differs_is_blocked_from_its_first_extrude() {
         let mut mapping = base_face_chain();
-        prove_blends(&mut mapping, replay_chain, |_, _| {
-            infer::Fit::Differs("a body sits 55.000 mm from the original's position".to_owned())
-        });
+        prove_blends(
+            &mut mapping,
+            replay_chain,
+            |_, _| {
+                infer::Fit::Differs(
+                    "a body sits 55.000 mm from the original's position".to_owned(),
+                )
+            },
+            |_, _, _| infer::Fit::Unknown,
+        );
         for (row, status) in [(2, FeatureStatus::Blocked), (4, FeatureStatus::Blocked)] {
             let outcome = &mapping.features[row];
             assert_eq!(outcome.status, status);
@@ -4711,7 +4720,9 @@ mod tests {
             history.blends.truncate(1);
             history.features.truncate(3);
         }
-        prove_blends(&mut mapping, replay_chain, matching);
+        prove_blends(&mut mapping, replay_chain, matching, |_, _, _| {
+            infer::Fit::Unknown
+        });
         let outcome = &mapping.features[2];
         assert_eq!(outcome.status, FeatureStatus::Blocked);
         assert_eq!(outcome.reason.as_deref(), Some(BASE_FACE_UNPROVEN));

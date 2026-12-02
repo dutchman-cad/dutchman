@@ -1773,6 +1773,8 @@ pub(super) fn testing_disc(z: f64, sketch: u64) -> Proof {
             area: std::f64::consts::PI * 100.0,
         }],
         entry: None,
+        cylindrical_terminal: false,
+        transform_refusal: None,
     }
 }
 
