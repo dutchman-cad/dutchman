@@ -687,6 +687,17 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
     if let Some(mode) = &report.board_bodies {
         out.insert("board_bodies".to_owned(), json!(mode));
     }
+    if !report.board_source_inputs.is_empty() {
+        out.insert(
+            "board_source_inputs".to_owned(),
+            json!({
+                "files": report.board_source_inputs.iter()
+                    .map(|i| json!({"path": i.path, "sha256": i.sha256}))
+                    .collect::<Vec<_>>(),
+                "incomplete": report.board_source_inputs_incomplete,
+            }),
+        );
+    }
     if let Some(version) = report.source_version() {
         out.insert("source_version".to_owned(), json!(version));
     }

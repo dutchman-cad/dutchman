@@ -171,9 +171,7 @@ pub fn record(
     {
         fields.insert("commit".to_owned(), json!(commit));
     }
-    Ok(json!({
-        "schema": SCHEMA,
-        "source": {
+    let mut source_fields = json!({
             "path": source_path(&folder, input)?,
             "original_path": std::path::absolute(input).map_err(|e| e.to_string())?,
             "url": if crate::sync::is_onshape(input) {
@@ -183,7 +181,17 @@ pub fn record(
             "size": source.size,
             "modified": source.modified.map(rfc3339),
             "read_at": rfc3339(source.read_at),
-        },
+    });
+    // The other files a tscircuit board was built from, when the module listed them.
+    if let (Some(inputs), Some(fields)) = (
+        crate::inputs::recorded(input, report),
+        source_fields.as_object_mut(),
+    ) {
+        fields.insert("inputs".to_owned(), inputs);
+    }
+    Ok(json!({
+        "schema": SCHEMA,
+        "source": source_fields,
         "output": {"file": file_name, "sha256": output_digest},
         "dutchman": dutchman,
         "cadmpeg": {"version": crate::anon::CADMPEG_VERSION},

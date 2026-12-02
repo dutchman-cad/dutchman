@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 use clap::Args;
 use serde_json::Value;
 
-use crate::{batch, link, watch, worker, ConvertOptions};
+use crate::{batch, inputs, link, watch, worker, ConvertOptions};
 
 /// One line of sync output.
 pub const SCHEMA: &str = "dutchman.sync-event/1";
@@ -306,7 +306,7 @@ enum Standing {
     /// The source has the recorded bytes.
     Current,
     /// The source differs; what it is now.
-    Changed(link::Source),
+    Changed(link::Source, Option<inputs::Change>),
     Missing,
     /// The source could not be read.
     Unreadable(String),
@@ -326,7 +326,10 @@ fn inspect(design: &Design) -> Standing {
         }
     };
     let has_output = design.output.is_file();
-    if has_output && link::stamp_unchanged(&design.record, &meta) {
+    // A board is also built from other files; one that changed or went missing counts as a
+    // change even when the chosen file did not.
+    let input = inputs::changed(&design.record, &design.source);
+    if has_output && input.is_none() && link::stamp_unchanged(&design.record, &meta) {
         return Standing::Current;
     }
     let digest = match watch::hash(&design.source) {
@@ -339,10 +342,10 @@ fn inspect(design: &Design) -> Standing {
         .record
         .pointer("/source/sha256")
         .and_then(Value::as_str);
-    if has_output && recorded == Some(digest.as_str()) {
+    if has_output && input.is_none() && recorded == Some(digest.as_str()) {
         return Standing::Current;
     }
-    Standing::Changed(link::Source::with_metadata(digest, &meta))
+    Standing::Changed(link::Source::with_metadata(digest, &meta), input)
 }
 
 /// Looks at one design and converts it again when its source changed.
@@ -362,19 +365,24 @@ fn check_record(
         Standing::Current => Outcome::new(Event::Unchanged, ""),
         Standing::Missing => missing(&design),
         Standing::Unreadable(why) => Outcome::new(Event::Failed, why),
-        Standing::Changed(_) if !convert => Outcome::new(Event::Changed, ""),
-        Standing::Changed(source) => match reconvert(&design, &source, context, stop, progress) {
-            Ok(report) => Outcome {
-                event: Event::Updated,
-                message: String::new(),
-                report: Some(report),
-            },
-            Err((message, report)) => Outcome {
-                event: Event::Failed,
-                message,
-                report,
-            },
-        },
+        Standing::Changed(_, input) if !convert => Outcome::new(
+            Event::Changed,
+            input.map(|change| change.to_string()).unwrap_or_default(),
+        ),
+        Standing::Changed(source, _) => {
+            match reconvert(&design, &source, context, stop, progress) {
+                Ok(report) => Outcome {
+                    event: Event::Updated,
+                    message: String::new(),
+                    report: Some(report),
+                },
+                Err((message, report)) => Outcome {
+                    event: Event::Failed,
+                    message,
+                    report,
+                },
+            }
+        }
     }
 }
 
@@ -405,6 +413,9 @@ pub struct Entry {
     /// The program the source comes from (Fusion, Inventor, ...); empty when not known.
     pub program: String,
     pub status: ScanStatus,
+    /// When `status` is `Changed` because another file the design was built from (not the source
+    /// file itself) changed or went missing: which one.
+    pub input_change: Option<inputs::Change>,
 }
 
 /// Looks at every design with a link record under `folder`, in path order, and says how it
@@ -419,6 +430,7 @@ pub fn scan(folder: &Path) -> Vec<Entry> {
                 source: PathBuf::new(),
                 program: String::new(),
                 status: ScanStatus::Unreadable(why),
+                input_change: None,
             })
         })
         .collect()
@@ -427,10 +439,14 @@ pub fn scan(folder: &Path) -> Vec<Entry> {
 /// Inspect one record using the same source comparison as a folder scan.
 pub(crate) fn read_entry(record: &Path) -> Result<Entry, String> {
     let design = load(record)?;
+    let mut input_change = None;
     let status = match inspect(&design) {
         Standing::Onshape => ScanStatus::Onshape,
         Standing::Current => ScanStatus::Current,
-        Standing::Changed(_) => ScanStatus::Changed,
+        Standing::Changed(_, change) => {
+            input_change = change;
+            ScanStatus::Changed
+        }
         Standing::Missing => ScanStatus::Missing,
         Standing::Unreadable(why) => ScanStatus::Unreadable(why),
     };
@@ -442,6 +458,7 @@ pub(crate) fn read_entry(record: &Path) -> Result<Entry, String> {
         source: design.source,
         record: record.to_path_buf(),
         status,
+        input_change,
     })
 }
 
@@ -682,6 +699,8 @@ struct Stamp {
     size: u64,
     modified: SystemTime,
     digest: Option<String>,
+    /// For a design source: the recorded input files' sizes and times (`None` when gone).
+    inputs: Vec<inputs::Stamp>,
 }
 
 fn stamp(path: &Path) -> Option<Stamp> {
@@ -693,6 +712,7 @@ fn stamp(path: &Path) -> Option<Stamp> {
             .file_name()
             .filter(|n| meta.len() <= 1 << 20 && n.to_string_lossy().ends_with(".link.json"))
             .and_then(|_| watch::hash(path).ok()),
+        inputs: Vec::new(),
     })
 }
 
@@ -798,7 +818,7 @@ fn watch_folder(
                 continue;
             }
             state.broken = None;
-            let Some(current) = stamp(&design.source) else {
+            let Some(mut current) = stamp(&design.source) else {
                 state.source = None;
                 state.handled = None;
                 if !state.missing {
@@ -808,6 +828,13 @@ fn watch_folder(
                 continue;
             };
             state.missing = false;
+            // The other files the design was built from count as part of its source: an edit
+            // to one starts the same settle period, and a repeat check waits for another.
+            let (input_stamps, newest) = inputs::stamps(&design.record, &design.source);
+            current.inputs = input_stamps;
+            if let Some(newest) = newest {
+                current.modified = current.modified.max(newest);
+            }
             let converting = sink.auto_update() || sink.requested(&design.output);
             if state.handled.as_ref() == Some(&(current.clone(), record_stamp.clone()))
                 && !(state.held && converting)

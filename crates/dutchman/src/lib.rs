@@ -20,6 +20,7 @@ pub mod drawings;
 pub mod dxf;
 pub mod features;
 pub mod formats;
+pub mod inputs;
 pub mod investigate;
 pub mod issue;
 pub mod json;

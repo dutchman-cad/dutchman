@@ -87,9 +87,13 @@ tscircuit read before 330 seconds, even when the module's default limit has been
 of linked models follow `--no-downloads` (`DUTCHMAN_NO_DOWNLOADS`) like any board.
 
 Re-import: the module's `manifest.json` carries `circuit_json_source` (`mode`, `path`) and
-`source_inputs` (project-relative paths with SHA-256). Dutchman's change detection for a board
-still hashes only the one file you chose, so a change in another file of a `.tsx` project is not
-noticed until that file changes.
+`source_inputs` (project-relative paths with SHA-256): the saved `circuit.json` in follow-build
+mode, or the entry, its local imports and the package, tsconfig and lock files in build mode.
+Dutchman keeps that list in the design's [link record](command-line.md#link-records) as
+`source.inputs`, so [keeping a design up to date](keep-up-to-date.md#boards-built-from-more-than-one-file)
+notices an edit to any of those files, not only the one you chose. A module that reports no
+`source_inputs` (any other board format) leaves the record as it was, and the one file you chose
+is the only one checked.
 
 ## The placed-parts package
 
