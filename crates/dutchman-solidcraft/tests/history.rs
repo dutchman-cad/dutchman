@@ -5015,7 +5015,7 @@ fn unsupported_hole_ends_have_specific_reasons() {
     for (extent, reason) in [
         (
             json!({"kind": "unresolved"}),
-            "its hole termination is not resolved",
+            "its hole end condition is not supported yet: the source decoder did not resolve its termination; keep the imported shape",
         ),
         (
             json!({"kind": "through_next"}),

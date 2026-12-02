@@ -1013,3 +1013,9 @@ When decoded Fusion CADIR contains CAM setups, operations or tools, conversion r
 `f3d/cam-not-converted`: CAM setups, toolpaths and the design's tool library were not
 converted. The loss detail includes decoded record counts for each kind; these are
 record counts, not proof of complete toolpath decoding. No new JSON fields are added.
+
+When a hole reports that the source decoder did not resolve its termination,
+CADIR contains an unresolved end condition. Dutchman keeps the imported shape;
+it cannot safely infer a blind depth or a through-all hole from this record.
+Resolving that end condition requires a decoder improvement before the hole can
+be rebuilt as editable history.
