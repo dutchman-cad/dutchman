@@ -80,6 +80,11 @@ edges and a bounding rectangle cannot establish that match. See [sheet metal](hi
 for the remaining plate and bend limits. Synthetic CADIR tests build polygonal bases in code
 and replay L-shaped and notched examples with the released SolidCraft CLI.
 
+Perimeter flanges (one flange around several edges of the base), flanges attached to the tips of
+earlier flanges, and unchanged sheet-metal corners map too. A corner whose relief is a tear or an
+open relief is proved by its bend attachment, on single-edge and perimeter flanges alike, so the
+history continues past it.
+
 Through-all holes omit the drill-point angle because no bottom forms, for every entry form and
 every target down to SolidCraft 0.18.2. This preserves the geometry without a loss note. Blind
 and to-face counterbores, countersinks, and chamfered entries retain their point on SolidCraft
