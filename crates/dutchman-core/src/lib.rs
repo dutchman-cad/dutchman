@@ -13,6 +13,7 @@ pub mod camtools;
 mod companion;
 pub mod contents;
 mod decode;
+pub use decode::mesh_only_refusal;
 pub mod design_history;
 pub mod drawing;
 mod error;

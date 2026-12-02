@@ -52,7 +52,7 @@ sed -i -E \
   -e "s/^sha256sums_aarch64=.*/sha256sums_aarch64=('$arm' '$earm')/" \
   -e "s|^source_x86_64=.*|source_x86_64=(\"dutchman-\$pkgver-x86_64-unknown-linux-gnu.tar.gz::\$url/releases/download/v\$pkgver/dutchman-\$pkgver-x86_64-unknown-linux-gnu.tar.gz\" \"$ex86asset::$ex86url\")|" \
   -e "s|^source_aarch64=.*|source_aarch64=(\"dutchman-\$pkgver-aarch64-unknown-linux-gnu.tar.gz::\$url/releases/download/v\$pkgver/dutchman-\$pkgver-aarch64-unknown-linux-gnu.tar.gz\" \"$earmasset::$earmurl\")|" \
-  -e "s|dutchman-electronics-[0-9.]*-\$CARCH|dutchman-electronics-$eversion-\$CARCH|" \
+  -e "s|dutchman-electronics-[0-9.]*-[$]CARCH|dutchman-electronics-$eversion-\$CARCH|" \
   PKGBUILD
 
 # .SRCINFO, in the documented format, from the same facts the PKGBUILD states.

@@ -45,7 +45,7 @@ const OCCURRENCE: u64 = 2;
 pub(crate) const FEATURE: u64 = 3;
 
 /// The identity placement, column-major.
-const IDENTITY: [[f64; 4]; 4] = [
+pub(crate) const IDENTITY: [[f64; 4]; 4] = [
     [1.0, 0.0, 0.0, 0.0],
     [0.0, 1.0, 0.0, 0.0],
     [0.0, 0.0, 1.0, 0.0],

@@ -47,6 +47,15 @@ impl Container {
         Ok(name)
     }
 
+    /// Adds a payload under the blob path `name` (`blobs/<sha256>.<extension>`), once.
+    pub(crate) fn add_blob(&mut self, name: &str, bytes: &[u8]) -> Result<(), Error> {
+        if !self.blobs.iter().any(|known| known == name) {
+            self.part(name, bytes, CompressionMethod::Deflated)?;
+            self.blobs.push(name.to_owned());
+        }
+        Ok(())
+    }
+
     /// Retains a linked design so file conversion can publish it beside the main file.
     pub(crate) fn add_companion(&mut self, name: &str, bytes: &[u8]) -> Result<(), Error> {
         let path = format!("companions/{name}");
@@ -83,7 +92,7 @@ impl Container {
 }
 
 /// Lower-case hex, as SolidCraft names its blobs.
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
