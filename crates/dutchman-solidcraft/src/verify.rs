@@ -2027,29 +2027,20 @@ fn match_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcome {
         };
         let got = replayed.remove(index);
         let got = &got;
-        if let (
-            Some((min_a, max_a)),
-            Some((min_b, max_b)),
-            Some(at),
-            Some(to),
-            Some(sa),
-            Some(sb),
-        ) = (
-            got.bounds,
-            want.bounds,
-            got.center,
-            want.center,
-            got.size,
-            want.size,
-        ) {
-            let (minimum, share) = POSITION_BOX_ALLOWANCE;
-            let allowed = (share * sa.max(sb)).max(minimum);
+        // Placement evidence remains useful even when one evaluator omits bounds.
+        // Requiring the complete tuple silently accepted translated rebuilt bodies.
+        let (minimum, share) = POSITION_BOX_ALLOWANCE;
+        let size = got.size.zip(want.size).map_or(0.0, |(a, b)| a.max(b));
+        let allowed = (share * size).max(minimum);
+        if let (Some(at), Some(to)) = (got.center, want.center) {
             let shift = center_distance(&at, &to);
             if !within(shift, allowed) {
                 return Outcome::Differs(format!(
                     "a body sits {shift:.3} mm from the original's position"
                 ));
             }
+        }
+        if let (Some((min_a, max_a)), Some((min_b, max_b))) = (got.bounds, want.bounds) {
             let difference = min_a
                 .iter()
                 .chain(&max_a)
@@ -3510,6 +3501,38 @@ mod tests {
             match_bodies(&[shifted], &[original]),
             Outcome::Differs("a body sits 6.000 mm from the original's position".to_owned())
         );
+    }
+
+    #[test]
+    fn translated_multi_body_replay_checks_centers_without_complete_bounds() {
+        let first = boxed([40.0, 50.0, 60.0], [44.0, 56.0, 68.0]);
+        let second = boxed([70.0, 80.0, 90.0], [74.0, 86.0, 98.0]);
+        assert_eq!(
+            match_bodies(
+                &[second.clone(), first.clone()],
+                &[first.clone(), second.clone()]
+            ),
+            Outcome::Matches
+        );
+        for axis in 0..3 {
+            for missing in 0..3 {
+                let expected = [first.clone(), second.clone()];
+                let mut replayed = [second.clone(), first.clone()];
+                replayed[0].center.as_mut().unwrap()[axis] += 12.0;
+                let (min, max) = replayed[0].bounds.as_mut().unwrap();
+                min[axis] += 12.0;
+                max[axis] += 12.0;
+                match missing {
+                    0 => replayed[0].bounds = None,
+                    1 => replayed[0].size = None,
+                    _ => replayed[0].center = None,
+                }
+                assert!(matches!(
+                    match_bodies(&replayed, &expected),
+                    Outcome::Differs(_)
+                ));
+            }
+        }
     }
 
     #[test]
