@@ -1147,7 +1147,7 @@ fn openscad_screenshots() {
     // Settings and paths are neutral, so the image shows nothing of this machine.
     let demo = PathBuf::from("/tmp/demo");
     if std::env::var_os("DUTCHMAN_OPENSCAD_SHOTS_CHILD").is_none() {
-        std::fs::create_dir_all(&demo).unwrap();
+        std::fs::create_dir_all(demo.join("tmp")).unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "openscad_screenshots"])
             .env("DUTCHMAN_OPENSCAD_SHOTS_CHILD", "1")
@@ -1157,6 +1157,7 @@ fn openscad_screenshots() {
             .env("XDG_CACHE_HOME", demo.join("cache"))
             .env("XDG_DATA_HOME", demo.join("data"))
             .env("XDG_STATE_HOME", demo.join("state"))
+            .env("TMPDIR", demo.join("tmp"))
             .status()
             .unwrap();
         assert!(status.success());
@@ -1181,7 +1182,10 @@ fn openscad_screenshots() {
         harness.ctx.set_theme(theme);
         harness.state_mut().add_inputs([input]);
         harness.state_mut().set_out_dir(out);
-        harness.state_mut().set_verify(false);
+        // Replayed in SolidCraft when SOLIDCRAFT_CLI names one, so the card shows a checked result.
+        harness
+            .state_mut()
+            .set_verify(std::env::var_os("SOLIDCRAFT_CLI").is_some());
         convert(&mut harness);
         shot(
             &mut harness,

@@ -39,7 +39,9 @@ fn convert(name: &str, edit: Option<(&str, &str)>) -> (Vec<u8>, Report) {
     let mut report = Report::default();
     let model = dutchman_core::read(Format::OpenScad, &path, &mut report).unwrap();
     let mut bytes = Vec::new();
+    // Pinned, so an older SolidCraft installed on the machine cannot change what is written.
     SolidCraftWriter::default()
+        .target_version(Some(SolidCraftVersion::default()))
         .write(&model, &mut bytes, &mut report)
         .unwrap();
     (bytes, report)

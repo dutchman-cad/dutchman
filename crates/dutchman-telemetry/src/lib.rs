@@ -750,6 +750,7 @@ pub const FORMATS: &[&str] = &[
     "nx_part",
     "onshape",
     "onshape_bundle",
+    "openscad",
     "rhino",
     "solid_edge_assembly",
     "solid_edge_drawing",
