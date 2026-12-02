@@ -698,6 +698,11 @@ pub fn read_board_models_with(
             args.push(OsStr::new("--copper"));
             args.push(OsStr::new("all"));
         }
+        for format in crate::package::ACCEPTED_MODEL_FORMATS {
+            if supports("accept_model", format) {
+                args.extend([OsStr::new("--accept-model"), OsStr::new(format)]);
+            }
+        }
         if accept {
             for kind in crate::package::ACCEPTED_OVERLAY_KINDS {
                 args.push(OsStr::new("--accept-overlay"));
@@ -1401,6 +1406,53 @@ cat "$out/manifest.json""#
         assert!(read_option_accepts(Some(&options), "bodies", "file"));
         assert!(!read_option_accepts(Some(&options), "bodies", "standard"));
         assert!(!read_option_accepts(Some(&options), "copper", "all"));
+    }
+
+    #[test]
+    fn advertised_models_are_forwarded_to_module() {
+        let _scripts = scripts();
+        for advertise in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("args");
+            let body = format!("echo \"$*\" >> '{}'\n{}", log.display(), ok_read());
+            let program = fake(dir.path(), 1, &body);
+            if advertise {
+                let script = std::fs::read_to_string(&program).unwrap().replace(
+                    "\"interface\":1",
+                    "\"read_options\":{\"accept_model\":{\"values\":[\"sldprt\",\"iges\",\"parasolid_text\"]}},\"interface\":1");
+                std::fs::write(&program, script).unwrap();
+            }
+            let _ = read_with(
+                &program,
+                &board(dir.path()),
+                CopperLayers::Outer,
+                BoardBodies::Standard,
+                &Limits::default(),
+                &mut Report::default(),
+            );
+            let args = std::fs::read_to_string(log).unwrap();
+            assert!(!args.contains("--accept-model sat"));
+            assert_eq!(args.contains("--accept-model sldprt"), advertise);
+            assert!(!args.contains("--accept-model iges"));
+            assert!(!args.contains("--accept-model parasolid_text"));
+        }
+    }
+
+    #[test]
+    fn embedded_model_options_require_advertisement() {
+        assert!(!read_option_accepts(None, "accept_model", "sat"));
+        let options =
+            serde_json::json!({"accept_model":{"values":["sldprt","iges","parasolid_text"]}});
+        let accepted: Vec<_> = crate::package::ACCEPTED_MODEL_FORMATS
+            .iter()
+            .filter(|format| read_option_accepts(Some(&options), "accept_model", format))
+            .copied()
+            .collect();
+        assert_eq!(accepted, ["sldprt"]);
+        assert!(!accepted.contains(&"parasolid_text"));
+        assert!(!accepted.contains(&"iges"));
+        assert!(!accepted.contains(&"sat"));
+        assert!(!read_option_accepts(None, "accept_model", "sldprt"));
     }
 
     #[test]

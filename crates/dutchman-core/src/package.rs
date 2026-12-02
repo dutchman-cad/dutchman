@@ -1,15 +1,15 @@
 //! Reads a placed-parts package (`dutchman.parts/1`, dutchman-cad/dutchman#1005) into a
 //! [`Model`].
 //!
-//! A package is a folder of STEP files and a manifest an optional module prints:
+//! A package is a folder of model files and a manifest an optional module prints:
 //!
-//! - `models`: each geometry file once, `{id, file}` (a STEP file named relative to the folder),
+//! - `models`: each geometry file once, `{id, file, format?}` (STEP by default),
 //! - `parts`: placed instances, `{name, model, transform, notes}`; `name` is the stable
 //!   identity, `transform` a 3 x 4 matrix (rotation rows, translation in the last column),
 //! - `overlays`: flat graphics on a part (copper, silkscreen) as finished polygons,
 //! - `units`, `name` and `notes`.
 //!
-//! Every STEP file goes through the one guarded decode path ([`crate::read_bytes`]). The parts
+//! Every model file goes through the one guarded decode path ([`crate::read_bytes`]). The parts
 //! become [`Model::assembly`] the way a design's own components do: one part per model, one
 //! placement per package part, so a model used a hundred times is one definition. The package
 //! is untrusted: its size, its counts and its file names are checked before anything is read,
@@ -37,7 +37,7 @@ use crate::{
 pub const PARTS_SCHEMA: &str = "dutchman.parts/1";
 /// The largest manifest read, in bytes.
 pub const MAX_MANIFEST_BYTES: usize = 16 << 20;
-/// The most STEP bytes one package may bring in, counting each model file once.
+/// The most model bytes one package may bring in, counting each model file once.
 pub const MAX_PACKAGE_BYTES: u64 = 4 << 30;
 /// The most overlays one package may carry.
 pub const MAX_OVERLAYS: usize = 64;
@@ -100,6 +100,8 @@ struct ModelEntry {
     file: String,
     #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
+    format: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -245,7 +247,7 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
 
     // Every model file is checked against the folder first, so one escaping name refuses the
     // package before any file is opened.
-    let mut models: BTreeMap<String, (PathBuf, String, String)> = BTreeMap::new();
+    let mut models: BTreeMap<String, (PathBuf, String, String, String)> = BTreeMap::new();
     for value in &manifest.models {
         let entry: ModelEntry = match serde_json::from_value(value.clone()) {
             Ok(entry) => entry,
@@ -274,7 +276,15 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
             continue;
         }
         let display = entry.name.unwrap_or_else(|| entry.id.clone());
-        models.insert(entry.id, (path, entry.file, display));
+        models.insert(
+            entry.id,
+            (
+                path,
+                entry.file,
+                display,
+                entry.format.unwrap_or_else(|| "step".into()),
+            ),
+        );
     }
 
     let mut assembly = Assembly {
@@ -317,7 +327,7 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
         for note in &entry.notes {
             notes.add(report, format!("part \"{}\"", clip(&entry.name, 64)), note);
         }
-        let Some((path, file, display)) = models.get(&entry.model) else {
+        let Some((path, file, display, format)) = models.get(&entry.model) else {
             left_out(
                 report,
                 &mut assembly,
@@ -337,6 +347,7 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
             None => {
                 let index = read_model(
                     path,
+                    format,
                     file,
                     display,
                     &entry.model,
@@ -908,10 +919,24 @@ fn inside(dir: &Path, file: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Additional embedded model formats with a guarded Dutchman reader.
+pub(crate) const ACCEPTED_MODEL_FORMATS: &[&str] = &["sldprt"];
+
+fn model_format(name: &str) -> Option<Format> {
+    match name {
+        "step" => Some(Format::Step),
+        "sldprt" => Some(Format::SolidWorksPart),
+        "sat" => Some(Format::Acis),
+        _ => None,
+    }
+}
+
 /// Reads one model file through the decode path and adds it as a part. `Ok(None)` after a
 /// loss: the file is missing, too large or does not decode.
+#[allow(clippy::too_many_arguments)]
 fn read_model(
     path: &Path,
+    format: &str,
     file: &str,
     display: &str,
     id: &str,
@@ -922,6 +947,16 @@ fn read_model(
     let subject = format!("model \"{}\"", clip(id, 64));
     let drop_note = |report: &mut Report, why: String| {
         report.push_at(Stage::Input, Severity::Dropped, subject.clone(), why);
+    };
+    let format = match model_format(format) {
+        Some(format) => format,
+        None => {
+            drop_note(
+                report,
+                format!("model format {} is not supported yet", clip(format, 64)),
+            );
+            return Ok(None);
+        }
     };
     let meta = match std::fs::metadata(path) {
         Ok(meta) if meta.is_file() => meta,
@@ -972,7 +1007,7 @@ fn read_model(
         || PathBuf::from("model.step"),
         |name| PathBuf::from(name.to_owned()),
     );
-    let model = crate::read_bytes(Format::Step, &name, &bytes, &mut scratch);
+    let model = crate::read_bytes(format, &name, &bytes, &mut scratch);
     // The package says where each part goes: a model read on its own is not placed by a guess.
     scratch.forget_part_positions();
     report.append_prefixed(scratch, &subject);
@@ -2267,6 +2302,49 @@ mod tests {
         report.losses().iter().any(|l| {
             l.severity == severity && format!("{} {}", l.subject, l.detail).contains(needle)
         })
+    }
+
+    #[test]
+    fn electronics_pr255_package_uses_native_model_and_implied_step() {
+        let dir = package("native-model");
+        write_models(&dir);
+        std::fs::write(
+            dir.join("model-1.sldprt"),
+            include_bytes!("../tests/fixtures/solidworks_cube.sldprt"),
+        )
+        .unwrap();
+        let mut manifest = manifest(json!({}));
+        // PR #255 emits {id,file} for STEP and adds only format for a native model.
+        manifest["models"] = json!([
+            {"id":"board", "file":"board.step"},
+            {"id":"model-1", "file":"model-1.sldprt", "format":"sldprt"}
+        ]);
+        manifest["parts"][1]["model"] = json!("model-1");
+        manifest["parts"][2]["model"] = json!("model-1");
+        assert!(manifest["models"][0].get("format").is_none());
+        let (model, _) = read(&dir, &manifest);
+        let model = model.unwrap();
+        let assembly = model.assembly.unwrap();
+        assert_eq!(assembly.parts.len(), 2);
+        assert_eq!(assembly.placements.len(), 3);
+        assert_eq!(assembly.placements[1].transform[0][3], 10.0);
+    }
+
+    #[test]
+    fn unreadable_embedded_models_leave_board_readable() {
+        let dir = package("unreadable-native-model");
+        write_models(&dir);
+        for format in ["future_model", "sat", "sldprt"] {
+            std::fs::write(dir.join("broken.model"), b"not a model").unwrap();
+            let mut manifest = manifest(json!({}));
+            manifest["models"][1]["file"] = json!("broken.model");
+            manifest["models"][1]["format"] = json!(format);
+            let (model, report) = read(&dir, &manifest);
+            let assembly = model.unwrap().assembly.unwrap();
+            assert_eq!(assembly.parts.len(), 1);
+            assert_eq!(assembly.left_out.len(), 2);
+            assert!(mentions(&report, Severity::Dropped, "C1"));
+        }
     }
 
     #[test]

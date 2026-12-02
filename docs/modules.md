@@ -98,7 +98,7 @@ is the only one checked.
 ## The placed-parts package
 
 A module that reads a file Dutchman does not (a circuit board, for example) hands Dutchman its result as a
-**placed-parts package**: a folder of STEP files and a manifest, `manifest.json`, in that folder. Dutchman reads each STEP file the way it reads any
+**placed-parts package**: a folder of model files and a manifest, `manifest.json`, in that folder. Dutchman reads each STEP file the way it reads any
 STEP file, places the parts, and writes the design. Dutchman learns nothing about what the parts are.
 
 The manifest is JSON with `"schema": "dutchman.parts/1"`. Fields Dutchman does not know are ignored.
@@ -107,7 +107,7 @@ The manifest is JSON with `"schema": "dutchman.parts/1"`. Fields Dutchman does n
 |---|---|
 | `name` | The design's display name. |
 | `units` | `mm` (default), `cm`, `m` or `in`: the unit of translations in `transform` and of every overlay coordinate. The STEP files carry their own units. |
-| `models` | Each geometry file once: `{"id", "file", "name"?}`. `file` is a STEP file named relative to the package folder, with `/` separators. |
+| `models` | Each geometry file once: `{"id", "file", "name"?, "format"?}`. `format` defaults to `step`; `sldprt` and `sat` are also supported. `file` is a model file named relative to the package folder, with `/` separators. |
 | `parts` | Placed instances: `{"name", "model", "transform", "notes"}`. `model` is a model `id`. `transform` is 3 rows of 4 numbers, the rotation in the first three columns and the translation in the last: `x' = R x + t`. It defaults to the identity. |
 | `overlays` | Flat graphics on a part, see below. |
 | `notes` | `{"severity": "Info" or "Degraded" or "Dropped", "message"}`: anything the module read but left out. They go into the conversion report as they are. |
@@ -221,3 +221,13 @@ offers these names when variant support is advertised or the manifest contains
 available names before Dutchman requests a named variant.
 
 Dutchman passes a selected models folder as `read --models DIR`. Model resolution belongs to the electronics module. Optional bounded package fields `model_sources`, `missing_models`, `kicad_install_found` and `kicad_version_used` describe the result; see the JSON report documentation.
+
+Embedded model entries may include `format`: `step` (also the default), `sldprt`, or
+`sat`. Dutchman passes `--accept-model sldprt`
+only for values advertised in `info --json` under
+`read_options.accept_model.values`. Modules without that option receive no extra
+arguments. IGES and standalone Parasolid text have no usable Dutchman reader and
+are not requested. SAT remains supported by the package reader but is not offered:
+the electronics module does not send it yet. Models use the same guarded decode, byte limits and placements
+as STEP; an unknown format or unreadable model produces named losses for its parts
+while the rest of the board remains readable.
