@@ -18,7 +18,11 @@
 //!   on exactly one body (a history edge id names no body, so two bodies with the same rim are
 //!   refused). Their geometry, not their seams, identifies the circle. Picks use
 //!   each proven piece's midpoint.
-//! - An open edge's midpoint must lie on exactly one rebuilt edge across every body: within the segment
+//! - For fillets and equal-distance chamfers, a straight input may instead match a
+//!   complete partition into straight rebuilt edges on one body. Pieces must meet without
+//!   gaps or overlaps within the position tolerance, and each piece's midpoint must select
+//!   exactly one edge. Merged edges extending beyond the source ends remain refused.
+//! - Otherwise an open edge's midpoint must lie on exactly one rebuilt edge across every body: within the segment
 //!   of a straight one (a length equal to its chord proves it straight), or at the midpoint of
 //!   a curved one. Anything else, including two rebuilt edges through it, is refused.
 //! - That edge must have the input edge's ends, in either order, and its length. A line's is
@@ -1025,6 +1029,25 @@ pub(crate) fn prove(
             }
             continue;
         }
+        // A rebuilt face can split a straight source edge at additional vertices. Pick
+        // every piece only when they cover the complete source segment exactly once.
+        if input.straight
+            && !pending.path
+            && !pending.trimmed
+            && !pending.angle_chamfer
+            && pending.unequal.is_none()
+        {
+            if let Some(pieces) = split_line(input, bodies) {
+                for (b, e, point) in pieces {
+                    if chosen.len() >= LIMIT || chosen.contains(&(b, e)) {
+                        return Err(INPUT_MANY.to_owned());
+                    }
+                    chosen.push((b, e));
+                    picks.push(point);
+                }
+                continue;
+            }
+        }
         let mut on = Vec::new();
         for (b, (_, edges)) in bodies.iter().enumerate() {
             for (e, edge) in edges.iter().enumerate() {
@@ -1123,6 +1146,58 @@ pub(crate) fn prove(
         }
     }
     Ok(selections)
+}
+
+/// Prove a partition of a source line without extending it onto a merged edge.
+fn split_line(input: &Input, bodies: &ReplayedBodies) -> Option<Vec<(usize, usize, V3)>> {
+    let direction = unit(sub(input.ends.1, input.ends.0))?;
+    let mut pieces = Vec::new();
+    for (b, (_, edges)) in bodies.iter().enumerate() {
+        for (e, edge) in edges.iter().enumerate() {
+            if straight(edge)
+                && on_segment(edge.start, input.ends)
+                && on_segment(edge.end, input.ends)
+                && parallel(sub(edge.end, edge.start), input.tangent)
+            {
+                let a = dot(sub(edge.start, input.ends.0), direction);
+                let z = dot(sub(edge.end, input.ends.0), direction);
+                pieces.push((a.min(z), a.max(z), b, e, edge.mid));
+                if pieces.len() > LIMIT {
+                    return None;
+                }
+            }
+        }
+    }
+    if pieces.len() < 2 {
+        return None;
+    }
+    pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let body = pieces.first()?.2;
+    let mut end = 0.0;
+    let mut result = Vec::new();
+    for (start, stop, b, e, point) in pieces {
+        if b != body || (start - end).abs() > TOLERANCE {
+            return None;
+        }
+        // A pick must remain unique even if another body's edge crosses it.
+        let hits = bodies
+            .iter()
+            .flat_map(|(_, edges)| edges)
+            .filter(|edge| {
+                if straight(edge) {
+                    on_segment(point, (edge.start, edge.end))
+                } else {
+                    near(point, edge.mid)
+                }
+            })
+            .count();
+        if hits != 1 {
+            return None;
+        }
+        end = stop;
+        result.push((b, e, point));
+    }
+    ((end - input.length).abs() <= TOLERANCE).then_some(result)
 }
 
 /// Which face of each input edge an unequal chamfer takes its distance on. Of the two faces on
@@ -2112,6 +2187,45 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn split_straight_blend_edges_require_one_complete_unambiguous_partition() {
+        let input = straight_input(0.0);
+        let mut a = rebuilt(&input);
+        a.end[2] = 5.0;
+        a.mid[2] = 2.5;
+        a.length = 5.0;
+        let mut b = a.clone();
+        b.start[2] = 5.0;
+        b.end[2] = 10.0;
+        b.mid[2] = 7.5;
+        let pending = proof(vec![input]);
+        let bodies = vec![("A".to_owned(), vec![a.clone(), b.clone()])];
+        let picks = super::prove(&pending, &bodies, &[]).unwrap();
+        assert_eq!(picks[0].points, vec![a.mid, b.mid]);
+        // Gaps, overlaps, and pieces on separate bodies cannot prove a partition.
+        for start in [4.0, 6.0] {
+            let mut changed = b.clone();
+            changed.start[2] = start;
+            changed.length = 10.0 - start;
+            changed.mid[2] = (10.0 + start) / 2.0;
+            assert!(
+                super::prove(&pending, &vec![("A".into(), vec![a.clone(), changed])], &[]).is_err()
+            );
+        }
+        assert!(super::prove(
+            &pending,
+            &vec![("A".into(), vec![a.clone()]), ("B".into(), vec![b.clone()])],
+            &[]
+        )
+        .is_err());
+        assert!(super::prove(
+            &pending,
+            &vec![("A".into(), vec![a.clone(), b.clone(), b])],
+            &[]
+        )
+        .is_err());
     }
 
     #[test]

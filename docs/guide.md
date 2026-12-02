@@ -1431,3 +1431,8 @@ closed-profile selections as surface extrudes. Selected open-curve profiles and
 sheet boolean operations are not supported yet; the history reason names the
 limit and the original geometry is retained. Older targets retain the original
 geometry with a reason asking for SolidCraft 0.52 or newer.
+
+Fillets and equal-distance chamfers can match a straight source edge split across
+rebuilt faces when the pieces cover that edge exactly once on one body. Gaps,
+overlaps, edges merged beyond the source endpoints, and ambiguous picks still
+retain the original geometry.
