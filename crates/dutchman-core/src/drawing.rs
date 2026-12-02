@@ -966,7 +966,11 @@ mod tests {
                 None,
             );
             annotation.value = cadmpeg_ir::scalar::FiniteReal::new(12.0);
-            annotation.references = references;
+            if !references.is_empty() {
+                annotation
+                    .references
+                    .insert(NonBlankString::new("References2D").unwrap(), references);
+            }
             model.ir.model.semantic_annotations.push(annotation);
         }
         let mut report = Report::default();
