@@ -149,7 +149,7 @@ fn solidcraft_accepts_the_package_and_registers_one_file_first_importer() {
     // The review shows the minimum version and the capabilities this SolidCraft grants.
     assert!(review["min_host_version"].is_string(), "{review}");
     let granted = review["granted_capabilities"].as_array().unwrap();
-    for capability in ["folders@0.1", "user-storage@0.1", "dialog@0.1"] {
+    for capability in ["folders@0.1", "user-storage@0.1", "dialog@0.1", "host@0.1"] {
         assert!(
             granted.contains(&json!(capability)),
             "{capability}: {review}"
@@ -177,7 +177,16 @@ fn solidcraft_accepts_the_package_and_registers_one_file_first_importer() {
     extensions.sort();
     assert_eq!(
         extensions,
-        ["f3d", "f3z", "fcstd", "iam", "ipt", "sldasm", "sldprt"]
+        [
+            "f3d",
+            "f3z",
+            "fcstd",
+            "iam",
+            "ipt",
+            "onshapebundle",
+            "sldasm",
+            "sldprt"
+        ]
     );
     // The manifest's file-first request reached SolidCraft's entry.
     let installed = listed["plugins"][0]["manifest"]["runtime"]["entries"][0].clone();

@@ -1,6 +1,6 @@
 # The desktop app
 
-The window opens wider than tall (1180 by 800 points, or 90% of a smaller monitor) and
+The window opens wider than tall (1280 by 800 points, or 90% of a smaller monitor) and
 never smaller than 520 by 420.
 
 ## Fusion tool libraries
@@ -10,7 +10,7 @@ A Fusion tool library (`.tools`, or the `.json` export of one) converts to CamCr
 `Converted, some tools left out` with how many tools were written, and the only button on the
 card is **Show in folder**. The report panel asks about missing tools or wrong sizes, and its third step asks for the
 same library exported the other way (`.tools` for a `.json`, `.json` for a `.tools`). The
-Designs list shows each entry's name, with the full path in its tooltip.
+Designs list shows each entry's name, with the full path in its tooltip. On macOS, **Show in folder** selects the file in Finder with `open -R`, without asking Finder for Automation access.
 
 ## Ask your AI about this file
 
@@ -79,7 +79,7 @@ is the reminder. Dutchman handles these clipboard contents in order:
 
 - Files or folders copied in Finder, Explorer, or your file manager: queued just like dropped files.
 - A local path, or several paths on separate lines (including `file://` URLs): queued the same way.
-- An Onshape Part Studio link: fetched and converted using your saved keys. If you have not
+- An Onshape Part Studio or assembly link: fetched and converted using your saved keys. If you have not
   connected yet, the connection dialog keeps the link and continues after **Save**.
 - A direct HTTPS link whose filename has a supported CAD input extension. GitHub `blob`
   links are changed to `raw.githubusercontent.com` links. Dutchman asks **Download <name>
@@ -94,7 +94,7 @@ Fusion and Google Drive share links are not supported yet. Download those files 
 Pasting into a focused text field edits that field normally.
 
 Once connected, **Onshape connected ✓** opens the account dialog with
-**Paste your Onshape Part Studio link** and **Open**. See
+**Paste your Onshape document link (Part Studio or assembly)** and **Open**. See
 [connecting your Onshape account](onshape.md#connect-your-onshape-account).
 
 ## Project inputs
@@ -267,12 +267,13 @@ Day or Night, and its **Output format** choice also offers a FreeCAD macro.
 The header’s SolidCraft status pill opens a small panel with **Target SolidCraft** and a
 notice explaining when the installed SolidCraft is newer than Dutchman knows, too old
 (before minor 0.18), or older and the selected target loses editable history. Only the last case suggests newer SolidCraft for more history;
-0.44 patch 1 through 0.50 currently need no such notice. The notice never blocks conversion.
+0.44 patch 1 through 0.53 currently need no such notice. The notice never blocks conversion.
 The pill shows the detected release, or **SolidCraft not found** with a download link in its
 panel. **Advanced > SolidCraft version…** opens the same panel. Narrow windows show only
 the version or **not found**, shorten **Update**, and put theme choices in a menu.
 When space is limited, header controls sit on a second row below the title and version,
 so Settings, the SolidCraft status, themes, problem reports, and updates stay reachable.
+The logo stays level with the title at every window width.
 Settings, the SolidCraft status, **Update**, **Donate** and **Discord** share one button
 shape and height, and the theme choices and **Report a problem** sit on the same line.
 The header has **Donate** (opens the donate page at dutchmancad.xyz) and **Discord** (opens
@@ -288,7 +289,7 @@ SolidCraft, or answers as a release older than 0.18.2, is refused with a message
 `solidcraft-cli` beside it. Without one, the panel says so: on Windows, the single-file SolidCraft
 download leaves it out, and the portable ZIP and the MSI installer include it.
 
-Choose the target with the **Target SolidCraft** selector: it defaults to the found CLI's version, else the built-in newest (currently 0.50), even when history checking is off. **Automatic** follows the detected installation; **0.25 and newer** keeps supported FreeCAD helices as editable coils.
+Choose the target with the **Target SolidCraft** selector: it defaults to the found CLI's version, else the built-in default (currently 0.52, because 0.53's evaluation is slow), even when history checking is off. **Automatic** follows the detected installation; **0.25 and newer** keeps supported FreeCAD helices as editable coils.
 
 History checking stays on by default. Before a SolidCraft rebuild, Dutchman compares the
 memory needed for a second build with free memory, using what the design holds after
@@ -307,7 +308,12 @@ Small imports avoid extra preparation workers.
 The window opens where and at the size it was last closed. A saved size smaller than the
 app's minimum, 520 by 420 points, is ignored, and the window opens at its default size instead.
 
-With no saved size, the window opens centerd at 1180 by 800 points, or 90% of the screen where
+Versions up to 0.4.0 opened at 760 by 680 points, which shows one column with no **Results**, and
+restored that size on every start. Dutchman marks the saved window state it writes with
+`window_layout`. A saved state with no mark and a width under 1100 points is the old default, so
+the window opens at the default size once, and keeps any size you choose after that.
+
+With no saved size, the window opens centered at 1280 by 800 points, or 90% of the screen where
 that is smaller, which fits the whole main screen with the **Advanced** choices open and nothing
 scrolled. From 1100 points wide, steps 1 to 3 stand in a left column, with
 **Is there a problem? Is something missing?** in the room under them, and **Results** in a right
@@ -449,15 +455,62 @@ copy of your designs somewhere else, just in case." **More** opens this section.
 
 ## Updates
 
-Release builds check for updates at startup and every hour while open, reading GitHub's
-releases feed (the GitHub API is asked only if the feed cannot be read). Those background
-checks may reuse an earlier answer. A small **Update** button beside the theme switch appears
-when a newer release is known, and it never opens a window by itself. Pressing it, or
-**Check now** in Settings, always asks GitHub for the latest release at that moment and
-ignores earlier answers: the window shows **Checking for updates…**, then the newest version
-with its release notes, **Dutchman is up to date**, or why the check failed (no connection,
-GitHub limiting requests, or another error) with **Retry**. The notes are shown with their
-headings, bold text, `code` and bullet lists; links show as their text. **Download** opens the package for this platform (or the release page).
+Release builds run one combined update check at startup and hourly. One **Updates available**
+window lists Dutchman, the Electronics module, the CAD Lifeboat app (when it is installed),
+and newer supported SolidCraft releases. Each row shows installed and available versions and a
+short release summary. All items start checked. **Update selected** installs the module and
+the CAD Lifeboat app first, then opens Dutchman's package confirmation; the restart happens
+at the end.
+Versions are ordered by semver with pre-releases: `0.2.0-rc.1 < 0.2.0-rc.2 < 0.2.0 < 0.2.1`.
+A release candidate build reports `X.Y.Z-rc.N` (its Updates row and `dutchman --version`), so it
+is offered the final `X.Y.Z`; a nightly (`X.Y.Z-nightly.<commit>`) is too. Only final releases
+are ever offered, to anyone: the app, the Electronics module and CAD Lifeboat have no channel
+for candidates.
+SolidCraft opens its releases page. While Dutchman's default SolidCraft (currently 0.52) is
+older than the newest supported release (0.53), the default is the recommended version: a
+SolidCraft on it, at any patch, shows **Up to date (0.52 is the recommended version)** in
+Settings and gets no update offer, and an older SolidCraft is offered 0.52, not 0.53. A
+SolidCraft already on the newest release is supported and shows **Up to date**. When the
+default and the newest release match again, any older SolidCraft is offered the newest. Offers wait until conversions, diagnosis and Fusion exports
+finish. While installation runs, new conversions and exports wait. **Remind me later** waits three days; **Skip these versions** remembers each item and
+version separately. A newer version is eligible again.
+
+Closing the update prompt or pressing Escape dismisses it without skipping versions or
+setting a reminder. The offers remain available in Settings.
+
+**Settings > Updates** shows the same results, skipped versions and errors. **Check now**
+requests a combined pass. A source that cannot be reached does not hide other updates.
+
+The **CAD Lifeboat** row (with the gray note "Fusion and Onshape export") is the CAD Lifeboat
+app, not its Fusion add-in: the app installs and updates the add-in itself, so Dutchman never
+updates the add-in from this window. The row appears only where the app is installed, and its
+version and release notes come from the app's own GitHub releases. Dutchman finds the
+installed version in the app's record on each system: the uninstall entry on Windows, the
+app's `Info.plist` on macOS, the package list for the `.deb` on Linux, or, for an AppImage, the
+version in its file name (in `~/Applications`, `~/.local/bin`, `~/AppImages` or `~/Downloads`).
+If the app is installed but records no readable version, the row says "Installed" and offers
+nothing, because there is nothing to compare. **Update** downloads the installer for how the
+app was installed (`.msi` or `-setup.exe` on Windows, `.dmg` on macOS, `.deb` or `.AppImage`
+on Linux), checks it against the release's `SHA256SUMS`, and runs it: the Windows installers
+run on their own, the AppImage is replaced beside the old file, and the macOS disk image and
+the Linux package open in Finder or your software installer for you to finish.
+
+### Export from Fusion and CAD Lifeboat
+
+**Export from Fusion…** works through the Fusion exporter, an add-in inside Fusion that the CAD
+Lifeboat app sets up. While no exporter is running, the window says so and offers:
+
+- **Install CAD Lifeboat** when the app is not installed. It downloads the installer for your
+  computer from CAD Lifeboat's latest release, checks it against the release's `SHA256SUMS`,
+  runs it, and opens CAD Lifeboat. On macOS it opens the disk image for you to drag the app to
+  Applications. The window shows progress and any failure, with a link to CAD Lifeboat's
+  download page.
+- **Open CAD Lifeboat** when it is installed. Its Fusion section sets up the add-in.
+
+Dutchman no longer downloads or installs the exporter, and Settings > Updates has no exporter
+row. An exporter you put in Fusion's Add-Ins folder by hand still works for exports. See
+[Fusion conversion](fusion.md#set-up-export-from-fusion-with-cad-lifeboat).
+
 Homebrew and Scoop installations offer **Update with Homebrew** or **Update with Scoop**.
 Homebrew runs `brew update` followed by `brew upgrade --cask dutchman-cad/tap/dutchman-convert`
 (or `brew upgrade dutchman-cad/tap/dutchman` for the formula), with
@@ -539,7 +592,48 @@ never check; only release-workflow builds enable this feature.
 
 ### Electronics module updates
 
-Settings groups update controls under **Updates** and the Donate and Discord toggles under **Header buttons**. In **Updates**, **Electronics module** shows the version in use and whether it is included or in your modules folder. Choose **Check for update**, then review “Version X.Y.Z is available.” above **Update electronics module** to install a newer compatible release. After installation, Settings confirms “Updated to vX.Y.Z.” Checks and downloads run in the background; failures appear in Settings.
+Settings separates **Updates** from **Header buttons**. Each source has the same row: its
+bold name and installed → available versions on the left, the release summary in the middle,
+and its own **Update** and **Skip** buttons on the right, or its installed version and
+**Up to date**. The update window keeps each checkbox level with the first line of the summary.
+A summary is the release notes' first sentence, or their whole first paragraph when that is
+short; it is always shown in full over as many lines as it needs, never cut or ellipsized, and
+the complete notes are on hover. A generic message appears only when notes are absent. Rows
+stack their buttons only when the panel is too narrow.
+The automatic-check checkbox shares a row with **Check now**, and **Show buttons:** groups
+the **Donate** and **Discord** checkboxes on one row. The Electronics installed
+version's tooltip names its origin (included or your modules folder). The Settings
+availability dot follows the shared module offer. The CAD Lifeboat app appears in both
+Settings and the update window on every system where it is installed.
+
+The update window's title-bar × and Escape close it without choosing an action. Its restart
+line appears only while Dutchman itself is selected: “Dutchman restarts at the end to finish
+its own update.” Module-only and CAD Lifeboat-only selections do not show that line.
+
+The Electronics module is checked automatically under the same **Check for updates
+automatically** switch as Dutchman. Module replacements go to your modules folder, preserving
+the included copy. Downloads are verified before replacement. Errors appear in Settings.
+
+## Privacy
+
+The first time the app starts it asks whether to send daily conversion counts: formats and
+outcomes with rough sizes and times. The question says that Dutchman never sends your files,
+file names, paths or design content. Sharing is off unless you choose **Send daily conversion
+counts**; **No thanks** keeps it off for good, and **Settings** opens **Settings > Privacy**.
+Nothing is counted or sent before you say yes, and closing the question leaves it for the next
+start.
+
+**Settings > Privacy** has the **Send daily conversion counts** switch, **Show the pending
+report** (the exact JSON Dutchman would send next) and **Reset ID** (a new random ID, and the
+counts not sent yet are deleted). Turning the switch off stops sending at once and deletes the
+counts not sent yet. When `DO_NOT_TRACK`, `DUTCHMAN_NO_TELEMETRY` or an administrator's policy
+file turns sharing off, the switch is greyed out and says which one. Counts are sent after the
+day's first conversions, then at most every six hours, never while something is converting
+and never when Dutchman quits; **Check for updates automatically** off or `DUTCHMAN_UPDATE_CHECK=0`
+stops the sending. If Dutchman's service cannot be reached, nothing is shown and the counts
+wait for a later send. Builds from source never count or send. [Privacy and network
+traffic](privacy.md) lists every field that is sent, where it goes, how long it is kept, and
+everything else Dutchman sends or fetches.
 
 ## Installing it
 
@@ -563,18 +657,17 @@ desktop portal, reached through the system's libdbus, and dropping files works w
 
 ## What the update check sends
 
-For direct downloads, MSI installations, and portable Windows ZIP copies, each check sends an HTTPS GET to
+For the Dutchman item in direct downloads, MSI installations, and portable Windows ZIP
+copies, each pass sends an HTTPS GET to
 `https://github.com/dutchman-cad/dutchman/releases.atom` with
 `User-Agent: Dutchman-update-check/<version>` and, on repeat checks, `If-None-Match`
-containing the feed ETag GitHub returned. An unchanged feed (304) needs no API request.
-Only a newer stable `vX.Y.Z` release triggers one GET to
-`https://api.github.com/repos/dutchman-cad/dutchman/releases/latest` for package links;
-if the feed fails, one API request is tried instead, then the next automatic check is in
-an hour.
+containing that endpoint's saved ETag. A 304 response reuses the validated cached body.
+If the feed cannot be read, the check tries
+`https://api.github.com/repos/dutchman-cad/dutchman/releases/latest` instead.
+A newer version in a readable feed needs no API request during the check.
 
-For both Windows MSI and portable ZIP installations, the automatic and manual checks fetch
-exactly the Atom feed and, under the conditions above, the latest-release API. They fetch no
-package-manager metadata. Clicking **Install (closes Dutchman)** additionally fetches:
+The Windows app item fetches no package-manager metadata. The other items in the combined
+pass have their own public endpoints, listed below. Clicking **Install (closes Dutchman)** additionally fetches:
 
 - `https://github.com/dutchman-cad/dutchman/releases/download/vX.Y.Z/dutchman-X.Y.Z-x86_64-pc-windows-msvc.msi.sha256`
 - `https://github.com/dutchman-cad/dutchman/releases/download/vX.Y.Z/dutchman-X.Y.Z-x86_64-pc-windows-msvc.msi`
@@ -589,7 +682,7 @@ requests use the same User-Agent, without an ETag. Each download follows at most
 only over HTTPS to this repository's GitHub release-download path,
 `release-assets.githubusercontent.com`, or `objects.githubusercontent.com`. Checksums are
 limited to 4 KiB, packages to 512 MiB, and selected ZIP contents to 512 MiB across at most
-1,000 archive entries. No other URL is fetched by either Windows update path. Installing,
+1,000 archive entries. No other URL is fetched by these Windows app installation paths. Installing,
 swapping, cleanup, and **Restart now** make no additional update requests.
 
 For package-manager installations, the hourly check first sends an HTTPS GET to exactly one
@@ -600,17 +693,29 @@ header with that file's ETag:
 - Homebrew formula: `https://raw.githubusercontent.com/dutchman-cad/homebrew-tap/main/Formula/dutchman.rb`
 - Scoop: `https://raw.githubusercontent.com/dutchman-cad/scoop-bucket/main/bucket/dutchman.json`
 
-An unchanged package file (304) causes no further request. Only a package version newer than
-the version already known triggers a releases-feed request for that exact version's notes;
-no releases API request is needed. The pill appears only once the package has the newer
-stable version. If its feed entry is missing, the window links to the release page.
-Package metadata failures retry in an hour without offering a feed-only update.
+Package metadata and the release feed have separate conditional caches. The pass reads the
+package version and the feed, reusing validated bodies on 304 responses. It offers only a
+newer stable version available through that package manager and uses matching feed notes
+when present; otherwise the app confirmation links to the release page. Package metadata
+failures retry later without offering a feed-only app update.
+
+The same pass checks these release manifests where their items apply:
+
+- Electronics module: `https://github.com/dutchman-cad/dutchman-electronics/releases/latest/download/release.json`
+- CAD Lifeboat app (where installed): `https://api.github.com/repos/cad-lifeboat/lifeboat/releases/latest`, and the release's `SHA256SUMS`
+
+It also refreshes `https://dutchmancad.xyz/report-policy.json` when the daily refresh is due.
+These endpoints have separate conditional caches too. Selecting a module or CAD Lifeboat update
+additionally downloads its verified release file. SolidCraft comparison uses
+the locally detected version and Dutchman's built-in supported version; its item opens the
+public releases page instead of installing anything.
 
 These update-check requests send no cookies, identifiers, usage data, file names, paths, or
 file contents. Clicking **Update with Homebrew** or confirming **Update with Scoop** runs
 that package manager, which contacts its own configured package sources and download hosts
-using its own network and privacy settings. GitHub sees the connecting IP address, ordinary HTTPS request metadata,
-the app version in the User-Agent, and the public feed or package ETag. Clicking **Download** opens
+using its own network and privacy settings. The contacted servers see the connecting IP
+address, ordinary HTTPS request metadata, the app version in the User-Agent, and any ETag
+they returned earlier. Clicking **Download** opens
 the release asset or page in the default browser, under that browser's privacy settings.
 
 ## Diagnose a failed file
@@ -670,3 +775,37 @@ scene rows do not select placements; older decoders can omit the arena.
 
 Settings shows **Electronics module** with the program path, or “not found” and the
 search order: beside Dutchman, the per-user modules folder, then PATH. This text is read-only.
+
+SolidCraft can open a converted design's actions directly in Dutchman:
+[Set up Send to App](send-to-app.md).
+
+
+When Dutchman Sync is installed, **Keep this folder up to date** starts the helper
+when switched on, including when it was stopped. Switching off saves the folder
+setting. Quitting Sync turns the switch off within a second.
+Sync's first-run source/output picker closes after **Start** and shows a notification.
+Open its status window from the tray or launcher. At startup, Auto-update off leaves
+sources alone; Auto-update on prepares only sources without an output.
+See [Keep a converted design up to date](keep-up-to-date.md).
+On macOS, the replaced file goes to the Trash without asking for Finder access.
+If moving it to the Trash fails, or `DUTCHMAN_NO_TRASH` is set, it stays beside
+the new file as `name.replaced-<time>.sc`.
+
+Circuit board results say **Converted** in green and describe the layers and part count listed by the electronics module. They do not offer **Add matching STEP** or a feature-history warning.
+
+Onshape result cards also offer **Save STEP** beside **Show bundle**. This saves the
+STEP already captured in the bundle without contacting Onshape. The dialog starts
+beside the bundle and confirms replacement; sketch-only Part Studios have no STEP.
+
+In **Connect Onshape**, below the link field, select **Also fetch an assembly STEP for assembly
+links (uses 2 to 22 more API calls, depending on how long Onshape takes)**, initially off and
+remembered in GUI settings. **Open** starts fetching immediately. The option applies only when
+the fetched document is an assembly; its tooltip explains extra polling. This STEP stays beside
+the bundle and is not converted.
+
+Fetched Onshape sources already stay beside the converted output in this version:
+the GUI also keeps their captured STEP beside the bundle. Existing STEP files are
+preserved; use **Save STEP** to choose another location or confirm replacement.
+The Add files dialog lists formats from Dutchman’s format table and the installed
+electronics module, including KiCad and Altium boards. Its Drawings filter also
+includes FreeCAD documents containing TechDraw pages.

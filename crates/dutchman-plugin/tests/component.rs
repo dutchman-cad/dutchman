@@ -21,6 +21,7 @@ mod notice;
 mod preflight;
 #[path = "../src/stand_up.rs"]
 mod stand_up;
+use adapter::host::limits as host_limits;
 use adapter::host::{
     add_to_linker, clock, control, design, evaluate, folders, import_file, log, source, types,
     update_fields, user_storage, DutchmanImporter,
@@ -194,6 +195,26 @@ impl control::Host for Host {
     }
     fn cancelled(&mut self) -> bool {
         false
+    }
+}
+// A host that keeps the manifest's own budget, as SolidCraft does before 0.53, or with
+// DUTCHMAN_PLUGIN_OPEN_LIMITS set, one that lifts fuel and time and grants 4 GiB, as 0.53 does.
+impl host_limits::Host for Host {
+    fn get(&mut self) -> host_limits::ExecutionLimits {
+        if std::env::var_os("DUTCHMAN_PLUGIN_OPEN_LIMITS").is_some() {
+            return host_limits::ExecutionLimits {
+                fuel: u64::MAX,
+                memory_bytes: 4 << 30,
+                fuel_left: u64::MAX,
+                deadline_ms: u64::MAX,
+            };
+        }
+        host_limits::ExecutionLimits {
+            fuel: 100_000_000_000,
+            memory_bytes: 2048 << 20,
+            fuel_left: 100_000_000_000,
+            deadline_ms: 300_000,
+        }
     }
 }
 impl clock::Host for Host {
@@ -430,7 +451,13 @@ fn host(root: &Path, main: Vec<u8>) -> Host {
         output: Vec::new(),
         limits: Peak {
             limits: StoreLimitsBuilder::new()
-                .memory_size(2048 * 1024 * 1024)
+                .memory_size(
+                    if std::env::var_os("DUTCHMAN_PLUGIN_OPEN_LIMITS").is_some() {
+                        4096 << 20
+                    } else {
+                        2048 << 20
+                    },
+                )
                 .build(),
             bytes: 0,
         },

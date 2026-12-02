@@ -60,6 +60,7 @@ container.
   history. Sketches and datums no feature uses are named in the report too.
 - **Grounded joints** hold their part fixed to the design where it is stored, as a rigid
   joint to the design; the assembly's revolute and slider joints keep their motion.
+  Grounding recorded on an occurrence's CADIR v11 design state uses that same mapping.
   Assembly-workbench joints use the same mapping as Fusion joints when cadmpeg resolves
   their operands and frames. Joints that cannot be carried are reported; the parts keep
   their stored placements.
@@ -174,9 +175,9 @@ Constant-radius AdditiveHelix and SubtractiveHelix features keep their sketch pr
 axis, pitch/height/turn law, handedness, reversed direction, and join/cut operation as
 sketch-profile coils when the target is SolidCraft 0.25 patch 1 or newer. Choose a target with
 `--solidcraft-version x.y.z` on `convert`, `convert-all`, or `watch` (at least 0.18.2).
-The default is the found CLI's version, even with `--no-verify`, else the newest release
-known at build time (currently 0.50). The rolling 14-day window is currently
-0.40–0.50. Targets before 0.25 patch 1 block the helix with
+The default is the found CLI's version, even with `--no-verify`, else the default (currently 0.52,
+because 0.53's evaluation is slow). The rolling 14-day window is currently
+0.43–0.53. Targets before 0.25 patch 1 block the helix with
 `needs SolidCraft 0.25 patch 1 or newer` and the target version, preserving the original
 geometry. Resolved feature parameter
 bindings drive the coil dimensions; dimensions without bindings keep their values.
@@ -261,6 +262,32 @@ Headless measurement and saving use the public [topological data scripting](http
 and [FreeCAD scripting basics](https://wiki.freecad.org/FreeCAD_Scripting_Basics) APIs:
 `Shape.Solids`, `Volume`, `BoundBox`, document `recompute()` and `saveAs()`.
 
+## TechDraw pages in the SolidCraft design
+
+Converting a document with TechDraw pages to `.sc` also writes its pages into the design as a
+SolidCraft drawing (SolidCraft 0.47 or newer): each page becomes a sheet with its paper size,
+and each view is drawn from the converted model with its direction, scale and place.
+
+A projection group's views keep their links. The group's front view becomes a base view and
+every other view of the group is projected from it, on the side the page shows it, with the
+drawing set to the group's first- or third-angle projection. A projected view takes its parent's
+scale unless it has one of its own, which is set on it. A view lined up with the front view stays
+lined up; one placed elsewhere keeps its place. Moving or rescaling the front view in SolidCraft
+then carries its projected views with it.
+
+A group view is written as a base view of its own, keeping its direction, place and scale,
+with an Info note `drawing.view.written_as_base` saying why, when:
+
+- it does not look at the model from the left, right, top or bottom of the front view, or is
+  turned on the paper from the way the front view projects it,
+- it is not on the side of the front view that the projection angle puts it, or neither the
+  page nor the views' places say which angle the group uses,
+- the page has groups in both angles, and this group uses the one not set on the drawing (a
+  SolidCraft drawing takes one angle),
+- its front view was not written, or SolidCraft would not project it.
+
+A rotated group view is projected without its rotation, with `drawing.view.rotation_dropped`.
+
 ## TechDraw to DXF
 
 ```
@@ -292,6 +319,8 @@ page returns a clear error. Pages without a 3D body can be exported.
 | Annotation text, position, and text style | One TEXT or MTEXT entity per nonempty line on ANNOTATIONS; blank line spacing is preserved. Neutral physical height is kept, with 2.5 mm as fallback and line spacing at 1.4 times height. Font family, alignment and rich styling are reported as losses. |
 | Drawing visibility, with agreed `ViewPresentation.visible` as fallback | Hidden objects are left out with Info notes; conflicting flags are Degraded; page UI visibility does not filter selected pages. Curve display visibility is separate from its hidden-line class. |
 | Unsupported objects, resources, parameters, and relationships | Specific losses; unassigned drawing objects are reported at conversion level when exporting every page. |
+
+Dimension text positions from TechDraw are not read yet (cadmpeg#2701), so those dimensions are listed as omitted in DXF output.
 
 The encoder supports LINE, ARC, CIRCLE, LWPOLYLINE, exact polynomial/rational
 SPLINE (degree 1–10 with explicit knots/control points/weights), and TEXT/MTEXT.

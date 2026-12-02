@@ -20,7 +20,7 @@ use crate::{ConvertOptions, PartSearch};
 pub const SCHEMA: &str = "dutchman.convert-all/1";
 
 /// This Dutchman's version, which a journal's records must match.
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION: &str = crate::BUILD_VERSION;
 
 /// The journal's own format. A report recorded in an older one may lack what this version
 /// records (the names an anonymous report takes out, among others), so its file is converted
@@ -53,6 +53,82 @@ pub struct Job {
     /// Where an assembly's part files are looked for: in the folder given that holds the
     /// file as its project, unless the options name one.
     pub search: PartSearch,
+}
+
+// The batch path plan has no decoded feature counts. Each planned root design therefore
+// costs one unit; within a resolved assembly the writer uses planned feature weights.
+// Fractional units let that assembly's progress advance the whole job without re-decoding.
+struct BatchProgress {
+    states: Mutex<Vec<(u64, bool, Option<dutchman_core::ProgressEvent>)>>,
+}
+impl BatchProgress {
+    fn new(total: usize) -> Self {
+        Self {
+            states: Mutex::new(vec![(0, false, None); total]),
+        }
+    }
+    fn event(
+        &self,
+        index: usize,
+        mut event: dutchman_core::ProgressEvent,
+        finished: bool,
+        sink: &impl Fn(dutchman_core::ProgressEvent),
+    ) {
+        let Ok(mut states) = self.states.lock() else {
+            return;
+        };
+        if states.len() <= 1 {
+            sink(event);
+            return;
+        }
+        let Some(state) = states.get_mut(index) else {
+            return;
+        };
+        let fraction = event
+            .job
+            .as_ref()
+            .filter(|j| j.work_total > 0)
+            .map(|j| {
+                ((u128::from(j.work_done) * 1_000_000 / u128::from(j.work_total)).min(999_999))
+                    as u64
+            })
+            .unwrap_or(0);
+        state.0 = if finished {
+            1_000_000
+        } else {
+            state.0.max(fraction)
+        };
+        state.1 |= finished;
+        state.2 = Some(event.clone());
+        event.job = Some(Box::new(dutchman_core::WorkProgress {
+            done: states.iter().filter(|s| s.1).count() as u64,
+            total: states.len() as u64,
+            work_done: states.iter().fold(0u64, |sum, s| sum.saturating_add(s.0)),
+            work_total: (states.len() as u64).saturating_mul(1_000_000),
+        }));
+        sink(event);
+    }
+    fn finish(&self, index: usize, sink: &impl Fn(dutchman_core::ProgressEvent)) {
+        if self.states.lock().is_ok_and(|states| states.len() <= 1) {
+            return;
+        }
+        let last = self
+            .states
+            .lock()
+            .ok()
+            .and_then(|states| states.get(index).and_then(|s| s.2.clone()));
+        let event = last.unwrap_or(dutchman_core::ProgressEvent {
+            stage: dutchman_core::Stage::Input,
+            elapsed_ms: 0,
+            designs_read: 0,
+            designs_total: None,
+            job: None,
+            assembly: None,
+            heartbeat: false,
+            running: None,
+        });
+        self.event(index, event, true, sink);
+    }
 }
 
 /// What happens to a job while a batch runs.
@@ -118,6 +194,7 @@ pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
             job.search.project.clone_from(&options.project);
         }
         job.search.also.clone_from(&options.search);
+        job.search.models_dir.clone_from(&options.models_dir);
         job.search.threads = options.threads;
         job.search.part_positions = options.effective_part_positions();
     }
@@ -271,9 +348,20 @@ fn convert_all_prepared(
     let fresh: Mutex<Vec<Option<Value>>> = Mutex::new(vec![None; pending.len()]);
     let journal_error: Mutex<Option<String>> = Mutex::new(None);
     let journal_lock = Mutex::new(journal.take());
-    let convert = |job: &Job, _: usize| {
-        let callback = |event| on_progress(&job.input, event);
-        match &settings.worker {
+    let progress = BatchProgress::new(work.len());
+    if let Ok(mut states) = progress.states.lock() {
+        for &index in &skip {
+            if let Some(state) = states.get_mut(index) {
+                state.0 = 1_000_000;
+                state.1 = true;
+            }
+        }
+    }
+    let convert = |job: &Job, index: usize| {
+        let index = todo.get(index).copied().unwrap_or(index);
+        let sink = |event| on_progress(&job.input, event);
+        let callback = |event| progress.event(index, event, false, &sink);
+        let result = match &settings.worker {
             Some(program) => convert_isolated_job_with_progress(
                 program,
                 job,
@@ -283,7 +371,9 @@ fn convert_all_prepared(
                 &callback,
             ),
             None => convert_options_job_with_progress(job, options, &callback),
-        }
+        };
+        progress.finish(index, &sink);
+        result
     };
     run_with(
         &pending,
@@ -400,7 +490,7 @@ pub fn text(report: &Value, verbose: bool) -> String {
         }
         if let Some(meaning) = report::unverified_history(result, true) {
             out.push_str("           ");
-            out.push_str(meaning);
+            out.push_str(&meaning);
             out.push('\n');
         }
         let losses = report::listed_losses(result, verbose);
@@ -498,7 +588,15 @@ pub fn full_log(report: &Value) -> String {
 
 /// One file's line of the text reports: what it became, or why it failed.
 pub fn line(result: &Value) -> String {
-    let base = line_of(result);
+    let mut base = line_of(result);
+    if result.get("ok").and_then(Value::as_bool) == Some(true)
+        && crate::present::is_board_report(result)
+    {
+        if let Some(models) = crate::present::board_model_text(result) {
+            base.push('\n');
+            base.push_str(&models);
+        }
+    }
     match result.pointer("/output/note").and_then(Value::as_str) {
         Some(note) => format!("{base}\n           {note}"),
         None => base,
@@ -577,7 +675,16 @@ fn line_of(result: &Value) -> String {
         } else {
             written.to_owned()
         };
-        if let Some(message) = report::unplaced_message(result) {
+        // Designs missing from the file are the larger cause: say so first.
+        let message = [
+            report::missing_links_message(result),
+            report::unplaced_message(result),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        if !message.is_empty() {
+            let message = message.join(" ");
             format!("incomplete {input} -> {output} ({written}). {message}")
         } else {
             format!("converted  {input} -> {output} ({written})")
@@ -613,13 +720,20 @@ pub struct Plan {
 /// neither a known file nor a readable folder; and how many files in the folders searched
 /// were skipped as unknown formats or older numbered saves.
 pub fn plan(inputs: &[PathBuf], out_dir: &Path) -> Plan {
-    plan_with_limit(inputs, out_dir, |_| true, MAX_FILES)
+    plan_with_limit(inputs, out_dir, |_| true, MAX_FILES, true)
 }
 
 /// Builds a service's conversion list, excluding paths before descending into folders.
 /// Unlike one batch, a service may process more than `MAX_FILES` over its lifetime.
 pub fn plan_filtered(inputs: &[PathBuf], out_dir: &Path, include: fn(&Path) -> bool) -> Plan {
-    plan_with_limit(inputs, out_dir, include, usize::MAX)
+    plan_with_limit(inputs, out_dir, include, usize::MAX, true)
+}
+
+/// Plans every Sync source, including parts also placed by an assembly.
+pub fn plan_sync(inputs: &[PathBuf], out_dir: &Path) -> Plan {
+    let mut plan = plan_with_limit(inputs, out_dir, |_| true, MAX_FILES, false);
+    prepare(&mut plan.jobs, &ConvertOptions::default());
+    plan
 }
 
 fn plan_with_limit(
@@ -627,14 +741,42 @@ fn plan_with_limit(
     out_dir: &Path,
     include: fn(&Path) -> bool,
     max_files: usize,
+    roots_only: bool,
 ) -> Plan {
     let mut jobs = Vec::new();
     let mut problems = Vec::new();
     let mut skipped = BTreeMap::new();
     let mut skipped_revisions = Vec::new();
     let mut outputs = BTreeSet::new();
+    // A native file passed by name keeps the same-stem STEP export beside it as its fallback,
+    // as it would when found in a folder; that export is not converted a second time.
+    let mut fallbacks: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut claimed = BTreeSet::new();
+    for input in inputs {
+        if !input.is_file()
+            || is_lock_file(input)
+            || is_step(input)
+            || extension_of(input) == "zip"
+            || Format::from_path(input).is_none()
+        {
+            continue;
+        }
+        if let Some(step) = sibling_step(input) {
+            claimed.insert(step.canonicalize().unwrap_or_else(|_| step.clone()));
+            fallbacks.insert(
+                input.with_extension("").to_string_lossy().to_lowercase(),
+                step,
+            );
+        }
+    }
     for input in inputs {
         if input.is_file() && is_lock_file(input) {
+            continue;
+        }
+        if input.is_file()
+            && is_step(input)
+            && claimed.contains(&input.canonicalize().unwrap_or_else(|_| input.clone()))
+        {
             continue;
         }
         let mut found = Vec::new();
@@ -702,7 +844,6 @@ fn plan_with_limit(
             .filter(|(path, _)| !is_step(path))
             .map(|(path, _)| path.with_extension("").to_string_lossy().to_lowercase())
             .collect();
-        let mut fallbacks = BTreeMap::new();
         found.retain(|(path, _)| {
             let key = path.with_extension("").to_string_lossy().to_lowercase();
             if is_step(path) && natives.contains(&key) {
@@ -759,12 +900,20 @@ fn plan_with_limit(
                     project: root.is_dir().then(|| root.to_path_buf()),
                     also: Vec::new(),
                     copper: Default::default(),
+                    board_bodies: Default::default(),
+                    board_mask: Default::default(),
+                    board_variant: None,
+                    models_dir: None,
                 },
             });
         }
     }
     let mut description = summary(&jobs);
-    for note in project_roots(&mut jobs) {
+    for note in if roots_only {
+        project_roots(&mut jobs)
+    } else {
+        Vec::new()
+    } {
         description.push_str("; ");
         description.push_str(&note);
     }
@@ -880,6 +1029,34 @@ fn is_lock_file(path: &Path) -> bool {
         .is_some_and(|name| name.to_string_lossy().starts_with("~$"))
 }
 
+/// The same-stem STEP export beside `native`, whatever the case of its extension.
+/// With both `.step` and `.stp` present, the first by name is used.
+fn sibling_step(native: &Path) -> Option<PathBuf> {
+    let stem = native.file_stem()?.to_string_lossy().to_lowercase();
+    let folder = match native.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder,
+        _ => Path::new("."),
+    };
+    let mut steps: Vec<PathBuf> = std::fs::read_dir(folder)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            is_step(path)
+                && path.is_file()
+                && path
+                    .file_stem()
+                    .is_some_and(|name| name.to_string_lossy().to_lowercase() == stem)
+        })
+        .collect();
+    steps.sort();
+    let step = steps.into_iter().next()?;
+    Some(match native.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => step,
+        _ => PathBuf::from(step.file_name()?),
+    })
+}
+
 fn is_step(path: &Path) -> bool {
     matches!(extension_of(path).as_str(), "step" | "stp")
 }
@@ -931,6 +1108,14 @@ pub fn default_output(input: &Path) -> PathBuf {
     }
     .unwrap_or_default()
     .to_string_lossy();
+    // `board.circuit.json` is the board `board`.
+    let is_json = input
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+    let name = match name.strip_suffix(".circuit") {
+        Some(board) if is_json && !board.is_empty() => board.to_owned(),
+        _ => name.into_owned(),
+    };
     let base = input.with_file_name(format!("{name} (SolidCraft)"));
     if !base.exists() {
         return base;
@@ -1168,18 +1353,22 @@ pub fn run_each(
     stop: &AtomicBool,
     on_event: impl Fn(Event) + Sync,
 ) {
+    let progress = BatchProgress::new(work.len());
     run_with(
         work,
         workers,
         stop,
         |job, index| {
-            let callback = |event| on_event(Event::Progress(index, event));
-            match writer {
+            let sink = |event| on_event(Event::Progress(index, event));
+            let callback = |event| progress.event(index, event, false, &sink);
+            let result = match writer {
                 crate::OutputWriter::Configured { options, .. } => {
                     convert_options_job_with_progress(job, options, &callback)
                 }
                 _ => convert_job_with_progress(job, writer, &callback),
-            }
+            };
+            progress.finish(index, &sink);
+            result
         },
         &on_event,
     );
@@ -1201,21 +1390,25 @@ pub fn run_isolated(
         max_memory: None,
         design: Some(crate::worker::DEFAULT_DESIGN_LIMIT),
     };
+    let progress = BatchProgress::new(work.len());
     run_with(
         work,
         workers,
         stop,
         |job, index| {
-            let callback = |event| on_event(Event::Progress(index, event));
+            let sink = |event| on_event(Event::Progress(index, event));
+            let callback = |event| progress.event(index, event, false, &sink);
             // Explicit Stop ends the process tree without waiting for application shutdown.
-            convert_isolated_job_with_stop(
+            let result = convert_isolated_job_with_stop(
                 program,
                 job,
                 options,
                 &limits,
                 Some(worker::StopSignal::Cancel(stop)),
                 &callback,
-            )
+            );
+            progress.finish(index, &sink);
+            result
         },
         &on_event,
     );
@@ -1502,21 +1695,27 @@ fn convert_options_job_with_progress(
     options: &ConvertOptions,
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Value {
-    let mut result = match make_folder(job) {
-        Some(failure) => failure,
-        None => crate::convert_options_with_progress(
-            &job.input,
-            &job.output,
-            options,
-            job.replace,
-            &job.search,
-            on_progress,
-        ),
-    };
-    note_numbered(job, &mut result);
-    with_fallback(job, result, |fallback| {
-        convert_options_job_with_progress(fallback, options, on_progress)
-    })
+    crate::telemetry::conversion(
+        &job.input,
+        crate::telemetry::entry(&job.input, options),
+        || {
+            let mut result = match make_folder(job) {
+                Some(failure) => failure,
+                None => crate::convert_options_with_progress(
+                    &job.input,
+                    &job.output,
+                    options,
+                    job.replace,
+                    &job.search,
+                    on_progress,
+                ),
+            };
+            note_numbered(job, &mut result);
+            with_fallback(job, result, |fallback| {
+                convert_options_job_with_progress(fallback, options, on_progress)
+            })
+        },
+    )
 }
 
 fn with_fallback(job: &Job, result: Value, convert: impl FnOnce(&Job) -> Value) -> Value {
@@ -1600,26 +1799,39 @@ fn convert_isolated_job_with_stop(
     stop: Option<worker::StopSignal<'_>>,
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Value {
-    let started = Instant::now();
-    let mut report = make_folder(job).unwrap_or_else(|| {
-        worker::convert_isolated_with_stop(program, job, options, limits, stop, on_progress)
-    });
-    report::conversion_choices(&mut report, &job.input, options);
-    note_numbered(job, &mut report);
-    if let Some(fields) = report.as_object_mut() {
-        fields.insert(
-            "elapsed_ms".into(),
-            json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
-        );
-    }
-    // Stop applies to the whole job, including its optional STEP recovery. Starting that
-    // recovery now would restart work the user has cancelled.
-    if stop.is_some_and(worker::StopSignal::requested) {
-        return report;
-    }
-    with_fallback(job, report, |fallback| {
-        convert_isolated_job_with_stop(program, fallback, options, limits, stop, on_progress)
-    })
+    crate::telemetry::conversion(
+        &job.input,
+        crate::telemetry::entry(&job.input, options),
+        || {
+            let started = Instant::now();
+            let mut report = make_folder(job).unwrap_or_else(|| {
+                worker::convert_isolated_with_stop(program, job, options, limits, stop, on_progress)
+            });
+            report::conversion_choices(&mut report, &job.input, options);
+            note_numbered(job, &mut report);
+            if let Some(fields) = report.as_object_mut() {
+                fields.insert(
+                    "elapsed_ms".into(),
+                    json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
+                );
+            }
+            // Stop applies to the whole job, including its optional STEP recovery. Starting that
+            // recovery now would restart work the user has cancelled.
+            if stop.is_some_and(worker::StopSignal::requested) {
+                return report;
+            }
+            with_fallback(job, report, |fallback| {
+                convert_isolated_job_with_stop(
+                    program,
+                    fallback,
+                    options,
+                    limits,
+                    stop,
+                    on_progress,
+                )
+            })
+        },
+    )
 }
 
 /// Makes the folder `job`'s design goes in; a failure report when it cannot be made.
@@ -2438,6 +2650,74 @@ mod tests {
     }
 
     #[test]
+    fn files_by_name_keep_their_same_stem_step_as_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "hole-1.SLDPRT",
+            "hole-1.STEP",
+            "main.SLDASM",
+            "main.STP",
+            "lone.SLDPRT",
+        ] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        let inputs = [
+            dir.path().join("hole-1.SLDPRT"),
+            dir.path().join("main.SLDASM"),
+            dir.path().join("lone.SLDPRT"),
+        ];
+        let planned = plan(&inputs, &dir.path().join("out"));
+        assert_eq!(planned.jobs.len(), 3, "{:?}", planned.problems);
+        let fallback = |name: &str| {
+            planned
+                .jobs
+                .iter()
+                .find(|job| job.input.file_name().unwrap() == name)
+                .unwrap()
+                .fallback
+                .clone()
+        };
+        assert_eq!(
+            fallback("hole-1.SLDPRT"),
+            Some(dir.path().join("hole-1.STEP"))
+        );
+        assert_eq!(fallback("main.SLDASM"), Some(dir.path().join("main.STP")));
+        assert_eq!(fallback("lone.SLDPRT"), None);
+        assert!(
+            summary(&planned.jobs).contains("2 STEP files"),
+            "{}",
+            summary(&planned.jobs)
+        );
+    }
+
+    #[test]
+    fn a_step_passed_with_its_native_is_not_converted_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("hole-1.SLDPRT"), b"x").unwrap();
+        std::fs::write(dir.path().join("hole-1.STEP"), b"x").unwrap();
+        let inputs = [
+            dir.path().join("hole-1.STEP"),
+            dir.path().join("hole-1.SLDPRT"),
+        ];
+        let planned = plan(&inputs, &dir.path().join("out"));
+        assert_eq!(planned.jobs.len(), 1);
+        assert!(planned.jobs[0].fallback.is_some());
+        let alone = plan(&inputs[..1], &dir.path().join("out"));
+        assert_eq!(alone.jobs.len(), 1);
+        assert!(alone.jobs[0].fallback.is_none());
+    }
+
+    #[test]
+    fn folder_finds_uppercase_step_beside_native() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("hole-1.SLDPRT"), b"x").unwrap();
+        std::fs::write(dir.path().join("hole-1.STEP"), b"x").unwrap();
+        let planned = plan(&[dir.path().to_path_buf()], &dir.path().join("out"));
+        assert_eq!(planned.jobs.len(), 1);
+        assert!(planned.jobs[0].fallback.is_some());
+    }
+
+    #[test]
     fn project_prefers_native_and_preserves_step_for_failure() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("cube.SLDPRT"), b"native").unwrap();
@@ -2476,6 +2756,19 @@ mod tests {
         assert_eq!(
             default_output(&input),
             dir.path().join("project (SolidCraft 2)")
+        );
+    }
+
+    #[test]
+    fn a_circuit_json_names_its_output_for_the_board() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            default_output(&dir.path().join("amp.circuit.json")),
+            dir.path().join("amp (SolidCraft)")
+        );
+        assert_eq!(
+            default_output(&dir.path().join("amp.circuit.txt")),
+            dir.path().join("amp.circuit (SolidCraft)")
         );
     }
 
@@ -2692,5 +2985,45 @@ mod tests {
                 ]
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod hierarchy_progress_tests {
+    use super::*;
+    #[test]
+    fn planned_roots_aggregate_monotonically_across_workers() {
+        let p = BatchProgress::new(2);
+        let events = Mutex::new(Vec::new());
+        let sink = |event| events.lock().unwrap().push(event);
+        let mut event = dutchman_core::ProgressEvent {
+            stage: dutchman_core::Stage::Map,
+            elapsed_ms: 1,
+            designs_read: 1,
+            designs_total: Some(1),
+            job: Some(Box::new(dutchman_core::WorkProgress {
+                done: 1,
+                total: 3,
+                work_done: 10,
+                work_total: 12,
+            })),
+            assembly: None,
+            heartbeat: false,
+            running: None,
+        };
+        p.event(0, event.clone(), false, &sink);
+        p.event(1, event.clone(), false, &sink);
+        event.job.as_mut().unwrap().work_done = 1;
+        p.event(0, event, false, &sink);
+        p.finish(1, &sink);
+        p.finish(0, &sink);
+        let events = events.into_inner().unwrap();
+        let jobs: Vec<_> = events.iter().filter_map(|e| e.job.as_ref()).collect();
+        assert!(jobs
+            .windows(2)
+            .all(|pair| pair[0].work_done <= pair[1].work_done));
+        let last = jobs.last().unwrap();
+        assert_eq!(last.done, 2);
+        assert_eq!(last.work_done, last.work_total);
     }
 }

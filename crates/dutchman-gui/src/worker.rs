@@ -54,6 +54,11 @@ pub enum Message {
     Progress(Event),
     /// The run is over: every job finished, or it was stopped.
     Done,
+    /// What a look at the designs with link records under `folder` found.
+    SyncScanned {
+        folder: PathBuf,
+        entries: Vec<dutchman::sync::Entry>,
+    },
 }
 
 /// The size of the file at `input`, read here so the window never waits on a slow disk.
@@ -148,8 +153,11 @@ impl Run {
         program: Option<PathBuf>,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
+        let mut options = options.clone();
+        options
+            .telemetry_entry
+            .get_or_insert(dutchman::telemetry::EntryPoint::App);
         let writer = options.writer();
-        let options = options.clone();
         let flag = Arc::clone(&stop);
         std::thread::spawn(move || {
             let send = |message: Message| {
@@ -232,8 +240,11 @@ impl Run {
         // `job.replace` and `job.output` were settled by the window: the file this session wrote
         // at that name is replaced only while it is unchanged, else the job has a free name.
         let stop = Arc::new(AtomicBool::new(false));
+        let mut options = options.clone();
+        options
+            .telemetry_entry
+            .get_or_insert(dutchman::telemetry::EntryPoint::App);
         let writer = options.writer();
-        let options = options.clone();
         let flag = Arc::clone(&stop);
         let input = job.input.clone();
         let output = job.output.clone();
@@ -269,10 +280,94 @@ impl Run {
         Run { stop }
     }
 
+    /// Converts the designs of `entries` again, one after another, with the options their link
+    /// records hold (`dutchman sync`'s update). Each is a job of the run, so the results show a
+    /// card for it; one that fails keeps its previous design.
+    pub fn update_changed(
+        entries: Vec<dutchman::sync::Entry>,
+        options: &ConvertOptions,
+        messages: Sender<Message>,
+        ctx: egui::Context,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let context = dutchman::sync::Context {
+            program: converter_program(),
+            limits: dutchman::worker::Limits {
+                timeout: std::time::Duration::from_secs(u64::MAX / 4),
+                max_memory: None,
+                design: Some(dutchman::worker::DEFAULT_DESIGN_LIMIT),
+            },
+            no_verify: options.no_verify,
+            solidcraft: options.solidcraft.clone(),
+        };
+        std::thread::spawn(move || {
+            let send = |message: Message| {
+                let _ = messages.send(message);
+                ctx.request_repaint();
+            };
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let jobs = entries
+                    .iter()
+                    .map(|entry| Job {
+                        requested: None,
+                        project_files: None,
+                        fallback: None,
+                        input: entry.source.clone(),
+                        output: entry.output.clone(),
+                        replace: true,
+                        search: dutchman::PartSearch::default(),
+                    })
+                    .collect();
+                send(Message::Planned {
+                    problems: Vec::new(),
+                    jobs,
+                });
+                for (index, entry) in entries.iter().enumerate() {
+                    if flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    send(Message::Progress(Event::Started(index)));
+                    let result = dutchman::sync::update(entry, &context, Some(&flag), &|event| {
+                        send(Message::Progress(Event::Progress(index, event)));
+                    });
+                    let report = match result {
+                        Ok(report) => report,
+                        Err((_, Some(report)))
+                            if report.get("ok").and_then(Value::as_bool) == Some(false) =>
+                        {
+                            report
+                        }
+                        Err((message, _)) => dutchman::json::failure(
+                            dutchman::json::CONVERT,
+                            dutchman::json::input(&entry.source),
+                            &message,
+                        ),
+                    };
+                    save_report(&entry.output, &report, &send);
+                    send(sized(&entry.source));
+                    send(Message::Progress(Event::Finished(index, report)));
+                }
+            }));
+            send(Message::Done);
+        });
+        Run { stop }
+    }
+
     /// Starts no further file and terminates the isolated converters and their children.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
+}
+
+/// Looks at the designs with link records under `folder` without blocking a frame: reading a
+/// large source to compare it can take a while.
+pub fn scan_sync(folder: PathBuf, messages: Sender<Message>, ctx: egui::Context) {
+    std::thread::spawn(move || {
+        let entries = dutchman::sync::scan(&folder);
+        let _ = messages.send(Message::SyncScanned { folder, entries });
+        ctx.request_repaint();
+    });
 }
 
 /// Plans folders and estimates their files without blocking a frame.
@@ -325,21 +420,8 @@ pub fn pick(kind: Pick, messages: Sender<Message>, ctx: egui::Context) {
             match kind {
                 Pick::Files => dialog
                     .set_title("Add designs")
-                    .add_filter(
-                        "CAD designs",
-                        &[
-                            "f3d", "f3z", "ipt", "iam", "sldprt", "sldasm", "FCStd", "fcstd",
-                            "CATPart", "catpart", "prt", "pvz", "3dm", "sat", "sab", "smt", "smb",
-                            "step", "stp", "igs", "iges", "zip", "idw", "slddrw", "f2d", "dft",
-                            "dwg", "dxf",
-                        ],
-                    )
-                    .add_filter(
-                        "Drawings",
-                        &[
-                            "idw", "slddrw", "f2d", "dft", "dwg", "dxf", "FCStd", "fcstd",
-                        ],
-                    )
+                    .add_filter("CAD designs", &crate::file_filters::cad_designs())
+                    .add_filter("Drawings", &crate::file_filters::drawings())
                     .add_filter("Fusion tool libraries", &["tools", "json"])
                     .pick_files()
                     .await
@@ -351,6 +433,12 @@ pub fn pick(kind: Pick, messages: Sender<Message>, ctx: egui::Context) {
                     .unwrap_or_default(),
                 Pick::Output => dialog
                     .set_title("Choose the output folder")
+                    .pick_folder()
+                    .await
+                    .into_iter()
+                    .collect(),
+                Pick::Models(_) => dialog
+                    .set_title(crate::i18n::board_text("Choose a 3D models folder"))
                     .pick_folder()
                     .await
                     .into_iter()
@@ -383,7 +471,13 @@ pub fn pick(kind: Pick, messages: Sender<Message>, ctx: egui::Context) {
                     .collect(),
                 Pick::SearchFile(_) => dialog
                     .set_title("Find a missing part file")
-                    .add_filter("Inventor parts and assemblies", &["ipt", "iam"])
+                    .add_filter(
+                        "Inventor parts and assemblies",
+                        &crate::file_filters::extensions([
+                            dutchman_core::Format::InventorPart,
+                            dutchman_core::Format::InventorAssembly,
+                        ]),
+                    )
                     .pick_file()
                     .await
                     .into_iter()
@@ -408,6 +502,7 @@ pub enum Pick {
     Output,
     /// The project folder an assembly's part files are searched in.
     Project,
+    Models(Option<usize>),
     /// The `solidcraft-cli` that checks histories.
     SolidCraftCli,
     /// A folder to search for the part files the result row at this index is missing.
@@ -505,12 +600,21 @@ mod tests {
     fn share_links_read_bounded_synthetic_shortcuts_without_network() {
         let folder = tempfile::tempdir().unwrap();
         for (name, contents) in [
-            ("share.url", "[InternetShortcut]\nURL=https://a360.co/synthetic\n"),
-            ("share.webloc", "<?xml version=\"1.0\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist><dict><key>URL</key><string>https://a360.co/synthetic</string></dict></plist>"),
+            (
+                "share.url",
+                "[InternetShortcut]\nURL=https://a360.co/synthetic\n",
+            ),
+            (
+                "share.webloc",
+                "<?xml version=\"1.0\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist><dict><key>URL</key><string>https://a360.co/synthetic</string></dict></plist>",
+            ),
         ] {
             let path = folder.path().join(name);
             std::fs::write(&path, contents).unwrap();
-            assert_eq!(share_link(path.to_str().unwrap()).unwrap(), "https://a360.co/synthetic");
+            assert_eq!(
+                share_link(path.to_str().unwrap()).unwrap(),
+                "https://a360.co/synthetic"
+            );
         }
         let path = folder.path().join("large.url");
         std::fs::write(&path, "x".repeat(8193)).unwrap();
@@ -786,7 +890,12 @@ mod tests {
         assert_eq!(reports.len(), 1);
         let report = reports.first().unwrap();
         assert_eq!(report.pointer("/ok"), Some(&serde_json::json!(false)));
-        assert_eq!(report.pointer("/error/message").and_then(Value::as_str), Some("Dutchman doesn't convert IGES yet: open it in SolidCraft directly (File > Import)."));
+        assert_eq!(
+            report.pointer("/error/message").and_then(Value::as_str),
+            Some(
+                "Dutchman doesn't convert IGES yet: open it in SolidCraft directly (File > Import)."
+            )
+        );
         assert!(dutchman::json::fixtures_pitch(&reports).is_none());
         assert!(!outputs.join("design.solidcraft").exists());
         let saved: Value =

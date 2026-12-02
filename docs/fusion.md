@@ -5,12 +5,16 @@ cadmpeg's most complete native reader. This page says what Dutchman makes of wha
 gives and which upstream gaps remain. Improvements land in cadmpeg and reach Dutchman when the
 pin is bumped.
 
-State at the cadmpeg commit pinned in `Cargo.toml` (`12ade170`, after cadmpeg 0.6.12).
+State at the cadmpeg commit pinned in `Cargo.toml` (`eeccf299ef`, `dutchman-pin-2026-11-29b`):
+tagged Fusion-history fork stack.
 More thread and hole forms, healed Delete Face operations, shell wall selections, loft
 sections and rails, circular pipes, and pattern placements decode for history mapping.
 More extrude profiles and face ends, fillet edge selections, body moves, and component
 placements resolve. Mapping still depends on the resolved operands each feature needs.
 Sketch names follow their timeline sketch features.
+Extrudes ending on a historical whole cylindrical face require SolidCraft 0.51.2
+or newer and a unique replay match of the carrier, area, and boundary. Curved
+starts remain not supported yet.
 Independent F3Z member decodes state their own document root, so minimum-reproduction
 checks validate each member as a complete document.
 
@@ -72,42 +76,51 @@ their names only after that check passes; intermediate body centers cannot
 confirm them. An output ID alone is not proof. Without proof, selecting the
 tool stops editable history with "it selects a body that an earlier feature
 has not named". Older targets keep the previous mapping.
+An output missing from current geometry can bind to its exact producer's unique
+historical body. A component with no current bodies retains its last proved
+historical output, including its own bodies when it also holds child components.
+Ambiguous history states are left unresolved.
+
 A mirror of one body names its single new output for later combines.
 A generated selection can resolve through its earlier producer when that
 producer has one declared result body and one named output. Ambiguous generated
 results, historical selections and native body references remain blockers.
 Targets before 0.44 keep the previous output.
 
-## Install the Fusion exporter
+## Set up Export from Fusion with CAD Lifeboat
 
 Export from Fusion in the desktop app asks an add-in, the Fusion exporter, to export designs
-from inside your Fusion. The add-in is [Lifeboat's Fusion exporter](https://github.com/cad-lifeboat/fusion-bulk-export).
-It runs only in Fusion, so the entry appears on Windows and macOS.
+from inside your Fusion. The [CAD Lifeboat](https://github.com/cad-lifeboat/lifeboat) app sets
+that add-in up in Fusion and keeps it current, so Dutchman does not install the exporter
+itself. The exporter runs only in Fusion, so the entry appears on Windows and macOS.
 
 1. Open **Export from Fusion**. Dutchman looks for the running add-in every few seconds. It
    reads the small file the add-in keeps in `.cad-export/agents` in your home folder, and
    counts the add-in as running while that file was updated in the last minute. A stale file with
    Fusion's process still alive shows "Fusion is busy" and keeps waiting (Fusion can take
    minutes over one large design); a stale file with the process gone means Fusion closed.
-2. If it is not found, choose **Install the Fusion exporter**. Dutchman downloads one pinned
-   release (Fusion Bulk Export 0.4.1, which records each design's up axis in the export
-   manifest), checks its SHA-256 before writing anything, and puts it in Fusion's Add-Ins folder
-   (macOS: `~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/AddIns`; Windows:
-   `%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns`). An older `FusionBulkExport` folder is
-   never deleted: it is renamed to `FusionBulkExport.previous-<version>` (the two newest of those
-   are kept) and put back if the install fails. The same version is left alone unless you choose
-   **Repair**. A `FusionBulkExport` folder the installer did not make, such as a development
-   copy, is not touched; Dutchman says so and offers to install the release and keep your folder
-   beside it. It never installs while the exporter is exporting, and never puts an older version
-   over a newer one.
-3. Switch it on once in Fusion. No program can do this for you: press Shift+S (Utilities,
-   Add-Ins, Scripts and Add-Ins), find FusionBulkExport, tick **Run on Startup**, then switch
-   **Run** on. Dutchman keeps waiting and updates when the add-in starts. Fusion keeps the
-   setting when the folder is replaced by a newer version, which takes effect when Fusion next
+2. If the add-in is not found and CAD Lifeboat is not installed, the window says that CAD
+   Lifeboat sets up the Fusion add-in and offers **Install CAD Lifeboat**. Dutchman downloads
+   the installer for your computer from CAD Lifeboat's latest release, checks it against the
+   release's `SHA256SUMS` before running anything, runs it (on macOS it opens the disk image;
+   drag CAD Lifeboat to Applications), and then opens CAD Lifeboat. If the download or the
+   check fails, the window says so and links to CAD Lifeboat's download page.
+3. If CAD Lifeboat is installed, the window offers **Open CAD Lifeboat**. Its Fusion section
+   installs or updates the add-in and shows the one step you do yourself.
+   The "Waiting for the Fusion add-in" spinner appears only after **Install CAD Lifeboat** or
+   **Open CAD Lifeboat** has started the app (or its installer); before that the window shows
+   only the status and the button.
+4. Switch the add-in on once in Fusion. No program can do this for you: press Shift+S
+   (Utilities, Add-Ins, Scripts and Add-Ins), find FusionBulkExport, tick **Run on Startup**,
+   then switch **Run** on. Dutchman keeps waiting and carries on by itself when the add-in
    starts.
 
-When the exporter's project has published a newer release than the one Dutchman installs, the
-window says so and links to it; Dutchman never installs that one by itself.
+An exporter you installed by hand (a `FusionBulkExport` folder in Fusion's Add-Ins folder) keeps
+working: Dutchman uses whichever exporter announces itself, whatever installed it. If that
+folder holds an exporter that is not switched on, the window shows its version and the
+switch-on steps instead of offering CAD Lifeboat. Dutchman does not download, replace or
+update the exporter, and Settings > Updates shows no exporter row; CAD Lifeboat's own row there
+covers the app.
 
 ## Public Fusion shares
 
@@ -141,11 +154,9 @@ running (open Fusion with the exporter switched on). Choose **Export from Fusion
 4. When it ends, the export folder is converted like a folder you dropped on the window, and
    the results appear as usual.
 
-If the window cannot find the exporter, it says so and offers **Install the Fusion exporter**,
-which downloads the release Dutchman was tested with, checks it and puts it in Fusion's
-Add-Ins folder; then it shows the one step you do yourself in Fusion (switch the add-in on).
-If the download is not available, the window says so in plain words and points to the
-exporter's project page; you can try again later. The window keeps waiting, and carries on
+If the window cannot find the exporter, it says so and offers **Install CAD Lifeboat** (or
+**Open CAD Lifeboat** when it is installed); see [Set up Export from Fusion with CAD
+Lifeboat](#set-up-export-from-fusion-with-cad-lifeboat). The window keeps waiting, and carries on
 with the list of your designs by itself as soon as the exporter is running. While Fusion is busy with a large
 design it says so and waits.
 
@@ -255,9 +266,10 @@ Fusion's own STEP export leaves hidden bodies out, so a STEP you export from Fus
 | A mesh body whose container cadmpeg cannot decode. | Leaves it out and reports it as an undecoded mesh body. |
 | Parameters, planar sketches with typed and native constraints. | Mapped, including point-on-curve coincidences, point-to-line distances, resolved finite-endpoint distances, and parallel-line spacing. Dimensions keep their parameter expressions, so user parameters drive the editable geometry. Native constraints without neutral operands are reported as not carried. |
 | Spatial (3D) sketches. | Mapped as SolidCraft 3D sketches at their solved positions (lines, arcs, circles, splines, points). On targets 0.44 and newer, neutral point joins, point distances, line lengths (including repeated lengths), principal-axis directions and line-to-line and line-to-arc endpoint tangencies carry across; dimensions keep their parameters. Meeting endpoints alone do not create relations. Sweep paths and rails follow their selected curves. Other constraints and links to model edges are reported as not carried. |
-| Cosmetic thread annotations with diameter, pitch, extent, and a resolved cylindrical face. | Writes a cosmetic ISO metric thread, including a blind length or the whole face. The designation supplies the nominal size (a Unified numbered size such as 2-56 UNC or #10-32 UNF is read by its gauge diameter, 0.060 + 0.013 x N inches); secondary diameter and pitch may agree at their stated decimal precision. An absent designation is derived exactly from diameter and pitch. Contradictions name both sizes; UNC/UNF cosmetic Thread output (written only on a SolidCraft release with Unified thread support, none yet), modeled threads, and unresolved faces remain reported losses. A thread whose stored face is slightly smaller than the nominal-size sketch circle that made it (the thread class's diameter, such as Ø9.85 for M10) is rebuilt as an offset-face feature that sets the cylinder to the stored size, then the cosmetic thread: a SolidCraft cosmetic thread cannot change the size itself. Unspecified construction keeps the annotation with a Degraded note. Historical face IDs without input surface geometry remain reported losses. |
+| A sketch whose plane or 3D curves cadmpeg does not state (a sketch on a non-planar face can read this way). | Left out with the Degraded loss `history/sketch-unresolved`; it no longer stops the history. A later extrude, sweep or other feature that names the sketch's planar or 3D curves directly still maps with them, and on SolidCraft 0.44 and newer a 3D sketch it names is written just before it. When reference sketches are kept, 3D sketches nothing uses are kept as reference geometry on 0.44 and newer. Older targets keep the original geometry for a feature that needs a 3D sketch, with its reason. |
+| Cosmetic thread annotations with diameter, pitch, extent, and a resolved cylindrical face. | Writes a cosmetic ISO metric thread, including a blind length or the whole face. The designation supplies the nominal size (a Unified numbered size such as 2-56 UNC or #10-32 UNF is read by its gauge diameter, 0.060 + 0.013 x N inches); secondary diameter and pitch may agree at their stated decimal precision. An absent designation is derived exactly from diameter and pitch. Contradictions name both sizes; UNC/UNF cosmetic Thread output (written only on a SolidCraft release with Unified thread support, none yet), modeled threads, and unresolved faces remain reported losses. A thread whose stored face is slightly smaller than the nominal-size sketch circle or revolved profile line that made it (the thread class's diameter, such as Ø9.85 for M10) is rebuilt as an offset-face feature that sets the cylinder to the stored size, then the cosmetic thread: a SolidCraft cosmetic thread cannot change the size itself. Unspecified construction keeps the annotation with a Degraded note. Historical face IDs without input surface geometry remain reported losses. |
 | Body Mirror and Remove steps. | A Mirror of bodies maps when its bodies are named by earlier features, are a body the final model leaves out that cadmpeg names by the extrude that made it, or are the only body in the Mirror's own input; it joins its copy to the body when Fusion did. A Remove of such bodies maps as a SolidCraft Remove on SolidCraft 0.40 and newer. |
-| Typed extrudes, revolves, fillets, chamfers and more, with selections often native. | Extrudes, revolves, lofts, sweeps, spheres, tori, coils and whole cylinders map, and whole cones on SolidCraft 0.24.1 and newer (see ARCHITECTURE.md for the cases); boxes map when their frame lies along the model axes; simple, counterbore and countersink holes drilled at a sketch's points map, on a face of the extrusion or box made just before them; constant-radius fillets and equal-setback chamfers map from proven feature input edge geometry, including on full circles such as a boss's top edge or a hole's rim, and unequal chamfers on straight edges and full circles with the face their distance runs along proven on the source's final body, matched on SolidCraft's own replay of the history before them; selections on several bodies become one independent blend per body, with one mapped source outcome (a fillet with a tangency weight of exactly 1 maps as a circular fillet, with an Info note; any other weight is refused); other blends and holes placed on unresolved faces wait on input geometry (see guide.md). |
+| Typed extrudes, revolves, fillets, chamfers and more, with selections often native. | Extrudes, revolves, lofts, sweeps, spheres, tori, coils and whole cylinders map, and whole cones on SolidCraft 0.24.1 and newer (see ARCHITECTURE.md for the cases); boxes map when their frame lies along the model axes; simple, counterbore and countersink holes drilled at a sketch's points map, on a face of the extrusion or box made just before them; constant-radius fillets and equal-setback chamfers map from proven feature input edge geometry, including on full circles such as a boss's top edge or a hole's rim, and unequal chamfers on straight edges and full circles with the face their distance runs along proven on the source's final body, matched on SolidCraft's own replay of the history before them; an edge that a later group of the same size repeats (for example through a selected face) is blended once; groups of the same size whose edges run on smoothly into each other (an edge, then a round's arc beside it) become one blend, since SolidCraft's first blend would otherwise take the next group's edges along; selections on several bodies become one independent blend per body, with one mapped source outcome (a fillet with a tangency weight of exactly 1 maps as a circular fillet, with an Info note; any other weight is refused; a chord-length fillet maps as SolidCraft's chord fillet, with the same width between its contact lines); other blends and holes placed on unresolved faces wait on input geometry (see guide.md). |
 
 Fusion stores consumed Combine tools (with keep-tools off) and bodies removed by the
 timeline alongside its live bodies. For `.f3d`, designs inside `.f3z`, and component parts,
@@ -269,6 +281,14 @@ reported as a history blocker.
 User-hidden bodies that still belong to a component are kept, with an Info note. Hidden
 occurrences remain hidden; the current writer shows a part with both shown and hidden bodies
 whole, so its hidden members can appear visible in SolidCraft.
+
+Extrudes starting or ending at resolved planar faces bounded by circles or mixed
+lines and arcs map on SolidCraft 0.52 or newer. Resolved analytic curved end faces
+also map; curved starts, unresolved trims and planar faces with holes retain named
+blockers. A recovered circular starting face reports `history/extent-face-inferred`;
+review that inferred face in SolidCraft. Replay still compares the result with the
+source checkpoint. Older targets preserve the original geometry with a named
+version reason.
 
 Through-all holes omit the drill-point angle because no bottom forms, for every entry form and
 every target down to SolidCraft 0.18.2. This preserves the geometry without a loss note. Blind
@@ -325,7 +345,10 @@ ends are not supported yet: SolidCraft can reinterpret a point on an existing fa
 different end, and CADIR supplies no input face geometry to prove which face exists then.
 Final-body faces cannot establish that timeline state. Tilted plane ends and native,
 generated, or historical vertex selections are not supported yet. Symmetric To Object ends
-and non-blind ends against the sketch normal on two-sided extrudes remain unsupported.
+remain unsupported. A two-sided extrude whose end against the sketch normal reaches a face or
+plane, with a blind other side, runs against the normal to that end with the blind side as its
+second distance. SolidCraft gives only one side a non-blind end, so a two-sided extrude with
+two such ends, or one running through all against the normal, remains unsupported.
 
 Planar historical face selections also search intervals between trim-loop crossings when
 corner-triangle picks all land in holes. Each new point must lie in the material region,
@@ -509,7 +532,10 @@ regions SolidCraft finds in the written sketch (`sketch.inspect`) have no proven
 Their area centroids may lie outside their own regions; an annulus and its inner disc can share
 one. Dutchman refuses this fallback rather than omit a candidate and claim a unique match.
 Source-loop candidates retain their explicit boundaries, and deduplication uses those loop
-identities. At most 24 candidates and one 120 s budget per feature, covering region discovery,
+identities. When the loops bound one region and a native pick is read as that region, the extrude
+gets its own copy of the sketch with the curves crossing the loops made construction, so
+SolidCraft finds that one region, while the shared sketch keeps them for other features.
+At most 24 candidates and one 120 s budget per feature, covering region discovery,
 including `sketch.inspect`, mapping, source, replay and surface evaluations; late results are
 refused.
 Each candidate is mapped normally and replayed in
@@ -808,7 +834,8 @@ The pinned decoder does not expose neutral fixed, parallel, perpendicular, colli
 or equal spatial-line constraints, or spatial radius/angle dimensions. Those native
 relations remain reported losses. One sketch carries at most 400,000 wire constraints;
 additional relations are reported and their solved geometry is retained. An unresolved sketch binding cannot be replaced
-by guessed geometry. A nonplanar historical face boundary remains a separate face
+by guessed geometry; the sketch is left out (`history/sketch-unresolved`) and later features use
+only the curves they name. A nonplanar historical face boundary remains a separate face
 selection blocker. Targets before 0.44 keep their existing output and refusals.
 
 ## A .f3d whose inserted designs are missing
@@ -824,7 +851,10 @@ design (subject `inserted design <name>`) and one summary (subject `linked compo
 > Fusion Archive (.f3z) from Fusion's File > Export.
 
 The summary is also the `completeness.left_out` reason, the status line of the command line and the
-app, and the plugin's `missing_parts` reason. The design is never marked verified. Convert the
+app, the batch line, and the plugin's `missing_parts` reason; the JSON report counts the missing
+components in `missing_linked_components`. A design whose own bodies make no assembly, with every
+component inserted or linked, is still marked incomplete with the same sentence, on the card, in the
+report and in the batch summary. The design is never marked verified. Convert the
 export folder (or its zip) as below, or in Fusion use File > Export > Fusion Archive (`.f3z`), which
 carries the inserted designs inside it.
 
@@ -958,3 +988,15 @@ The release gate rejects these positions even when the written design matches th
 imported source. Exceptions must name each part and document the reason and tracking
 issue in the gate matrix's `unplaced_allowances` map; unmatched legacy loss
 explanations also need an explicit allowance key. There are no default exceptions.
+
+SolidCraft 0.52 and newer can retain symmetric and two-sided extrude drafts.
+Symmetric distance is the total thickness. Two-sided extrudes keep each side's
+draft angle, including an undrafted side and travel against the sketch normal.
+Older targets keep the original geometry with the named draft refusal.
+Drafted extents with both ends on the same side of the sketch, and inner wires
+specified to taper like the outer wire, remain unsupported.
+
+When decoded Fusion CADIR contains CAM setups, operations or tools, conversion reports
+`f3d/cam-not-converted`: CAM setups, toolpaths and the design's tool library were not
+converted. The loss detail includes decoded record counts for each kind; these are
+record counts, not proof of complete toolpath decoding. No new JSON fields are added.

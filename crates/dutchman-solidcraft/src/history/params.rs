@@ -187,6 +187,10 @@ fn rounded_display_number(parameter: &DesignParameter, expr: &str, unit: &str) -
         (ParameterValue::Length(length), "ft") => length.get() / 304.8,
         (ParameterValue::Angle(angle), "deg") => angle.get().to_degrees(),
         (ParameterValue::Angle(angle), "rad") => angle.get(),
+        // A bare number in a unitless parameter is its value; a source that caches a
+        // different value (an internal variable mid-update) leaves the stale expression.
+        (ParameterValue::Real(real), _) => real.get(),
+        (ParameterValue::Integer(integer), _) => *integer as f64,
         _ => return None,
     };
     ((number - expected).abs() > 1e-9 * expected.abs().max(1.0)).then(|| literal(value))?
@@ -1219,7 +1223,7 @@ mod map_tests {
             ),
         ]);
         let model = with(cube(), features, parameters);
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         let cells: Vec<_> = model
             .ir
             .model
@@ -1234,7 +1238,7 @@ mod map_tests {
             "column_widths": [], "row_heights": [], "merged_ranges": [],
         }]);
         dutchman_core::Model {
-            ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+            ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
             ..model
         }
     }

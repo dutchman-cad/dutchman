@@ -15,12 +15,13 @@ pub enum Format {
     CreoPart,
     NxPart,
     CreoView,
+    AlibrePart,
     Rhino,
     Acis,
     Step,
     OnshapeBundle,
     Iges,
-    /// A circuit board file, read by the optional electronics module.
+    /// A circuit board file, read by the included electronics module.
     ModuleBoard,
     /// A shared part suffix whose contents do not identify Creo or NX.
     UnclassifiedPart,
@@ -36,11 +37,17 @@ pub enum Format {
     DxfDrawing,
     /// A Solid Edge drawing (.dft).
     SolidEdgeDrawing,
+    /// A Solid Edge part (.par).
+    SolidEdgePart,
+    /// A Solid Edge sheet-metal part (.psm).
+    SolidEdgeSheetMetal,
+    /// A Solid Edge assembly (.asm).
+    SolidEdgeAssembly,
 }
 
 impl Format {
     /// Every recognised format.
-    pub const ALL: [Format; 24] = [
+    pub const ALL: [Format; 28] = [
         Self::FusionArchive,
         Self::FusionMultiDocument,
         Self::InventorPart,
@@ -52,6 +59,7 @@ impl Format {
         Self::CreoPart,
         Self::NxPart,
         Self::CreoView,
+        Self::AlibrePart,
         Self::Rhino,
         Self::Acis,
         Self::Step,
@@ -65,6 +73,9 @@ impl Format {
         Self::DwgDrawing,
         Self::DxfDrawing,
         Self::SolidEdgeDrawing,
+        Self::SolidEdgePart,
+        Self::SolidEdgeSheetMetal,
+        Self::SolidEdgeAssembly,
     ];
 
     fn metadata(self) -> (&'static str, &'static str, &'static str, &'static str) {
@@ -105,6 +116,12 @@ impl Format {
             Self::CreoPart => ("creo_part", "prt", "Creo part (.prt, .prt.N)", "Creo"),
             Self::NxPart => ("nx_part", "prt", "NX part (.prt)", "NX"),
             Self::CreoView => ("creo_view", "pvz", "Creo View (.pvz)", "Creo View"),
+            Self::AlibrePart => (
+                "alibre_part",
+                "AD_PRT",
+                "Alibre Design part (.AD_PRT, .AD_SMP)",
+                "Alibre Design",
+            ),
             Self::Rhino => ("rhino", "3dm", "Rhino (.3dm)", "Rhino"),
             Self::Acis => ("acis", "sat", "ACIS (.sat, .sab, .smt, .smb)", "ACIS"),
             Self::Step => ("step", "step", "STEP (.step, .stp)", "STEP"),
@@ -118,7 +135,7 @@ impl Format {
             Self::ModuleBoard => (
                 "module_board",
                 "PcbDoc",
-                "Circuit board (.PcbDoc)",
+                "Circuit board (.PcbDoc, .PrjPcb, .kicad_pcb, .circuit.json, .tsx)",
                 "Circuit board",
             ),
             Self::UnclassifiedPart => (
@@ -153,6 +170,24 @@ impl Format {
                 "Solid Edge drawing (.dft)",
                 "Solid Edge",
             ),
+            Self::SolidEdgePart => (
+                "solid_edge_part",
+                "par",
+                "Solid Edge part (.par)",
+                "Solid Edge",
+            ),
+            Self::SolidEdgeSheetMetal => (
+                "solid_edge_sheet_metal",
+                "psm",
+                "Solid Edge sheet-metal part (.psm)",
+                "Solid Edge",
+            ),
+            Self::SolidEdgeAssembly => (
+                "solid_edge_assembly",
+                "asm",
+                "Solid Edge assembly (.asm)",
+                "Solid Edge",
+            ),
         }
     }
 
@@ -178,6 +213,7 @@ impl Format {
             Self::CreoPart => &["prt", "prt.N"],
             Self::NxPart | Self::UnclassifiedPart => &["prt"],
             Self::CreoView => &["pvz"],
+            Self::AlibrePart => &["AD_PRT", "AD_SMP"],
             Self::Rhino => &["3dm"],
             Self::Acis => &["sat", "sab", "smt", "smb"],
             Self::Step => &["step", "stp"],
@@ -191,6 +227,9 @@ impl Format {
             Self::DwgDrawing => &["dwg"],
             Self::DxfDrawing => &["dxf"],
             Self::SolidEdgeDrawing => &["dft"],
+            Self::SolidEdgePart => &["par"],
+            Self::SolidEdgeSheetMetal => &["psm"],
+            Self::SolidEdgeAssembly => &["asm"],
         }
     }
     /// Human-readable format name.
@@ -215,10 +254,14 @@ impl Format {
             | Self::DxfDrawing
             | Self::SolidEdgeDrawing => None,
             Self::FreeCadDocument => Some("fcstd"),
+            Self::SolidEdgePart | Self::SolidEdgeSheetMetal | Self::SolidEdgeAssembly => {
+                Some("solidedge")
+            }
             Self::CatiaPart => Some("catia"),
             Self::CreoPart => Some("creo"),
             Self::NxPart => Some("nx"),
             Self::CreoView => Some("pvz"),
+            Self::AlibrePart => Some("alibre"),
             Self::Rhino => Some("rhino"),
             Self::Acis => Some("sat"),
             Self::Step => Some("step"),
@@ -318,6 +361,9 @@ impl Format {
     /// The input suffix, keeping the part suffix on numbered saves.
     pub fn source_extension(path: &Path) -> Option<String> {
         let ext = path.extension()?.to_str()?;
+        if let Some(compound) = crate::module::compound_suffix(path) {
+            return Some(compound);
+        }
         if Self::part_revision(path).is_some() {
             return Some(format!("prt.{ext}"));
         }
@@ -366,8 +412,17 @@ impl Format {
     /// Identifies extensions, using cadmpeg content detection for the shared `.prt` suffix.
     pub fn from_path(path: &Path) -> Option<Self> {
         let ext = path.extension()?.to_str()?;
+        // A compound suffix such as `.circuit.json` is matched at the end of the file name.
+        if crate::module::reads_file(path) && !Self::is_known_extension(ext) {
+            return Some(Self::ModuleBoard);
+        }
         if ext.eq_ignore_ascii_case("prt") || Self::part_revision(path).is_some() {
             return Some(crate::decode::detect_part(path).unwrap_or(Self::UnclassifiedPart));
+        }
+        // SolidCraft's plugin manifest cannot register a hyphen, so an Onshape bundle can also be
+        // named `.onshapebundle`; the bytes are the same.
+        if ext.eq_ignore_ascii_case("onshapebundle") {
+            return Some(Self::OnshapeBundle);
         }
         Self::ALL
             .into_iter()
@@ -376,13 +431,28 @@ impl Format {
                     .iter()
                     .any(|suffix| ext.eq_ignore_ascii_case(suffix))
             })
-            .or_else(|| crate::module::reads_extension(ext).then_some(Self::ModuleBoard))
+            .or_else(|| crate::module::reads_file(path).then_some(Self::ModuleBoard))
+    }
+
+    fn is_known_extension(ext: &str) -> bool {
+        Self::ALL
+            .into_iter()
+            .filter(|f| *f != Self::ModuleBoard)
+            .any(|f| f.extensions().iter().any(|e| ext.eq_ignore_ascii_case(e)))
     }
 }
 
 #[cfg(test)]
 mod drawing_words_tests {
     use super::Format;
+
+    #[test]
+    fn board_display_name_lists_altium_and_kicad_files() {
+        assert_eq!(
+            Format::ModuleBoard.name(),
+            "Circuit board (.PcbDoc, .PrjPcb, .kicad_pcb, .circuit.json, .tsx)"
+        );
+    }
 
     #[test]
     fn every_drawing_format_says_one_thing_about_what_it_reads() {

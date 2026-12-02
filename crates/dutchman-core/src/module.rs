@@ -71,6 +71,9 @@ pub struct Info {
     pub interface: u64,
     /// Every extension the module reads, lowercase, without the dot.
     pub extensions: Vec<String>,
+    /// Advertised suffix spelling, for case-sensitive file dialogs.
+    pub advertised_extensions: Vec<String>,
+    pub read_options: Option<Value>,
 }
 
 /// The message for a board file when the module is not installed.
@@ -91,7 +94,7 @@ pub fn find() -> Option<PathBuf> {
 
 /// Prefer usable copies; equal versions keep the bundled copy.
 /// If none works, retain the first candidate so reading reports why it cannot run.
-fn select(candidates: Vec<PathBuf>, report: &mut Report) -> Option<PathBuf> {
+pub(crate) fn select(candidates: Vec<PathBuf>, report: &mut Report) -> Option<PathBuf> {
     let fallback = candidates.first().cloned();
     let mut selected: Option<(PathBuf, semver::Version)> = None;
     for path in candidates {
@@ -131,13 +134,30 @@ pub fn installed() -> bool {
 /// A module program as it was when asked: path, modification time and size.
 type Stamp = (PathBuf, Option<std::time::SystemTime>, u64);
 type Cache = Mutex<HashMap<Stamp, Info>>;
+static INFO_CACHE: OnceLock<Cache> = OnceLock::new();
+
+/// Latest already-discovered installed electronics release, without starting a module.
+/// Only the release string leaves the discovery cache.
+pub fn cached_version() -> Option<String> {
+    let cache = INFO_CACHE.get()?.lock().ok()?;
+    cache
+        .iter()
+        .filter(|((path, modified, size), info)| {
+            info.interface == INTERFACE
+                && std::fs::metadata(path)
+                    .ok()
+                    .is_some_and(|m| m.len() == *size && m.modified().ok() == *modified)
+        })
+        .filter_map(|(_, info)| semver::Version::parse(&info.version).ok())
+        .max()
+        .map(|v| v.to_string())
+}
 
 /// Asks a module what it reads. Answers are remembered per program file as it is now (path,
 /// modification time and size), so an upgraded module is asked again. A failure is never
 /// remembered: the next call tries again.
 pub fn info(program: &Path, limits: &Limits) -> Result<Info, Error> {
-    static CACHE: OnceLock<Cache> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
+    let cache = INFO_CACHE.get_or_init(Default::default);
     let stamp = std::fs::metadata(program)
         .ok()
         .map(|meta| (program.to_path_buf(), meta.modified().ok(), meta.len()));
@@ -187,26 +207,32 @@ fn ask_info(program: &Path, limits: &Limits) -> Result<Info, String> {
         .unwrap_or("unknown")
         .to_owned();
     let interface = value.get("interface").and_then(Value::as_u64).unwrap_or(0);
-    let extensions = value
+    let advertised_extensions: Vec<String> = value
         .get("extensions")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .map(|ext| ext.trim_start_matches('.').to_ascii_lowercase())
+        .map(|ext| ext.trim_start_matches('.').to_owned())
         .filter(|ext| !ext.is_empty())
+        .collect();
+    let extensions = advertised_extensions
+        .iter()
+        .map(|ext| ext.to_ascii_lowercase())
         .collect();
     Ok(Info {
         name,
         version,
         interface,
         extensions,
+        advertised_extensions,
+        read_options: value.get("read_options").cloned(),
     })
 }
 
 /// Extensions of circuit board files, used only when the installed module cannot be run, so such
 /// a file gets the module's own error and not "unknown format".
-const BOARD_LIKE_EXTENSIONS: &[&str] = &["PcbDoc", "kicad_pcb", "brd", "SchDoc"];
+const BOARD_LIKE_EXTENSIONS: &[&str] = &["PcbDoc", "kicad_pcb", "brd", "SchDoc", "tsx"];
 
 /// Whether the installed electronics module reads files with this extension. When the module is
 /// installed but cannot be run, a board-like extension still counts, and `read` then says why
@@ -221,6 +247,234 @@ pub fn reads_extension(ext: &str) -> bool {
         Err(_) => BOARD_LIKE_EXTENSIONS
             .iter()
             .any(|e| e.eq_ignore_ascii_case(ext)),
+    }
+}
+
+/// The compound suffixes recognised by file name when the module is absent, so a tscircuit
+/// export gets "install the electronics module" and not "unknown format".
+const FALLBACK_COMPOUND_SUFFIXES: &[&str] = &["circuit.json"];
+
+/// How long the `detect` question may take while only listing or classifying files. A missing
+/// module, a slow one or a failure all mean the file is not a board.
+const LISTING_DETECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The longest the module may take to read a tscircuit project: its own build limit is 300
+/// seconds, so Dutchman never stops it sooner than this.
+pub const TSCIRCUIT_READ_TIMEOUT: Duration = Duration::from_secs(330);
+
+/// What `detect --json` says about a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Detection {
+    Yes,
+    MaybeByName,
+    No,
+}
+
+/// Whether the file name ends with `suffix`, compared without regard to case. A compound suffix
+/// (`circuit.json`) also matches a file named exactly that, as `tsci build` writes it.
+fn name_ends_with(name: &str, suffix: &str) -> bool {
+    let (name, suffix) = (name.to_ascii_lowercase(), suffix.to_ascii_lowercase());
+    let suffix = suffix.trim_start_matches('.');
+    if suffix.is_empty() {
+        return false;
+    }
+    name.ends_with(&format!(".{suffix}")) || (suffix.contains('.') && name == suffix)
+}
+
+/// The longest of `suffixes` that `path`'s file name ends with.
+pub fn name_suffix<'a>(
+    path: &Path,
+    suffixes: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let name = path.file_name()?.to_str()?;
+    suffixes
+        .into_iter()
+        .filter(|suffix| name_ends_with(name, suffix))
+        .max_by_key(|suffix| suffix.len())
+}
+
+/// The compound suffix (such as `circuit.json`) the installed module reads that `path` ends with.
+/// Used for display and for naming outputs.
+pub fn compound_suffix(path: &Path) -> Option<String> {
+    let program = find()?;
+    let info = info(&program, &Limits::default()).ok()?;
+    name_suffix(
+        path,
+        info.extensions
+            .iter()
+            .map(String::as_str)
+            .filter(|e| e.contains('.')),
+    )
+    .map(str::to_owned)
+}
+
+type DetectCache = Mutex<HashMap<(PathBuf, Option<std::time::SystemTime>, u64), bool>>;
+static JSON_BOARDS: OnceLock<DetectCache> = OnceLock::new();
+
+fn detection(program: &Path, input: &Path, limits: &Limits) -> Option<Detection> {
+    let run = run(
+        program,
+        &["detect".as_ref(), input.as_os_str(), "--json".as_ref()],
+        limits.query_timeout,
+    )
+    .ok()?;
+    if run.timed_out || !run.status.is_some_and(|status| status.success()) {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(&run.stdout).ok()?;
+    match value.get("detection").and_then(Value::as_str)? {
+        "yes" => Some(Detection::Yes),
+        "maybe_by_name" => Some(Detection::MaybeByName),
+        "no" => Some(Detection::No),
+        _ => None,
+    }
+}
+
+/// Whether the module says a plain `.json` file is a board it reads: only `yes` counts. The
+/// answer is remembered per file as it is now, so a folder scan asks once.
+fn json_is_board(program: &Path, info: &Info, path: &Path) -> bool {
+    let is_json = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+    // A module that lists no `.json` format has nothing to say about plain JSON files.
+    if !is_json || !info.extensions.iter().any(|e| e.ends_with(".json")) {
+        return false;
+    }
+    let stamp = std::fs::metadata(path)
+        .ok()
+        .map(|meta| (path.to_path_buf(), meta.modified().ok(), meta.len()));
+    let cache = JSON_BOARDS.get_or_init(Default::default);
+    if let Some(stamp) = &stamp {
+        if let Some(found) = cache.lock().ok().and_then(|c| c.get(stamp).copied()) {
+            return found;
+        }
+    }
+    let limits = Limits {
+        query_timeout: LISTING_DETECT_TIMEOUT,
+        ..Limits::default()
+    };
+    let answer = detection(program, path, &limits);
+    let yes = answer == Some(Detection::Yes);
+    // A failure is not remembered: the next call asks again.
+    if let (Some(stamp), Some(_), Ok(mut cache)) = (stamp, answer, cache.lock()) {
+        if cache.len() >= 4096 {
+            cache.clear();
+        }
+        cache.insert(stamp, yes);
+    }
+    yes
+}
+
+fn json_is_board_name(path: &Path, info: &Info) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        && info.extensions.iter().any(|e| e.ends_with(".json"))
+}
+
+/// Whether the electronics module reads this file: its name ends with an extension the module
+/// advertises (compound ones such as `circuit.json` included), or it is a plain `.json` file the
+/// module's `detect` says is a board. Without the module, only a tscircuit export is recognised
+/// by name, so it gets the "install the module" message.
+pub fn reads_file(path: &Path) -> bool {
+    let Some(program) = find() else {
+        return name_suffix(path, FALLBACK_COMPOUND_SUFFIXES.iter().copied()).is_some();
+    };
+    match info(&program, &Limits::default()) {
+        Ok(info) => {
+            name_suffix(path, info.extensions.iter().map(String::as_str)).is_some()
+                || json_is_board(&program, &info, path)
+        }
+        Err(_) => name_suffix(
+            path,
+            BOARD_LIKE_EXTENSIONS
+                .iter()
+                .chain(FALLBACK_COMPOUND_SUFFIXES)
+                .copied(),
+        )
+        .is_some(),
+    }
+}
+
+/// Read a known option's advertised values; older modules accept the original options.
+fn read_option_accepts(options: Option<&Value>, name: &str, value: &str) -> bool {
+    match options {
+        None => matches!(
+            (name, value),
+            ("bodies", "standard" | "file")
+                | ("copper", "outer" | "all")
+                | ("accept_overlay", "laminate")
+        ),
+        Some(options) => options
+            .get(name)
+            .and_then(|v| v.get("values"))
+            .and_then(Value::as_array)
+            .is_some_and(|values| values.iter().any(|v| v.as_str() == Some(value))),
+    }
+}
+
+/// Solder mask shape requested from the electronics module.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BoardMask {
+    /// Follow the copper surface.
+    #[default]
+    Conformal,
+    /// Use a flat sheet.
+    Flat,
+}
+impl BoardMask {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Conformal => "conformal",
+            Self::Flat => "flat",
+        }
+    }
+}
+impl std::fmt::Display for BoardMask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+impl std::str::FromStr for BoardMask {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "conformal" => Ok(Self::Conformal),
+            "flat" => Ok(Self::Flat),
+            _ => Err("board mask must be conformal or flat".to_owned()),
+        }
+    }
+}
+
+/// Which component bodies the electronics module should use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BoardBodies {
+    /// Use Dutchman's realistic standard packages.
+    Standard,
+    /// Keep the board models and fill only missing models with stand-ins.
+    #[default]
+    File,
+}
+impl BoardBodies {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::File => "file",
+        }
+    }
+}
+impl std::fmt::Display for BoardBodies {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+impl std::str::FromStr for BoardBodies {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "standard" => Ok(Self::Standard),
+            "file" => Ok(Self::File),
+            _ => Err("board bodies must be standard or file".to_owned()),
+        }
     }
 }
 
@@ -262,13 +516,18 @@ impl std::str::FromStr for CopperLayers {
 }
 
 /// Reads `input` with the installed electronics module.
-pub fn read(input: &Path, copper: CopperLayers, report: &mut Report) -> Result<Model, Error> {
+pub fn read(
+    input: &Path,
+    copper: CopperLayers,
+    bodies: BoardBodies,
+    report: &mut Report,
+) -> Result<Model, Error> {
     let program = select(dutchman_launcher::module_candidates(ELECTRONICS), report).ok_or(
         Error::NotSupportedYet {
             format: Format::ModuleBoard,
         },
     )?;
-    read_with(&program, input, copper, &Limits::default(), report)
+    read_with(&program, input, copper, bodies, &Limits::default(), report)
 }
 
 /// Reads `input` with the module `program`: checks its interface and that it reads this file,
@@ -277,9 +536,54 @@ pub fn read_with(
     program: &Path,
     input: &Path,
     copper: CopperLayers,
+    bodies: BoardBodies,
     limits: &Limits,
     report: &mut Report,
 ) -> Result<Model, Error> {
+    read_board_with(
+        program,
+        input,
+        copper,
+        bodies,
+        BoardMask::default(),
+        None,
+        limits,
+        report,
+    )
+}
+
+/// Read a board using advertised mask and variant options.
+#[allow(clippy::too_many_arguments)]
+pub fn read_board_with(
+    program: &Path,
+    input: &Path,
+    copper: CopperLayers,
+    bodies: BoardBodies,
+    mask: BoardMask,
+    variant: Option<&str>,
+    limits: &Limits,
+    report: &mut Report,
+) -> Result<Model, Error> {
+    read_board_models_with(
+        program, input, copper, bodies, mask, variant, None, limits, report,
+    )
+}
+
+/// Read a board with a user-selected models folder.
+#[allow(clippy::too_many_arguments)]
+pub fn read_board_models_with(
+    program: &Path,
+    input: &Path,
+    copper: CopperLayers,
+    bodies: BoardBodies,
+    mask: BoardMask,
+    variant: Option<&str>,
+    models_dir: Option<&Path>,
+    limits: &Limits,
+    report: &mut Report,
+) -> Result<Model, Error> {
+    let env_models = std::env::var_os("DUTCHMAN_MODELS_DIR").map(std::path::PathBuf::from);
+    let models_dir = models_dir.or(env_models.as_deref());
     let info = info(program, limits).map_err(|err| match err {
         Error::Module(reason) => Error::Module(format!(
             "the electronics module is installed but could not be run: {reason}"
@@ -293,15 +597,16 @@ pub fn read_with(
             info.version, info.interface
         )));
     }
-    let extension = input
-        .extension()
-        .and_then(OsStr::to_str)
-        .unwrap_or_default();
-    if !info
-        .extensions
-        .iter()
-        .any(|e| e.eq_ignore_ascii_case(extension))
-    {
+    let by_name = name_suffix(input, info.extensions.iter().map(String::as_str)).is_some();
+    let detected = detection(program, input, limits);
+    // A plain `.json` is read only when the module itself says it is a board.
+    let plain_json =
+        !by_name && detected == Some(Detection::Yes) && json_is_board_name(input, &info);
+    if !by_name && !plain_json {
+        let extension = input
+            .extension()
+            .and_then(OsStr::to_str)
+            .unwrap_or_default();
         return Err(Error::Module(format!(
             "the installed electronics module {} does not read .{extension} files; it reads {}",
             info.version,
@@ -312,13 +617,22 @@ pub fn read_with(
                 .join(", ")
         )));
     }
-    if let Some(false) = detects(program, input, limits) {
+    if detected == Some(Detection::No) {
         return Err(Error::Module(format!(
             "the electronics module {} says {} is not a circuit board it reads, so Dutchman does not treat it as one (the module decides this from the file's contents and its name)",
             info.version,
             input.display()
         )));
     }
+    // A tscircuit project may be built by `tsci` first, which the module allows 300 seconds.
+    let tscircuit = input
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("tsx") || ext.eq_ignore_ascii_case("json"));
+    let read_timeout = if tscircuit {
+        limits.timeout.max(TSCIRCUIT_READ_TIMEOUT)
+    } else {
+        limits.timeout
+    };
     let scratch = tempfile::Builder::new()
         .prefix("dutchman-module-")
         .tempdir()
@@ -327,9 +641,38 @@ pub fn read_with(
             source,
         })?;
     let out = scratch.path();
+    let supports =
+        |option: &str, value: &str| read_option_accepts(info.read_options.as_ref(), option, value);
+    let supports_bodies = supports("bodies", bodies.name());
+    let supports_mask = supports("mask", mask.name());
+    let mut supports_variant = info
+        .read_options
+        .as_ref()
+        .is_some_and(|v| v.get("variant").is_some() || v.get("variants").is_some());
+
+    if let Some(name) = variant.filter(|_| !supports_variant) {
+        let mut base_report = Report::default();
+        let _ = read_board_models_with(
+            program,
+            input,
+            copper,
+            bodies,
+            mask,
+            None,
+            models_dir,
+            limits,
+            &mut base_report,
+        )?;
+        supports_variant = base_report.board_variants.iter().any(|v| v == name);
+    }
     // `--copper all` (when asked for) first, then one `--accept-overlay <kind>` for each kind
     // the module only sends when told. An older module rejects an option it does not know.
-    let read_args = |copper_all: bool, accept: bool| -> Vec<&OsStr> {
+    let read_args = |copper_all: bool,
+                     accept: bool,
+                     body: bool,
+                     mask_arg: bool,
+                     variant_arg: bool|
+     -> Vec<&OsStr> {
         let mut args: Vec<&OsStr> = vec![
             "read".as_ref(),
             input.as_os_str(),
@@ -337,6 +680,20 @@ pub fn read_with(
             out.as_os_str(),
             "--json".as_ref(),
         ];
+        if let Some(folder) = models_dir {
+            args.extend([OsStr::new("--models"), folder.as_os_str()]);
+        }
+        if mask_arg && supports_mask {
+            args.extend([OsStr::new("--mask"), OsStr::new(mask.name())]);
+        }
+        if variant_arg && supports_variant {
+            if let Some(name) = variant {
+                args.extend([OsStr::new("--variant"), OsStr::new(name)]);
+            }
+        }
+        if body {
+            args.extend([OsStr::new("--bodies"), OsStr::new(bodies.name())]);
+        }
         if copper_all {
             args.push(OsStr::new("--copper"));
             args.push(OsStr::new("all"));
@@ -349,11 +706,27 @@ pub fn read_with(
         }
         args
     };
-    let want_copper = copper == CopperLayers::All;
-    let mut run = run(program, &read_args(want_copper, true), limits.timeout)
-        .map_err(|err| Error::Module(cannot_start(program, &err)))?;
+    let want_copper = copper == CopperLayers::All && supports("copper", "all");
+    let mut run = run(
+        program,
+        &read_args(
+            want_copper,
+            supports("accept_overlay", "laminate"),
+            supports_bodies,
+            true,
+            true,
+        ),
+        read_timeout,
+    )
+    .map_err(|err| Error::Module(cannot_start(program, &err)))?;
     // Which options an older module turned down: the one extra read leaves out only those.
-    let (mut copper_unsupported, mut accept_unsupported) = (false, false);
+    let (mut copper_unsupported, mut accept_unsupported) = (
+        copper == CopperLayers::All && !want_copper,
+        !supports("accept_overlay", "laminate"),
+    );
+    let mut bodies_unsupported = !supports_bodies;
+    let mut mask_used = true;
+    let mut variant_used = true;
     if !run.timed_out && !run.status.is_some_and(|s| s.success()) {
         let said = format!("{}{}", lossy(&run.stderr), lossy(&run.stdout)).to_ascii_lowercase();
         let rejected = said.contains("unexpected argument")
@@ -362,20 +735,54 @@ pub fn read_with(
             || said.contains("unknown argument");
         let names_copper = said.contains("--copper");
         let names_accept = said.contains("--accept-overlay");
-        if rejected || names_copper || names_accept {
+        let names_bodies = said.contains("--bodies");
+        let names_extra = said.contains("--mask") || said.contains("--variant");
+        if rejected
+            || names_copper
+            || names_accept
+            || names_bodies
+            || said.contains("--mask")
+            || said.contains("--variant")
+        {
+            let unnamed =
+                rejected && !names_copper && !names_accept && !names_bodies && !names_extra;
+            mask_used = !said.contains("--mask") && !unnamed;
+            variant_used = !said.contains("--variant") && !unnamed;
+            bodies_unsupported = !supports_bodies
+                || names_bodies
+                || (rejected && !names_copper && !names_accept && !names_extra);
             // `--copper` came before `--accept-overlay` in modules, so one that does not know
             // `--copper` does not know `--accept-overlay` either. An error that names only
             // `--accept-overlay` keeps `--copper`; one that names neither leaves both out.
-            accept_unsupported = true;
-            copper_unsupported = want_copper && (names_copper || !names_accept);
+            accept_unsupported = !names_bodies && !names_extra;
+            copper_unsupported =
+                want_copper && (names_copper || (!names_accept && !names_bodies && !names_extra));
             run = self::run(
                 program,
-                &read_args(want_copper && !copper_unsupported, false),
-                limits.timeout,
+                &read_args(
+                    want_copper && !copper_unsupported,
+                    !accept_unsupported && supports("accept_overlay", "laminate"),
+                    !bodies_unsupported,
+                    mask_used,
+                    variant_used,
+                ),
+                read_timeout,
             )
             .map_err(|err| Error::Module(cannot_start(program, &err)))?;
         }
     }
+    report.board_mask = (mask_used && supports_mask).then(|| mask.name().to_owned());
+    report.board_variant = variant
+        .filter(|_| variant_used && supports_variant)
+        .map(str::to_owned);
+    if variant.is_some() && report.board_variant.is_none() {
+        return Err(Error::Module("The electronics module does not support this variant selection yet; update it and try again.".to_owned()));
+    }
+    report.board_bodies = if bodies_unsupported {
+        None
+    } else {
+        Some(bodies.name().to_owned())
+    };
     let stderr = lossy(&run.stderr);
     let fail = |report: &mut Report, message: String| {
         if !stderr.trim().is_empty() {
@@ -393,7 +800,7 @@ pub fn read_with(
             report,
             format!(
                 "the electronics module did not finish reading this file within {} seconds and was stopped",
-                limits.timeout.as_secs()
+                read_timeout.as_secs()
             ),
         );
     }
@@ -452,6 +859,29 @@ pub fn read_with(
             )
         }
     };
+    if let Ok(manifest) = serde_json::from_slice::<Value>(&bytes) {
+        report.board_summary = Some(board_summary(&manifest));
+        let (inputs, incomplete) = source_inputs(&manifest);
+        report.board_source_inputs = inputs;
+        report.board_source_inputs_incomplete = incomplete;
+        if supports_variant || manifest.get("variants").is_some() {
+            report.board_variants = board_variants(&manifest);
+            if let Some(said) = &said {
+                for name in board_variants(said) {
+                    if report.board_variants.len() < 1024 && !report.board_variants.contains(&name)
+                    {
+                        report.board_variants.push(name);
+                    }
+                }
+            }
+        }
+    }
+    if report.board_mask.is_none() && (supports_mask || mask == BoardMask::Flat) {
+        report.push_at(Stage::Decode, Severity::Degraded, "electronics module", "The electronics module does not support the selected solder mask mode yet; its default was used. Update the module to choose a solder mask mode.".to_owned());
+    }
+    if bodies_unsupported {
+        report.push_at(Stage::Decode, Severity::Degraded, "electronics module", "The electronics module does not support the selected part bodies mode; its own default was used. Install a newer electronics module to choose part bodies.".to_owned());
+    }
     if accept_unsupported {
         report.push_at(
             Stage::Decode,
@@ -475,26 +905,6 @@ pub fn read_with(
         );
     }
     read_package(out, &bytes, report)
-}
-
-/// `Some(true)` when the module says it reads the file, `Some(false)` when it says it does not,
-/// `None` when it gave no usable answer (`read` then says what is wrong).
-fn detects(program: &Path, input: &Path, limits: &Limits) -> Option<bool> {
-    let run = run(
-        program,
-        &["detect".as_ref(), input.as_os_str(), "--json".as_ref()],
-        limits.query_timeout,
-    )
-    .ok()?;
-    if run.timed_out || !run.status.is_some_and(|status| status.success()) {
-        return None;
-    }
-    let value: Value = serde_json::from_slice(&run.stdout).ok()?;
-    match value.get("detection").and_then(Value::as_str)? {
-        "no" => Some(false),
-        "yes" | "maybe_by_name" => Some(true),
-        _ => None,
-    }
 }
 
 /// Fails when the folder holds more than `limit` bytes or too many files.
@@ -625,7 +1035,118 @@ fn clip(text: &str) -> String {
     format!("{kept}...")
 }
 
-#[cfg(all(test, unix))]
+/// Plain description of the contents listed by the electronics module.
+fn board_summary(manifest: &Value) -> String {
+    let mut items = vec!["Board".to_owned()];
+    let overlays = manifest.get("overlays").and_then(Value::as_array);
+    for (kind, label) in [
+        ("copper", "copper"),
+        ("mask", "solder mask"),
+        ("silkscreen", "silkscreen"),
+        ("laminate", "laminate"),
+    ] {
+        if overlays.is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row.get("kind").and_then(Value::as_str) == Some(kind))
+        }) {
+            items.push(label.to_owned());
+        }
+    }
+    if let Some(parts) = manifest.get("parts").and_then(Value::as_array) {
+        // The manifest includes the board substrate itself.
+        let count = parts.len().saturating_sub(1);
+        items.push(format!(
+            "{count} {}",
+            if count == 1 { "part" } else { "parts" }
+        ));
+    }
+    let last = items.pop().unwrap_or_default();
+    if items.is_empty() {
+        format!("{last}.")
+    } else {
+        format!("{} and {last}.", items.join(", "))
+    }
+}
+
+/// The most `source_inputs` entries kept from one manifest.
+pub const MAX_SOURCE_INPUTS: usize = 2_000;
+
+/// The files a manifest's `source_inputs` names: project-relative paths with `/` separators and
+/// the SHA-256 of each. The flag is set when entries were left out: more than
+/// [`MAX_SOURCE_INPUTS`], or an entry without a usable relative path or 64-digit hash. A manifest
+/// with no `source_inputs` gives none and is not incomplete.
+pub fn source_inputs(manifest: &Value) -> (Vec<crate::BoardInput>, bool) {
+    let Some(items) = manifest.get("source_inputs").and_then(Value::as_array) else {
+        return (Vec::new(), false);
+    };
+    let mut incomplete = items.len() > MAX_SOURCE_INPUTS;
+    let mut inputs = Vec::new();
+    for item in items.iter().take(MAX_SOURCE_INPUTS) {
+        let path = item.get("path").and_then(Value::as_str).unwrap_or_default();
+        let digest = item
+            .get("sha256")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let usable = !path.is_empty()
+            && !path.contains(['\\', '\0'])
+            && !path.starts_with('/')
+            && !path.contains(':')
+            && digest.len() == 64
+            && digest.bytes().all(|b| b.is_ascii_hexdigit());
+        if usable {
+            inputs.push(crate::BoardInput {
+                path: path.to_owned(),
+                sha256: digest.to_ascii_lowercase(),
+            });
+        } else {
+            incomplete = true;
+        }
+    }
+    (inputs, incomplete)
+}
+
+/// Available board variants advertised by a module manifest or Info notes.
+pub fn board_variants(value: &Value) -> Vec<String> {
+    let mut names = Vec::new();
+    if let Some(items) = value.get("variants").and_then(Value::as_array) {
+        for item in items.iter().take(1024) {
+            if let Some(name) = item
+                .as_str()
+                .or_else(|| item.get("name").and_then(Value::as_str))
+            {
+                if names.len() < 1024 && !names.iter().any(|n| n == name) {
+                    names.push(name.to_owned());
+                }
+            }
+        }
+    }
+    if let Some(notes) = value.get("notes").and_then(Value::as_array) {
+        for note in notes.iter().take(1024) {
+            let message = note
+                .as_str()
+                .or_else(|| note.get("message").and_then(Value::as_str))
+                .unwrap_or_default();
+            if let Some(rest) = message.strip_prefix("Available variants: ") {
+                for name in rest
+                    .split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                {
+                    if names.len() < 1024 && !names.iter().any(|n| n == name) {
+                        names.push(name.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    names
+}
+
+#[cfg(test)]
+#[cfg(unix)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
@@ -680,9 +1201,224 @@ cat "$out/manifest.json""#
             &program,
             &board(dir.path()),
             CopperLayers::Outer,
+            BoardBodies::Standard,
             limits,
             &mut Report::default(),
         )
+    }
+
+    #[test]
+    fn model_sources_chosen_folder_is_forwarded() {
+        let _scripts = scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("args");
+        let program = fake(
+            dir.path(),
+            1,
+            &format!("echo \"$*\" > '{}'\n{}", log.display(), ok_read()),
+        );
+        let folder = dir.path().join("My models");
+        let _ = read_board_models_with(
+            &program,
+            &board(dir.path()),
+            CopperLayers::Outer,
+            BoardBodies::Standard,
+            BoardMask::Conformal,
+            None,
+            Some(&folder),
+            &Limits::default(),
+            &mut Report::default(),
+        );
+        let args = std::fs::read_to_string(log).unwrap();
+        assert!(args.contains(&format!("--models {}", folder.display())));
+    }
+
+    #[test]
+    fn board_contents_summary() {
+        assert_eq!(
+            super::board_summary(
+                &serde_json::json!({"parts":[{},{},{}],"overlays":[{"kind":"copper"},{"kind":"mask"}]})
+            ),
+            "Board, copper, solder mask and 2 parts."
+        );
+        assert_eq!(super::board_summary(&serde_json::json!({})), "Board.");
+    }
+
+    #[test]
+    fn advertised_mask_is_forwarded_and_rejected_mask_retries() {
+        let _scripts = scripts();
+        for (advertise, reject) in [(false, false), (true, false), (true, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("args");
+            let check = if reject {
+                "case \" $* \" in *' --mask '*) echo 'unknown option --mask' >&2; exit 2;; esac"
+            } else {
+                ""
+            };
+            let body = format!("echo \"$*\" >> '{}'\n{check}\n{}", log.display(), ok_read());
+            let program = fake(dir.path(), 1, &body);
+            let script = std::fs::read_to_string(&program).unwrap().replace(
+                "\"interface\":1",
+                "\"read_options\":{\"mask\":{\"values\":[\"conformal\",\"flat\"]},\"bodies\":{\"values\":[\"standard\"]}},\"interface\":1");
+            if advertise {
+                std::fs::write(&program, script).unwrap();
+            }
+            let mut report = Report::default();
+            let _ = read_board_with(
+                &program,
+                &board(dir.path()),
+                CopperLayers::Outer,
+                BoardBodies::Standard,
+                BoardMask::Flat,
+                None,
+                &Limits::default(),
+                &mut report,
+            );
+            let args = std::fs::read_to_string(log).unwrap();
+            assert_eq!(args.contains("--mask flat"), advertise, "{args}");
+            assert_eq!(args.lines().count(), if reject { 2 } else { 1 });
+            assert_eq!(
+                report.board_mask.as_deref(),
+                if advertise && !reject {
+                    Some("flat")
+                } else {
+                    None
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn manifest_variants_enable_named_read() {
+        let _scripts = scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("args");
+        let source = dir.path().join("source.step");
+        std::fs::write(&source, crate::package::box_step("Board", [7.0, 5.0, 1.0])).unwrap();
+        let package_read = ok_read().replace(
+            "echo step > \"$out/b.step\"",
+            &format!("cp '{}' \"$out/b.step\"", source.display()),
+        );
+        let body = format!(
+            "echo \"$*\" >> '{}'\n{}",
+            log.display(),
+            package_read.replace(
+                "\"name\":\"Tiny\"",
+                "\"name\":\"Tiny\",\"variants\":[\"A\",\"B\"]"
+            )
+        );
+        let program = fake(dir.path(), 1, &body);
+        let mut report = Report::default();
+        let _ = read_board_with(
+            &program,
+            &board(dir.path()),
+            CopperLayers::Outer,
+            BoardBodies::Standard,
+            BoardMask::Conformal,
+            Some("B"),
+            &Limits::default(),
+            &mut report,
+        )
+        .unwrap();
+        let args = std::fs::read_to_string(log).unwrap();
+        assert_eq!(args.lines().count(), 2, "{args}");
+        assert!(
+            args.lines().last().unwrap().contains("--variant B"),
+            "{args}"
+        );
+        assert_eq!(report.board_variant.as_deref(), Some("B"));
+        assert_eq!(report.board_variants, vec!["A", "B"]);
+    }
+
+    #[test]
+    fn manifest_source_inputs_are_kept_bounded_and_checked() {
+        let hash = "a".repeat(64);
+        let (inputs, incomplete) = source_inputs(&serde_json::json!({"source_inputs": [
+            {"path": "entry.tsx", "sha256": hash, "role": "entry"},
+            {"path": "../shared/x.ts", "sha256": hash.to_uppercase(), "outside_project": true},
+            {"path": "/etc/passwd", "sha256": hash},
+            {"path": "c:/x", "sha256": hash},
+            {"path": "short.ts", "sha256": "abc"},
+        ]}));
+        assert_eq!(
+            inputs.iter().map(|i| i.path.as_str()).collect::<Vec<_>>(),
+            ["entry.tsx", "../shared/x.ts"]
+        );
+        assert_eq!(inputs[1].sha256, hash);
+        assert!(incomplete);
+        assert_eq!(source_inputs(&serde_json::json!({})), (Vec::new(), false));
+        let many: Vec<_> = (0..MAX_SOURCE_INPUTS + 5)
+            .map(|i| serde_json::json!({"path": format!("f{i}.ts"), "sha256": hash}))
+            .collect();
+        let (inputs, incomplete) = source_inputs(&serde_json::json!({"source_inputs": many}));
+        assert_eq!(inputs.len(), MAX_SOURCE_INPUTS);
+        assert!(incomplete);
+    }
+
+    #[test]
+    fn info_preserves_optional_read_options() {
+        let _scripts = scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake(dir.path(), 1, "exit 0");
+        assert!(info(&program, &Limits::default())
+            .unwrap()
+            .read_options
+            .is_none());
+        let script = std::fs::read_to_string(&program).unwrap();
+        let published = r#"{"bodies": {"values": ["standard","file"], "default": "standard"}, "copper": {"values": ["outer","all"], "default": "outer"}, "mask": {"values": ["conformal","flat"], "default": "conformal"}, "accept_overlay": {"values": ["laminate"]}}"#;
+        let script = script.replace(
+            "\"interface\":1",
+            &format!("\"read_options\":{published},\"interface\":1"),
+        );
+        std::fs::write(&program, script).unwrap();
+        let parsed = info(&program, &Limits::default()).unwrap();
+        assert!(read_option_accepts(
+            parsed.read_options.as_ref(),
+            "bodies",
+            "standard"
+        ));
+        assert_eq!(
+            parsed.read_options,
+            Some(serde_json::from_str(published).unwrap())
+        );
+        assert!(read_option_accepts(
+            parsed.read_options.as_ref(),
+            "copper",
+            "all"
+        ));
+        assert!(read_option_accepts(
+            parsed.read_options.as_ref(),
+            "accept_overlay",
+            "laminate"
+        ));
+    }
+
+    #[test]
+    fn advertised_read_options_and_legacy_defaults() {
+        assert!(read_option_accepts(None, "bodies", "standard"));
+        assert!(read_option_accepts(None, "bodies", "file"));
+        let options = serde_json::json!({"bodies":{"values":["file"],"default":"file"},"mask":{"values":["flat"]}});
+        assert!(read_option_accepts(Some(&options), "bodies", "file"));
+        assert!(!read_option_accepts(Some(&options), "bodies", "standard"));
+        assert!(!read_option_accepts(Some(&options), "copper", "all"));
+    }
+
+    #[test]
+    fn file_bodies_are_explicit_and_reported() {
+        let _scripts = scripts();
+        let (report, calls) = read_bodies(&copper_echo(), CopperLayers::Outer, BoardBodies::File);
+        assert!(calls[0].contains("--bodies file"));
+        assert_eq!(report.board_bodies.as_deref(), Some("file"));
+    }
+
+    #[test]
+    fn rejected_bodies_keeps_other_options() {
+        let _scripts = scripts();
+        let (report, calls) = read_copper(&rejecting("--bodies"), CopperLayers::All);
+        assert!(calls[0].contains("--bodies standard"));
+        assert!(!calls[2].contains("--bodies"));
+        assert!(calls[2].contains("--copper all"));
+        assert!(report.board_bodies.is_none());
     }
 
     #[test]
@@ -745,6 +1481,10 @@ cat "$out/manifest.json""#
     /// Reads with the module `read` script and returns the report and each command line the
     /// module was run with. The package itself is not what these tests are about.
     fn read_copper(read: &str, copper: CopperLayers) -> (Report, Vec<String>) {
+        read_bodies(read, copper, BoardBodies::Standard)
+    }
+
+    fn read_bodies(read: &str, copper: CopperLayers, bodies: BoardBodies) -> (Report, Vec<String>) {
         let dir = tempfile::tempdir().unwrap();
         let program = fake(dir.path(), 1, read);
         let mut report = Report::default();
@@ -752,6 +1492,7 @@ cat "$out/manifest.json""#
             &program,
             &board(dir.path()),
             copper,
+            bodies,
             &Limits::default(),
             &mut report,
         )
@@ -796,7 +1537,7 @@ cat "$out/manifest.json""#
         let (report, all) = read_copper(&copper_echo(), CopperLayers::All);
         assert_eq!(all.len(), 1, "{all:?}");
         assert!(
-            all[0].ends_with("--json --copper all --accept-overlay laminate"),
+            all[0].ends_with("--json --bodies standard --copper all --accept-overlay laminate"),
             "{all:?}"
         );
         assert!(note(&report, "does not support").is_none());
@@ -844,6 +1585,7 @@ cat "$out/manifest.json""#
             &program,
             &board(dir.path()),
             CopperLayers::Outer,
+            BoardBodies::Standard,
             &Limits::default(),
             &mut Report::default(),
         )
@@ -878,7 +1620,10 @@ cat "$out/manifest.json""#
         write("#!/bin/sh\nexit 4\n");
         assert!(info(&program, &limits).is_err());
         write("#!/bin/sh\necho '{\"version\":\"1.0.0\",\"interface\":1,\"extensions\":[\"PcbDoc\"]}'\n");
-        assert_eq!(info(&program, &limits).unwrap().version, "1.0.0");
+        let advertised = info(&program, &limits).unwrap();
+        assert_eq!(advertised.version, "1.0.0");
+        assert_eq!(advertised.extensions, ["pcbdoc"]);
+        assert_eq!(advertised.advertised_extensions, ["PcbDoc"]);
         // Same size, a new modification time and new answer.
         let later = std::time::SystemTime::now() + Duration::from_secs(5);
         write("#!/bin/sh\necho '{\"version\":\"2.0.0\",\"interface\":1,\"extensions\":[\"PcbDoc\"]}'\n");
@@ -889,6 +1634,9 @@ cat "$out/manifest.json""#
             .set_modified(later)
             .unwrap();
         assert_eq!(info(&program, &limits).unwrap().version, "2.0.0");
+        // Cached metadata remains available without executing the installed program.
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(cached_version().is_some());
     }
 
     #[test]
@@ -902,6 +1650,7 @@ cat "$out/manifest.json""#
             &program,
             &board(dir.path()),
             CopperLayers::Outer,
+            BoardBodies::Standard,
             &Limits::default(),
             &mut Report::default(),
         )
@@ -927,6 +1676,7 @@ cat "$out/manifest.json""#
             &program,
             &board(dir.path()),
             CopperLayers::Outer,
+            BoardBodies::Standard,
             &Limits::default(),
             &mut Report::default(),
         )
@@ -935,6 +1685,170 @@ cat "$out/manifest.json""#
             error.to_string().contains("is not a circuit board"),
             "{error}"
         );
+    }
+
+    /// A module that also reads tscircuit: `detect` answers from the file's contents.
+    fn tscircuit_module(dir: &Path, read: &str) -> PathBuf {
+        let path = dir.join("dutchman-electronics");
+        let script = format!(
+            r#"#!/bin/sh
+case "$1" in
+info) echo '{{"schema":"dutchman.module-info/1","name":"electronics","version":"9.9.9","interface":1,"extensions":["circuit.json","kicad_pcb","pcbdoc","prjpcb","tsx"]}}' ;;
+detect)
+  if grep -q '"type": *"source_' "$2"; then answer=yes
+  elif case "$2" in *circuit.json|*.tsx) true;; *) false;; esac; then answer=maybe_by_name
+  else answer=no; fi
+  echo '{{"schema":"dutchman.module-detect/1","detection":"'$answer'"}}' ;;
+read) in="$2"; out="$4"
+{read}
+;;
+esac
+"#
+        );
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn file(dir: &Path, name: &str, text: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    const CIRCUIT: &str =
+        r#"[{"type":"source_project_metadata"},{"type":"source_component","name":"R1"}]"#;
+
+    #[test]
+    fn a_compound_suffix_matches_the_end_of_the_name_without_case() {
+        let suffixes = ["circuit.json", "tsx", "pcbdoc"];
+        let find = |name: &str| name_suffix(Path::new(name), suffixes);
+        assert_eq!(find("board.circuit.json"), Some("circuit.json"));
+        assert_eq!(find("BOARD.Circuit.JSON"), Some("circuit.json"));
+        assert_eq!(find("circuit.json"), Some("circuit.json"));
+        assert_eq!(find("dist/index/circuit.json"), Some("circuit.json"));
+        assert_eq!(find("index.TSX"), Some("tsx"));
+        assert_eq!(find("package.json"), None);
+        assert_eq!(find("mycircuit.json"), None);
+        assert_eq!(find("tsx"), None);
+    }
+
+    #[test]
+    fn only_a_yes_makes_a_plain_json_a_board() {
+        let _scripts = scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let program = tscircuit_module(dir.path(), "exit 0");
+        let info = info(&program, &Limits::default()).unwrap();
+        let board = file(dir.path(), "built.json", CIRCUIT);
+        let other = file(dir.path(), "package.json", r#"{"name":"x"}"#);
+        assert!(json_is_board(&program, &info, &board));
+        assert!(!json_is_board(&program, &info, &other));
+        assert!(!json_is_board(
+            &program,
+            &info,
+            &file(dir.path(), "a.txt", CIRCUIT)
+        ));
+        // A module that lists no JSON format is never asked about a plain `.json`.
+        let older = Info {
+            extensions: vec!["pcbdoc".into()],
+            ..info
+        };
+        assert!(!json_is_board(&program, &older, &board));
+    }
+
+    #[test]
+    fn a_failing_detect_is_not_a_board() {
+        let _scripts = scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let program = tscircuit_module(dir.path(), "exit 0");
+        let script = std::fs::read_to_string(&program)
+            .unwrap()
+            .replace("detect)", "detect) exit 3 ;;\nnodetect)");
+        std::fs::write(&program, script).unwrap();
+        let info = info(&program, &Limits::default()).unwrap();
+        let board = file(dir.path(), "built.json", CIRCUIT);
+        assert!(!json_is_board(&program, &info, &board));
+    }
+
+    fn read_tscircuit(name: &str, text: &str, read: &str, limits: &Limits) -> Result<Model, Error> {
+        let dir = tempfile::tempdir().unwrap();
+        let program = tscircuit_module(dir.path(), read);
+        read_with(
+            &program,
+            &file(dir.path(), name, text),
+            CopperLayers::Outer,
+            BoardBodies::Standard,
+            limits,
+            &mut Report::default(),
+        )
+    }
+
+    /// Whether the module was run and its package reached (the fake's STEP file is not a real
+    /// one, so the package itself is then refused for placing nothing).
+    fn reached_the_package(name: &str, text: &str, read: &str, limits: &Limits) -> bool {
+        match read_tscircuit(name, text, read, limits) {
+            Ok(_) => true,
+            Err(error) => error.to_string().contains("parts package"),
+        }
+    }
+
+    #[test]
+    fn tscircuit_files_are_read_by_path_and_a_plain_json_only_when_detected() {
+        let _scripts = scripts();
+        let limits = Limits::default();
+        for (name, text) in [
+            ("tiny.circuit.json", CIRCUIT),
+            ("TINY.CIRCUIT.JSON", CIRCUIT),
+            ("circuit.json", CIRCUIT),
+            ("built.json", CIRCUIT),
+            // `maybe_by_name` is enough for a `.circuit.json` name.
+            ("other.circuit.json", "[]"),
+            ("index.tsx", "export default () => <board />"),
+        ] {
+            assert!(
+                reached_the_package(name, text, &ok_read(), &limits),
+                "{name}"
+            );
+        }
+        for (name, text) in [("package.json", r#"{"name":"x"}"#), ("notes.txt", CIRCUIT)] {
+            assert!(
+                !reached_the_package(name, text, &ok_read(), &limits),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_module_receives_the_file_path_and_its_message_is_shown_as_is() {
+        let _scripts = scripts();
+        let message = "tscircuit CLI not found: install it (npm i -g @tscircuit/cli) or export a .circuit.json";
+        let read = format!(
+            r#"case "$in" in */index.tsx) ;; *) echo wrong path "$in" >&2; exit 4 ;; esac
+echo '{{"ok":false,"message":"{message}"}}'; exit 2"#
+        );
+        let error = read_tscircuit("index.tsx", "x", &read, &Limits::default()).unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+    }
+
+    #[test]
+    fn a_tscircuit_read_is_never_stopped_before_the_modules_own_build_limit() {
+        let _scripts = scripts();
+        let limits = Limits {
+            timeout: Duration::from_millis(100),
+            ..Limits::default()
+        };
+        let slow = format!("sleep 1\n{}", ok_read());
+        assert!(reached_the_package("index.tsx", "x", &slow, &limits));
+        assert!(reached_the_package(
+            "a.circuit.json",
+            CIRCUIT,
+            &slow,
+            &limits
+        ));
+        assert!(TSCIRCUIT_READ_TIMEOUT >= Duration::from_secs(300));
+        // Other board files keep the limit they were given.
+        let error = run_read(&slow, &limits).unwrap_err();
+        assert!(error.to_string().contains("did not finish"), "{error}");
     }
 }
 
@@ -1054,6 +1968,7 @@ mod selection_tests {
             &selected,
             &dir.path().join("board.PcbDoc"),
             CopperLayers::Outer,
+            BoardBodies::Standard,
             &Limits::default(),
             &mut report,
         )
@@ -1080,6 +1995,7 @@ mod selection_tests {
             &selected,
             &bundled_dir.path().join("board.PcbDoc"),
             CopperLayers::Outer,
+            BoardBodies::Standard,
             &Limits::default(),
             &mut report,
         )
@@ -1116,5 +2032,30 @@ mod selection_tests {
             select(vec![path.clone()], &mut Report::default()),
             Some(path)
         );
+    }
+}
+
+#[cfg(test)]
+mod board_option_tests {
+    use super::*;
+    #[test]
+    fn mask_capability_and_variant_sources() {
+        let options =
+            serde_json::json!({"mask":{"values":["conformal","flat"],"default":"conformal"}});
+        assert!(read_option_accepts(Some(&options), "mask", "flat"));
+        assert!(!read_option_accepts(
+            Some(&serde_json::json!({})),
+            "mask",
+            "flat"
+        ));
+        assert_eq!(
+            board_variants(
+                &serde_json::json!({"variants":["A",{"name":"B"}], "notes":[{"message":"Available variants: B, C; the base design was converted"}]})
+            ),
+            vec!["A", "B", "C"]
+        );
+        assert!(board_variants(&serde_json::json!({})).is_empty());
+        assert_eq!("flat".parse::<BoardMask>().unwrap(), BoardMask::Flat);
+        assert!("sheet".parse::<BoardMask>().is_err());
     }
 }

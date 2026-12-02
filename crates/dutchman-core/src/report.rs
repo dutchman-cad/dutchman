@@ -256,6 +256,14 @@ impl fmt::Display for Loss {
     }
 }
 
+/// One file a board was built from: a path relative to the project root (`/` separators, `..`
+/// where the file lies outside it) and the SHA-256 the module took of its bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoardInput {
+    pub path: String,
+    pub sha256: String,
+}
+
 /// The most names one report records: enough for any real design, bounded for a hostile one.
 const MAX_NAMES: usize = 100_000;
 
@@ -263,6 +271,20 @@ const MAX_NAMES: usize = 100_000;
 /// succeeded; the report says how faithfully.
 #[derive(Clone, Debug, Default)]
 pub struct Report {
+    /// Bodies mode used by the electronics module; absent when unsupported or not a board.
+    pub board_bodies: Option<String>,
+    pub board_summary: Option<String>,
+    /// Validated, bounded electronics module model provenance.
+    pub board_model_details: Option<serde_json::Map<String, serde_json::Value>>,
+    pub board_mask: Option<String>,
+    pub board_variant: Option<String>,
+    pub board_variants: Vec<String>,
+    /// Files a board was built from, as the module's manifest lists them (`source_inputs`);
+    /// empty when the module reports none.
+    pub board_source_inputs: Vec<BoardInput>,
+    /// Whether `board_source_inputs` leaves out files the manifest listed (over the cap, or
+    /// not a usable entry).
+    pub board_source_inputs_incomplete: bool,
     /// The version of the program that saved the input file, as `major.minor.revision`.
     source_version: Option<String>,
     threads: Option<(usize, usize)>,
@@ -942,6 +964,28 @@ impl Report {
         for checks in other.verification_checks {
             self.record_verification_checks(checks);
         }
+        if other.board_model_details.is_some() {
+            self.board_model_details = other.board_model_details.clone();
+        }
+        if other.board_summary.is_some() {
+            self.board_summary = other.board_summary.clone();
+        }
+        if other.board_mask.is_some() {
+            self.board_mask = other.board_mask.clone();
+        }
+        if other.board_variant.is_some() {
+            self.board_variant = other.board_variant.clone();
+        }
+        if !other.board_variants.is_empty() {
+            self.board_variants = other.board_variants.clone();
+        }
+        if !other.board_source_inputs.is_empty() {
+            self.board_source_inputs = other.board_source_inputs.clone();
+            self.board_source_inputs_incomplete = other.board_source_inputs_incomplete;
+        }
+        if other.board_bodies.is_some() {
+            self.board_bodies = other.board_bodies.clone();
+        }
         if let Some(version) = other.source_version {
             self.record_source_version(version);
         }
@@ -968,6 +1012,28 @@ impl Report {
         }
         for checks in other.verification_checks {
             self.record_verification_checks(checks);
+        }
+        if other.board_model_details.is_some() {
+            self.board_model_details = other.board_model_details.clone();
+        }
+        if other.board_summary.is_some() {
+            self.board_summary = other.board_summary.clone();
+        }
+        if other.board_mask.is_some() {
+            self.board_mask = other.board_mask.clone();
+        }
+        if other.board_variant.is_some() {
+            self.board_variant = other.board_variant.clone();
+        }
+        if !other.board_variants.is_empty() {
+            self.board_variants = other.board_variants.clone();
+        }
+        if !other.board_source_inputs.is_empty() {
+            self.board_source_inputs = other.board_source_inputs.clone();
+            self.board_source_inputs_incomplete = other.board_source_inputs_incomplete;
+        }
+        if other.board_bodies.is_some() {
+            self.board_bodies = other.board_bodies.clone();
         }
         if let Some(version) = other.source_version {
             self.record_source_version(version);
@@ -1097,6 +1163,14 @@ impl Report {
     /// The sentence saying linked or inserted components are missing from the file, when some are.
     pub fn missing_links_message(&self) -> Option<&str> {
         self.missing_links.as_ref().map(|(_, why)| why.as_str())
+    }
+
+    /// How many linked or inserted components the file places but doesn't contain, with the
+    /// sentence saying so, when some are missing.
+    pub fn missing_links(&self) -> Option<(u64, &str)> {
+        self.missing_links
+            .as_ref()
+            .map(|(count, why)| (*count, why.as_str()))
     }
 
     /// What the writer made of the design, when it said.

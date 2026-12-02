@@ -26,6 +26,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum ErrorKind {
     Url,
     Auth,
+    HostMismatch,
     Budget,
     Approval,
     YearlyLimit,
@@ -45,6 +46,7 @@ impl ErrorKind {
         match self {
             Self::Url => "onshape/url",
             Self::Auth => "onshape/auth",
+            Self::HostMismatch => "onshape/host-mismatch",
             Self::Budget => "onshape/budget",
             Self::Approval => "onshape/approval",
             Self::YearlyLimit => "onshape/yearly-limit",
@@ -64,7 +66,7 @@ impl ErrorKind {
 #[derive(Debug)]
 pub struct Error {
     pub kind: ErrorKind,
-    pub message: &'static str,
+    pub message: String,
     /// The system's own reason, when there is one (an I/O error's text; std's io errors carry no paths).
     pub detail: Option<String>,
     pub calls: u32,
@@ -75,7 +77,7 @@ impl Error {
     pub(crate) fn new(kind: ErrorKind, message: &'static str) -> Self {
         Self {
             kind,
-            message,
+            message: message.into(),
             detail: None,
             calls: 0,
             estimate: None,
@@ -118,21 +120,87 @@ fn id(value: &str) -> Result<String> {
     Ok(value.into())
 }
 
+pub const DEFAULT_HOST: &str = "cad.onshape.com";
+pub const HOST_HELP: &str = "Use cad.onshape.com or your company's <company>.onshape.com address, optionally as an https URL.";
+
+pub fn validate_host(input: &str) -> Result<String> {
+    let fail = || Error::new(ErrorKind::Url, HOST_HELP);
+    let input = input.trim();
+    let text = if input.contains("://") {
+        input.to_owned()
+    } else {
+        format!("https://{input}")
+    };
+    let url = url::Url::parse(&text).map_err(|_| fail())?;
+    let authority = text
+        .split_once("://")
+        .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""))
+        .unwrap_or("");
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let label = host.strip_suffix(".onshape.com").unwrap_or("");
+    let accepted = (1..=63).contains(&label.len())
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !label.starts_with('-')
+        && !label.ends_with('-');
+    if !accepted
+        || url.scheme() != "https"
+        || authority.contains([':', '@'])
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(fail());
+    }
+    Ok(host)
+}
+
+pub fn check_key_host(keys_host: &str, link_host: &str) -> Result<()> {
+    if keys_host != link_host {
+        let mut error = Error::new(ErrorKind::HostMismatch, "");
+        error.message = format!("These API keys are for {keys_host}; this link is on {link_host}. Create API keys on {link_host} (My account > Developer) and connect with them.");
+        return Err(error);
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct DocumentUrl {
+    pub host: String,
     pub document: String,
     pub kind: String,
     pub version: String,
     pub element: String,
 }
 impl DocumentUrl {
+    pub fn api_base(&self) -> String {
+        format!("https://{}", self.host)
+    }
+
+    fn cache_scope(&self, cache: &Path, account: &str) -> PathBuf {
+        let scope = cache.join(account);
+        if self.host == "cad.onshape.com" {
+            scope
+        } else {
+            scope.join(&self.host)
+        }
+    }
+
     pub fn parse(input: &str, version: Option<&str>) -> Result<Self> {
         let fail = || {
-            Error::new(ErrorKind::Url, "Use https://cad.onshape.com/documents/<id>/w/<workspace>/e/<element> or a /v/<version> URL; --version takes a version ID.")
+            Error::new(ErrorKind::Url, "This isn't an Onshape document link.\nUse https://cad.onshape.com/documents/… or your company's https://<company>.onshape.com/documents/…, with /w/<workspace>/e/<element> or /v/<version>/e/<element>.")
         };
         let url = url::Url::parse(input).map_err(|_| fail())?;
+        // URL parsing normalizes explicit :443 away, so inspect the authority too.
+        let authority = input
+            .split_once("://")
+            .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""))
+            .ok_or_else(fail)?;
+        let host = url.host_str().unwrap_or("").to_ascii_lowercase();
         if url.scheme() != "https"
-            || url.host_str() != Some("cad.onshape.com")
+            || validate_host(&host).is_err()
+            || authority.contains([':', '@'])
             || url.port().is_some()
             || !url.username().is_empty()
             || url.password().is_some()
@@ -151,6 +219,7 @@ impl DocumentUrl {
             return Err(fail());
         };
         Ok(Self {
+            host,
             document: id(did)?,
             kind: if version.is_some() {
                 "v".into()
@@ -165,7 +234,7 @@ impl DocumentUrl {
 
 #[derive(clap::Args, Clone)]
 pub struct FetchOptions {
-    /// URL of one of your own Onshape Part Studios or assemblies.
+    /// HTTPS cad.onshape.com or <company>.onshape.com document link to your Part Studio or assembly.
     pub document_url: String,
     /// Bundle file (default: "<document name> - <tab name>.onshape-bundle" in the current
     /// folder, or <element-id>.onshape-bundle when no name is known).
@@ -188,6 +257,9 @@ pub struct FetchOptions {
     /// Print the same structured report as the MCP tool.
     #[arg(long)]
     pub json: bool,
+    /// Also capture an assembly STEP (2 to 22 more API calls, depending on how long Onshape takes).
+    #[arg(long)]
+    pub assembly_step: bool,
 }
 
 /// Everything a fetch needs that does not come from Onshape.
@@ -209,10 +281,17 @@ fn setup(options: &FetchOptions) -> Result<Setup> {
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".cache"))
         .join("dutchman/onshape");
-    let output = options
-        .out
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(format!("{}.onshape-bundle", source.element)));
+    let output = options.out.clone().unwrap_or_else(|| {
+        PathBuf::from(format!(
+            "{}{}.onshape-bundle",
+            if source.host == "cad.onshape.com" {
+                String::new()
+            } else {
+                format!("{}-", source.host)
+            },
+            source.element
+        ))
+    });
     Ok(Setup {
         source,
         credentials,
@@ -253,7 +332,7 @@ pub fn bundle_title(document: &str, tab: Option<&str>) -> Option<String> {
 }
 
 /// The document id and root element a bundle's manifest names; `None` for anything else.
-fn bundle_design(path: &Path) -> Option<(String, String)> {
+pub fn bundle_design(path: &Path) -> Option<(String, String)> {
     let file = std::fs::File::open(path).ok()?;
     let mut zip = zip::ZipArchive::new(file).ok()?;
     let entry = zip.by_name("manifest.json").ok()?;
@@ -299,6 +378,20 @@ fn finish(result: Result<FetchReport>, retitle_default: bool) -> Result<FetchRep
         if retitle_default {
             if let Some(title) = &report.title {
                 if let Ok(path) = retitle(&report.output, title) {
+                    if let Some(step) = &report.assembly_step {
+                        let target = path.with_extension("step");
+                        if target != *step {
+                            match read_bounded(step, MAX_RESPONSE).and_then(|bytes| write_attachment(&target, &bytes)) {
+                                Ok(()) => {
+                                    let _ = std::fs::remove_file(step);
+                                    report.assembly_step = Some(target);
+                                }
+                                Err(_) => {
+                                    report.assembly_step_note = Some("The assembly STEP kept its earlier name because the new STEP name could not be saved. Use Save STEP to choose a location.".into());
+                                }
+                            }
+                        }
+                    }
                     report.output = path;
                 }
             }
@@ -332,8 +425,20 @@ pub fn run_with_progress(
             options.max_calls,
             options.yes,
             progress,
+            options.assembly_step,
         );
-        finish(result, setup.retitle)
+        let report = finish(result, setup.retitle)?;
+        dutchman_core::safe_output::write_own(
+            &report.output.with_extension("onshape-source-url"),
+            options.document_url.as_bytes(),
+        )
+        .map_err(|_| {
+            Error::new(
+                ErrorKind::Io,
+                "Could not save the source link. Fetch again to retry.",
+            )
+        })?;
+        Ok(report)
     });
     crate::json::onshape_fetch(&result)
 }
@@ -365,14 +470,22 @@ pub fn run_after_with_progress(
         let progress = progress
             .as_mut()
             .map(|progress| &mut **progress as &mut dyn FetchProgress);
-        let result = fetch_approved_watched(
+        let result = fetch_auth(
             &mut NetworkClient::default(),
-            &setup.credentials,
+            setup.credentials.as_auth(),
             &setup.source,
             &setup.output,
             &setup.cache,
-            estimate,
+            http::AUTO_BASE_CALLS.max(
+                estimate
+                    .calls
+                    .saturating_add(if options.assembly_step { 3 } else { 0 })
+                    .min(http::AUTO_CEILING_CALLS),
+            ),
+            true,
+            Some(estimate),
             progress,
+            options.assembly_step,
         );
         finish(result, setup.retitle)
     });
@@ -466,6 +579,8 @@ pub fn estimate_calls<C: HttpClient>(
     let credentials = credentials.as_auth();
     check_source(&credentials, source)?;
     let mut session = Session {
+        assembly_step: false,
+        origin: source.api_base(),
         client,
         credentials,
         calls: 0,
@@ -576,6 +691,7 @@ pub fn fetch_approved_watched<'a, C: HttpClient>(
         true,
         Some(estimate),
         progress,
+        false,
     )
 }
 
@@ -597,7 +713,7 @@ pub fn approval(
         Ok(())
     } else {
         let mut error = estimate.approval_error();
-        error.message = APPROVAL_DECLINED;
+        error.message = APPROVAL_DECLINED.into();
         Err(error)
     }
 }
@@ -624,6 +740,7 @@ pub fn fetch_gated<C: HttpClient>(
         max_calls,
         yes,
         None,
+        false,
     )
 }
 
@@ -638,30 +755,40 @@ fn fetch_gated_watched<'a, C: HttpClient>(
     max_calls: Option<u32>,
     yes: bool,
     progress: Option<&'a mut dyn FetchProgress>,
+    assembly_step: bool,
 ) -> Result<FetchReport> {
-    if max_calls.is_some() {
-        return fetch_watched(
+    if let Some(limit) = max_calls {
+        return fetch_auth(
             client,
-            credentials,
+            credentials.as_auth(),
             source,
             output,
             cache,
-            max_calls,
+            limit,
+            false,
+            None,
             progress,
+            assembly_step,
         );
     }
-    // `yes` is the consent, so it skips the question but not the estimate: the limit still
-    // fits the document, for the command line, the app and the MCP tool alike.
     let estimate = estimate_calls(client, credentials, source, cache)?;
     approval(&estimate, yes, false, |_| false)?;
-    fetch_approved_watched(
+    fetch_auth(
         client,
-        credentials,
+        credentials.as_auth(),
         source,
         output,
         cache,
-        &estimate,
+        http::AUTO_BASE_CALLS.max(
+            estimate
+                .calls
+                .saturating_add(if assembly_step { 3 } else { 0 })
+                .min(http::AUTO_CEILING_CALLS),
+        ),
+        true,
+        Some(&estimate),
         progress,
+        assembly_step,
     )
 }
 
@@ -669,6 +796,8 @@ fn fetch_gated_watched<'a, C: HttpClient>(
 /// else about the account is read or kept.
 pub fn session_user<C: HttpClient>(client: &mut C, credentials: &Credentials) -> Result<String> {
     let mut session = Session {
+        assembly_step: false,
+        origin: format!("https://{}", credentials.host()),
         client,
         credentials: Auth::ApiKeys(credentials),
         calls: 0,
@@ -681,7 +810,7 @@ pub fn session_user<C: HttpClient>(client: &mut C, credentials: &Credentials) ->
         .request("GET", &format!("{API}/users/sessioninfo"), "", b"")
         .map_err(|mut error| {
             if error.kind == ErrorKind::Auth {
-                error.message = "Onshape did not accept these keys; copy both in full from Onshape's developer portal, with the read profile and read documents permissions, and retry.";
+                error.message = "Onshape did not accept these keys; copy both in full from Onshape's developer portal, with the read profile and read documents permissions, and retry.".into();
             }
             error
         })?;
@@ -712,10 +841,12 @@ pub enum Connection {
     Connected {
         user: String,
         source: Source,
+        host: String,
     },
     /// Keys are saved, but Onshape could not confirm them now.
     Unchecked {
         source: Source,
+        host: String,
         error: Error,
     },
 }
@@ -726,8 +857,16 @@ pub fn status<C: HttpClient>(store: &Store, client: &mut C) -> Result<Connection
         return Ok(Connection::NotConnected);
     };
     Ok(match session_user(client, &credentials) {
-        Ok(user) => Connection::Connected { user, source },
-        Err(error) => Connection::Unchecked { source, error },
+        Ok(user) => Connection::Connected {
+            user,
+            source,
+            host: credentials.host().into(),
+        },
+        Err(error) => Connection::Unchecked {
+            source,
+            error,
+            host: credentials.host().into(),
+        },
     })
 }
 
@@ -738,14 +877,18 @@ pub fn login<C: HttpClient>(
     client: &mut C,
     access: String,
     secret: String,
+    host: Option<&str>,
 ) -> Result<(String, Source)> {
-    let credentials = Credentials::new(access, secret)?;
+    let credentials = Credentials::new(access, secret)?.with_host(host)?;
     let user = session_user(client, &credentials)?;
     let source = store.save(&credentials)?;
     Ok((user, source))
 }
 
 pub struct FetchReport {
+    pub assembly_step_note: Option<String>,
+    /// Sidecar written by this fetch, if any.
+    pub assembly_step: Option<PathBuf>,
     pub output: PathBuf,
     /// The design's title ([`bundle_title`]), when the document and tab names give one.
     pub title: Option<String>,
@@ -772,6 +915,7 @@ pub fn fetch<C: HttpClient>(
         false,
         None,
         None,
+        false,
     )
 }
 
@@ -794,6 +938,7 @@ pub fn fetch_authenticated<C: HttpClient>(
         false,
         None,
         None,
+        false,
     )
 }
 
@@ -818,6 +963,7 @@ pub fn fetch_with_document_budget<C: HttpClient>(
         true,
         None,
         None,
+        false,
     )
 }
 
@@ -842,6 +988,7 @@ pub fn fetch_watched<'a, C: HttpClient>(
         max_calls.is_none(),
         None,
         progress,
+        false,
     )
 }
 
@@ -856,10 +1003,13 @@ fn fetch_auth<'a, C: HttpClient>(
     auto: bool,
     after: Option<&Estimate>,
     progress: Option<&'a mut dyn FetchProgress>,
+    assembly_step: bool,
 ) -> Result<FetchReport> {
     check_source(&credentials, source)?;
     credentials.check_bytes(output.as_os_str().to_string_lossy().as_bytes())?;
     let mut session = Session {
+        assembly_step,
+        origin: source.api_base(),
         client,
         credentials,
         // Calls the estimate already made count against the same limit.
@@ -982,16 +1132,17 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
     }
     fn add(&mut self, name: String, bytes: Vec<u8>) -> Result<()> {
         self.session.credentials.check_bytes(&bytes)?;
-        self.total = self
+        let total = self
             .total
             .checked_add(bytes.len())
             .ok_or_else(response_error)?;
-        if self.total > MAX_TOTAL || self.files.len() >= 10000 {
+        if total > MAX_TOTAL || self.files.len() >= 10000 {
             return Err(Error::new(
                 ErrorKind::Limit,
                 "The Onshape bundle exceeds 512 MiB or 10,000 files; fetch a smaller element.",
             ));
         }
+        self.total = total;
         self.record_source(&name, self.content_kind);
         self.files.insert(name, bytes);
         Ok(())
@@ -1020,6 +1171,9 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
 }
 
 fn check_source(credentials: &Auth<'_>, source: &DocumentUrl) -> Result<()> {
+    if let Auth::ApiKeys(keys) = credentials {
+        check_key_host(keys.host(), &source.host)?;
+    }
     id(&source.document)?;
     id(&source.version)?;
     id(&source.element)?;
@@ -1043,7 +1197,7 @@ fn resolve<C: HttpClient>(
     source: &DocumentUrl,
     cache: &Path,
 ) -> Result<(PathBuf, String)> {
-    let scope = cache.join(session.credentials.scope());
+    let scope = source.cache_scope(cache, &session.credentials.scope());
     private_dir(&scope)?;
     let resolution = scope.join(format!(
         "{}-{}-{}-resolution.json",
@@ -1084,7 +1238,7 @@ fn fetch_inner<C: HttpClient>(
 ) -> Result<FetchReport> {
     let (scope, mid) = match known {
         Some(mid) => {
-            let scope = cache.join(session.credentials.scope());
+            let scope = source.cache_scope(cache, &session.credentials.scope());
             private_dir(&scope)?;
             (scope, mid.to_owned())
         }
@@ -1197,6 +1351,8 @@ fn capture<C: HttpClient>(
     }
     let mut queue = VecDeque::from([source.element.clone()]);
     let mut title = None;
+    let mut assembly_step_note = None;
+    let mut root_is_assembly = false;
     let mut visited = BTreeSet::new();
     let mut elements = Vec::new();
     let mut external = BTreeSet::new();
@@ -1353,6 +1509,7 @@ fn capture<C: HttpClient>(
                 paths.insert("sketches", sketches);
             }
             "ASSEMBLY" => {
+                root_is_assembly |= eid == source.element;
                 let base = format!(
                     "{API}/assemblies/d/{}/{content_kind}/{content_id}/e/{eid}",
                     source.document
@@ -1379,7 +1536,21 @@ fn capture<C: HttpClient>(
         }
         elements.push(json!({"id": eid, "name": tab_name, "type": kind, "files": paths}));
     }
-    *hits += fetcher.hits;
+    if root_is_assembly && fetcher.session.assembly_step {
+        // Preserve the final workspace consistency check even when optional polling
+        // reaches the call ceiling.
+        let ceiling = fetcher.session.max_calls;
+        if source.kind == "w" {
+            fetcher.session.max_calls = ceiling.saturating_sub(1);
+        }
+        if let Err(error) = fetcher.export_assembly_step(source, &source.element, "assembly.step") {
+            assembly_step_note = Some(format!(
+                "The assembly STEP could not be fetched: {}. Bundle conversion is still available.",
+                error.message
+            ));
+        }
+        fetcher.session.max_calls = ceiling;
+    }
     if source.kind == "w" {
         let final_mid = current_microversion(fetcher.session, source)?;
         let workspace = fetcher.cache.join("w");
@@ -1391,6 +1562,7 @@ fn capture<C: HttpClient>(
             return Ok(Capture::Changed(final_mid));
         }
     }
+    *hits += fetcher.hits;
     fetcher.record_source("manifest.json", content_kind);
     let manifest = json!({"schema": "dutchman.onshape-bundle/1", "fetched_at": timestamp(fetcher.session.client.now()), "fetcher": format!("dutchman {}", crate::BUILD_VERSION), "api_version": "v17", "document": {"id": source.document, "name": name, "workspace_or_version": source.kind, "wvid": source.version, "microversion": mid}, "root_element": source.element, "elements": elements, "external": external.into_iter().map(|(d,e,m)| json!({"documentId":d,"elementId":e,"microversionId":m})).collect::<Vec<_>>(), "calls": fetcher.session.calls, "consistent": true, "file_sources": fetcher.file_sources});
     privacy(&manifest)?;
@@ -1399,7 +1571,23 @@ fn capture<C: HttpClient>(
         serde_json::to_vec_pretty(&manifest).map_err(|_| response_error())?,
     )?;
     write_bundle(output, &fetcher.files)?;
+    let mut assembly_step = None;
+    if let Some(bytes) = fetcher.files.get("assembly.step") {
+        let target = output.with_extension("step");
+        if target.exists() {
+            assembly_step_note = Some("The assembly STEP was kept in the bundle; the STEP beside it already exists. Use Save STEP to choose where to save it.".into());
+        } else if let Err(error) = write_attachment(&target, bytes) {
+            assembly_step_note = Some(format!(
+                "The assembly STEP was kept in the bundle but could not be saved beside it: {}.",
+                error.message
+            ));
+        } else {
+            assembly_step = Some(target);
+        }
+    }
     Ok(Capture::Complete(FetchReport {
+        assembly_step_note,
+        assembly_step,
         output: output.into(),
         title,
         microversion: mid.into(),
@@ -1750,4 +1938,78 @@ fn timestamp(now: std::time::SystemTime) -> String {
         fields.get(1).unwrap_or(&"01"),
         fields.get(4).unwrap_or(&"00:00:00")
     )
+}
+
+fn write_attachment(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or_else(|| Path::new(".")))
+        .map_err(io_error)?;
+    temp.write_all(bytes).map_err(io_error)?;
+    temp.as_file().sync_all().map_err(io_error)?;
+    temp.persist_noclobber(path)
+        .map_err(|e| io_error(e.error))?;
+    Ok(())
+}
+
+/// Fetch with an explicit optional assembly STEP and the same hard call ceiling.
+#[allow(clippy::too_many_arguments)]
+pub fn fetch_authenticated_with_assembly_step<C: HttpClient>(
+    client: &mut C,
+    credentials: &FetchAuth,
+    source: &DocumentUrl,
+    output: &Path,
+    cache: &Path,
+    max_calls: u32,
+    assembly_step: bool,
+) -> Result<FetchReport> {
+    fetch_auth(
+        client,
+        credentials.as_auth(),
+        source,
+        output,
+        cache,
+        max_calls,
+        false,
+        None,
+        None,
+        assembly_step,
+    )
+}
+
+#[cfg(test)]
+mod optional_step_tests {
+    use super::*;
+
+    #[test]
+    fn rejected_optional_attachment_leaves_capacity_for_the_bundle_manifest() {
+        let credentials =
+            Credentials::new("testACCESS123456".into(), "testSECRET567890".into()).unwrap();
+        let mut client = NetworkClient::default();
+        let mut session = Session {
+            origin: format!("https://{DEFAULT_HOST}"),
+            assembly_step: false,
+            client: &mut client,
+            credentials: Auth::ApiKeys(&credentials),
+            calls: 0,
+            max_calls: 0,
+            auto: false,
+            progress: None,
+            needed: None,
+        };
+        let source = DocumentUrl {
+            host: DEFAULT_HOST.into(),
+            document: "1".repeat(24),
+            kind: "v".into(),
+            version: "2".repeat(24),
+            element: "3".repeat(24),
+        };
+        let mut fetcher = Fetcher::new(&mut session, Path::new("."), &source, "synthetic", "v");
+        // Model a nearly full bundle without allocating its contents.
+        fetcher.total = MAX_TOTAL - 32;
+        assert!(fetcher.add("assembly.step".into(), vec![0; 33]).is_err());
+        assert_eq!(fetcher.total, MAX_TOTAL - 32);
+        assert!(!fetcher.files.contains_key("assembly.step"));
+        fetcher.add("manifest.json".into(), b"{}".to_vec()).unwrap();
+        assert_eq!(fetcher.total, MAX_TOTAL - 30);
+    }
 }

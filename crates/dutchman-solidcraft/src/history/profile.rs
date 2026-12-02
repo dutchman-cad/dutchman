@@ -278,7 +278,8 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
 
 /// A whole source region may span subdivisions needed by another feature's trimmed picks:
 /// lines across it, or unused curves (a notch drawn from its edge, say) that touch or enter
-/// it. Give that explicit whole-loop consumer a copy with its unused curves construction,
+/// it. Give that whole-loop consumer, or a native pick read as the loops' one region, a copy
+/// with its unused curves construction,
 /// while the shared sketch retains every trimmed boundary. Geometry, constraints, and curve ids
 /// are copied unchanged; SolidCraft still has to match the selected boundaries uniquely.
 pub(super) fn whole_region_sketch(
@@ -289,7 +290,10 @@ pub(super) fn whole_region_sketch(
 ) -> Option<u64> {
     let reference = planar(super::operation(feature).get("profile")?);
     match reference.get("kind")?.as_str()? {
-        "sketch_profiles" => {}
+        // A native pick of a several-loop sketch is read as the one region its loops bound,
+        // with curves that cross them taken as construction: its copy must agree. (A one-loop
+        // pick maps as `all` or is refused, and then needs no copy.)
+        "sketch_profiles" | "sketch_selection" => {}
         "sketch_regions"
             if reference
                 .pointer("/value/regions")?
@@ -380,6 +384,40 @@ pub(super) fn swept_area(profile: Option<&Value>, ctx: &Context) -> Option<f64> 
     let row = ctx.row("sketches", sketch)?;
     let entities = sketch_entities(ctx, sketch);
     super::crossing::selected_area(row, &entities, &wanted)
+}
+
+/// Selected boundary samples in the source sketch's resolved model-space frame.
+pub(super) fn sweep_samples(
+    profile: Option<&Value>,
+    ctx: &Context,
+) -> Option<Vec<super::sketch::V3>> {
+    let profile = profile?;
+    let value = profile.get("value")?;
+    let (sketch, wanted): (&str, Vec<usize>) = match profile.get("kind")?.as_str()? {
+        "sketch" => {
+            let sketch = value.as_str()?;
+            let count = profile_count(ctx, sketch);
+            if count > LOOP_LIMIT {
+                return None;
+            }
+            (sketch, (0..count).collect())
+        }
+        "sketch_profiles" => (
+            value.get("sketch")?.as_str()?,
+            value
+                .get("profiles")?
+                .as_array()
+                .filter(|profiles| profiles.len() <= LOOP_LIMIT)?
+                .iter()
+                .map(|index| index.as_u64().and_then(|i| usize::try_from(i).ok()))
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        _ => return None,
+    };
+    let row = ctx.row("sketches", sketch)?;
+    let entities = sketch_entities(ctx, sketch);
+    let points = super::crossing::selected_samples(row, &entities, &wanted)?;
+    super::sketch::source_points(row, &points)
 }
 
 /// The selected source loops as whole boundaries when some lie inside others: a loop inside

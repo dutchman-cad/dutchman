@@ -42,8 +42,8 @@ done
 "$wasm_tools" component new "$core" "${adapt[@]}" -o "$out/dutchman.wasm"
 imports=$("$wasm_tools" component wit "$out/dutchman.wasm" | sed -nE 's/^ *import ([^;]+);/\1/p')
 echo "$imports"
-if echo "$imports" | grep -qv '^craft:plugin/'; then
-    echo "The component imports something besides craft:plugin interfaces" >&2
+if echo "$imports" | grep -qvE '^(craft:plugin/|craft:host/limits@)'; then
+    echo "The component imports something besides craft:plugin interfaces and craft:host/limits" >&2
     exit 1
 fi
 # SolidCraft compiles this module on a file's first open, so its size is a budget: 0.3.0 was

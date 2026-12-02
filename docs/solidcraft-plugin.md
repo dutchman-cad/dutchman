@@ -1,16 +1,22 @@
 # Dutchman in SolidCraft
 
 The Dutchman plugin lets SolidCraft open Fusion (`.f3d`, `.f3z`), Inventor (`.ipt`, `.iam`),
-SolidWorks (`.sldprt`, `.sldasm`), and FreeCAD (`.FCStd`) files directly. File > Open converts
+SolidWorks (`.sldprt`, `.sldasm`), and FreeCAD (`.FCStd`) files directly, and downloaded
+[Onshape bundles](onshape.md) (`.onshape-bundle`). File > Open converts
 the file with the same code as the `dutchman` command and opens the result as a new, unsaved
 design with its editable history. SolidCraft shows what could not be carried over in its
 Import report window, one line per kind of loss.
 
+An Onshape bundle opens offline, like any other file: the plugin cannot reach Onshape. Make the
+bundle first with `dutchman onshape fetch` or the Dutchman app, then open the
+`.onshape-bundle` in SolidCraft: SolidCraft's extension list allows no hyphen, so rename the file to
+`.onshapebundle` first.
+
 It needs a SolidCraft release that includes plugin importer support (the file-first dialog,
 folder access, a plugin's minimum version, and per-user settings), on the desktop. SolidCraft's
-browser version does not run plugins yet. This plugin needs SolidCraft 0.50.0 or newer. SolidCraft 0.49.1 and older refuse to install it and
+browser version does not run plugins yet. This plugin needs SolidCraft 0.52.0 or newer, which can tell the plugin how much fuel, time and memory it has. SolidCraft 0.51.2 and older refuse to install it and
 say which capability or field they lack (0.49.1 says it needs `folders 0.1`): the plugin asks for
-folder access and per-user settings, which they do not have. Update SolidCraft to 0.50.0 or newer,
+folder access and per-user settings, which they do not have. Update SolidCraft to 0.52.0 or newer,
 or keep the plugin from an earlier Dutchman release, which those versions install.
 
 ## Install
@@ -63,8 +69,10 @@ which grant is missing and what it is for, instead of failing on the first missi
 The same goes for the folder you pick in the dialog (below): if SolidCraft has not granted it,
 the message names the **Folder with the parts** field. A
 design above the plugin's estimate is sent to the Dutchman app before any work is done.
-A design that needs more work than the plugin's 100,000,000,000 fuel is not attempted; open it
-in the Dutchman app instead.
+The plugin asks SolidCraft what it allows and checks the design against that. On SolidCraft 0.53 and
+newer an import has no fuel or time limit and 4 GiB of memory, so only a design that would not fit
+4 GiB is sent to the app. On 0.52 a design that needs more work than the fuel the plugin has
+(100,000,000,000 by default) is not attempted; open it in the Dutchman app instead.
 
 ## What it asks for
 
@@ -74,7 +82,7 @@ in the Dutchman app instead.
 | Read access to a folder you pick, for one file | **Folder with the parts**: an assembly whose parts are somewhere else, such as a Fusion export folder. SolidCraft grants it only when you pick the folder in the dialog, only for that file, and the plugin never writes there. |
 | Your own settings | The three options below, kept in SolidCraft's per-user settings and nowhere else. |
 | 2048 MiB of memory | Real CAD files need it; see below. |
-| 100,000,000,000 fuel | The work budget; SolidCraft's default ceiling. Larger designs go to the Dutchman app. |
+| 100,000,000,000 fuel | The work budget on SolidCraft 0.52 (0.53 and newer lift it for a file you open). Larger designs go to the Dutchman app. |
 
 It has no network access and no clock, and no permission to write files. It
 cannot change the design you have open: it only produces a new one.
@@ -83,7 +91,7 @@ cannot change the design you have open: it only produces a new one.
 
 SolidCraft limits a plugin to 128 MiB unless its manifest asks for more and you approve that at
 install. Dutchman asks for 2048 MiB, because converting a Fusion, Inventor, SolidWorks,
-or FreeCAD file keeps the whole decoded model in memory, not only the file's bytes. The install
+FreeCAD or Onshape file keeps the whole decoded model in memory, not only the file's bytes. The install
 screen says how much it asks for and what your ceiling is; **Cancel** installs nothing. The figure
 is a limit for one conversion, not memory the plugin holds on to between files.
 

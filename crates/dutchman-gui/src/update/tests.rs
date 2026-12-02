@@ -133,7 +133,7 @@ fn environment_and_source_builds_disable_even_manual_checks() {
     let mut updater = Updater::new(None);
     updater.allowed = false;
     updater.start(&egui::Context::default(), true);
-    assert!(updater.rx.is_none());
+    assert_eq!(updater.combined.scheduler.snapshot.generation, 0);
 }
 
 #[test]
@@ -156,7 +156,7 @@ fn skip_and_three_day_reminder_survive_settings_restore() {
     assert!(updater.offered(100 + THREE_DAYS));
     let restored = Updater::new(Some(&updater.saved()));
     assert_eq!(restored.remind_at, 100 + THREE_DAYS);
-    assert!(Updater::new(None).automatic);
+    assert!(crate::updates::model::Preferences::default().automatic);
 }
 
 #[test]
@@ -219,45 +219,6 @@ fn installation_paths_and_assets_match_platform() {
         "x86_64",
         true
     ));
-}
-
-#[test]
-fn completed_checks_schedule_an_hour_and_only_manual_checks_open_the_window() {
-    for manual in [false, true] {
-        let mut updater = Updater::new(None);
-        updater.allowed = true;
-        updater.fresh = manual;
-        let (tx, rx) = channel();
-        updater.rx = Some(rx);
-        tx.send(Ok(Checked {
-            clear_release: false,
-            release: Some(Release {
-                fixes_reports: Vec::new(),
-                tag: "v9.0.0".into(),
-                notes: "Notes".into(),
-                download: RELEASES.into(),
-            }),
-            etag: Some("feed-etag".into()),
-        }))
-        .unwrap();
-        let before = now();
-        updater.tick(&egui::Context::default());
-        assert_eq!(updater.open, manual);
-        assert!(updater.next >= before + HOUR);
-        assert!(updater.next <= now() + HOUR);
-        assert_eq!(updater.etag.as_deref(), Some("feed-etag"));
-        assert!(updater.rx.is_none());
-    }
-    let mut updater = Updater::new(None);
-    updater.allowed = true;
-    let (tx, rx) = channel();
-    updater.rx = Some(rx);
-    tx.send(Err("offline".into())).unwrap();
-    let before = now();
-    updater.tick(&egui::Context::default());
-    assert!(updater.next >= before + HOUR);
-    assert!(!updater.open);
-    assert!(updater.rx.is_none());
 }
 
 #[test]
@@ -443,7 +404,7 @@ fn msi_confirmation_waits_for_active_files_and_cannot_be_bypassed_when_they_fini
     assert!(!updater.blocks_conversions());
     updater.install = Install::Zip("portable".into());
     for (phase, blocked) in [
-        (Phase::Running, false),
+        (Phase::Running, true),
         (Phase::Installed, false),
         (Phase::Restarting, true),
         (Phase::Restarted, true),
@@ -462,7 +423,7 @@ fn a_verified_msi_reopens_a_hidden_progress_window_before_closing() {
     updater.job.preview("v1.2.3".into(), Phase::Ready, "");
     updater.tick(&egui::Context::default());
     assert!(updater.open);
-    assert!(updater.rx.is_none());
+    assert_eq!(updater.combined.scheduler.snapshot.generation, 0);
 }
 
 const FIXTURE: &[u8] = include_bytes!("fixtures/releases.atom");
@@ -515,144 +476,6 @@ fn download_names_follow_the_release_tag() {
     }
 }
 
-fn updater_with(
-    fetch: impl Fn(&str, Option<&str>) -> Result<Response, String> + Send + Sync + 'static,
-    cached: &str,
-) -> Updater {
-    let mut updater = Updater::new(None);
-    updater.install = Install::Direct;
-    updater.allowed = true;
-    updater.fetcher = std::sync::Arc::new(fetch);
-    updater.release = Some(Release {
-        fixes_reports: Vec::new(),
-        tag: cached.into(),
-        notes: "Old notes".into(),
-        download: RELEASES.into(),
-    });
-    updater.etag = Some("old-etag".into());
-    updater.next = now() + HOUR;
-    updater
-}
-
-fn finish(updater: &mut Updater, ctx: &egui::Context) {
-    for _ in 0..500 {
-        updater.tick(ctx);
-        if updater.rx.is_none() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    panic!("the check did not finish");
-}
-
-#[test]
-fn pressing_update_asks_again_and_a_newer_release_replaces_the_cached_one() {
-    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let log = seen.clone();
-    let mut updater = updater_with(
-        move |url, etag| {
-            log.lock()
-                .unwrap()
-                .push((url.to_owned(), etag.map(str::to_owned)));
-            Ok(Response::Body {
-                bytes: atom(&["v9.0.0", "v8.0.0"]),
-                etag: Some("new".into()),
-            })
-        },
-        "v8.0.0",
-    );
-    let ctx = egui::Context::default();
-    updater.press(&ctx);
-    // While it runs the window says so; the cached offer is not shown.
-    assert_eq!(updater.click, Click::Checking);
-    assert!(updater.open);
-    finish(&mut updater, &ctx);
-    assert_eq!(updater.release.as_ref().unwrap().tag, "v9.0.0");
-    assert_eq!(updater.click, Click::None);
-    assert!(updater.open);
-    // One request to the feed, with no ETag, so GitHub cannot answer "unchanged".
-    assert_eq!(*seen.lock().unwrap(), [(FEED.to_owned(), None)]);
-}
-
-#[test]
-fn pressing_update_drops_a_cached_release_that_is_no_longer_newer() {
-    let current = format!("v{}", env!("CARGO_PKG_VERSION"));
-    let mut updater = updater_with(
-        move |_, _| {
-            Ok(Response::Body {
-                bytes: atom(&[&current]),
-                etag: None,
-            })
-        },
-        "v8.0.0",
-    );
-    let ctx = egui::Context::default();
-    updater.press(&ctx);
-    finish(&mut updater, &ctx);
-    assert!(updater.release.is_none());
-    assert_eq!(updater.click, Click::UpToDate);
-    assert!(!updater.newer_known());
-}
-
-#[test]
-fn a_failed_check_says_why_and_retry_checks_again() {
-    let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = attempts.clone();
-    let mut updater = updater_with(
-        move |url, _| {
-            use std::sync::atomic::Ordering::SeqCst;
-            let n = counted.fetch_add(1, SeqCst);
-            match (url == FEED, n) {
-                (true, 0) => Err("dns error: failed to lookup address".into()),
-                (false, _) => Err("status code 403".into()),
-                _ => Ok(Response::Body {
-                    bytes: atom(&["v9.0.0"]),
-                    etag: None,
-                }),
-            }
-        },
-        "v8.0.0",
-    );
-    let ctx = egui::Context::default();
-    updater.press(&ctx);
-    finish(&mut updater, &ctx);
-    // Feed down, API limited: the reason is the limit.
-    assert_eq!(
-        updater.click,
-        Click::Failed("GitHub is limiting requests right now. Try again in a few minutes.".into())
-    );
-    updater.press(&ctx);
-    finish(&mut updater, &ctx);
-    assert_eq!(updater.release.as_ref().unwrap().tag, "v9.0.0");
-    assert_eq!(updater.click, Click::None);
-    assert!(failure_text("dns error: failed to lookup address").contains("internet connection"));
-    assert!(failure_text("weird").starts_with("Could not check"));
-}
-
-#[test]
-fn background_checks_still_reuse_the_etag_and_the_cached_release() {
-    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let log = seen.clone();
-    let mut updater = updater_with(
-        move |url, etag| {
-            log.lock()
-                .unwrap()
-                .push((url.to_owned(), etag.map(str::to_owned)));
-            Ok(Response::Unchanged)
-        },
-        "v8.0.0",
-    );
-    let ctx = egui::Context::default();
-    updater.start(&ctx, false);
-    finish(&mut updater, &ctx);
-    assert_eq!(
-        *seen.lock().unwrap(),
-        [(FEED.to_owned(), Some("old-etag".to_owned()))]
-    );
-    assert_eq!(updater.release.as_ref().unwrap().tag, "v8.0.0");
-    assert_eq!(updater.click, Click::None);
-}
-
 #[test]
 fn a_server_dripping_bytes_cannot_hold_the_feed_check_past_its_total_deadline() {
     use std::io::Write;
@@ -693,4 +516,31 @@ fn a_server_dripping_bytes_cannot_hold_the_feed_check_past_its_total_deadline() 
         started.elapsed()
     );
     assert_eq!(Timeouts::SMALL.total, Some(Duration::from_secs(20)));
+}
+
+#[test]
+fn a_candidate_build_is_offered_the_final_release_of_its_own_version() {
+    let api = br#"{"tag_name":"v0.5.0","prerelease":false,"draft":false,"body":"Final."}"#;
+    for (installed, offered) in [
+        ("0.5.0-rc.1", true),
+        ("v0.5.0-rc.2", true),
+        ("0.5.0-nightly.abc1234", true),
+        ("0.4.9", true),
+        ("0.5.0", false),
+        ("0.5.1", false),
+    ] {
+        let release = combined_api(api, installed).unwrap();
+        assert_eq!(release.is_some(), offered, "installed {installed}");
+    }
+}
+
+#[test]
+fn a_final_build_is_never_offered_a_candidate() {
+    let rc = br#"{"tag_name":"v0.5.0-rc.1","prerelease":false,"draft":false,"body":""}"#;
+    assert!(combined_api(rc, "0.4.0").is_err());
+    let flagged = br#"{"tag_name":"v0.5.0","prerelease":true,"draft":false,"body":""}"#;
+    assert!(combined_api(flagged, "0.4.0").is_err());
+    assert!(parse_feed(&atom(&["v0.5.0-rc.1", "v0.5.0-rc.2"]))
+        .unwrap()
+        .is_none());
 }

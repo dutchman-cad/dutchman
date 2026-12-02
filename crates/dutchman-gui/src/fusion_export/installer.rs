@@ -1,10 +1,10 @@
-//! The Fusion exporter's find-and-install part of the "Export from Fusion" window: shown while no
-//! exporter has announced itself. It says what is missing, installs the exporter with one
-//! click, and tells the person the one step they do themselves in Fusion. The window's
-//! [`Panel`](super::Panel) looks for the agent file; once the exporter announces itself it
-//! carries on with the list of designs.
+//! The find-and-set-up part of the "Export from Fusion" window: shown while no exporter has
+//! announced itself. The exporter is set up by the CAD Lifeboat app, so this part installs that
+//! app when it is missing (its installer, checked against the release's checksums) and opens it
+//! when it is there. Anything else it finds is an exporter the person installed by hand, which
+//! is used as it is. The window's [`Panel`](super::Panel) looks for the agent file; once the
+//! exporter announces itself it carries on with the list of designs.
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -12,42 +12,68 @@ use std::time::Duration;
 
 use eframe::egui::{self, RichText};
 
-use super::agent::{self, Agent, Presence};
-use super::install::{self, Failure, Installed, Options, Step};
-use super::{PROJECT_NAME, PROJECT_URL};
+use super::agent::{Agent, Presence};
+use super::install;
+use crate::i18n::{self, Locale, Text};
+use crate::onshape::lifeboat::LIFEBOAT_DOWNLOAD_URL;
 use crate::theme;
 
-/// How often the add-ins folder is read while the window is open.
+/// How often the add-ins folder and the app are looked for while the window is open.
 const POLL: Duration = Duration::from_secs(3);
 
 /// What the install button has done.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Install {
     Idle,
-    Running(Step),
-    Done(String),
+    /// Downloading, checking and running the app's installer.
+    Running,
+    /// The app is installed; `true` when it was opened as well.
+    Done(bool),
     Failed(String),
+}
+
+/// What this computer can do for the app: the things the window asks of the system, replaced
+/// in tests.
+#[derive(Clone, Copy)]
+pub struct Hooks {
+    /// Whether the app is installed.
+    pub app_installed: fn() -> bool,
+    /// Opens the app.
+    pub open_app: fn() -> std::io::Result<()>,
+    /// Installs the app from its latest release.
+    pub install_app: fn() -> Result<(), String>,
+}
+
+impl Default for Hooks {
+    fn default() -> Self {
+        Self {
+            app_installed: crate::updates::sources::lifeboat::installed,
+            open_app: crate::onshape::lifeboat::start,
+            install_app: crate::updates::lifeboat_install::install_latest,
+        }
+    }
 }
 
 enum Message {
     Installed(Option<String>),
-    Step(Step),
-    Finished(Result<Installed, Failure>),
-    Latest(String),
+    App(bool),
+    Finished(Result<bool, String>),
 }
 
-/// The install state: what is in Fusion's Add-Ins folder, what the install button is doing,
-/// and the newest release the exporter's project announces.
+/// The state: what is in Fusion's Add-Ins folder (a hand-installed exporter), whether the app is
+/// installed, and what the install button is doing.
 pub struct Installer {
     installed: Option<String>,
+    /// None until the first look.
+    app: Option<bool>,
     install: Install,
-    latest: Option<String>,
-    options: Option<Options>,
-    /// The last install stopped at a development copy; offer to install beside it.
-    dev_copy: bool,
+    /// The last attempt to open the app failed.
+    open_failed: bool,
+    /// The app was started from this window, so the add-in may come up on its own.
+    app_started: bool,
+    hooks: Hooks,
     /// No background reads (tests and screenshots).
     frozen: bool,
-    latest_asked: bool,
     sender: Sender<Message>,
     receiver: Receiver<Message>,
     stop: Option<Arc<AtomicBool>>,
@@ -64,33 +90,35 @@ impl Installer {
         let (sender, receiver) = channel();
         Self {
             installed: None,
+            app: None,
             install: Install::Idle,
-            latest: None,
-            options: None,
-            dev_copy: false,
+            open_failed: false,
+            app_started: false,
+            hooks: Hooks::default(),
             frozen: false,
-            latest_asked: false,
             sender,
             receiver,
             stop: None,
         }
     }
 
-    /// Reads the Add-Ins folder now and then while the window is open, and asks once for the
-    /// newest release. Does nothing when already running.
+    /// Reads the Add-Ins folder and looks for the app now and then while the window is open.
+    /// Does nothing when already running.
     pub fn start(&mut self, ctx: &egui::Context) {
         if self.frozen || self.stop.is_some() {
             return;
         }
         let stop = Arc::new(AtomicBool::new(false));
         self.stop = Some(stop.clone());
-        let (sender, ctx2) = (self.sender.clone(), ctx.clone());
-        let addins = self.options.as_ref().map(|o| o.addins.clone());
+        let (sender, ctx2, hooks) = (self.sender.clone(), ctx.clone(), self.hooks);
         std::thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
-                let addins = addins.clone().or_else(install::addins_dir);
-                let installed = addins.and_then(|dir| install::installed_version(&dir));
-                if sender.send(Message::Installed(installed)).is_err() {
+                let installed =
+                    install::addins_dir().and_then(|dir| install::installed_version(&dir));
+                let app = (hooks.app_installed)();
+                if sender.send(Message::Installed(installed)).is_err()
+                    || sender.send(Message::App(app)).is_err()
+                {
                     return;
                 }
                 ctx2.request_repaint();
@@ -101,19 +129,9 @@ impl Installer {
                 }
             }
         });
-        if !self.latest_asked && crate::update::network_allowed() {
-            self.latest_asked = true;
-            let (sender, ctx) = (self.sender.clone(), ctx.clone());
-            std::thread::spawn(move || {
-                if let Ok((version, _)) = install::latest_release() {
-                    let _ = sender.send(Message::Latest(version));
-                    ctx.request_repaint();
-                }
-            });
-        }
     }
 
-    /// Stops reading the Add-Ins folder (the window closed).
+    /// Stops the background reads (the window closed).
     pub fn halt(&mut self) {
         if let Some(stop) = self.stop.take() {
             stop.store(true, Ordering::Relaxed);
@@ -124,71 +142,42 @@ impl Installer {
         while let Ok(message) = self.receiver.try_recv() {
             match message {
                 Message::Installed(installed) => self.installed = installed,
-                Message::Step(step) => self.install = Install::Running(step),
-                Message::Finished(Ok(done)) => {
-                    self.installed = Some(done.version.clone());
-                    self.install = Install::Done(done.version);
+                Message::App(app) => {
+                    // An install in progress decides the state itself.
+                    if self.install != Install::Running {
+                        self.app = Some(app);
+                    }
                 }
-                Message::Finished(Err(why)) => {
-                    self.dev_copy = why == Failure::DevCopy;
-                    self.install = Install::Failed(why.to_string());
+                Message::Finished(Ok(opened)) => {
+                    self.app = Some(true);
+                    self.install = Install::Done(opened);
                 }
-                Message::Latest(version) => self.latest = Some(version),
+                Message::Finished(Err(why)) => self.install = Install::Failed(why),
             }
         }
     }
 
-    /// Downloads and installs the pinned release. `cad_dir` and `pid_alive` are how the agent
-    /// file is read again just before replacing anything.
-    fn start_install(
-        &mut self,
-        ctx: &egui::Context,
-        cad_dir: Option<PathBuf>,
-        pid_alive: fn(u32) -> bool,
-        mode: install::Mode,
-    ) {
-        self.dev_copy = false;
-        let options = match self.options.clone().map_or_else(Options::pinned, Ok) {
-            Ok(options) => Options { mode, ..options },
-            Err(why) => {
-                self.install = Install::Failed(why.to_string());
-                return;
-            }
-        };
-        self.install = Install::Running(Step::Downloading);
-        let (sender, ctx) = (self.sender.clone(), ctx.clone());
+    /// Downloads the app's installer, checks and runs it, then opens the app.
+    fn start_install(&mut self, ctx: &egui::Context) {
+        self.install = Install::Running;
+        let (sender, ctx, hooks) = (self.sender.clone(), ctx.clone(), self.hooks);
         std::thread::spawn(move || {
-            // Re-read the agent file each time: it may have started exporting meanwhile.
-            let busy = || {
-                cad_dir.as_deref().is_some_and(|cad| {
-                    match agent::presence_in(cad, agent::now_secs(), &pid_alive) {
-                        Presence::Running(a) => a.busy.is_some(),
-                        Presence::Unresponsive(_) => true,
-                        _ => false,
-                    }
-                })
-            };
-            let tell = sender.clone();
-            let ctx2 = ctx.clone();
-            let result = install::install(&options, &busy, &mut |step| {
-                let _ = tell.send(Message::Step(step));
-                ctx2.request_repaint();
-            });
+            let result = (hooks.install_app)().map(|()| (hooks.open_app)().is_ok());
             let _ = sender.send(Message::Finished(result));
             ctx.request_repaint();
         });
     }
 
+    fn open_app(&mut self) {
+        self.open_failed = (self.hooks.open_app)().is_err();
+        if !self.open_failed {
+            self.app_started = true;
+        }
+    }
+
     /// The content while no exporter is there to take a job. `offered` is whether this
     /// computer can run Fusion at all; `presence` is what the agent folder says.
-    pub fn ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        offered: bool,
-        presence: &Presence,
-        cad_dir: Option<PathBuf>,
-        pid_alive: fn(u32) -> bool,
-    ) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, offered: bool, presence: &Presence) {
         self.drain();
         let palette = theme::palette(ui);
         match presence {
@@ -213,9 +202,9 @@ impl Installer {
             }
             Presence::Invalid(why) => {
                 ui.label(RichText::new(why).color(palette.danger));
-                self.not_found(ui, offered, cad_dir, pid_alive);
+                self.not_found(ui, offered);
             }
-            Presence::Absent | Presence::Gone => self.not_found(ui, offered, cad_dir, pid_alive),
+            Presence::Absent | Presence::Gone => self.not_found(ui, offered),
         }
         if let Install::Failed(why) = &self.install {
             if presence.agent().is_none() {
@@ -225,55 +214,8 @@ impl Installer {
         }
     }
 
-    /// A line under the design picker when the exporter project announces a newer release.
-    pub fn newer_note(&self, ui: &mut egui::Ui, have: &str) {
-        if let Some(latest) = self
-            .latest
-            .as_deref()
-            .filter(|l| install::is_newer(l, have))
-        {
-            ui.add_space(theme::SPACE_2);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!("A newer Fusion exporter is available ({latest})."));
-                ui.hyperlink_to(
-                    format!("{PROJECT_NAME}: releases"),
-                    format!("{PROJECT_URL}/releases/latest"),
-                );
-            });
-        }
-    }
-
-    fn not_found(
-        &mut self,
-        ui: &mut egui::Ui,
-        offered: bool,
-        cad_dir: Option<PathBuf>,
-        pid_alive: fn(u32) -> bool,
-    ) {
+    fn not_found(&mut self, ui: &mut egui::Ui, offered: bool) {
         let palette = theme::palette(ui);
-        match self.install.clone() {
-            Install::Running(step) => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(match step {
-                        Step::Downloading => "Downloading the Fusion exporter…",
-                        Step::Checking => "Checking the download…",
-                        Step::Installing => "Installing the Fusion exporter…",
-                    });
-                });
-                return;
-            }
-            Install::Done(version) => {
-                ui.label(
-                    RichText::new(format!("The Fusion exporter {version} is installed"))
-                        .strong()
-                        .color(palette.spectre),
-                );
-                switch_on_steps(ui);
-                return;
-            }
-            Install::Idle | Install::Failed(_) => {}
-        }
         if !offered {
             ui.label(
                 "Export from Fusion needs Fusion, which runs on Windows and macOS. \
@@ -281,10 +223,34 @@ impl Installer {
             );
             return;
         }
-        let behind = self
-            .installed
-            .as_deref()
-            .is_some_and(|have| install::is_newer(install::PIN.version, have));
+        match self.install.clone() {
+            Install::Running => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(tr(Text::FusionWindowAppInstalling));
+                });
+                return;
+            }
+            Install::Done(opened) => {
+                let (title, body) = if opened {
+                    (
+                        Text::FusionWindowAppDoneOpened,
+                        Text::FusionWindowAppInstalledBody,
+                    )
+                } else {
+                    (
+                        Text::FusionWindowAppDoneInstaller,
+                        Text::FusionWindowAppDoneInstallerBody,
+                    )
+                };
+                ui.label(RichText::new(tr(title)).strong().color(palette.spectre));
+                ui.label(tr(body));
+                self.waiting(ui);
+                return;
+            }
+            Install::Idle | Install::Failed(_) => {}
+        }
+        // An exporter put there by hand is used as it is; it only needs switching on.
         if let Some(have) = self.installed.clone() {
             ui.label(
                 RichText::new("The Fusion exporter is installed, but not switched on").strong(),
@@ -293,64 +259,67 @@ impl Installer {
                 "Version {have} is in Fusion's Add-Ins folder; Fusion has not started it."
             ));
             switch_on_steps(ui);
-            self.newer_note(ui, &have);
-            if !behind {
-                if self.installed.as_deref() == Some(install::PIN.version)
-                    && ui.button("Repair: reinstall this version").clicked()
-                {
-                    self.start_install(ui.ctx(), cad_dir.clone(), pid_alive, install::Mode::Repair);
+            return;
+        }
+        match self.app {
+            // The first look has not finished.
+            None => {}
+            Some(true) => {
+                ui.label(RichText::new(tr(Text::FusionWindowAppInstalledTitle)).strong());
+                ui.label(tr(Text::FusionWindowAppInstalledBody));
+                ui.add_space(theme::SPACE_2);
+                if ui.button(tr(Text::FusionWindowAppOpen)).clicked() {
+                    self.open_app();
                 }
-                return;
+                if self.open_failed {
+                    ui.label(
+                        RichText::new(tr(Text::FusionWindowAppOpenFailed)).color(palette.danger),
+                    );
+                }
+                // Waiting only makes sense once the app has been started.
+                if self.app_started {
+                    self.waiting(ui);
+                }
             }
-            ui.add_space(theme::SPACE_2);
-            ui.label(format!(
-                "Version {} is newer, and speaks the protocol Export from Fusion uses.",
-                install::PIN.version
-            ));
-        } else {
-            ui.label(RichText::new("The Fusion exporter was not found").strong());
-            ui.label(
-                "Export from Fusion asks an add-in, the Fusion exporter, to export your designs \
-                 from inside your Fusion. It is not running in your Fusion.",
-            );
+            Some(false) => {
+                ui.label(RichText::new(tr(Text::FusionWindowAppMissingTitle)).strong());
+                ui.label(tr(Text::FusionWindowAppMissingBody));
+                ui.add_space(theme::SPACE_2);
+                if ui.button(tr(Text::FusionWindowAppInstall)).clicked() {
+                    self.start_install(ui.ctx());
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(tr(Text::FusionWindowAppInstallNote));
+                    ui.hyperlink_to(tr(Text::FusionWindowAppReleases), LIFEBOAT_DOWNLOAD_URL);
+                });
+            }
         }
+    }
+
+    fn waiting(&self, ui: &mut egui::Ui) {
         ui.add_space(theme::SPACE_2);
-        if ui.button("Install the Fusion exporter").clicked() {
-            self.start_install(ui.ctx(), cad_dir.clone(), pid_alive, install::Mode::Install);
-        }
-        if self.dev_copy && ui.button("Install it and keep my copy beside it").clicked() {
-            self.start_install(ui.ctx(), cad_dir, pid_alive, install::Mode::KeepDevCopy);
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!(
-                "Downloads version {} from {PROJECT_NAME}, checks it, and puts it in Fusion's Add-Ins folder.",
-                install::PIN.version
-            ));
-            ui.hyperlink_to("Project page", PROJECT_URL);
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(tr(Text::FusionWindowAppWaiting));
         });
-        if self.installed.is_none() {
-            ui.add_space(theme::SPACE_2);
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Waiting for the Fusion exporter. This window carries on by itself when it starts.");
-            });
-        }
     }
 
     /// Shows a state without looking at this computer: for tests and screenshots. Background
-    /// reads stop.
+    /// reads stop. `app` is whether CAD Lifeboat is installed.
     #[doc(hidden)]
-    pub fn preview(&mut self, installed: Option<&str>, step: Install) {
+    pub fn preview(&mut self, installed: Option<&str>, app: bool, step: Install) {
         self.halt();
         self.frozen = true;
         self.installed = installed.map(str::to_owned);
+        self.app = Some(app);
+        self.app_started = false;
         self.install = step;
     }
 
-    /// Installs into another folder, from another address.
+    /// Replaces what the window asks of the system (tests only).
     #[doc(hidden)]
-    pub fn set_install_options(&mut self, options: Options) {
-        self.options = Some(options);
+    pub fn set_hooks(&mut self, hooks: Hooks) {
+        self.hooks = hooks;
     }
 
     /// What the install button has done so far.
@@ -360,15 +329,10 @@ impl Installer {
         self.install.clone()
     }
 
-    /// What the install button has done, as of the last frame (tests only).
+    /// Current installation state, including activity reserved by the install button.
     #[doc(hidden)]
     pub fn state(&self) -> &Install {
         &self.install
-    }
-
-    #[doc(hidden)]
-    pub fn set_latest(&mut self, version: &str) {
-        self.latest = Some(version.into());
     }
 }
 
@@ -376,6 +340,11 @@ impl Drop for Installer {
     fn drop(&mut self) {
         self.halt();
     }
+}
+
+/// A string of this window in the app's language.
+fn tr(text: Text) -> &'static str {
+    i18n::text(Locale::default(), text)
 }
 
 /// "Version 0.4.0, in Fusion 2.0.21508."
@@ -415,6 +384,7 @@ mod tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
+    use std::sync::atomic::AtomicUsize;
 
     /// The installer drawn as the window's content, with the state the panel would hand it.
     struct State {
@@ -423,9 +393,15 @@ mod tests {
         presence: Presence,
     }
 
-    fn state(offered: bool, presence: Presence, installed: Option<&str>, step: Install) -> State {
+    fn state(
+        offered: bool,
+        presence: Presence,
+        installed: Option<&str>,
+        app: bool,
+        step: Install,
+    ) -> State {
         let mut installer = Installer::new();
-        installer.preview(installed, step);
+        installer.preview(installed, app, step);
         State {
             installer,
             offered,
@@ -439,9 +415,7 @@ mod tests {
             .build_state(
                 |ctx, state: &mut State| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        state
-                            .installer
-                            .ui(ui, state.offered, &state.presence, None, |_| false)
+                        state.installer.ui(ui, state.offered, &state.presence)
                     });
                 },
                 state,
@@ -462,94 +436,124 @@ mod tests {
     }
 
     #[test]
-    fn not_found_offers_one_install_button_where_fusion_runs() {
-        let mut h = harness(state(true, Presence::Absent, None, Install::Idle));
+    fn without_the_app_the_window_offers_to_install_it_and_nothing_else() {
+        let mut h = harness(state(true, Presence::Absent, None, false, Install::Idle));
         h.run_steps(4);
-        h.get_by_label("Install the Fusion exporter");
-        h.get_by_label("The Fusion exporter was not found");
-        h.get_by_label_contains("carries on by itself");
-        let mut h = harness(state(false, Presence::Gone, None, Install::Idle));
-        h.run_steps(4);
+        h.get_by_label("Install CAD Lifeboat");
+        h.get_by_label("CAD Lifeboat is not installed.");
+        h.get_by_label_contains("sets up the Fusion add-in");
+        assert!(h.query_by_label("Open CAD Lifeboat").is_none());
         assert!(h.query_by_label("Install the Fusion exporter").is_none());
+        let mut h = harness(state(false, Presence::Gone, None, false, Install::Idle));
+        h.run_steps(4);
+        assert!(h.query_by_label("Install CAD Lifeboat").is_none());
         h.get_by_label_contains("Windows and macOS");
     }
 
     #[test]
-    fn an_agent_file_that_cannot_be_used_is_said_and_the_install_still_offered() {
+    fn with_the_app_the_window_opens_it_and_offers_no_install() {
+        let mut h = harness(state(true, Presence::Absent, None, true, Install::Idle));
+        h.run_steps(4);
+        h.get_by_label("Open CAD Lifeboat");
+        h.get_by_label("CAD Lifeboat is installed.");
+        assert!(h.query_by_label("Install CAD Lifeboat").is_none());
+    }
+
+    #[test]
+    fn an_agent_file_that_cannot_be_used_is_said_and_the_app_still_offered() {
         let why = "The Fusion exporter's agent file names a jobs folder outside your .cad-export folder, so Dutchman will not use it.";
         let mut h = harness(state(
             true,
             Presence::Invalid(why.into()),
             None,
+            false,
             Install::Idle,
         ));
         h.run_steps(4);
         h.get_by_label(why);
-        h.get_by_label("Install the Fusion exporter");
+        h.get_by_label("Install CAD Lifeboat");
     }
 
     #[test]
-    fn fusion_busy_waits_and_offers_no_install() {
+    fn fusion_busy_waits_and_offers_nothing() {
         let mut h = harness(state(
             true,
             Presence::Unresponsive(found()),
             None,
+            false,
             Install::Idle,
         ));
         h.run_steps(4);
-        assert!(h.query_by_label("Install the Fusion exporter").is_none());
+        assert!(h.query_by_label("Install CAD Lifeboat").is_none());
         h.get_by_label("Fusion is busy");
     }
 
     #[test]
-    fn a_found_exporter_offers_no_install() {
-        let mut h = harness(state(true, Presence::Running(found()), None, Install::Idle));
+    fn a_found_exporter_offers_neither_install_nor_open() {
+        let mut h = harness(state(
+            true,
+            Presence::Running(found()),
+            None,
+            false,
+            Install::Idle,
+        ));
         h.run_steps(4);
-        assert!(h.query_by_label("Install the Fusion exporter").is_none());
+        assert!(h.query_by_label("Install CAD Lifeboat").is_none());
+        assert!(h.query_by_label("Open CAD Lifeboat").is_none());
         h.get_by_label("The Fusion exporter is running");
     }
 
     #[test]
-    fn an_installed_but_not_started_exporter_gets_the_switch_on_steps() {
-        let mut h = harness(state(true, Presence::Absent, Some("0.4.1"), Install::Idle));
-        h.run_steps(4);
-        h.get_by_label("The Fusion exporter is installed, but not switched on");
-        h.get_by_label_contains("Shift+S");
-        assert!(h.query_by_label("Install the Fusion exporter").is_none());
+    fn an_exporter_installed_by_hand_gets_the_switch_on_steps_and_no_offer() {
+        for app in [false, true] {
+            let mut h = harness(state(
+                true,
+                Presence::Absent,
+                Some("0.4.1"),
+                app,
+                Install::Idle,
+            ));
+            h.run_steps(4);
+            h.get_by_label("The Fusion exporter is installed, but not switched on");
+            h.get_by_label_contains("Shift+S");
+            assert!(h.query_by_label("Install CAD Lifeboat").is_none());
+            assert!(h.query_by_label("Open CAD Lifeboat").is_none());
+        }
     }
 
     #[test]
-    fn a_newer_release_is_only_mentioned() {
-        let mut s = state(true, Presence::Absent, Some("0.4.1"), Install::Idle);
-        s.installer.set_latest("0.4.2");
-        let mut h = harness(s);
+    fn a_running_install_shows_progress_and_a_finished_one_says_what_happened() {
+        let mut h = harness(state(true, Presence::Absent, None, false, Install::Running));
         h.run_steps(4);
-        h.get_by_label_contains("A newer Fusion exporter is available (0.4.2)");
-        assert!(h.query_by_label("Install the Fusion exporter").is_none());
-    }
-
-    /// A one-answer-per-connection server answering every request with `reply`.
-    fn serve(reply: Vec<u8>) -> u16 {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let mut stream = stream;
-                let mut buf = [0u8; 2048];
-                let _ = std::io::Read::read(&mut stream, &mut buf);
-                let _ = std::io::Write::write_all(&mut stream, &reply);
-            }
-        });
-        port
+        h.get_by_label_contains("installing CAD Lifeboat");
+        assert!(h.query_by_label("Install CAD Lifeboat").is_none());
+        let mut h = harness(state(
+            true,
+            Presence::Absent,
+            None,
+            true,
+            Install::Done(true),
+        ));
+        h.run_steps(4);
+        h.get_by_label("CAD Lifeboat is installed and open.");
+        let mut h = harness(state(
+            true,
+            Presence::Absent,
+            None,
+            false,
+            Install::Done(false),
+        ));
+        h.run_steps(4);
+        h.get_by_label("CAD Lifeboat's installer is open.");
     }
 
     fn click_install(h: &mut Harness<'static, State>) {
         h.run_steps(4);
-        h.get_by_label("Install the Fusion exporter").click();
+        h.get_by_label("Install CAD Lifeboat").click();
         let started = std::time::Instant::now();
         while matches!(
             h.state_mut().installer.install_state(),
-            Install::Idle | Install::Running(_)
+            Install::Idle | Install::Running
         ) {
             assert!(
                 started.elapsed() < Duration::from_secs(10),
@@ -561,92 +565,105 @@ mod tests {
         h.run_steps(4);
     }
 
-    fn options_at(port: u16, addins: &std::path::Path, sha256: String) -> Options {
-        Options {
-            version: "0.4.0".into(),
-            zip_url: format!("http://127.0.0.1:{port}/z.zip"),
-            sha256,
-            addins: addins.to_path_buf(),
-            connect_timeout: Duration::from_secs(2),
-            stall_timeout: Duration::from_secs(2),
-            deadline: Duration::from_secs(20),
-            allow_http: true,
-            mode: install::Mode::Install,
-        }
-    }
-
     #[test]
-    fn the_install_button_installs_and_shows_the_switch_on_steps() {
-        let zip = {
-            let mut out = std::io::Cursor::new(Vec::new());
-            let mut z = zip::ZipWriter::new(&mut out);
-            let o = zip::write::SimpleFileOptions::default();
-            for name in ["install-stamp.json", "FusionBulkExport.manifest"] {
-                z.start_file(format!("FusionBulkExport-0.4.0/FusionBulkExport/{name}"), o)
-                    .unwrap();
-                std::io::Write::write_all(&mut z, br#"{"version":"0.4.0"}"#).unwrap();
-            }
-            z.finish().unwrap();
-            out.into_inner()
-        };
-        let sum = {
-            use sha2::{Digest, Sha256};
-            Sha256::digest(&zip)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-        };
-        let mut reply = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            zip.len()
-        )
-        .into_bytes();
-        reply.extend_from_slice(&zip);
-        let port = serve(reply);
-        let addins = tempfile::tempdir().unwrap();
-        let mut s = state(true, Presence::Absent, None, Install::Idle);
-        s.installer
-            .set_install_options(options_at(port, addins.path(), sum));
+    fn the_install_button_installs_the_app_and_then_opens_it() {
+        static INSTALLS: AtomicUsize = AtomicUsize::new(0);
+        static OPENS: AtomicUsize = AtomicUsize::new(0);
+        let mut s = state(true, Presence::Absent, None, false, Install::Idle);
+        s.installer.set_hooks(Hooks {
+            app_installed: || false,
+            open_app: || {
+                OPENS.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+            install_app: || {
+                INSTALLS.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        });
         let mut h = harness(s);
         click_install(&mut h);
-        assert!(matches!(
-            h.state_mut().installer.install_state(),
-            Install::Done(_)
-        ));
-        h.get_by_label("Switch it on once in Fusion");
-        h.get_by_label_contains("Shift+S");
-        assert!(addins
-            .path()
-            .join("FusionBulkExport/FusionBulkExport.manifest")
-            .is_file());
-    }
-
-    #[test]
-    fn a_download_that_is_not_published_says_so_plainly_and_can_be_tried_again() {
-        let port = serve(
-            b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found"
-                .to_vec(),
-        );
-        let addins = tempfile::tempdir().unwrap();
-        let mut s = state(true, Presence::Absent, None, Install::Idle);
-        s.installer
-            .set_install_options(options_at(port, addins.path(), "00".repeat(32)));
-        let mut h = harness(s);
-        click_install(&mut h);
-        let Install::Failed(why) = h.state_mut().installer.install_state() else {
-            panic!("a 404 is a failed install, not a hang");
-        };
-        assert!(why.contains("not published yet"), "{why}");
-        assert!(why.contains("project page"), "{why}");
-        assert!(!why.contains("404") && !why.contains("http"), "{why}");
-        // The message is on screen, and the button and the project page are still there.
-        h.get_by_label(&why);
-        h.get_by_label("Install the Fusion exporter");
-        h.get_by_label("Project page");
+        assert_eq!(h.state_mut().installer.install_state(), Install::Done(true));
         assert_eq!(
-            std::fs::read_dir(addins.path()).unwrap().count(),
-            0,
-            "nothing was installed"
+            (
+                INSTALLS.load(Ordering::SeqCst),
+                OPENS.load(Ordering::SeqCst)
+            ),
+            (1, 1)
         );
+        h.get_by_label("CAD Lifeboat is installed and open.");
+    }
+
+    #[test]
+    fn a_failed_install_says_why_never_opens_the_app_and_can_be_tried_again() {
+        static OPENS: AtomicUsize = AtomicUsize::new(0);
+        let mut s = state(true, Presence::Absent, None, false, Install::Idle);
+        s.installer.set_hooks(Hooks {
+            app_installed: || false,
+            open_app: || {
+                OPENS.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+            install_app: || Err("The download does not match its checksum.".into()),
+        });
+        let mut h = harness(s);
+        click_install(&mut h);
+        assert_eq!(
+            h.state_mut().installer.install_state(),
+            Install::Failed("The download does not match its checksum.".into())
+        );
+        assert_eq!(OPENS.load(Ordering::SeqCst), 0);
+        h.get_by_label("The download does not match its checksum.");
+        h.get_by_label("Install CAD Lifeboat");
+    }
+
+    #[test]
+    fn the_open_button_opens_the_app() {
+        static OPENS: AtomicUsize = AtomicUsize::new(0);
+        let mut s = state(true, Presence::Absent, None, true, Install::Idle);
+        s.installer.set_hooks(Hooks {
+            app_installed: || true,
+            open_app: || {
+                OPENS.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+            install_app: || panic!("the app is already installed"),
+        });
+        let mut h = harness(s);
+        h.run_steps(4);
+        assert!(
+            h.query_by_label(WAITING).is_none(),
+            "no waiting before the app is started"
+        );
+        h.get_by_label("Open CAD Lifeboat").click();
+        h.run_steps(4);
+        assert_eq!(OPENS.load(Ordering::SeqCst), 1);
+        h.get_by_label(WAITING);
+    }
+
+    const WAITING: &str =
+        "Waiting for the Fusion add-in. This window carries on by itself when it starts.";
+
+    #[test]
+    fn no_waiting_spinner_while_the_app_is_not_installed() {
+        let s = state(true, Presence::Absent, None, false, Install::Idle);
+        let mut h = harness(s);
+        h.run_steps(4);
+        h.get_by_label("CAD Lifeboat is not installed.");
+        h.get_by_label("Install CAD Lifeboat");
+        assert!(h.query_by_label(WAITING).is_none());
+    }
+
+    #[test]
+    fn the_waiting_spinner_shows_once_the_installer_has_run() {
+        let mut s = state(true, Presence::Absent, None, false, Install::Idle);
+        s.installer.set_hooks(Hooks {
+            app_installed: || false,
+            open_app: || Ok(()),
+            install_app: || Ok(()),
+        });
+        let mut h = harness(s);
+        click_install(&mut h);
+        h.get_by_label(WAITING);
     }
 }
