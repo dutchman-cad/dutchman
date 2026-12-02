@@ -1,4 +1,4 @@
-### Sync
+### Desktop app
 
 - Keeping a tscircuit board up to date now watches every file the board is built from, not only
   the file you chose. Dutchman records the module's `source_inputs` (the entry, local imports,
