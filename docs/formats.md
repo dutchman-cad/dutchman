@@ -94,6 +94,9 @@ from it. The plugin converts models only and does not list drawings.
 
 ## Solid Edge
 
+The desktop app’s Open and Add dialogs and the SolidCraft plugin’s File > Open offer
+`.par`, `.psm`, and `.asm`. Drawings (`.dft`) are separate and are not offered by the plugin.
+
 `.par` (part), `.psm` (sheet-metal part) and `.asm` (assembly) are Solid Edge compound
 documents. Dutchman reads them through cadmpeg's Solid Edge codec, which checks the file's
 contents and not only its suffix; a Solid Edge document under another program's suffix, or

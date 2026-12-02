@@ -326,7 +326,7 @@ fn manifest_tells_people_where_to_open_files() {
     let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
     assert_eq!(
         manifest["description"],
-        "Open Fusion, Inventor, SolidWorks or FreeCAD files, or downloaded Onshape bundles, with File > Open. Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case."
+        "Open Fusion, Inventor, SolidWorks, Solid Edge or FreeCAD files, or downloaded Onshape bundles, with File > Open. Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case."
     );
 }
 
@@ -567,6 +567,9 @@ fn manifest_registers_one_importer_for_every_format_dutchman_reads() {
             "iam",
             "sldprt",
             "sldasm",
+            "par",
+            "psm",
+            "asm",
             "fcstd",
             "onshapebundle"
         ]
@@ -777,4 +780,27 @@ fn the_plugin_path_never_reads_the_std_clock() {
         found.is_empty(),
         "use dutchman_core::time::Instant, which never panics on wasm32: {found:?}"
     );
+}
+
+#[test]
+fn solid_edge_imports_reach_the_source_reader() {
+    // No native bytes are needed: a host read refusal proves the importer accepts the
+    // suffix and hands the file to the shared conversion path before decoding.
+    for extension in ["par", "psm", "asm", "PAR", "PSM", "ASM"] {
+        let name = format!("synthetic.{extension}");
+        let error = convert(
+            &name,
+            Options::default(),
+            &|path, limit| {
+                assert_eq!(path, Path::new(&name));
+                assert_eq!(limit, dutchman_core::MAX_INPUT_BYTES);
+                Err(dutchman_core::Error::Decode("Synthetic host read refusal".into()))
+            },
+            &|_, _| None,
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(error, dutchman_core::Error::Decode(ref message)
+            if message == "Synthetic host read refusal"));
+    }
 }

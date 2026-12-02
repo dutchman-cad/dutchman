@@ -2,7 +2,7 @@
   "id": "dutchman",
   "name": "Dutchman",
   "version": "0.4.1",
-  "description": "Open Fusion, Inventor, SolidWorks or FreeCAD files, or downloaded Onshape bundles, with File > Open. Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case.",
+  "description": "Open Fusion, Inventor, SolidWorks, Solid Edge or FreeCAD files, or downloaded Onshape bundles, with File > Open. Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case.",
   "min_host_version": "0.52.0",
   "capabilities": [
     "dialog@0.1",
@@ -26,6 +26,9 @@
           "iam",
           "sldprt",
           "sldasm",
+          "par",
+          "psm",
+          "asm",
           "fcstd",
           "onshapebundle"
         ],
