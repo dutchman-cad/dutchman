@@ -301,7 +301,7 @@ fn all_conversion_results_use_the_desktop_words() {
             check,
             features: Vec::new(),
         });
-        let host = crate::report::host(&report);
+        let host = crate::report::host(&report, false);
         assert_eq!(host["summary"], expected);
         assert_eq!(host["details"]["result"], expected);
     }
@@ -341,7 +341,7 @@ fn loss_rows_keep_readable_feature_names_and_match_desktop_counts() {
         "FusionAssetName[Active]/Breps.BlobParts/opaque is not supported yet",
     );
     report.push(Severity::Dropped, "Hole1", "Hole left out");
-    let host = crate::report::host(&report);
+    let host = crate::report::host(&report, false);
     assert_eq!(
         host["summary"],
         "Converted; Losses: 1 Info, 1 Degraded, 1 Dropped"
@@ -777,4 +777,159 @@ fn the_plugin_path_never_reads_the_std_clock() {
         found.is_empty(),
         "use dutchman_core::time::Instant, which never panics on wasm32: {found:?}"
     );
+}
+
+/// Every moment the plugin is the limit says what it can't do, then "Use the Dutchman app" with
+/// the download link.
+fn says_use_the_app(text: &str) {
+    assert!(text.contains("Use the Dutchman app: "), "{text}");
+    assert!(text.contains(crate::preflight::DOWNLOAD), "{text}");
+}
+
+#[test]
+fn an_opened_onshape_download_says_the_app_fetches_onshape_with_or_without_keys() {
+    let (_, report) = convert_bundle("plate.onshape-bundle", PLATE);
+    let first = &report["items"][0];
+    assert_eq!(first["code"], "dutchman.app");
+    let line = first["message"].as_str().unwrap();
+    says_use_the_app(line);
+    assert!(
+        line.contains(".onshape-bundle file") && line.contains("already downloaded"),
+        "{line}"
+    );
+    assert!(
+        line.contains("can't download from Onshape or open an Onshape link"),
+        "{line}"
+    );
+    assert!(
+        line.contains("with or without an Onshape API key (CAD Lifeboat, no keys needed)"),
+        "{line}"
+    );
+    assert_eq!(report["details"]["use_the_dutchman_app"], line);
+    // A file that is not an Onshape download gets no such line.
+    let (_, cube) = convert(
+        "cube.f3d",
+        Options::default(),
+        &|_, _| Ok(CUBE.into()),
+        &|_, _| None,
+        None,
+    )
+    .unwrap();
+    assert!(!cube.contains("dutchman.app"), "{cube}");
+}
+
+#[test]
+fn a_design_with_missing_parts_says_the_plugin_cannot_fetch_them() {
+    for inserted in [false, true] {
+        let mut report = dutchman_core::Report::default();
+        if inserted {
+            report.record_missing_inserted_designs(&["Washer".into()]);
+        } else {
+            report.record_missing_links(&["Bolt".into()]);
+        }
+        let host = crate::report::host(&report, false);
+        assert!(host["summary"].as_str().unwrap().starts_with("Incomplete."));
+        let first = &host["items"][0];
+        assert_eq!(first["title"], "Use the Dutchman app");
+        let line = first["message"].as_str().unwrap();
+        says_use_the_app(line);
+        assert!(
+            line.contains("can't look for or download the missing parts"),
+            "{line}"
+        );
+        assert!(line.contains("Fusion and Google Drive links"), "{line}");
+        assert!(host.to_string().contains("Use the Dutchman app"));
+    }
+}
+
+#[test]
+fn the_app_line_survives_a_report_trimmed_to_fit_the_host() {
+    let mut report = dutchman_core::Report::default();
+    report.record_missing_links(&["Bolt".into()]);
+    for n in 0..6000 {
+        report.push(
+            dutchman_core::Severity::Dropped,
+            format!("Feature{n}"),
+            "x".repeat(300),
+        );
+    }
+    let text = crate::report::encode(&report, false).unwrap();
+    assert!(text.len() <= crate::MAX_REPORT_BYTES);
+    let report: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report["items"][0]["code"], "dutchman.app");
+    says_use_the_app(report["items"][0]["message"].as_str().unwrap());
+}
+
+#[test]
+fn files_the_plugin_does_not_open_say_what_the_app_opens() {
+    use dutchman_core::Error;
+    let mut seen = Vec::new();
+    for (name, error, expect) in [
+        (
+            "part.step",
+            Error::NotSupportedYet {
+                format: dutchman_core::Format::Step,
+            },
+            "opens only Fusion, Inventor, SolidWorks and FreeCAD files and downloaded Onshape files, one file at a time",
+        ),
+        (
+            "design.url",
+            Error::UnknownFormat {
+                path: "design.url".into(),
+            },
+            "can't open a link or download anything",
+        ),
+        (
+            "board.kicad_pcb",
+            Error::NotSupportedYet {
+                format: dutchman_core::Format::ModuleBoard,
+            },
+            "can't open circuit boards",
+        ),
+        (
+            "folder.zip",
+            Error::UnknownFormat {
+                path: "folder.zip".into(),
+            },
+            "whole folders and batches",
+        ),
+    ] {
+        let text = crate::notice::failure_in(name, &error);
+        says_use_the_app(&text);
+        assert!(text.contains(expect), "{name}: {text}");
+        seen.push(text);
+    }
+    assert!(seen[1].contains("Onshape, Fusion and Google Drive links"));
+    assert!(seen[2].contains("electronics boards"));
+}
+
+#[test]
+fn a_file_or_result_over_the_plugin_size_says_use_the_app() {
+    use dutchman_core::Error;
+    let too_large = Error::TooLarge {
+        path: "big.f3d".into(),
+        bytes: 2 << 30,
+        limit: 1 << 30,
+    };
+    let result =
+        Error::Encode("Converted design exceeds 256 MiB; convert fewer parts at once".into());
+    for error in [too_large, result] {
+        let text = crate::notice::failure_in("big.f3d", &error);
+        says_use_the_app(&text);
+        assert!(
+            text.contains("can't take a file or a result this large"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_folder_says_the_app_reads_folders_itself() {
+    for text in [
+        crate::notice::folder_access("rig.sldasm", "Input folder only"),
+        crate::notice::parts_folder_access("rig.sldasm", "no approved directory"),
+    ] {
+        says_use_the_app(&text);
+        assert!(text.contains("SolidCraft said:"), "{text}");
+    }
 }

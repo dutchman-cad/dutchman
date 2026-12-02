@@ -272,3 +272,23 @@ For other clients:
 Dutchman is pure Rust, licensed under the [Apache License, Version 2.0](LICENSE). Native files are read by [cadmpeg](https://github.com/cadmpeg/cadmpeg); Dutchman maps them onto [SolidCraft](https://github.com/tangency-labs/solidcraft).
 
 [Dutchman in SolidCraft](docs/solidcraft-plugin.md): a plugin that opens Fusion, Inventor, SolidWorks, and FreeCAD files in SolidCraft with editable history (SolidCraft 0.44 or newer, desktop only for now); [how it is built](docs/plugin.md).
+
+**Plugin or desktop app?**
+
+The plugin opens one Fusion, Inventor, SolidWorks, FreeCAD or downloaded Onshape file at a time, inside SolidCraft, with no network. The Dutchman app does the rest. When the plugin reaches a limit it says so in one line and points to the app (the [latest release](https://github.com/dutchman-cad/dutchman/releases/latest)).
+
+| What you want | Plugin | Dutchman app |
+|---|---|---|
+| Open one Fusion, Inventor, SolidWorks or FreeCAD file | Yes | Yes |
+| Open an Onshape download (a `.onshape-bundle` file, a saved copy of an Onshape document) | Yes | Yes |
+| Download an Onshape document from its link, with an Onshape API key | No | Yes |
+| Download an Onshape document without an API key (CAD Lifeboat, no keys needed) | No | Yes |
+| Open a Fusion or Google Drive share link | No | Yes |
+| Open a folder, a zip or a batch of files at once | No (one file at a time) | Yes |
+| Keep converted designs up to date when the source changes (Sync) | No | Yes |
+| Electronics boards (KiCad, Altium, tscircuit) | No | Yes |
+| Other formats (STEP, CATIA, Creo, NX, Rhino, Solid Edge, drawings) | No | Yes |
+| An assembly whose linked or missing parts must be found or downloaded | Only parts already in the folder you give it | Yes: folders, zips, share links, export from Fusion |
+| A very large assembly or long history | Up to what SolidCraft allows a plugin ([details](docs/solidcraft-plugin.md#the-memory-ceiling)) | Yes |
+| A full failure report file and the problem-report steps | Report text in the message | Yes |
+

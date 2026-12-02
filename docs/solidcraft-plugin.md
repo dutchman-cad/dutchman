@@ -7,7 +7,26 @@ the file with the same code as the `dutchman` command and opens the result as a 
 design with its editable history. SolidCraft shows what could not be carried over in its
 Import report window, one line per kind of loss.
 
-An Onshape bundle opens offline, like any other file: the plugin cannot reach Onshape. Make the
+## Plugin or desktop app?
+
+The plugin opens one Fusion, Inventor, SolidWorks, FreeCAD or downloaded Onshape file at a time, inside SolidCraft, with no network. The Dutchman app does the rest. When the plugin reaches a limit it says so in one line and points to the app: https://github.com/dutchman-cad/dutchman/releases/latest
+
+| What you want | Plugin | Dutchman app |
+|---|---|---|
+| Open one Fusion, Inventor, SolidWorks or FreeCAD file | Yes | Yes |
+| Open an Onshape download (a `.onshape-bundle` file, a saved copy of an Onshape document) | Yes | Yes |
+| Download an Onshape document from its link, with an Onshape API key | No | Yes |
+| Download an Onshape document without an API key (CAD Lifeboat, no keys needed) | No | Yes |
+| Open a Fusion or Google Drive share link | No | Yes |
+| Open a folder, a zip or a batch of files at once | No (one file at a time) | Yes |
+| Keep converted designs up to date when the source changes (Sync) | No | Yes |
+| Electronics boards (KiCad, Altium, tscircuit) | No | Yes |
+| Other formats (STEP, CATIA, Creo, NX, Rhino, Solid Edge, drawings) | No | Yes |
+| An assembly whose linked or missing parts must be found or downloaded | Only parts already in the folder you give it | Yes: folders, zips, share links, export from Fusion |
+| A very large assembly or long history | Up to what SolidCraft allows a plugin (see below) | Yes |
+| A full failure report file and the problem-report steps | Report text in the message | Yes |
+
+An Onshape bundle (a saved copy of an Onshape document, downloaded with the app) opens offline, like any other file: the plugin cannot reach Onshape. Make the
 bundle first with `dutchman onshape fetch` or the Dutchman app, then open the
 `.onshape-bundle` in SolidCraft: SolidCraft's extension list allows no hyphen, so rename the file to
 `.onshapebundle` first.
@@ -103,6 +122,19 @@ design fits: the plugin checks expanded archive sizes and estimated work before 
 Designs above its conservative conversion budget are directed to the Dutchman app, which
 can save a `.sc` to open in SolidCraft. See [the preflight limits](plugin.md) for the formula
 and its calibration.
+
+## When the plugin says to use the app
+
+Each of these ends with one line: what the plugin cannot do here, then **Use the Dutchman app**
+with the download link.
+
+- An Onshape download is opened: the plugin cannot download from Onshape or open an Onshape link;
+  the app fetches your Onshape documents, with or without an Onshape API key (CAD Lifeboat, no keys needed).
+- The import report is "Incomplete" because linked or missing parts are not in the folder.
+- A file is not one the plugin opens (a link file, a zip, a circuit board, STEP, ...).
+- A file, or the design made from it, is over the plugin's size, or an assembly reads more than 4096 files.
+- SolidCraft has not allowed the plugin to read the folder.
+- The design is too large for the plugin's time, work or memory (the existing size line).
 
 ## When a file does not convert
 
