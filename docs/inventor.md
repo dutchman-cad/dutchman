@@ -207,3 +207,9 @@ shells splits its solids from its sheets. Dutchman retains the encoder's solid-p
 STEP representation and reconciles the body grouping during verification. It compares
 the lumps' combined volume, surface area and bounds, and still rejects missing lumps; see
 [How a history is checked](history.md#how-a-history-is-checked).
+
+When an unmapped feature carries a retained `InventorClass:` record, its history
+reason includes the eight-digit record class. Include that class and the feature
+ID from the report when reporting a history stop. This identifies the retained
+record, not a decoded cut or corner: a feature name alone does not establish its
+construction. The original geometry remains the fallback.
