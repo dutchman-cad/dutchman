@@ -1,6 +1,6 @@
 //! The person's own defaults for the three dialog options, kept in SolidCraft's per-user settings
 //! (`user-storage@0.1`). The importer stores the options of each accepted import, once as the
-//! latest choice and once under the file's format (Fusion, Inventor, SolidWorks or FreeCAD); the
+//! latest choice and once under the file's format (Fusion, Inventor, SolidWorks, FreeCAD or an Onshape download); the
 //! dialog hook offers back the choice made for the selected file's format, or the latest choice
 //! for a format with none, as the form's defaults. Nothing else is stored: the
 //! parts folder is a path the person picks each time, and a stored path would grant nothing.
@@ -17,6 +17,7 @@ pub fn format_key(extension: &str) -> Option<&'static str> {
         "ipt" | "iam" => Some("inventor"),
         "sldprt" | "sldasm" => Some("solidworks"),
         "fcstd" => Some("freecad"),
+        "onshapebundle" | "onshape-bundle" => Some("onshape"),
         _ => None,
     }
 }

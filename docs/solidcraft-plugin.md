@@ -136,8 +136,8 @@ The dialog shows three options, and a folder field:
   not, so you choose it each time. Scripts and the command line cannot grant it and use the
   install approval for the file's own folder.
 
-Dutchman remembers your last three options for each format (Fusion, Inventor, SolidWorks and
-FreeCAD) in your SolidCraft user settings, saved when SolidCraft accepts an import. When you pick
+Dutchman remembers your last three options for each format (Fusion, Inventor, SolidWorks,
+FreeCAD and Onshape downloads) in your SolidCraft user settings, saved when SolidCraft accepts an import. When you pick
 a file, the dialog offers the choices you made for that file's format as its defaults. A format
 you have not imported yet gets your latest choices. A conversion
 that fails or is canceled saves nothing. The parts folder is never remembered. Removing the
