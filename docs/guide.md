@@ -832,8 +832,11 @@ faces cannot establish which face existed before shelling.
 A body made by a new-body feature is named from the source; when the source leaves it
 unnamed, it is named "Body 1", "Body 2" and so on (the first number not yet taken), so later
 features can still target it. An extrude stored as a join before any feature has built a
-body makes that first body. A through-all cut with no earlier named body (no earlier
-new-body feature mapped) is `blocked` before replay, with a reason asking for its
+body makes that first body. On SolidCraft 0.45 or newer, a through-all cut can also use
+an earlier body named by its unique captured feature result, even without a final-model
+output ID. Missing or ambiguous captured identities do not supply a name. A through-all
+cut is `blocked` before replay if no earlier mapped feature supplied a usable body name,
+with a reason asking for its
 body-producing feature to resolve first. Source storage order does not
 change replay order: the neutral ordinal controls it.
 
