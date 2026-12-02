@@ -3,3 +3,6 @@ __pycache__/
 # The component's target-specific size settings are part of the source tree.
 !.cargo/
 !.cargo/config.toml
+
+# Private lane scratch and measurement outputs.
+.lane/
