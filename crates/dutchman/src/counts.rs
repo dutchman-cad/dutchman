@@ -28,6 +28,7 @@ words!(SourceFormat {
     CreoPart => "creo_part",
     NxPart => "nx_part",
     CreoView => "creo_view",
+    AlibrePart => "alibre_part",
     Rhino => "rhino",
     Acis => "acis",
     Step => "step",
@@ -386,7 +387,7 @@ pub fn report(input: &Value) -> Report {
             }
         }
     }
-    let mut version = env!("CARGO_PKG_VERSION")
+    let mut version = crate::BUILD_VERSION
         .split(['.', '-', '+'])
         .filter_map(|s| s.parse::<u64>().ok());
     Report {

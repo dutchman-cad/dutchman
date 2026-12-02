@@ -199,12 +199,11 @@ struct PrivateAttachment {
 
 /// Dutchman Convert's window.
 pub struct App {
+    sent_report_bundle: Option<tempfile::TempDir>,
+    design_inbox: Option<std::sync::mpsc::Receiver<PathBuf>>,
+    sent_design: Option<crate::send_to_app::Design>,
     onshape_locale: crate::i18n::Locale,
     onshape_note: Option<String>,
-    sync: SyncList,
-    keep_switch: bool,
-    sync_launch: fn() -> Result<(), String>,
-    sync_state_path: Option<PathBuf>,
     board_mask_capability: Option<bool>,
     consent: crate::report_consent::Consent,
     /// The row whose file the DM step sends privately, and the saved bundle to send instead of
@@ -313,6 +312,13 @@ pub struct App {
     fit_frames: Option<u8>,
     /// Whether the main screen's page needed to scroll in the last frame.
     page_scrolls: bool,
+    left_scroll_clip: egui::Rect,
+    sync: SyncList,
+    /// Whether the "Keep this folder up to date" switch is shown.
+    keep_switch: bool,
+    sync_launch: fn() -> Result<(), String>,
+    /// The state file that switch writes.
+    sync_state_path: Option<PathBuf>,
 }
 
 #[derive(PartialEq)]
@@ -601,7 +607,18 @@ enum Reveal {
 }
 
 impl App {
+    pub fn set_design_inbox(&mut self, inbox: std::sync::mpsc::Receiver<PathBuf>) {
+        self.design_inbox = Some(inbox);
+    }
+
+    pub fn open_sent_design(&mut self, path: PathBuf) {
+        self.sent_design = Some(crate::send_to_app::Design::open(path));
+    }
+
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        cc.egui_ctx.request_repaint();
+        cc.egui_ctx
+            .request_repaint_after(std::time::Duration::from_millis(100));
         theme::install(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let (sender, messages) = channel();
@@ -639,13 +656,16 @@ impl App {
             .as_ref()
             .is_some_and(|settings| restore_choices(&mut options, settings));
         App {
-            onshape_locale: crate::i18n::Locale::default(),
-            onshape_note: None,
-            board_mask_capability: None,
             updater: crate::update::Updater::new_with_policy(
                 stored.as_ref().and_then(|v| v.get("update")),
                 stored.as_ref().and_then(|v| v.get("report_policy")),
             ),
+            sent_report_bundle: None,
+            design_inbox: None,
+            sent_design: None,
+            onshape_locale: crate::i18n::Locale::default(),
+            onshape_note: None,
+            board_mask_capability: None,
             inputs: Vec::new(),
             share_link: String::new(),
             pending_links: Vec::new(),
@@ -733,11 +753,11 @@ impl App {
                 .is_some_and(|storage| storage.get_string("window").is_none())
                 .then_some(FIT_FRAMES),
             page_scrolls: false,
+            left_scroll_clip: egui::Rect::NOTHING,
             sync: SyncList::default(),
-            keep_switch: dutchman::features::Settings::load().sync
-                && std::env::current_exe().ok().is_some_and(|app| {
-                    sync_helper_installed(&app, std::env::var_os("PATH").as_deref())
-                }),
+            keep_switch: std::env::current_exe().ok().is_some_and(|app| {
+                sync_helper_installed(&app, std::env::var_os("PATH").as_deref())
+            }),
             sync_state_path: {
                 #[cfg(any(test, feature = "test-support"))]
                 {
@@ -745,14 +765,16 @@ impl App {
                 }
                 #[cfg(not(any(test, feature = "test-support")))]
                 {
-                    dutchman::features::Settings::load()
-                        .sync
-                        .then(|| dutchman::sync_state::default_path().ok())
-                        .flatten()
+                    dutchman::sync_state::default_path().ok()
                 }
             },
             sync_launch: launch_sync,
         }
+    }
+
+    /// Visible bounds of the desktop choices column, for layout checks.
+    pub fn left_scroll_clip_for_test(&self) -> egui::Rect {
+        self.left_scroll_clip
     }
 
     /// Current folder switch value, for headless UI checks.
@@ -1014,14 +1036,35 @@ impl App {
     fn queue_link(&mut self, source: crate::paste::Source, ctx: &egui::Context) {
         if let crate::paste::Source::Onshape(link) = &source {
             if !self.onshape.connected() {
-                self.onshape.keep_link(link.clone());
+                self.onshape.keep_link(link.clone(), ctx);
                 return;
+            }
+            // Saved keys: the fetch reads the credential store, which may ask the system.
+            if let Some(note) = self.onshape.keychain_note() {
+                self.notice = Some(note.into());
             }
         }
         if !self.intake.queue.contains(&source) {
             self.intake.queue.push_back(source);
         }
         self.next_link(ctx);
+    }
+
+    /// Refreshes a saved Onshape source through the normal estimate and approval flow.
+    pub fn fetch_again(&mut self, record: &Path, ctx: &egui::Context) {
+        if self.out_dir.is_none() {
+            if let Some(folder) = record.parent() {
+                self.set_out_dir(folder.to_path_buf());
+            }
+        }
+        if let Some(link) = dutchman::sync::fetch_link(record) {
+            self.queue_link(crate::paste::Source::Onshape(link), ctx);
+        } else {
+            self.onshape.open = true;
+            self.notice = Some(
+                "Paste the original Onshape link to fetch this older snapshot again.".to_owned(),
+            );
+        }
     }
 
     fn next_link(&mut self, ctx: &egui::Context) {
@@ -2257,15 +2300,9 @@ impl App {
                         }
                     }
                 }
-                Message::SyncUpdateAll(entries) => {
-                    self.sync.checking = false;
-                    self.reconvert_entries(entries, ctx);
-                }
                 Message::SyncScanned { folder, entries } => {
                     self.sync.checking = false;
-                    if dutchman::features::Settings::load().sync
-                        && self.sync.folder.as_ref() == Some(&folder)
-                    {
+                    if self.sync.folder.as_ref() == Some(&folder) {
                         self.sync.entries = entries;
                     }
                 }
@@ -2756,32 +2793,23 @@ impl App {
         // One scroll area for the whole left column: Designs, Output folder, then the report
         // panel, each at its natural height, so no card is squeezed or clipped.
         ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
-            let sync_enabled = dutchman::features::Settings::load().sync;
-            if sync_enabled {
-                // Expanded folder controls must remain above the footer.
-                ui.set_clip_rect(ui.clip_rect().intersect(left));
-            }
-            let scroll = ScrollArea::vertical()
+            // A child UI's max_rect is a layout hint, not a clipping boundary. Keep
+            // taller font metrics and expanded panels inside the space above the footer.
+            ui.set_clip_rect(ui.clip_rect().intersect(left));
+            ScrollArea::vertical()
                 .id_salt("main-left")
+                .max_height(left.height())
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-                .auto_shrink([false, false]);
-            let scroll = if sync_enabled {
-                scroll.max_height(left.height())
-            } else {
-                scroll
-            };
-            scroll.show(ui, |ui| {
-                self.inputs_panel(ui);
-                ui.add_space(theme::SPACE_2);
-                self.output_panel(ui, ctx);
-                self.sync_panel(ui, ctx);
-                ui.add_space(if sync_enabled {
-                    theme::SPACE_4
-                } else {
-                    theme::SPACE_8
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    self.inputs_panel(ui);
+                    ui.add_space(theme::SPACE_2);
+                    self.output_panel(ui, ctx);
+                    self.sync_panel(ui, ctx);
+                    ui.add_space(theme::SPACE_4);
+                    self.left_scroll_clip = ui.clip_rect();
+                    self.report_panel(ui, view);
                 });
-                self.report_panel(ui, view);
-            });
         });
         ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
             self.unfinished_notice(ui);
@@ -2838,39 +2866,69 @@ impl App {
         } else {
             egui::include_image!("../assets/dutchman-mark.svg")
         };
-        ui.add(egui::Image::new(mark).fit_to_exact_size(egui::vec2(40.0, 40.0)));
-        ui.add_space(theme::SPACE_2);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.with_layout(Layout::left_to_right(Align::Max), |ui| {
-                ui.spacing_mut().item_spacing.x = theme::SPACE_2;
-                let title_style = if compact {
-                    egui::TextStyle::Heading
-                } else {
-                    theme::title()
-                };
-                let lift = theme::baseline_lift(ui, &title_style, &egui::TextStyle::Small);
-                ui.label(RichText::new(crate::APP_NAME).text_style(title_style));
-                // Both texts end at the row's bottom edge; the smaller one has a different
-                // descent, so lift it until the two baselines are the same line.
-                let version = crate::version_label();
-                let font = egui::TextStyle::Small.resolve(ui.style());
-                let size = ui
-                    .fonts_mut(|fonts| fonts.layout_no_wrap(version.clone(), font, p.tide).size())
-                    + egui::vec2(1.0, lift);
-                ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
-                    ui.label(RichText::new(version).small().color(p.tide));
+        let title_style = if compact {
+            egui::TextStyle::Heading
+        } else {
+            theme::title()
+        };
+        let title_font = title_style.resolve(ui.style());
+        let title_size = ui
+            .fonts_mut(|fonts| fonts.layout_no_wrap(crate::APP_NAME.into(), title_font, p.ink))
+            .size();
+        let version = crate::version_label();
+        let version_font = egui::TextStyle::Small.resolve(ui.style());
+        let version_size = ui
+            .fonts_mut(|fonts| fonts.layout_no_wrap(version.clone(), version_font, p.tide))
+            .size();
+        let lift = theme::baseline_lift(ui, &title_style, &egui::TextStyle::Small);
+        // The mark shares its vertical centre with the title's line, not with the whole brand
+        // column: a centred or bottom-aligned column lets the wide header's subtitle pull the
+        // title off the mark's line. Both columns start at the row's top; the text drops by what
+        // centres its first line inside the mark's 40 points.
+        let drop = 20.0 - title_size.y / 2.0;
+        ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
+            ui.vertical(|ui| {
+                if drop < 0.0 {
+                    ui.add_space(-drop);
+                }
+                let mark = ui.add(egui::Image::new(mark).fit_to_exact_size(egui::vec2(40.0, 40.0)));
+                mark.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Image, true, "Dutchman mark")
                 });
             });
-            if !compact {
-                #[allow(unused_mut)]
-                let mut subtitle = crate::SUBTITLE.to_owned();
-                #[cfg(feature = "test-support")]
-                if let Some(text) = crate::SUBTITLE_FOR_TEST.lock().ok().and_then(|t| t.clone()) {
-                    subtitle = text;
+            ui.add_space(theme::SPACE_2);
+            ui.vertical(|ui| {
+                if drop > 0.0 {
+                    ui.add_space(drop);
                 }
-                ui.label(RichText::new(subtitle).small().color(p.tide));
-            }
+                ui.spacing_mut().item_spacing.y = 0.0;
+                // A row no taller than the title's line, so its bottom edge is that line's: the
+                // smaller text can then sit on the title's baseline without riding the row out.
+                let row = egui::vec2(
+                    title_size.x + theme::SPACE_2 + version_size.x + 2.0,
+                    title_size.y,
+                );
+                ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Max), |ui| {
+                    ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+                    ui.label(RichText::new(crate::APP_NAME).text_style(title_style));
+                    // Both texts end at the row's bottom edge; the smaller one has a different
+                    // descent, so lift it until the two baselines are the same line.
+                    let size = version_size + egui::vec2(1.0, lift);
+                    ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+                        ui.label(RichText::new(version).small().color(p.tide));
+                    });
+                });
+                if !compact {
+                    #[allow(unused_mut)]
+                    let mut subtitle = crate::SUBTITLE.to_owned();
+                    #[cfg(feature = "test-support")]
+                    if let Some(text) = crate::SUBTITLE_FOR_TEST.lock().ok().and_then(|t| t.clone())
+                    {
+                        subtitle = text;
+                    }
+                    ui.label(RichText::new(subtitle).small().color(p.tide));
+                }
+            });
         });
     }
 
@@ -2929,6 +2987,7 @@ impl App {
                 for (preference, name) in themes {
                     if ui.selectable_label(current == preference, name).clicked() {
                         ui.ctx().set_theme(preference);
+                        theme::save_shared(preference);
                         ui.close();
                     }
                 }
@@ -2939,6 +2998,7 @@ impl App {
                     .min_size(egui::vec2(0.0, theme::HEADER_HEIGHT));
                 if ui.add(choice).clicked() {
                     ui.ctx().set_theme(preference);
+                    theme::save_shared(preference);
                 }
             }
         }
@@ -3162,13 +3222,15 @@ impl App {
             },
         );
         framed(ui, &p, p.surface_2, hovering, padding, |ui| {
-            ui.spacing_mut().item_spacing = egui::Vec2::splat(theme::SPACE_2);
+            // Keep acquisition controls compact vertically; they share the left column
+            // with the folder status and report actions at the default desktop size.
+            ui.spacing_mut().item_spacing = egui::vec2(theme::SPACE_2, theme::SPACE_1);
             if self.inputs.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(theme::SPACE_4);
                     ui.label(RichText::new("Drop design files, folders, ZIPs or link shortcuts here").heading());
                     ui.label(
-                        RichText::new("Fusion, Inventor, SolidWorks, FreeCAD, CATIA, Creo, NX, Creo View, Rhino, ACIS, STEP and IGES")
+                        RichText::new("Fusion, Inventor, SolidWorks, FreeCAD, CATIA, Creo, NX, Creo View, Alibre Design, Rhino, ACIS, STEP and IGES")
                         .small()
                         .color(p.tide),
                     );
@@ -3368,6 +3430,8 @@ impl App {
                     self.onshape.toggle(ui.ctx(), &clipboard);
                 }
             });
+            // Match the control-row gap before the drop hint, even with compact card spacing.
+            ui.add_space(theme::SPACE_2 - theme::SPACE_1);
             ui.label(
                 RichText::new(if cfg!(target_os = "macos") {
                     "Drop, or paste files or links (⌘V)"
@@ -3924,9 +3988,6 @@ impl App {
     /// Looks at the output folder when it changed or a look was asked for, and nothing else is
     /// running.
     fn sync_tick(&mut self, ctx: &egui::Context) {
-        if !dutchman::features::Settings::load().sync {
-            return;
-        }
         if self.out_dir != self.sync.folder {
             self.sync.folder.clone_from(&self.out_dir);
             self.sync.entries.clear();
@@ -3936,6 +3997,17 @@ impl App {
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
         if let Some(path) = &self.sync_state_path {
             let state = dutchman::sync_state::read_from(path);
+            // An unchanged publication must not undo an explicit local choice.
+            let changed = self
+                .sync
+                .shared
+                .as_ref()
+                .is_some_and(|old| old.theme != state.theme);
+            let initial_system = self.sync.shared.is_none()
+                && ctx.options(|options| options.theme_preference) == egui::ThemePreference::System;
+            if changed || initial_system {
+                theme::apply_shared(ctx, &state);
+            }
             self.sync.keep = self
                 .out_dir
                 .as_ref()
@@ -3954,10 +4026,7 @@ impl App {
 
     /// Converts the designs whose source changed again, as a run: a card for each.
     fn reconvert_changed(&mut self, ctx: &egui::Context) {
-        if !dutchman::features::Settings::load().sync
-            || self.updater.blocks_conversions()
-            || self.running()
-        {
+        if self.updater.blocks_conversions() || self.running() {
             return;
         }
         let changed: Vec<_> = self
@@ -3967,16 +4036,6 @@ impl App {
             .filter(|entry| entry.status == dutchman::sync::ScanStatus::Changed)
             .cloned()
             .collect();
-        self.reconvert_entries(changed, ctx);
-    }
-
-    fn reconvert_entries(&mut self, changed: Vec<dutchman::sync::Entry>, ctx: &egui::Context) {
-        if !dutchman::features::Settings::load().sync
-            || self.updater.blocks_conversions()
-            || self.running()
-        {
-            return;
-        }
         if changed.is_empty() {
             return;
         }
@@ -4005,61 +4064,12 @@ impl App {
     /// it was, looked at only when asked, and "Keep this folder up to date".
     fn sync_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         use dutchman::sync::ScanStatus as Standing;
-        if !dutchman::features::Settings::load().sync {
-            return;
-        }
-        let folders = self
-            .sync
-            .shared
-            .as_ref()
-            .map(|s| s.folders.clone())
-            .unwrap_or_default();
-        for folder in folders
-            .into_iter()
-            .filter(|f| Some(&f.output) != self.out_dir.as_ref())
-            .collect::<Vec<_>>()
-        {
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(display(&folder.output)).clicked() {
-                    self.set_out_dir(folder.output.clone());
-                }
-                let mut enabled = folder.enabled;
-                let mut auto = folder.auto_update;
-                let changed = ui
-                    .checkbox(&mut enabled, "Keep this folder up to date")
-                    .changed()
-                    | ui.checkbox(&mut auto, "Auto-update").changed();
-                ui.label(format!(
-                    "Last checked: {}",
-                    folder.last_checked.as_deref().unwrap_or("Not checked yet")
-                ));
-                if changed {
-                    if let Some(path) = &self.sync_state_path {
-                        if let Err(message) = dutchman::sync_state::update_at(path, |s| {
-                            s.set_enabled(&folder.output, enabled);
-                            if let Some(f) = s.folder_mut(&folder.output) {
-                                f.auto_update = auto;
-                            }
-                        }) {
-                            self.notice = Some(message);
-                        }
-                        if enabled && !folder.enabled {
-                            if let Err(message) = (self.sync_launch)() {
-                                self.notice = Some(message);
-                            }
-                        }
-                    }
-                }
-            });
-        }
-        if self.out_dir.is_none() {
+        if self.sync.entries.is_empty() {
             return;
         }
         let p = *theme::palette(ui);
         ui.add_space(theme::SPACE_2);
-        if !self.sync.entries.is_empty() {
-            section_label(ui, &p, "Changed since last convert");
-        }
+        section_label(ui, &p, "Changed since last convert");
         let changed = self
             .sync
             .entries
@@ -4075,28 +4085,11 @@ impl App {
         let running = self.running();
         let mut refresh = false;
         let mut reconvert = false;
-        let mut update_all = false;
-
+        let mut fetch = None;
         let mut keep = self.sync.keep;
-        let mut auto = self
-            .sync
-            .shared
-            .as_ref()
-            .and_then(|s| self.out_dir.as_ref().and_then(|d| s.folder(d)))
-            .is_none_or(|f| f.auto_update);
-        let old_auto = auto;
-        let checked = self
-            .sync
-            .shared
-            .as_ref()
-            .and_then(|s| self.out_dir.as_ref().and_then(|d| s.folder(d)))
-            .and_then(|f| f.last_checked.clone());
         card(ui, &p, |ui| {
             let summary = match (changed, others) {
                 _ if self.sync.checking => "Checking…".to_owned(),
-                _ if self.sync.entries.is_empty() => {
-                    "No converted designs in this folder yet.".to_owned()
-                }
                 (0, 0) => "Every design here matches its source.".to_owned(),
                 (changed, 0) => format!("{changed} to convert again."),
                 (0, others) => format!("{others} to look at."),
@@ -4176,6 +4169,13 @@ impl App {
                                     }
                                 },
                                 |ui| {
+                                    if entry.status == Standing::Onshape
+                                        && ui
+                                            .add_enabled(!running, egui::Button::new("Fetch again"))
+                                            .clicked()
+                                    {
+                                        fetch = Some(entry.record.clone());
+                                    }
                                     ui.label(RichText::new(word).color(colour))
                                         .on_hover_text(&hover);
                                 },
@@ -4183,65 +4183,23 @@ impl App {
                         }
                     });
             }
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!(
-                    "Last checked: {}",
-                    checked.as_deref().unwrap_or("Not checked yet")
-                ));
-                ui.checkbox(&mut auto, "Auto-update");
-            });
-            ui.horizontal_wrapped(|ui| {
-                if self.keep_switch {
-                    ui.checkbox(&mut keep, "Keep this folder up to date")
-                        .on_hover_text(
-                            "Dutchman Sync converts a design again when its source is saved.",
-                        );
-                }
-                if ui
-                    .add_enabled(
-                        !running && !self.sync.checking,
-                        egui::Button::new("Update all"),
-                    )
-                    .clicked()
-                {
-                    update_all = true;
-                }
-            });
+            if self.keep_switch {
+                ui.add_space(theme::SPACE_2);
+                ui.separator();
+                ui.checkbox(&mut keep, "Keep this folder up to date")
+                    .on_hover_text(
+                        "Dutchman Sync converts a design again when its source is saved.",
+                    );
+            }
         });
         if refresh {
             self.sync.wanted = true;
         }
-        if update_all {
-            let mut folders: Vec<_> = self
-                .sync
-                .shared
-                .as_ref()
-                .map(|s| s.folders.iter().map(|f| f.output.clone()).collect())
-                .unwrap_or_default();
-            if let Some(dir) = &self.out_dir {
-                folders.push(dir.clone());
-            }
-            folders.sort();
-            folders.dedup();
-            self.sync.checking = true;
-            worker::scan_sync_updates(folders, self.sender.clone(), ctx.clone());
+        if let Some(record) = fetch {
+            self.fetch_again(&record, ctx);
         }
         if reconvert {
             self.reconvert_changed(ctx);
-        }
-        if auto != old_auto {
-            if let (Some(path), Some(dir)) = (&self.sync_state_path, &self.out_dir) {
-                if let Err(message) = dutchman::sync_state::update_at(path, |s| {
-                    if s.folder(dir).is_none() {
-                        s.set_enabled(dir, false);
-                    }
-                    if let Some(f) = s.folder_mut(dir) {
-                        f.auto_update = auto;
-                    }
-                }) {
-                    self.notice = Some(message);
-                }
-            }
         }
         if keep != self.sync.keep {
             self.sync.keep = keep;
@@ -4251,9 +4209,6 @@ impl App {
 
     /// Writes the switch to the state file the helper reads.
     fn remember_keep(&mut self, keep: bool) {
-        if !dutchman::features::Settings::load().sync {
-            return;
-        }
         let (Some(dir), Some(path)) = (self.out_dir.clone(), self.sync_state_path.clone()) else {
             return;
         };
@@ -4957,6 +4912,10 @@ impl eframe::App for App {
                 "onshape_assembly_step".into(),
                 serde_json::json!(self.onshape.assembly_step),
             );
+            object.insert(
+                crate::onshape::KEYS_SAVED_KEY.into(),
+                serde_json::json!(self.onshape.keys_marker()),
+            );
             object.insert("report_ids".into(), serde_json::json!(self.consent.ids));
             object.insert("update".into(), self.updater.saved());
             object.insert("report_policy".into(), self.report_policy.saved());
@@ -4974,11 +4933,87 @@ impl eframe::App for App {
             }
         }
         storage.set_string(SETTINGS_KEY, settings.to_string());
+        // From now on a saved window size is kept as it is (see `forget_one_column_window`).
+        storage.set_string(crate::WINDOW_LAYOUT_KEY, crate::WINDOW_LAYOUT.into());
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let paths = self
+            .design_inbox
+            .as_ref()
+            .map(|inbox| inbox.try_iter().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for path in paths {
+            if path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(".link.json"))
+            {
+                self.fetch_again(&path, ctx);
+            } else if !path.as_os_str().is_empty() {
+                self.open_sent_design(path);
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        if self.design_inbox.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
         self.fit_window(ctx);
         self.ui(ctx);
+        let action = self.sent_design.as_mut().and_then(|design| design.ui(ctx));
+        if let Some(action) = action {
+            if let Some(design) = self.sent_design.take() {
+                match action {
+                    crate::send_to_app::Action::Close => {}
+                    crate::send_to_app::Action::FetchAgain => {
+                        if let Some(entry) = design.entry {
+                            self.fetch_again(&entry.record, ctx);
+                        }
+                    }
+                    crate::send_to_app::Action::Options => {
+                        if let Some(entry) = design.entry {
+                            match crate::send_to_app::original_options(&entry) {
+                                Ok(options) => {
+                                    self.options = options;
+                                    self.custom = true;
+                                    self.inputs = vec![entry.source];
+                                    self.out_dir = entry.output.parent().map(Path::to_path_buf);
+                                    self.output_expanded = true;
+                                }
+                                Err(why) => self.notice = Some(why),
+                            }
+                        }
+                    }
+                    crate::send_to_app::Action::Report => {
+                        let source = design.entry.as_ref().map(|e| e.source.clone());
+                        let index = self.rows.len();
+                        self.rows.push(Row {
+                            input: source.clone().unwrap_or_else(|| design.path.clone()),
+                            output: Some(design.path.clone()), status: Status::Converted,
+                            progress: None, job: None, size: None,
+                            report: Some(serde_json::json!({"schema": "dutchman.convert/1", "ok": true, "mode": "import", "input": {"path": source.as_ref().unwrap_or(&design.path)}, "output": {"path": design.path}, "losses": []})),
+                        });
+                        self.select_report(index);
+                        match crate::send_to_app::report_bundle(&design.path, source.as_deref()) {
+                            Ok((folder, path)) => {
+                                self.private_send = Some((
+                                    index,
+                                    PrivateAttachment {
+                                        size: std::fs::metadata(&path).ok().map(|m| m.len()),
+                                        path,
+                                        bundle: true,
+                                    },
+                                ));
+                                self.sent_report_bundle = Some(folder);
+                            }
+                            Err(why) => {
+                                self.notice = Some(why);
+                            }
+                        }
+                        self.reveal_report = true;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -6142,6 +6177,46 @@ mod tests {
     }
 
     #[test]
+    fn app_start_and_paint_do_not_read_the_credential_store_and_settings_keep_the_marker() {
+        use std::sync::atomic::Ordering;
+        #[derive(Default)]
+        struct Storage(std::collections::HashMap<String, String>);
+        impl eframe::Storage for Storage {
+            fn get_string(&self, key: &str) -> Option<String> {
+                self.0.get(key).cloned()
+            }
+            fn set_string(&mut self, key: &str, value: String) {
+                self.0.insert(key.into(), value);
+            }
+            fn flush(&mut self) {}
+        }
+        let (factory, count) = crate::onshape::tests::counting_store();
+        let mut harness = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc));
+        harness.state_mut().onshape.set_store(factory);
+        harness.run_steps(6);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        // Nothing saved: the marker is off.
+        let mut storage = Storage::default();
+        eframe::App::save(harness.state_mut(), &mut storage);
+        let stored: Value =
+            serde_json::from_str(&eframe::Storage::get_string(&storage, SETTINGS_KEY).unwrap())
+                .unwrap();
+        assert_eq!(stored[crate::onshape::KEYS_SAVED_KEY], Value::Bool(false));
+        // Saved keys: the marker is on, and the next start shows connected without a read.
+        harness.state_mut().preview_onshape(Some("Test designer"));
+        let mut storage = Storage::default();
+        eframe::App::save(harness.state_mut(), &mut storage);
+        let stored: Value =
+            serde_json::from_str(&eframe::Storage::get_string(&storage, SETTINGS_KEY).unwrap())
+                .unwrap();
+        assert_eq!(stored[crate::onshape::KEYS_SAVED_KEY], Value::Bool(true));
+        let restored = crate::onshape::Panel::new(&harness.ctx).restore_settings(Some(&stored));
+        assert!(restored.connected());
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
     fn pasting_while_running_keeps_an_onshape_link_for_connection() {
         let mut harness = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc));
         let app = harness.state_mut();
@@ -7114,10 +7189,18 @@ mod tests {
     #[test]
     fn designs_header_keeps_the_full_estimate_and_path() {
         use egui_kittest::kittest::Queryable;
-        let folder = PathBuf::from("/synthetic/designs/a-long-folder-for-mechanical-projects/another-long-folder-for-working-copies/current-designs");
+        let folder = PathBuf::from(
+            "/synthetic/designs/a-long-folder-for-mechanical-projects/another-long-folder-for-working-copies/current-designs",
+        );
         for (count, sentence) in [
-            (1, "1 design needs under 0.1 GB of memory at peak and under a minute in total to convert."),
-            (3, "3 designs need under 0.1 GB of memory at peak and under 3 min in total to convert."),
+            (
+                1,
+                "1 design needs under 0.1 GB of memory at peak and under a minute in total to convert.",
+            ),
+            (
+                3,
+                "3 designs need under 0.1 GB of memory at peak and under 3 min in total to convert.",
+            ),
         ] {
             for size in [crate::FIT_SIZE, [900.0, 800.0]] {
                 let mut h = egui_kittest::Harness::builder()
@@ -7159,17 +7242,26 @@ mod tests {
                             assert!(!text.galley.elided);
                             assert!(!text.galley.text().ends_with('…'));
                             assert_eq!(text.galley.job.sections.len(), 2);
-                            for (section, style) in text.galley.job.sections.iter().zip([TextStyle::Body, TextStyle::Small]) {
+                            for (section, style) in text
+                                .galley
+                                .job
+                                .sections
+                                .iter()
+                                .zip([TextStyle::Body, TextStyle::Small])
+                            {
                                 assert_eq!(section.format.font_id, style.resolve(&h.ctx.style()));
                             }
                             found += 1;
                             let last_row = text.galley.rows.last().unwrap();
-                            hover = Some(text.pos + last_row.rect_without_leading_space().center().to_vec2());
+                            hover = Some(
+                                text.pos + last_row.rect_without_leading_space().center().to_vec2(),
+                            );
                         }
                     }
                 }
                 assert_eq!(found, 1);
-                h.ctx.style_mut(|style| style.interaction.tooltip_delay = 0.0);
+                h.ctx
+                    .style_mut(|style| style.interaction.tooltip_delay = 0.0);
                 // Hover painted text; a wrapped paragraph's center may be blank.
                 h.hover_at(hover.unwrap());
                 h.run_steps(8);
@@ -8003,20 +8095,5 @@ mod sync_refresh_tests {
         state.add_folder("/demo/Converted".into(), None);
         list.observe_shared(state);
         assert!(list.wanted);
-    }
-}
-
-#[cfg(test)]
-mod sync_settings_tests {
-    #[test]
-    fn rollout_does_not_change_saved_conversion_choices() {
-        let options = dutchman::ConvertOptions::default();
-        let saved = |sync| {
-            dutchman::features::with_test_settings(dutchman::features::Settings { sync }, || {
-                super::saved_choices(&options, false)
-            })
-        };
-        assert_eq!(saved(false), saved(true));
-        assert!(!saved(false).to_string().contains("sync"));
     }
 }

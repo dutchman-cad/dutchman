@@ -68,6 +68,7 @@ fn stamp(path: &Path) -> Result<Stamp, String> {
     })
 }
 
+/// The SHA-256 of a file, as lowercase hex.
 pub(crate) fn hash(path: &Path) -> Result<String, String> {
     let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut digest = Sha256::new();
@@ -326,6 +327,24 @@ fn run_loop(
                 let staged_report = stage.path().join("report.json");
                 atomic_json(&staged_report, &report)?;
                 publish(&staged_report, &sidecar, state, out, &pending.relative)?;
+                if success && !command.options.no_link_record {
+                    let record = crate::link::record(
+                        &pending.job.input,
+                        output,
+                        &command.options,
+                        &report,
+                        &crate::link::Source::with_digest(
+                            &pending.job.input,
+                            pending.digest.clone(),
+                        ),
+                    )?;
+                    let staged_record = stage.path().join("link.json");
+                    crate::link::write_file(&staged_record, &record)?;
+                    let record_path = crate::link::path_for(output);
+                    if owned_or_absent(state, out, &record_path, &pending.relative) {
+                        publish(&staged_record, &record_path, state, out, &pending.relative)?;
+                    }
+                }
                 // Remove an obsolete sidecar only when its bytes still belong to us.
                 let obsolete = output.with_extension(if success {
                     "failed.json"
@@ -498,7 +517,11 @@ fn run_loop(
             job.output = staged;
             job.replace = false;
             let program = program.clone();
-            let options = command.options.clone();
+            // The record names the published output, so it is written after publishing.
+            let options = ConvertOptions {
+                no_link_record: true,
+                ..command.options.clone()
+            };
             let limits = settings.limits.clone();
             let sender = sender.clone();
             let stop = Arc::clone(&stop);
@@ -612,15 +635,38 @@ fn emit(
     message: &str,
     report: Option<&Value>,
 ) -> Result<(), String> {
+    write_event(
+        SCHEMA,
+        command.json,
+        (outcome, outcome),
+        path,
+        started,
+        message,
+        report,
+    )
+}
+
+/// Writes one line on stdout: a JSON event of `schema` when `json` is set (`event` is the first
+/// of `names`), else text led by the second name. Shared with `dutchman sync`.
+pub(crate) fn write_event(
+    schema: &str,
+    json: bool,
+    names: (&str, &str),
+    path: &Path,
+    started: Instant,
+    message: &str,
+    report: Option<&Value>,
+) -> Result<(), String> {
+    let (outcome, label) = names;
     let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let event = json!({"schema": SCHEMA, "event": outcome, "path": path.to_string_lossy(), "elapsed_ms": elapsed, "message": message, "report": report});
+    let event = json!({"schema": schema, "event": outcome, "path": path.to_string_lossy(), "elapsed_ms": elapsed, "message": message, "report": report});
     let mut stdout = std::io::stdout().lock();
-    if command.json {
+    if json {
         writeln!(stdout, "{event}")
     } else {
         writeln!(
             stdout,
-            "{outcome} {} ({elapsed} ms) {message}",
+            "{label} {} ({elapsed} ms) {message}",
             one_line(&path.to_string_lossy()),
             message = one_line(message)
         )

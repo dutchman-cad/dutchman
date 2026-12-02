@@ -32,6 +32,11 @@ fn designs_with_module(installed: Option<&module::Info>) -> Vec<String> {
     if let Some(info) = installed {
         for extension in info.extensions.iter().chain(&info.advertised_extensions) {
             add(&mut result, extension);
+            // A native dialog filters on the last extension, so `circuit.json` offers `json`;
+            // the file is then checked by name and by the module's `detect`.
+            if let Some((_, last)) = extension.rsplit_once('.') {
+                add(&mut result, last);
+            }
         }
     }
     result.into_iter().collect()
@@ -60,12 +65,16 @@ mod tests {
                 "pcbdoc".into(),
                 "prjpcb".into(),
                 "future_board".into(),
+                "circuit.json".into(),
+                "tsx".into(),
             ],
             advertised_extensions: vec![
                 "kicad_pcb".into(),
                 "PcbDoc".into(),
                 "PrjPcb".into(),
                 "Future_Board".into(),
+                "circuit.json".into(),
+                "tsx".into(),
             ],
             read_options: None,
         };
@@ -79,6 +88,8 @@ mod tests {
             assert!(filter.contains(&extension), "missing {extension}");
             assert!(filter.contains(&extension.to_ascii_lowercase()));
         }
+        // A native dialog sees only the last extension of `circuit.json`.
+        assert!(filter.contains(&"json".to_owned()));
         assert!(designs_with_module(None).contains(&"zip".to_owned()));
     }
 

@@ -9,6 +9,18 @@ pub(crate) mod lifeboat;
 
 const KEYS_URL: &str = "https://dev-portal.onshape.com/keys";
 
+/// Said in the window the first time Dutchman reads the system credential store, which can
+/// make the operating system ask for permission.
+pub(crate) const KEYCHAIN_NOTE: &str =
+    "Dutchman reads your Onshape keys from the Keychain to fetch from Onshape.";
+
+/// Settings key: whether keys were saved by this app. Not a secret; it only lets the button
+/// say "connected" without opening the credential store.
+pub(crate) const KEYS_SAVED_KEY: &str = "onshape_keys_saved";
+
+/// Makes the store the panel reads, saves and forgets keys in. Tests inject a counting one.
+pub(crate) type StoreFactory = std::sync::Arc<dyn Fn() -> dutchman::onshape::Store + Send + Sync>;
+
 enum Message {
     Host(String),
     Stored(Result<(bool, bool), String>),
@@ -26,6 +38,12 @@ pub(crate) struct Panel {
     /// The app's output folder, where API fetches save; CAD Lifeboat exports go there too.
     pub(crate) output_dir: Option<std::path::PathBuf>,
     connected: bool,
+    /// Whether the credential store has been read this session. Until then `connected` comes
+    /// from the saved marker.
+    store_read: bool,
+    /// Whether the window has told the user why the Keychain is read (once the read starts).
+    explained: bool,
+    store: StoreFactory,
     bearer: bool,
     pub(crate) bearer_token_file: Option<std::path::PathBuf>,
     user: Option<String>,
@@ -50,18 +68,52 @@ impl Panel {
             .and_then(|value| value.get("onshape_assembly_step"))
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
+        // Only the marker: the credential store stays closed until the user acts on Onshape.
+        self.connected = settings
+            .and_then(|value| value.get(KEYS_SAVED_KEY))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
         self
+    }
+
+    /// Replaces the credential store the panel uses (tests).
+    #[cfg(test)]
+    pub(crate) fn set_store(&mut self, store: StoreFactory) {
+        self.store = store;
+    }
+
+    /// The marker to save in settings: keys saved by this app and not since removed.
+    pub(crate) fn keys_marker(&self) -> bool {
+        self.connected && !self.bearer
+    }
+
+    /// The one-sentence reason to show before a fetch reads the credential store; once.
+    pub(crate) fn keychain_note(&mut self) -> Option<&'static str> {
+        (!self.explained).then(|| {
+            self.explained = true;
+            KEYCHAIN_NOTE
+        })
+    }
+
+    /// Reads the credential store the first time the user acts on Onshape.
+    pub(crate) fn ensure_checked(&mut self, ctx: &egui::Context) {
+        if !self.store_read && !self.busy {
+            self.refresh_auth(ctx);
+        }
     }
 
     pub(crate) fn new(ctx: &egui::Context) -> Self {
         let (sender, receiver) = channel();
-        let mut panel = Self {
+        let panel = Self {
             open: false,
             assembly_step: false,
             locale: crate::i18n::Locale::default(),
             lifeboat: lifeboat::Request::default(),
             output_dir: None,
             connected: false,
+            store_read: false,
+            explained: false,
+            store: std::sync::Arc::new(dutchman::onshape::Store::system),
             bearer: false,
             bearer_token_file: None,
             user: None,
@@ -79,12 +131,9 @@ impl Panel {
             sender,
             receiver,
         };
-        // Local lookup only: launching the app never contacts Onshape.
-        #[cfg(feature = "test-support")]
-        if std::env::var_os("DUTCHMAN_ONSHAPE_SHOTS_CHILD").is_some() {
-            return panel;
-        }
-        panel.refresh_auth(ctx);
+        // Launching the app touches neither Onshape nor the credential store: that waits for
+        // the user to act on Onshape (`ensure_checked`).
+        let _ = ctx;
         panel
     }
 
@@ -94,13 +143,17 @@ impl Panel {
 
     pub(crate) fn toggle(&mut self, ctx: &egui::Context, clipboard: &str) {
         self.open = !self.open;
+        if self.open {
+            self.ensure_checked(ctx);
+        }
         self.focus_link = self.open && self.connected;
         if self.focus_link {
             crate::paste::prefill_onshape(&mut self.link, clipboard);
         }
         if self.open && self.connected && !self.bearer && self.user.is_none() && !self.busy {
-            self.spawn(ctx, |sender| {
-                let result = dutchman::onshape::Store::system()
+            let store = self.store.clone();
+            self.spawn(ctx, move |sender| {
+                let result = store()
                     .load()
                     .and_then(|keys| {
                         dutchman::onshape::session_user(
@@ -120,10 +173,11 @@ impl Panel {
         crate::paste::prefill_onshape(&mut self.link, clipboard);
     }
 
-    pub(crate) fn keep_link(&mut self, link: String) {
+    pub(crate) fn keep_link(&mut self, link: String, ctx: &egui::Context) {
         self.link = link;
         self.continue_link = true;
         self.open = true;
+        self.ensure_checked(ctx);
     }
 
     fn spawn(&mut self, ctx: &egui::Context, work: impl FnOnce(&Sender<Message>) + Send + 'static) {
@@ -139,21 +193,20 @@ impl Panel {
 
     fn refresh_auth(&mut self, ctx: &egui::Context) {
         let token_file = self.bearer_token_file.clone();
-        self.connected = false;
         self.bearer = false;
         self.user = None;
+        self.store_read = true;
+        self.explained = true;
+        let store = self.store.clone();
         self.spawn(ctx, move |sender| {
-            let result = dutchman::onshape::FetchAuth::find(
-                &dutchman::onshape::Store::system(),
-                token_file.as_deref(),
-            )
-            .map(|found| {
-                if let Some(dutchman::onshape::FetchAuth::ApiKeys(keys)) = &found {
-                    let _ = sender.send(Message::Host(keys.host().into()));
-                }
-                (found.is_some(), found.is_some_and(|auth| auth.is_bearer()))
-            })
-            .map_err(|why| why.message.to_owned());
+            let result = dutchman::onshape::FetchAuth::find(&store(), token_file.as_deref())
+                .map(|found| {
+                    if let Some(dutchman::onshape::FetchAuth::ApiKeys(keys)) = &found {
+                        let _ = sender.send(Message::Host(keys.host().into()));
+                    }
+                    (found.is_some(), found.is_some_and(|auth| auth.is_bearer()))
+                })
+                .map_err(|why| why.message.to_owned());
             let _ = sender.send(Message::Stored(result));
         });
     }
@@ -193,6 +246,7 @@ impl Panel {
                 return;
             }
         };
+        let store = self.store.clone();
         self.spawn(ctx, move |sender| {
             let result = dutchman::onshape::session_user(
                 &mut dutchman::onshape::NetworkClient::default(),
@@ -200,7 +254,7 @@ impl Panel {
             )
             .and_then(|user| {
                 if save {
-                    dutchman::onshape::Store::system().save(&keys)?;
+                    store().save(&keys)?;
                 }
                 if save {
                     let _ = sender.send(Message::Host(keys.host().into()));
@@ -243,6 +297,7 @@ impl Panel {
                 }
                 Message::Saved(Ok(user)) => {
                     self.connected = true;
+                    self.store_read = true;
                     self.user = Some(user);
                     self.access.clear();
                     self.secret.clear();
@@ -263,8 +318,11 @@ impl Panel {
                     self.secret.clear();
                     self.outcome = None;
                 }
-                Message::Stored(Err(why))
-                | Message::Profile(Err(why))
+                Message::Stored(Err(why)) => {
+                    self.connected = false;
+                    self.outcome = Some((false, why));
+                }
+                Message::Profile(Err(why))
                 | Message::Tested(Err(why))
                 | Message::Saved(Err(why))
                 | Message::Forgotten(Err(why)) => self.outcome = Some((false, why)),
@@ -312,6 +370,9 @@ impl Panel {
     ) -> Option<String> {
         let mut link = None;
         let keyed = self.connected && !self.changing_keys;
+        if self.explained {
+            ui.small(KEYCHAIN_NOTE);
+        }
         // The document link comes first: both routes use it.
         let focus = std::mem::take(&mut self.focus_link);
         let field = if keyed {
@@ -377,10 +438,9 @@ impl Panel {
                     .add_enabled(!self.busy, egui::Button::new("Disconnect"))
                     .clicked()
                 {
-                    self.spawn(ctx, |sender| {
-                        let result = dutchman::onshape::Store::system()
-                            .forget()
-                            .map_err(|why| why.message.to_owned());
+                    let store = self.store.clone();
+                    self.spawn(ctx, move |sender| {
+                        let result = store().forget().map_err(|why| why.message.to_owned());
                         let _ = sender.send(Message::Forgotten(result));
                     });
                 }
@@ -524,6 +584,8 @@ impl Panel {
         self.sender = sender;
         self.receiver = receiver;
         self.busy = false;
+        // A preview stands in for a read that already happened.
+        self.store_read = true;
         self.connected = user.is_some();
         self.user = user.map(str::to_owned);
     }
@@ -800,6 +862,14 @@ pub(crate) fn fetch_with_step(
         if let Err(note) = keep_step(&final_path) {
             progress.note(&note);
         }
+        // Sync reads the link back to refresh the bundle; the file goes by the final name.
+        dutchman_core::safe_output::write_own(
+            &final_path.with_extension("onshape-source-url"),
+            options.document_url.as_bytes(),
+        )
+        .map_err(|e| {
+            format!("Could not save the source link: {e}. Fetch the link again to retry.")
+        })?;
         Ok(final_path)
     } else {
         Err(failure_message(&report))
@@ -868,7 +938,7 @@ impl dutchman::report_send::BundleSource for ReportBundle {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -893,7 +963,7 @@ mod tests {
         let mut panel = Panel::new(&egui::Context::default());
         panel.preview(None);
         panel.bearer_token_file = Some(std::path::PathBuf::from("private-token-file"));
-        panel.keep_link("kept-link".into());
+        panel.keep_link("kept-link".into(), &egui::Context::default());
         panel
             .sender
             .send(Message::Stored(Ok((true, true))))
@@ -1026,7 +1096,7 @@ mod tests {
         panel.preview(None);
         panel.access = "synthetic-access".into();
         panel.secret = "synthetic-secret".into();
-        panel.keep_link("kept-link".into());
+        panel.keep_link("kept-link".into(), &egui::Context::default());
         panel.preview_saved("Test designer");
         assert_eq!(panel.poll().as_deref(), Some("kept-link"));
         assert!(panel.connected());
@@ -1039,6 +1109,115 @@ mod tests {
         panel.poll();
         assert!(!panel.connected());
         assert!(panel.user.is_none());
+    }
+
+    /// A credential store that only counts how often it is built and read.
+    pub(crate) fn counting_store() -> (StoreFactory, std::sync::Arc<std::sync::atomic::AtomicUsize>)
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        struct Counting(Arc<AtomicUsize>);
+        impl dutchman::onshape::Backend for Counting {
+            fn load(&self) -> dutchman::onshape::Result<Option<dutchman::onshape::Credentials>> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(None)
+            }
+            fn save(&self, _: &dutchman::onshape::Credentials) -> dutchman::onshape::Result<()> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            fn forget(&self) -> dutchman::onshape::Result<()> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        let factory: StoreFactory = Arc::new(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+            dutchman::onshape::Store::new(|_| None, Some(Box::new(Counting(seen.clone()))), None)
+        });
+        (factory, count)
+    }
+
+    pub(crate) fn wait_idle(panel: &mut Panel) {
+        for _ in 0..200 {
+            panel.poll();
+            if !panel.busy {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the panel never finished its lookup");
+    }
+
+    #[test]
+    fn starting_and_painting_never_touch_the_credential_store() {
+        use std::sync::atomic::Ordering;
+        let ctx = egui::Context::default();
+        let (factory, count) = counting_store();
+        let mut panel = Panel::new(&ctx).restore_settings(Some(&serde_json::json!({
+            KEYS_SAVED_KEY: true
+        })));
+        panel.set_store(factory);
+        // The marker alone says "connected".
+        assert!(panel.connected());
+        for _ in 0..3 {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                panel.window(ctx, 0.0, true);
+            });
+            panel.poll();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        assert!(panel.keys_marker());
+    }
+
+    #[test]
+    fn the_first_action_reads_the_store_once_and_says_why() {
+        use std::sync::atomic::Ordering;
+        let ctx = egui::Context::default();
+        let (factory, count) = counting_store();
+        let mut panel = Panel::new(&ctx).restore_settings(Some(&serde_json::json!({
+            KEYS_SAVED_KEY: true
+        })));
+        panel.set_store(factory);
+        assert!(!panel.explained);
+        panel.toggle(&ctx, "");
+        wait_idle(&mut panel);
+        assert!(count.load(Ordering::SeqCst) >= 1);
+        let reads = count.load(Ordering::SeqCst);
+        assert!(panel.explained);
+        // Nothing was saved there, so the marker is gone.
+        assert!(!panel.connected());
+        assert!(!panel.keys_marker());
+        // Closing and reopening does not read again.
+        panel.toggle(&ctx, "");
+        panel.toggle(&ctx, "");
+        wait_idle(&mut panel);
+        assert_eq!(count.load(Ordering::SeqCst), reads);
+        assert_eq!(
+            KEYCHAIN_NOTE,
+            "Dutchman reads your Onshape keys from the Keychain to fetch from Onshape."
+        );
+    }
+
+    #[test]
+    fn a_fetch_with_saved_keys_explains_the_keychain_read_once() {
+        let mut panel = Panel::new(&egui::Context::default());
+        assert_eq!(panel.keychain_note(), Some(KEYCHAIN_NOTE));
+        assert_eq!(panel.keychain_note(), None);
+    }
+
+    #[test]
+    fn no_marker_means_not_connected_and_nothing_read() {
+        use std::sync::atomic::Ordering;
+        let (factory, count) = counting_store();
+        let mut panel = Panel::new(&egui::Context::default()).restore_settings(None);
+        panel.set_store(factory);
+        assert!(!panel.connected());
+        assert!(!panel.keys_marker());
+        assert_eq!(count.load(Ordering::SeqCst), 0);
     }
 }
 

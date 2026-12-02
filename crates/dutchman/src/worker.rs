@@ -618,13 +618,15 @@ fn convert_isolated_inner(
     if !left_out.is_empty() {
         mark_left_out(&mut report, &job.input, &left_out, limits);
     }
-    crate::link::write_for_report(
-        &job.input,
-        &job.output,
-        options,
-        source.as_ref(),
-        &mut report,
-    );
+    if !options.no_link_record {
+        crate::link::write_for_report(
+            &job.input,
+            &job.output,
+            options,
+            source.as_ref(),
+            &mut report,
+        );
+    }
     drop(copies);
     report
 }
@@ -807,7 +809,8 @@ fn convert_once(
 ) -> (Value, Option<Option<String>>) {
     let mut options = options.clone();
     options.replace = job.replace;
-    // The parent records the original source, rather than a private worker copy.
+    // This process writes the link record, naming the file the job was asked to convert and not
+    // a private copy with a stuck design left out.
     options.no_link_record = true;
     let mut command = Command::new(program);
     #[cfg(unix)]

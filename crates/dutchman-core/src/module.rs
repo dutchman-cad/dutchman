@@ -232,7 +232,7 @@ fn ask_info(program: &Path, limits: &Limits) -> Result<Info, String> {
 
 /// Extensions of circuit board files, used only when the installed module cannot be run, so such
 /// a file gets the module's own error and not "unknown format".
-const BOARD_LIKE_EXTENSIONS: &[&str] = &["PcbDoc", "kicad_pcb", "brd", "SchDoc"];
+const BOARD_LIKE_EXTENSIONS: &[&str] = &["PcbDoc", "kicad_pcb", "brd", "SchDoc", "tsx"];
 
 /// Whether the installed electronics module reads files with this extension. When the module is
 /// installed but cannot be run, a board-like extension still counts, and `read` then says why
@@ -247,6 +247,151 @@ pub fn reads_extension(ext: &str) -> bool {
         Err(_) => BOARD_LIKE_EXTENSIONS
             .iter()
             .any(|e| e.eq_ignore_ascii_case(ext)),
+    }
+}
+
+/// The compound suffixes recognised by file name when the module is absent, so a tscircuit
+/// export gets "install the electronics module" and not "unknown format".
+const FALLBACK_COMPOUND_SUFFIXES: &[&str] = &["circuit.json"];
+
+/// How long the `detect` question may take while only listing or classifying files. A missing
+/// module, a slow one or a failure all mean the file is not a board.
+const LISTING_DETECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The longest the module may take to read a tscircuit project: its own build limit is 300
+/// seconds, so Dutchman never stops it sooner than this.
+pub const TSCIRCUIT_READ_TIMEOUT: Duration = Duration::from_secs(330);
+
+/// What `detect --json` says about a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Detection {
+    Yes,
+    MaybeByName,
+    No,
+}
+
+/// Whether the file name ends with `suffix`, compared without regard to case. A compound suffix
+/// (`circuit.json`) also matches a file named exactly that, as `tsci build` writes it.
+fn name_ends_with(name: &str, suffix: &str) -> bool {
+    let (name, suffix) = (name.to_ascii_lowercase(), suffix.to_ascii_lowercase());
+    let suffix = suffix.trim_start_matches('.');
+    if suffix.is_empty() {
+        return false;
+    }
+    name.ends_with(&format!(".{suffix}")) || (suffix.contains('.') && name == suffix)
+}
+
+/// The longest of `suffixes` that `path`'s file name ends with.
+pub fn name_suffix<'a>(
+    path: &Path,
+    suffixes: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let name = path.file_name()?.to_str()?;
+    suffixes
+        .into_iter()
+        .filter(|suffix| name_ends_with(name, suffix))
+        .max_by_key(|suffix| suffix.len())
+}
+
+/// The compound suffix (such as `circuit.json`) the installed module reads that `path` ends with.
+/// Used for display and for naming outputs.
+pub fn compound_suffix(path: &Path) -> Option<String> {
+    let program = find()?;
+    let info = info(&program, &Limits::default()).ok()?;
+    name_suffix(
+        path,
+        info.extensions
+            .iter()
+            .map(String::as_str)
+            .filter(|e| e.contains('.')),
+    )
+    .map(str::to_owned)
+}
+
+type DetectCache = Mutex<HashMap<(PathBuf, Option<std::time::SystemTime>, u64), bool>>;
+static JSON_BOARDS: OnceLock<DetectCache> = OnceLock::new();
+
+fn detection(program: &Path, input: &Path, limits: &Limits) -> Option<Detection> {
+    let run = run(
+        program,
+        &["detect".as_ref(), input.as_os_str(), "--json".as_ref()],
+        limits.query_timeout,
+    )
+    .ok()?;
+    if run.timed_out || !run.status.is_some_and(|status| status.success()) {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(&run.stdout).ok()?;
+    match value.get("detection").and_then(Value::as_str)? {
+        "yes" => Some(Detection::Yes),
+        "maybe_by_name" => Some(Detection::MaybeByName),
+        "no" => Some(Detection::No),
+        _ => None,
+    }
+}
+
+/// Whether the module says a plain `.json` file is a board it reads: only `yes` counts. The
+/// answer is remembered per file as it is now, so a folder scan asks once.
+fn json_is_board(program: &Path, info: &Info, path: &Path) -> bool {
+    let is_json = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+    // A module that lists no `.json` format has nothing to say about plain JSON files.
+    if !is_json || !info.extensions.iter().any(|e| e.ends_with(".json")) {
+        return false;
+    }
+    let stamp = std::fs::metadata(path)
+        .ok()
+        .map(|meta| (path.to_path_buf(), meta.modified().ok(), meta.len()));
+    let cache = JSON_BOARDS.get_or_init(Default::default);
+    if let Some(stamp) = &stamp {
+        if let Some(found) = cache.lock().ok().and_then(|c| c.get(stamp).copied()) {
+            return found;
+        }
+    }
+    let limits = Limits {
+        query_timeout: LISTING_DETECT_TIMEOUT,
+        ..Limits::default()
+    };
+    let answer = detection(program, path, &limits);
+    let yes = answer == Some(Detection::Yes);
+    // A failure is not remembered: the next call asks again.
+    if let (Some(stamp), Some(_), Ok(mut cache)) = (stamp, answer, cache.lock()) {
+        if cache.len() >= 4096 {
+            cache.clear();
+        }
+        cache.insert(stamp, yes);
+    }
+    yes
+}
+
+fn json_is_board_name(path: &Path, info: &Info) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        && info.extensions.iter().any(|e| e.ends_with(".json"))
+}
+
+/// Whether the electronics module reads this file: its name ends with an extension the module
+/// advertises (compound ones such as `circuit.json` included), or it is a plain `.json` file the
+/// module's `detect` says is a board. Without the module, only a tscircuit export is recognised
+/// by name, so it gets the "install the module" message.
+pub fn reads_file(path: &Path) -> bool {
+    let Some(program) = find() else {
+        return name_suffix(path, FALLBACK_COMPOUND_SUFFIXES.iter().copied()).is_some();
+    };
+    match info(&program, &Limits::default()) {
+        Ok(info) => {
+            name_suffix(path, info.extensions.iter().map(String::as_str)).is_some()
+                || json_is_board(&program, &info, path)
+        }
+        Err(_) => name_suffix(
+            path,
+            BOARD_LIKE_EXTENSIONS
+                .iter()
+                .chain(FALLBACK_COMPOUND_SUFFIXES)
+                .copied(),
+        )
+        .is_some(),
     }
 }
 
@@ -452,15 +597,16 @@ pub fn read_board_models_with(
             info.version, info.interface
         )));
     }
-    let extension = input
-        .extension()
-        .and_then(OsStr::to_str)
-        .unwrap_or_default();
-    if !info
-        .extensions
-        .iter()
-        .any(|e| e.eq_ignore_ascii_case(extension))
-    {
+    let by_name = name_suffix(input, info.extensions.iter().map(String::as_str)).is_some();
+    let detected = detection(program, input, limits);
+    // A plain `.json` is read only when the module itself says it is a board.
+    let plain_json =
+        !by_name && detected == Some(Detection::Yes) && json_is_board_name(input, &info);
+    if !by_name && !plain_json {
+        let extension = input
+            .extension()
+            .and_then(OsStr::to_str)
+            .unwrap_or_default();
         return Err(Error::Module(format!(
             "the installed electronics module {} does not read .{extension} files; it reads {}",
             info.version,
@@ -471,13 +617,22 @@ pub fn read_board_models_with(
                 .join(", ")
         )));
     }
-    if let Some(false) = detects(program, input, limits) {
+    if detected == Some(Detection::No) {
         return Err(Error::Module(format!(
             "the electronics module {} says {} is not a circuit board it reads, so Dutchman does not treat it as one (the module decides this from the file's contents and its name)",
             info.version,
             input.display()
         )));
     }
+    // A tscircuit project may be built by `tsci` first, which the module allows 300 seconds.
+    let tscircuit = input
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("tsx") || ext.eq_ignore_ascii_case("json"));
+    let read_timeout = if tscircuit {
+        limits.timeout.max(TSCIRCUIT_READ_TIMEOUT)
+    } else {
+        limits.timeout
+    };
     let scratch = tempfile::Builder::new()
         .prefix("dutchman-module-")
         .tempdir()
@@ -561,7 +716,7 @@ pub fn read_board_models_with(
             true,
             true,
         ),
-        limits.timeout,
+        read_timeout,
     )
     .map_err(|err| Error::Module(cannot_start(program, &err)))?;
     // Which options an older module turned down: the one extra read leaves out only those.
@@ -611,7 +766,7 @@ pub fn read_board_models_with(
                     mask_used,
                     variant_used,
                 ),
-                limits.timeout,
+                read_timeout,
             )
             .map_err(|err| Error::Module(cannot_start(program, &err)))?;
         }
@@ -645,7 +800,7 @@ pub fn read_board_models_with(
             report,
             format!(
                 "the electronics module did not finish reading this file within {} seconds and was stopped",
-                limits.timeout.as_secs()
+                read_timeout.as_secs()
             ),
         );
     }
@@ -747,26 +902,6 @@ pub fn read_board_models_with(
         );
     }
     read_package(out, &bytes, report)
-}
-
-/// `Some(true)` when the module says it reads the file, `Some(false)` when it says it does not,
-/// `None` when it gave no usable answer (`read` then says what is wrong).
-fn detects(program: &Path, input: &Path, limits: &Limits) -> Option<bool> {
-    let run = run(
-        program,
-        &["detect".as_ref(), input.as_os_str(), "--json".as_ref()],
-        limits.query_timeout,
-    )
-    .ok()?;
-    if run.timed_out || !run.status.is_some_and(|status| status.success()) {
-        return None;
-    }
-    let value: Value = serde_json::from_slice(&run.stdout).ok()?;
-    match value.get("detection").and_then(Value::as_str)? {
-        "no" => Some(false),
-        "yes" | "maybe_by_name" => Some(true),
-        _ => None,
-    }
 }
 
 /// Fails when the folder holds more than `limit` bytes or too many files.
@@ -1485,6 +1620,170 @@ cat "$out/manifest.json""#
             error.to_string().contains("is not a circuit board"),
             "{error}"
         );
+    }
+
+    /// A module that also reads tscircuit: `detect` answers from the file's contents.
+    fn tscircuit_module(dir: &Path, read: &str) -> PathBuf {
+        let path = dir.join("dutchman-electronics");
+        let script = format!(
+            r#"#!/bin/sh
+case "$1" in
+info) echo '{{"schema":"dutchman.module-info/1","name":"electronics","version":"9.9.9","interface":1,"extensions":["circuit.json","kicad_pcb","pcbdoc","prjpcb","tsx"]}}' ;;
+detect)
+  if grep -q '"type": *"source_' "$2"; then answer=yes
+  elif case "$2" in *circuit.json|*.tsx) true;; *) false;; esac; then answer=maybe_by_name
+  else answer=no; fi
+  echo '{{"schema":"dutchman.module-detect/1","detection":"'$answer'"}}' ;;
+read) in="$2"; out="$4"
+{read}
+;;
+esac
+"#
+        );
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn file(dir: &Path, name: &str, text: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    const CIRCUIT: &str =
+        r#"[{"type":"source_project_metadata"},{"type":"source_component","name":"R1"}]"#;
+
+    #[test]
+    fn a_compound_suffix_matches_the_end_of_the_name_without_case() {
+        let suffixes = ["circuit.json", "tsx", "pcbdoc"];
+        let find = |name: &str| name_suffix(Path::new(name), suffixes);
+        assert_eq!(find("board.circuit.json"), Some("circuit.json"));
+        assert_eq!(find("BOARD.Circuit.JSON"), Some("circuit.json"));
+        assert_eq!(find("circuit.json"), Some("circuit.json"));
+        assert_eq!(find("dist/index/circuit.json"), Some("circuit.json"));
+        assert_eq!(find("index.TSX"), Some("tsx"));
+        assert_eq!(find("package.json"), None);
+        assert_eq!(find("mycircuit.json"), None);
+        assert_eq!(find("tsx"), None);
+    }
+
+    #[test]
+    fn only_a_yes_makes_a_plain_json_a_board() {
+        let _scripts = scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let program = tscircuit_module(dir.path(), "exit 0");
+        let info = info(&program, &Limits::default()).unwrap();
+        let board = file(dir.path(), "built.json", CIRCUIT);
+        let other = file(dir.path(), "package.json", r#"{"name":"x"}"#);
+        assert!(json_is_board(&program, &info, &board));
+        assert!(!json_is_board(&program, &info, &other));
+        assert!(!json_is_board(
+            &program,
+            &info,
+            &file(dir.path(), "a.txt", CIRCUIT)
+        ));
+        // A module that lists no JSON format is never asked about a plain `.json`.
+        let older = Info {
+            extensions: vec!["pcbdoc".into()],
+            ..info
+        };
+        assert!(!json_is_board(&program, &older, &board));
+    }
+
+    #[test]
+    fn a_failing_detect_is_not_a_board() {
+        let _scripts = scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let program = tscircuit_module(dir.path(), "exit 0");
+        let script = std::fs::read_to_string(&program)
+            .unwrap()
+            .replace("detect)", "detect) exit 3 ;;\nnodetect)");
+        std::fs::write(&program, script).unwrap();
+        let info = info(&program, &Limits::default()).unwrap();
+        let board = file(dir.path(), "built.json", CIRCUIT);
+        assert!(!json_is_board(&program, &info, &board));
+    }
+
+    fn read_tscircuit(name: &str, text: &str, read: &str, limits: &Limits) -> Result<Model, Error> {
+        let dir = tempfile::tempdir().unwrap();
+        let program = tscircuit_module(dir.path(), read);
+        read_with(
+            &program,
+            &file(dir.path(), name, text),
+            CopperLayers::Outer,
+            BoardBodies::Standard,
+            limits,
+            &mut Report::default(),
+        )
+    }
+
+    /// Whether the module was run and its package reached (the fake's STEP file is not a real
+    /// one, so the package itself is then refused for placing nothing).
+    fn reached_the_package(name: &str, text: &str, read: &str, limits: &Limits) -> bool {
+        match read_tscircuit(name, text, read, limits) {
+            Ok(_) => true,
+            Err(error) => error.to_string().contains("parts package"),
+        }
+    }
+
+    #[test]
+    fn tscircuit_files_are_read_by_path_and_a_plain_json_only_when_detected() {
+        let _scripts = scripts();
+        let limits = Limits::default();
+        for (name, text) in [
+            ("tiny.circuit.json", CIRCUIT),
+            ("TINY.CIRCUIT.JSON", CIRCUIT),
+            ("circuit.json", CIRCUIT),
+            ("built.json", CIRCUIT),
+            // `maybe_by_name` is enough for a `.circuit.json` name.
+            ("other.circuit.json", "[]"),
+            ("index.tsx", "export default () => <board />"),
+        ] {
+            assert!(
+                reached_the_package(name, text, &ok_read(), &limits),
+                "{name}"
+            );
+        }
+        for (name, text) in [("package.json", r#"{"name":"x"}"#), ("notes.txt", CIRCUIT)] {
+            assert!(
+                !reached_the_package(name, text, &ok_read(), &limits),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_module_receives_the_file_path_and_its_message_is_shown_as_is() {
+        let _scripts = scripts();
+        let message = "tscircuit CLI not found: install it (npm i -g @tscircuit/cli) or export a .circuit.json";
+        let read = format!(
+            r#"case "$in" in */index.tsx) ;; *) echo wrong path "$in" >&2; exit 4 ;; esac
+echo '{{"ok":false,"message":"{message}"}}'; exit 2"#
+        );
+        let error = read_tscircuit("index.tsx", "x", &read, &Limits::default()).unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+    }
+
+    #[test]
+    fn a_tscircuit_read_is_never_stopped_before_the_modules_own_build_limit() {
+        let _scripts = scripts();
+        let limits = Limits {
+            timeout: Duration::from_millis(100),
+            ..Limits::default()
+        };
+        let slow = format!("sleep 1\n{}", ok_read());
+        assert!(reached_the_package("index.tsx", "x", &slow, &limits));
+        assert!(reached_the_package(
+            "a.circuit.json",
+            CIRCUIT,
+            &slow,
+            &limits
+        ));
+        assert!(TSCIRCUIT_READ_TIMEOUT >= Duration::from_secs(300));
+        // Other board files keep the limit they were given.
+        let error = run_read(&slow, &limits).unwrap_err();
+        assert!(error.to_string().contains("did not finish"), "{error}");
     }
 }
 

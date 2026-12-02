@@ -45,3 +45,23 @@ class ElectronicsLockTests(unittest.TestCase):
     def test_missing_license_fails(self):
         with self.assertRaisesRegex(ValueError, 'license/notice'):
             self.fetch(license=False)
+
+    def update(self, version):
+        with tempfile.TemporaryDirectory() as folder:
+            lock = Path(folder) / 'lock'
+            lock.write_text('[targets.x86_64-pc-windows-msvc]\nasset="a"\nurl="u"\nsha256="s"\n')
+            checksum = ('ab' * 32 + '  file\n').encode()
+            with patch.object(MODULE, 'LOCK', lock), patch.object(MODULE, 'download', return_value=checksum), \
+                    patch('sys.argv', ['script', 'update', version]):
+                MODULE.main()
+            return lock.read_text()
+
+    def test_update_accepts_a_release_candidate(self):
+        text = self.update('0.2.0-rc.2')
+        self.assertIn('version = "0.2.0-rc.2"', text)
+        self.assertIn('/v0.2.0-rc.2/dutchman-electronics-0.2.0-rc.2-x86_64-pc-windows-msvc.zip', text)
+
+    def test_update_refuses_other_versions(self):
+        for version in ('0.2', '0.2.0-beta', 'v0.2.0', '0.2.0-rc.'):
+            with self.assertRaisesRegex(ValueError, 'three-part'):
+                self.update(version)
