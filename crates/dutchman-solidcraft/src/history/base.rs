@@ -477,11 +477,19 @@ pub(super) fn import_consumed(
     require_history_version(ctx)?;
     // A body an earlier feature (a Base Feature) made and this split consumes was imported when
     // that feature mapped: the split works on that body, which is not imported a second time.
-    if nest.produced_by.is_some() {
+    // A nest with no producer is the earlier state of a model body (`state_of`): when that
+    // body is already named, the split works on it, not on a duplicate import of its state.
+    let earlier = nest
+        .state_of
+        .as_ref()
+        .map(|body| body.as_str().to_owned())
+        .filter(|body| ctx.named_bodies.iter().any(|(known, _)| known == body));
+    if nest.produced_by.is_some() || earlier.is_some() {
+        let key = earlier.unwrap_or_else(|| nest.topology.body.id.as_str().to_owned());
         let made = ctx
             .named_bodies
             .iter()
-            .find(|(known, _)| known == nest.topology.body.id.as_str())
+            .find(|(known, _)| *known == key)
             .map(|(_, body)| body.clone());
         if let Some(body) = made {
             if !target.is_empty() {

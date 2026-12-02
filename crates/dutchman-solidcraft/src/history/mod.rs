@@ -1904,17 +1904,28 @@ fn map_into(
             }
         }
         let measured = ctx.measured.take();
+        // The stored state is the one after the whole source feature, so only the last
+        // feature emitted for it carries it; helpers that precede it (an import of a body
+        // the feature then splits) are not checkpoints.
+        let last_emitted = history
+            .features
+            .iter()
+            .skip(before)
+            .rev()
+            .find_map(|emitted| emitted.get("id").and_then(Value::as_u64));
         for emitted in history.features.iter().skip(before) {
             if let Some(id) = emitted.get("id").and_then(Value::as_u64) {
                 if let Some(kind) = measured {
                     history.measured.insert(id, kind);
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
-                if let Some(centers) = out
-                    .last()
-                    .and_then(|outcome| compared_state(outcome, feature))
-                {
-                    history.stored_bodies.insert(id, centers);
+                if Some(id) == last_emitted {
+                    if let Some(centers) = out
+                        .last()
+                        .and_then(|outcome| compared_state(outcome, feature))
+                    {
+                        history.stored_bodies.insert(id, centers);
+                    }
                 }
                 if !imported_body && whole_of_several(feature, &ctx) {
                     history.unconfirmed.insert(id);
