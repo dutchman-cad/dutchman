@@ -78,7 +78,7 @@ jobs:
   macos:
     name: macOS (${{ needs.resolve.outputs.label }})
     needs: resolve
-    runs-on: macos-latest
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'macos-latest' || fromJSON('["self-hosted","macOS","ARM64","mini256"]') }}
     steps:
       - uses: actions/checkout@v7
       - name: Download and check the archive

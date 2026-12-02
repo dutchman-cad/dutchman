@@ -186,7 +186,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       # flyer is shared with other work: cap cargo's parallelism there so a burst of
       # these jobs does not push the box to load 100. GitHub-hosted runners are untouched.
@@ -532,7 +532,7 @@ jobs:
     name: test (macos-latest)
     needs: changes
     if: (needs.changes.outputs.full == 'true' && needs.changes.outputs.rust == 'true') || (github.event_name == 'pull_request' && needs.changes.outputs.platform == 'true')
-    runs-on: macos-latest
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'macos-latest' || fromJSON('["self-hosted","macOS","ARM64","mini256"]') }}
     timeout-minutes: 95
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
