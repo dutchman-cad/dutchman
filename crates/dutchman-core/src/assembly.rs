@@ -2650,6 +2650,11 @@ fn joints(
                 family: family.clone(),
             });
         };
+        // Report motion independently of connector resolution: a missing part must not
+        // hide a second loss of the source drive. Keep the static joint when it resolves.
+        for reason in unsupported_drives(row) {
+            note(reason);
+        }
         match result {
             // A joint from a part inside a copy would hold the whole copy; when another joint
             // already joins that copy itself to the same occurrence, it holds the copy, and
@@ -2784,6 +2789,29 @@ fn freecad_ground_rows(model: &Model, rows: &mut Vec<Value>) {
             }}
         }));
     }
+}
+
+/// Motion laws are not static joint values. Never silently treat a drive as its
+/// current pose, or claim that writing a movable joint preserves its animation.
+fn unsupported_drives(row: &Value) -> Vec<String> {
+    row.get("drives")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(index, drive)| {
+            let name = drive
+                .get("name")
+                .or_else(|| drive.get("id"))
+                .and_then(Value::as_str);
+            let label = name.map_or_else(String::new, |name| format!(" {name:?}"));
+            format!(
+                "drive {}{label} is left out: joint motion laws are not supported yet; \
+                 set positions manually in SolidCraft",
+                index + 1
+            )
+        })
+        .collect()
 }
 
 /// A joint row's kind: `grounded` for a joint to the ground, else its pair kind.
@@ -8835,6 +8863,28 @@ mod tests {
         assert!(notes[0].starts_with("joint 2: its parts are placed by other joints"));
         let suppressed: Vec<bool> = assembly.joints.iter().map(|j| j.suppressed).collect();
         assert_eq!(suppressed, [false, true]);
+    }
+
+    #[test]
+    fn every_motion_drive_is_reported_even_when_the_joint_cannot_resolve() {
+        // Synthetic projection rows exercise loss reporting without assuming a native
+        // codec's drive-law representation. Missing connectors deliberately refuse joints.
+        let row = json!({"drives": [{"id": "synthetic:drive#1"}, {},
+            {"name": "Travel"}]});
+        let (kept, notes) = joints(
+            &[&row],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        assert!(kept.is_empty());
+        assert_eq!(notes.len(), 4);
+        assert!(notes[0].text.contains("drive 1 \"synthetic:drive#1\""));
+        assert!(notes[1].text.contains("drive 2 is left out"));
+        assert!(notes[2].text.contains("drive 3 \"Travel\""));
+        assert!(notes.iter().all(|note| note.text.starts_with("joint 1:")));
+        assert!(unsupported_drives(&json!({"drives": []})).is_empty());
+        assert!(unsupported_drives(&json!({})).is_empty());
     }
 
     fn joint(key: u32, kind: Value, a: Value, b: Value) -> Value {

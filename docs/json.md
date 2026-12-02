@@ -2385,3 +2385,8 @@ empty. A decoder loss scoped to that sketch supplies its known cause, when prese
 When the decoded model provides no cause, it explicitly says the cause is
 unknown. The same explanation appears in the CLI history row and the app's
 history notes. Consumers must not interpret a non-null reason as a blocked status.
+
+Decoded assembly joint drives that cannot be preserved add individual Dropped notes
+with the existing `subject: "joints"`. Each note identifies the joint and drive
+position, and the drive name or id when available, even if the joint connectors
+cannot resolve. No report fields are added.

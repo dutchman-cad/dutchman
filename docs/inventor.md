@@ -207,3 +207,9 @@ shells splits its solids from its sheets. Dutchman retains the encoder's solid-p
 STEP representation and reconciles the body grouping during verification. It compares
 the lumps' combined volume, surface area and bounds, and still rejects missing lumps; see
 [How a history is checked](history.md#how-a-history-is-checked).
+
+Decoded CADIR joint drives are reported individually as not supported yet, by joint
+and drive position and by name or id when supplied. Static joints still convert where
+their connectors resolve. A retained revolute or slider joint does not preserve a
+motion law; set its positions in SolidCraft. Drives the codec does not expose cannot
+yet be named in this report.
