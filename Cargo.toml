@@ -31,7 +31,7 @@ cadmpeg-ir = { git = "https://github.com/raykholo/cadmpeg", rev = "afd8ff603617b
 # `formats` feature for all of them), dutchman-solidcraft the STEP writer.
 cadmpeg-registry = { git = "https://github.com/raykholo/cadmpeg", rev = "afd8ff603617bf8ff18fb2a09446ec687ae5632c", default-features = false }
 # The OpenSCAD language reader (clean-room, std and serde only), from SolidCraft's public repository.
-solidcraft-scad = { git = "https://github.com/raykholo/solidcraft", rev = "cb6e6fb37efcf3f7b0641a211911e1c62a2435a0" }
+solidcraft-scad = { git = "https://github.com/raykholo/solidcraft", tag = "scad-2026-12-02" }
 getrandom = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
