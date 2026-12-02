@@ -5,7 +5,7 @@ cadmpeg's most complete native reader. This page says what Dutchman makes of wha
 gives and which upstream gaps remain. Improvements land in cadmpeg and reach Dutchman when the
 pin is bumped.
 
-State at the cadmpeg commit pinned in `Cargo.toml` (`eeccf299ef`, `dutchman-pin-2026-11-29b`):
+State at the cadmpeg commit pinned in `Cargo.toml` (`8460f16016`, `dutchman-pin-2026-12-02k2`):
 tagged Fusion-history fork stack.
 More thread and hole forms, healed Delete Face operations, shell wall selections, loft
 sections and rails, circular pipes, and pattern placements decode for history mapping.
@@ -393,7 +393,9 @@ input faces whose boundaries prove they lie on one plane. The faces' plane exten
 the target body. Curved or noncoplanar tools, incomplete input selections, and final-body
 face selections receive specific refusal reasons; conversion keeps the original geometry.
 A body kept only earlier in the timeline is imported from the source's history body before
-the Split. When a Base Feature already imported that same body, the Split reuses it.
+the Split. When a Base Feature already imported that same body, or the history already names the
+body that earlier state belongs to, the Split reuses it. The body check after a Split compares the
+source's bodies with the result of the Split itself, not with the import placed ahead of it.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.

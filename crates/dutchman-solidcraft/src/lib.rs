@@ -1167,6 +1167,19 @@ impl SolidCraftWriter {
             }
             let id = feature.get("id")?.as_u64()?;
             let source = *history.sources.get(&id)?;
+            // A helper emitted ahead of the last feature of its source row is not a
+            // checkpoint: the source states the bodies only after the whole feature.
+            let helper = history
+                .features
+                .iter()
+                .skip_while(|other| other.get("id").and_then(Value::as_u64) != Some(id))
+                .skip(1)
+                .filter(|other| other.get("type").and_then(Value::as_str) != Some("sketch"))
+                .find_map(|other| history.sources.get(&other.get("id")?.as_u64()?))
+                .is_some_and(|next| *next == source);
+            if helper {
+                continue;
+            }
             let unverified = || (source, CHECKPOINT_UNVERIFIED.to_owned());
             let Some(stored) = history.stored_bodies.get(&id) else {
                 return Some(Some(unverified()));
