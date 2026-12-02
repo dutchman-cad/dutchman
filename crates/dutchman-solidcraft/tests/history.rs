@@ -24969,14 +24969,17 @@ fn inventor_native_record_classes_explain_the_stop_without_guessing_sheet_metal(
                 "profile": first_profile(), "thickness": 10.0, "side": "forward"
             }}
         });
-        wire["model"]["features"].as_array_mut().unwrap().push(json!({
-            "id": "inventor:model:feature#99", "ordinal": 99, "name": name,
-            "suppressed": false, "dependencies": [], "source_properties": {},
-            "source_content": [], "outputs": [],
-            "definition": {"kind": "operation", "value": {"kind": "native", "value": {
-                "kind": "InventorClass:abcd1234", "parameters": {}
-            }}}
-        }));
+        wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "inventor:model:feature#99", "ordinal": 99, "name": name,
+                "suppressed": false, "dependencies": [], "source_properties": {},
+                "source_content": [], "outputs": [],
+                "definition": {"kind": "operation", "value": {"kind": "native", "value": {
+                    "kind": "InventorClass:abcd1234", "parameters": {}
+                }}}
+            }));
         model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         let mut report = Report::default();
         let outcome = SolidCraftWriter::new().plan(&model, &mut report);
