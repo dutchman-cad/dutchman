@@ -196,8 +196,8 @@ zero-based indices refer to the original ring before duplicate-point cleanup and
 forward, wrapping; equal indices describe a full circle.
 `holes_arcs` contains one list per hole. Runs replace at least two edges and cannot overlap.
 Centers and radii use the ring's units and Y direction. Endpoints must lie on the circle
-within 0.000001 mm, intermediate vertices within 0.02 mm. An unusable list keeps that
-ring's original segments and adds a `Degraded` note. Accepted runs become circular STEP
+within 0.000001 mm; intermediate vertices must be within 0.02 mm of the directed swept arc.
+An unusable list keeps that ring's original segments and adds a `Degraded` note. Accepted runs become circular STEP
 edges and, for thick overlays, cylindrical side faces. Omitted keys preserve existing output.
 
 Each overlay becomes one body named after it: a sheet with one planar face per area, or, with a `thickness`, a solid for each area, all in the one body (SolidCraft keeps the separate pieces together, so a board with hundreds of areas opens with one body per overlay). The `Plating` part's tubes are one body the same way. `dutchman contents` on a board lists the solids the module drew (one per area and tube), before they are joined; the converted design holds one body per overlay.

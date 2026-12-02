@@ -274,6 +274,14 @@ fn validate_arcs(
         if count < minimum_edges {
             return Err("an arc run needs at least two edges".into());
         }
+        let (Some(start), Some(end)) = (ring.get(arc.from), ring.get(arc.to)) else {
+            return Err("arc endpoint is missing".into());
+        };
+        let angle = |point: &[f64; 2]| (point[1] - arc.center[1]).atan2(point[0] - arc.center[0]);
+        let direction = if arc.ccw { 1.0 } else { -1.0 };
+        let start_angle = angle(start);
+        let sweep = (direction * (angle(end) - start_angle)).rem_euclid(std::f64::consts::TAU);
+        let full_circle = arc.from == arc.to || start == end;
         for offset in 0..=count {
             let index = (arc.from + offset) % ring.len();
             let Some(point) = ring.get(index) else {
@@ -286,6 +294,16 @@ fn validate_arcs(
             };
             if (dist(*point, arc.center) - arc.radius).abs() > tolerance {
                 return Err("arc vertices do not lie on the circle within tolerance".into());
+            }
+            if offset > 0 && offset < count && !full_circle {
+                let along =
+                    (direction * (angle(point) - start_angle)).rem_euclid(std::f64::consts::TAU);
+                // Outside the angular span, the nearest point on the swept arc is an endpoint.
+                if along > sweep && dist(*point, *start).min(dist(*point, *end)) > 0.02 {
+                    return Err(
+                        "arc interior vertices do not follow the swept arc within tolerance".into(),
+                    );
+                }
             }
             if offset < count {
                 let Some(edge) = used.get_mut(index) else {
@@ -1707,16 +1725,18 @@ fn validate_area(area: AreaEntry, scale: f64, work_left: &mut u64) -> Result<Are
     let mut arcs = Vec::new();
     let mut arc_notes = Vec::new();
     let hole_values = area.holes_arcs.as_ref().and_then(Value::as_array);
+    let bad_hole_lists =
+        area.holes_arcs.is_some() && hole_values.is_none_or(|values| values.len() != holes.len());
+    if holes.is_empty() && bad_hole_lists {
+        arc_notes.push("holes_arcs needs one list per hole; original segments are used".to_owned());
+    }
     for (n, ring) in std::iter::once(&outer).chain(holes.iter()).enumerate() {
         let value = if n == 0 {
             area.outer_arcs.as_ref()
         } else {
             hole_values.and_then(|v| v.get(n - 1))
         };
-        let result = if n > 0
-            && area.holes_arcs.is_some()
-            && hole_values.is_none_or(|v| v.len() != holes.len())
-        {
+        let result = if n > 0 && bad_hole_lists {
             Err("holes_arcs needs one list per hole".into())
         } else {
             let original = if n == 0 {
@@ -2444,6 +2464,79 @@ mod tests {
             assert!(model.is_ok());
             assert_eq!(
                 mentions(&report, Severity::Degraded, "original segments"),
+                bad
+            );
+        }
+    }
+
+    #[test]
+    fn wrong_arc_direction_keeps_segments_with_a_degraded_note() {
+        let dir = arc_package("wrong-arc-direction");
+        write_models(&dir);
+        for ccw in [false, true] {
+            let value = json!({"outer": [[0,0],[3,0],[3.707106781,0.292893219],[4,1],[4,4],[0,4]], "outer_arcs": [{"from":1,"to":3,"center":[3,1],"radius":1,"ccw":ccw}]});
+            let mut work = u64::MAX;
+            let area = validate_area(
+                serde_json::from_value(value.clone()).unwrap(),
+                1.0,
+                &mut work,
+            )
+            .unwrap();
+            assert_eq!(area.arc_notes.is_empty(), ccw);
+            let step = sheet_step("Direction", 0.0, &[area], [0.5; 3], None);
+            assert_eq!(step.contains("CIRCLE("), ccw);
+            let (model, report) = read(
+                &dir,
+                &manifest(json!({"overlays": [overlay("Direction", json!([value]))]})),
+            );
+            assert!(model
+                .unwrap()
+                .assembly
+                .unwrap()
+                .placements
+                .iter()
+                .any(|p| p.name.as_deref() == Some("Direction")));
+            assert_eq!(mentions(&report, Severity::Degraded, "swept arc"), !ccw);
+        }
+    }
+
+    #[test]
+    fn holes_arc_lists_are_checked_even_without_holes() {
+        let dir = arc_package("no-hole-arc-lists");
+        write_models(&dir);
+        for (lists, bad) in [
+            (json!([[{}]]), true),
+            (Value::Null, true),
+            (json!([]), false),
+        ] {
+            let value = json!({"outer": square(4.0), "holes": [], "holes_arcs": lists});
+            let mut work = u64::MAX;
+            let area = validate_area(
+                serde_json::from_value(value.clone()).unwrap(),
+                1.0,
+                &mut work,
+            )
+            .unwrap();
+            assert_eq!(area.arc_notes.len(), usize::from(bad));
+            assert_eq!(area.outer.len(), 4);
+            assert!(area.holes.is_empty());
+            let (model, report) = read(
+                &dir,
+                &manifest(json!({"overlays": [overlay("No holes", json!([value]))]})),
+            );
+            assert!(model
+                .unwrap()
+                .assembly
+                .unwrap()
+                .placements
+                .iter()
+                .any(|p| p.name.as_deref() == Some("No holes")));
+            assert_eq!(
+                mentions(
+                    &report,
+                    Severity::Degraded,
+                    "holes_arcs needs one list per hole"
+                ),
                 bad
             );
         }
