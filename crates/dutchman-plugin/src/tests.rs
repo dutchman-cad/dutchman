@@ -324,9 +324,11 @@ fn manifest_entries_reference_the_packaged_ship_icon() {
 #[test]
 fn manifest_tells_people_where_to_open_files() {
     let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
+    // SolidCraft 0.52 refuses to install a plugin whose description is over 240 printable characters.
+    assert!(manifest["description"].as_str().unwrap().chars().count() <= 240);
     assert_eq!(
         manifest["description"],
-        "Open Fusion, Inventor, SolidWorks or FreeCAD files, and designs exported from Onshape, with File > Open. To get a design out of Onshape, export it with the Dutchman Convert app or CAD Lifeboat. Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case."
+        "Open Fusion, Inventor, SolidWorks and FreeCAD files, and designs exported from Onshape with the Dutchman app or CAD Lifeboat, with File > Open. In active development, provided as is: keep a copy of your designs."
     );
 }
 
