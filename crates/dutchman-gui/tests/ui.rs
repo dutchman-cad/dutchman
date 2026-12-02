@@ -3056,7 +3056,14 @@ fn copy_with(harness: &mut Harness<'static, App>, label: &str) -> String {
         .commands
         .iter()
         .any(|command| matches!(command, egui::OutputCommand::OpenUrl(_))));
-    harness.run_steps(8);
+    // The action is handled after drawing the panel. Observe its next visible state
+    // instead of spending arbitrary frames on a confirmation that expires.
+    for _ in 0..32 {
+        harness.step();
+        if harness.query_by_label(COPIED).is_some() {
+            break;
+        }
+    }
     harness.get_by_label(COPIED);
     copied.remove(0)
 }
@@ -3141,7 +3148,15 @@ fn ask_ai_copies_a_short_prompt_naming_files_that_exist() {
     assert_eq!(copy_with(&mut harness, "Copy"), prompt);
     assert_eq!(shown_prompt(&harness), prompt);
     harness.get_by_label("Close").click_accesskit();
-    harness.run_steps(4);
+    for _ in 0..32 {
+        harness.step();
+        if harness
+            .query_by_role(egui::accesskit::Role::MultilineTextInput)
+            .is_none()
+        {
+            break;
+        }
+    }
     assert!(harness
         .query_by_role(egui::accesskit::Role::MultilineTextInput)
         .is_none());
@@ -3152,8 +3167,11 @@ fn ask_ai_copies_every_time_and_after_a_new_conversion() {
     let (mut harness, _work) = ai_result_card(ThemePreference::Light);
     let first = copy_ai_prompt(&mut harness);
     // Copied goes away after a short while and the button is as before.
-    std::thread::sleep(Duration::from_millis(2200));
-    harness.run_steps(4);
+    let now = harness.ctx.input(|input| input.time);
+    harness.input_mut().time = Some(now + 2.2);
+    harness.step();
+    harness.input_mut().time = None;
+    harness.run_steps(3);
     assert!(harness.query_by_label(COPIED).is_none());
     assert_eq!(copy_ai_prompt(&mut harness), first);
     // Straight away again: it copies again, without waiting.
@@ -3174,6 +3192,26 @@ fn ask_ai_copies_every_time_and_after_a_new_conversion() {
         .is_none());
     let again = copy_ai_prompt(&mut harness);
     assert!(again.starts_with("Help me with a Dutchman conversion."));
+}
+
+/// Explicit stress run: each round must pass; a failure stops the run, without retrying.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "runs the Ask AI regressions 50 times serially and 50 times concurrently"]
+fn ask_ai_stress_50_serial_and_parallel() {
+    for round in 1..=50 {
+        ask_ai_copies_a_short_prompt_naming_files_that_exist();
+        ask_ai_copies_every_time_and_after_a_new_conversion();
+        eprintln!("Ask AI serial round {round}/50 passed");
+    }
+    for round in 1..=50 {
+        std::thread::scope(|scope| {
+            scope.spawn(ask_ai_copies_a_short_prompt_naming_files_that_exist);
+            scope.spawn(ask_ai_copies_every_time_and_after_a_new_conversion);
+            scope.spawn(ask_ai_prompt_fits_a_narrow_window);
+        });
+        eprintln!("Ask AI parallel round {round}/50 passed");
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -3503,7 +3541,13 @@ fn ask_ai_screenshots() {
         }
         assert_eq!(harness.query_all_by_label_contains("/home/").count(), 0);
         harness.get_by_label("Close").scroll_to_me();
-        harness.run_steps(8);
+        let now = harness.ctx.input(|input| input.time);
+        for frame in 1..=8 {
+            harness.input_mut().time = Some(now + f64::from(frame) / 8.0);
+            harness.step();
+        }
+        harness.input_mut().time = None;
+        harness.get_by_label(COPIED);
         shot(
             &mut harness,
             &dir,
@@ -3512,8 +3556,11 @@ fn ask_ai_screenshots() {
             name,
             "Right after the click: Copied, and the prompt open under the button.",
         );
-        std::thread::sleep(Duration::from_millis(2200));
-        harness.run_steps(8);
+        let now = harness.ctx.input(|input| input.time);
+        harness.input_mut().time = Some(now + 2.2);
+        harness.step();
+        harness.input_mut().time = None;
+        harness.run_steps(7);
         assert!(harness.query_by_label(COPIED).is_none());
         shot(
             &mut harness,
