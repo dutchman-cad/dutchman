@@ -1142,6 +1142,60 @@ fn replace_existing_files_screenshots() {
 }
 
 #[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn openscad_screenshots() {
+    // Settings and paths are neutral, so the image shows nothing of this machine.
+    let demo = PathBuf::from("/tmp/demo");
+    if std::env::var_os("DUTCHMAN_OPENSCAD_SHOTS_CHILD").is_none() {
+        std::fs::create_dir_all(&demo).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "openscad_screenshots"])
+            .env("DUTCHMAN_OPENSCAD_SHOTS_CHILD", "1")
+            .env("HOME", &demo)
+            .env("LOCALAPPDATA", &demo)
+            .env("XDG_CONFIG_HOME", demo.join("config"))
+            .env("XDG_CACHE_HOME", demo.join("cache"))
+            .env("XDG_DATA_HOME", demo.join("data"))
+            .env("XDG_STATE_HOME", demo.join("state"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut index = String::new();
+    for (theme, name) in [
+        (ThemePreference::Light, "day"),
+        (ThemePreference::Dark, "night"),
+    ] {
+        let work = tempfile::tempdir().unwrap();
+        let input = work.path().join("hole_disc.scad");
+        std::fs::copy(fixture("openscad/circular_pattern.scad"), &input).unwrap();
+        let out = demo.join("out");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| test_app(cc));
+        harness.ctx.set_theme(theme);
+        harness.state_mut().add_inputs([input]);
+        harness.state_mut().set_out_dir(out);
+        harness.state_mut().set_verify(false);
+        convert(&mut harness);
+        shot(
+            &mut harness,
+            &dir,
+            &mut index,
+            "openscad-conversion",
+            name,
+            "An OpenSCAD script converted to a SolidCraft design",
+        );
+    }
+    std::fs::write(dir.join("index.md"), index).unwrap();
+}
+
+#[test]
 fn adding_a_design_selects_an_output_folder() {
     let mut harness = harness();
     harness.run_steps(8);

@@ -473,7 +473,9 @@ pub(crate) struct Place {
 
 impl Place {
     pub(crate) fn plain(m: M) -> Self {
-        let t = [0, 1, 2].map(|i| Q::num(m.get(i).and_then(|r| r.get(3)).copied().unwrap_or(0.0)));
+        let t = std::array::from_fn(|i| {
+            Q::num(m.get(i).and_then(|r| r.get(3)).copied().unwrap_or(0.0))
+        });
         Self { m, t }
     }
 
@@ -512,7 +514,7 @@ impl Place {
     pub(crate) fn inverse(&self) -> Option<Place> {
         let m = super::geometry::invert(&self.m)?;
         let linear = Place::plain(m);
-        let t = [0, 1, 2].map(|i| {
+        let t = std::array::from_fn(|i| {
             let mut q = Q::num(0.0);
             for (k, mine) in self.t.iter().enumerate() {
                 q = q.add(&mine.scaled(-linear.cell(i, k)));

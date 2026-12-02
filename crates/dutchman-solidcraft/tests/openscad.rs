@@ -424,23 +424,6 @@ fn a_script_with_nothing_convertible_says_why_it_was_refused() {
 }
 
 #[test]
-fn a_target_older_than_the_window_keeps_parameters_and_names_the_loss() {
-    let mut report = Report::default();
-    let model = dutchman_core::read(Format::OpenScad, &fixture("cones.scad"), &mut report).unwrap();
-    let mut bytes = Vec::new();
-    SolidCraftWriter::default()
-        .target_version(Some("0.18.2".parse().unwrap()))
-        .write(&model, &mut bytes, &mut report)
-        .unwrap();
-    assert!(codes(&report).contains(&"openscad/target-too-old".to_owned()));
-    let doc = document(&bytes);
-    assert!(feature_types(&doc).is_empty());
-    let Some(cli) = cli() else { return };
-    let result = eval(&cli, &bytes, &[]);
-    assert_eq!(bodies(&result), 0);
-}
-
-#[test]
 fn a_target_inside_the_window_maps_features() {
     let mut report = Report::default();
     let model = dutchman_core::read(Format::OpenScad, &fixture("cones.scad"), &mut report).unwrap();

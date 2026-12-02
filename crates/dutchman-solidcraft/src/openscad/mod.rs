@@ -239,31 +239,6 @@ impl SolidCraftWriter {
         let mut notes = Notes::default();
         let (params, expressions) = parameters(document, &mut notes);
         let target = self.resolved_version();
-        if target.below_window() {
-            // OpenSCAD mapping is new work: it targets only the current SolidCraft window. For
-            // an older SolidCraft the design keeps its parameters and no features, so it opens.
-            let [major, minor, _] = crate::WINDOW_OLDEST;
-            notes.push(
-                Severity::Dropped,
-                "openscad/target-too-old",
-                format!("the script's solids need SolidCraft {major}.{minor} or newer, so a design for an older SolidCraft keeps only the script's parameters"),
-            );
-            notes.flush(report);
-            let bytes = container::Container::empty()
-                .finish(&crate::document::parameters_design(model, &params))?;
-            let evaluator = self.final_evaluator();
-            let bytes = self.check_opening(bytes, report, evaluator.as_ref())?;
-            report.set_outcome(Outcome {
-                mode: Mode::Import,
-                check: Check::NotApplicable(
-                    "the script's solids are left out for this SolidCraft".to_owned(),
-                ),
-                features: Vec::new(),
-            });
-            return out
-                .write_all(&bytes)
-                .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
-        }
         let root = {
             let mut flatten = flatten::Flatten {
                 notes: &mut notes,
