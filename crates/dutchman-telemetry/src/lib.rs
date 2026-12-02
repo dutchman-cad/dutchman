@@ -732,6 +732,7 @@ fn normalize_format(format: &str) -> &str {
 }
 pub const FORMATS: &[&str] = &[
     "acis",
+    "alibre_part",
     "catia_part",
     "creo_part",
     "creo_view",
