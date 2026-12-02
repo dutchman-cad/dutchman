@@ -30,7 +30,7 @@ pub(crate) fn map(
     let extent = definition.get("extent").unwrap_or(&Value::Null);
     let through_all = matches!(
         extent.get("kind").and_then(Value::as_str),
-        None | Some("through_all")
+        Some("through_all")
     );
     let drilled_recess = form.get("kind").and_then(Value::as_str) == Some("counterbore_drilled");
     let pointed = drilled_recess
@@ -48,7 +48,9 @@ pub(crate) fn map(
     {
         return Err("SolidCraft holes take a drill point only on a plain drilled hole".to_owned());
     }
-    let diameter = number(shape.get("diameter")).ok_or("its diameter is not given")?;
+    let diameter = number(shape.get("diameter"))
+        .filter(|diameter| *diameter > 0.0)
+        .ok_or("its positive bore diameter is not given")?;
     let tapped = cosmetic_thread(construction.pointer("/value/specification"), diameter)?;
     let mut hole = match (
         construction.get("kind").and_then(Value::as_str),
@@ -120,7 +122,8 @@ pub(crate) fn map(
     let mut depth = None;
     let mut to = None;
     match extent.get("kind").and_then(Value::as_str) {
-        None | Some("through_all") => {}
+        Some("through_all") => {}
+        None => return Err("its hole extent is not resolved".to_owned()),
         Some("blind") => {
             let length = number(extent.get("length"))
                 .filter(|length| *length > 0.0)
@@ -1433,6 +1436,22 @@ mod tests {
             &mut ctx,
             &mut Report::default(),
         )
+    }
+
+    #[test]
+    fn missing_source_facts_do_not_become_through_all_holes() {
+        assert_eq!(
+            mapped(&hole(json!({"extent": null}))).unwrap_err(),
+            "its hole extent is not resolved"
+        );
+        for diameter in [0.0, -1.0] {
+            let mut definition = hole(json!({}));
+            definition["shape"]["diameter"] = json!(diameter);
+            assert_eq!(
+                mapped(&definition).unwrap_err(),
+                "its positive bore diameter is not given"
+            );
+        }
     }
 
     #[test]

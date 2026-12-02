@@ -24957,3 +24957,107 @@ fn whole_sketch_sheet_extrudes_keep_open_curves() {
     assert_eq!(surface["curves"].as_array().unwrap().len(), 1);
     assert!(surface.get("profiles").is_none());
 }
+
+/// Synthetic shared CADIR rows, with Solid Edge identities; no native bytes are read.
+fn solid_edge_hole(form: Value, extent: Value, specification: Value) -> Model {
+    let model = holed_cube(5.0, |hole| {
+        hole["shape"]["construction"]["value"]["kind"] = form;
+        hole["shape"]["construction"]["value"]["specification"] = specification;
+        hole["extent"] = extent;
+    });
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string().replace("f3d:", "se:")).unwrap(),
+        source_file: Some("synthetic.par".to_owned()),
+        ..model
+    }
+}
+
+#[test]
+fn solid_edge_hole_types_keep_their_resolved_dimensions() {
+    for (form, expected) in [
+        (json!({"kind": "simple"}), "simple"),
+        (
+            json!({"kind": "simple_drilled", "drill_point_angle": 118_f64.to_radians()}),
+            "drilled",
+        ),
+        (
+            json!({"kind": "counterbore", "diameter": 8.0, "depth": 2.0}),
+            "counterbore",
+        ),
+        (
+            json!({"kind": "countersink", "diameter": 8.0, "angle": std::f64::consts::FRAC_PI_2}),
+            "countersink",
+        ),
+    ] {
+        let model = solid_edge_hole(form, json!({"kind": "blind", "length": 6.0}), Value::Null);
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).starts_with("4 of 4 features rebuilt"),
+            "{report:?}"
+        );
+        let hole = &document["features"][3];
+        assert_eq!(hole["hole"]["type"], expected);
+        assert_eq!(hole["diameter"], "5 mm");
+        assert_eq!(hole["depth"], "6 mm");
+        assert_eq!(hole["position"], json!([5.0, 5.0, 10.0]));
+        match expected {
+            "drilled" => assert_eq!(hole["hole"]["tip_angle"], "118.00000000000001"),
+            "counterbore" => {
+                assert_eq!(hole["hole"]["cb_diameter"], "8 mm");
+                assert_eq!(hole["hole"]["cb_depth"], "2 mm");
+            }
+            "countersink" => {
+                assert_eq!(hole["hole"]["cs_diameter"], "8 mm");
+                assert_eq!(hole["hole"]["cs_angle"], "90");
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn solid_edge_holes_keep_metric_threads_and_refuse_unresolved_entries() {
+    let model = solid_edge_hole(
+        json!({"kind": "simple"}),
+        json!({"kind": "through_all"}),
+        json!({"kind": "threaded", "standard": "ISO", "designation": "M6", "pitch": 1.0, "modeled": false}),
+    );
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("4 of 4 features rebuilt"),
+        "{report:?}"
+    );
+    assert_eq!(document["features"][3]["thread"], "M6x1");
+    for (kind, reason) in [
+        (
+            "partial_counterbore",
+            "its counterbore diameter or depth is not resolved",
+        ),
+        (
+            "partial_countersink",
+            "its countersink diameter or angle is not resolved",
+        ),
+        (
+            "unresolved",
+            "its hole entry form or dimensions are not resolved",
+        ),
+    ] {
+        let model = solid_edge_hole(
+            json!({"kind": kind}),
+            json!({"kind": "through_all"}),
+            Value::Null,
+        );
+        let (_, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(format!("{report:?}").contains(reason), "{report:?}");
+    }
+}

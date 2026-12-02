@@ -52,3 +52,19 @@ There are no Solid Edge test files yet. Tests use synthetic files only; Solid Ed
 from cadmpeg's encoders once the codec exists
 ([#854](https://github.com/dutchman-cad/dutchman/issues/854)). The `.dft` drawing tests build
 their files in code.
+
+## Resolved hole history
+
+When cadmpeg supplies holes in shared model history, Dutchman uses the same hole
+mapper as for other formats. Synthetic CADIR tests cover simple, drilled,
+counterbore and countersink holes, including metric cosmetic thread labels. The
+resolved bore and entry dimensions are kept; blind drill-point depths are measured
+to the cylindrical shoulder in SolidCraft. Existing SolidCraft version gates still
+apply, including those for entry-recess drill points and thread details.
+
+An unresolved entry form, counterbore dimensions or countersink dimensions leaves
+the source geometry in place with a specific reason. A missing extent is refused
+rather than guessed to mean through all, and the bore diameter must be positive.
+Native hole tables are not interpreted by Dutchman. Design-only hole operations
+still require projection into shared model history; these tests do not establish
+native Solid Edge hole decoding or comparison against a STEP export.
