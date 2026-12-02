@@ -50,7 +50,7 @@ impl Snapshot {
             })
             .filter(|version| !version.is_empty())
             .unwrap_or(if id == "app" {
-                env!("CARGO_PKG_VERSION")
+                dutchman::BUILD_VERSION
             } else {
                 "—"
             })
@@ -176,21 +176,13 @@ pub fn version(text: &str) -> Option<(u64, u64, u64)> {
     parts.next().is_none().then_some(v)
 }
 
-/// Compare installed development builds by their numeric release, without offering a downgrade.
-pub fn installed_version(text: &str) -> Option<(u64, u64, u64)> {
-    version(text.split(['-', '+']).next().unwrap_or(text))
-}
-
-/// A stable release supersedes a prerelease of the same numeric version.
+/// Whether `candidate` is a release to offer to the build `installed`: a final release, newer
+/// by semver with pre-releases (`0.5.0-rc.1` and nightlies sort below `0.5.0`). A pre-release
+/// is never offered: no channel opts anyone into candidates. An empty `installed` is offered
+/// anything; one that cannot be read is offered nothing.
 pub fn newer(candidate: &str, installed: &str) -> bool {
-    let Some(next) = version(candidate) else {
-        return false;
-    };
-    let Some(current) = installed_version(installed) else {
-        return installed.is_empty();
-    };
-    next > current
-        || (next == current && installed.split('+').next().is_some_and(|v| v.contains('-')))
+    dutchman_launcher::is_final(candidate)
+        && (installed.is_empty() || dutchman_launcher::is_newer(candidate, installed))
 }
 
 /// Longest first paragraph that is shown whole.

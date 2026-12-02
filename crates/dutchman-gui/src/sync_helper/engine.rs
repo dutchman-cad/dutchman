@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
@@ -266,6 +266,17 @@ pub struct Supervisor {
     running: BTreeMap<PathBuf, Running>,
     /// English until the app has a language setting.
     locale: Locale,
+    activity: Arc<Activity>,
+}
+
+/// What the folder threads are doing, for the usage statistics sender: it waits for idle and
+/// sends after a batch of regenerations has finished.
+#[derive(Default)]
+struct Activity {
+    /// Folder threads inside their first conversion pass.
+    preparing: AtomicUsize,
+    /// A design was regenerated (or failed to be) since the last look.
+    regenerated: AtomicBool,
 }
 
 impl Supervisor {
@@ -281,6 +292,7 @@ impl Supervisor {
             state_path,
             running: BTreeMap::new(),
             locale: Locale::default(),
+            activity: Arc::new(Activity::default()),
         }
     }
 
@@ -293,6 +305,21 @@ impl Supervisor {
         }
         let (engine, notifier, path) = factory();
         Some(Self::new(engine, notifier, path))
+    }
+
+    /// No folder is in its first conversion pass. A regeneration of a watched design is seen
+    /// in the shared state as an `updating` design.
+    pub fn idle(&self, state: &State) -> bool {
+        self.activity.preparing.load(Ordering::Relaxed) == 0
+            && !state
+                .folders
+                .iter()
+                .any(|f| f.designs.iter().any(|d| d.status == "updating"))
+    }
+
+    /// Whether designs were regenerated since the last call.
+    pub fn take_regenerated(&self) -> bool {
+        self.activity.regenerated.swap(false, Ordering::Relaxed)
     }
 
     /// The folders being watched.
@@ -339,10 +366,14 @@ impl Supervisor {
         let (stop_flag, auto_flag) = (Arc::clone(&stop), Arc::clone(&auto_update));
         let (folder, state_path) = (folder.clone(), self.state_path.clone());
         let locale = self.locale;
+        let activity = Arc::clone(&self.activity);
         let join = std::thread::spawn(move || {
             let checked = Mutex::new(None::<Instant>);
             let mut events = |event: Event| match event {
                 Event::Design(observed) => {
+                    if matches!(observed.status, Status::Updated | Status::Failed) {
+                        activity.regenerated.store(true, Ordering::Relaxed);
+                    }
                     if let Some((title, body)) = describe(locale, &observed) {
                         notifier.notify(&title, &body);
                     }
@@ -357,7 +388,9 @@ impl Supervisor {
                     notifier.notify(&title, &body);
                 }
             };
+            activity.preparing.fetch_add(1, Ordering::Relaxed);
             engine.prepare(&folder, &stop_flag, &mut events);
+            activity.preparing.fetch_sub(1, Ordering::Relaxed);
             if !stop_flag.load(Ordering::Relaxed) {
                 engine.watch(&folder.output, &auto_flag, &stop_flag, &mut events);
             }

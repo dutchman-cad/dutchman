@@ -335,11 +335,30 @@ fn migrates_validated_policy_and_cache_round_trips() {
 }
 #[test]
 fn development_build_comparison_does_not_offer_older_stable_versions() {
-    assert!(version("0.3.0") < installed_version("v0.4.0-rc.2+build"));
-    assert_eq!(installed_version("0.4.0-rc.2"), Some((0, 4, 0)));
+    assert!(!newer("0.3.0", "v0.4.0-rc.2+build"));
     assert!(newer("0.4.0", "0.4.0-rc.2"));
     assert!(!newer("0.4.0", "0.4.0+build-pre"));
     assert!(!newer("0.3.0", "unknown"));
+}
+
+#[test]
+fn update_check_orders_candidates_before_their_final_release() {
+    // 0.2.0-rc.1 < 0.2.0-rc.2 < 0.2.0 < 0.2.1
+    assert!(newer("0.2.0", "0.2.0-rc.1"));
+    assert!(newer("0.2.0", "0.2.0-rc.2"));
+    assert!(newer("0.2.1", "0.2.0"));
+    assert!(newer("0.2.1", "0.2.0-rc.2"));
+    assert!(!newer("0.2.0", "0.2.0"));
+    assert!(!newer("0.2.0", "0.2.1"));
+    // an rc tester is offered the final release of the same version
+    assert!(newer("0.5.0", "0.5.0-rc.1"));
+    assert!(newer("0.5.0", "0.5.0-nightly.abc1234"));
+    // a final build is never offered a candidate, nor is a candidate offered an older rc
+    assert!(!newer("0.5.0-rc.1", "0.4.0"));
+    assert!(!newer("0.5.0-rc.2", "0.5.0-rc.1"));
+    assert!(!newer("0.5.0-rc.1", "0.5.0"));
+    assert!(!newer("0.5.0-rc.1", ""));
+    assert!(newer("0.5.0", ""));
 }
 
 #[test]

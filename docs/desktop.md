@@ -456,7 +456,17 @@ and newer supported SolidCraft releases. Each row shows installed and available 
 short release summary. All items start checked. **Update selected** installs the module and
 the CAD Lifeboat app first, then opens Dutchman's package confirmation; the restart happens
 at the end.
-SolidCraft opens its releases page. Offers wait until conversions, diagnosis and Fusion exports
+Versions are ordered by semver with pre-releases: `0.2.0-rc.1 < 0.2.0-rc.2 < 0.2.0 < 0.2.1`.
+A release candidate build reports `X.Y.Z-rc.N` (its Updates row and `dutchman --version`), so it
+is offered the final `X.Y.Z`; a nightly (`X.Y.Z-nightly.<commit>`) is too. Only final releases
+are ever offered, to anyone: the app, the Electronics module and CAD Lifeboat have no channel
+for candidates.
+SolidCraft opens its releases page. While Dutchman's default SolidCraft (currently 0.52) is
+older than the newest supported release (0.53), the default is the recommended version: a
+SolidCraft on it, at any patch, shows **Up to date (0.52 is the recommended version)** in
+Settings and gets no update offer, and an older SolidCraft is offered 0.52, not 0.53. A
+SolidCraft already on the newest release is supported and shows **Up to date**. When the
+default and the newest release match again, any older SolidCraft is offered the newest. Offers wait until conversions, diagnosis and Fusion exports
 finish. While installation runs, new conversions and exports wait. **Remind me later** waits three days; **Skip these versions** remembers each item and
 version separately. A newer version is eligible again.
 
@@ -598,6 +608,27 @@ its own update.” Module-only and CAD Lifeboat-only selections do not show that
 The Electronics module is checked automatically under the same **Check for updates
 automatically** switch as Dutchman. Module replacements go to your modules folder, preserving
 the included copy. Downloads are verified before replacement. Errors appear in Settings.
+
+## Privacy
+
+The first time the app starts it asks whether to send daily conversion counts: formats and
+outcomes with rough sizes and times. The question says that Dutchman never sends your files,
+file names, paths or design content. Sharing is off unless you choose **Send daily conversion
+counts**; **No thanks** keeps it off for good, and **Settings** opens **Settings > Privacy**.
+Nothing is counted or sent before you say yes, and closing the question leaves it for the next
+start.
+
+**Settings > Privacy** has the **Send daily conversion counts** switch, **Show the pending
+report** (the exact JSON Dutchman would send next) and **Reset ID** (a new random ID, and the
+counts not sent yet are deleted). Turning the switch off stops sending at once and deletes the
+counts not sent yet. When `DO_NOT_TRACK`, `DUTCHMAN_NO_TELEMETRY` or an administrator's policy
+file turns sharing off, the switch is greyed out and says which one. Counts are sent after the
+day's first conversions, then at most every six hours, never while something is converting
+and never when Dutchman quits; **Check for updates automatically** off or `DUTCHMAN_UPDATE_CHECK=0`
+stops the sending. If Dutchman's service cannot be reached, nothing is shown and the counts
+wait for a later send. Builds from source never count or send. [Privacy and network
+traffic](privacy.md) lists every field that is sent, where it goes, how long it is kept, and
+everything else Dutchman sends or fetches.
 
 ## Installing it
 

@@ -517,3 +517,30 @@ fn a_server_dripping_bytes_cannot_hold_the_feed_check_past_its_total_deadline() 
     );
     assert_eq!(Timeouts::SMALL.total, Some(Duration::from_secs(20)));
 }
+
+#[test]
+fn a_candidate_build_is_offered_the_final_release_of_its_own_version() {
+    let api = br#"{"tag_name":"v0.5.0","prerelease":false,"draft":false,"body":"Final."}"#;
+    for (installed, offered) in [
+        ("0.5.0-rc.1", true),
+        ("v0.5.0-rc.2", true),
+        ("0.5.0-nightly.abc1234", true),
+        ("0.4.9", true),
+        ("0.5.0", false),
+        ("0.5.1", false),
+    ] {
+        let release = combined_api(api, installed).unwrap();
+        assert_eq!(release.is_some(), offered, "installed {installed}");
+    }
+}
+
+#[test]
+fn a_final_build_is_never_offered_a_candidate() {
+    let rc = br#"{"tag_name":"v0.5.0-rc.1","prerelease":false,"draft":false,"body":""}"#;
+    assert!(combined_api(rc, "0.4.0").is_err());
+    let flagged = br#"{"tag_name":"v0.5.0","prerelease":true,"draft":false,"body":""}"#;
+    assert!(combined_api(flagged, "0.4.0").is_err());
+    assert!(parse_feed(&atom(&["v0.5.0-rc.1", "v0.5.0-rc.2"]))
+        .unwrap()
+        .is_none());
+}

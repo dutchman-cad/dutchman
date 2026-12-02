@@ -122,7 +122,7 @@ fn answer(method: &str, params: &Value) -> Result<Value, (i64, String)> {
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "dutchman", "version": env!("CARGO_PKG_VERSION")},
+                "serverInfo": {"name": "dutchman", "version": crate::BUILD_VERSION},
                 "instructions": format!(
                     "Converts native CAD files ({}) into SolidCraft designs (.sc). Use \
                      read_report to diagnose an existing desktop or watch result without decoding; \

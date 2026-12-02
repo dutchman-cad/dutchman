@@ -93,7 +93,7 @@ fn parse_result(bytes: &[u8]) -> Option<Failure> {
             ),
         ),
         None => (
-            format!("v{}", env!("CARGO_PKG_VERSION")),
+            format!("v{}", dutchman::BUILD_VERSION),
             "Scoop did not report a completed update. Copy the command to retry in PowerShell."
                 .into(),
         ),
@@ -112,7 +112,7 @@ fn read_result(path: &Path) -> Option<Failure> {
         Err(e) => {
             let _ = std::fs::remove_file(path);
             return Some(Failure {
-                tag: format!("v{}", env!("CARGO_PKG_VERSION")),
+                tag: format!("v{}", dutchman::BUILD_VERSION),
                 error: format!(
                     "Could not read the Scoop update log: {e}. Copy the command to retry."
                 ),
@@ -131,7 +131,7 @@ fn read_result(path: &Path) -> Option<Failure> {
     match read {
         Ok(_) => parse_result(&bytes),
         Err(e) => Some(Failure {
-            tag: format!("v{}", env!("CARGO_PKG_VERSION")),
+            tag: format!("v{}", dutchman::BUILD_VERSION),
             error: format!("Could not read the Scoop update log: {e}. Copy the command to retry."),
             output: String::new(),
         }),

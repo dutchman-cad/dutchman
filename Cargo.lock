@@ -752,6 +752,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadmpeg-codec-alibre"
+version = "0.6.12"
+source = "git+https://github.com/raykholo/cadmpeg?rev=afd8ff603617bf8ff18fb2a09446ec687ae5632c#afd8ff603617bf8ff18fb2a09446ec687ae5632c"
+dependencies = [
+ "cadmpeg-asm",
+ "cadmpeg-container",
+ "cadmpeg-core",
+ "cadmpeg-ir",
+]
+
+[[package]]
 name = "cadmpeg-codec-catia"
 version = "0.6.12"
 source = "git+https://github.com/raykholo/cadmpeg?rev=afd8ff603617bf8ff18fb2a09446ec687ae5632c#afd8ff603617bf8ff18fb2a09446ec687ae5632c"
@@ -1024,6 +1035,7 @@ name = "cadmpeg-registry"
 version = "0.6.12"
 source = "git+https://github.com/raykholo/cadmpeg?rev=afd8ff603617bf8ff18fb2a09446ec687ae5632c#afd8ff603617bf8ff18fb2a09446ec687ae5632c"
 dependencies = [
+ "cadmpeg-codec-alibre",
  "cadmpeg-codec-catia",
  "cadmpeg-codec-creo",
  "cadmpeg-codec-f3d",
@@ -1804,6 +1816,7 @@ dependencies = [
  "dutchman-core",
  "dutchman-launcher",
  "dutchman-solidcraft",
+ "dutchman-telemetry",
  "eframe",
  "egui_extras",
  "egui_kittest",
@@ -1811,6 +1824,7 @@ dependencies = [
  "getrandom 0.4.3",
  "image",
  "ksni",
+ "log",
  "percent-encoding",
  "pollster 1.0.3",
  "rfd",

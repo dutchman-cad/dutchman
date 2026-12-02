@@ -148,7 +148,7 @@ fn check(
     etag: Option<&str>,
     fresh: bool,
 ) -> Result<Checked, String> {
-    let current = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let current = format!("v{}", dutchman::BUILD_VERSION);
     let (known, etag) = if fresh {
         (current.as_str(), None)
     } else {
@@ -164,7 +164,7 @@ fn check(
         Ok(Response::Body { bytes, etag }) => {
             if let Ok(top) = parse_feed(&bytes) {
                 let newer = top
-                    .filter(|r| version(&r.tag) > version(known))
+                    .filter(|r| dutchman_launcher::is_newer(&r.tag, known))
                     .map(|mut release| {
                         release.download = download_url(&release.tag);
                         release
@@ -241,7 +241,7 @@ fn check_api(
             .then(|| url.to_owned())
         })
         .unwrap_or_else(|| download_url(tag));
-    let newer = version(tag) > version(known);
+    let newer = dutchman_launcher::is_newer(tag, known);
     Ok(Checked {
         release: newer.then(|| Release {
             fixes_reports: {
@@ -291,7 +291,7 @@ fn check_package(
         });
     };
     let tag = package::parse_version(install, &bytes)?;
-    if version(&tag) <= version(current) {
+    if !dutchman_launcher::is_newer(&tag, current) {
         return Ok(Checked {
             release: None,
             etag,
@@ -410,7 +410,7 @@ pub(crate) fn fetch_with(
     let agent = agent(timeouts, 5);
     let mut request = agent.get(url).set(
         "User-Agent",
-        concat!("Dutchman-update-check/", env!("CARGO_PKG_VERSION")),
+        &format!("Dutchman-update-check/{}", dutchman::BUILD_VERSION),
     );
     if let Some(etag) = etag {
         request = request.set("If-None-Match", etag);
@@ -513,6 +513,8 @@ pub struct Updater {
     /// with the update choices.
     pub show_donate: bool,
     pub show_discord: bool,
+    /// Usage statistics: the first-start notice, Settings > Privacy and the sender.
+    privacy: crate::privacy::Privacy,
 }
 
 impl Updater {
@@ -554,6 +556,7 @@ impl Updater {
             automatic,
             show_donate: get("show_donate").and_then(Value::as_bool).unwrap_or(true),
             show_discord: get("show_discord").and_then(Value::as_bool).unwrap_or(true),
+            privacy: crate::privacy::Privacy::new(),
             skipped: get("skipped").and_then(Value::as_str).unwrap_or("").into(),
             remind_at: get("remind_at").and_then(Value::as_u64).unwrap_or(0),
             release: None,
@@ -591,6 +594,7 @@ impl Updater {
     pub fn blocks_conversions(&self) -> bool {
         self.combined.installing()
             || self.job.busy()
+            || self.privacy.uploading()
             || (self.install.action() == Action::Msi && self.job.holds_release())
             || (matches!(self.install.action(), Action::Zip | Action::AppImage)
                 && matches!(
@@ -788,7 +792,58 @@ impl Updater {
         self.settings = true;
     }
 
+    /// A usage-statistics request is in flight (at most five seconds); conversions wait for it.
+    pub fn telemetry_uploading(&self) -> bool {
+        self.privacy.uploading()
+    }
+    /// A conversion batch (or Sync regeneration batch) finished.
+    pub fn telemetry_batch_finished(&mut self) {
+        self.privacy.batch_finished();
+    }
+    /// Called every frame with whether conversion, Sync, diagnosis and Fusion export are idle.
+    pub fn telemetry_poll(&mut self, idle: bool) {
+        self.privacy
+            .poll(idle, crate::telemetry_send::updates_allowed(self.automatic));
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn preview_privacy(
+        &mut self,
+        config: std::path::PathBuf,
+        controls: (Option<String>, Option<String>),
+        german: bool,
+    ) {
+        let policy = config.join("policy.json");
+        let env = std::sync::Arc::new(move || {
+            Some(dutchman_telemetry::TelemetryEnv {
+                enabled_build: true,
+                config: config.join("config"),
+                policy: policy.clone(),
+                do_not_track: controls.0.clone(),
+                no_telemetry: controls.1.clone(),
+                today: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |t| t.as_secs() / 86400),
+            })
+        });
+        self.privacy =
+            crate::privacy::Privacy::with_env(env, crate::telemetry_send::Uploader::production());
+        if german {
+            self.privacy.set_locale(crate::i18n::Locale::De);
+        }
+    }
+
+    /// Opens Settings, where Privacy is.
+    #[cfg(feature = "test-support")]
+    pub fn preview_settings(&mut self) {
+        self.settings = true;
+    }
+
     pub fn windows(&mut self, ctx: &egui::Context, can_restart: bool, top: f32) {
+        if self.privacy.notice(ctx).is_some() {
+            self.settings = true;
+        }
+        self.privacy.viewer(ctx);
         if !self.open {
             self.notes_epoch = self.notes_epoch.wrapping_add(1);
         }
@@ -864,7 +919,7 @@ impl Updater {
                 if !self.allowed {
                     ui.label(format!(
                         "Dutchman {}. Update checks are off ({}).",
-                        env!("CARGO_PKG_VERSION"),
+                        dutchman::BUILD_VERSION,
                         self.off_reason
                     ));
                 }
@@ -894,6 +949,9 @@ impl Updater {
                         });
                     }
                 });
+                ui.add_space(12.0);
+                let updates_on = crate::telemetry_send::updates_allowed(self.automatic);
+                self.privacy.settings_ui(ui, updates_on);
             });
         self.settings = settings;
         let mut open = self.open;

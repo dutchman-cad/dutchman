@@ -59,7 +59,7 @@ pub(crate) fn repro_anonymous(
         16_777_216..=268_435_455 => "16_to_256_mib",
         _ => "256_mib_or_more",
     });
-    json!({"schema": REPRO, "versions": {"dutchman": env!("CARGO_PKG_VERSION"), "cadmpeg": crate::anon::CADMPEG_VERSION},
+    json!({"schema": REPRO, "versions": {"dutchman": crate::BUILD_VERSION, "cadmpeg": crate::anon::CADMPEG_VERSION},
         "input": {"format": Format::from_path(input).map(|f| f.id()), "size_class": size_class},
         "status": if failure.is_null() { "no_failure_to_reproduce" } else { "failure" },
         "failure": failure, "narrowing": narrowing, "retained_unit_kinds": kinds})
@@ -563,6 +563,7 @@ pub fn ensure_reason(report: &mut Value) {
         return;
     }
     let unplaced = unplaced_message(report);
+    let missing = missing_links_message(report);
     let Some(fields) = report.as_object_mut() else {
         return;
     };
@@ -572,6 +573,20 @@ pub fn ensure_reason(report: &mut Value) {
             .is_none_or(|s| s.trim().is_empty())
     };
     if !fields.contains_key("error") {
+        if let Some(why) = missing {
+            // Linked components absent from the file are the cause; its sentence already
+            // carries the count and what to do.
+            let message = match unplaced {
+                Some(unplaced) => format!("{why} {unplaced}"),
+                None => why,
+            };
+            fields.insert(
+                "reason".into(),
+                json!({"stage": "project", "kind": "incomplete",
+                       "code": "missing_linked_components", "message": message}),
+            );
+            return;
+        }
         if let Some(mut message) = unplaced {
             let count = |key: &str| {
                 fields

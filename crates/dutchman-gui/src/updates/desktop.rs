@@ -13,7 +13,7 @@ impl Source for InstalledApp {
         "app"
     }
     fn check(&self, context: &Context) -> Result<Checked, String> {
-        app::App::new(env!("CARGO_PKG_VERSION").into())?.check(context)
+        app::App::new(dutchman::BUILD_VERSION.into())?.check(context)
     }
 }
 struct InstalledElectronics;
@@ -80,7 +80,7 @@ impl Desktop {
             .unwrap_or_else(|| {
                 Preferences::migrate(
                     legacy.unwrap_or(&serde_json::Value::Null),
-                    env!("CARGO_PKG_VERSION"),
+                    dutchman::BUILD_VERSION,
                 )
             });
         let sources: Vec<Arc<dyn Source>> = vec![
@@ -147,7 +147,7 @@ impl Desktop {
                         "https://api.github.com/repos/dutchman-cad/dutchman/releases/latest",
                     )
                     .and_then(|entry| {
-                        crate::update::combined_api(&entry.body, env!("CARGO_PKG_VERSION"))
+                        crate::update::combined_api(&entry.body, dutchman::BUILD_VERSION)
                             .ok()
                             .flatten()
                     })
