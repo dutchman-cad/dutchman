@@ -967,6 +967,87 @@ fn a_loft_between_sketch_profiles_becomes_a_solidcraft_loft() {
     );
 }
 
+/// Audit only decoded CADIR settings; this does not infer Inventor's native end conditions.
+#[test]
+fn loft_settings_audit_preserves_source_order_and_two_section_mode() {
+    for reversed in [false, true] {
+        let mut outputs = Vec::new();
+        for ruled in [false, true] {
+            let model = loft_history(4.0, |definition| {
+                definition["ruled"] = json!(ruled);
+                if reversed {
+                    definition["sections"].as_array_mut().unwrap().reverse();
+                }
+            });
+            let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            let source = &wire["model"]["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["definition"]["value"]["kind"] == "loft")
+                .unwrap()["definition"]["value"]["value"];
+            assert_eq!(source["ruled"], ruled);
+            assert_eq!(source["closed"], false);
+            let (document, report) = convert(
+                &model,
+                &SolidCraftWriter::new().verification(Verification::Off),
+            );
+            assert!(history_line(&report).contains("3 of 3 features rebuilt"));
+            let features = document["features"].as_array().unwrap();
+            let loft = features.iter().find(|f| f["type"] == "loft").unwrap();
+            for (section, expected) in loft["sections"].as_array().unwrap().iter().zip(
+                if reversed {
+                    ["Top sketch", "Base sketch"]
+                } else {
+                    ["Base sketch", "Top sketch"]
+                },
+            ) {
+                let sketch = features.iter().find(|f| f["name"] == expected).unwrap();
+                assert_eq!(section["sketch"], sketch["id"]);
+            }
+            // Both modes use SolidCraft's two-section ruled interpolation. There is
+            // no explicit ruled field to silently flip, nor an emitted end condition.
+            assert!(loft.get("ruled").is_none());
+            outputs.push(loft.clone());
+        }
+        assert_eq!(outputs[0], outputs[1]);
+    }
+}
+
+/// Exportable, synthetic kernel control: no Inventor files or private dimensions.
+#[test]
+fn solidcraft_loft_volume_control_for_issue_792() {
+    let mut designs = Vec::new();
+    for ruled in [false, true] {
+        let model = loft_history(4.0, |definition| definition["ruled"] = json!(ruled));
+        // Verification must be off: loft_history retains the example cube B-rep,
+        // whereas this analytic frustum has volume 520 mm³, not 1000 mm³.
+        let (design, _) = written_with(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        if let Some(dir) = std::env::var_os("LOFT_792_REPRO_DIR") {
+            let dir = PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mode = if ruled { "ruled" } else { "smooth" };
+            std::fs::write(dir.join(format!("loft-792-{mode}.solidcraft")), &design).unwrap();
+            let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            std::fs::write(
+                dir.join(format!("loft-792-{mode}.cadir.json")),
+                serde_json::to_vec_pretty(&wire).unwrap(),
+            )
+            .unwrap();
+        }
+        designs.push(design);
+    }
+    let Some(cli) = solidcraft() else { return };
+    for design in designs {
+        let volume = volumes(&cli, &design);
+        assert_eq!(volume.len(), 1);
+        assert!((volume[0] - 520.0).abs() < 1e-6, "{volume:?}");
+    }
+}
+
 #[test]
 fn lofts_solidcraft_would_build_differently_flatten_the_history() {
     for (change, reason) in [

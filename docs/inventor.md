@@ -207,3 +207,8 @@ shells splits its solids from its sheets. Dutchman retains the encoder's solid-p
 STEP representation and reconciles the body grouping during verification. It compares
 the lumps' combined volume, surface area and bounds, and still rejects missing lumps; see
 [How a history is checked](history.md#how-a-history-is-checked).
+
+For loft volume differences, see the [synthetic loft settings audit](loft-volume-audit.md).
+It checks section order and two-section interpolation and provides exportable
+SolidCraft controls; it does not establish native end continuity or reproduce
+the reported Inventor volume discrepancy.
