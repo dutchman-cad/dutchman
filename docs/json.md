@@ -2353,7 +2353,7 @@ Electronics modules may add `board_model_sources`, an object with all eight unsi
 
 Circuit board bodies now default to `file`: preserve the board’s own models and use stand-ins only where models cannot be found. Restore the previous behavior with **Part bodies: Standard** or `--board-bodies standard` (MCP: `board_bodies: "standard"`). Cards list stand-ins with their reference, footprint and expected model path.
 
-A module’s `missing_models[].fallback: null` is accepted as an absent fallback and omitted from `board_missing_models`. Other fallback values must be `"standard"`.
+A module’s `missing_models[].fallback: null` is accepted as an absent fallback and omitted from `board_missing_models`. Other fallback values must be `"standard"`. A row may also carry `partial` (true or false), which is kept; any other field a newer module adds to a row is dropped from `board_missing_models` instead of refusing the board.
 
 
 Onshape fetch reports additionally include `assembly_step_note` (string or null):
