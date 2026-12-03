@@ -8401,7 +8401,7 @@ fn a_file_dropped_during_a_conversion_joins_the_list() {
     let dropped = dir.path().join("second.f3d");
     std::fs::write(&dropped, b"PK").unwrap();
     let mut harness = Harness::builder()
-        .with_size(egui::vec2(1100.0, 900.0))
+        .with_size(egui::vec2(1280.0, 800.0))
         .build_eframe(|cc| test_app(cc));
     harness
         .state_mut()
@@ -8426,4 +8426,20 @@ fn a_file_dropped_during_a_conversion_joins_the_list() {
     assert!(harness
         .query_by_label("Added to the list. Press Convert when the current conversion ends.")
         .is_some());
+    if let Some(dir) = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS") {
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (theme, name) in [
+            (ThemePreference::Light, "day"),
+            (ThemePreference::Dark, "night"),
+        ] {
+            harness.ctx.set_theme(theme);
+            harness.run_steps(2);
+            harness
+                .render()
+                .unwrap()
+                .save(dir.join(format!("drop-while-converting-{name}.png")))
+                .unwrap();
+        }
+    }
 }
