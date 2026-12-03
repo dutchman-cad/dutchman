@@ -972,6 +972,37 @@ mod tests {
     }
 
     #[test]
+    fn modeled_thread_on_a_proven_cylinder_does_not_guess_a_recipe_or_resize() {
+        // Generic synthetic cylinder with a nominal sketch: cosmetic mapping can
+        // resize it, but neither the cylinder nor the designation proves a helix.
+        let model = class_sized_model(1.48, 1.5);
+        for target in ["0.18.2", "0.45.0", "0.50.0", "0.54.0"] {
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = target.parse().unwrap();
+            ctx.sketches.insert("s".to_owned(), flat_sketch());
+            let mut d = definition();
+            d["designation"] = json!("M3x0.5");
+            // Establish that the face and dimensions suffice for an annotation.
+            assert!(map(&json!({}), &d, &mut ctx, &mut Report::default()).is_ok());
+            assert_eq!(ctx.extra.len(), 1);
+            ctx.extra.clear();
+            d["modeled"] = json!(true);
+            let mut report = Report::default();
+            let reason = map(&json!({}), &d, &mut ctx, &mut report).unwrap_err();
+            assert_eq!(
+                reason, "a modeled thread's hand, tolerance class and exact groove profile are not resolved; an exact editable thread is not supported yet"
+            );
+            assert!(ctx.extra.is_empty());
+            assert_eq!(report.losses().len(), 1);
+            assert_eq!(report.losses()[0].severity, Severity::Degraded);
+            assert_eq!(
+                report.losses()[0].code.as_deref(),
+                Some("history/modeled-thread-retained")
+            );
+        }
+    }
+
+    #[test]
     fn historical_thread_uses_its_own_cylinder_on_one_live_body() {
         let mut model = model();
         let surface = model["surfaces"][0]["geometry"]["value"].clone();

@@ -260,6 +260,10 @@ designation, diameter, pitch, a modeled flag, and blind length or full extent; i
 no hand, tolerance class, internal/external control, or exact groove profile. A designation
 alone cannot prove that SolidCraft will rebuild the same shape. Equal volumes also cannot distinguish right- and left-hand grooves. A helix and sweep would
 need that same missing profile and placement. No editable modeled thread is claimed.
+A resolved cylindrical input face and a nominal-size sketch do not remove this stop,
+even on a target that supports modeled threads. Exact mapping first needs the decoder
+to expose the construction controls and groove profile in CADIR, then a proven match
+to the target thread construction. Changing only the target version cannot supply them.
 
 Replacing the thread with a cosmetic feature on the earlier body would lose the groove.
 Attaching a cosmetic feature to the imported final body also needs a proven cylindrical
