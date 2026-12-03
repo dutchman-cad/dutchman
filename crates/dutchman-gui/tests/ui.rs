@@ -6016,6 +6016,71 @@ mod paste_inputs {
         assert_eq!(h.state().rows()[0].status, Status::Converted);
     }
 
+    fn slow_fetch(
+        link: String,
+        folder: &Path,
+        progress: &mut dyn dutchman::onshape::FetchProgress,
+    ) -> Result<PathBuf, String> {
+        std::thread::sleep(Duration::from_millis(1500));
+        fetch(link, folder, progress)
+    }
+
+    #[test]
+    fn a_fetch_of_fifty_calls_or_fewer_says_how_many_calls_it_uses_before_it_starts() {
+        let (mut h, _output) = estimating_window(small_estimate, slow_fetch);
+        let started = Instant::now();
+        while h
+            .query_by_label("This download uses about 50 of your Onshape API calls.")
+            .is_none()
+        {
+            assert!(started.elapsed() < Duration::from_secs(20), "no estimate");
+            std::thread::sleep(Duration::from_millis(20));
+            h.step();
+        }
+        // It is only said, not asked: no question and no Continue button.
+        assert!(h.query_by_label("Continue").is_none());
+        wait_for_conversion(&mut h);
+        assert_eq!(h.state().rows()[0].status, Status::Converted);
+    }
+
+    #[test]
+    fn the_onshape_panel_offers_the_no_key_route_first_and_says_why() {
+        for connected in [false, true] {
+            let mut h = window(connected);
+            if connected {
+                h.get_by_label("Onshape connected ✓").click_accesskit();
+            } else {
+                h.get_by_label("Connect Onshape").click_accesskit();
+            }
+            h.run_steps(6);
+            let top = |h: &Harness<'_, App>, label: &str| h.get_by_label(label).rect().top();
+            let first = top(&h, "Export without an API key (recommended)");
+            let why = top(
+                &h,
+                "CAD Lifeboat exports the design from Onshape for you, so no Onshape API calls are used.",
+            );
+            let button = top(&h, "Open with CAD Lifeboat (no API key)");
+            let keys = top(&h, "Or use your own API keys");
+            assert!(first < why && why < button && button < keys, "{connected}");
+        }
+    }
+
+    #[test]
+    fn the_cad_lifeboat_button_enables_once_a_link_is_pasted() {
+        let mut h = window(true);
+        h.get_by_label("Onshape connected ✓").click_accesskit();
+        h.run_steps(4);
+        let field = h.get_by_label("Paste your Onshape document link (Part Studio or assembly)");
+        field.focus();
+        h.step();
+        h.input_mut().events.push(egui::Event::Paste(LINK.into()));
+        h.run_steps(3);
+        assert!(!h
+            .get_by_label("Open with CAD Lifeboat (no API key)")
+            .accesskit_node()
+            .is_disabled());
+    }
+
     #[test]
     fn a_panicking_onshape_fetch_still_ends_the_job() {
         assert!(fetch_error_message(panicking_fetch).contains("stopped unexpectedly"));
@@ -8556,6 +8621,49 @@ fn installed_sync_switch_screenshot() {
         "Day",
         "Installed Dutchman Sync folder switch at 1280x800, English.",
     );
+}
+
+/// The Onshape panel at 1280x800, English, day: without keys and with saved keys, each with a
+/// document link pasted. Run it with `DUTCHMAN_GUI_SCREENSHOTS=<folder>`.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn onshape_panel_screenshots() {
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let link = "https://acme.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa/w/bbbbbbbbbbbbbbbbbbbbbbbb/e/cccccccccccccccccccccccc";
+    let cad = tempfile::tempdir().unwrap();
+    let mut index = String::new();
+    for connected in [false, true] {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| test_app(cc));
+        h.ctx.set_theme(ThemePreference::Light);
+        if connected {
+            h.state_mut().preview_onshape_enterprise(Some(link), "");
+        } else {
+            h.state_mut()
+                .preview_onshape_lifeboat(link, cad.path().to_path_buf());
+        }
+        h.run_steps(8);
+        shot(
+            &mut h,
+            &dir,
+            &mut index,
+            if connected {
+                "onshape-panel-keys"
+            } else {
+                "onshape-panel-no-keys"
+            },
+            "day",
+            if connected {
+                "Onshape panel with saved API keys and a link pasted."
+            } else {
+                "Onshape panel with no API keys and a link pasted."
+            },
+        );
+    }
+    std::fs::write(dir.join("index-onshape-panel.md"), index).unwrap();
 }
 
 /// A file dropped on the window while a conversion runs joins the list and says so; it is

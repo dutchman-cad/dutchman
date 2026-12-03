@@ -77,7 +77,7 @@ pub(crate) fn use_host_limits(fuel_left: u64, deadline_ms: u64, memory_bytes: u6
 pub(crate) fn budget() -> Budget {
     HOST_BUDGET.get().unwrap_or(PLUGIN_BUDGET)
 }
-pub(crate) const DOWNLOAD: &str = "https://github.com/dutchman-cad/dutchman/releases/latest";
+pub(crate) const DOWNLOAD: &str = "https://dutchmancad.xyz/download";
 
 pub(crate) fn check<R: Read + Seek>(
     format: Format,
