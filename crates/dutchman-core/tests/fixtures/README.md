@@ -340,3 +340,8 @@ The GUI's Onshape STEP-save tests build temporary ZIP bundles in Rust
 (`crates/dutchman-gui/src/onshape.rs` and `src/app.rs`): a synthetic manifest and
 opaque synthetic STEP attachment bytes, with and without the attachment. No CAD
 file from another source is used or stored for these tests.
+
+The through-next extrusion regressions in `dutchman-solidcraft/tests/history.rs`
+use generic box input faces built in code. A refusal regression uses
+`generated_unit_cube.f3d` as its stored final geometry; its generation is recorded
+above. No member geometry or member file bytes are used.
