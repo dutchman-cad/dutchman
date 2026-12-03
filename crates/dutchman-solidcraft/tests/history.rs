@@ -11881,7 +11881,7 @@ fn analytic_terminal_band(kind: &str) -> Model {
                 (2.0 * 0.2_f64.sin(), 6.0 + 2.0 * 0.2_f64.cos()),
             ]
         }
-        _ => unreachable!(),
+        other => panic!("unexpected surface kind {other}"),
     };
     g["surfaces"]
         .as_array_mut()
@@ -11937,7 +11937,7 @@ fn analytic_terminal_bands_keep_exact_carriers_trims_and_target_gates() {
                     "{p}"
                 );
             }
-            _ => unreachable!(),
+            other => panic!("unexpected surface kind {other}"),
         }
         let (_, report) = convert(
             &model,
