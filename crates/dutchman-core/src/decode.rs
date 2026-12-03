@@ -1725,11 +1725,15 @@ mod tests {
             .unwrap()
         };
         let mut ir = cadmpeg_ir::CadIr::empty();
-        ir.model.assets.push(asset("references/pinned/partstudios/other/export.step"));
+        ir.model
+            .assets
+            .push(asset("references/pinned/partstudios/other/export.step"));
         assert_eq!(onshape_source_step(&ir), None);
         ir.model.assets.push(asset("partstudios/root/export.step"));
         assert_eq!(onshape_source_step(&ir).as_deref(), Some("ABC"));
-        ir.model.assets.push(asset("partstudios/another/export.step"));
+        ir.model
+            .assets
+            .push(asset("partstudios/another/export.step"));
         assert_eq!(onshape_source_step(&ir), None);
     }
 
