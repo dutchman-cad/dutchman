@@ -1515,3 +1515,8 @@ For project-local models, place a `3dmodels` folder beside the `.kicad_pcb`, con
 links this also captures a placed assembly STEP, costing 2 to 22 more API calls including
 polls. `assembly_step_note` in the fetch report explains an optional export/save failure;
 the bundle still converts. The STEP is an attachment, not a conversion input.
+
+Alibre `.AD_PRT` and `.AD_SMP` conversion keeps embedded STEP geometry and
+reports `alibre/history.not-supported` for feature history, sketches and parameters.
+If no usable geometry can be read, export STEP from Alibre Design and convert that
+file instead. See [Alibre Design](alibre.md).

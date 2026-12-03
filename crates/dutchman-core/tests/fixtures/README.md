@@ -422,6 +422,11 @@ are worked out by hand in `crates/dutchman-solidcraft/tests/openscad.rs`.
 | `linear_pattern.scad` | Four cubes made by a `for` loop that translates by 8 mm. |
 | `cones.scad` | Two cones, one pointed at the top and one at the base. |
 
+`tests/alibre.rs` authors a synthetic CFB envelope with only an unrelated `STEP`
+stream, without the required `SAB_DATA` ACIS body and `STEP_DATA` feature model.
+It checks refusal guidance, not geometry decoding. The decode unit tests check
+Dutchman's history-loss note directly. No Alibre design or private geometry is copied.
+
 `fusion_tool_mapping_contract.json` was hand-authored for issue #960 using generic
 flat end mills and a radius mill; it contains no copied library or design data.
 The paired metric/inch tools express identical dimensions and feeds. Their holders
