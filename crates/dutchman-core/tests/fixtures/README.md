@@ -340,3 +340,28 @@ The GUI's Onshape STEP-save tests build temporary ZIP bundles in Rust
 (`crates/dutchman-gui/src/onshape.rs` and `src/app.rs`): a synthetic manifest and
 opaque synthetic STEP attachment bytes, with and without the attachment. No CAD
 file from another source is used or stored for these tests.
+
+`fusion_tool_mapping_contract.json` was hand-authored for issue #960 using generic
+flat end mills and a radius mill; it contains no copied library or design data.
+The paired metric/inch tools express identical dimensions and feeds. Their holders
+explicitly use millimeters. The unsupported tool and populated ramp/coolant fields
+exercise named conversion losses. This is a regression contract, not schema evidence.
+
+`openscad/` holds OpenSCAD scripts written for these tests, each dedicated to the public
+domain (CC0-1.0) in its first line. None uses a library or another file; their expected volumes
+are worked out by hand in `crates/dutchman-solidcraft/tests/openscad.rs`.
+
+| File | What it is |
+|---|---|
+| `cube_with_hole.scad` | A 20 x 30 x 10 block with a round hole (radius 4) cut through it by a `difference`; four top-level variables. |
+| `parameterized_cylinder.scad` | A cylinder whose radius and length are variables. |
+| `extruded_polygon.scad` | A concave L-shaped `polygon` run through `linear_extrude`, its height a variable. |
+| `polygon_with_hole.scad` | A square `polygon` with a square hole, given by two `paths`, run through `linear_extrude`. |
+| `revolved_square.scad` | A `square` moved off the axis and run through `rotate_extrude`: a ring. |
+| `circular_pattern.scad` | A disc with six holes cut by a `for` loop that rotates by 60 degrees. |
+| `transform_stack.scad` | A cube turned 45 degrees about Z and a cube turned 90 degrees about Y, each under a `translate`. |
+| `hull_of_parts.scad` | A `hull` of a cube and a sphere: a construct the reader does not evaluate. |
+| `intersection_of_cube_and_sphere.scad` | A cube cut down by a sphere with `intersection`. |
+| `nested_difference.scad` | A `difference` whose tool is itself a `difference`. |
+| `linear_pattern.scad` | Four cubes made by a `for` loop that translates by 8 mm. |
+| `cones.scad` | Two cones, one pointed at the top and one at the base. |

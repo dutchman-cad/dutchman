@@ -83,31 +83,113 @@ pub(crate) fn remember(path: &Path) {
     }
 }
 
+/// How many remembered outputs are read, newest first.
+const REMEMBERED_LIMIT: usize = 10_000;
+
 /// Output folders remembered when Dutchman wrote a link record.
 pub fn remembered_folders() -> Vec<PathBuf> {
+    match crate::sync_state::config_dir() {
+        Some(config) => remembered_in(&config.join("link-locations"), REMEMBERED_LIMIT),
+        None => Vec::new(),
+    }
+}
+
+fn remembered_in(directory: &Path, limit: usize) -> Vec<PathBuf> {
     use std::io::Read;
-    let Some(directory) = crate::sync_state::config_dir().map(|p| p.join("link-locations")) else {
-        return Vec::new();
-    };
     let Ok(entries) = std::fs::read_dir(directory) else {
         return Vec::new();
     };
+    // One entry per output ever written, so the newest are read first: a long history must
+    // never hide the folders converted most recently.
+    let mut entries: Vec<_> = entries
+        .flatten()
+        .map(|entry| {
+            let modified = entry.metadata().and_then(|meta| meta.modified()).ok();
+            (modified, entry.path())
+        })
+        .collect();
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.0));
     let mut folders = std::collections::BTreeSet::new();
-    for entry in entries.flatten().take(10000) {
-        let Ok(file) = std::fs::File::open(entry.path()) else {
+    for (_, entry) in entries.into_iter().take(limit) {
+        let Ok(file) = std::fs::File::open(&entry) else {
             continue;
         };
         let mut bytes = Vec::new();
         if file.take(16384).read_to_end(&mut bytes).is_err() {
             continue;
         }
-        if let Ok(path) = serde_json::from_slice::<PathBuf>(&bytes) {
-            if path.is_file() {
+        match serde_json::from_slice::<PathBuf>(&bytes) {
+            Ok(path) if path.is_file() => {
                 if let Some(folder) = path.parent() {
                     folders.insert(folder.to_path_buf());
                 }
             }
+            // The output was deleted from a folder that is still there (or the entry is unreadable):
+            // forget it, so entries for deleted outputs do not pile up. An output whose folder is
+            // missing, such as one on an unplugged drive, is kept for when it comes back.
+            Ok(path) if !path.parent().is_some_and(Path::is_dir) => {}
+            _ => {
+                let _ = std::fs::remove_file(&entry);
+            }
         }
     }
     folders.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::remembered_in;
+    use std::path::Path;
+
+    fn entry(directory: &Path, name: &str, output: &Path) {
+        std::fs::write(directory.join(name), serde_json::to_vec(output).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn deleted_outputs_are_forgotten_and_unplugged_ones_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let entries = root.path().join("link-locations");
+        std::fs::create_dir(&entries).unwrap();
+        let kept = root.path().join("kept");
+        std::fs::create_dir(&kept).unwrap();
+        std::fs::write(kept.join("part.sc"), b"sc").unwrap();
+        entry(&entries, "kept.json", &kept.join("part.sc"));
+        entry(&entries, "deleted.json", &kept.join("gone.sc"));
+        entry(
+            &entries,
+            "unplugged.json",
+            &root.path().join("drive/part.sc"),
+        );
+        std::fs::write(entries.join("broken.json"), b"not json").unwrap();
+        assert_eq!(remembered_in(&entries, 100), vec![kept]);
+        let mut left: Vec<_> = std::fs::read_dir(&entries)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["kept.json", "unplugged.json"]);
+    }
+
+    #[test]
+    fn the_newest_outputs_are_read_first() {
+        let root = tempfile::tempdir().unwrap();
+        let entries = root.path().join("link-locations");
+        std::fs::create_dir(&entries).unwrap();
+        let old = root.path().join("old");
+        let new = root.path().join("new");
+        for (folder, name) in [(&old, "old.json"), (&new, "new.json")] {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::write(folder.join("part.sc"), b"sc").unwrap();
+            entry(&entries, name, &folder.join("part.sc"));
+        }
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(entries.join("old.json"))
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+        assert_eq!(remembered_in(&entries, 1), vec![new]);
+    }
 }
