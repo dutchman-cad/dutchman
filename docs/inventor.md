@@ -222,3 +222,11 @@ yet be named in this report.
 
 When no placement survives, the error includes counts for the leading lookup, read, or
 transform reasons. Supply the project folder with `--search DIR` and check these reasons.
+
+For loft volume differences, see the [synthetic loft settings audit](loft-volume-audit.md).
+It checks section order and two-section interpolation and provides exportable
+SolidCraft controls; it does not establish native end continuity or reproduce
+the reported Inventor volume discrepancy.
+
+When no placement survives, the error includes counts for the leading lookup, read, or
+transform reasons. Supply the project folder with `--search DIR` and check these reasons.

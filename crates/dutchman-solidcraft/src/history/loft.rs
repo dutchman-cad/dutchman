@@ -136,6 +136,8 @@ pub(crate) fn map(
     }
     let mut sections = Vec::with_capacity(sources.len());
     let mut apex_sketches = Vec::new();
+    // Keep CADIR section order, including when it opposes sketch creation order.
+    // Do not sort by sketch id: correspondence along the loft depends on this order.
     for (index, section) in sources.iter().enumerate() {
         let section = section
             .get("value")
