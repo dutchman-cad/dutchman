@@ -1700,7 +1700,7 @@ fn map_into(
                 describe(feature),
                 "history/sketch-unresolved",
                 format!(
-                    "left out: {reason}; later features that use its curves continue with them"
+                    "sketch left out: {reason}; later features that use its curves continue with them"
                 ),
             );
             out.push(outcome(FeatureStatus::LeftOut, Some(reason.to_owned())));
