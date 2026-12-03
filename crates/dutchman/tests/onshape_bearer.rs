@@ -181,6 +181,7 @@ fn windows_refuses_token_files_with_private_or_shared_acls_and_allows_environmen
 fn command(program: &str, home: &std::path::Path) -> Command {
     let mut command = Command::new(program);
     command
+        .env_remove("DUTCHMAN_USER_DIR")
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env("ONSHAPE_ACCESS_KEY", "synthetic-access")
