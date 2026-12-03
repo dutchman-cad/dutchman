@@ -11746,6 +11746,128 @@ fn resolved_curved_ends_use_interior_surface_picks_and_keep_the_version_gate() {
     );
 }
 
+// Invented analytic bands with exact circular trims, independent of native files.
+fn analytic_terminal_band(kind: &str) -> Model {
+    let model = curved_terminal_face();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let g = &mut wire["geometry"];
+    let surface = g["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "synthetic:cube:face#top")
+        .unwrap()["surface"]
+        .clone();
+    let mut carrier = json!({"kind":kind,"axis":{"x":0.0,"y":0.0,"z":1.0},
+        "ref_direction":{"x":1.0,"y":0.0,"z":0.0}});
+    let bounds = match kind {
+        "cone" => {
+            carrier["origin"] = json!({"x":5.0,"y":5.0,"z":0.0});
+            carrier["radius"] = json!(3.0);
+            carrier["ratio"] = json!(1.0);
+            carrier["half_angle"] = json!(0.5_f64.atan());
+            [(6.0, 6.0), (2.0, 4.0)]
+        }
+        "sphere" => {
+            carrier["center"] = json!({"x":5.0,"y":5.0,"z":0.0});
+            carrier["radius"] = json!(10.0);
+            [(6.0, 8.0), (2.0, 96.0_f64.sqrt())]
+        }
+        "torus" => {
+            carrier["center"] = json!({"x":5.0,"y":5.0,"z":0.0});
+            carrier["major_radius"] = json!(6.0);
+            carrier["minor_radius"] = json!(2.0);
+            [
+                (2.0 * 0.8_f64.sin(), 6.0 + 2.0 * 0.8_f64.cos()),
+                (2.0 * 0.2_f64.sin(), 6.0 + 2.0 * 0.2_f64.cos()),
+            ]
+        }
+        _ => unreachable!(),
+    };
+    g["surfaces"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["id"] == surface)
+        .unwrap()["geometry"] = json!({"kind":"solved","value":carrier});
+    for (id, (z, radius)) in ["synthetic:extent:curve#0", "synthetic:extent:curve#2"]
+        .into_iter()
+        .zip(bounds)
+    {
+        let curve = g["curves"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|c| c["id"] == id)
+            .unwrap();
+        curve["geometry"]["value"]["center"]["z"] = json!(z);
+        curve["geometry"]["value"]["radius"] = json!(radius);
+    }
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn analytic_terminal_bands_keep_exact_carriers_trims_and_target_gates() {
+    for kind in ["cone", "sphere", "torus"] {
+        let model = analytic_terminal_band(kind);
+        let (document, report) = convert(&model, &trim_extent_writer());
+        assert!(
+            history_line(&report).starts_with("3 of 3 features rebuilt"),
+            "{kind}: {}",
+            history_line(&report)
+        );
+        let p = &document["features"][2]["extent"]["to"];
+        let r = (p[0].as_f64().unwrap() - 5.0).hypot(p[1].as_f64().unwrap() - 5.0);
+        let z = p[2].as_f64().unwrap();
+        match kind {
+            "cone" => assert!(
+                (r - 3.0 - 0.5 * z).abs() < 1e-8 && z > 2.0 && z < 6.0,
+                "{p}"
+            ),
+            "sphere" => assert!(
+                (r.hypot(z) - 10.0).abs() < 1e-8 && z > 2.0 && z < 6.0,
+                "{p}"
+            ),
+            "torus" => {
+                let v = z.atan2(r - 6.0);
+                assert!(
+                    ((r - 6.0).hypot(z) - 2.0).abs() < 1e-8 && v > 0.2 && v < 0.8,
+                    "{p}"
+                );
+            }
+            _ => unreachable!(),
+        }
+        let (_, report) = convert(
+            &model,
+            &trim_extent_writer().target_version(Some("0.51.2".parse().unwrap())),
+        );
+        assert!(
+            history_line(&report).contains("curved extrude terminating face needs SolidCraft 0.52"),
+            "{kind}: {}",
+            history_line(&report)
+        );
+
+        // A carrier alone is insufficient: these circles no longer lie on it.
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        for curve in wire["geometry"]["curves"].as_array_mut().unwrap() {
+            if curve["id"] == "synthetic:extent:curve#0" {
+                curve["geometry"]["value"]["radius"] = json!(100.0);
+            }
+        }
+        let mut unresolved = model;
+        unresolved.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let (_, report) = convert(&unresolved, &trim_extent_writer());
+        assert!(
+            history_line(&report).contains("no resolved interior trim point"),
+            "{kind}: {}",
+            history_line(&report)
+        );
+    }
+}
+
 #[test]
 fn planar_circular_and_mixed_boundaries_supply_extent_picks() {
     for from in [false, true] {
