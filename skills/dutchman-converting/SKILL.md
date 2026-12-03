@@ -390,7 +390,9 @@ For anything else, don't try workarounds such as renaming the file. Tell the use
   refusal; do not invite the user to make IGES test files.
 - **SolidWorks assemblies (`.sldasm`)** convert placed parts and sub-assemblies. Keep part
   files beside the assembly, or use `project` / `search` (`--project` / `--search`). Missing
-  and unreadable occurrences are left out and reported. Resolved configuration body memberships
+  and unreadable occurrences are left out and reported. If none can be read, the stop message
+  names up to three distinct part files to find, with `...` when more are missing.
+  Resolved configuration body memberships
   select each occurrence’s geometry as separate components. Alternate states omit history with
   an explanatory note until configuration overrides are supported by the writer. Unavailable referenced configurations
   fall back to the saved active configuration with a Degraded loss per occurrence, naming

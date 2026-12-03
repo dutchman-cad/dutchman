@@ -312,6 +312,7 @@ SolidWorks assemblies (`.sldasm`) convert with their external part files. Keep p
 the assembly or give `--project DIR` and `--search DIR`. Missing or unreadable occurrences
 are reported and left out; unavailable referenced configurations use the saved active
 configuration with a Degraded loss. See [SolidWorks assemblies](sldprt.md#assemblies-sldasm).
+If no referenced part can be read, the stop message names up to three distinct part files to find.
 
 Before a history is built, Dutchman checks each extrude's profile region against the
 source. When the design's only geometry-building feature is a blind one-sided extrude whose
