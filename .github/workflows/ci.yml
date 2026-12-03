@@ -264,6 +264,37 @@ jobs:
   # The plugin's wasm build, run: the component host test imports every Fusion fixture through the
   # real component, so code that only fails on wasm32-unknown-unknown (a thread that cannot start)
   # stops here as a trap instead of in SolidCraft. Needs the wasm32 target, so GitHub-hosted.
+  plugin-size:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@v7
+      - name: Add swap for the plugin build
+        run: |
+          sudo fallocate -l 20G /plugin-swap
+          sudo chmod 600 /plugin-swap
+          sudo mkswap /plugin-swap
+          sudo swapon /plugin-swap
+          free -h
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install wasm-tools
+        run: cargo install --locked wasm-tools --version 1.263.0
+      - name: Build and package the shipping plugin
+        run: |
+          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          export VERSION
+          bash scripts/build-shipping-plugin.sh
+      # Packaging leaves the component in place even when it exceeds its budget.
+      - name: Report shipping component size
+        if: always()
+        run: python3 scripts/check-plugin-size.py plugin-out/dutchman.wasm
+
   plugin-host:
     needs: changes
     if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.full == 'true' || needs.changes.outputs.plugin == 'true')
@@ -808,7 +839,7 @@ jobs:
   # The only required branch check. Accept skips only for the event and path filters above;
   # an unexpectedly skipped dependency must never turn a partial run green.
   ci-result:
-    needs: [changes, fmt, release-notes, clippy, wasm, test, test-arm, test-arm-again, docs, test-macos, docker, msrv, solidcraft-roundtrip, placements, release-build]
+    needs: [changes, fmt, release-notes, clippy, wasm, plugin-size, test, test-arm, test-arm-again, docs, test-macos, docker, msrv, solidcraft-roundtrip, placements, release-build]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -829,7 +860,7 @@ jobs:
           native = full and code
           required = {
               "changes": True, "release-notes": True,
-              "fmt": code, "clippy": code,
+              "fmt": code, "clippy": code, "plugin-size": code,
               "test": code or (event == "pull_request" and outputs.get("platform") == "true"), "docs": not code,
               "wasm": native, "msrv": native or outputs.get("lockfile") == "true",
               "solidcraft-roundtrip": native or (event == "merge_group" and code) or (event == "pull_request" and outputs.get("floor") == "true"),

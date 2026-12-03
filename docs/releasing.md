@@ -199,6 +199,14 @@ candidate builds (`release-build.yml`) don't build the plugin yet. A change to
 `crates/dutchman-plugin/plugin.json` or `.cargo/config.toml` starts the full build on a pull
 request. See [the plugin notes](plugin.md).
 
+CI's `plugin-size` job builds and packages the shipping plugin for every code change,
+using the same `scripts/build-shipping-plugin.sh` commands as the release job. It warns
+at 58 MiB (60,817,408 bytes) and fails above the package budget (67,000,000 bytes by
+default, controlled by `PLUGIN_WASM_MAX_BYTES`). The job summary reports component bytes
+and headroom to the warning threshold, package budget and SolidCraft's 67,108,864-byte
+component cap, including when packaging rejects an oversized component. The separate
+`plugin-host` test build uses a larger budget and does not check shipping size.
+
 For just the Linux x86_64 tarball and its checksum, dispatch with `targets: linux-x86_64`: `gh workflow run release-build.yml --ref <branch> -f targets=linux-x86_64`.
 
 A full build makes each platform's archive
