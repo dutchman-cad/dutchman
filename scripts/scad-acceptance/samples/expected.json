@@ -1,0 +1,186 @@
+{
+  "files": {
+    "cylinder": {
+      "bbox_mm": {
+        "max": [
+          3,
+          3,
+          10
+        ],
+        "min": [
+          -3,
+          -3,
+          0
+        ]
+      },
+      "curved": true,
+      "edit": {
+        "bbox_mm": {
+          "max": [
+            3,
+            3,
+            12
+          ],
+          "min": [
+            -3,
+            -3,
+            0
+          ]
+        },
+        "param": "height",
+        "value": 12,
+        "volume_mm3": 339.29200658769764
+      },
+      "fn": 128,
+      "params": {
+        "height": 10,
+        "radius": 3
+      },
+      "recipe": "synthetic-cylinder",
+      "rev": 1,
+      "scad": "cylinder.scad",
+      "twin": "a",
+      "volume_mm3": 282.7433388230814,
+      "volume_source": "derived"
+    },
+    "hole": {
+      "bbox_mm": {
+        "max": [
+          20,
+          20,
+          10
+        ],
+        "min": [
+          0,
+          0,
+          0
+        ]
+      },
+      "curved": true,
+      "edit": {
+        "bbox_mm": {
+          "max": [
+            20,
+            20,
+            12
+          ],
+          "min": [
+            0,
+            0,
+            0
+          ]
+        },
+        "param": "height",
+        "value": 12,
+        "volume_mm3": 4649.2035526276895
+      },
+      "fn": 128,
+      "params": {
+        "depth": 20,
+        "height": 10,
+        "radius": 2,
+        "width": 20
+      },
+      "recipe": "synthetic-hole",
+      "rev": 1,
+      "scad": "hole.scad",
+      "twin": "a",
+      "volume_mm3": 3874.3362938564082,
+      "volume_source": "derived"
+    },
+    "polygon": {
+      "bbox_mm": {
+        "max": [
+          6,
+          8,
+          10
+        ],
+        "min": [
+          0,
+          0,
+          0
+        ]
+      },
+      "curved": false,
+      "edit": {
+        "bbox_mm": {
+          "max": [
+            6,
+            8,
+            12
+          ],
+          "min": [
+            0,
+            0,
+            0
+          ]
+        },
+        "param": "height",
+        "value": 12,
+        "volume_mm3": 288
+      },
+      "fn": 128,
+      "params": {
+        "depth": 8,
+        "height": 10,
+        "width": 6
+      },
+      "recipe": "synthetic-polygon",
+      "rev": 1,
+      "scad": "polygon.scad",
+      "twin": "a",
+      "volume_mm3": 240,
+      "volume_source": "derived"
+    },
+    "rotate": {
+      "bbox_mm": {
+        "max": [
+          6,
+          6,
+          3
+        ],
+        "min": [
+          -6,
+          -6,
+          0
+        ]
+      },
+      "curved": true,
+      "edit": {
+        "bbox_mm": {
+          "max": [
+            6,
+            6,
+            6
+          ],
+          "min": [
+            -6,
+            -6,
+            0
+          ]
+        },
+        "param": "height",
+        "value": 6,
+        "volume_mm3": 376.99111843077515
+      },
+      "fn": 128,
+      "params": {
+        "height": 3,
+        "radius": 4,
+        "width": 2
+      },
+      "recipe": "synthetic-rotate",
+      "rev": 1,
+      "scad": "rotate.scad",
+      "twin": "a",
+      "volume_mm3": 188.49555921538757,
+      "volume_source": "derived"
+    }
+  },
+  "schema": 1,
+  "units": {
+    "angle": "deg",
+    "length": "mm",
+    "volume": "mm3"
+  }
+}

@@ -548,6 +548,7 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
     })
 }
 
@@ -671,6 +672,7 @@ fn put_in_folders(assembly: &mut Assembly, groups: &BTreeMap<usize, String>, rep
             source_step: None,
             configuration_geometry: Default::default(),
             merge_bodies: false,
+            openscad: None,
         });
         assembly.definitions.push(None);
         assembly.identities.push(None);
@@ -3617,12 +3619,8 @@ pub(crate) fn read_model_sources(value: &Value, report: &mut Report) -> Result<(
         }
         for row in rows {
             let row = row.as_object().ok_or_else(bad)?;
-            if row.keys().any(|key| {
-                !matches!(
-                    key.as_str(),
-                    "designator" | "footprint" | "link" | "fallback"
-                )
-            }) {
+            // Newer modules may add fields to a row; unknown ones are dropped below, never refused.
+            if row.get("partial").is_some_and(|p| !p.is_boolean()) {
                 return Err(bad());
             }
             for key in ["designator", "footprint", "link"] {
@@ -3641,11 +3639,40 @@ pub(crate) fn read_model_sources(value: &Value, report: &mut Report) -> Result<(
                 return Err(bad());
             }
         }
+        let mut ignored: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for row in rows.iter().filter_map(Value::as_object) {
+            for key in row.keys() {
+                if !matches!(
+                    key.as_str(),
+                    "designator" | "footprint" | "link" | "fallback" | "partial"
+                ) {
+                    ignored.insert(clip(key, 64));
+                }
+            }
+        }
+        if !ignored.is_empty() {
+            let names: Vec<String> = ignored.into_iter().take(8).collect();
+            report.push_at(
+                Stage::Input,
+                Severity::Info,
+                "package",
+                format!(
+                    "the electronics module's missing-model list has fields this Dutchman does not read yet ({}); they were ignored",
+                    names.join(", ")
+                ),
+            );
+        }
         let cleaned = rows
             .iter()
             .filter_map(Value::as_object)
             .map(|row| {
                 let mut row = row.clone();
+                row.retain(|key, _| {
+                    matches!(
+                        key.as_str(),
+                        "designator" | "footprint" | "link" | "fallback" | "partial"
+                    )
+                });
                 if row.get("fallback").is_some_and(Value::is_null) {
                     row.remove("fallback");
                 }
@@ -3679,6 +3706,27 @@ pub(crate) fn read_model_sources(value: &Value, report: &mut Report) -> Result<(
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod model_source_tests {
     use super::*;
+    #[test]
+    fn missing_model_rows_keep_partial_and_drop_newer_fields() {
+        let mut value: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/electronics-0.1.4-missing.json"
+        ))
+        .unwrap();
+        let rows = value["missing_models"].as_array_mut().unwrap();
+        rows[0]["partial"] = serde_json::json!(false);
+        rows[0]["added_by_a_newer_module"] = serde_json::json!({"any": "shape"});
+        let mut report = Report::default();
+        read_model_sources(&value, &mut report).unwrap();
+        let details = report.board_model_details.clone().unwrap();
+        let first = &details["board_missing_models"][0];
+        assert_eq!(first["partial"], false);
+        assert!(first.get("added_by_a_newer_module").is_none());
+        assert!(report.losses().iter().any(|l| l.severity == Severity::Info
+            && l.detail.contains("added_by_a_newer_module")
+            && l.detail.contains("ignored")));
+        value["missing_models"][0]["partial"] = serde_json::json!("no");
+        assert!(read_model_sources(&value, &mut Report::default()).is_err());
+    }
     #[test]
     fn supplied_module_manifest() {
         let value: Value =

@@ -78,6 +78,15 @@ crates come from the same git revision; `scripts/use-cadmpeg-main.sh` updates th
 IGES is also refused before opening the input: cadmpeg does not yet sew its faces into
 solids, so Dutchman directs users to SolidCraft's own IGES importer (File > Import).
 
+OpenSCAD scripts are the other exception to the cadmpeg rule. `dutchman-core::openscad`
+runs the clean-room `solidcraft-scad` reader (a pinned git dependency with no Dutchman or
+SolidCraft code in it) under Dutchman's limits, on a thread with a large stack, and resolves
+`include` and `use` only inside the script's folder. The evaluated tree travels in
+`Model::openscad` beside an empty `CadIr`; `dutchman-core` does not learn what a writer makes
+of it. `dutchman-solidcraft::openscad` flattens that tree to solids with their placements and
+writes parameters and features directly: it has no B-rep to compare, so its check is the
+SolidCraft replay. See [OpenSCAD](openscad.md).
+
 The pure memory and time cost model lives in `dutchman-core::estimate`. Desktop and CLI
 planners keep their existing archive sizing and choice policy; the SolidCraft plugin
 uses the same coefficients with bounded host reads before native decoding. Its fixed
