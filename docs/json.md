@@ -2407,3 +2407,10 @@ Degraded map-stage losses when these constructions stop editable replay. Their
 messages retain the mapper's reason and explain the missing construction evidence.
 The imported final geometry and existing history stop are unchanged. These are
 additional loss records; no fields or schema versions change.
+
+Placed-parts package `models` entries accept an optional `format` string, defaulting
+to `step`; supported embedded alternatives are `sldprt` and `sat`. Modules advertise
+these via `read_options.accept_model.values` and supply them only when requested
+with repeatable `--accept-model`. Currently only `sldprt` is negotiated, matching
+electronics PR #255; SAT is accepted by the reader but not requested. Unknown or unreadable model formats produce
+existing named model/part losses without refusing the board. No report fields change.
