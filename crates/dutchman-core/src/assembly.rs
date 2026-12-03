@@ -733,7 +733,8 @@ pub(crate) fn resolve(
             .collect::<Vec<_>>()
             .join("; ");
         return Err(Error::Assembly(format!(
-            "none of the assembly's parts could be placed ({summary}); give the project folder that holds the referenced parts and check the reported read or transform reasons"
+            "none of the assembly's parts could be found or read ({summary}); if they are elsewhere, \
+             give the project folder that holds them"
         )));
     }
     Ok(Assembly {
