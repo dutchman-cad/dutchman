@@ -3715,7 +3715,7 @@ mod model_source_tests {
         rows[0]["added_by_a_newer_module"] = serde_json::json!({"any": "shape"});
         let mut report = Report::default();
         read_model_sources(&value, &mut report).unwrap();
-        let details = report.board_model_details.unwrap();
+        let details = report.board_model_details.clone().unwrap();
         let first = &details["board_missing_models"][0];
         assert_eq!(first["partial"], false);
         assert!(first.get("added_by_a_newer_module").is_none());
