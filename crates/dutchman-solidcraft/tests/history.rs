@@ -24958,6 +24958,14 @@ fn whole_sketch_sheet_extrudes_keep_open_curves() {
     assert!(surface.get("profiles").is_none());
 }
 
+/// Draft history targets the current release window even when the replay job checks an older
+/// opening floor; older targets are tested separately.
+fn draft_writer() -> SolidCraftWriter {
+    SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_45_0))
+}
+
 /// The example 10 mm cube with a fixed-plane draft of its +X side face about the top face. The
 /// input topology states every edge of the cube and the plane of the two selected faces;
 /// `top_reversed` states the top face against a downward plane normal, which is the same side.
@@ -25043,10 +25051,7 @@ fn cube_draft(change: impl FnOnce(&mut Value), top_reversed: bool) -> Model {
 fn a_fixed_plane_draft_pulls_along_its_neutral_faces_outward_normal() {
     for top_reversed in [false, true] {
         let model = cube_draft(|_| {}, top_reversed);
-        let (document, report) = convert(
-            &model,
-            &SolidCraftWriter::new().verification(Verification::Off),
-        );
+        let (document, report) = convert(&model, &draft_writer());
         let made = document["features"][1]["body_names"][0].clone();
         let draft = document["features"]
             .as_array()
@@ -25082,10 +25087,7 @@ fn a_flipped_draft_pulls_against_its_neutral_face_and_writes_the_angles_size() {
             },
             false,
         );
-        let (document, report) = convert(
-            &model,
-            &SolidCraftWriter::new().verification(Verification::Off),
-        );
+        let (document, report) = convert(&model, &draft_writer());
         let draft = document["features"]
             .as_array()
             .unwrap()
@@ -25202,10 +25204,7 @@ fn a_mirror_of_a_draft_is_refused_by_name() {
         ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
         ..model
     };
-    let (document, report) = convert(
-        &model,
-        &SolidCraftWriter::new().verification(Verification::Off),
-    );
+    let (document, report) = convert(&model, &draft_writer());
     assert!(document["features"]
         .as_array()
         .unwrap()

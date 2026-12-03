@@ -16,9 +16,6 @@ const PARALLEL: f64 = crate::tolerances::EDGE_DIRECTION;
 const FACE_ROWS: usize = 10_000;
 
 pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
-    if !crate::VersionGate::Draft.supported(ctx.target_version) {
-        return Err("drafts require SolidCraft 0.45 or newer; choose a newer target to keep this feature editable".to_owned());
-    }
     let selection = definition
         .get("faces")
         .ok_or("its drafted faces are not given")?;
@@ -112,6 +109,10 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let [body] = names.as_slice() else {
         return Err("drafting several bodies at once is not supported yet".to_owned());
     };
+    // Checked last, so a draft that is not supported for another reason says so on any target.
+    if !crate::VersionGate::Draft.supported(ctx.target_version) {
+        return Err("drafts require SolidCraft 0.45 or newer; choose a newer target to keep this feature editable".to_owned());
+    }
     let helper = if pull[0].abs() < 0.9 {
         [1.0, 0.0, 0.0]
     } else {
