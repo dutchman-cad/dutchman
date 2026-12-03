@@ -11,10 +11,15 @@ type Projection = Result<(Value, Vec<String>), String>;
 /// The model-history operation of a design operation, with the ids of the feature rows it
 /// reads. An operation outside the projected kinds, or one stating an operand not projected
 /// yet, is an `Err` naming what stops it.
-pub(super) fn project(operation: &Value, plan: &Plan, sketches: &Sketches<'_>) -> Projection {
+pub(super) fn project(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+) -> Projection {
     match kind(operation) {
-        Some("extrude") => extrude(payload(operation), plan, sketches),
-        Some("revolve") => revolve(payload(operation), plan, sketches),
+        Some("extrude") => extrude(payload(operation), feature, plan, sketches),
+        Some("revolve") => revolve(payload(operation), feature, plan, sketches),
         Some("unresolved") => Err("the source states only its family".to_owned()),
         Some("native") => Err("the source states only its own kind".to_owned()),
         Some(other) => Err(format!("a {other} is not projected yet")),
@@ -25,6 +30,7 @@ pub(super) fn project(operation: &Value, plan: &Plan, sketches: &Sketches<'_>) -
 /// The whole sketch a profile names, and the feature row that carries it.
 fn profile<'a>(
     selection: Option<&'a Value>,
+    feature: &str,
     plan: &'a Plan,
     sketches: &Sketches<'_>,
 ) -> Result<(&'a str, &'a str), String> {
@@ -57,6 +63,31 @@ fn profile<'a>(
         .sketch_features
         .get(sketch)
         .ok_or_else(|| format!("its profile sketch {sketch} is not part of the history"))?;
+    // An input selection can only see a preceding sketch, including a sketch
+    // synthesized immediately before its owner. Never turn a forward reference
+    // into an apparently editable feature with different evaluation semantics.
+    let consumer = plan
+        .positions
+        .get(feature)
+        .ok_or("its feature is not in the timeline")?;
+    let producer = plan
+        .positions
+        .get(carrier)
+        .or_else(|| {
+            plan.owned.iter().find_map(|(owner, owned)| {
+                owned
+                    .iter()
+                    .any(|id| id == sketch)
+                    .then(|| plan.positions.get(owner))
+                    .flatten()
+            })
+        })
+        .ok_or("its profile sketch has no timeline position")?;
+    if producer > consumer || (producer == consumer && carrier == feature) {
+        return Err(
+            "its input profile names a sketch that is not available before this feature".to_owned(),
+        );
+    }
     sketches
         .build(sketch)
         .map_err(|reason| format!("its profile sketch {sketch} is not projected: {reason}"))?;
@@ -164,7 +195,7 @@ pub(super) const REVOLVE_KEYS: &[&str] = &[
     "source_settings",
 ];
 
-fn extrude(operation: &Value, plan: &Plan, sketches: &Sketches<'_>) -> Projection {
+fn extrude(operation: &Value, feature: &str, plan: &Plan, sketches: &Sketches<'_>) -> Projection {
     refuse_stated(
         operation,
         EXTRUDE_KEYS,
@@ -176,7 +207,7 @@ fn extrude(operation: &Value, plan: &Plan, sketches: &Sketches<'_>) -> Projectio
             ("sheet_cut", "a sheet cut"),
         ],
     )?;
-    let (sketch, carrier) = profile(operation.get("profile"), plan, sketches)?;
+    let (sketch, carrier) = profile(operation.get("profile"), feature, plan, sketches)?;
     let output = operation.get("output").unwrap_or(&Value::Null);
     let mut row = Map::new();
     row.insert("profile".to_owned(), profile_row(sketch));
@@ -262,13 +293,13 @@ fn extrude(operation: &Value, plan: &Plan, sketches: &Sketches<'_>) -> Projectio
     ))
 }
 
-fn revolve(operation: &Value, plan: &Plan, sketches: &Sketches<'_>) -> Projection {
+fn revolve(operation: &Value, feature: &str, plan: &Plan, sketches: &Sketches<'_>) -> Projection {
     refuse_stated(
         operation,
         REVOLVE_KEYS,
         &[("loops", "a loop nesting"), ("fit", "a profile fit")],
     )?;
-    let (sketch, carrier) = profile(operation.get("profile"), plan, sketches)?;
+    let (sketch, carrier) = profile(operation.get("profile"), feature, plan, sketches)?;
     let output = operation.get("output").unwrap_or(&Value::Null);
     let mut construction = Map::new();
     // A revolve names its profile without the planar wrapper an extrude puts around it.
