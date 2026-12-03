@@ -149,8 +149,11 @@ as Inventor does, so a project can be converted where it lies:
    folder, with all its subfolders. Of several files with that name, Dutchman takes the one in
    the most of the stored path's folders (`Parts\Brackets\pin.ipt` matches
    `…/Parts/Brackets/pin.ipt` before `…/Assemblies/pin.ipt`), then the one nearest the
-   assembly; the report says which it used. Inventor's `OldVersions` backups, hidden folders
-   and symbolic links are not searched, and the search stops after 200,000 files and folders.
+   assembly; the report says which it used. Current files are preferred over `OldVersions` backups. If no current copy exists,
+   Dutchman also searches `OldVersions` folders and numbered copies such as `Name.0003.ipt`,
+   matching their original name (`Name.ipt`). The report marks backup use as Info. Stored
+   relative folders break ties before proximity and name alone. Hidden folders and symbolic
+   links are not searched, and the search stops after 200,000 files and folders.
 
 If the file is not under the project folder, the folders its Inventor project file names are
 searched the same way, in order: the workspace, workgroup and library folders in the `.ipj`,
@@ -213,3 +216,6 @@ reason includes the eight-digit record class. Include that class and the feature
 ID from the report when reporting a history stop. This identifies the retained
 record, not a decoded cut or corner: a feature name alone does not establish its
 construction. The original geometry remains the fallback.
+
+When no placement survives, the error includes counts for the leading lookup, read, or
+transform reasons. Supply the project folder with `--search DIR` and check these reasons.

@@ -131,7 +131,9 @@ mod unix {
             );
             let output = Command::new(&launcher)
                 .arg("electronics")
+                .env_remove("DUTCHMAN_USER_DIR")
                 .env("HOME", &home)
+                .env_remove("DUTCHMAN_USER_DIR")
                 .env("XDG_DATA_HOME", &home)
                 .env("PATH", "")
                 .output()
@@ -150,7 +152,9 @@ mod unix {
         );
         let output = Command::new(&launcher)
             .arg("electronics")
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("HOME", &home)
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("XDG_DATA_HOME", &home)
             .env("PATH", &path_dir)
             .output()
