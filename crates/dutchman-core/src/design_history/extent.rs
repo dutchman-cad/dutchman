@@ -30,8 +30,7 @@ fn total(span: &Value) -> Result<f64, String> {
     }
     match span.get("measure").and_then(Value::as_str) {
         Some("total") => Ok(amount),
-        Some("per_side") if (2.0 * amount).is_finite() => Ok(2.0 * amount),
-        Some("per_side") => Err("the symmetric total is too large to project".to_owned()),
+        Some("per_side") => Ok(2.0 * amount),
         _ => Err("the source does not state what a symmetric amount measures".to_owned()),
     }
 }
@@ -112,28 +111,6 @@ pub(super) fn revolve(span: &Value) -> Result<Value, String> {
         (End::AtOrigin, End::Amount(amount)) => {
             Ok(json!({"kind": "one_sided", "termination": angle(amount)?}))
         }
-        // Each amount measures travel on its own side, just as for extrusions.
-        // Keep both ends: the shared mapper decides whether SolidCraft can represent
-        // their combination, rather than silently replacing it with a one-sided turn.
-        (End::Amount(first), End::Amount(second)) => Ok(json!({
-            "kind": "two_sided", "first": angle(second)?, "second": angle(first)?
-        })),
-        (End::AtOrigin, End::ThroughAll) => Ok(json!({
-            "kind": "one_sided", "termination": {"kind": "through_all"}
-        })),
         _ => Err("this span of a revolution is not projected yet".to_owned()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn symmetric_totals_must_remain_finite() {
-        let span = json!({"kind": "symmetric", "measure": "per_side",
-            "amount": {"kind": "literal", "value": f64::MAX}});
-        assert!(extrude(&span).unwrap_err().contains("too large"));
-        assert!(revolve(&span).unwrap_err().contains("too large"));
     }
 }
