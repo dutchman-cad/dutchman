@@ -2392,3 +2392,5 @@ empty. A decoder loss scoped to that sketch supplies its known cause, when prese
 When the decoded model provides no cause, it explicitly says the cause is
 unknown. The same explanation appears in the CLI history row and the app's
 history notes. Consumers must not interpret a non-null reason as a blocked status.
+
+Conversion, batch, diagnose, and doctor reports add top-level `version` (Dutchman build version), `commit` (short build hash, or `unknown`), `solidcraft_target` (version string, or null before a target is chosen), `os`, and `arch` fields. Diagnostic JSONL start records include a human-readable `header`, `commit`, `arch`, and `solidcraft_target` alongside their existing version and OS fields.

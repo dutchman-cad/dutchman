@@ -923,6 +923,7 @@ impl State {
             "placement_checks": self.placement_checks,
             "geometry_checks": self.geometry_checks,
         });
+        crate::identity::add(&mut report);
         let advice = advice(&report);
         if let Some(fields) = report.as_object_mut() {
             fields.insert("advice".into(), Value::Array(advice));
@@ -1115,6 +1116,7 @@ pub fn text(report: &Value) -> String {
         "Dutchman diagnose report. Safe to share: it has part numbers, outcomes and sizes, and no\n\
          names, paths or geometry. Do not share local-key.json or the design itself.\n\n",
     );
+    out.insert_str(0, &format!("{}\n", crate::identity::header(report)));
     if let Some(note) = report.pointer("/bundle/summary").and_then(Value::as_str) {
         out.push_str(note);
         out.push_str("\n\n");

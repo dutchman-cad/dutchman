@@ -489,7 +489,7 @@ pub fn grouped_lines(report: &Value) -> Vec<String> {
 /// The whole text report of one file, every note in full: what it became, how complete it
 /// is, then every loss by component.
 pub fn full_log(report: &Value, line: &str) -> String {
-    let mut out = format!("{line}\n");
+    let mut out = format!("{}\n{line}\n", crate::identity::header(report));
     for completeness in completeness_lines(report) {
         out.push_str(&completeness);
         out.push('\n');
@@ -546,12 +546,14 @@ pub fn failure_at(
     stage: Stage,
     upstream: Option<&str>,
 ) -> Value {
-    json!({
+    let mut report = json!({
         "schema": schema,
         "ok": false,
         "input": input,
         "error": {"message": message, "stage": stage.id(), "upstream": upstream},
-    })
+    });
+    crate::identity::add(&mut report);
+    report
 }
 
 /// Makes a report that did not convert say why: a message, its stage, a kind and a reason
@@ -660,7 +662,7 @@ pub fn ensure_reason(report: &mut Value) {
 
 /// The fields every successful report shares: what was (or would be) written, and the losses.
 pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value> {
-    let mut out = Map::new();
+    let mut out = crate::identity::fields(None);
     out.insert("schema".to_owned(), json!(schema));
     out.insert(
         "ok".to_owned(),
@@ -1634,6 +1636,7 @@ pub fn conversion_choices(report: &mut Value, input: &Path, options: &crate::Con
             fields.insert("solidcraft".to_owned(), solidcraft);
         }
     }
+    crate::identity::add(report);
     let mut choices = options.choices();
     if report
         .get("losses")
@@ -2192,7 +2195,7 @@ mod tests {
         );
         let log = full_log(&report, "converted  top.iam -> top.solidcraft");
         assert!(
-            log.starts_with("converted  top.iam -> top.solidcraft\n"),
+            log.starts_with(&format!("{}\nconverted  top.iam -> top.solidcraft\n", crate::identity::header(&report))),
             "{log}"
         );
         assert!(log.contains("\nbase.ipt: history flattened"), "{log}");

@@ -28,6 +28,11 @@ fn each_outcome_has_a_row_with_the_first_cause() {
         ],
         std::path::Path::new("converted"),
     );
+    let header = dutchman::identity::header(&serde_json::Value::Null);
+    assert_eq!(md.lines().next(), Some(header.as_str()));
+    assert_eq!(csv.lines().next(), Some(header.as_str()));
+    let md = md.strip_prefix(&format!("{header}\n")).unwrap();
+    let csv = csv.strip_prefix(&format!("{header}\r\n")).unwrap();
     assert_eq!(md, "# Batch report\n\n4 files: 1 full history, 1 partial, 1 geometry only, 1 failed\n\n| Input path | Output path | Outcome | First reason |\n|---|---|---|---|\n| failed.ipt |  | Failed | Cannot read geometry. |\n| full.ipt | full.sc | Full history |  |\n| geometry.ipt | geometry.sc | Geometry only |  |\n| partial.ipt | partial.sc | Partial 2 of 3 | edge, \"round\" &#124; &lt;missing&gt; Next line |\n");
     assert_eq!(csv, "Input path,Output path,Outcome,First reason\r\n\"failed.ipt\",\"\",\"Failed\",\"Cannot read geometry.\"\r\n\"full.ipt\",\"full.sc\",\"Full history\",\"\"\r\n\"geometry.ipt\",\"geometry.sc\",\"Geometry only\",\"\"\r\n\"partial.ipt\",\"partial.sc\",\"Partial 2 of 3\",\"edge, \"\"round\"\" | <missing>\nNext line\"\r\n");
 }
@@ -200,6 +205,9 @@ fn totals_keep_zero_categories_and_count_retained_outcomes() {
         ),
     ] {
         let (md, csv) = batch_report::render(&reports, std::path::Path::new("converted"));
+        let header = dutchman::identity::header(&json!({"results": reports}));
+        let md = md.strip_prefix(&format!("{header}\n")).unwrap();
+        let csv = csv.strip_prefix(&format!("{header}\r\n")).unwrap();
         assert!(md.starts_with(&format!("# Batch report\n\n{totals}\n\n")));
         assert_eq!(csv.lines().count(), reports.len() + 1);
         assert!(csv.starts_with("Input path,Output path,Outcome,First reason\r\n"));
