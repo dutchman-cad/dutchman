@@ -2425,3 +2425,12 @@ cannot resolve. No report fields are added.
 Alibre geometry conversion reports `alibre/history.not-supported` as a degraded
 loss: embedded STEP geometry is retained, but feature history, sketches and
 parameters are not transferred.
+
+On SolidCraft 0.52 and newer, a through-all cut can also follow a single earlier
+new-body extrude without a decoded body name, provided only sketches intervene.
+Multiple unnamed producers and intervening body operations retain the named
+`history/through-all-body-unresolved` loss. A face-profile extrude starting from
+the same historical input face with zero offset uses its proven profile plane;
+the existing boundary and outward-normal replay checks still apply. Other
+face-profile object starts and ends retain `history/face-extrude-object`. Older
+targets retain both previous refusals and the original geometry.

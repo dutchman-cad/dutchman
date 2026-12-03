@@ -18473,6 +18473,78 @@ fn face_extrude(up: bool, change: impl FnOnce(&mut Value)) -> Model {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn face_extrudes_start_on_their_own_proven_profile_face() {
+    // A historical profile needs proof against the earlier rebuilt body, even when its
+    // start face is the profile itself. Supply the synthetic cube's top face and boundary.
+    let mut edges = prism_edges(&SQUARE, 0.0, 10.0);
+    for edge in &mut edges {
+        if edge["start"][2] == 10.0 && edge["end"][2] == 10.0 {
+            edge["name"] = json!("top");
+        }
+    }
+    let cli = fake_cli_with_faces(
+        &[("unit cube", edges)],
+        &[vec![json!({"name": "top", "area": 100.0,
+            "plane_normal": [0.0, 0.0, 1.0], "point": [5.0, 5.0, 10.0]})]],
+        0,
+    );
+    for (offset, target, mapped) in [
+        (0.0, "0.52.0", true),
+        (1.0, "0.52.0", false),
+        (0.0, "0.51.2", false),
+    ] {
+        let model = face_extrude(true, |definition| {
+            definition["start"] = json!({"kind":"from_face", "offset":offset,
+                "face":{"kind":"historical", "value":{
+                    "state":"test:face:feature-input#3",
+                    "faces":["test:face:historical-face#target"],
+                    "native":"synthetic start face"}}});
+        });
+        if mapped {
+            let (without_replay, report) = convert(
+                &model,
+                &SolidCraftWriter::new()
+                    .verification(Verification::Off)
+                    .target_version(Some(target.parse().unwrap())),
+            );
+            assert_eq!(
+                without_replay["features"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|feature| feature["type"] == "extrude")
+                    .count(),
+                1
+            );
+            assert!(history_line(&report).contains("verification turned off"));
+        }
+        let (document, report) = convert(
+            &model,
+            &replaying(&cli).target_version(Some(target.parse().unwrap())),
+        );
+        let extrudes = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|feature| feature["type"] == "extrude")
+            .count();
+        assert_eq!(
+            extrudes,
+            if mapped { 2 } else { 1 },
+            "{}",
+            history_line(&report)
+        );
+        if !mapped {
+            assert!(report
+                .losses()
+                .iter()
+                .any(|loss| loss.code.as_deref() == Some("history/face-extrude-object")));
+        }
+    }
+}
+
 /// `face_extrude`'s cube with a revolve of its top face (as it was before) about an axis in that
 /// face's plane, 5 mm outside the face: the profile is a face, not a sketch region.
 fn face_revolve(extent: Value) -> Model {
@@ -20043,7 +20115,12 @@ fn a_join_before_any_body_makes_and_names_the_first_body() {
 #[test]
 fn through_all_cuts_require_a_body_before_the_cut_in_ordinal_order() {
     const CUT_SKETCH: &str = "test:model:sketch#cut";
-    for with_boss in [false, true] {
+    for (with_boss, named, target, maps) in [
+        (false, false, "0.52.0", false),
+        (true, true, "0.52.0", true),
+        (true, false, "0.52.0", true),
+        (true, false, "0.51.2", false),
+    ] {
         let model = cube_with_history(10.0, whole_sketch(), None);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         let mut cut = wire["model"]["features"][1].clone();
@@ -20077,6 +20154,9 @@ fn through_all_cuts_require_a_body_before_the_cut_in_ordinal_order() {
             .push(json!({"id": CUT_SKETCH,
             "name": "Cut sketch", "placement": placement,
             "profiles": [[{"entity": "f3d:model:sketch-entity#5", "reversed": false}]]}));
+        if !named {
+            wire["model"]["features"][1]["outputs"] = json!([]);
+        }
         let features = wire["model"]["features"].as_array_mut().unwrap();
         if !with_boss {
             features.retain(|f| f["ordinal"] == 0);
@@ -20088,17 +20168,17 @@ fn through_all_cuts_require_a_body_before_the_cut_in_ordinal_order() {
             ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
             ..model
         };
-        let (document, report) = convert(
-            &changed,
-            &SolidCraftWriter::new().verification(Verification::Off),
-        );
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(target.parse().unwrap()));
+        let (document, report) = convert(&changed, &writer);
         let cuts: Vec<_> = document["features"]
             .as_array()
             .unwrap()
             .iter()
             .filter(|f| f["operation"] == "cut")
             .collect();
-        if with_boss {
+        if maps {
             assert_eq!(cuts.len(), 1, "{}", history_line(&report));
             let features = document["features"].as_array().unwrap();
             assert_eq!(features[1]["name"], "Block");

@@ -1464,3 +1464,12 @@ diagnostics through a measured document inspection. Incomplete answers use the f
 evaluation path within the remaining timeout. Empty or sketch-only designs keep full
 evaluation so that sketch failures remain visible. Older and unidentified releases retain
 the existing evaluation path.
+
+On SolidCraft 0.52 and newer, a through-all cut can also follow a single earlier
+new-body extrude without a decoded body name, provided only sketches intervene.
+Multiple unnamed producers and intervening body operations retain the named
+`history/through-all-body-unresolved` loss. A face-profile extrude starting from
+the same historical input face with zero offset uses its proven profile plane;
+the existing boundary and outward-normal replay checks still apply. Other
+face-profile object starts and ends retain `history/face-extrude-object`. Older
+targets retain both previous refusals and the original geometry.
