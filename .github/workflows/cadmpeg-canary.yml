@@ -28,6 +28,7 @@ env:
 
 jobs:
   canary:
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:

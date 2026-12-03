@@ -41,6 +41,7 @@ jobs:
   # Pull requests add selected platform checks; queue groups keep Linux coverage. Other runs
   # always exercise the full matrix after merge.
   changes:
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -163,6 +164,7 @@ jobs:
       - run: cargo fmt --all --check
 
   release-notes:
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -442,7 +444,7 @@ jobs:
   # Retry test-arm after a timeout or runner shutdown; never retry a cancelled workflow or test failure.
   test-arm-again:
     needs: [changes, test-arm]
-    if: always() && !cancelled() && needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true' && (needs.test-arm.result == 'failure' || needs.test-arm.result == 'cancelled')
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && !cancelled() && needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true' && (needs.test-arm.result == 'failure' || needs.test-arm.result == 'cancelled'))
     name: test (ubuntu-24.04-arm, again)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 230
@@ -583,7 +585,7 @@ jobs:
   # and converts a fixture through its web server (docs/web.md).
   docker:
     needs: [changes, placements]
-    if: always() && !cancelled() && needs.changes.outputs.full == 'true' && needs.changes.outputs.docker == 'true' && (needs.changes.outputs.full != 'true' || needs.placements.result == 'success')
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && !cancelled() && needs.changes.outputs.full == 'true' && needs.changes.outputs.docker == 'true' && (needs.changes.outputs.full != 'true' || needs.placements.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 180
     # Reports, never blocks: a slow or failed image build here doesn't fail CI or hold a release.
@@ -821,7 +823,7 @@ jobs:
   release-build:
     # Tags build directly in release-build.yml; main has the nightly builds. Queue groups
     # check every platform above, without building release archives and installers again.
-    if: github.event_name == 'workflow_dispatch' && inputs.release-builds
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (github.event_name == 'workflow_dispatch' && inputs.release-builds)
     # A called workflow can't hold more than its caller grants: release-build.yml asks for actions: read.
     permissions:
       contents: read
@@ -832,7 +834,7 @@ jobs:
   # an unexpectedly skipped dependency must never turn a partial run green.
   ci-result:
     needs: [changes, fmt, release-notes, clippy, wasm, test, test-arm, test-arm-again, docs, test-macos, docker, msrv, solidcraft-roundtrip, placements, release-build]
-    if: always()
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always())
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -888,7 +890,7 @@ jobs:
 
   main-ci-signal:
     needs: [test, test-arm, test-arm-again, test-macos, wasm, msrv, solidcraft-roundtrip, placements, docker]
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

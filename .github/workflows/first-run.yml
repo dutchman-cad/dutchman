@@ -26,6 +26,7 @@ env:
 
 jobs:
   resolve:
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ubuntu-latest
     permissions:
       contents: read

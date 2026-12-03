@@ -23,6 +23,7 @@ concurrency:
 
 jobs:
   changes:
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.diff.outputs.run }}
