@@ -1526,12 +1526,14 @@ pub(crate) fn resident_tree_bytes(pid: u32) -> Option<u64> {
 /// open for writing ("text file busy"). Another thread forking at the wrong moment can hold a
 /// just-written program's write handle for an instant; the file is ready a moment later.
 pub(crate) fn spawn_retrying(command: &mut Command) -> std::io::Result<Child> {
-    const TRIES: u32 = 5;
+    // Doubling waits from 10 ms, about 2.5 s in all: on a loaded machine the other thread's child
+    // can take far longer than a few milliseconds to reach exec and drop the handle.
+    const TRIES: u32 = 9;
     let mut attempt = 1;
     loop {
         match command.spawn() {
             Err(err) if attempt < TRIES && is_text_file_busy(&err) => {
-                std::thread::sleep(Duration::from_millis(10 * u64::from(attempt)));
+                std::thread::sleep(Duration::from_millis(10 << (attempt - 1)));
                 attempt += 1;
             }
             other => return other,
