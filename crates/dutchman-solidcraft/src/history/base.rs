@@ -121,7 +121,7 @@ pub(super) fn undecoded_wall(feature: &Value, losses: &[dutchman_core::Loss]) ->
                 .is_some_and(|code| code.ends_with("/feature.extrude-wall-thickness-native"))
                 && (loss.subject == id
                     || loss.detail.split_whitespace().any(|word| {
-                        word.trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ')')) == id
+                        word.trim_end_matches(|c: char| c.is_ascii_punctuation()) == id
                     }))
         })
         .then(|| {
