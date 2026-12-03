@@ -13499,6 +13499,72 @@ fn a_body_split_by_a_datum_plane_keeps_each_piece_named() {
     assert_eq!(mirror["bodies"], json!([piece]));
 }
 
+#[test]
+fn a_split_places_a_body_moved_by_its_own_transform_before_naming_the_pieces() {
+    // The same split as above, but the moved copy is stored in a frame of its own, turned a
+    // quarter turn about Z and shifted, with a transform that places it back. Read without
+    // that transform, the copy's points would straddle the plane and neither piece could be
+    // named; before, a body with a transform of its own was not placed at all.
+    let right = cube_right(&split_cube(0.0, false, None));
+    let mirror = json!({"kind": "pattern", "value": {"seeds": [{"kind": "bodies", "value": cube_body()}], "pattern": {"kind": "mirror", "plane_origin": {"x": 40.0, "y": 0.0, "z": 0.0},
+            "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}}});
+    let mut model = split_cube(right, true, Some(mirror));
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    // Shift so that, read as stored, the copy's points sit across the plane at `right`.
+    let ys: Vec<f64> = wire["geometry"]["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["position"]["y"].as_f64())
+        .collect();
+    let middle = (ys.iter().copied().fold(f64::MAX, f64::min)
+        + ys.iter().copied().fold(f64::MIN, f64::max))
+        / 2.0;
+    let (tx, ty, tz) = (5.0, middle - right, 2.0);
+    for point in wire["geometry"]["points"].as_array_mut().unwrap() {
+        if !point["id"]
+            .as_str()
+            .unwrap()
+            .starts_with("synthetic:piece:")
+        {
+            continue;
+        }
+        let position = &mut point["position"];
+        let (x, y, z) = (
+            position["x"].as_f64().unwrap(),
+            position["y"].as_f64().unwrap(),
+            position["z"].as_f64().unwrap(),
+        );
+        // The inverse of the transform below.
+        *position = json!({"x": y - ty, "y": tx - x, "z": z - tz});
+    }
+    let piece = wire["geometry"]["bodies"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|b| b["id"] == "synthetic:piece:body#0")
+        .unwrap();
+    piece["transform"] = json!([
+        [0.0, -1.0, 0.0, tx],
+        [1.0, 0.0, 0.0, ty],
+        [0.0, 0.0, 1.0, tz]
+    ]);
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let made = document["features"][1]["body_names"][0].as_str().unwrap();
+    let split = &document["features"][2];
+    assert_eq!(split["type"], "split", "{}", history_line(&report));
+    assert_eq!(split["body"], made);
+    let piece = split["body_names"][0].as_str().unwrap();
+    assert_ne!(piece, made);
+    let mirror = &document["features"][3];
+    assert_eq!(mirror["type"], "mirror", "{}", history_line(&report));
+    assert_eq!(mirror["bodies"], json!([piece]));
+}
+
 /// New history paths target the current release window even when the replay job
 /// checks an older opening floor. Older-target flattening is tested separately.
 fn split_writer() -> SolidCraftWriter {

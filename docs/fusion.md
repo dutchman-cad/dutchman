@@ -396,6 +396,8 @@ A body kept only earlier in the timeline is imported from the source's history b
 the Split. When a Base Feature already imported that same body, or the history already names the
 body that earlier state belongs to, the Split reuses it. The body check after a Split compares the
 source's bodies with the result of the Split itself, not with the import placed ahead of it.
+Each piece keeps its name by which side of the plane its vertices lie on. A piece whose body
+has a placement of its own is placed by it first, so a piece of a moved body is named too.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
