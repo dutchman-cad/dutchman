@@ -374,8 +374,11 @@ fn blend(kind: &str, operation: &Value, feature: &str, topologies: &[Value]) -> 
             &[("setbacks", "vertex setbacks, which are not supported yet")],
         )?;
         let edges = group.get("edges").ok_or("its input edges are not given")?;
-        let mut row = group.clone();
-        row["edges"] = blend_edges(edges, feature, topologies)?;
+        let mut row = group
+            .as_object()
+            .ok_or("its edge group is malformed")?
+            .clone();
+        row.insert("edges".to_owned(), blend_edges(edges, feature, topologies)?);
         let key = if kind == "fillet" { "radius" } else { "spec" };
         let dimension = group
             .get(key)
@@ -394,25 +397,32 @@ fn blend(kind: &str, operation: &Value, feature: &str, topologies: &[Value]) -> 
             }
             _ => return Err("its blend dimension law is not supported yet".to_owned()),
         };
-        let mut converted = dimension.clone();
+        let mut converted = dimension
+            .as_object()
+            .ok_or("its blend dimension is malformed")?
+            .clone();
         for field in fields {
             let value = dimension
                 .get(*field)
                 .ok_or("its blend dimension is missing")?;
-            converted[*field] = json!(number(value)?);
+            converted.insert((*field).to_owned(), json!(number(value)?));
         }
-        row[key] = converted;
+        row.insert(key.to_owned(), Value::Object(converted));
         if let Some(weight) = group.get("tangency_weight").filter(|v| !v.is_null()) {
-            row["tangency_weight"] = json!(number(weight)?);
+            row.insert("tangency_weight".to_owned(), json!(number(weight)?));
         }
         rows.push(row);
     }
-    let mut result = json!({"groups": rows});
+    let mut result = Map::new();
+    result.insert("groups".to_owned(), json!(rows));
     if let Some(flip) = operation.get("flip_direction") {
-        result["flip_direction"] = literal(flip)
-            .filter(|v| v.is_boolean())
-            .ok_or("its chamfer direction is bound to a parameter, which is not projected yet")?
-            .clone();
+        result.insert(
+            "flip_direction".to_owned(),
+            literal(flip)
+                .filter(|v| v.is_boolean())
+                .ok_or("its chamfer direction is bound to a parameter, which is not projected yet")?
+                .clone(),
+        );
     }
     Ok((json!({"kind": kind, "value": result}), Vec::new()))
 }
@@ -483,10 +493,10 @@ mod blend_tests {
     fn named_blend_edges_use_only_the_features_own_input_state() {
         let selection = json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{"target": {"kind": "edge", "value": "edge"}}]}});
         let state = json!({"id": "input", "input_of": "blend", "edges": ["edge"]});
-        let mapped = blend_edges(&selection, "blend", &[state.clone()]).unwrap();
+        let mapped = blend_edges(&selection, "blend", std::slice::from_ref(&state)).unwrap();
         assert_eq!(mapped["value"]["state"], "input");
         assert_eq!(mapped["value"]["edges"], json!(["edge"]));
-        assert!(blend_edges(&selection, "other", &[state.clone()])
+        assert!(blend_edges(&selection, "other", std::slice::from_ref(&state))
             .unwrap_err()
             .contains("missing"));
         assert!(blend_edges(&selection, "blend", &[state.clone(), state])
