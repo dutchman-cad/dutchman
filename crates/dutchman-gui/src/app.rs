@@ -3112,35 +3112,40 @@ impl App {
             return;
         };
         let mut answer = None;
-        egui::Window::new("Choose existing outputs")
-            .collapsible(false)
-            .default_width(600.0)
+        egui::Modal::new(egui::Id::new("existing-outputs"))
             .show(ctx, |ui| {
+                ui.set_width(560.0_f32.min(ctx.content_rect().width() - 48.0));
+                ui.heading("These files already exist");
+                ui.label("Choose what happens to each before the conversion starts. Nothing will be asked while it runs.");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Replace all").clicked() {
+                        for file in files.iter_mut() { file.replace = true; }
+                    }
+                    if ui.button("Keep all").clicked() {
+                        for file in files.iter_mut() { file.replace = false; }
+                    }
+                });
                 egui::ScrollArea::vertical()
-                    .max_height(480.0)
+                    .max_height(256.0)
                     .show(ui, |ui| {
                         for file in files.iter_mut() {
-                            ui.group(|ui| {
-                                ui.label(
-                                    file.output.file_name().map_or_else(String::new, |name| {
-                                        name.to_string_lossy().into_owned()
-                                    }),
-                                );
-                                ui.label(file.reason);
-                                ui.horizontal(|ui| {
-                                    ui.radio_value(&mut file.replace, true, "Replace");
-                                    ui.radio_value(&mut file.replace, false, "Keep both");
-                                });
+                            ui.horizontal(|ui| {
+                                ui.add_sized([125.0, 24.0], egui::Label::new(
+                                    file.output.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+                                ).truncate());
+                                ui.add_sized([240.0, 24.0], egui::Label::new(egui::RichText::new(file.reason).weak()).truncate());
+                                ui.radio_value(&mut file.replace, true, "Replace");
+                                ui.radio_value(&mut file.replace, false, "Keep both");
                             });
                         }
                     });
-                ui.horizontal(|ui| {
-                    if ui.button("Start").clicked() {
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new("Start").fill(ui.visuals().selection.bg_fill)).clicked() {
                         answer = Some(true);
                     }
-                    if ui.button("Cancel").clicked() {
-                        answer = Some(false);
-                    }
+                    if ui.button("Cancel").clicked() { answer = Some(false); }
                 });
             });
         if let Some(start) = answer {
@@ -3821,10 +3826,8 @@ impl App {
             .labelled_by(name.id);
         ui.end_row();
         ui.label("Existing files");
-        ui.checkbox(
-            &mut self.options.replace,
-            "Replace existing files (you choose per file before it starts)",
-        );
+        ui.checkbox(&mut self.options.replace, "Replace existing files")
+            .on_hover_text("You choose per file before it starts");
         ui.end_row();
         ui.label("Checks");
         {
@@ -8302,7 +8305,8 @@ mod replace_screenshots {
                 .join(directory)
         };
         std::fs::create_dir_all(&directory).unwrap();
-        for finished in [false, true] {
+        for case in 0..3 {
+            let finished = case == 1;
             let mut harness = egui_kittest::Harness::builder()
                 .with_size(egui::vec2(1280.0, 800.0))
                 .build_eframe(move |cc| {
@@ -8335,6 +8339,12 @@ mod replace_screenshots {
                             output: PathBuf::from(format!("/tmp/demo/Converted/{name}.sc")), reason, replace,
                         }).to_vec());
                     }
+                    if case == 2 {
+                        app.replace_confirm = Some((1..=12).map(|n| dutchman::batch::Collision {
+                            output: PathBuf::from(format!("/tmp/demo/Converted/part-{n:02}.sc")),
+                            reason: "not made by Dutchman", replace: false,
+                        }).collect());
+                    }
                     app
                 });
             harness.ctx.set_theme(egui::Theme::Light);
@@ -8344,6 +8354,8 @@ mod replace_screenshots {
             image
                 .save(directory.join(if finished {
                     "result.png"
+                } else if case == 2 {
+                    "many.png"
                 } else {
                     "upfront.png"
                 }))

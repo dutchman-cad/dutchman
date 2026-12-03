@@ -64,8 +64,18 @@ fn harness() -> Harness<'static, App> {
 fn convert(harness: &mut Harness<'static, App>) {
     harness.run_steps(8);
     harness.get_by_label("Convert").click_accesskit();
-    harness.step();
+    harness.run_steps(8);
+    if harness
+        .query_by_label("These files already exist")
+        .is_some()
+    {
+        harness.get_by_label("Start").click_accesskit();
+        harness.step();
+    }
     wait_for_conversion(harness);
+    assert!(harness
+        .query_by_label("These files already exist")
+        .is_none());
 }
 
 #[test]
@@ -730,7 +740,22 @@ fn an_existing_file_in_the_output_folder_is_kept_and_the_new_design_is_numbered(
         .add_inputs([fixture("synthetic_cube.ipt")]);
     harness.state_mut().set_out_dir(out.path().to_path_buf());
     harness.state_mut().set_verify(false);
-    convert(&mut harness);
+    harness.run_steps(8);
+    harness.get_by_label("Convert").click_accesskit();
+    harness.run_steps(8);
+    assert!(harness
+        .query_by_label("These files already exist")
+        .is_some());
+    assert!(harness.query_by_label("synthetic_cube.sc").is_some());
+    assert!(!out.path().join("synthetic_cube (2).sc").exists());
+    harness.get_by_label("Keep all").click_accesskit();
+    harness.run_steps(8);
+    harness.get_by_label("Start").click_accesskit();
+    harness.step();
+    wait_for_conversion(&mut harness);
+    assert!(harness
+        .query_by_label("These files already exist")
+        .is_none());
     assert_eq!(harness.state().rows()[0].status, Status::Converted);
     assert_eq!(
         std::fs::read(out.path().join("synthetic_cube.sc")).unwrap(),
@@ -742,12 +767,13 @@ fn an_existing_file_in_the_output_folder_is_kept_and_the_new_design_is_numbered(
     );
     assert!(out.path().join("synthetic_cube (2).sc").is_file());
     assert!(out.path().join("synthetic_cube (2).report.json").is_file());
+    assert!(harness.query_by_label("Replace the original").is_some());
+    assert!(harness.query_by_label("Rename…").is_some());
 }
 
-/// Replacing is asked once, and the question names only the files Dutchman did not make from
-/// the files being converted. "Replace" replaces them; "Cancel" keeps them and numbers.
+/// All collisions are listed up front; per-file choices are applied without questions during the run.
 #[test]
-fn replacing_asks_once_and_lists_only_files_dutchman_did_not_make() {
+fn replacing_asks_once_and_lists_all_existing_outputs_before_start() {
     std::env::set_var("DUTCHMAN_NO_TRASH", "1");
     for replace in [true, false] {
         let out = tempfile::tempdir().unwrap();
@@ -775,17 +801,24 @@ fn replacing_asks_once_and_lists_only_files_dutchman_did_not_make() {
         harness.get_by_label("Convert").click_accesskit();
         harness.run_steps(8);
         assert!(harness
-            .query_by_label("Replace 1 file you made yourself?")
+            .query_by_label("These files already exist")
             .is_some());
         assert!(harness.query_by_label("synthetic_cube.sc").is_some());
-        assert!(harness.query_by_label("generated_unit_cube.sc").is_none());
-        harness
-            .get_by_label(if replace { "Replace" } else { "Cancel" })
-            .click_accesskit();
+        assert!(harness.query_by_label("generated_unit_cube.sc").is_some());
+        if !replace {
+            // Preserve the same-source default while keeping the edited design.
+            harness
+                .query_all_by_label("Keep both")
+                .nth(1)
+                .unwrap()
+                .click_accesskit();
+            harness.run_steps(8);
+        }
+        harness.get_by_label("Start").click_accesskit();
         harness.step();
         wait_for_conversion(&mut harness);
         assert!(harness
-            .query_by_label("Replace 1 file you made yourself?")
+            .query_by_label("These files already exist")
             .is_none());
         let mine = std::fs::read(out.path().join("synthetic_cube.sc")).unwrap();
         if replace {
@@ -3251,9 +3284,7 @@ fn ask_ai_copies_every_time_and_after_a_new_conversion() {
     assert_eq!(copied_texts(&harness), std::slice::from_ref(&first));
     harness.run_steps(8);
     // Converting again replaces the card: no stale prompt or Copied, and the button works.
-    harness.get_by_label("Convert").click_accesskit();
-    harness.step();
-    wait_for_conversion(&mut harness);
+    convert(&mut harness);
     harness.run_steps(8);
     assert!(harness.query_by_label(COPIED).is_none());
     assert!(harness
