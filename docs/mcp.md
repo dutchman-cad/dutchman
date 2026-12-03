@@ -583,6 +583,8 @@ index and kind. Tiny numeric drift is corrected.
 SolidWorks `.sldasm` uses the same `project` and `search` arguments as Inventor assemblies.
 External parts and sub-assemblies resolve recursively; unreadable occurrences and unavailable
 referenced configurations appear in the shared conversion report.
+If no referenced part can be read, the stop message names up to three distinct part files
+to find, with `...` when there are more.
 
 FreeCAD external Body and Part links are resolved beside the assembly first, then through
 `project` and `search`. A missing linked `.FCStd` file is left out and named in losses and

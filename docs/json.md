@@ -804,6 +804,8 @@ source expression was decoded or that edits reproduce the source design's depend
 SolidWorks assembly reports use `input.format: "solidworks_assembly"` and
 `input.words: "reads geometry"`. The existing assembly completeness and loss fields report
 external occurrences left out and configuration fallbacks.
+When no referenced part can be read, `error.message` names up to three distinct part files,
+followed by `...` if there are more; repeated placements do not repeat the file name.
 
 A failed file always names what stopped it: `error.message`, `error.stage`, `error.kind` and a
 reason code in `error.code`. A converter that stopped without a report says how: for example
