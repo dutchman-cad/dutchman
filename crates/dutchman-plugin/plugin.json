@@ -1,7 +1,7 @@
 {
   "id": "dutchman",
   "name": "Dutchman",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Open Fusion, Inventor, SolidWorks and FreeCAD files, and designs exported from Onshape with the Dutchman app or CAD Lifeboat, with File > Open. In active development, provided as is: keep a copy of your designs.",
   "min_host_version": "0.52.0",
   "capabilities": [
