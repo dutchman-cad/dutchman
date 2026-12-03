@@ -866,6 +866,52 @@ impl Round {
     }
 }
 
+/// A saved cylinder is usable only when the last mapped builder proves its carrier
+/// and finite extent. The saved result alone may contain faces made by the hole.
+fn saved_round(feature: &Value, selection: &Value, ctx: &Context) -> Option<Round> {
+    let ids = match selection.get("kind")?.as_str()? {
+        "faces" => selection.get("value")?,
+        "resolved" => selection.pointer("/value/faces")?,
+        _ => return None,
+    }.as_array()?;
+    let [id] = ids.as_slice() else { return None; };
+    let face = ctx.row("faces", id.as_str()?)?;
+    if face.get("sense").and_then(Value::as_str) == Some("reversed") {
+        return None;
+    }
+    let surface = ctx.row("surfaces", face.get("surface")?.as_str()?)?
+        .pointer("/geometry/value")?;
+    if surface.get("kind")?.as_str()? != "cylinder" { return None; }
+    let origin = v3(surface.get("origin"))?;
+    let axis = v3(surface.get("axis")).and_then(unit)?;
+    let radius = number(surface.get("radius"))?;
+    let previous = ctx.arena("features").iter().filter(|row| {
+        row.get("id").and_then(Value::as_str).is_some_and(|id| ctx.feature_names.contains_key(id))
+            && super::operation_kind(row) != Some("sketch")
+            && row.get("ordinal").and_then(Value::as_u64) < feature.get("ordinal").and_then(Value::as_u64)
+    }).max_by_key(|row| row.get("ordinal").and_then(Value::as_u64))?;
+    if super::operation_kind(previous) != Some("primitive") { return None; }
+    let op = super::operation(previous);
+    if op.get("op")?.as_str()? != "new_body"
+        || op.pointer("/solid/kind")?.as_str()? != "cylinder"
+        || (number(op.pointer("/solid/angle"))? - std::f64::consts::TAU).abs() > 1e-9
+        || (number(op.pointer("/solid/radius"))? - radius).abs() > ON
+        || radius <= 0.0 { return None; }
+    let height = number(op.pointer("/solid/height"))?;
+    if height <= 0.0 { return None; }
+    let frame = op.get("placement")?.as_array()?;
+    let component = |row: usize, column: usize| number(frame.get(row)?.get(column));
+    let base = [component(0,3)?, component(1,3)?, component(2,3)?];
+    let along = unit([component(0,2)?, component(1,2)?, component(2,2)?])?;
+    if dot(along, axis).abs() < 1.0 - 1e-9 { return None; }
+    let delta = sub(base, origin);
+    let low = dot(delta, axis);
+    let off = sub(delta, add([0.0;3], axis, low));
+    if dot(off, off).sqrt() > ON { return None; }
+    let end = low + height * dot(along, axis);
+    Some(Round { origin, axis, radius, low: low.min(end), high: low.max(end) })
+}
+
 /// The whole cylinder a historical entry face is, when it is one; `None` for any other
 /// selection and for a historical plane, which the planar proof handles.
 fn round_face(
@@ -873,6 +919,9 @@ fn round_face(
     selection: Option<&Value>,
     ctx: &Context,
 ) -> Result<Option<Round>, String> {
+    if let Some(round) = selection.and_then(|s| saved_round(feature, s, ctx)) {
+        return Ok(Some(round));
+    }
     let Some(selection) =
         selection.filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
     else {
@@ -1380,6 +1429,44 @@ mod tests {
 
     use super::super::sketch::Curve;
     use super::*;
+
+    #[test]
+    fn saved_cylinder_requires_an_earlier_matching_builder() {
+        let mut model = json!({
+            "features": [{"id":"base", "ordinal":0, "definition":{"kind":"primitive", "value":{
+                "solid":{"kind":"cylinder", "radius":4.0, "height":12.0, "angle":std::f64::consts::TAU},
+                "placement":[[1,0,0,0],[0,1,0,0],[0,0,1,0]], "op":"new_body"}}}],
+            "faces":[{"id":"wall", "surface":"carrier", "sense":"forward"}],
+            "surfaces":[{"id":"carrier", "geometry":{"kind":"solved", "value":{
+                "kind":"cylinder", "origin":{"x":0,"y":0,"z":0},
+                "axis":{"x":0,"y":0,"z":1}, "radius":4.0}}}]
+        });
+        let feature = json!({"id":"hole", "ordinal":1});
+        let selection = json!({"kind":"faces", "value":["wall"]});
+        let mut ctx = Context::testing(&model);
+        // This is the precise stop from the saved-result selection path.
+        assert_eq!(earlier_face(&feature, Some(&selection), &ctx).err().unwrap(),
+            "a hole referring to a curved face is not mapped yet");
+        assert!(saved_round(&feature, &selection, &ctx).is_none());
+        ctx.feature_names.insert("base".into(), "Cylinder".into());
+        let definition = hole(json!({"profile":null, "face":selection,
+            "placements":[{"kind":"directed", "position":{"x":4,"y":0,"z":6},
+                "direction":{"x":-1,"y":0,"z":0}}]}));
+        let (position, direction, _) = placement(&feature, &definition, &mut ctx).unwrap();
+        assert_eq!(position, [4.0,0.0,6.0]);
+        assert_eq!(direction, [-1.0,0.0,0.0]);
+        let mut outside = definition.clone();
+        outside["placements"][0]["position"]["z"] = json!(13);
+        assert!(placement(&feature, &outside, &mut ctx).is_err());
+        outside = definition.clone();
+        outside["placements"][0]["direction"]["x"] = json!(1);
+        assert!(placement(&feature, &outside, &mut ctx).is_err());
+        drop(ctx);
+        model["features"][0]["definition"]["value"]["solid"]["radius"] = json!(5);
+        let mut ctx = Context::testing(&model);
+        ctx.feature_names.insert("base".into(), "Cylinder".into());
+        assert!(saved_round(&feature, &selection, &ctx).is_none());
+    }
 
     /// A sketch 10 mm up on XY with a circle about (3, 4) and a lone point at (-1, 0).
     fn sketch() -> Mapped {
