@@ -671,23 +671,17 @@ bundle. Any other saved bundles get their own **Open** buttons. Saved files stay
 computer even when you stop an export. With saved API keys, the API fetch stays the
 default and the CAD Lifeboat button is a small secondary choice.
 
-Fetch now captures `partstudios/<eid>/featurescript.json` with one pinned
-FeatureScript evaluation, replacing the separate configuration, variables and
-sketch-information requests and part-creation rollback snapshots. It retains the
-raw typed REST result (snapshot schema 1): final entity IDs and geometry,
-`createdBy` IDs for each feature, variable values and sketch planes. The checked-in
-source is `crates/dutchman/src/onshape/snapshot.fs`. Only selections whose IDs
-are absent from the final state, or query forms that cannot be proven there,
-request rollback bodydetails. Older bundles retain their existing member layout.
-The Part Studio content takes five calls with one STEP poll; initial document
-title adds one call; the feature reply also resolves the microversion. Workspace consistency
-checks, consumed selections and extra STEP polls add calls. Offline support for
-the new member requires the corresponding cadmpeg reader update.
+Fetch captures `partstudios/<eid>/featurescript.json` with one pinned
+FeatureScript evaluation for sketch planes. The script avoids enumerating unused
+body, face, edge and vertex geometry. Failed evaluations fall back to REST
+configuration, variables and sketch-information requests. Authentication, privacy,
+source consistency and call-budget checks still apply.
 
-Fetch call estimates include the initial Part Studio feature probe and any assembly
-fallback. Progress and resumed fetches count only missing rollback requests and the
-remaining STEP job requests. A direct Part Studio fetch uses the document title;
-it does not spend a tab-list request solely to obtain the tab name.
+Rollback bodydetails remain required for selections, including IDs that survive
+in the final model, and before and after part-making features. Referenced studios
+also retain their final state. Tab discovery preserves document and tab names in
+bundle titles. Older bundles retain their existing member layout.
 
-Offline conversion uses sketch planes from the stored FeatureScript snapshot when present,
-with legacy `sketches.json` attachment information as a fallback for older bundles.
+Progress estimates count missing rollback and STEP requests for a single root
+studio; multi-studio captures leave the remaining total unknown.
+Offline conversion validates stored sketch plane axes and ignores absent planes.

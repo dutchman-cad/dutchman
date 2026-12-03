@@ -88,6 +88,7 @@ fn sketch_information(bundle: &Bundle, prefix: &str) -> StoredSketches {
             return Ok(Some(
                 planes
                     .iter()
+                    .filter(|(_, plane)| !plane.is_null())
                     .map(|(id, plane)| (id.clone(), Ok(plane.clone())))
                     .collect(),
             ));
@@ -124,15 +125,20 @@ fn decode_snapshot(value: &Value, depth: usize) -> Mapping<Value> {
     if depth > 100 {
         return Err("the stored snapshot exceeds the nesting limit".into());
     }
-    let kind = text(value, "typeName")?;
-    if kind == "undefined" {
+    let kind = value
+        .get("btType")
+        .or_else(|| value.get("typeName"))
+        .and_then(Value::as_str)
+        .ok_or("the snapshot type is missing")?;
+    let value = value.get("message").unwrap_or(value);
+    if matches!(kind, "undefined" | "BTFSValueUndefined") {
         return Ok(Value::Null);
     }
     let inner = value
         .get("value")
         .ok_or("the stored snapshot value is missing")?;
     match kind {
-        "Map" => {
+        "Map" | "BTFSValueMap" => {
             let mut map = serde_json::Map::new();
             for entry in rows(value, "value")? {
                 let key = decode_snapshot(
@@ -153,7 +159,7 @@ fn decode_snapshot(value: &Value, depth: usize) -> Mapping<Value> {
             }
             Ok(Value::Object(map))
         }
-        "Array" => rows(value, "value")?
+        "Array" | "BTFSValueArray" => rows(value, "value")?
             .iter()
             .map(|v| decode_snapshot(v, depth + 1))
             .collect::<Mapping<Vec<_>>>()

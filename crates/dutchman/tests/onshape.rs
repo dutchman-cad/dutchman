@@ -45,6 +45,21 @@ impl HttpClient for Mock {
             request.path.clone(),
             request.query.clone(),
         ));
+        if request.path.ends_with("/elements")
+            && self.replies.front().is_none_or(|r| {
+                !serde_json::from_slice::<Value>(&r.body).is_ok_and(|v| v.is_array())
+            })
+        {
+            let eid = if request.path.contains("777777777777777777777777") {
+                "999999999999999999999999"
+            } else {
+                PS
+            };
+            return Ok(response(
+                200,
+                json!([{"id":eid,"elementType":"PARTSTUDIO","name":"Synthetic tab"}]),
+            ));
+        }
         Ok(self.replies.pop_front().expect("unexpected HTTP call"))
     }
     fn now(&self) -> SystemTime {
@@ -396,7 +411,7 @@ fn version_partstudio_uses_version_paths_and_writes_complete_bundle_verbatim() {
     let dir = tempfile::tempdir().unwrap();
     let mut mock = partstudio_mock(MID, "1");
     let report = run(&mut mock, &dir, PS, 50).unwrap();
-    assert_eq!(report.calls, 7);
+    assert_eq!(report.calls, 8);
     for (_, path, _) in &mock.sent {
         // The API's document metadata, job polling and result download paths do not have a w/v/m parameter.
         if !path.ends_with(&format!("/documents/{DID}"))
@@ -473,7 +488,7 @@ fn version_partstudio_uses_version_paths_and_writes_complete_bundle_verbatim() {
     assert!(cached.sent.is_empty());
 }
 #[test]
-fn several_new_parts_do_not_add_rollback_calls_without_missing_selections() {
+fn several_new_parts_retain_before_and_after_rollback_states() {
     let dir = tempfile::tempdir().unwrap();
     let mut replies = partstudio_replies(MID, "1");
     let mut features: Value =
@@ -491,6 +506,10 @@ fn several_new_parts_do_not_add_rollback_calls_without_missing_selections() {
     second["featureId"] = json!("second-extrude");
     list.push(second);
     replies[0] = response(200, features);
+    let state = response(200, json!({"microversionId":MID,"bodies":[]}));
+    replies.insert(3, state.clone());
+    replies.insert(5, state.clone());
+    replies.insert(6, state);
     let mut mock = Mock::default();
     mock.replies.extend(replies);
     run(&mut mock, &dir, PS, 50).unwrap();
@@ -502,14 +521,19 @@ fn several_new_parts_do_not_add_rollback_calls_without_missing_selections() {
         .collect();
     assert_eq!(
         bars,
-        vec!["rollbackBarIndex=2&includeGeometricData=true".to_owned()]
+        vec![
+            "rollbackBarIndex=1&includeGeometricData=true",
+            "rollbackBarIndex=2&includeGeometricData=true",
+            "rollbackBarIndex=3&includeGeometricData=true",
+            "rollbackBarIndex=-1&includeGeometricData=true"
+        ]
     );
     assert_eq!(
         zip_value(
             &mut open_bundle(&dir),
             &format!("partstudios/{PS}/bodydetails/index.json")
         ),
-        json!([2])
+        json!([1, 2, 3, 4])
     );
 }
 
@@ -520,7 +544,7 @@ fn workspace_partstudio_no_change_is_consistent_and_mixes_only_supported_paths()
     mock.replies
         .push_back(response(200, json!({"microversion":MID})));
     let report = workspace_run(&mut mock, &dir, 50).unwrap();
-    assert_eq!(report.calls, 8);
+    assert_eq!(report.calls, 9);
     assert_sources(&mut open_bundle(&dir), MID, "m");
     for (_, path, _) in &mock.sent {
         if path.contains("/variables/")
@@ -562,7 +586,7 @@ fn workspace_change_then_stable_refetches_once_and_does_not_reuse_unverified_wor
     mock.replies
         .push_back(response(200, json!({"microversion":MID2})));
     let report = workspace_run(&mut mock, &dir, 50).unwrap();
-    assert_eq!(report.calls, 16);
+    assert_eq!(report.calls, 18);
     let mut zip = open_bundle(&dir);
     assert_sources(&mut zip, MID2, "m");
     let snapshot = zip_value(&mut zip, &format!("partstudios/{PS}/featurescript.json"));
@@ -1755,9 +1779,14 @@ fn derived_fetch_for_host(host: &str) {
         response(200,json!({"sourceMicroversion":OTHER_MID,"features":[{"featureId":"solid","featureType":"extrude","parameters":[{"parameterId":"operationType","value":"NEW"}]},{"featureId":"finish","featureType":"fillet","parameters":[]}]})),
         response(200,json!({"name":"Reference studio"})),
         snapshot_reply(&["tool"]),
+        response(200,json!({"microversionId":OTHER_MID,"bodies":[]})),
+        response(200,json!({"microversionId":OTHER_MID,"bodies":[]})),
+        response(200,json!({"microversionId":OTHER_MID,"bodies":[]})),
         response(200,json!({"requestState":"DONE","resultExternalDataIds":["source-step"]})),
         Response{status:200,headers:BTreeMap::new(),body:b"ISO-10303-21; source synthetic geometry".to_vec()},
         snapshot_reply(&["inserted"]),
+        response(200,json!({"microversionId":MID,"bodies":[]})),
+        response(200,json!({"microversionId":MID,"bodies":[]})),
         response(200,json!({"requestState":"DONE","resultExternalDataIds":["host-step"]})),
         Response{status:200,headers:BTreeMap::new(),body:b"ISO-10303-21; host synthetic geometry".to_vec()},
     ]);
@@ -1778,10 +1807,13 @@ fn derived_fetch_for_host(host: &str) {
             .count(),
         2
     );
-    assert!(mock
-        .sent
-        .iter()
-        .all(|(_, path, _)| !path.ends_with("/bodydetails")));
+    assert_eq!(
+        mock.sent
+            .iter()
+            .filter(|(_, path, _)| path.ends_with("/bodydetails"))
+            .count(),
+        5
+    );
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(
         std::fs::read(&fetched.output).unwrap(),
     ))
@@ -1797,7 +1829,7 @@ fn derived_fetch_for_host(host: &str) {
             &mut archive,
             &format!("{prefix}partstudios/{OTHER_ELEMENT}/bodydetails/index.json")
         ),
-        json!([])
+        json!([0, 1, 2])
     );
     assert!(archive
         .by_name(&format!("{prefix}partstudios/{OTHER_ELEMENT}/export.step"))
@@ -1924,9 +1956,9 @@ fn featurescript_snapshot_budget_stop_resumes_from_cached_feature_reads() {
     );
     let mut retry = Mock::default();
     retry.replies = mock.replies;
-    assert_eq!(run(&mut retry, &dir, PS, 5).unwrap().calls, 5);
-    assert_eq!(retry.sent.len(), 5);
-    assert!(retry.sent[0].1.ends_with("/featurescript"));
+    assert_eq!(run(&mut retry, &dir, PS, 6).unwrap().calls, 6);
+    assert_eq!(retry.sent.len(), 6);
+    assert!(retry.sent[0].1.ends_with("/elements"));
     let mut cached = Mock::default();
     assert_eq!(run(&mut cached, &dir, PS, 0).unwrap().calls, 0);
     assert!(cached.sent.is_empty());
@@ -1945,14 +1977,13 @@ fn featurescript_snapshot_uses_existing_microversion_privacy_and_http_guards() {
             json!({"sketches":[],"name":SECRET}),
             ErrorKind::Privacy,
         ),
-        (404, json!({}), ErrorKind::Response),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut mock = partstudio_mock(MID, "1");
         *mock.replies.get_mut(2).unwrap() = response(status, body);
         let error = run(&mut mock, &dir, PS, 50).err().unwrap();
         assert_eq!(error.kind, expected);
-        assert_eq!(error.calls, 3);
+        assert_eq!(error.calls, 4);
         assert!(!error.to_string().contains(SECRET));
         assert!(!dir.path().join("test.onshape-bundle").exists());
     }
@@ -2000,7 +2031,8 @@ fn fetched_face_sketch(matrix: Option<Value>) -> (dutchman_core::Model, dutchman
             placement["sketchMatrix"] = matrix;
         }
     }
-    mock.replies[2] = snapshot_with(json!({"sketchPlanes":{"sketch":placement}}));
+    mock.replies[2] =
+        snapshot_with(json!({"entityIds":["support"],"sketchPlanes":{"sketch":placement}}));
     run(&mut mock, &dir, PS, 50).unwrap();
     let mut report = dutchman_core::Report::default();
     let model = dutchman_core::read(
@@ -2511,12 +2543,12 @@ fn progress_counts_each_call_and_estimates_after_the_feature_list() {
         Some(&mut counted),
     )
     .unwrap();
-    assert_eq!(report.calls, 7);
+    assert_eq!(report.calls, 8);
     let sent: Vec<u32> = counted.0.iter().map(|(sent, _)| *sent).collect();
-    assert_eq!(sent, (1..=7).collect::<Vec<_>>());
+    assert_eq!(sent, (1..=8).collect::<Vec<_>>());
     // Features, document metadata and the snapshot come before the estimate.
-    assert!(counted.0[..3].iter().all(|(_, needed)| needed.is_none()));
-    assert!(counted.0[3..].iter().all(|(_, needed)| *needed == Some(7)));
+    assert!(counted.0[..4].iter().all(|(_, needed)| needed.is_none()));
+    assert!(counted.0[4..].iter().all(|(_, needed)| *needed == Some(8)));
 }
 
 #[derive(Default)]
@@ -2528,7 +2560,7 @@ impl FetchProgress for Titles {
     }
 }
 #[test]
-fn the_title_comes_from_the_document_without_tab_discovery() {
+fn the_title_retains_the_document_and_tab_names() {
     let dir = tempfile::tempdir().unwrap();
     let mut mock = partstudio_mock(MID, "1");
     let mut titles = Titles::default();
@@ -2543,9 +2575,12 @@ fn the_title_comes_from_the_document_without_tab_discovery() {
     )
     .unwrap();
     // The same seven calls as an unnamed fetch.
-    assert_eq!(report.calls, 7);
-    assert_eq!(titles.0, ["Synthetic Part Studio"]);
-    assert_eq!(report.title.as_deref(), Some("Synthetic Part Studio"));
+    assert_eq!(report.calls, 8);
+    assert_eq!(titles.0, ["Synthetic Part Studio - Synthetic tab"]);
+    assert_eq!(
+        report.title.as_deref(),
+        Some("Synthetic Part Studio - Synthetic tab")
+    );
 }
 #[test]
 fn a_resumed_fetch_names_the_design_from_the_cache() {
@@ -3210,7 +3245,7 @@ fn six_features_share_one_final_snapshot_and_consumed_ids_fetch_rollback() {
             json!({"sourceMicroversion":MID,"features":features}),
         ));
         mock.replies.push_back(snapshot_reply(&["edgeA"]));
-        if consumed {
+        for _ in 0..6 {
             mock.replies
                 .push_back(response(200, json!({"microversionId":MID,"bodies":[]})));
         }
@@ -3223,7 +3258,7 @@ fn six_features_share_one_final_snapshot_and_consumed_ids_fetch_rollback() {
         assert!(mock.replies.is_empty());
         // Only the document title is overhead; the feature reply also pins the source.
         let studio_calls = report.calls - 1;
-        assert_eq!(studio_calls, if consumed { 6 } else { 5 });
+        assert_eq!(studio_calls, 12);
         let bars: Vec<_> = mock
             .sent
             .iter()
@@ -3232,11 +3267,12 @@ fn six_features_share_one_final_snapshot_and_consumed_ids_fetch_rollback() {
             .collect();
         assert_eq!(
             bars,
-            if consumed {
-                vec!["rollbackBarIndex=3&includeGeometricData=true"]
-            } else {
-                vec![]
-            }
+            (0..6)
+                .map(|i| format!("rollbackBarIndex={i}&includeGeometricData=true"))
+                .collect::<Vec<_>>()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
         );
         let fs = mock
             .sent
@@ -3277,7 +3313,7 @@ fn old_layout_bundle_without_featurescript_remains_readable() {
 }
 
 #[test]
-fn cold_six_feature_solid_fetch_uses_at_most_six_calls() {
+fn cold_six_feature_solid_fetch_preserves_tab_discovery() {
     let dir = tempfile::tempdir().unwrap();
     let features: Vec<_> = (0..6)
         .map(|i| {
@@ -3310,13 +3346,36 @@ fn cold_six_feature_solid_fetch_uses_at_most_six_calls() {
         ]),
         ..Mock::default()
     };
-    let report = run(&mut mock, &dir, PS, 6).unwrap();
-    assert!(report.calls <= 6);
+    let report = run(&mut mock, &dir, PS, 7).unwrap();
+    assert!(report.calls <= 7);
     assert_eq!(report.calls as usize, mock.sent.len());
     assert!(mock.replies.is_empty());
     assert!(mock.sent[0].1.ends_with("/features"));
-    assert!(!mock
+    assert!(mock
         .sent
         .iter()
-        .any(|(_, path, _)| path.ends_with("/elements") || path.ends_with("/currentmicroversion")));
+        .any(|(_, path, _)| path.ends_with("/elements")));
+}
+
+#[test]
+fn featurescript_evaluation_failure_falls_back_to_rest_capture() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut mock = partstudio_mock(MID, "1");
+    mock.replies[2] = response(
+        200,
+        json!({"result":null,"notices":[{"message":"evaluation limit"}]}),
+    );
+    mock.replies.insert(3, response(404, json!({})));
+    mock.replies.insert(4, response(404, json!({})));
+    mock.replies
+        .insert(5, response(200, json!({"sketches":[]})));
+    run(&mut mock, &dir, PS, 50).unwrap();
+    let mut zip = open_bundle(&dir);
+    assert!(zip
+        .by_name(&format!("partstudios/{PS}/featurescript.json"))
+        .is_err());
+    assert_eq!(
+        zip_value(&mut zip, &format!("partstudios/{PS}/sketches.json")),
+        json!({"sketches":[]})
+    );
 }

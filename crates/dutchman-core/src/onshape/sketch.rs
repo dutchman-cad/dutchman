@@ -129,7 +129,39 @@ fn information_plane(sketch: &Value) -> Mapping<Value> {
                     .insert(key.to_owned(), json!({"x":x,"y":y,"z":z}));
             }
         }
-        return Ok(plane);
+        let origin = topology::vector(
+            plane
+                .get("origin")
+                .ok_or("the stored plane origin is missing")?,
+            1.0,
+        )?;
+        let normal = topology::vector(
+            plane
+                .get("normal")
+                .ok_or("the stored plane normal is missing")?,
+            1.0,
+        )?;
+        let x = topology::vector(
+            plane.get("x").ok_or("the stored plane x axis is missing")?,
+            1.0,
+        )?;
+        let tolerance = 64.0 * f64::EPSILON;
+        if [normal, x]
+            .into_iter()
+            .any(|v| (v.into_iter().map(|a| a * a).sum::<f64>() - 1.0).abs() > tolerance)
+            || normal
+                .into_iter()
+                .zip(x)
+                .map(|(a, b)| a * b)
+                .sum::<f64>()
+                .abs()
+                > tolerance
+        {
+            return Err("the stored sketch plane axes are not orthonormal".into());
+        }
+        return Ok(
+            json!({"origin":topology::point(origin), "normal":topology::point(normal), "x":topology::point(x)}),
+        );
     }
     let matrix = rows(sketch, "sketchMatrix")?;
     let [xx, yx, nx, ox, xy, yy, ny, oy, xz, yz, nz, oz, a, b, c, d] = matrix else {
@@ -731,4 +763,20 @@ fn constraint_row(
         _ => return Err(format!("{kind} sketch constraints are not supported yet")),
     };
     Ok(json!({"id": cid, "sketch": sketch_id, "definition": definition}))
+}
+
+#[cfg(test)]
+mod snapshot_plane_tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_planes_require_finite_orthonormal_axes() {
+        let valid = json!({"origin":[0,0,0],"normal":[0,0,1],"x":[1,0,0]});
+        assert!(information_plane(&valid).is_ok());
+        let scaled = json!({"origin":[0,0,0],"normal":[0,0,2],"x":[1,0,0]});
+        assert!(information_plane(&scaled).is_err());
+        let parallel = json!({"origin":[0,0,0],"normal":[1,0,0],"x":[1,0,0]});
+        assert!(information_plane(&parallel).is_err());
+        assert!(information_plane(&Value::Null).is_err());
+    }
 }

@@ -1169,7 +1169,7 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         } else {
             let response = self.session.request("POST", &path, "", &body)?;
             if response.status != 200 {
-                return Err(response_error());
+                return Err(snapshot_error());
             }
             response.body
         };
@@ -1178,7 +1178,8 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         self.session.credentials.check_json(&reply)?;
         privacy(&reply)?;
         check_microversion(&reply, &self.microversion)?;
-        let snapshot = decode_fs_value(reply.get("result").ok_or_else(response_error)?, 0)?;
+        let snapshot = decode_fs_value(reply.get("result").ok_or_else(snapshot_error)?, 0)
+            .map_err(|_| snapshot_error())?;
         privacy(&snapshot)?;
         self.session.credentials.check_json(&snapshot)?;
         if snapshot.get("schemaVersion").and_then(Value::as_f64) != Some(1.0)
@@ -1187,7 +1188,7 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
                 .and_then(Value::as_array)
                 .is_none()
         {
-            return Err(response_error());
+            return Err(snapshot_error());
         }
         self.cache_response(&cache, &bytes)?;
         self.add(format!("{prefix}/featurescript.json"), bytes)?;
@@ -1472,13 +1473,9 @@ fn capture<C: HttpClient>(
         "{API}/partstudios/d/{}/{content_kind}/{content_id}/e/{}/features",
         source.document, source.element
     );
-    let root_is_studio = fetcher.get(&root_path, FEATURES_QUERY, true)?.is_some();
+    fetcher.get(&root_path, FEATURES_QUERY, true)?;
     let name = document_name(&mut fetcher, source)?;
-    let mut tabs = if root_is_studio {
-        vec![json!({"id":source.element,"elementType":"PARTSTUDIO","name":""})]
-    } else {
-        fetch_tabs(&mut fetcher, source, content_kind, content_id)?
-    };
+    let mut tabs = fetch_tabs(&mut fetcher, source, content_kind, content_id)?;
     let mut queue = VecDeque::from([source.element.clone()]);
     let mut title = None;
     let mut assembly_step_note = None;
@@ -1550,22 +1547,53 @@ fn capture<C: HttpClient>(
                     ));
                 }
                 derived::capture_references(&mut fetcher, list, scope, ancestry)?;
-                let snapshot = fetcher.featurescript(&base, &prefix, list)?;
-                paths.insert("featurescript", format!("{prefix}/featurescript.json"));
-                let final_ids: BTreeSet<String> = snapshot
-                    .get("entityIds")
-                    .and_then(Value::as_array)
-                    .ok_or_else(response_error)?
-                    .iter()
-                    .map(|id| id.as_str().map(str::to_owned).ok_or_else(response_error))
-                    .collect::<Result<_>>()?;
+                match fetcher.featurescript(&base, &prefix, list) {
+                    Ok(_) => {
+                        paths.insert("featurescript", format!("{prefix}/featurescript.json"));
+                    }
+                    Err(error)
+                        if matches!(error.kind, ErrorKind::Unsupported | ErrorKind::Limit) =>
+                    {
+                        // A failed optional evaluation must not prevent a REST capture.
+                        let config = format!("{prefix}/configuration.json");
+                        if fetcher.raw(&format!("{API}/elements/d/{}/{content_kind}/{content_id}/e/{eid}/configuration", source.document), "", config.clone(), true)?.is_some() {
+                            paths.insert("configuration", config);
+                        }
+                        let variables = format!("{prefix}/variables.json");
+                        if fetcher
+                            .raw(
+                                &format!(
+                                    "{API}/variables/d/{}/{}/{}/e/{eid}/variables",
+                                    source.document, source.kind, source.version
+                                ),
+                                "includeValuesAndReferencedVariables=true",
+                                variables.clone(),
+                                true,
+                            )?
+                            .is_some()
+                        {
+                            paths.insert("variables", variables);
+                        }
+                        let sketches = format!("{prefix}/sketches.json");
+                        fetcher.raw(&format!("{base}/sketches"), "", sketches.clone(), false)?;
+                        paths.insert("sketches", sketches);
+                    }
+                    Err(error) => return Err(error),
+                }
                 let mut wanted = BTreeSet::new();
                 for (i, feature) in list.iter().enumerate() {
                     if feature.get("suppressed").and_then(Value::as_bool) != Some(true)
-                        && missing_selection(feature, &final_ids, 0)?
+                        && needs_topology(feature, 0)?
                     {
                         wanted.insert(i);
                     }
+                }
+                for i in part_creators(list) {
+                    wanted.insert(i);
+                    wanted.insert(i.saturating_add(1));
+                }
+                if ancestry.len() > 1 {
+                    wanted.insert(list.len());
                 }
                 fetcher
                     .session
@@ -1583,7 +1611,11 @@ fn capture<C: HttpClient>(
                     remaining = remaining.saturating_add(fetcher.step_calls_missing(source, &eid)?);
                 }
                 remaining = remaining.saturating_add(u32::from(source.kind == "w"));
-                fetcher.session.needed = Some(fetcher.session.calls.saturating_add(remaining));
+                if ancestry.len() == 1 && elements.is_empty() && queue.is_empty() {
+                    fetcher.session.needed = Some(fetcher.session.calls.saturating_add(remaining));
+                } else {
+                    fetcher.session.needed = None;
+                }
                 let mut indices = Vec::new();
                 for i in wanted {
                     let file = format!("{prefix}/bodydetails/{i}.json");
@@ -1802,32 +1834,43 @@ fn sketch_only(features: &[Value]) -> bool {
         })
 }
 
+fn snapshot_error() -> Error {
+    Error::new(ErrorKind::Unsupported, "Onshape could not evaluate the sketch snapshot; retry the fetch to use REST sketch information.")
+}
+
 /// FeatureScript REST values carry typed maps as key/value entries.
 fn decode_fs_value(value: &Value, depth: usize) -> Result<Value> {
     if depth > 100 {
         return Err(response_error());
     }
     let kind = value
-        .get("typeName")
+        .get("btType")
+        .or_else(|| value.get("typeName"))
         .and_then(Value::as_str)
         .ok_or_else(response_error)?;
-    if kind == "undefined" {
+    let value = value.get("message").unwrap_or(value);
+    if matches!(kind, "undefined" | "BTFSValueUndefined") {
         return Ok(Value::Null);
     }
     let inner = value.get("value").ok_or_else(response_error)?;
     match kind {
-        "Map" => {
+        "Map" | "BTFSValueMap" => {
             let mut map = serde_json::Map::new();
             for entry in inner.as_array().ok_or_else(response_error)? {
                 let key = decode_fs_value(entry.get("key").ok_or_else(response_error)?, depth + 1)?;
-                map.insert(
-                    key.as_str().ok_or_else(response_error)?.to_owned(),
-                    decode_fs_value(entry.get("value").ok_or_else(response_error)?, depth + 1)?,
-                );
+                if map
+                    .insert(
+                        key.as_str().ok_or_else(response_error)?.to_owned(),
+                        decode_fs_value(entry.get("value").ok_or_else(response_error)?, depth + 1)?,
+                    )
+                    .is_some()
+                {
+                    return Err(response_error());
+                }
             }
             Ok(Value::Object(map))
         }
-        "Array" => inner
+        "Array" | "BTFSValueArray" => inner
             .as_array()
             .ok_or_else(response_error)?
             .iter()
@@ -1839,38 +1882,56 @@ fn decode_fs_value(value: &Value, depth: usize) -> Result<Value> {
     }
 }
 
-/// Unknown query forms keep their rollback snapshot; only proven final IDs skip it.
-fn missing_selection(value: &Value, final_ids: &BTreeSet<String>, depth: usize) -> Result<bool> {
+fn part_creators(features: &[Value]) -> Vec<usize> {
+    features
+        .iter()
+        .enumerate()
+        .filter(|(_, feature)| {
+            feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+                && matches!(
+                    feature.get("featureType").and_then(Value::as_str),
+                    Some("extrude" | "revolve" | "derived" | "importDerived")
+                )
+                && (matches!(
+                    feature.get("featureType").and_then(Value::as_str),
+                    Some("derived" | "importDerived")
+                ) || feature
+                    .get("parameters")
+                    .and_then(Value::as_array)
+                    .is_some_and(|parameters| {
+                        parameters.iter().any(|p| {
+                            p.get("parameterId").and_then(Value::as_str) == Some("operationType")
+                                && p.get("value").and_then(Value::as_str) == Some("NEW")
+                        })
+                    }))
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn needs_topology(value: &Value, depth: usize) -> Result<bool> {
     if depth > 100 {
         return Err(response_error());
     }
     match value {
         Value::Object(map) => {
-            if let Some(ids) = map.get("deterministicIds") {
-                let ids = ids.as_array().ok_or_else(response_error)?;
-                for id in ids {
-                    if !final_ids.contains(id.as_str().ok_or_else(response_error)?) {
-                        return Ok(true);
-                    }
-                }
-                return Ok(false);
-            }
-            let kind = map
+            let query = map
                 .get("btType")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            if kind.contains("Query") && !kind.contains("Parameter") && !kind.contains("Sketch") {
+            if query.contains("Query") && !query.contains("Parameter") && !query.contains("Sketch")
+            {
                 return Ok(true);
             }
             for child in map.values() {
-                if missing_selection(child, final_ids, depth + 1)? {
+                if needs_topology(child, depth + 1)? {
                     return Ok(true);
                 }
             }
         }
-        Value::Array(values) => {
-            for child in values {
-                if missing_selection(child, final_ids, depth + 1)? {
+        Value::Array(list) => {
+            for child in list {
+                if needs_topology(child, depth + 1)? {
                     return Ok(true);
                 }
             }
@@ -2128,5 +2189,31 @@ mod optional_step_tests {
         assert!(!fetcher.files.contains_key("assembly.step"));
         fetcher.add("manifest.json".into(), b"{}".to_vec()).unwrap();
         assert_eq!(fetcher.total, MAX_TOTAL - 30);
+    }
+}
+
+#[cfg(test)]
+mod snapshot_review_tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_decoder_accepts_btfs_message_wrappers_and_empty_arrays() {
+        let value = json!({"btType":"BTFSValueMap","message":{"value":[
+            {"key":{"btType":"BTFSValueString","message":{"value":"entityIds"}},
+             "value":{"btType":"BTFSValueArray","message":{"value":[]}}}
+        ]}});
+        assert_eq!(decode_fs_value(&value, 0).unwrap(), json!({"entityIds":[]}));
+    }
+
+    #[test]
+    fn snapshot_decoder_rejects_repeated_keys_at_fetch_time() {
+        let entry = json!({"key":{"typeName":"String","value":"same"},"value":{"typeName":"Number","value":1}});
+        let value = json!({"typeName":"Map","value":[entry.clone(),entry]});
+        assert!(decode_fs_value(&value, 0).is_err());
+    }
+
+    #[test]
+    fn surviving_selection_still_requires_its_rollback_state() {
+        assert!(needs_topology(&json!({"queries":[{"btType":"BTMIndividualQuery-138","deterministicIds":["surviving-body"]}]}), 0).unwrap());
     }
 }
