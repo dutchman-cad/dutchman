@@ -5,6 +5,44 @@ and KiCad 9 and 10 boards (`.kicad_pcb`, file version 20241229 or later). Open o
 boards in KiCad 9 or 10 and save before converting. It also reads tscircuit boards (see
 [tscircuit boards](#tscircuit-boards)).
 
+## Infrastructure status and scope
+
+This is the current contract for issue #1005. Its original proposal predates the
+implementation: Electronics is now bundled, rather than a download that everyone must
+opt into. It remains a separate executable, released independently and called only when
+needed; it is not linked into the mechanical decoders.
+
+The implementation lives in these places:
+
+| Responsibility | Implementation |
+|---|---|
+| Companion executable discovery and direct `dutchman electronics ...` dispatch | `dutchman-launcher` (`find_tool`, `module_candidates`, `exec`) |
+| Electronics selection, cached info, detection, bounded subprocess reads and option negotiation | `dutchman-core/src/module.rs` |
+| STEP models, placements, overlays and package limits | `dutchman-core/src/package.rs`, then the existing SolidCraft writer |
+| Conversion and format listings | `dutchman` and `dutchman-core` format/tool-library paths |
+| Per-user module updates | `dutchman-gui/src/module_update.rs` and `updates/sources/electronics.rs` |
+| Bundled release pin | `packaging/electronics.lock` and `scripts/fetch-electronics.sh` |
+
+This is an Electronics client, not a general plug-in registry. Dutchman does not run
+`info` on every `dutchman-*` program: companion tools such as Print are not modules.
+Adding another module still requires explicit discovery, routing and listing work.
+The launcher has no shared `run_capture` contract; the bounded module runner is currently
+private to the core. Generalising it remains a separate step, with cross-platform timeout,
+output-cap, stdin and exit-status tests before migrating callers.
+
+The small compatibility step here checks explicit `info` schema and name fields before
+caching a reply. `schema` must be `dutchman.module-info/1` and `name` must be
+`electronics`. A different value (including a non-string) gives an actionable error;
+unknown additional fields are ignored. Older replies omitting either field remain
+accepted. New module authors should always send both. Interface compatibility remains
+a separate check at read time (`interface: 1`); schema and interface are not release versions.
+
+The placed-parts contract below supersedes the proposed neutral Board writer: the module
+supplies STEP geometry, and Dutchman uses its existing assembly writer. Editable board
+history is not promised by this contract. Sync currently tracks the selected source and
+any advertised source inputs; automatic re-conversion on a module version change still
+needs a module identity/version in the link record and a defined upgrade policy.
+
 ## How Dutchman finds and runs a module
 
 A module is a separate program named `dutchman-<name>` (the electronics module is
