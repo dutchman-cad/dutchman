@@ -655,11 +655,18 @@ impl SolidCraftVersion {
             Verification::Off => &Verification::Auto,
             other => other,
         };
-        // An installed CLI that never answered (after the retry, with nothing cached): write for the
-        // support window's oldest release, which every supported SolidCraft opens.
-        if solidcraft_version(detection).is_none() && find_cli(detection).is_ok() {
-            return Self(WINDOW_OLDEST);
+        let chosen = Self::found_or_default(detection);
+        // An installed CLI that never answered, even after the retry, with nothing cached: write for
+        // the support window's oldest release, which every supported SolidCraft opens.
+        if version_timed_out(detection) {
+            Self(WINDOW_OLDEST)
+        } else {
+            chosen
         }
+    }
+
+    /// The found CLI's supported release capped at the default, else the default.
+    fn found_or_default(detection: &Verification) -> Self {
         solidcraft_version(detection)
             .and_then(|line| parse_version(&line))
             .filter(|version| *version >= OLDEST_SOLIDCRAFT)
@@ -989,6 +996,13 @@ pub fn solidcraft_version(verification: &Verification) -> Option<String> {
 
 /// Return a previously discovered CLI version without starting the CLI.
 /// Consults both the process cache and the executable's matching disk cache entry.
+/// Whether the CLI this verification finds last failed to report its version in time, even after
+/// the retry. Starts nothing.
+#[cfg(not(target_family = "wasm"))]
+pub fn version_timed_out(verification: &Verification) -> bool {
+    find_cli(verification).is_ok_and(|cli| version_cache::timed_out(&cli))
+}
+
 #[cfg(not(target_family = "wasm"))]
 pub fn cached_solidcraft_version(verification: &Verification) -> Option<String> {
     version_cache::version(&find_cli(verification).ok()?, false)
@@ -4374,14 +4388,16 @@ mod cli_tests {
 
     #[cfg(unix)]
     #[test]
-    fn unreadable_installed_cli_uses_the_support_window_floor() {
+    fn a_cli_that_answers_without_a_version_keeps_the_default() {
         let _turn = crate::testing::scripts();
         let dir = tempfile::tempdir().unwrap();
         let cli = fake_cli(dir.path(), "exit 0");
+        let verification = Verification::With(cli);
         assert_eq!(
-            SolidCraftVersion::detected(&Verification::With(cli)),
-            SolidCraftVersion(WINDOW_OLDEST)
+            SolidCraftVersion::detected(&verification),
+            SolidCraftVersion::default()
         );
+        assert!(!version_timed_out(&verification));
     }
 
     #[cfg(unix)]
@@ -4392,10 +4408,20 @@ mod cli_tests {
         let cli = fake_cli(dir.path(), "exec sleep 30");
         let verification = Verification::With(cli);
         assert!(cached_solidcraft_version(&verification).is_none());
-        assert_eq!(
-            SolidCraftVersion::detected(&verification),
-            SolidCraftVersion(WINDOW_OLDEST)
-        );
+        version_cache::TEST_WAITS.with(|waits| {
+            waits.set(Some((
+                std::time::Duration::from_millis(30),
+                std::time::Duration::from_millis(80),
+            )))
+        });
+        let started = std::time::Instant::now();
+        let detected = SolidCraftVersion::detected(&verification);
+        version_cache::TEST_WAITS.with(|waits| waits.set(None));
+        assert_eq!(detected, SolidCraftVersion(WINDOW_OLDEST));
+        assert_ne!(detected, SolidCraftVersion::default());
+        assert!(version_timed_out(&verification));
+        // One probe and one retry, not a second round for the fallback check.
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
     }
 
     #[cfg(unix)]
@@ -4969,6 +4995,11 @@ mod version_tests {
 fn version_of(_: &Path) -> Result<Option<String>, String> {
     Ok(None)
 }
+#[cfg(target_family = "wasm")]
+pub fn version_timed_out(_: &Verification) -> bool {
+    false
+}
+
 #[cfg(target_family = "wasm")]
 pub fn solidcraft_version(_: &Verification) -> Option<String> {
     None

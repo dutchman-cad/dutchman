@@ -1,6 +1,6 @@
 //! Best-effort CLI version caching. No design data is stored here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -11,6 +11,15 @@ use super::parse_version;
 
 type Answer = Result<Option<String>, String>;
 static VERSIONS: OnceLock<Mutex<HashMap<PathBuf, Answer>>> = OnceLock::new();
+/// CLIs whose latest live probe ran out of time, even after its retry.
+static TIMED_OUT: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+#[cfg(test)]
+thread_local! {
+    /// Tests on this thread probe with these (first, retry) waits instead of the real ones.
+    pub(crate) static TEST_WAITS: std::cell::Cell<Option<(std::time::Duration, std::time::Duration)>> =
+        const { std::cell::Cell::new(None) };
+}
 const MAX_BYTES: u64 = 64 * 1024;
 const MAX_ENTRIES: usize = 32;
 
@@ -19,6 +28,10 @@ pub(super) fn version(cli: &Path, live: bool) -> Answer {
 }
 
 fn version_at(cli: &Path, live: bool, cache: Option<PathBuf>) -> Answer {
+    #[cfg(test)]
+    if let Some((first, retry)) = TEST_WAITS.with(std::cell::Cell::get) {
+        return version_at_with_waits(cli, live, cache, first, retry);
+    }
     version_at_with_waits(
         cli,
         live,
@@ -26,6 +39,16 @@ fn version_at(cli: &Path, live: bool, cache: Option<PathBuf>) -> Answer {
         super::VERSION_TIMEOUT,
         std::time::Duration::from_secs(15),
     )
+}
+
+/// Whether this CLI's latest live version probe ran out of time, even after its retry.
+pub(super) fn timed_out(cli: &Path) -> bool {
+    let cli = resolve(cli);
+    TIMED_OUT.get().is_some_and(|set| {
+        set.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&cli)
+    })
 }
 
 fn version_at_with_waits(
@@ -64,6 +87,17 @@ fn version_at_with_waits(
         }
     }
     let answer = probed.map(|answer| answer.map(|(line, _)| line));
+    {
+        let mut slow = TIMED_OUT
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if timed_out {
+            slow.insert(cli.clone());
+        } else {
+            slow.remove(&cli);
+        }
+    }
     if !timed_out {
         versions.insert(cli, answer.clone());
     }

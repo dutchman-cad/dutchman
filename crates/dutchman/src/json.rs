@@ -1554,7 +1554,7 @@ pub(crate) fn solidcraft_info(options: &crate::ConvertOptions) -> Option<Value> 
         });
     let unreadable = options.solidcraft_version.is_none()
         && found.is_none()
-        && dutchman_solidcraft::find_cli(&detection).is_ok();
+        && dutchman_solidcraft::version_timed_out(&detection);
     let selected = if unreadable {
         let [major, minor, patch] = dutchman_solidcraft::WINDOW_OLDEST;
         format!("{major}.{minor}.{patch}").parse().ok()
@@ -1902,11 +1902,14 @@ mod tests {
     #[test]
     fn unreadable_cli_report_explains_the_safe_target() {
         let report = json!({"solidcraft": {
-            "target": "0.44", "found": null, "target_reason": "cli_unreadable"
+            "target": "0.46", "found": null, "target_reason": "cli_unreadable"
         }});
         let [major, minor, patch] = dutchman_solidcraft::WINDOW_OLDEST;
         let expected = format!("Couldn't read your SolidCraft version; wrote for {major}.{minor}.{patch} so it opens in any supported SolidCraft; some history may be kept as shapes. Re-run to get the full result.");
-        assert_eq!(solidcraft_notice(&report).as_deref(), Some(expected.as_str()));
+        assert_eq!(
+            solidcraft_notice(&report).as_deref(),
+            Some(expected.as_str())
+        );
     }
 
     #[test]
