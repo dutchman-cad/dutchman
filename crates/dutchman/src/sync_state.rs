@@ -199,10 +199,31 @@ pub fn write_to(path: &Path, state: &State) -> Result<(), String> {
     std::io::Write::write_all(&mut temp, &json)
         .and_then(|()| temp.as_file().sync_all())
         .map_err(|e| format!("cannot write the state: {e}"))?;
-    temp.persist(path)
-        .map_err(|e| format!("cannot replace {}: {}", path.display(), e.error))?;
-    Ok(())
+    // Replacing can fail for a moment on Windows while another program holds the old file
+    // (a virus scanner, the indexer, a reader); try again briefly before giving up.
+    let mut temp = temp;
+    let mut attempt = 0;
+    loop {
+        match temp.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(error) if attempt < REPLACE_RETRIES => {
+                attempt += 1;
+                temp = error.file;
+                std::thread::sleep(std::time::Duration::from_millis(25 * attempt));
+            }
+            Err(error) => {
+                return Err(format!(
+                    "cannot replace {}: {}",
+                    path.display(),
+                    error.error
+                ));
+            }
+        }
+    }
 }
+
+/// How often a failed replace of the state file is tried again (about 1.4 s in all).
+const REPLACE_RETRIES: u64 = 10;
 
 /// Reads the shared state file.
 pub fn read() -> State {
@@ -315,6 +336,18 @@ pub fn load(path: &Path) -> State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_state_file_held_open_by_a_reader_is_still_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sync.json");
+        write_to(&file, &State::default()).unwrap();
+        // Another program (or the app) reading the state while Sync saves a change.
+        let reader = std::fs::File::open(&file).unwrap();
+        update_at(&file, |state| state.paused = true).unwrap();
+        drop(reader);
+        assert!(read_from(&file).paused);
+    }
 
     #[test]
     fn round_trips_every_field() {
