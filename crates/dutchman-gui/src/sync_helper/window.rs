@@ -411,10 +411,11 @@ impl eframe::App for Window {
                 match login::set(login_on) {
                     Ok(()) => {
                         self.state.start_at_login = login_on;
-                        let _ = sync_state::update_at(&self.state_file, |state| {
+                        self.error = sync_state::update_at(&self.state_file, |state| {
                             state.start_at_login = login_on
-                        });
-                        self.error = None;
+                        })
+                        .err()
+                        .map(|why| format!("Sync could not save this setting: {why}"));
                     }
                     Err(why) => self.error = Some(why),
                 }
@@ -436,11 +437,14 @@ impl eframe::App for Window {
                     if let Some(folder) = self.state.folders.get_mut(index) {
                         folder.enabled = enabled;
                         let output = folder.output.clone();
-                        let _ = sync_state::update(|state| {
+                        if let Err(why) = sync_state::update(|state| {
                             if let Some(folder) = state.folder_mut(&output) {
                                 folder.enabled = enabled;
                             }
-                        });
+                        }) {
+                            self.error =
+                                Some(format!("Sync could not save this folder's switch: {why}"));
+                        }
                     }
                 }
             }

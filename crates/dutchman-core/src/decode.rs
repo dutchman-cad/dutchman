@@ -337,6 +337,7 @@ pub(crate) fn onshape_step(
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
     })
 }
 
@@ -462,6 +463,9 @@ fn decode_unguarded(
 ) -> Result<Model, Error> {
     if let Some(planning) = planning {
         planning.check_time()?;
+    }
+    if format == Format::OpenScad {
+        return crate::openscad::read(path, bytes, report);
     }
     #[cfg(feature = "onshape")]
     if !drawings && format == Format::OnshapeBundle {
@@ -644,6 +648,7 @@ fn decode_unguarded(
             .flatten(),
         configuration_geometry,
         merge_bodies: false,
+        openscad: None,
     };
     if let Some(sink) = progress.and_then(|p| p.members.as_ref()) {
         sink.model(&model);
@@ -916,6 +921,7 @@ pub fn repro_members(
                         source_step: None,
                         configuration_geometry: Default::default(),
                         merge_bodies: false,
+                        openscad: None,
                     })
                 }
                 Some(Err(error)) => Err(Error::Decode(error.to_string())),
