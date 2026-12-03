@@ -11872,7 +11872,8 @@ fn analytic_terminal_band(kind: &str) -> Model {
             carrier["radius"] = json!(10.0);
             [(6.0, 8.0), (2.0, 96.0_f64.sqrt())]
         }
-        "torus" => {
+        torus => {
+            assert_eq!(torus, "torus", "unexpected surface kind");
             carrier["center"] = json!({"x":5.0,"y":5.0,"z":0.0});
             carrier["major_radius"] = json!(6.0);
             carrier["minor_radius"] = json!(2.0);
@@ -11881,7 +11882,6 @@ fn analytic_terminal_band(kind: &str) -> Model {
                 (2.0 * 0.2_f64.sin(), 6.0 + 2.0 * 0.2_f64.cos()),
             ]
         }
-        other => panic!("unexpected surface kind {other}"),
     };
     g["surfaces"]
         .as_array_mut()
