@@ -199,24 +199,24 @@ pub fn write_to(path: &Path, state: &State) -> Result<(), String> {
     std::io::Write::write_all(&mut temp, &json)
         .and_then(|()| temp.as_file().sync_all())
         .map_err(|e| format!("cannot write the state: {e}"))?;
-    // Replacing can fail for a moment on Windows while another program holds the old file
-    // (a virus scanner, the indexer, a reader); try again briefly before giving up.
-    let mut temp = temp;
+    // `std::fs::rename` replaces the file even while a reader holds it open (POSIX semantics on
+    // current Windows), unlike a plain move. It can still fail for a moment while another
+    // program holds the old file (a virus scanner, the indexer); try again briefly.
+    let temp = temp.into_temp_path();
     let mut attempt = 0;
     loop {
-        match temp.persist(path) {
-            Ok(_) => return Ok(()),
-            Err(error) if attempt < REPLACE_RETRIES => {
+        match std::fs::rename(&temp, path) {
+            Ok(()) => {
+                // Already moved into place: nothing left to delete.
+                let _kept = temp.keep();
+                return Ok(());
+            }
+            Err(_) if attempt < REPLACE_RETRIES => {
                 attempt += 1;
-                temp = error.file;
                 std::thread::sleep(std::time::Duration::from_millis(25 * attempt));
             }
             Err(error) => {
-                return Err(format!(
-                    "cannot replace {}: {}",
-                    path.display(),
-                    error.error
-                ));
+                return Err(format!("cannot replace {}: {error}", path.display()));
             }
         }
     }
