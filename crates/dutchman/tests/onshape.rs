@@ -427,7 +427,11 @@ fn version_partstudio_uses_version_paths_and_writes_complete_bundle_verbatim() {
         topology[0].2,
         "rollbackBarIndex=2&includeGeometricData=true"
     );
-    let post = mock.sent.iter().position(|(_, p, _)| p.ends_with("/export/step")).unwrap();
+    let post = mock
+        .sent
+        .iter()
+        .position(|(_, p, _)| p.ends_with("/export/step"))
+        .unwrap();
     let params: Value = serde_json::from_slice(&mock.bodies[post]).unwrap();
     assert_eq!(params["storeInDocument"], false);
     assert_eq!(params["notifyUser"], false);
@@ -3183,10 +3187,13 @@ fn optional_assembly_step_refuses_mismatched_keys_without_calls() {
 }
 
 fn snapshot_reply(ids: &[&str]) -> Response {
-    response(200, json!({"result":{"typeName":"Map","value":[
-        {"key":{"typeName":"String","value":"schemaVersion"},"value":{"typeName":"Number","value":1}},
-        {"key":{"typeName":"String","value":"entityIds"},"value":{"typeName":"Array","value":ids.iter().map(|id| json!({"typeName":"String","value":id})).collect::<Vec<_>>()}}
-    ]}}))
+    response(
+        200,
+        json!({"result":{"typeName":"Map","value":[
+            {"key":{"typeName":"String","value":"schemaVersion"},"value":{"typeName":"Number","value":1}},
+            {"key":{"typeName":"String","value":"entityIds"},"value":{"typeName":"Array","value":ids.iter().map(|id| json!({"typeName":"String","value":id})).collect::<Vec<_>>()}}
+        ]}}),
+    )
 }
 
 #[test]
@@ -3200,10 +3207,14 @@ fn six_features_share_one_final_snapshot_and_consumed_ids_fetch_rollback() {
                 "btType":"BTMIndividualQuery-138", "deterministicIds":[if consumed && i == 3 {"consumed"} else {"edgeA"}]
             }]}]
         })).collect();
-        mock.replies.push_back(response(200, json!({"sourceMicroversion":MID,"features":features})));
+        mock.replies.push_back(response(
+            200,
+            json!({"sourceMicroversion":MID,"features":features}),
+        ));
         mock.replies.push_back(snapshot_reply(&["edgeA"]));
         if consumed {
-            mock.replies.push_back(response(200, json!({"microversionId":MID,"bodies":[]})));
+            mock.replies
+                .push_back(response(200, json!({"microversionId":MID,"bodies":[]})));
         }
         mock.replies.extend([
             response(200, json!({"id":"export-job","requestState":"ACTIVE","documentId":DID,"requestElementId":PS})),
@@ -3214,15 +3225,35 @@ fn six_features_share_one_final_snapshot_and_consumed_ids_fetch_rollback() {
         assert!(mock.replies.is_empty());
         // Resolution, document title and tab discovery are document overhead.
         let studio_calls = report.calls - 3;
-        assert_eq!(studio_calls, if consumed {6} else {5});
-        let bars: Vec<_> = mock.sent.iter().filter(|(_, p, _)| p.ends_with("/bodydetails")).map(|(_, _, q)| q.as_str()).collect();
-        assert_eq!(bars, if consumed {vec!["rollbackBarIndex=3&includeGeometricData=true"]} else {vec![]});
-        let fs = mock.sent.iter().position(|(_, p, _)| p.ends_with("/featurescript")).unwrap();
+        assert_eq!(studio_calls, if consumed { 6 } else { 5 });
+        let bars: Vec<_> = mock
+            .sent
+            .iter()
+            .filter(|(_, p, _)| p.ends_with("/bodydetails"))
+            .map(|(_, _, q)| q.as_str())
+            .collect();
+        assert_eq!(
+            bars,
+            if consumed {
+                vec!["rollbackBarIndex=3&includeGeometricData=true"]
+            } else {
+                vec![]
+            }
+        );
+        let fs = mock
+            .sent
+            .iter()
+            .position(|(_, p, _)| p.ends_with("/featurescript"))
+            .unwrap();
         assert_eq!(mock.sent[fs].0, "POST");
         let body: Value = serde_json::from_slice(&mock.bodies[fs]).unwrap();
         assert!(body["script"].as_str().unwrap().contains("qCreatedBy"));
         assert!(!body["script"].as_str().unwrap().contains("__FEATURE_IDS__"));
         let mut zip = open_bundle(&dir);
-        assert_eq!(zip_value(&mut zip, &format!("partstudios/{PS}/featurescript.json"))["result"]["typeName"], "Map");
+        assert_eq!(
+            zip_value(&mut zip, &format!("partstudios/{PS}/featurescript.json"))["result"]
+                ["typeName"],
+            "Map"
+        );
     }
 }

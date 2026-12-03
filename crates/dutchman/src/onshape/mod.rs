@@ -1149,9 +1149,16 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
     }
     /// Cache by source as well as endpoint so a source revision never reuses an old result.
     fn featurescript(&mut self, base: &str, prefix: &str, features: &[Value]) -> Result<Value> {
-        let ids: Vec<_> = features.iter().filter_map(|f| f.get("featureId").and_then(Value::as_str)).collect();
-        let script = include_str!("snapshot.fs").replace("__FEATURE_IDS__", &serde_json::to_string(&ids).map_err(|_| response_error())?);
-        let body = serde_json::to_vec(&serde_json::json!({"script": script})).map_err(|_| response_error())?;
+        let ids: Vec<_> = features
+            .iter()
+            .filter_map(|f| f.get("featureId").and_then(Value::as_str))
+            .collect();
+        let script = include_str!("snapshot.fs").replace(
+            "__FEATURE_IDS__",
+            &serde_json::to_string(&ids).map_err(|_| response_error())?,
+        );
+        let body = serde_json::to_vec(&serde_json::json!({"script": script}))
+            .map_err(|_| response_error())?;
         let path = format!("{base}/featurescript");
         let cache = self.cache_file(&path, &hash(&body));
         let bytes = if cache.exists() {
@@ -1173,7 +1180,10 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         privacy(&snapshot)?;
         self.session.credentials.check_json(&snapshot)?;
         if snapshot.get("schemaVersion").and_then(Value::as_f64) != Some(1.0)
-            || snapshot.get("entityIds").and_then(Value::as_array).is_none()
+            || snapshot
+                .get("entityIds")
+                .and_then(Value::as_array)
+                .is_none()
         {
             return Err(response_error());
         }
@@ -1465,7 +1475,9 @@ fn capture<C: HttpClient>(
                         wanted.insert(i);
                     }
                 }
-                fetcher.session.allow(u32::try_from(wanted.len()).unwrap_or(u32::MAX));
+                fetcher
+                    .session
+                    .allow(u32::try_from(wanted.len()).unwrap_or(u32::MAX));
                 let mut indices = Vec::new();
                 for i in wanted {
                     let file = format!("{prefix}/bodydetails/{i}.json");
@@ -1488,7 +1500,6 @@ fn capture<C: HttpClient>(
                     fetcher.export_step(source, &eid, &step)?;
                     paths.insert("step", step);
                 }
-
             }
             "ASSEMBLY" => {
                 root_is_assembly |= eid == source.element;
@@ -1690,20 +1701,30 @@ fn decode_fs_value(value: &Value, depth: usize) -> Result<Value> {
     if depth > 100 {
         return Err(response_error());
     }
-    let kind = value.get("typeName").and_then(Value::as_str).ok_or_else(response_error)?;
+    let kind = value
+        .get("typeName")
+        .and_then(Value::as_str)
+        .ok_or_else(response_error)?;
     let inner = value.get("value").ok_or_else(response_error)?;
     match kind {
         "Map" => {
             let mut map = serde_json::Map::new();
             for entry in inner.as_array().ok_or_else(response_error)? {
                 let key = decode_fs_value(entry.get("key").ok_or_else(response_error)?, depth + 1)?;
-                map.insert(key.as_str().ok_or_else(response_error)?.to_owned(),
-                    decode_fs_value(entry.get("value").ok_or_else(response_error)?, depth + 1)?);
+                map.insert(
+                    key.as_str().ok_or_else(response_error)?.to_owned(),
+                    decode_fs_value(entry.get("value").ok_or_else(response_error)?, depth + 1)?,
+                );
             }
             Ok(Value::Object(map))
         }
-        "Array" => inner.as_array().ok_or_else(response_error)?.iter()
-            .map(|v| decode_fs_value(v, depth + 1)).collect::<Result<Vec<_>>>().map(Value::Array),
+        "Array" => inner
+            .as_array()
+            .ok_or_else(response_error)?
+            .iter()
+            .map(|v| decode_fs_value(v, depth + 1))
+            .collect::<Result<Vec<_>>>()
+            .map(Value::Array),
         // Geometry and unit-bearing values stay typed in the raw bundle member.
         _ => Ok(inner.clone()),
     }
@@ -1725,7 +1746,10 @@ fn missing_selection(value: &Value, final_ids: &BTreeSet<String>, depth: usize) 
                 }
                 return Ok(false);
             }
-            let kind = map.get("btType").and_then(Value::as_str).unwrap_or_default();
+            let kind = map
+                .get("btType")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             if kind.contains("Query") && !kind.contains("Parameter") && !kind.contains("Sketch") {
                 return Ok(true);
             }
