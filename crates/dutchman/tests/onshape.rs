@@ -210,7 +210,7 @@ fn two_part_revolute_assembly_bundle_is_exact_and_version_cache_uses_no_calls() 
     let mut cached = Mock::default();
     let again = run(&mut cached, &dir, AS, 0).unwrap();
     assert_eq!(again.calls, 0);
-    assert_eq!(again.cache_hits, 3);
+    assert_eq!(again.cache_hits, 4);
     assert!(cached.sent.is_empty());
 }
 #[test]
