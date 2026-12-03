@@ -382,6 +382,8 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
+          # This checks the normal per-user modules folder, so the job's DUTCHMAN_USER_DIR is off here.
+          unset DUTCHMAN_USER_DIR
           data=$(mktemp -d)
           bash scripts/fetch-electronics.sh x86_64-unknown-linux-gnu "$data/dutchman/modules"
           cargo build --locked -p dutchman
