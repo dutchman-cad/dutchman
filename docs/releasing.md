@@ -292,7 +292,15 @@ checks), never anything that ships. A job uses them only when the run is a merge
 push to `main`, or a pull request from this repository (not a fork) whose author is not a bot
 (Dependabot stays on GitHub, because it runs new dependencies' build scripts); everything else,
 and every run while the repository variable `FLYER` is `off`, uses GitHub's runners. ARM, Windows,
-macOS, Docker and root-needing jobs stay on GitHub. Moving a release
+Docker and root-needing jobs stay on GitHub.
+
+Our self-hosted runners supplement GitHub's; they never make a run wait. At the start of each run,
+`scripts/pick-runners.sh` reads the repository's queued and running jobs: a macOS job (tests, the
+first-run check, the nightly Mac builds) uses our Mac runner only when no other job is running on
+it or waiting for it, and a `flyer` job uses `flyer` only while fewer jobs than `FLYER_SLOTS`
+(repository variable, default 3) hold or wait for it. Otherwise, and whenever the check fails, the
+job runs on GitHub's hosted runners (`macos-latest`, `ubuntu-latest`). Pull requests from forks
+always use GitHub's runners. Moving a release
 build to a self-hosted runner needs a GitHub build and a self-hosted build of the same commit
 to match bit for bit first.
 
