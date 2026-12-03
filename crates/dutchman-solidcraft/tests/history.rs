@@ -24968,7 +24968,10 @@ fn whole_sketch_sheet_extrudes_keep_open_curves() {
 fn solid_edge_hole(form: Value, extent: Value, specification: Value) -> Model {
     let model = holed_cube(5.0, |hole| {
         hole["shape"]["construction"]["value"]["kind"] = form;
-        hole["shape"]["construction"]["value"]["specification"] = specification;
+        // CADIR represents an absent specification by omitting the key.
+        if !specification.is_null() {
+            hole["shape"]["construction"]["value"]["specification"] = specification;
+        }
         hole["extent"] = extent;
     });
     let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
@@ -25030,7 +25033,11 @@ fn solid_edge_holes_keep_metric_threads_and_refuse_unresolved_entries() {
     let model = solid_edge_hole(
         json!({"kind": "simple"}),
         json!({"kind": "through_all"}),
-        json!({"kind": "threaded", "standard": "ISO", "designation": "M6", "pitch": 1.0, "modeled": false}),
+        {
+            let mut specification = cosmetic_hole_thread();
+            specification["pitch"] = json!(1.0);
+            specification
+        },
     );
     let (document, report) = convert(
         &model,
@@ -25043,23 +25050,19 @@ fn solid_edge_holes_keep_metric_threads_and_refuse_unresolved_entries() {
     assert_eq!(document["features"][3]["thread"], "M6x1");
     for (kind, reason) in [
         (
-            "partial_counterbore",
+            json!({"kind": "partial_counterbore", "dimension": {"kind": "diameter", "diameter": 8.0}}),
             "its counterbore diameter or depth is not resolved",
         ),
         (
-            "partial_countersink",
+            json!({"kind": "partial_countersink", "dimension": {"kind": "angle", "angle": 1.5}}),
             "its countersink diameter or angle is not resolved",
         ),
         (
-            "unresolved",
+            json!({"kind": "unresolved", "form": "chamfer"}),
             "its hole entry form or dimensions are not resolved",
         ),
     ] {
-        let model = solid_edge_hole(
-            json!({"kind": kind}),
-            json!({"kind": "through_all"}),
-            Value::Null,
-        );
+        let model = solid_edge_hole(kind, json!({"kind": "through_all"}), Value::Null);
         let (_, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
