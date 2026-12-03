@@ -3422,6 +3422,35 @@ fn revolve_construction_options_map_or_name_the_face_maker() {
     }
 }
 
+/// An axis candidate in the profile is not evidence that the source selected it.
+#[test]
+fn revolve_axis_requires_source_resolution_even_with_a_straight_profile_edge() {
+    for resolved in [false, true] {
+        let model = changed_ring(|construction| {
+            if !resolved {
+                construction["kind"] = json!("unresolved");
+                construction["value"]["kind"] = json!("axis");
+                construction["value"].as_object_mut().unwrap().remove("axis");
+            }
+        });
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        if resolved {
+            assert!(history_line(&report).starts_with("2 of 2 features rebuilt"));
+            assert_eq!(document["features"][1]["axis"]["type"], "line");
+        } else {
+            assert!(history_line(&report).contains("revolve axis is not resolved"));
+            assert!(!document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["type"] == "revolve"));
+        }
+    }
+}
+
 #[test]
 fn unresolved_revolve_inputs_name_the_missing_operand() {
     for missing in ["profile", "axis", "extent"] {
