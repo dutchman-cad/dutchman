@@ -366,6 +366,11 @@ fn solid_edge_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut 
 /// geometry in features cadmpeg does not resolve yet, so they point to a STEP export.
 pub(crate) fn no_geometry_message(format: Format) -> String {
     let mut message = format!("no geometry could be read from this {} file", format.name());
+    if format == Format::AlibrePart {
+        message.push_str(
+            "; no usable embedded STEP geometry was found. Export a STEP file from Alibre Design and convert that instead",
+        );
+    }
     if format == Format::CreoPart {
         message.push_str(
             "; Dutchman reads only the Creo features it can resolve to a solid. Export a STEP file from Creo and convert that instead",
@@ -594,6 +599,14 @@ fn decode_unguarded(
     report.extend_from_cadmpeg(&decode_report.losses);
     crate::cam_note::record(&ir, report);
     solid_edge_history_note(format, &ir, report);
+    if format == Format::AlibrePart {
+        report.push_coded(
+            Severity::Degraded,
+            "feature history",
+            "alibre/history.not-supported",
+            "the embedded STEP is written as geometry; Alibre feature history, sketches and parameters are not supported yet. Edit the geometry in SolidCraft or keep the original Alibre file for history edits",
+        );
+    }
     if format == Format::FreeCadDocument {
         crate::source_errors::record(&ir, report);
     }
@@ -1670,6 +1683,11 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
         DecodeFailure::Codec(err) => err.to_string(),
         other => other.to_string(),
     };
+    if format == Format::AlibrePart {
+        return Error::Decode(format!(
+            "{cause}. No usable embedded geometry could be read from this Alibre file; export a STEP file from Alibre Design and convert that instead"
+        ));
+    }
     if recovery {
         Error::Decode(format!(
             "{cause}. The file may be incomplete or not a {} file; download or copy it again, \

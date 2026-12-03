@@ -2385,3 +2385,7 @@ empty. A decoder loss scoped to that sketch supplies its known cause, when prese
 When the decoded model provides no cause, it explicitly says the cause is
 unknown. The same explanation appears in the CLI history row and the app's
 history notes. Consumers must not interpret a non-null reason as a blocked status.
+
+Alibre geometry conversion reports `alibre/history.not-supported` as a degraded
+loss: embedded STEP geometry is retained, but feature history, sketches and
+parameters are not transferred.

@@ -1492,3 +1492,8 @@ An `assembly_step_note` is a non-fatal optional export/save note.
 On desktop result cards, **Save STEP** saves the captured attachment without API
 calls and confirms replacement in the save dialog. The desktop also keeps a
 matching STEP beside fetched bundles, preserving any existing STEP file.
+
+Alibre `.AD_PRT` and `.AD_SMP` conversion keeps embedded STEP geometry and
+reports `alibre/history.not-supported` for feature history, sketches and parameters.
+If no usable geometry can be read, export STEP from Alibre Design and convert that
+file instead. See `docs/alibre.md`.

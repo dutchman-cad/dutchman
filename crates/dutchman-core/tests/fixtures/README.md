@@ -340,3 +340,7 @@ The GUI's Onshape STEP-save tests build temporary ZIP bundles in Rust
 (`crates/dutchman-gui/src/onshape.rs` and `src/app.rs`): a synthetic manifest and
 opaque synthetic STEP attachment bytes, with and without the attachment. No CAD
 file from another source is used or stored for these tests.
+
+`tests/alibre.rs` builds synthetic CFB envelopes in memory, with and without a
+STEP stream. The STEP comes from the authored `onshape-plate-fillet` fixture above;
+no Alibre design or private geometry is copied.
