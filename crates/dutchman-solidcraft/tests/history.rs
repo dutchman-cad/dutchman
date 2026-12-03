@@ -14236,7 +14236,7 @@ fn a_boolean_referencing_a_removed_tool_reports_a_history_blocker() {
 #[test]
 fn unsupported_modify_options_explain_what_stops_history() {
     let mut cases = Vec::new();
-    // Shell and draft faces exist only on the final body, which the feature has changed.
+    // Shell and draft faces given only on the final body, which the feature has changed.
     cases.push((
         json!({"kind": "shell", "value": {"bodies": cube_body(), "removed_faces": cube_faces(&["top"]), "thickness": 1.0, "outward": false}}),
         "shell requires faces from its own input topology",
@@ -14244,7 +14244,7 @@ fn unsupported_modify_options_explain_what_stops_history() {
     cases.push((
         json!({"kind": "draft", "value": {"faces": cube_faces(&["right"]), "anchor": {"kind": "neutral_plane", "plane": cube_faces(&["bottom"]),
             "pull": {"direction": {"x": 0.0, "y": 0.0, "z": 1.0}}}, "angle": 0.1, "outward": false}}),
-        "draft waits on input face geometry",
+        "a draft requires faces from its own input topology",
     ));
     cases.push((
         json!({"kind": "mirror_shape", "value": {"source": cube_body(), "plane_origin": {"x": 20.0, "y": 0.0, "z": 0.0}, "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}}),
@@ -24956,4 +24956,279 @@ fn whole_sketch_sheet_extrudes_keep_open_curves() {
         .unwrap();
     assert_eq!(surface["curves"].as_array().unwrap().len(), 1);
     assert!(surface.get("profiles").is_none());
+}
+
+/// The example 10 mm cube with a fixed-plane draft of its +X side face about the top face. The
+/// input topology states every edge of the cube and the plane of the two selected faces;
+/// `top_reversed` states the top face against a downward plane normal, which is the same side.
+fn cube_draft(change: impl FnOnce(&mut Value), top_reversed: bool) -> Model {
+    let model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let state = "test:draft:feature-input#3";
+    let face = |name: &str| format!("test:draft:face#{name}");
+    // Each cube edge as its two ends and the two faces that meet there.
+    let corner = |i: usize| -> [f64; 3] {
+        [
+            10.0 * (i & 1) as f64,
+            10.0 * ((i >> 1) & 1) as f64,
+            10.0 * ((i >> 2) & 1) as f64,
+        ]
+    };
+    let side = |axis: usize, high: bool| {
+        let names = [["-x", "+x"], ["-y", "+y"], ["-z", "+z"]];
+        face(names[axis][usize::from(high)])
+    };
+    let mut geometry = Vec::new();
+    let mut edges = Vec::new();
+    for a in 0..8usize {
+        for axis in 0..3 {
+            if a & (1 << axis) != 0 {
+                continue;
+            }
+            let b = a | (1 << axis);
+            let (p, q) = (corner(a), corner(b));
+            let others: Vec<String> = (0..3)
+                .filter(|other| *other != axis)
+                .map(|other| side(other, p[other] > 0.0))
+                .collect();
+            let id = format!("test:draft:edge#{a}-{b}");
+            let point = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+            let mut tangent = [0.0; 3];
+            tangent[axis] = 1.0;
+            geometry.push(json!({"edge": id, "start": point(p), "end": point(q),
+                "interior": point([(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0, (p[2] + q[2]) / 2.0]),
+                "tangent": point(tangent), "supports": [], "faces": others}));
+            edges.push(id);
+        }
+    }
+    let faces: Vec<String> = ["-x", "+x", "-y", "+y", "-z", "+z"]
+        .iter()
+        .map(|name| face(name))
+        .collect();
+    let plane = |normal: [f64; 3], origin: [f64; 3], u: [f64; 3]| {
+        json!({"kind": "plane", "normal": {"x": normal[0], "y": normal[1], "z": normal[2]},
+            "origin": {"x": origin[0], "y": origin[1], "z": origin[2]},
+            "u_axis": {"x": u[0], "y": u[1], "z": u[2]}})
+    };
+    let top = if top_reversed {
+        json!({"face": face("+z"), "reversed": true, "surface": plane([0.0, 0.0, -1.0], [0.0, 0.0, 10.0], [1.0, 0.0, 0.0])})
+    } else {
+        json!({"face": face("+z"), "reversed": false, "surface": plane([0.0, 0.0, 1.0], [0.0, 0.0, 10.0], [1.0, 0.0, 0.0])})
+    };
+    let face_geometry = json!([
+        {"face": face("+x"), "reversed": false, "surface": plane([1.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 1.0, 0.0])},
+        top,
+    ]);
+    wire["model"]["feature_input_topologies"] = json!([{"id": state, "input_of": "f3d:model:feature#3",
+        "edges": edges, "faces": faces, "edge_geometry": geometry, "face_geometry": face_geometry,
+        "bodies": [], "face_owners": [], "body_writers": [], "vertices": []}]);
+    let mut definition = json!({"kind": "draft", "value": {
+        "faces": {"kind": "historical", "value": {"state": state, "faces": [face("+x")], "native": "synthetic selection"}},
+        "anchor": {"kind": "neutral_plane", "plane": {"kind": "historical", "value": {"state": state, "faces": [face("+z")], "native": "synthetic plane"}}},
+        "angle": 5f64.to_radians(), "outward": false}});
+    change(&mut definition["value"]);
+    wire["model"]["features"].as_array_mut().unwrap().push(
+        json!({"id": "f3d:model:feature#3", "ordinal": 2,
+        "name": "Draft1", "suppressed": false, "dependencies": ["f3d:model:feature#2"],
+        "definition": {"kind": "operation", "value": definition}, "source_properties": {},
+        "source_content": [], "outputs": ["synthetic:cube:body#0"]}),
+    );
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn a_fixed_plane_draft_pulls_along_its_neutral_faces_outward_normal() {
+    for top_reversed in [false, true] {
+        let model = cube_draft(|_| {}, top_reversed);
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let made = document["features"][1]["body_names"][0].clone();
+        let draft = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "draft")
+            .unwrap_or_else(|| panic!("{}", history_line(&report)));
+        assert_eq!(draft["name"], "Draft1");
+        assert_eq!(draft["body"], made);
+        assert_eq!(draft["pull"], json!([0.0, 0.0, 1.0]));
+        assert_eq!(draft["neutral"]["plane"]["origin"][2], 10.0);
+        let angle: f64 = draft["angle"]
+            .as_str()
+            .unwrap()
+            .trim_end_matches(" deg")
+            .parse()
+            .unwrap();
+        assert!((angle - 5.0).abs() < 1e-9, "{angle}");
+        let faces = draft["faces"].as_array().unwrap();
+        assert_eq!(faces.len(), 1);
+        assert_eq!(faces[0][0], 10.0);
+    }
+}
+
+#[test]
+fn a_flipped_draft_pulls_against_its_neutral_face_and_writes_the_angles_size() {
+    // The source states a negative angle as a flipped draft already; the size is what remains.
+    for angle in [5.0f64, -5.0] {
+        let model = cube_draft(
+            |d| {
+                d["outward"] = json!(true);
+                d["angle"] = json!(angle.to_radians());
+            },
+            false,
+        );
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let draft = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "draft")
+            .unwrap_or_else(|| panic!("{}", history_line(&report)));
+        assert_eq!(draft["pull"], json!([-0.0, -0.0, -1.0]));
+        let written: f64 = draft["angle"]
+            .as_str()
+            .unwrap()
+            .trim_end_matches(" deg")
+            .parse()
+            .unwrap();
+        assert!((written - 5.0).abs() < 1e-9, "{written}");
+    }
+}
+
+#[test]
+fn solidcraft_drafts_the_side_face_out_or_in_below_the_top_face() {
+    let Some(cli) = solidcraft() else { return };
+    let version =
+        dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()));
+    if version < dutchman_solidcraft::SolidCraftVersion::V0_45_0 {
+        eprintln!("skipped: drafts need SolidCraft 0.45 or newer");
+        return;
+    }
+    // Turned about its top edge, the face's foot moves by 10 tan 5°: out along the top face's
+    // outward pull, in when the draft is flipped.
+    let wedge = 0.5 * 10.0 * 10.0 * 10.0 * 5f64.to_radians().tan();
+    for (flipped, expected) in [(false, 1000.0 + wedge), (true, 1000.0 - wedge)] {
+        let model = cube_draft(|d| d["outward"] = json!(flipped), false);
+        let got = volumes(
+            &cli,
+            &written_with(
+                &model,
+                &SolidCraftWriter::new().verification(Verification::Off),
+            )
+            .0,
+        );
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            (got[0] - expected).abs() < 1e-3,
+            "{flipped}: {got:?} vs {expected}"
+        );
+    }
+}
+
+/// A change to a draft definition, and the reason it is refused for.
+type DraftRefusal = (fn(&mut Value), &'static str);
+
+#[test]
+fn drafts_that_are_not_mapped_yet_are_refused_by_name() {
+    let cases: [DraftRefusal; 5] = [
+        (
+            |d: &mut Value| {
+                d["anchor"]["pull"] = json!({"direction": {"x": 0.0, "y": 0.0, "z": 1.0}})
+            },
+            "a draft with a pull direction of its own is not supported yet",
+        ),
+        (
+            |d: &mut Value| d["second_side"] = json!({"angle": 0.1}),
+            "a two-sided or symmetric draft is not supported yet",
+        ),
+        (
+            (|d: &mut Value| {
+                d["anchor"]["plane"]["value"]["faces"] =
+                    json!(["test:draft:face#+z", "test:draft:face#-z"])
+            }),
+            "a neutral plane named by more than one face is not supported yet",
+        ),
+        (
+            (|d: &mut Value| d["angle"] = json!(0.0)),
+            "a draft angle of 0 or of 90 degrees or more is not supported yet",
+        ),
+        (
+            (|d: &mut Value| {
+                d["anchor"]["plane"]["value"]["faces"] = json!(["test:draft:face#-y"])
+            }),
+            "its neutral face's side is not stated by its input topology",
+        ),
+    ];
+    for (change, reason) in cases {
+        let (document, report) = convert(
+            &cube_draft(change, false),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(!document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "draft"));
+        assert!(
+            history_line(&report).contains(reason),
+            "{reason}: {}",
+            history_line(&report)
+        );
+    }
+}
+
+#[test]
+fn a_mirror_of_a_draft_is_refused_by_name() {
+    let model = cube_draft(|_| {}, false);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"].as_array_mut().unwrap().push(
+        json!({"id": "f3d:model:feature#4", "ordinal": 3,
+        "name": "Mirror1", "suppressed": false, "dependencies": ["f3d:model:feature#3"],
+        "definition": {"kind": "operation", "value": {"kind": "pattern", "value": {
+            "seeds": [{"kind": "feature", "value": "f3d:model:feature#3"}],
+            "pattern": {"kind": "mirror", "plane_origin": {"x": 5.0, "y": 0.0, "z": 0.0},
+                "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}}}},
+        "source_properties": {}, "source_content": [], "outputs": []}),
+    );
+    let model = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "draft"));
+    assert!(
+        history_line(&report).contains("patterns and mirrors of a draft are not supported yet"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn drafts_below_the_release_window_keep_the_original_geometry_with_a_named_reason() {
+    let (_, report) = convert(
+        &cube_draft(|_| {}, false),
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_44_0)),
+    );
+    assert!(
+        history_line(&report).contains("drafts require SolidCraft 0.45 or newer"),
+        "{}",
+        history_line(&report)
+    );
 }

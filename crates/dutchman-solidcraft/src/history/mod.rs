@@ -16,6 +16,7 @@ mod crossing;
 mod datum;
 mod delete_face;
 mod dof;
+mod draft;
 mod edge_path;
 mod extrude;
 mod face_profile;
@@ -2945,8 +2946,7 @@ fn map_feature(
         Some("primitive") => primitive::placed(feature, definition, ctx).map(Mapped::Feature),
         Some("block") => primitive::block(feature, definition, ctx).map(Mapped::Feature),
         Some("shell") => shell::map(feature, definition, ctx).map(Mapped::Feature),
-        // Draft still needs the geometry of its own input faces.
-        Some("draft") => Err("draft waits on input face geometry".to_owned()),
+        Some("draft") => draft::map(feature, definition, ctx).map(Mapped::Feature),
         Some("combine") => modify::combine(feature, definition, ctx).map(Mapped::Feature),
         Some("split_body") => modify::split(feature, definition, ctx).map(Mapped::Feature),
         Some("delete_body") => modify::remove(feature, definition, ctx).map(Mapped::Feature),

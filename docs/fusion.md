@@ -386,6 +386,20 @@ an extrude that re-applies to a base body cadmpeg gives only as the design ends 
 face's outward side is not the one it had) leave the extrude unmapped with the reason. Faces that share an edge are refused. Without a
 SolidCraft CLI to replay the history, the extrude waits for one like a blend does.
 
+### Draft history
+
+A Fusion fixed-plane Draft keeps editable history when its drafted faces and its one neutral
+face are faces of the draft's own input topology, and that topology states which side of the
+neutral face is outside. SolidCraft drafts the same faces by the same angle about the neutral
+plane. The faces narrow along the pull, which is the neutral face's outward normal, or its
+reverse when the draft is flipped. cadmpeg's flag already accounts for a negative angle, so the
+angle's size is written. This was checked against Fusion's own results for flipped, unflipped,
+negative and slanted drafts. A neutral plane given as more than one face or as anything other
+than a face of the input, and an angle of 0 or of 90 degrees or more, are refused with that
+reason, and the original geometry is kept. A pattern or mirror that repeats a draft stops
+the history there for now. Drafts need SolidCraft 0.45 or newer; older
+targets keep the original geometry with a named version reason.
+
 ### Split Body history
 
 Fusion Split Body keeps editable history when its tool is a resolved datum plane or
