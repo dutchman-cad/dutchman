@@ -341,9 +341,10 @@ The GUI's Onshape STEP-save tests build temporary ZIP bundles in Rust
 opaque synthetic STEP attachment bytes, with and without the attachment. No CAD
 file from another source is used or stored for these tests.
 
-`tests/alibre.rs` builds synthetic CFB envelopes in memory, with and without a
-STEP stream. The STEP comes from the authored `onshape-plate-fillet` fixture above;
-no Alibre design or private geometry is copied.
+`tests/alibre.rs` authors a synthetic CFB envelope with only an unrelated `STEP`
+stream, without the required `SAB_DATA` ACIS body and `STEP_DATA` feature model.
+It checks refusal guidance, not geometry decoding. The decode unit tests check
+Dutchman's history-loss note directly. No Alibre design or private geometry is copied.
 
 `openscad/` holds OpenSCAD scripts written for these tests, each dedicated to the public
 domain (CC0-1.0) in its first line. None uses a library or another file; their expected volumes

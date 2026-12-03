@@ -1,15 +1,18 @@
 # Alibre Design
 
 Dutchman recognizes `.AD_PRT` parts and `.AD_SMP` sheet-metal parts, regardless of
-extension case. Native extraction is handled by cadmpeg's Alibre reader. When the
-file contains readable embedded STEP geometry, Dutchman converts its solids and
-surfaces to geometry in the output design.
+extension case. Native decoding is handled by cadmpeg's Alibre reader. The compound
+file must contain both `SAB_DATA` and `STEP_DATA` streams. Geometry comes from the
+part's ACIS binary body in `SAB_DATA` and is written as geometry in the output design.
 
-Alibre feature history, sketches and parameters are not supported yet. The report
-names this loss as `alibre/history.not-supported`. Keep the original Alibre file
-for history edits; the converted geometry can be edited in SolidCraft.
+`STEP_DATA` holds the Alibre feature model as STEP text, rather than the body
+geometry. cadmpeg attempts to read and project that model into its design layer;
+it reports a history-stream loss when the model cannot be read or projected.
+Dutchman does not yet write it as editable Alibre history, sketches or parameters.
+The report names this output loss as `alibre/history.not-supported`. Keep the
+original Alibre file for history edits; the converted geometry can be edited in
+SolidCraft.
 
-A file without usable embedded geometry is refused with guidance to export STEP
-from Alibre Design and convert that export instead. ACIS-only files are not
-promised by this first-stage route. Alibre assemblies (`.AD_ASM`) are not supported
-yet.
+If the file cannot be read or has no usable ACIS body, export STEP from Alibre
+Design and convert that export instead. Alibre assemblies (`.AD_ASM`) are not
+supported yet.

@@ -2,10 +2,9 @@
 #![cfg(feature = "alibre")]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use std::io::Read;
 use std::path::Path;
 
-use dutchman_core::{read_bytes, Format, Report, Severity};
+use dutchman_core::{read_bytes, Format, Report};
 
 // An authored CFB v3 envelope with a regular (not mini-FAT) STEP stream.
 fn envelope(step: &[u8]) -> Vec<u8> {
@@ -67,35 +66,7 @@ fn envelope(step: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn alibre_embedded_step_keeps_geometry_and_names_history_loss() {
-    // Reuse the authored, synthetic STEP from this repository's Onshape fixture.
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(include_bytes!(
-        "fixtures/onshape-plate-fillet.onshape-bundle"
-    )))
-    .unwrap();
-    let mut step = Vec::new();
-    archive
-        .by_name("partstudios/studio/export.step")
-        .unwrap()
-        .read_to_end(&mut step)
-        .unwrap();
-    let mut report = Report::default();
-    let model = read_bytes(
-        Format::AlibrePart,
-        Path::new("synthetic.AD_PRT"),
-        &envelope(&step),
-        &mut report,
-    )
-    .unwrap();
-    assert!(!model.ir.geometry.bodies.is_empty());
-    assert!(report.losses().iter().any(|loss| {
-        loss.code.as_deref() == Some("alibre/history.not-supported")
-            && loss.severity == Severity::Degraded
-    }));
-}
-
-#[test]
-fn alibre_without_embedded_geometry_explains_next_step() {
+fn alibre_without_required_streams_explains_next_step() {
     let error = read_bytes(
         Format::AlibrePart,
         Path::new("synthetic.AD_PRT"),
@@ -103,5 +74,8 @@ fn alibre_without_embedded_geometry_explains_next_step() {
         &mut Report::default(),
     )
     .unwrap_err();
-    assert!(error.to_string().contains("export a STEP file"), "{error}");
+    let message = error.to_string();
+    assert!(message.contains("SAB_DATA and STEP_DATA"), "{error}");
+    assert!(message.contains("ACIS body"), "{error}");
+    assert!(message.contains("export a STEP file"), "{error}");
 }
