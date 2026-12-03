@@ -721,3 +721,11 @@ face or changing the recorded distance.
 SolidCraft 0.53.0 saves design format 76 and drawing format 13. Dutchman keeps
 writing format 23 for every target, with all existing writer checks. Linked
 subassemblies and the new surface and sheet-metal tools do not change this output.
+
+SolidCraft 0.54 (tested with the 0.54.1 patch) saves design format 77 and drawing
+format 14. Dutchman still writes design format 23; drawings are created through
+SolidCraft's drawing commands, so SolidCraft writes its own drawing format.
+0.54.1 fixes 0.54.0's failure to reopen Custom threads from 0.53. The new
+Certify Geometry setting defaults off, including for older designs; STEP export
+and explicit validation prove unchecked faces on demand. The default Dutchman
+target remains 0.52 pending performance measurements on representative designs.
