@@ -592,31 +592,36 @@ pub(crate) fn resolve(
                 continue;
             }
         };
-        let path = match finder.locate(stored, folder) {
-            Ok(found) => {
-                crate::names::saw_path(&found.path, report);
-                if let Some((count, used)) = found.ambiguous {
-                    crate::names::saw_stored(&used, report);
-                    report.push_at(
-                        Stage::Input,
-                        Severity::Info,
-                        file,
-                        format!("{count} files in the project have this name; used \"{used}\""),
-                    );
+        let path =
+            match finder.inventor(stored, folder) {
+                Ok(found) => {
+                    crate::names::saw_path(&found.path, report);
+                    if crate::locate::inventor_backup(&found.path) {
+                        report.push_at(Stage::Input, Severity::Info, file,
+                        "used an OldVersions copy because no current file of this name was found");
+                    }
+                    if let Some((count, used)) = found.ambiguous {
+                        crate::names::saw_stored(&used, report);
+                        report.push_at(
+                            Stage::Input,
+                            Severity::Info,
+                            file,
+                            format!("{count} files in the project have this name; used \"{used}\""),
+                        );
+                    }
+                    found.path
                 }
-                found.path
-            }
-            Err(missing) => {
-                leave_out(
-                    report,
-                    &mut left_out,
-                    (&subject, &name, Some(file)),
-                    Stage::Input,
-                    format!("{file}: {missing}"),
-                );
-                continue;
-            }
-        };
+                Err(missing) => {
+                    leave_out(
+                        report,
+                        &mut left_out,
+                        (&subject, &name, Some(file)),
+                        Stage::Input,
+                        format!("{file}: {missing}"),
+                    );
+                    continue;
+                }
+            };
         let part = match by_file.get(&path) {
             Some(known) => known.clone(),
             None => {
@@ -707,11 +712,30 @@ pub(crate) fn resolve(
             "the assembly places no parts: it is empty, as Inventor's assembly templates are",
         );
     } else if placements.is_empty() {
-        return Err(Error::Assembly(
-            "none of the assembly's parts could be found or read; if they are elsewhere, give \
-             the project folder that holds them"
-                .to_owned(),
-        ));
+        let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
+        for left in &left_out {
+            // Remove the per-file prefix so repeated failures count together.
+            let reason = left
+                .file
+                .as_ref()
+                .and_then(|file| left.reason.strip_prefix(file))
+                .unwrap_or(&left.reason)
+                .trim_start_matches(": ")
+                .to_owned();
+            *reasons.entry(reason).or_default() += 1;
+        }
+        let mut reasons: Vec<_> = reasons.into_iter().collect();
+        reasons.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let summary = reasons
+            .iter()
+            .take(5)
+            .map(|(reason, count)| format!("{count}: {reason}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(Error::Assembly(format!(
+            "none of the assembly's parts could be found or read ({summary}); if they are elsewhere, \
+             give the project folder that holds them"
+        )));
     }
     Ok(Assembly {
         own_part: None,
@@ -4209,6 +4233,7 @@ fn slice(
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
     })
 }
 
@@ -4600,6 +4625,7 @@ mod tests {
                 source_step: None,
                 configuration_geometry: Default::default(),
                 merge_bodies: false,
+                openscad: None,
                 assembly: None,
             })
         }
@@ -6131,6 +6157,7 @@ mod tests {
             source_step: None,
             configuration_geometry: Default::default(),
             merge_bodies: false,
+            openscad: None,
         }
     }
 
