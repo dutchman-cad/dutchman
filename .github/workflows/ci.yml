@@ -43,7 +43,13 @@ jobs:
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      # pick-runners.sh reads the repository's queued and running jobs.
+      actions: read
     outputs:
+      # 'true' when our Mac runner is idle (scripts/pick-runners.sh); otherwise macOS jobs use GitHub's.
+      mac: ${{ steps.runners.outputs.mac }}
       full: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
       rust: ${{ steps.diff.outputs.rust }}
       code: ${{ steps.diff.outputs.code }}
@@ -62,11 +68,17 @@ jobs:
       # Self-hosted 'flyer' runners: the merge queue and pushes to main only. Every pull request
       # runs on GitHub-hosted runners (free for a public repository, and parallel), so PRs never
       # hold flyer slots the queue and main need. FLYER=off sends everything to GitHub.
-      flyer: ${{ vars.FLYER != 'off' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+      flyer: ${{ vars.FLYER != 'off' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.runners.outputs.flyer == 'true' }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      # Our self-hosted runners supplement GitHub's: a job uses ours only when ours is idle.
+      - id: runners
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
+        run: bash scripts/pick-runners.sh
       - id: diff
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
@@ -532,7 +544,7 @@ jobs:
     name: test (macos-latest)
     needs: changes
     if: (needs.changes.outputs.full == 'true' && needs.changes.outputs.rust == 'true') || (github.event_name == 'pull_request' && needs.changes.outputs.platform == 'true')
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'macos-latest' || fromJSON('["self-hosted","macOS","ARM64","mini256"]') }}
+    runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || needs.changes.outputs.mac != 'true') && 'macos-latest' || fromJSON('["self-hosted","macOS","ARM64","mini256"]') }}
     timeout-minutes: 95
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -776,6 +788,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.full == 'true' || (github.event_name == 'merge_group' && needs.changes.outputs.code == 'true') || (github.event_name == 'pull_request' && needs.changes.outputs.placements == 'true')
     uses: ./.github/workflows/placements.yml
+    # A called workflow can't hold more than its caller grants: its runner pick reads jobs (actions: read).
+    permissions:
+      contents: read
+      actions: read
     with:
       smoke-only: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
 
