@@ -330,9 +330,10 @@ fn an_assembly_parts_unverified_history_can_be_kept_hidden_beside_its_original()
         assert!(hidden
             .iter()
             .any(|path| path.as_array().unwrap().last() == Some(&occurrence["id"])));
-        assert!(report.losses().iter().any(|note| note
-            .detail
-            .contains("unverified: verification turned off; kept hidden")));
+        assert!(report.losses().iter().any(|note| {
+            note.detail
+                .contains("unverified: verification turned off; kept hidden")
+        }));
         // The hidden history's body-building features are written suppressed, so only the two
         // visible parts evaluate to bodies (an export holds one body per part).
         if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
@@ -449,11 +450,13 @@ fn a_part_with_no_bodies_is_an_empty_component_its_joints_still_join() {
         .losses()
         .iter()
         .any(|loss| loss.detail.contains("left out")));
-    assert!(report.losses().iter().any(|loss| loss.subject == "part 2"
-        && loss.severity == dutchman_core::Severity::Degraded
-        && loss
-            .detail
-            .starts_with("placed as an empty component: it has no bodies")));
+    assert!(report.losses().iter().any(|loss| {
+        loss.subject == "part 2"
+            && loss.severity == dutchman_core::Severity::Degraded
+            && loss
+                .detail
+                .starts_with("placed as an empty component: it has no bodies")
+    }));
     let completeness = report.completeness().unwrap();
     assert_eq!(completeness.placed, 1);
     assert_eq!(completeness.placed_empty, 1);
@@ -2716,9 +2719,11 @@ fn reflection_flattens_only_the_mirrored_definitions_history() {
     assert!(features.iter().any(|f| f["component"] == *original
         && f["suppressed"] == false
         && f["name"] != "Original geometry (imported)"));
-    assert!(report.losses().iter().any(|n| n.subject == "history"
-        && n.detail
-            .contains("mirrored definition written as imported geometry only")));
+    assert!(report.losses().iter().any(|n| {
+        n.subject == "history"
+            && n.detail
+                .contains("mirrored definition written as imported geometry only")
+    }));
 }
 
 #[test]
@@ -3077,9 +3082,10 @@ fn a_part_repeated_across_layouts_is_one_definition_placed_in_each() {
         ]
     );
     assert_eq!(placed_in(&carriage), [(cube, json!("Block"))]);
-    assert!(report.losses().iter().any(|loss| loss
-        .detail
-        .starts_with("3 repeated component(s) written once")));
+    assert!(report.losses().iter().any(|loss| {
+        loss.detail
+            .starts_with("3 repeated component(s) written once")
+    }));
     if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
         assert_eq!(evaluate(&cli, &bytes).len(), 4);
     }
@@ -3526,8 +3532,10 @@ fn fusion_placed_mesh(frames: &[[[f64; 4]; 3]]) {
         .unwrap();
     // SCMESH01: three u64 header words, then the welded vertex coordinates.
     let positions: Vec<_> = blob[24..24 + 9 * 8]
-        .chunks_exact(8)
-        .map(|v| f64::from_le_bytes(v.try_into().unwrap()))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|v| f64::from_le_bytes(*v))
         .collect();
     assert_eq!(positions, world.into_iter().flatten().collect::<Vec<_>>());
 }
