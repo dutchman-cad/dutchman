@@ -3395,9 +3395,22 @@ fn output_settings_collapse_after_conversion_and_reopen() {
         h.run_steps(8);
         convert(&mut h);
         assert!(h.query_by_label("Output format").is_none());
-        h.get_by_label(&out.display().to_string()).click_accesskit();
+        h.get_by_label(&shown_folder(&out)).click_accesskit();
         h.run_steps(8);
         h.get_by_label("Output format");
+    }
+}
+
+/// The output folder as the app labels it: under the home folder it is written as `~/…`
+/// (a runner whose temporary folder is inside the home folder shows it that way).
+fn shown_folder(path: &Path) -> String {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .filter(|home| !home.as_os_str().is_empty());
+    match home.and_then(|home| path.strip_prefix(home).ok().map(Path::to_path_buf)) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()).replace('\\', "/"),
+        None => path.display().to_string(),
     }
 }
 
