@@ -271,6 +271,9 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+      - name: Keep tests out of the runner's own Dutchman folders
+        shell: bash
+        run: echo "DUTCHMAN_USER_DIR=$RUNNER_TEMP/dutchman-user" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -342,6 +345,9 @@ jobs:
             find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
           fi
       - uses: actions/checkout@v7
+      - name: Keep tests out of the runner's own Dutchman folders
+        shell: bash
+        run: echo "DUTCHMAN_USER_DIR=$RUNNER_TEMP/dutchman-user" >> "$GITHUB_ENV"
       - name: Check free disk space
         if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         run: bash scripts/ci-disk-space.sh
@@ -376,6 +382,8 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
+          # This checks the normal per-user modules folder, so the job's DUTCHMAN_USER_DIR is off here.
+          unset DUTCHMAN_USER_DIR
           data=$(mktemp -d)
           bash scripts/fetch-electronics.sh x86_64-unknown-linux-gnu "$data/dutchman/modules"
           cargo build --locked -p dutchman
@@ -408,6 +416,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends lld
       - uses: actions/checkout@v7
+      - name: Keep tests out of the runner's own Dutchman folders
+        shell: bash
+        run: echo "DUTCHMAN_USER_DIR=$RUNNER_TEMP/dutchman-user" >> "$GITHUB_ENV"
       - name: Check free disk space
         run: bash scripts/ci-disk-space.sh
       - uses: dtolnay/rust-toolchain@stable
@@ -475,6 +486,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends lld
       - uses: actions/checkout@v7
+      - name: Keep tests out of the runner's own Dutchman folders
+        shell: bash
+        run: echo "DUTCHMAN_USER_DIR=$RUNNER_TEMP/dutchman-user" >> "$GITHUB_ENV"
       - name: Check free disk space
         run: bash scripts/ci-disk-space.sh
       - uses: dtolnay/rust-toolchain@stable
@@ -522,6 +536,9 @@ jobs:
             find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
           fi
       - uses: actions/checkout@v7
+      - name: Keep tests out of the runner's own Dutchman folders
+        shell: bash
+        run: echo "DUTCHMAN_USER_DIR=$RUNNER_TEMP/dutchman-user" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         if: runner.environment == 'github-hosted'
       # Self-hosted runners keep their build between runs (target outside the cleaned checkout).
@@ -551,6 +568,9 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v7
+      - name: Keep tests out of the runner's own Dutchman folders
+        shell: bash
+        run: echo "DUTCHMAN_USER_DIR=$RUNNER_TEMP/dutchman-user" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -718,6 +738,9 @@ jobs:
             find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
           fi
       - uses: actions/checkout@v7
+      - name: Keep tests out of the runner's own Dutchman folders
+        shell: bash
+        run: echo "DUTCHMAN_USER_DIR=$RUNNER_TEMP/dutchman-user" >> "$GITHUB_ENV"
       - name: Check free disk space
         if: runner.environment == 'github-hosted'
         run: bash scripts/ci-disk-space.sh

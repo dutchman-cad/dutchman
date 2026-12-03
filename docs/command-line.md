@@ -682,3 +682,12 @@ to share them. See [the report contract](json.md#whole-folder-summaries).
 On macOS, the replaced file goes to the Trash without asking for Finder access.
 If moving it to the Trash fails, or `DUTCHMAN_NO_TRASH` is set, it stays beside
 the new file as `name.replaced-<time>.sc`.
+
+## Dutchman's own folders
+
+Dutchman keeps settings, caches, logs and installed modules in your user folders (for example
+`~/.config/dutchman` and `~/.cache/dutchman` on Linux). Set `DUTCHMAN_USER_DIR` to an absolute
+folder to keep all of them under that folder instead, as `config`, `cache`, `diagnostics`,
+`modules` and `home` subfolders. Scripts and tests use it so a run never reads or changes the
+machine's own Dutchman settings. Folders that belong to other programs, such as Fusion's add-ins,
+are not moved.
