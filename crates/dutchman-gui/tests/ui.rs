@@ -8398,15 +8398,17 @@ fn installed_sync_switch_screenshot() {
 #[test]
 fn a_file_dropped_during_a_conversion_joins_the_list() {
     let dir = tempfile::tempdir().unwrap();
+    let running = dir.path().join("Bracket.f3d");
     let dropped = dir.path().join("second.f3d");
-    std::fs::write(&dropped, b"PK").unwrap();
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &running).unwrap();
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &dropped).unwrap();
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .build_eframe(|cc| test_app(cc));
     harness
         .state_mut()
         .preview_running_for_test(dutchman_gui::app::Row {
-            input: PathBuf::from("Bracket.f3d"),
+            input: running,
             output: None,
             status: Status::Converting,
             report: None,
@@ -8422,9 +8424,18 @@ fn a_file_dropped_during_a_conversion_joins_the_list() {
     });
     harness.step();
     assert!(harness.state().inputs_for_test().contains(&dropped));
-    harness.run_steps(2);
+    // The summary line recounts on its worker, the list now holding both designs.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while harness.query_by_label_contains("2 parts").is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the summary never counted the dropped file"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+        harness.step();
+    }
     assert!(harness
-        .query_by_label("Added to the list. Press Convert when the current conversion ends.")
+        .query_by_label("Added second.f3d. Press Convert when this conversion finishes.")
         .is_some());
     if let Some(dir) = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS") {
         let dir = PathBuf::from(dir);

@@ -110,8 +110,8 @@ counts before conversion. A new folder beside the input, named `Project (SolidCr
 is selected automatically; **Choose…** can select another output folder. Existing folders
 receive a numbered alternative.
 
-A file dropped while a conversion runs joins the list; press **Convert** when the current
-conversion ends. A link dropped then starts on its own after it.
+A file dropped while a conversion runs joins the list, and a note names it; press **Convert** when this
+conversion finishes. A link dropped then starts on its own after it.
 
 Folder runs keep the input tree under the selected output folder. For example,
 `in/ProjectA/part.f3d` becomes `out/ProjectA/part.sc`, with linked design companions

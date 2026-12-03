@@ -275,6 +275,8 @@ pub struct App {
     sender: Sender<Message>,
     /// A one-line notice, such as an app that could not be opened.
     notice: Option<String>,
+    /// A neutral one-line note, such as files dropped during a conversion; cleared on Convert.
+    note: Option<String>,
     has_app: bool,
     /// The SolidCraft CLI that checks histories when nothing else is chosen, if one is found.
     checker: Result<PathBuf, dutchman_solidcraft::NoCli>,
@@ -358,11 +360,20 @@ const SETTINGS_KEY: &str = "settings";
 
 /// The website's donate page, opened by the header's Donate button.
 const DONATE_URL: &str = "https://dutchmancad.xyz/donate/";
-/// Shown when files are dropped on the window while a conversion runs.
-const DROPPED_WHILE_RUNNING: &str =
-    "Added to the list. Press Convert when the current conversion ends.";
 /// Shown when only links are dropped while a conversion runs: they start on their own after it.
-const LINK_DROPPED_WHILE_RUNNING: &str = "The link starts when the current conversion ends.";
+const LINK_DROPPED_WHILE_RUNNING: &str = "The link starts when this conversion finishes.";
+
+/// The note for files dropped while a conversion runs: they joined the list.
+fn dropped_while_running(dropped: &[PathBuf]) -> String {
+    let what = match dropped {
+        [one] => one.file_name().map_or_else(
+            || one.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        ),
+        many => format!("{} files", many.len()),
+    };
+    format!("Added {what}. Press Convert when this conversion finishes.")
+}
 
 fn preset_label(preset: Preset) -> &'static str {
     match preset {
@@ -718,6 +729,7 @@ impl App {
             messages,
             sender,
             notice: None,
+            note: None,
             has_app: platform::has_solidcraft_app(),
             checker: dutchman_solidcraft::usable_cli(&checking_with),
             solidcraft_open: false,
@@ -1806,6 +1818,7 @@ impl App {
         if self.updater.blocks_conversions() {
             return;
         }
+        self.note = None;
         self.refresh_blocked_checker();
         let Some(out_dir) = self.out_dir.clone() else {
             return;
@@ -2395,9 +2408,9 @@ impl App {
         // A drop during a conversion is kept, never lost: files join the list and links wait in
         // the queue until the current conversion ends.
         if self.running() && !dropped.is_empty() {
-            self.notice = Some(DROPPED_WHILE_RUNNING.into());
+            self.note = Some(dropped_while_running(&dropped));
         } else if self.running() && !links.is_empty() {
-            self.notice = Some(LINK_DROPPED_WHILE_RUNNING.into());
+            self.note = Some(LINK_DROPPED_WHILE_RUNNING.into());
         }
         self.add_inputs(dropped);
         if !links.is_empty() {
@@ -4352,6 +4365,9 @@ impl App {
             }
         }
         // What a copy button did is said on its own card in the report panel, not here.
+        if let Some(note) = &self.note {
+            ui.label(RichText::new(note).color(p.ink));
+        }
         if let Some(notice) = &self.notice {
             ui.label(RichText::new(notice).color(p.danger));
         }
