@@ -1556,14 +1556,8 @@ pub(crate) fn solidcraft_info(options: &crate::ConvertOptions) -> Option<Value> 
         && found.is_none()
         && dutchman_solidcraft::find_cli(&detection).is_ok();
     let selected = if unreadable {
-        format!(
-            "{}.{}.{}",
-            dutchman_solidcraft::OLDEST_SOLIDCRAFT[0],
-            dutchman_solidcraft::OLDEST_SOLIDCRAFT[1],
-            dutchman_solidcraft::OLDEST_SOLIDCRAFT[2]
-        )
-        .parse()
-        .ok()
+        let [major, minor, patch] = dutchman_solidcraft::WINDOW_OLDEST;
+        format!("{major}.{minor}.{patch}").parse().ok()
     } else {
         options.solidcraft_version
     };
@@ -1651,7 +1645,7 @@ pub fn solidcraft_notice(report: &Value) -> Option<String> {
         .and_then(Value::as_str)
         == Some("cli_unreadable")
     {
-        let [major, minor, patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
+        let [major, minor, patch] = dutchman_solidcraft::WINDOW_OLDEST;
         return Some(format!("Couldn't read your SolidCraft version; wrote for {major}.{minor}.{patch} so it opens in any supported SolidCraft; some history may be kept as shapes. Re-run to get the full result."));
     }
     let found =
@@ -1908,9 +1902,11 @@ mod tests {
     #[test]
     fn unreadable_cli_report_explains_the_safe_target() {
         let report = json!({"solidcraft": {
-            "target": "0.18", "found": null, "target_reason": "cli_unreadable"
+            "target": "0.44", "found": null, "target_reason": "cli_unreadable"
         }});
-        assert_eq!(solidcraft_notice(&report).as_deref(), Some("Couldn't read your SolidCraft version; wrote for 0.18.2 so it opens in any supported SolidCraft; some history may be kept as shapes. Re-run to get the full result."));
+        let [major, minor, patch] = dutchman_solidcraft::WINDOW_OLDEST;
+        let expected = format!("Couldn't read your SolidCraft version; wrote for {major}.{minor}.{patch} so it opens in any supported SolidCraft; some history may be kept as shapes. Re-run to get the full result.");
+        assert_eq!(solidcraft_notice(&report).as_deref(), Some(expected.as_str()));
     }
 
     #[test]

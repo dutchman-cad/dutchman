@@ -649,7 +649,7 @@ impl SolidCraftVersion {
         }
     }
 
-    /// The found CLI release, or the opens-in floor when an installed CLI cannot answer.
+    /// The found CLI release, or the support-window floor when an installed CLI cannot answer.
     pub fn detected(verification: &Verification) -> Self {
         let detection = match verification {
             Verification::Off => &Verification::Auto,
@@ -661,7 +661,7 @@ impl SolidCraftVersion {
             .map(|version| Self(version).min(Self::default()))
             .unwrap_or_else(|| {
                 if find_cli(detection).is_ok() {
-                    Self(OLDEST_SOLIDCRAFT)
+                    Self(WINDOW_OLDEST)
                 } else {
                     Self::default()
                 }
@@ -4375,21 +4375,27 @@ mod cli_tests {
 
     #[cfg(unix)]
     #[test]
-    fn unreadable_installed_cli_uses_the_opens_in_floor() {
+    fn unreadable_installed_cli_uses_the_support_window_floor() {
         let _turn = crate::testing::scripts();
         let dir = tempfile::tempdir().unwrap();
         let cli = fake_cli(dir.path(), "exit 0");
         assert_eq!(
             SolidCraftVersion::detected(&Verification::With(cli)),
-            SolidCraftVersion(OLDEST_SOLIDCRAFT)
+            SolidCraftVersion(WINDOW_OLDEST)
         );
-        assert_ne!(
-            SolidCraftVersion(OLDEST_SOLIDCRAFT),
-            SolidCraftVersion::default()
-        );
-        assert_ne!(
-            [OLDEST_SOLIDCRAFT[0], OLDEST_SOLIDCRAFT[1]],
-            NEWEST_SOLIDCRAFT
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timed_out_installed_cli_without_cache_uses_the_support_window_floor() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let cli = fake_cli(dir.path(), "exec sleep 30");
+        let verification = Verification::With(cli);
+        assert!(cached_solidcraft_version(&verification).is_none());
+        assert_eq!(
+            SolidCraftVersion::detected(&verification),
+            SolidCraftVersion(WINDOW_OLDEST)
         );
     }
 
@@ -4417,7 +4423,7 @@ mod cli_tests {
                 .parse::<SolidCraftVersion>()
                 .ok()
                 .filter(|version| *version >= SolidCraftVersion(OLDEST_SOLIDCRAFT))
-                .unwrap_or(SolidCraftVersion(OLDEST_SOLIDCRAFT))
+                .unwrap_or(SolidCraftVersion(WINDOW_OLDEST))
                 .min(SolidCraftVersion::default());
             assert_eq!(SolidCraftVersion::detected(&verification), expected);
             assert_eq!(
