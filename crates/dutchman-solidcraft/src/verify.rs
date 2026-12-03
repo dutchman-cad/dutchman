@@ -4415,6 +4415,8 @@ mod cli_tests {
             let verification = Verification::With(cli);
             let expected = version
                 .parse::<SolidCraftVersion>()
+                .ok()
+                .filter(|version| *version >= SolidCraftVersion(OLDEST_SOLIDCRAFT))
                 .unwrap_or(SolidCraftVersion(OLDEST_SOLIDCRAFT))
                 .min(SolidCraftVersion::default());
             assert_eq!(SolidCraftVersion::detected(&verification), expected);
