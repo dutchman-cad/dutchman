@@ -26,7 +26,7 @@ cargo test -p dutchman-solidcraft --test history solidcraft_loft_volume_control_
 
 The test exports paired `loft-792-smooth.solidcraft` and
 `loft-792-ruled.solidcraft` designs and their synthetic CADIR inputs. These use
-only generic, code-built geometry: centred square sections of side 10 and 4 mm,
+only generic, code-built geometry: centered square sections of side 10 and 4 mm,
 10 mm apart. Their analytic volume is `10 / 3 * (100 + 40 + 16) = 520 mm³`.
 The retained example cube B-rep in the test CADIR is scaffolding, not a reference
 for this frustum: verification is explicitly disabled when exporting. Compare

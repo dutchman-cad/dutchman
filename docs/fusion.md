@@ -1026,8 +1026,8 @@ it cannot safely infer a blind depth or a through-all hole from this record.
 Resolving that end condition requires a decoder improvement before the hole can
 be rebuilt as editable history.
 
-Replay placement checks compare body centres and bounding boxes independently. A
-missing box does not discard a measured centre, and a missing centre does not
+Replay placement checks compare body centers and bounding boxes independently. A
+missing box does not discard a measured center, and a missing center does not
 discard measured bounds. A differing placement keeps the stored geometry visible
 instead of promoting the rebuilt result. This does not infer a missing component
 frame or establish that every offset reported in issue #924 is resolved.
