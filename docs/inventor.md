@@ -230,3 +230,12 @@ the reported Inventor volume discrepancy.
 
 When no placement survives, the error includes counts for the leading lookup, read, or
 transform reasons. Supply the project folder with `--search DIR` and check these reasons.
+
+When an unmapped feature carries a retained `InventorClass:` record, its history
+reason includes the eight-digit record class. Include that class and the feature
+ID from the report when reporting a history stop. This identifies the retained
+record, not a decoded cut or corner: a feature name alone does not establish its
+construction. The original geometry remains the fallback.
+
+When no placement survives, the error includes counts for the leading lookup, read, or
+transform reasons. Supply the project folder with `--search DIR` and check these reasons.
