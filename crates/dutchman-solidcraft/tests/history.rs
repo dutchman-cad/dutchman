@@ -24981,7 +24981,21 @@ fn solid_edge_design_profiles_keep_their_curves_without_inventing_loops() {
     let sketch = &document["features"][0];
     assert_eq!(sketch["type"], "sketch");
     assert_eq!(sketch["sketch"]["curves"].as_array().unwrap().len(), 4);
-    assert_eq!(sketch["sketch"]["points"].as_array().unwrap().len(), 4);
+    // SolidCraft keeps a fixed origin separate from the four profile vertices.
+    let points = sketch["sketch"]["points"].as_array().unwrap();
+    assert_eq!(points.len(), 5);
+    assert_eq!(
+        points.iter().find(|point| point["id"] == "origin").unwrap(),
+        &json!({"id": "origin", "pos": [0.0, 0.0], "fixed": true})
+    );
+    let vertices: Vec<_> = points
+        .iter()
+        .filter(|point| point["id"] != "origin")
+        .collect();
+    assert_eq!(vertices.len(), 4);
+    for position in [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]] {
+        assert!(vertices.iter().any(|point| point["pos"] == json!(position)));
+    }
     assert_eq!(document["features"][1]["type"], "extrude");
     assert!(history_line(&report).starts_with("2 of 2 features rebuilt"));
 }
@@ -25018,10 +25032,11 @@ fn solid_edge_design_profiles_without_a_plane_are_not_invented() {
         design_amount(10.0),
     ));
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["design"]["sketches"][0]
+    // The plane construction is required; its resolved frame is optional.
+    wire["design"]["sketches"][0]["plane"]
         .as_object_mut()
         .unwrap()
-        .remove("plane");
+        .remove("resolved");
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     let (document, report) = projected(model);
     assert!(!document["features"]
