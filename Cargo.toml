@@ -23,12 +23,12 @@ clap = { version = "4.5", default-features = false, features = ["std", "derive",
 dutchman-pilot = { git = "https://github.com/dutchman-cad/pilot", rev = "a91cadeeaadf22b343e936c38f9dd4fc007dcfc3" }
 aho-corasick = "1.1"
 # cadmpeg main, mirrored by the fork.
-cadmpeg-codec-f3d = { git = "https://github.com/raykholo/cadmpeg", rev = "9707d36d6d53ad115815849c0bb98e2faf25c227" }
-cadmpeg-core = { git = "https://github.com/raykholo/cadmpeg", rev = "9707d36d6d53ad115815849c0bb98e2faf25c227" }
-cadmpeg-ir = { git = "https://github.com/raykholo/cadmpeg", rev = "9707d36d6d53ad115815849c0bb98e2faf25c227" }
+cadmpeg-codec-f3d = { git = "https://github.com/cadmpeg/cadmpeg", rev = "a3d7b38602dd67c3850857c9a9400503f2f0136b" }
+cadmpeg-core = { git = "https://github.com/cadmpeg/cadmpeg", rev = "a3d7b38602dd67c3850857c9a9400503f2f0136b" }
+cadmpeg-ir = { git = "https://github.com/cadmpeg/cadmpeg", rev = "a3d7b38602dd67c3850857c9a9400503f2f0136b" }
 # Each crate turns on the cadmpeg codecs it needs: dutchman-core per input format (its
 # `formats` feature for all of them), dutchman-solidcraft the STEP writer.
-cadmpeg-registry = { git = "https://github.com/raykholo/cadmpeg", rev = "9707d36d6d53ad115815849c0bb98e2faf25c227", default-features = false }
+cadmpeg-registry = { git = "https://github.com/cadmpeg/cadmpeg", rev = "a3d7b38602dd67c3850857c9a9400503f2f0136b", default-features = false }
 getrandom = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
