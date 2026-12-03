@@ -432,7 +432,7 @@ pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 52];
 
 /// The oldest SolidCraft release published in the 14 days before the tag, never below
 /// OLDEST_SOLIDCRAFT. Update alongside NEWEST_SOLIDCRAFT and the CI roundtrip pins at release time.
-pub const WINDOW_OLDEST: [u64; 3] = [0, 44, 0];
+pub const WINDOW_OLDEST: [u64; 3] = [0, 46, 0];
 
 /// Writer capabilities whose output depends on the target release.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -655,17 +655,16 @@ impl SolidCraftVersion {
             Verification::Off => &Verification::Auto,
             other => other,
         };
+        // An installed CLI that never answered (after the retry, with nothing cached): write for the
+        // support window's oldest release, which every supported SolidCraft opens.
+        if solidcraft_version(detection).is_none() && find_cli(detection).is_ok() {
+            return Self(WINDOW_OLDEST);
+        }
         solidcraft_version(detection)
             .and_then(|line| parse_version(&line))
             .filter(|version| *version >= OLDEST_SOLIDCRAFT)
             .map(|version| Self(version).min(Self::default()))
-            .unwrap_or_else(|| {
-                if find_cli(detection).is_ok() {
-                    Self(WINDOW_OLDEST)
-                } else {
-                    Self::default()
-                }
-            })
+            .unwrap_or_default()
     }
 }
 
@@ -4419,11 +4418,11 @@ mod cli_tests {
             .unwrap();
             std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
             let verification = Verification::With(cli);
+            // A CLI that answers with an unusable version keeps the built-in default; only a CLI
+            // that never answers gets the support window's oldest release.
             let expected = version
                 .parse::<SolidCraftVersion>()
-                .ok()
-                .filter(|version| *version >= SolidCraftVersion(OLDEST_SOLIDCRAFT))
-                .unwrap_or(SolidCraftVersion(WINDOW_OLDEST))
+                .unwrap_or_default()
                 .min(SolidCraftVersion::default());
             assert_eq!(SolidCraftVersion::detected(&verification), expected);
             assert_eq!(
