@@ -255,11 +255,10 @@ Modeled threads retain their original helical geometry and stop the editable his
 The Degraded loss `history/modeled-thread-retained` keeps the source designation when
 available and names the missing construction data. SolidCraft 0.45 can cut a modeled
 thread, but its documented design profiles use flat crests and roots and omit tolerance
-allowances. CADIR's cosmetic-thread operation supplies face selections, standard,
-designation, diameter, pitch, a modeled flag, and blind length or full extent; it supplies
-no hand, tolerance class, internal/external control, or exact groove profile. A designation
-alone cannot prove that SolidCraft will rebuild the same shape. Equal volumes also cannot distinguish right- and left-hand grooves. A helix and sweep would
-need that same missing profile and placement. No editable modeled thread is claimed.
+allowances. Even when CADIR supplies hand, standard/class, major/minor/pitch diameters
+and pitch, those values do not establish an exact mapping to that nominal profile.
+Equal volumes also cannot distinguish right- and left-hand grooves. A helix and sweep
+would need the exact profile and placement too. No editable modeled thread is claimed.
 
 Replacing the thread with a cosmetic feature on the earlier body would lose the groove.
 Attaching a cosmetic feature to the imported final body also needs a proven cylindrical

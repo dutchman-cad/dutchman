@@ -205,8 +205,8 @@ A matching UNC/UNF designation is written as a Unified Thread for SolidCraft 0.5
 and earlier targets report that missing support. These use the existing loss fields; no report schema or field changes.
 When reached in the timeline, a `cosmetic_thread` feature with `modeled: true` adds a
 Degraded loss with code `history/modeled-thread-retained`.
-Its `detail` includes the source designation when available and explains that hand,
-tolerance class and the exact groove profile are not resolved. The feature remains
+Its `detail` includes the source designation when available and explains that an exact groove profile
+with tolerance allowances cannot be reproduced by the target modeled thread. The feature remains
 `blocked`; it is not counted as rebuilt or replaced with a cosmetic thread. The imported
 final geometry retains the helical shape. Existing loss fields and schema remain unchanged.
 
