@@ -1,0 +1,359 @@
+//! Synthetic checkpoint states over the public generated-cube fixture. The evaluator
+//! returns the same measurements through isolated prefixes and measured rollbacks.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+use super::*;
+use serde_json::json;
+use std::path::Path;
+use std::sync::Mutex;
+
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    None,
+    Difference,
+    MissingBox,
+    RefusedBatch,
+    MissingResult,
+    RollError,
+    TimelineError,
+}
+
+#[derive(Debug)]
+struct Host {
+    batch: bool,
+    fault: Fault,
+    calls: Mutex<(usize, usize)>,
+}
+
+impl Host {
+    fn measured(&self, id: u64) -> Value {
+        let z = if id == 4 && matches!(self.fault, Fault::Difference) {
+            12.0
+        } else {
+            5.0
+        };
+        let mut body = json!({"volume_mm3":1000.0,"bbox":{"min":[0,0,z-5.0],"max":[10,10,z+5.0]}});
+        if id == 3 && matches!(self.fault, Fault::MissingBox) {
+            body.as_object_mut().unwrap().remove("bbox");
+        }
+        json!({"bodies":[body],"timeline":[]})
+    }
+}
+
+impl SolidCraftEvaluator for Host {
+    fn supports_measured_rollbacks(&self) -> bool {
+        self.batch
+    }
+    fn evaluate(&self, design: &[u8], timeout: Duration, _: &str) -> Result<Value, String> {
+        assert!(!timeout.is_zero());
+        self.calls.lock().unwrap().0 += 1;
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(design)).unwrap();
+        let doc: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let id = doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["type"] == "extrude")
+            .filter_map(|f| f["id"].as_u64())
+            .next_back()
+            .unwrap();
+        Ok(self.measured(id))
+    }
+    fn run(
+        &self,
+        _: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        assert!(self.batch);
+        assert_eq!(label, "checkpoints");
+        assert!(!timeout.is_zero());
+        self.calls.lock().unwrap().1 += 1;
+        if matches!(self.fault, Fault::RefusedBatch) {
+            return Err("Synthetic unsupported host".into());
+        }
+        let mut results = Vec::new();
+        let mut ids = Vec::new();
+        for pair in commands.as_chunks::<2>().0 {
+            assert_eq!(pair[0]["command"], "timeline.roll_to");
+            assert_eq!(
+                pair[1],
+                json!({"command":"document.inspect","params":{"measure":true}})
+            );
+            let id = pair[0]["params"]["feature"].as_u64().unwrap();
+            ids.push(id);
+            results.push(if matches!(self.fault, Fault::RollError) {
+                json!({"error":"Synthetic rollback refusal"})
+            } else {
+                json!({"marker":id})
+            });
+            let mut measured = self.measured(id);
+            if matches!(self.fault, Fault::TimelineError) {
+                measured["timeline"] =
+                    json!([{"name":"Synthetic feature","error":"Synthetic refusal"}]);
+            }
+            results.push(measured);
+        }
+        assert_eq!(ids, [2, 3, 4]); // The import helper at 1 is not a source checkpoint.
+        if matches!(self.fault, Fault::MissingResult) {
+            results.pop();
+        }
+        Ok(results)
+    }
+}
+
+fn fixture() -> (Model, String, history::History) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
+    let model = dutchman_core::read(
+        dutchman_core::Format::FusionArchive,
+        &path,
+        &mut Report::default(),
+    )
+    .unwrap();
+    let step = step::restate(&model, &mut Report::default()).unwrap();
+    let mut history = history::History {
+        next_id: 5,
+        ..Default::default()
+    };
+    for id in 1..=4 {
+        history
+            .features
+            .push(json!({"id":id,"type":"extrude","name":format!("Synthetic edit {id}")}));
+        history
+            .sources
+            .insert(id, if id <= 2 { 0 } else { id as usize - 2 });
+        if id != 1 {
+            history.stored_bodies.insert(
+                id,
+                vec![verify::StoredBody {
+                    center: [5.0; 3],
+                    exact: true,
+                }],
+            );
+        }
+    }
+    (model, step, history)
+}
+
+#[test]
+fn checkpoint_batches_preserve_fixture_stops_and_skip_helper_states() {
+    let (model, step, history) = fixture();
+    let writer = SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+    for fault in [
+        Fault::None,
+        Fault::Difference,
+        Fault::MissingBox,
+        Fault::RefusedBatch,
+        Fault::MissingResult,
+        Fault::RollError,
+        Fault::TimelineError,
+    ] {
+        let mut outcomes = Vec::new();
+        for batch in [false, true] {
+            let host = Host {
+                batch,
+                fault,
+                calls: Mutex::new((0, 0)),
+            };
+            outcomes.push(writer.checkpoint_stop(
+                &model,
+                &history,
+                &step,
+                &host,
+                Duration::from_secs(120),
+            ));
+            let (evals, runs) = *host.calls.lock().unwrap();
+            if batch && matches!(fault, Fault::None | Fault::Difference) {
+                assert_eq!((evals, runs), (0, 1));
+            } else if batch {
+                assert_eq!(runs, 1);
+                assert!(evals > 0);
+            } else {
+                assert_eq!(runs, 0);
+            }
+        }
+        assert_eq!(outcomes[0], outcomes[1], "{fault:?}");
+        match fault {
+            Fault::None => assert_eq!(outcomes[0], Some(None)),
+            Fault::Difference => assert_eq!(outcomes[0].as_ref().unwrap().as_ref().unwrap().0, 2),
+            Fault::MissingBox => {
+                assert_eq!(outcomes[0], Some(Some((1, CHECKPOINT_UNVERIFIED.into()))))
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn checkpoint_batches_do_not_jump_over_missing_source_measurements() {
+    let (model, step, mut history) = fixture();
+    history.stored_bodies.remove(&3);
+    let host = Host {
+        batch: true,
+        fault: Fault::None,
+        calls: Mutex::new((0, 0)),
+    };
+    assert_eq!(
+        SolidCraftWriter::default()
+            .target_version(Some(SolidCraftVersion::default()))
+            .checkpoint_stop(&model, &history, &step, &host, Duration::from_secs(120)),
+        Some(Some((1, CHECKPOINT_UNVERIFIED.into())))
+    );
+    assert_eq!(*host.calls.lock().unwrap(), (1, 0));
+}
+
+#[cfg(all(unix, not(target_family = "wasm")))]
+#[test]
+fn checkpoint_cli_capability_uses_the_discovered_version_line() {
+    use std::os::unix::fs::PermissionsExt;
+    for (version, supported) in [("0.18.2", false), ("0.52.0", true), ("0.53.0", true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("solidcraft-cli");
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\nprintf 'solidcraft-cli {version}\\n'\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cli = CliEvaluator::new(&path);
+        assert!(!cli.supports_measured_rollbacks()); // No discovery is performed here.
+        assert_eq!(
+            verify::solidcraft_version(&Verification::With(path)),
+            Some(format!("solidcraft-cli {version}"))
+        );
+        assert_eq!(cli.supports_measured_rollbacks(), supported);
+    }
+}
+
+#[cfg(all(unix, not(target_family = "wasm")))]
+fn measurement_cli(version: &str, measured: &Value) -> (tempfile::TempDir, CliEvaluator, Value) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("solidcraft-cli");
+    let full = json!({"bodies":[{"name":"Synthetic cube","volume_mm3":1000.0,
+        "area_mm2":600.0,"bbox":{"min":[0,0,0],"max":[10,10,10]}}],
+        "timeline":[],"full_eval":true});
+    let program = r#"#!/bin/sh
+kind=$1
+if [ "$kind" = --version ]; then printf 'solidcraft-cli @VERSION@\n'; exit 0; fi
+if [ "$kind" = run ]; then
+    case "$(cat "$2")" in
+        *'"command":"document.inspect"'*'"measure":true'*) ;;
+        *) exit 78 ;;
+    esac
+fi
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --json-out ]; then shift; out=$1; break; fi
+    shift
+done
+if [ "$kind" = run ]; then printf '%s\n' '[@MEASURED@]' > "$out";
+elif [ "$kind" = eval ]; then printf '%s\n' '@FULL@' > "$out";
+else exit 79; fi
+"#
+    .replace("@VERSION@", version)
+    .replace("@MEASURED@", &measured.to_string())
+    .replace("@FULL@", &full.to_string());
+    std::fs::write(&path, program).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    verify::solidcraft_version(&Verification::With(path.clone())).unwrap();
+    (dir, CliEvaluator::new(path), full)
+}
+
+#[cfg(all(unix, not(target_family = "wasm")))]
+#[test]
+fn checkpoint_measurements_keep_full_evaluation_api_and_older_cli_checks() {
+    let measured = json!({"bodies":[{"name":"Synthetic cube","volume_mm3":1000.0,
+        "area_mm2":600.0,"bbox":{"min":[0,0,0],"max":[10,10,10]}}],"timeline":[]});
+    for version in ["0.18.2", "0.52.0", "0.53.0"] {
+        let (_dir, cli, full) = measurement_cli(version, &measured);
+        assert_eq!(
+            cli.evaluate(b"synthetic", Duration::from_secs(5), "original")
+                .unwrap(),
+            full
+        );
+        assert_eq!(
+            cli.measure(b"synthetic", Duration::from_secs(5), "original")
+                .unwrap(),
+            if version == "0.53.0" {
+                measured.clone()
+            } else {
+                full
+            }
+        );
+    }
+}
+
+#[cfg(all(unix, not(target_family = "wasm")))]
+#[test]
+fn checkpoint_measurements_fall_back_for_incomplete_answers_and_body_free_designs() {
+    let complete = json!({"bodies":[{"name":"Synthetic cube","volume_mm3":1000.0,
+        "area_mm2":600.0,"bbox":{"min":[0,0,0],"max":[10,10,10]}}],"timeline":[]});
+    let mut no_area = complete.clone();
+    no_area["bodies"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("area_mm2");
+    let mut no_box = complete.clone();
+    no_box["bodies"][0].as_object_mut().unwrap().remove("bbox");
+    for measured in [
+        no_area,
+        no_box,
+        json!({"bodies":[],"timeline":[]}),
+        json!({"bodies":[],"timeline":[{"error":{"message":"Synthetic unknown error shape"}}]}),
+    ] {
+        let (_dir, cli, full) = measurement_cli("0.53.0", &measured);
+        assert_eq!(
+            cli.measure(b"synthetic", Duration::from_secs(5), "original")
+                .unwrap(),
+            full
+        );
+    }
+}
+
+#[cfg(all(unix, not(target_family = "wasm")))]
+#[test]
+fn checkpoint_measurements_preserve_named_timeline_refusals() {
+    let measured = json!({"bodies":[],"timeline":[{"name":"Synthetic refused feature","error":"Synthetic refusal"}]});
+    let (_dir, cli, _) = measurement_cli("0.53.0", &measured);
+    assert_eq!(
+        cli.measure(b"synthetic", Duration::from_secs(5), "prefix")
+            .unwrap(),
+        measured
+    );
+}
+
+#[test]
+fn checkpoint_measurement_reuse_forwards_the_verification_request() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[derive(Debug, Default)]
+    struct Measured(AtomicUsize);
+    impl SolidCraftEvaluator for Measured {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            Err("Synthetic full evaluation was not requested".into())
+        }
+        fn measure(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(
+                json!({"bodies":[{"name":"Synthetic cube","volume_mm3":1000.0,
+                "area_mm2":600.0,"bbox":{"min":[0,0,0],"max":[10,10,10]}}],"timeline":[]}),
+            )
+        }
+        fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+            Err("Synthetic commands were not requested".into())
+        }
+    }
+    let host = std::sync::Arc::new(Measured::default());
+    let reuse = evaluator::Reusing::new(host.clone());
+    let first = reuse
+        .measure(b"same synthetic design", Duration::from_secs(1), "import")
+        .unwrap();
+    assert_eq!(
+        reuse
+            .measure(b"same synthetic design", Duration::from_secs(1), "opening")
+            .unwrap(),
+        first
+    );
+    assert_eq!(host.0.load(Ordering::SeqCst), 1);
+}
