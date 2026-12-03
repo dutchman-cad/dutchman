@@ -1158,7 +1158,7 @@ pub(super) fn cylinder_end(
         direction,
         scale(cylinder.axis, dot(direction, cylinder.axis)),
     ))
-    .ok_or("an extrude along its terminal cylinder axis is not supported yet")?;
+    .ok_or("an extrude along its terminal cylinder axis is not supported yet: the cylindrical surface defines no unique end depth; select a terminating face that crosses the extrusion direction")?;
     let point = add(
         add(
             cylinder.origin,
@@ -2116,8 +2116,7 @@ mod tests {
         assert_eq!(proof.entry_direction(false).unwrap(), None);
     }
 
-    #[test]
-    fn a_historical_cylinder_maps_only_as_an_end() {
+    fn historical_terminal_cylinder() -> Value {
         let mut rows: Vec<Value> = [0.0, 8.0]
             .into_iter()
             .enumerate()
@@ -2134,8 +2133,13 @@ mod tests {
             "end": {"x": 5.0, "y": 0.0, "z": 8.0},
             "interior": {"x": 5.0, "y": 0.0, "z": 4.0},
             "tangent": {"x": 0.0, "y": 0.0, "z": 1.0}}));
-        let model = json!({"feature_input_topologies": [{"id": "state", "input_of": "extrude",
-            "faces": ["wall"], "edge_geometry": rows}]});
+        json!({"feature_input_topologies": [{"id": "state", "input_of": "extrude",
+            "faces": ["wall"], "edge_geometry": rows}]})
+    }
+
+    #[test]
+    fn a_historical_cylinder_maps_only_as_an_end() {
+        let model = historical_terminal_cylinder();
         let feature = json!({"id": "extrude"});
         let value = json!({"state": "state", "faces": ["wall"]});
         let selection = json!({"kind": "historical", "value": value});
@@ -2173,6 +2177,32 @@ mod tests {
         assert!(cylinder_end(&feature, &value, &mut ctx, [1.0, 0.0, 0.0])
             .unwrap_err()
             .contains("0.51.2"));
+    }
+
+    #[test]
+    fn axial_terminal_has_no_depth_even_when_a_ray_lies_on_the_wall() {
+        // Generic radius-5 cylinder. Moving along either axial direction
+        // preserves radial distance: interior/exterior rays never hit the wall,
+        // while a ray on the wall meets it at every depth inside the trim.
+        // Neither the trim's rim nor its midpoint is a surface intersection end.
+        let model = historical_terminal_cylinder();
+        let feature = json!({"id": "extrude"});
+        let value = json!({"state": "state", "faces": ["wall"]});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = "0.51.2".parse().unwrap();
+        for direction in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
+            for radius in [0.0_f64, 3.0, 5.0, 7.0] {
+                for depth in [1.0, 4.0, 7.0] {
+                    let point = add([radius, 0.0, 0.0], scale(direction, depth));
+                    assert_eq!(point[0].hypot(point[1]), radius);
+                }
+            }
+            let reason = cylinder_end(&feature, &value, &mut ctx, direction).unwrap_err();
+            assert!(reason.contains("no unique end depth"));
+            assert!(reason.contains("select a terminating face"));
+            assert!(ctx.terminal_faces.is_empty());
+            assert!(ctx.blends.is_empty());
+        }
     }
 
     #[test]

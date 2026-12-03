@@ -700,7 +700,10 @@ a named unsupported reason. SolidCraft 0.52 starts at a level on a curved starti
 face rather than following its surface. Straight polygon selections retain their
 existing picks.
 An extrusion parallel to its terminal cylinder axis has no unique intersection depth; it
-retains the original geometry with `history/terminal-cylinder-axis`.
+retains the original geometry with `history/terminal-cylinder-axis`. Rays inside or outside
+the radius never meet the wall; rays on the wall lie on it at every axial depth. The
+trim rims do not turn that surface into a terminating plane. Select a terminating
+face that crosses the extrusion direction to define an editable end.
 Older targets preserve the original geometry with a named version reason.
 
 For a final new-body blind extrude starting from a circular planar face, a decoded
