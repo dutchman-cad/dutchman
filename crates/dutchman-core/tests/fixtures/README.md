@@ -340,3 +340,8 @@ The GUI's Onshape STEP-save tests build temporary ZIP bundles in Rust
 (`crates/dutchman-gui/src/onshape.rs` and `src/app.rs`): a synthetic manifest and
 opaque synthetic STEP attachment bytes, with and without the attachment. No CAD
 file from another source is used or stored for these tests.
+
+The checkpoint batching regression in `dutchman-solidcraft/src/checkpoint_tests.rs` reads
+`generated_unit_cube.f3d` above and overlays generic synthetic feature IDs and checkpoint
+measurements. It compares batched rollback answers with isolated prefix answers, including
+missing measurements and evaluator failures. No member-file geometry or names are used.

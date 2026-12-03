@@ -1431,3 +1431,14 @@ closed-profile selections as surface extrudes. Selected open-curve profiles and
 sheet boolean operations are not supported yet; the history reason names the
 limit and the original geometry is retained. Older targets retain the original
 geometry with a reason asking for SolidCraft 0.52 or newer.
+
+When locating a history mismatch, Dutchman can measure several source checkpoints in one
+SolidCraft process. It keeps the same body comparisons and stops at the first unproven
+checkpoint. If measured timeline rollbacks are unavailable or incomplete, it uses individual
+prefix evaluations instead. This reduces process launches without changing conversion choices.
+
+On SolidCraft 0.53 and newer, verification first requests body measurements and timeline
+diagnostics through a measured document inspection. Incomplete answers use the full
+evaluation path within the remaining timeout. Empty or sketch-only designs keep full
+evaluation so that sketch failures remain visible. Older and unidentified releases retain
+the existing evaluation path.
