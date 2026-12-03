@@ -39,3 +39,14 @@ There are no Solid Edge test files yet. Tests use synthetic files only; Solid Ed
 from cadmpeg's encoders once the codec exists
 ([#854](https://github.com/dutchman-cad/dutchman/issues/854)). The `.dft` drawing tests build
 their files in code.
+
+## Sketch history mapping
+
+The shared CADIR design-history projection accepts a named whole-sketch profile at
+its feature's input, including a sketch owned by that feature. It writes the stated
+planar curves as an editable sketch and lets SolidCraft find regions when no profile
+loops were supplied. Missing source curves now stop profile mapping with a specific
+reason; Dutchman keeps the original body rather than inventing a profile. Missing
+placement also prevents replay. Native profile picks and other evaluation states
+remain unsupported, with a reason in the history report. This shared mapping does
+not enable native Solid Edge decoding before the codec dependency lands.

@@ -25684,3 +25684,86 @@ fn through_all_cuts_accept_unique_generated_result_bodies() {
         }
     }
 }
+
+// Solid Edge design-layer sketches need no stored model profile loops: a whole-sketch
+// selection delegates region finding to SolidCraft, using the stated solved curves.
+#[test]
+fn solid_edge_design_profiles_keep_their_curves_without_inventing_loops() {
+    let span = design_span(json!({"kind": "at_origin"}), design_amount(10.0));
+    let mut model = design_block(span);
+    let mut report = Report::default();
+    dutchman_core::design_history::project(&mut model.ir, &mut report).unwrap();
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    assert_eq!(wire["model"]["sketches"][0]["profiles"], json!([]));
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let sketch = &document["features"][0];
+    assert_eq!(sketch["type"], "sketch");
+    assert_eq!(sketch["sketch"]["curves"].as_array().unwrap().len(), 4);
+    // SolidCraft keeps a fixed origin separate from the four profile vertices.
+    let points = sketch["sketch"]["points"].as_array().unwrap();
+    assert_eq!(points.len(), 5);
+    assert_eq!(
+        points.iter().find(|point| point["id"] == "origin").unwrap(),
+        &json!({"id": "origin", "pos": [0.0, 0.0], "fixed": true})
+    );
+    let vertices: Vec<_> = points
+        .iter()
+        .filter(|point| point["id"] != "origin")
+        .collect();
+    assert_eq!(vertices.len(), 4);
+    for position in [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]] {
+        assert!(vertices.iter().any(|point| point["pos"] == json!(position)));
+    }
+    assert_eq!(document["features"][1]["type"], "extrude");
+    assert!(history_line(&report).starts_with("2 of 2 features rebuilt"));
+}
+
+#[test]
+fn solid_edge_design_profiles_without_source_curves_keep_the_original_body() {
+    let mut model = design_block(design_span(
+        json!({"kind": "at_origin"}),
+        design_amount(10.0),
+    ));
+    model.ir.design.sketch_entities.clear();
+    let (document, report) = projected(model);
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|feature| feature["type"] == "extrude"));
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|feature| feature["type"] == "import" && feature["suppressed"] == false));
+    assert!(
+        history_line(&report).contains("no resolved non-construction curves"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn solid_edge_design_profiles_without_a_plane_are_not_invented() {
+    let mut model = design_block(design_span(
+        json!({"kind": "at_origin"}),
+        design_amount(10.0),
+    ));
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    // The plane construction is required; its resolved frame is optional.
+    wire["design"]["sketches"][0]["plane"]
+        .as_object_mut()
+        .unwrap()
+        .remove("resolved");
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (document, report) = projected(model);
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|feature| feature["type"] == "extrude"));
+    assert!(!history_line(&report).starts_with("2 of 2 features rebuilt"));
+}
