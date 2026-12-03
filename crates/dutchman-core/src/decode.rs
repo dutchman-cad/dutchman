@@ -1512,6 +1512,93 @@ fn omit_inconsistent_history_states(
     });
 }
 
+/// The validator rule a scope's unproduced body breaks when no definition the scope spans
+/// owns it.
+const UNOWNED_UNPRODUCED: &str = "design.unproduced-body-must-owned-definition-scope";
+
+/// A design scope that lists, as unproduced, bodies that no definition it spans owns must not
+/// discard the whole design's history. cadmpeg's Fusion archive reader lists the bodies of an
+/// inserted design that has no scope of its own (its definitions lie outside every span) in
+/// the root document's unproduced set. The unproduced set only says that no history member
+/// produces a body; Dutchman's history reads features and their evaluations, not that set,
+/// and the bodies stay in the geometry and with the definitions that own them. Remove only
+/// those entries, from only the scopes the findings name; the caller revalidates the
+/// complete remaining model before using any history.
+fn omit_unowned_unproduced_bodies(
+    ir: &mut cadmpeg_ir::CadIr,
+    findings: &[cadmpeg_ir::report::check::Finding],
+    report: &mut Report,
+) -> bool {
+    use cadmpeg_ir::report::check::Check;
+    use std::collections::BTreeSet;
+
+    let named: BTreeSet<&str> = findings
+        .iter()
+        .filter(|finding| {
+            finding.severity >= CadmpegSeverity::Error
+                && finding.check == Check::Design
+                && finding.rule.as_str() == UNOWNED_UNPRODUCED
+        })
+        .filter_map(|finding| finding.entity.as_deref())
+        .collect();
+    if named.is_empty() {
+        return false;
+    }
+    let mut unowned: std::collections::BTreeMap<usize, BTreeSet<String>> = Default::default();
+    for (at, scope) in ir.design.scopes.iter().enumerate() {
+        if !named.contains(scope.definition.as_str()) {
+            continue;
+        }
+        let spanned = ir.spanned_definitions(&scope.definition);
+        let owned: BTreeSet<&str> = ir
+            .model
+            .product_definitions
+            .iter()
+            .filter(|definition| spanned.contains(definition.id.as_str()))
+            .flat_map(|definition| {
+                definition.bodies.iter().chain(
+                    definition
+                        .instance_bodies
+                        .iter()
+                        .flat_map(|entry| &entry.bodies),
+                )
+            })
+            .map(cadmpeg_ir::ids::BodyId::as_str)
+            .collect();
+        let bodies: BTreeSet<String> = scope
+            .unproduced
+            .iter()
+            .map(cadmpeg_ir::ids::BodyId::as_str)
+            .filter(|body| !owned.contains(body))
+            .map(str::to_owned)
+            .collect();
+        if !bodies.is_empty() {
+            unowned.insert(at, bodies);
+        }
+    }
+    if unowned.is_empty() {
+        return false;
+    }
+    for (at, scope) in ir.design.scopes.iter_mut().enumerate() {
+        let Some(bodies) = unowned.get(&at) else {
+            continue;
+        };
+        scope
+            .unproduced
+            .retain(|body| !bodies.contains(body.as_str()));
+        report.push_coded(
+            Severity::Info,
+            scope.definition.as_str(),
+            "dutchman/history.unowned-unproduced-omitted",
+            format!(
+                "{} bodies outside this design scope's definitions were listed as its unproduced bodies; that listing is left out, and the bodies, their definitions and the feature history are kept",
+                bodies.len()
+            ),
+        );
+    }
+    true
+}
+
 /// A rejected auxiliary tool cache must not discard an otherwise usable recipe.
 /// Drop only the evaluation named by this specific validator finding and its deltas;
 /// the caller revalidates the complete remaining model before using any history.
@@ -1611,7 +1698,9 @@ pub(crate) fn validate_decoded(
         .map_err(|err| decode_error(&err))?;
     let mut validation =
         validate_neutral_for_decode(&ctx, ir, Vec::new()).map_err(|err| decode_error(&err))?;
-    if omit_rejected_tool_states(ir, &validation.findings, report) {
+    let tools = omit_rejected_tool_states(ir, &validation.findings, report);
+    let unproduced = omit_unowned_unproduced_bodies(ir, &validation.findings, report);
+    if tools || unproduced {
         validation =
             validate_neutral_for_decode(&ctx, ir, Vec::new()).map_err(|err| decode_error(&err))?;
     }
@@ -2599,6 +2688,76 @@ mod tests {
             .losses()
             .iter()
             .any(|loss| loss.code.as_deref() == Some("dutchman/history.tool-evaluation-omitted")));
+    }
+
+    /// A Fusion archive's root scope can list, as unproduced, the bodies of an inserted design
+    /// that has no scope of its own. That listing alone once sent the whole archive to the
+    /// geometry-only retry, so no part kept its feature history.
+    #[test]
+    fn an_unproduced_body_outside_the_scope_keeps_the_history() {
+        use cadmpeg_ir::ids::{OccurrenceId, ProductDefinitionId};
+        use cadmpeg_ir::products::{Occurrence, ProductDefinition, Storage};
+        let mut ir = crate::test_history::cube();
+        let body = ir.geometry.bodies[0].id.clone();
+        // The history's scope is a placed component's; the body belongs to the root
+        // definition, which the scope does not span, yet the scope lists it as unproduced.
+        let component = ProductDefinitionId::mint("test:model:component#history").unwrap();
+        let placed = OccurrenceId::mint("test:model:occurrence#history").unwrap();
+        ir.model.product_definitions[0].occurrences.push(placed.clone());
+        ir.model.product_definitions.push(ProductDefinition::new(
+            component.clone(),
+            Storage::Embedded,
+        ));
+        ir.model
+            .product_definitions
+            .sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+        ir.model.occurrences.push(Occurrence::new(
+            placed,
+            component.clone(),
+            Some(cadmpeg_ir::transform::Transform::identity()),
+        ));
+        ir.model
+            .occurrences
+            .sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+        ir.design.scopes[0].definition = component.clone();
+        ir.design.scopes[0].current[0].bodies.clear();
+        ir.design.scopes[0].unproduced.insert(body.clone());
+        for evaluation in &mut ir.design.evaluations {
+            evaluation.scope = component.clone();
+        }
+        let arena = DecodeArena::new();
+        let ctx = DecodeContext::for_loaded_input(&arena, &policy(), 0).unwrap();
+        let before = validate_neutral_for_decode(&ctx, &ir, Vec::new()).unwrap();
+        ctx.finish_session().unwrap();
+        assert!(
+            before
+                .findings
+                .iter()
+                .any(|finding| finding.rule.as_str() == UNOWNED_UNPRODUCED),
+            "{:?}",
+            before.findings
+        );
+        let features = ir.model.features.clone();
+        let design = ir.design.features.clone();
+        let mut report = Report::default();
+        let result = validate_decoded(&mut ir, DecodeDepth::Design, &policy(), 0, &mut report);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(ir.model.features, features);
+        assert_eq!(ir.design.features, design);
+        assert!(ir.design.scopes[0].unproduced.is_empty());
+        assert_eq!(ir.geometry.bodies[0].id, body);
+        assert!(ir
+            .model
+            .product_definitions
+            .iter()
+            .any(|definition| definition.bodies.contains(&body)));
+        assert!(report.losses().iter().any(|loss| {
+            loss.code.as_deref() == Some("dutchman/history.unowned-unproduced-omitted")
+        }));
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("written alone")));
     }
 
     #[test]
