@@ -365,7 +365,7 @@ impl ConvertOptions {
             .solidcraft
             .as_ref()
             .map_or(Verification::Auto, |path| Verification::With(path.clone()));
-        if self.no_verify && self.solidcraft_version.is_some() {
+        if self.solidcraft_version.is_some() {
             dutchman_solidcraft::cached_solidcraft_version(&detection)
         } else {
             dutchman_solidcraft::solidcraft_version(&detection)

@@ -2284,6 +2284,9 @@ impl App {
                     }
                 }
                 Message::Progress(Event::Finished(index, report)) => {
+                    if let Some(notice) = dutchman::json::solidcraft_notice(&report) {
+                        self.notice = Some(notice);
+                    }
                     self.ai_prompts.remove(&(self.offset + index));
                     // A file ended by Stop did not fail: it was not finished.
                     let stopped = self.diagnostic_stopped
