@@ -1811,6 +1811,9 @@ fn decode_fs_value(value: &Value, depth: usize) -> Result<Value> {
         .get("typeName")
         .and_then(Value::as_str)
         .ok_or_else(response_error)?;
+    if kind == "undefined" {
+        return Ok(Value::Null);
+    }
     let inner = value.get("value").ok_or_else(response_error)?;
     match kind {
         "Map" => {

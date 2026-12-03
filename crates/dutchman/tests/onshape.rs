@@ -187,7 +187,7 @@ fn two_part_revolute_assembly_bundle_is_exact_and_version_cache_uses_no_calls() 
     assert_eq!(manifest["schema"], "dutchman.onshape-bundle/1");
     assert_eq!(manifest["document"]["microversion"], MID);
     assert_eq!(manifest["fetched_at"], "2026-11-11T12:00:00Z");
-    assert_eq!(manifest["calls"], 5);
+    assert_eq!(manifest["calls"], 6);
     assert_eq!(manifest["external"].as_array().unwrap().len(), 1);
     assert_eq!(
         manifest["elements"][0]["files"]["definition"],
@@ -305,11 +305,6 @@ fn workspace_head_is_resolved_again_instead_of_returning_a_stale_cache() {
     .unwrap();
     assert_eq!(report.calls, 3);
     assert!(second.sent[0].1.ends_with("/features"));
-}
-fn sketch_information(mid: &str) -> Value {
-    json!({"sourceMicroversion":mid,"sketches":[{"featureId":"sketch",
-        "sketchMatrix":[1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0,
-            0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0]}]})
 }
 fn partstudio_replies(mid: &str, marker: &str) -> VecDeque<Response> {
     let json_at =
@@ -447,7 +442,7 @@ fn version_partstudio_uses_version_paths_and_writes_complete_bundle_verbatim() {
         ]
     );
     let manifest = assert_sources(&mut zip, MID, "v");
-    assert_eq!(manifest["calls"], 9);
+    assert_eq!(manifest["calls"], 7);
     assert_eq!(
         manifest["elements"][0]["files"]["step"],
         format!("partstudios/{PS}/export.step")
@@ -942,7 +937,7 @@ fn same_document_two_part_revolute_assembly_includes_referenced_partstudio_once(
     part.remove(1);
     mock.replies.extend(part);
     let report = run(&mut mock, &dir, AS, 50).unwrap();
-    assert_eq!(report.calls, 13);
+    assert_eq!(report.calls, 12);
     let mut zip = open_bundle(&dir);
     let manifest = assert_sources(&mut zip, MID, "v");
     assert_eq!(manifest["elements"].as_array().unwrap().len(), 2);
@@ -1470,6 +1465,7 @@ fn sketch_only_fetch_skips_step_and_converts_without_a_body() {
             "entities":[{"btType":"BTMSketchPoint-158","entityId":"point","x":0.003,"y":0.004}],"constraints":[]
         }]})),
         snapshot_reply(&[]),
+        response(200, json!({"microversionId":MID,"bodies":[]})),
     ]);
     let features = mock.replies.remove(1).unwrap();
     mock.replies.push_front(features);
@@ -1613,11 +1609,12 @@ fn a_sketch_only_part_studio_fetches_without_step_and_keeps_every_sketch_kind() 
             json!({"sourceMicroversion":MID,"features":[sketch_only_features()]}),
         ),
         snapshot_reply(&[]),
+        response(200, json!({"microversionId":MID,"bodies":[]})),
     ]);
     let features = mock.replies.remove(1).unwrap();
     mock.replies.push_front(features);
     let fetched = run(&mut mock, &dir, PS, 50).unwrap();
-    assert_eq!(fetched.calls, 3);
+    assert_eq!(fetched.calls, 4);
     assert!(mock.replies.is_empty());
     assert!(mock.sent.iter().all(|(method, path, _)| (method == "GET"
         || path.ends_with("/featurescript"))
@@ -1997,9 +1994,13 @@ fn fetched_face_sketch(matrix: Option<Value>) -> (dutchman_core::Model, dutchman
     );
     let mut placement = json!({"featureId":"sketch"});
     if let Some(matrix) = matrix {
-        placement["sketchMatrix"] = matrix;
+        if matrix.is_object() {
+            placement = matrix;
+        } else {
+            placement["sketchMatrix"] = matrix;
+        }
     }
-    mock.replies[2] = snapshot_with(json!({"sketches":[placement]}));
+    mock.replies[2] = snapshot_with(json!({"sketchPlanes":{"sketch":placement}}));
     run(&mut mock, &dir, PS, 50).unwrap();
     let mut report = dutchman_core::Report::default();
     let model = dutchman_core::read(
@@ -2029,6 +2030,20 @@ fn a_fetched_face_sketch_uses_its_stored_placement_during_offline_reading() {
     );
     assert!(model.source_step.is_some());
     assert!(!report.losses().iter().any(|loss| loss.subject == "Sketch"));
+}
+
+#[test]
+fn a_fetched_face_sketch_uses_featurescript_plane_axes() {
+    // Native FeatureScript planes store origin, normal and x directly.
+    let plane = json!({"origin":{"x":0.04,"y":0.07,"z":0.005},
+        "normal":{"x":0.0,"y":0.0,"z":1.0},
+        "x":{"x":0.0,"y":1.0,"z":0.0}});
+    let (model, _) = fetched_face_sketch(Some(plane));
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    assert_eq!(
+        wire["model"]["sketches"][0]["placement"]["frame"]["origin"],
+        json!({"x":40.0,"y":70.0,"z":5.0})
+    );
 }
 
 #[test]

@@ -688,3 +688,6 @@ Fetch call estimates include the initial Part Studio feature probe and any assem
 fallback. Progress and resumed fetches count only missing rollback requests and the
 remaining STEP job requests. A direct Part Studio fetch uses the document title;
 it does not spend a tab-list request solely to obtain the tab name.
+
+Offline conversion uses sketch planes from the stored FeatureScript snapshot when present,
+with legacy `sketches.json` attachment information as a fallback for older bundles.
