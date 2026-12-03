@@ -2115,6 +2115,7 @@ fn sketch_owner_lists_override_feature_owners_and_unresolved_sketches_have_none(
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
     };
     assert_eq!(
         sketch_owners(&model),
