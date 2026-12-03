@@ -1473,3 +1473,5 @@ the same historical input face with zero offset uses its proven profile plane;
 the existing boundary and outward-normal replay checks still apply. Other
 face-profile object starts and ends retain `history/face-extrude-object`. Older
 targets retain both previous refusals and the original geometry.
+
+Saved conversion logs and batch reports begin with the Dutchman version, build commit, SolidCraft target, and OS/architecture; diagnostic JSONL start records carry the same identity in `header`, and copies saved from the app begin with that plain header.
