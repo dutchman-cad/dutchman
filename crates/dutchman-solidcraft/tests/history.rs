@@ -25146,7 +25146,7 @@ fn drafts_that_are_not_mapped_yet_are_refused_by_name() {
             "a draft with a pull direction of its own is not supported yet",
         ),
         (
-            |d: &mut Value| d["second_side"] = json!({"angle": 0.1}),
+            |d: &mut Value| d["second_side"] = json!({"kind": "symmetric"}),
             "a two-sided or symmetric draft is not supported yet",
         ),
         (
