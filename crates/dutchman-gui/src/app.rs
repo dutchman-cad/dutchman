@@ -3093,7 +3093,10 @@ impl App {
     /// The one question before replacing: which of the files already there Dutchman did not make
     /// from the files being converted. Cancelling keeps them and saves under numbered names.
     fn move_result(&mut self, index: usize, target: PathBuf, replace: bool) -> Result<(), String> {
-        let row = self.rows.get_mut(index).ok_or("The result is no longer available.")?;
+        let row = self
+            .rows
+            .get_mut(index)
+            .ok_or("The result is no longer available.")?;
         let source = row.output.as_ref().ok_or("The result has no saved file.")?;
         move_result_file(source, &target, replace)?;
         row.output = Some(target.clone());
@@ -3105,25 +3108,39 @@ impl App {
     }
 
     fn replace_window(&mut self, ctx: &egui::Context) {
-        let Some(files) = self.replace_confirm.as_mut() else { return; };
+        let Some(files) = self.replace_confirm.as_mut() else {
+            return;
+        };
         let mut answer = None;
         egui::Window::new("Choose existing outputs")
-            .collapsible(false).default_width(600.0).show(ctx, |ui| {
-                egui::ScrollArea::vertical().max_height(480.0).show(ui, |ui| {
-                    for file in files.iter_mut() {
-                        ui.group(|ui| {
-                            ui.label(file.output.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned()));
-                            ui.label(file.reason);
-                            ui.horizontal(|ui| {
-                                ui.radio_value(&mut file.replace, true, "Replace");
-                                ui.radio_value(&mut file.replace, false, "Keep both");
+            .collapsible(false)
+            .default_width(600.0)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(480.0)
+                    .show(ui, |ui| {
+                        for file in files.iter_mut() {
+                            ui.group(|ui| {
+                                ui.label(
+                                    file.output.file_name().map_or_else(String::new, |name| {
+                                        name.to_string_lossy().into_owned()
+                                    }),
+                                );
+                                ui.label(file.reason);
+                                ui.horizontal(|ui| {
+                                    ui.radio_value(&mut file.replace, true, "Replace");
+                                    ui.radio_value(&mut file.replace, false, "Keep both");
+                                });
                             });
-                        });
-                    }
-                });
+                        }
+                    });
                 ui.horizontal(|ui| {
-                    if ui.button("Start").clicked() { answer = Some(true); }
-                    if ui.button("Cancel").clicked() { answer = Some(false); }
+                    if ui.button("Start").clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(false);
+                    }
                 });
             });
         if let Some(start) = answer {
@@ -3804,7 +3821,10 @@ impl App {
             .labelled_by(name.id);
         ui.end_row();
         ui.label("Existing files");
-        ui.checkbox(&mut self.options.replace, "Replace existing files (you choose per file before it starts)");
+        ui.checkbox(
+            &mut self.options.replace,
+            "Replace existing files (you choose per file before it starts)",
+        );
         ui.end_row();
         ui.label("Checks");
         {
@@ -4552,22 +4572,34 @@ impl App {
                 Ok(())
             }
             Action::ReplaceResult(index, original) => {
-                if self.running() { return Ok(()); }
-                let confirmed = rfd::MessageDialog::new().set_title("Replace the original")
+                if self.running() {
+                    return Ok(());
+                }
+                let confirmed = rfd::MessageDialog::new()
+                    .set_title("Replace the original")
                     .set_description(format!("Replace {}?", display(&original)))
-                    .set_buttons(rfd::MessageButtons::OkCancel).show();
+                    .set_buttons(rfd::MessageButtons::OkCancel)
+                    .show();
                 if confirmed == rfd::MessageDialogResult::Ok {
                     self.move_result(index, original, true)?;
                 }
                 Ok(())
             }
             Action::RenameResult(index) => {
-                if self.running() { return Ok(()); }
+                if self.running() {
+                    return Ok(());
+                }
                 if let Some(path) = self.rows.get(index).and_then(|r| r.output.as_ref()) {
                     let mut dialog = rfd::FileDialog::new().set_title("Rename converted file");
-                    if let Some(parent) = path.parent() { dialog = dialog.set_directory(parent); }
-                    if let Some(name) = path.file_name() { dialog = dialog.set_file_name(name.to_string_lossy()); }
-                    if let Some(target) = dialog.save_file() { self.move_result(index, target, false)?; }
+                    if let Some(parent) = path.parent() {
+                        dialog = dialog.set_directory(parent);
+                    }
+                    if let Some(name) = path.file_name() {
+                        dialog = dialog.set_file_name(name.to_string_lossy());
+                    }
+                    if let Some(target) = dialog.save_file() {
+                        self.move_result(index, target, false)?;
+                    }
                 }
                 Ok(())
             }
@@ -8223,11 +8255,14 @@ mod sync_refresh_tests {
 
 /// Move a completed design. Rename refuses an occupied destination.
 fn move_result_file(source: &Path, target: &Path, replace: bool) -> Result<(), String> {
-    if source == target { return Ok(()); }
+    if source == target {
+        return Ok(());
+    }
     if !replace && target.exists() {
         return Err("That name already exists. Choose another name.".into());
     }
-    std::fs::rename(source, target).map_err(|e| format!("Could not move the converted file: {e}. Choose another location."))
+    std::fs::rename(source, target)
+        .map_err(|e| format!("Could not move the converted file: {e}. Choose another location."))
 }
 
 #[cfg(test)]
@@ -8248,5 +8283,71 @@ mod result_file_tests {
         move_result_file(&original, &renamed, false).unwrap();
         assert!(!original.exists());
         assert!(renamed.exists());
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod replace_screenshots {
+    use super::*;
+
+    #[test]
+    #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn replace_upfront_screenshots() {
+        let directory = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+        let directory = if directory.is_absolute() {
+            directory
+        } else {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(directory)
+        };
+        std::fs::create_dir_all(&directory).unwrap();
+        for finished in [false, true] {
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1280.0, 800.0))
+                .build_eframe(move |cc| {
+                    crate::worker::convert_in_process_for_tests();
+                    crate::set_diagnostics_folder(PathBuf::from("/tmp/demo/diagnostics"));
+                    let mut app = App::new(cc);
+                    app.sync_state_path = None;
+                    app.preview_solidcraft(Some("0.52.0"));
+                    app.checker = Ok(PathBuf::from("/tmp/demo/solidcraft-cli"));
+                    app.inputs = ["bracket", "plate", "pin"].map(|name| PathBuf::from(format!("/tmp/demo/{name}.step"))).to_vec();
+                    app.size_inputs = Some(app.inputs.clone());
+                    app.out_dir = Some(PathBuf::from("/tmp/demo/Converted"));
+                    app.estimate_key = Some(app.current_estimate_key());
+                    if finished {
+                        let input = PathBuf::from("/tmp/demo/bracket.step");
+                        let output = PathBuf::from("/tmp/demo/Converted/bracket (2).sc");
+                        app.rows = vec![Row {
+                            input: input.clone(), output: Some(output.clone()), status: Status::Converted,
+                            progress: None, size: Some(4096),
+                            report: Some(serde_json::json!({"ok":true,"mode":"import","losses":[],"input":{"path":"/tmp/demo/bracket.step","format":"step"}})),
+                            job: Some(Job { project_files: None, fallback: None, input, output, replace: false,
+                                requested: Some(PathBuf::from("/tmp/demo/Converted/bracket.sc")), search: Default::default() }),
+                        }];
+                    } else {
+                        app.replace_confirm = Some([
+                            ("bracket", "not made by Dutchman", false),
+                            ("plate", "made by Dutchman from this file", true),
+                            ("pin", "edited since Dutchman made it", false),
+                        ].map(|(name, reason, replace)| dutchman::batch::Collision {
+                            output: PathBuf::from(format!("/tmp/demo/Converted/{name}.sc")), reason, replace,
+                        }).to_vec());
+                    }
+                    app
+                });
+            harness.ctx.set_theme(egui::Theme::Light);
+            harness.run_steps(16);
+            let image = harness.render().unwrap();
+            assert_eq!(image.dimensions(), (1280, 800));
+            image
+                .save(directory.join(if finished {
+                    "result.png"
+                } else {
+                    "upfront.png"
+                }))
+                .unwrap();
+        }
     }
 }
