@@ -879,6 +879,7 @@ mod tests {
             source_step: None,
             configuration_geometry: Default::default(),
             merge_bodies: false,
+            openscad: None,
         };
         let drawings = &mut model.ir.model.drawings;
         drawings.extend([page, group, front]);
