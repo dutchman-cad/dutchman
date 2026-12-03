@@ -158,7 +158,9 @@ pub(crate) fn map(
                 to = Some(face.point);
             }
         }
-        Some("unresolved") => return Err("its hole termination is not resolved".to_owned()),
+        Some("unresolved") => {
+            return Err("its hole end condition is not supported yet: the source decoder did not resolve its termination; keep the imported shape".to_owned())
+        }
         Some("through_next") => {
             return Err("a hole through the next material region is not mapped yet".to_owned())
         }
