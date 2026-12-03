@@ -278,15 +278,12 @@ fn setup(options: &FetchOptions) -> Result<Setup> {
     let credentials = FetchAuth::find(&Store::system(), options.bearer_token_file.as_deref())?
         .ok_or_else(|| Error::new(ErrorKind::Auth, NOT_CONNECTED))?;
     let cache = dutchman_telemetry::isolated_dir("cache")
-        .map_or_else(
-            || {
-                std::env::var_os("XDG_CACHE_HOME")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| home.join(".cache"))
-                    .join("dutchman")
-            },
-            |dir| dir,
-        )
+        .unwrap_or_else(|| {
+            std::env::var_os("XDG_CACHE_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".cache"))
+                .join("dutchman")
+        })
         .join("onshape");
     let output = options.out.clone().unwrap_or_else(|| {
         PathBuf::from(format!(
