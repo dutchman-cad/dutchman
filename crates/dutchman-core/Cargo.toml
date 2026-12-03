@@ -19,6 +19,7 @@ cadmpeg-registry.workspace = true
 roxmltree.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
+solidcraft-scad.workspace = true
 thiserror.workspace = true
 tempfile.workspace = true
 zip.workspace = true

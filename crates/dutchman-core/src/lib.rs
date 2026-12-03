@@ -29,6 +29,7 @@ mod locate;
 mod memory;
 pub mod module;
 mod names;
+pub mod openscad;
 pub mod package;
 pub mod parallel;
 mod part_positions;
@@ -94,6 +95,9 @@ pub struct Model {
     /// closed solid per area, and its plating one per plated hole: each is one thing to the
     /// person, so SolidCraft holds each as one body of several pieces, not a body per piece.
     pub merge_bodies: bool,
+    /// For an OpenSCAD script: the evaluated design (parameters, solids, losses). Such a model
+    /// has no cadmpeg geometry, and a writer builds its own history from this instead.
+    pub openscad: Option<std::sync::Arc<solidcraft_scad::ir::Document>>,
     /// Resolved configuration geometry retained before selecting the saved state.
     pub configuration_geometry:
         std::collections::BTreeMap<String, std::sync::Arc<cadmpeg_ir::CadIr>>,

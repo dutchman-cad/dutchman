@@ -21,6 +21,8 @@ pub enum Format {
     Step,
     OnshapeBundle,
     Iges,
+    /// An OpenSCAD script (.scad), read by the clean-room `solidcraft-scad` reader.
+    OpenScad,
     /// A circuit board file, read by the included electronics module.
     ModuleBoard,
     /// A shared part suffix whose contents do not identify Creo or NX.
@@ -47,7 +49,7 @@ pub enum Format {
 
 impl Format {
     /// Every recognised format.
-    pub const ALL: [Format; 28] = [
+    pub const ALL: [Format; 29] = [
         Self::FusionArchive,
         Self::FusionMultiDocument,
         Self::InventorPart,
@@ -65,6 +67,7 @@ impl Format {
         Self::Step,
         Self::OnshapeBundle,
         Self::Iges,
+        Self::OpenScad,
         Self::ModuleBoard,
         Self::UnclassifiedPart,
         Self::InventorDrawing,
@@ -132,6 +135,7 @@ impl Format {
                 "Onshape",
             ),
             Self::Iges => ("iges", "iges", "IGES (.igs, .iges)", "IGES"),
+            Self::OpenScad => ("openscad", "scad", "OpenSCAD script (.scad)", "OpenSCAD"),
             Self::ModuleBoard => (
                 "module_board",
                 "PcbDoc",
@@ -219,6 +223,7 @@ impl Format {
             Self::Step => &["step", "stp"],
             Self::OnshapeBundle => &["onshape-bundle"],
             Self::Iges => &["igs", "iges"],
+            Self::OpenScad => &["scad"],
             // The fallback: with the module installed, `dutchman-electronics info` lists them all.
             Self::ModuleBoard => crate::module::FALLBACK_EXTENSIONS,
             Self::InventorDrawing => &["idw"],
@@ -246,7 +251,7 @@ impl Format {
             Self::FusionArchive | Self::FusionMultiDocument => Some("f3d"),
             Self::InventorPart | Self::InventorAssembly => Some("inventor"),
             Self::SolidWorksPart | Self::SolidWorksAssembly => Some("sldprt"),
-            Self::UnclassifiedPart | Self::ModuleBoard => None,
+            Self::UnclassifiedPart | Self::ModuleBoard | Self::OpenScad => None,
             Self::InventorDrawing
             | Self::SolidWorksDrawing
             | Self::FusionDrawing
@@ -273,6 +278,10 @@ impl Format {
 
     /// Codec available in this build.
     pub fn codec_id(self) -> Option<&'static str> {
+        // Read by Dutchman's own reader crate, not a cadmpeg codec.
+        if self == Self::OpenScad {
+            return Some("openscad");
+        }
         if self == Self::OnshapeBundle && !cfg!(feature = "onshape") {
             return None;
         }

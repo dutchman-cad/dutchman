@@ -400,6 +400,9 @@ fn decode_unguarded(
     if let Some(planning) = planning {
         planning.check_time()?;
     }
+    if format == Format::OpenScad {
+        return crate::openscad::read(path, bytes, report);
+    }
     let catalog = InputCatalog::with_builtins();
     let selection = Phase::new(
         progress.and_then(|p| p.members.clone()),
@@ -562,6 +565,7 @@ fn decode_unguarded(
         source_step,
         configuration_geometry,
         merge_bodies: false,
+        openscad: None,
     };
     if let Some(sink) = progress.and_then(|p| p.members.as_ref()) {
         sink.model(&model);
@@ -857,6 +861,7 @@ pub fn repro_members(
                         source_step: None,
                         configuration_geometry: Default::default(),
                         merge_bodies: false,
+                        openscad: None,
                     })
                 }
                 Some(Err(error)) => Err(Error::Decode(error.to_string())),

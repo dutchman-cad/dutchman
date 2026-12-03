@@ -1814,6 +1814,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "solidcraft-scad",
  "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
@@ -1931,6 +1932,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.2",
+ "solidcraft-scad",
  "tempfile",
  "zip",
 ]
@@ -5155,6 +5157,14 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.60.2",
+]
+
+[[package]]
+name = "solidcraft-scad"
+version = "0.1.0"
+source = "git+https://github.com/raykholo/solidcraft?tag=scad-2026-12-02#beebba6bd22542d3bb39a21bff8b5b030712be15"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

@@ -94,6 +94,13 @@ only by centroids are refused because a centroid may lie outside its own region.
 feature budget covers region discovery (including `sketch.inspect`), mapping and all candidate
 evaluations; late results keep the refusal.
 
+## OpenSCAD scripts
+
+`inspect`, `convert` and `convert_all` accept `.scad` files. A script's variables become
+design parameters and its solids become editable features; the report names every construct
+that did not convert with a code starting `openscad/`. `include` and `use` read only files
+inside the script's own folder. See [OpenSCAD](openscad.md).
+
 ## Offline Onshape inputs
 
 `inspect`, `convert` and `convert_all` accept `.onshape-bundle` files in builds with
@@ -714,7 +721,7 @@ The formats report includes each reader's status and cadmpeg's published headlin
 
 | Argument | Type | Meaning |
 |---|---|---|
-| `input` | string | Absolute path of a native CAD file: `.f3d`, `.f3z`, `.ipt`, `.iam` or `.sldprt` or `.FCStd`. |
+| `input` | string | Absolute path of a native CAD file: `.f3d`, `.f3z`, `.ipt`, `.iam` or `.sldprt` or `.FCStd`, or an OpenSCAD `.scad` script. |
 | `output` | string | Absolute path of the `.sc` file to write (`.solidcraft` and `.solvecraft` also work). An existing file is replaced, unless `overwrite` is false. |
 | `inputs` | array of strings, at least one | Absolute paths of files, and of folders to search (with their subfolders) for files Dutchman knows. |
 | `out_dir` | string | Absolute path of the folder for the designs, keeping paths relative to each input folder. Linked design companions stay beside each design. Created if missing; repeated runs reuse the same paths. |
