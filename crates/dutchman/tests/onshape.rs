@@ -312,7 +312,7 @@ fn sketch_information(mid: &str) -> Value {
 fn partstudio_replies(mid: &str, marker: &str) -> VecDeque<Response> {
     let json_at =
         |text: &str| response(200, serde_json::from_str(&text.replace(MID, mid)).unwrap());
-    let _ = marker;
+
     VecDeque::from([
         response(
             200,
@@ -323,7 +323,7 @@ fn partstudio_replies(mid: &str, marker: &str) -> VecDeque<Response> {
             json!([{"id":PS,"elementType":"PARTSTUDIO","name":"Synthetic tab"}]),
         ),
         json_at(include_str!("fixtures/onshape/partstudio.json")),
-        snapshot_reply(&[]),
+        snapshot_with(json!({"variables":{"marker":marker}})),
         json_at(include_str!("fixtures/onshape/bodydetails.json")),
         response(
             200,
@@ -569,12 +569,13 @@ fn workspace_change_then_stable_refetches_once_and_does_not_reuse_unverified_wor
     mock.replies
         .push_back(response(200, json!({"microversion":MID2})));
     let report = workspace_run(&mut mock, &dir, 50).unwrap();
-    assert_eq!(report.calls, 23);
+    assert_eq!(report.calls, 19);
     let mut zip = open_bundle(&dir);
     assert_sources(&mut zip, MID2, "m");
-    let vars = zip_value(&mut zip, &format!("partstudios/{PS}/variables.json"));
-    assert_eq!(vars[0]["variables"][0]["value"], "2");
-    assert_eq!(mock.sent.iter().filter(|(m, _, _)| m == "POST").count(), 2);
+    let snapshot = zip_value(&mut zip, &format!("partstudios/{PS}/featurescript.json"));
+    assert!(snapshot.to_string().contains("marker"));
+    assert!(snapshot.to_string().contains("\"value\":\"2\""));
+    assert_eq!(mock.sent.iter().filter(|(m, _, _)| m == "POST").count(), 4);
     assert_eq!(
         mock.sent
             .iter()
@@ -591,22 +592,19 @@ fn workspace_change_then_stable_refetches_once_and_does_not_reuse_unverified_wor
     for _ in 0..5 {
         workspace_responses.pop_front();
     }
-    // The sketch-information response uses a pinned /m/ path and is already cached.
-    workspace_responses.pop_back();
+    // Features, snapshot and rollback responses use pinned paths and are cached.
     probe.replies.extend(workspace_responses);
     probe
         .replies
         .push_back(response(200, json!({"microversion":MID})));
     let checked = workspace_run(&mut probe, &dir, 50).unwrap();
-    assert_eq!(checked.calls, 6);
+    assert_eq!(checked.calls, 5);
     assert_eq!(probe.sent.iter().filter(|(m, _, _)| m == "POST").count(), 1);
-    assert_eq!(
-        zip_value(
-            &mut open_bundle(&dir),
-            &format!("partstudios/{PS}/variables.json")
-        )[0]["variables"][0]["value"],
-        "3"
+    let snapshot = zip_value(
+        &mut open_bundle(&dir),
+        &format!("partstudios/{PS}/featurescript.json"),
     );
+    assert!(snapshot.to_string().contains("\"value\":\"1\""));
 }
 #[test]
 fn workspace_change_twice_stops_with_stated_message_and_keeps_existing_output() {
@@ -1758,19 +1756,12 @@ fn derived_fetch_for_host(host: &str) {
         response(200,json!({"name":"Reference studio"})),
         response(200,json!([{"id":OTHER_ELEMENT,"elementType":"PARTSTUDIO","name":"Reference"}])),
         response(200,json!({"sourceMicroversion":OTHER_MID,"features":[{"featureId":"solid","featureType":"extrude","parameters":[{"parameterId":"operationType","value":"NEW"}]},{"featureId":"finish","featureType":"fillet","parameters":[]}]})),
-        response(200,json!({"microversionId":OTHER_MID,"bodies":[]})),
-        response(200,json!({"microversionId":OTHER_MID,"bodies":[{"id":"tool","type":"SOLID","properties":{"name":"Tool"}}]})),
-        response(200,json!({"microversionId":OTHER_MID,"bodies":[{"id":"tool","type":"SOLID","properties":{"name":"Tool"}}]})),
-        response(404,json!({})),response(404,json!({})),
+        snapshot_reply(&["tool"]),
         response(200,json!({"requestState":"DONE","resultExternalDataIds":["source-step"]})),
         Response{status:200,headers:BTreeMap::new(),body:b"ISO-10303-21; source synthetic geometry".to_vec()},
-        response(200, sketch_information(OTHER_MID)),
-        response(200,json!({"microversionId":MID,"bodies":[]})),
-        response(200,json!({"microversionId":MID,"bodies":[{"id":"inserted","type":"SOLID","properties":{"name":"Tool"}}]})),
-        response(404,json!({})),response(404,json!({})),
+        snapshot_reply(&["inserted"]),
         response(200,json!({"requestState":"DONE","resultExternalDataIds":["host-step"]})),
         Response{status:200,headers:BTreeMap::new(),body:b"ISO-10303-21; host synthetic geometry".to_vec()},
-        response(200, sketch_information(MID)),
     ]);
     let fetched = fetch(
         &mut mock,
@@ -1782,28 +1773,17 @@ fn derived_fetch_for_host(host: &str) {
     )
     .unwrap();
     assert!(mock.replies.is_empty(), "{:?}", mock.sent);
-    let sketch_requests: Vec<_> = mock
+    assert_eq!(
+        mock.sent
+            .iter()
+            .filter(|(_, path, _)| path.ends_with("/featurescript"))
+            .count(),
+        2
+    );
+    assert!(mock
         .sent
         .iter()
-        .filter(|(_, path, _)| path.ends_with("/sketches"))
-        .collect();
-    assert_eq!(
-        sketch_requests,
-        [
-            &(
-                "GET".into(),
-                format!(
-                    "/api/v17/partstudios/d/{OTHER}/v/{OTHER_VERSION}/e/{OTHER_ELEMENT}/sketches"
-                ),
-                String::new(),
-            ),
-            &(
-                "GET".into(),
-                format!("/api/v17/partstudios/d/{DID}/v/{VID}/e/{PS}/sketches"),
-                String::new(),
-            ),
-        ]
-    );
+        .all(|(_, path, _)| !path.ends_with("/bodydetails")));
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(
         std::fs::read(&fetched.output).unwrap(),
     ))
@@ -1819,7 +1799,7 @@ fn derived_fetch_for_host(host: &str) {
             &mut archive,
             &format!("{prefix}partstudios/{OTHER_ELEMENT}/bodydetails/index.json")
         ),
-        json!([0, 1, 2])
+        json!([])
     );
     assert!(archive
         .by_name(&format!("{prefix}partstudios/{OTHER_ELEMENT}/export.step"))
@@ -1998,7 +1978,7 @@ fn fetched_face_sketch(matrix: Option<Value>) -> (dutchman_core::Model, dutchman
         .unwrap()
         .read_to_end(&mut step)
         .unwrap();
-    mock.replies[9].body = step;
+    mock.replies[8].body = step;
     mock.replies[3] = response(
         200,
         json!({"sourceMicroversion":MID,"features":[
@@ -2008,7 +1988,7 @@ fn fetched_face_sketch(matrix: Option<Value>) -> (dutchman_core::Model, dutchman
             {"featureType":"unsupportedSynthetic","featureId":"unsupported","parameters":[]}
         ]}),
     );
-    mock.replies[4] = response(
+    mock.replies[5] = response(
         200,
         json!({"microversionId":MID,"bodies":[{"id":"body",
         "faces":[{"id":"support","orientation":true,"loops":[],"surface":{"type":"PLANE",
@@ -2018,10 +1998,7 @@ fn fetched_face_sketch(matrix: Option<Value>) -> (dutchman_core::Model, dutchman
     if let Some(matrix) = matrix {
         placement["sketchMatrix"] = matrix;
     }
-    *mock.replies.back_mut().unwrap() = response(
-        200,
-        json!({"sourceMicroversion":MID,"sketches":[placement]}),
-    );
+    mock.replies[4] = snapshot_with(json!({"sketches":[placement]}));
     run(&mut mock, &dir, PS, 50).unwrap();
     let mut report = dutchman_core::Report::default();
     let model = dutchman_core::read(
@@ -2866,8 +2843,9 @@ fn continuing_after_the_workspace_changed_starts_over_at_its_new_state() {
     assert!(again.replies.is_empty());
     let mut zip = open_bundle(&dir);
     assert_sources(&mut zip, MID2, "m");
-    let vars = zip_value(&mut zip, &format!("partstudios/{PS}/variables.json"));
-    assert_eq!(vars[0]["variables"][0]["value"], "2");
+    let snapshot = zip_value(&mut zip, &format!("partstudios/{PS}/featurescript.json"));
+    assert!(snapshot.to_string().contains("marker"));
+    assert!(snapshot.to_string().contains("\"value\":\"2\""));
 }
 
 #[test]
@@ -3174,14 +3152,30 @@ fn optional_assembly_step_refuses_mismatched_keys_without_calls() {
     assert!(error.message.contains("acme.onshape.com"));
 }
 
+fn snapshot_with(mut fields: Value) -> Response {
+    fields["schemaVersion"] = json!(1);
+    if fields.get("entityIds").is_none() {
+        fields["entityIds"] = json!([]);
+    }
+    fn encode(value: &Value) -> Value {
+        match value {
+            Value::Object(map) => {
+                json!({"typeName":"Map","value":map.iter().map(|(k,v)| json!({"key":encode(&json!(k)),"value":encode(v)})).collect::<Vec<_>>()})
+            }
+            Value::Array(items) => {
+                json!({"typeName":"Array","value":items.iter().map(encode).collect::<Vec<_>>()})
+            }
+            Value::String(_) => json!({"typeName":"String","value":value}),
+            Value::Number(_) => json!({"typeName":"Number","value":value}),
+            Value::Bool(_) => json!({"typeName":"Boolean","value":value}),
+            Value::Null => json!({"typeName":"undefined"}),
+        }
+    }
+    response(200, json!({"result":encode(&fields)}))
+}
+
 fn snapshot_reply(ids: &[&str]) -> Response {
-    response(
-        200,
-        json!({"result":{"typeName":"Map","value":[
-            {"key":{"typeName":"String","value":"schemaVersion"},"value":{"typeName":"Number","value":1}},
-            {"key":{"typeName":"String","value":"entityIds"},"value":{"typeName":"Array","value":ids.iter().map(|id| json!({"typeName":"String","value":id})).collect::<Vec<_>>()}}
-        ]}}),
-    )
+    snapshot_with(json!({"entityIds":ids}))
 }
 
 #[test]
@@ -3244,4 +3238,24 @@ fn six_features_share_one_final_snapshot_and_consumed_ids_fetch_rollback() {
             "Map"
         );
     }
+}
+
+#[test]
+fn old_layout_bundle_without_featurescript_remains_readable() {
+    // Public synthetic fixture, generated in the core test suite (see its fixture README).
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy.onshape-bundle");
+    let bytes = include_bytes!(
+        "../../dutchman-core/tests/fixtures/onshape-default-plane-regions.onshape-bundle"
+    );
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).unwrap();
+    assert!(archive
+        .file_names()
+        .all(|name| !name.ends_with("featurescript.json")));
+    assert!(archive.by_name("partstudios/studio/features.json").is_ok());
+    std::fs::write(&path, bytes).unwrap();
+    let mut report = dutchman_core::Report::default();
+    let model =
+        dutchman_core::read(dutchman_core::Format::OnshapeBundle, &path, &mut report).unwrap();
+    assert!(!model.sketches.is_empty());
 }
