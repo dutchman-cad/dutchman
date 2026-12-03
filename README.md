@@ -157,7 +157,7 @@ Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro
 
 Electronics module updates are available from the [module releases](https://github.com/dutchman-cad/dutchman-electronics/releases).
 
-Designs open in SolidCraft 0.18.2 to 0.53; 0.52 is the default because 0.53's evaluation is slow (0.53 stays supported).
+Designs open in SolidCraft 0.18.2 to 0.54; 0.52 is the default because 0.53's evaluation is slow (0.53 stays supported).
 
 A design Dutchman can't finish reading is stopped after 20 minutes with no progress (60 in all); in a Fusion `.f3z` archive it's left out and named, and the rest converts. Set `DUTCHMAN_DESIGN_TIME_LIMIT` to more minutes to give a large design longer.
 
