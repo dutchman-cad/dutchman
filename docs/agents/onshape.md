@@ -14,12 +14,12 @@ REST responses for one Part Studio at one pinned microversion ([docs/onshape.md]
 `dutchman onshape fetch` writes it with the user's own API keys (`crates/dutchman/src/onshape/`);
 conversion is offline.
 
-Today `crates/dutchman-core/src/onshape/` reads the bundle. That reader is moving to cadmpeg's
-`cadmpeg-codec-onshape` ([cadmpeg#1572](https://github.com/cadmpeg/cadmpeg/pull/1572)), with the
-format in cadmpeg's `docs/formats/onshape.md`. Do not add new reading to the in-tree reader: put
-it in cadmpeg, and keep the Dutchman pull request a draft until Dutchman's cadmpeg pin includes
-it (the `rev` of the `cadmpeg-*` crates in the workspace `Cargo.toml`). Fetch work (#896) and
-docs work (#897) are Dutchman's.
+`cadmpeg-registry`'s `onshape` feature reads bundles through `cadmpeg-codec-onshape`.
+Native reading belongs there, including archive admission, history, part names and colours,
+and pinned Derived-studio links. Dutchman consumes CADIR and retains decoded STEP assets
+for geometry-preserving writers. The fetcher in `crates/dutchman/src/onshape/` stays in
+Dutchman; conversion never fetches a reference. Fetch work (#896) and docs work (#897)
+are Dutchman's.
 
 ## Steps
 

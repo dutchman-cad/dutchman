@@ -277,69 +277,6 @@ impl PlanningLimits {
     }
 }
 
-#[cfg(feature = "onshape")]
-pub(crate) fn onshape_failure(error: CodecError) -> Error {
-    let message = match &error {
-        CodecError::ResourceLimit(resource) => format!("{error} during {}", resource.operation),
-        _ => error.to_string(),
-    };
-    Error::Decode(message)
-}
-
-/// Decode a bundle's STEP member in its parent's resource session and panic guard.
-#[cfg(feature = "onshape")]
-pub(crate) fn onshape_step(
-    ctx: &DecodeContext<'_>,
-    path: &Path,
-    bytes: &[u8],
-    report: &mut Report,
-    progress: Option<&crate::Progress<'_>>,
-) -> Result<Model, Error> {
-    if let Some(progress) = progress {
-        progress.stage(Stage::Decode);
-    }
-    let catalog = InputCatalog::with_builtins();
-    let forced = forced_input("step").map_err(|error| Error::Decode(error.to_string()))?;
-    let root = View::over_retained(bytes);
-    let ResolvedSource::Native { codec, .. } = catalog
-        .resolve_source(ctx, root, forced)
-        .map_err(|error| Error::Decode(error.to_string()))?
-    else {
-        return Err(Error::Decode(
-            "Onshape STEP decoder is not available".into(),
-        ));
-    };
-    let _depth = ctx
-        .enter_nested("Onshape STEP member")
-        .map_err(|error| Error::Decode(error.to_string()))?;
-    let decoded = codec
-        .decode_with_context(
-            ctx,
-            root,
-            &cadmpeg_ir::report::strictness::Strictness::default(),
-        )
-        .map_err(|error| decode_failure(Format::Step, error))?;
-    let (ir, decoded_report, fidelity) = decoded.into_parts();
-    if !decoded_report.geometry_transferred() {
-        return Err(Error::Decode(
-            "no geometry could be read from the Onshape STEP member".into(),
-        ));
-    }
-    report.extend_from_cadmpeg(&decoded_report.losses);
-    Ok(Model {
-        ir,
-        fidelity: Some(fidelity),
-        name: design_name(path),
-        source_file: path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned()),
-        assembly: None,
-        source_step: None,
-        configuration_geometry: Default::default(),
-        merge_bodies: false,
-    })
-}
-
 /// Whether `format` is one of the Solid Edge document kinds read through cadmpeg.
 fn solid_edge(format: Format) -> bool {
     matches!(
@@ -463,36 +400,6 @@ fn decode_unguarded(
     if let Some(planning) = planning {
         planning.check_time()?;
     }
-    #[cfg(feature = "onshape")]
-    if !drawings && format == Format::OnshapeBundle {
-        let failure = |error| {
-            if planning.is_some() && matches!(&error, CodecError::ResourceLimit(_)) {
-                Error::MemoryBudget(format!("planning decoder resource limit reached: {error}"))
-            } else {
-                onshape_failure(error)
-            }
-        };
-        let arena = DecodeArena::new();
-        let (ctx, _) = DecodeContext::from_root_bytes(bytes, &arena, &policy).map_err(failure)?;
-        let result = crate::onshape::read(&ctx, path, bytes, report, progress);
-        ctx.finish_session().map_err(failure)?;
-        let mut model = result?;
-        if let Some(planning) = planning {
-            planning.check_features(
-                model
-                    .ir
-                    .model
-                    .features
-                    .len()
-                    .max(model.ir.design.features.len()),
-            )?;
-        }
-        with_fallback(&mut model.ir, report, &policy, bytes.len() as u64)?;
-        if let Some(planning) = planning {
-            planning.check_time()?;
-        }
-        return Ok(model);
-    }
     let catalog = InputCatalog::with_builtins();
     let selection = Phase::new(
         progress.and_then(|p| p.members.clone()),
@@ -575,6 +482,7 @@ fn decode_unguarded(
     if !drawings
         && !meshes_only
         && !decode_report.geometry_transferred()
+        && !(format == Format::OnshapeBundle && !ir.model.sketches.is_empty())
         && !format.is_assembly()
         && !has_assembly_content(&ir, &decode_report.losses)
     {
@@ -631,6 +539,18 @@ fn decode_unguarded(
     drop_inactive_configuration_bodies(&mut ir, report);
     crate::design_history::project(&mut ir, report);
 
+    let source_step = if format == Format::OnshapeBundle {
+        onshape_source_step(&ir).filter(|_| {
+            !decode_report.losses.iter().any(|note| {
+                note.code.to_string() == "onshape/step.unreadable"
+                    && !note.message.contains("references/")
+            })
+        })
+    } else {
+        (format == Format::Step)
+            .then(|| String::from_utf8(bytes.to_vec()).ok())
+            .flatten()
+    };
     let model = Model {
         ir,
         fidelity: Some(fidelity),
@@ -639,9 +559,7 @@ fn decode_unguarded(
             .file_name()
             .map(|name| name.to_string_lossy().into_owned()),
         assembly: None,
-        source_step: (format == Format::Step)
-            .then(|| String::from_utf8(bytes.to_vec()).ok())
-            .flatten(),
+        source_step,
         configuration_geometry,
         merge_bodies: false,
     };
@@ -650,6 +568,29 @@ fn decode_unguarded(
     }
     checked?;
     Ok(model)
+}
+
+/// Keep the decoded root STEP asset for writers that preserve the original geometry.
+/// Reference-studio assets live below another folder and must never replace the root.
+fn onshape_source_step(ir: &cadmpeg_ir::CadIr) -> Option<String> {
+    use cadmpeg_ir::assets::AssetContent;
+    let mut exports = ir.model.assets.iter().filter(|asset| {
+        asset.name.as_ref().is_some_and(|name| {
+            let mut parts = name.as_str().split('/');
+            parts.next() == Some("partstudios")
+                && parts.next().is_some()
+                && parts.next() == Some("export.step")
+                && parts.next().is_none()
+        })
+    });
+    let asset = exports.next()?;
+    if exports.next().is_some() {
+        return None;
+    }
+    let AssetContent::Embedded { data } = &asset.content else {
+        return None;
+    };
+    String::from_utf8(data.as_bytes().to_vec()).ok()
 }
 
 /// The refusal of a writer that cannot keep mesh bodies, for a design whose only bodies are
@@ -1773,6 +1714,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn onshape_step_uses_only_an_unambiguous_root_asset() {
+        let asset = |name: &str| {
+            serde_json::from_value(serde_json::json!({
+                "id": "test:document:asset#step",
+                "name": name,
+                "media_type": "application/step",
+                "content": {"kind": "embedded", "data": "QUJD"}
+            }))
+            .unwrap()
+        };
+        let mut ir = cadmpeg_ir::CadIr::empty();
+        ir.model.assets.push(asset("references/pinned/partstudios/other/export.step"));
+        assert_eq!(onshape_source_step(&ir), None);
+        ir.model.assets.push(asset("partstudios/root/export.step"));
+        assert_eq!(onshape_source_step(&ir).as_deref(), Some("ABC"));
+        ir.model.assets.push(asset("partstudios/another/export.step"));
+        assert_eq!(onshape_source_step(&ir), None);
+    }
+
+    #[test]
     fn a_creo_part_with_no_body_points_to_a_step_export() {
         let creo = super::no_geometry_message(Format::CreoPart);
         assert!(creo.starts_with("no geometry could be read from this Creo part"));
@@ -1805,23 +1766,6 @@ mod tests {
         // Not STEP text, or no product: not judged empty.
         assert!(!step_holds_no_shapes(b"\x00\x01 PRODUCT("));
         assert!(!step_holds_no_shapes(b"ISO-10303-21;\nDATA;\nENDSEC;\n"));
-    }
-
-    #[cfg(feature = "onshape")]
-    #[test]
-    fn onshape_resource_refusal_keeps_the_caller_operation() {
-        let mut policy = policy();
-        policy.limits.max_entities = 2;
-        let arena = DecodeArena::new();
-        let (ctx, _) = DecodeContext::from_root_bytes(&[], &arena, &policy).unwrap();
-        assert!(ctx
-            .charge_entities(3, "synthetic Onshape asset admission")
-            .is_err());
-        let error = onshape_failure(ctx.finish_session().unwrap_err()).to_string();
-        assert!(
-            error.contains("Entities") && error.contains("synthetic Onshape asset admission"),
-            "{error}"
-        );
     }
 
     #[test]

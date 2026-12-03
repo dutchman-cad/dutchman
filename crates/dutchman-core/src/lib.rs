@@ -29,8 +29,6 @@ mod locate;
 mod memory;
 pub mod module;
 mod names;
-#[cfg(feature = "onshape")]
-mod onshape;
 pub mod package;
 pub mod parallel;
 mod part_positions;
