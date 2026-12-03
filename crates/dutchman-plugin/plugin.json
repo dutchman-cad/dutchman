@@ -1,7 +1,7 @@
 {
   "id": "dutchman",
   "name": "Dutchman",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Open Fusion, Inventor, SolidWorks or FreeCAD files, or downloaded Onshape bundles, with File > Open. Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case.",
   "min_host_version": "0.52.0",
   "capabilities": [
@@ -72,6 +72,10 @@
               "title": "Folder with the parts",
               "format": "directory",
               "x-solidcraft-grant": "read",
+              "x-solidcraft-visible-when": {
+                "file": "extension",
+                "in": ["iam", "sldasm", "f3d", "f3z"]
+              },
               "description": "Optional. For an assembly whose parts are not beside it, such as a Fusion export folder: pick the folder that holds them. Dutchman reads that folder for this file only and never writes. Leave it empty to read the folder that holds the file."
             }
           }
