@@ -277,10 +277,17 @@ fn setup(options: &FetchOptions) -> Result<Setup> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).ok_or_else(|| Error::new(ErrorKind::Io, "Set HOME or USERPROFILE so Dutchman can find its private Onshape config and cache."))?;
     let credentials = FetchAuth::find(&Store::system(), options.bearer_token_file.as_deref())?
         .ok_or_else(|| Error::new(ErrorKind::Auth, NOT_CONNECTED))?;
-    let cache = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".cache"))
-        .join("dutchman/onshape");
+    let cache = dutchman_telemetry::isolated_dir("cache")
+        .map_or_else(
+            || {
+                std::env::var_os("XDG_CACHE_HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| home.join(".cache"))
+                    .join("dutchman")
+            },
+            |dir| dir,
+        )
+        .join("onshape");
     let output = options.out.clone().unwrap_or_else(|| {
         PathBuf::from(format!(
             "{}{}.onshape-bundle",

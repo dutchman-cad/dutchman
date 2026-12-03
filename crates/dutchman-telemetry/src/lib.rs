@@ -12,7 +12,22 @@ pub const MAX_BYTES: u64 = 256 * 1024;
 pub fn release_build() -> bool {
     !cfg!(debug_assertions) && option_env!("DUTCHMAN_RELEASE_BUILD") == Some("1")
 }
+/// Points every per-user folder Dutchman keeps (configuration, caches, state, logs, modules) under
+/// one folder, for tests and scripts that must not read or write the machine's own.
+pub const USER_DIR_ENV: &str = "DUTCHMAN_USER_DIR";
+
+/// `<DUTCHMAN_USER_DIR>/<kind>` when the switch is set to an absolute folder.
+pub fn isolated_dir(kind: &str) -> Option<PathBuf> {
+    std::env::var_os(USER_DIR_ENV)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .map(|path| path.join(kind))
+}
+
 pub fn config_dir() -> Option<PathBuf> {
+    if let Some(dir) = isolated_dir("config") {
+        return Some(dir);
+    }
     let var = |name: &str| {
         std::env::var_os(name)
             .filter(|v| !v.is_empty())
