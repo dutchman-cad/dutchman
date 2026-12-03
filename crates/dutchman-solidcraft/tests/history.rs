@@ -25000,7 +25000,9 @@ fn datum_split_face() -> Model {
 #[test]
 fn split_face_history_maps_a_datum_plane_and_preserves_volume() {
     let model = datum_split_face();
-    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0));
     let (document, report) = convert(&model, &writer);
     let split = document["features"]
         .as_array()
@@ -25012,6 +25014,12 @@ fn split_face_history_maps_a_datum_plane_and_preserves_volume() {
     assert_eq!(split["faces"].as_array().unwrap().len(), 1);
     assert!(split["body"].is_string());
     if let Some(cli) = solidcraft() {
+        if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+            < dutchman_solidcraft::SolidCraftVersion::V0_52_0
+        {
+            eprintln!("skipped: split face round trips need SolidCraft 0.52 or newer");
+            return;
+        }
         let evaluated = evaluated(&cli, &written_with(&model, &writer).0);
         let got = evaluated["bodies"].as_array().unwrap();
         assert_eq!(got.len(), 1);
@@ -25051,7 +25059,9 @@ fn split_face_history_refuses_old_targets_and_missing_input_geometry() {
     };
     let (document, _) = convert(
         &changed,
-        &SolidCraftWriter::new().verification(Verification::Off),
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0)),
     );
     assert!(!document["features"]
         .as_array()
@@ -25084,7 +25094,9 @@ fn split_face_history_does_not_use_final_faces_or_native_tools() {
         };
         let (document, report) = convert(
             &changed,
-            &SolidCraftWriter::new().verification(Verification::Off),
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0)),
         );
         assert!(!document["features"]
             .as_array()
@@ -25125,7 +25137,9 @@ fn split_face_history_does_not_guess_projection_or_tool_extension() {
         };
         let (document, report) = convert(
             &changed,
-            &SolidCraftWriter::new().verification(Verification::Off),
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0)),
         );
         assert!(!document["features"]
             .as_array()
