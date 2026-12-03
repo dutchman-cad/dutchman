@@ -1678,18 +1678,11 @@ fn map_into(
             ));
             continue;
         }
-        let binding = operation(feature);
-        let binding = binding.get("sketch").unwrap_or(&Value::Null);
-        let missing_plane = binding.get("kind").and_then(Value::as_str) == Some("planar")
-            && binding
-                .get("sketch")
-                .and_then(Value::as_str)
-                .and_then(|id| ctx.row("sketches", id))
-                .is_some_and(|sketch| {
-                    sketch.pointer("/placement/kind").and_then(Value::as_str) == Some("unresolved")
-                });
         if kind(feature) == "sketch"
-            && (binding.get("kind").and_then(Value::as_str) == Some("unresolved") || missing_plane)
+            && operation(feature)
+                .pointer("/sketch/kind")
+                .and_then(Value::as_str)
+                == Some("unresolved")
         {
             // The source states no plane or 3D curves for this sketch (a Fusion sketch on a
             // non-planar face reads this way). Later features name the curves they use
@@ -2015,12 +2008,6 @@ fn map_into(
         let planar: std::collections::BTreeSet<&str> = ctx
             .arena("sketches")
             .iter()
-            .filter(|sketch| {
-                sketch
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .is_some_and(|id| ctx.sketches.contains_key(id))
-            })
             .filter_map(|sketch| sketch.get("native_ref").and_then(Value::as_str))
             .collect();
         for sketch in ctx.arena("spatial_sketches") {
