@@ -2392,3 +2392,10 @@ empty. A decoder loss scoped to that sketch supplies its known cause, when prese
 When the decoded model provides no cause, it explicitly says the cause is
 unknown. The same explanation appears in the CLI history row and the app's
 history notes. Consumers must not interpret a non-null reason as a blocked status.
+
+Placed-parts package `models` entries accept an optional `format` string, defaulting
+to `step`; supported embedded alternatives are `sldprt` and `sat`. Modules advertise
+these via `read_options.accept_model.values` and supply them only when requested
+with repeatable `--accept-model`. Currently only `sldprt` is negotiated, matching
+electronics PR #255; SAT is accepted by the reader but not requested. Unknown or unreadable model formats produce
+existing named model/part losses without refusing the board. No report fields change.
