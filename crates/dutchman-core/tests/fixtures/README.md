@@ -427,6 +427,12 @@ stream, without the required `SAB_DATA` ACIS body and `STEP_DATA` feature model.
 It checks refusal guidance, not geometry decoding. The decode unit tests check
 Dutchman's history-loss note directly. No Alibre design or private geometry is copied.
 
+The issue #858 regression in `src/assembly.rs` builds a neutral Fusion occurrence graph
+in code around the existing synthetic cube (`nested` helper). Its holder and two repeated
+children have generic translations and right-angle rotations; expected world transforms
+are calculated independently. No geometry, names or dimensions from the issue attachment
+are included. This tests assembly projection, not native Fusion decoding or STEP agreement.
+
 `fusion_tool_mapping_contract.json` was hand-authored for issue #960 using generic
 flat end mills and a radius mill; it contains no copied library or design data.
 The paired metric/inch tools express identical dimensions and feeds. Their holders
