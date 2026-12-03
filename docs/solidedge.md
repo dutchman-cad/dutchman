@@ -1,34 +1,21 @@
 # Solid Edge: what converts today, and what stands in the way
 
-Dutchman doesn't convert Solid Edge parts, sheet-metal parts or assemblies yet. cadmpeg, which
-reads every native file for Dutchman, doesn't have a Solid Edge codec yet, and Dutchman doesn't
-read native bytes itself. The codec is being built in
-[cadmpeg/cadmpeg#1862](https://github.com/cadmpeg/cadmpeg/issues/1862). Each Dutchman step waits
-on its part of that work and is tracked under
-[#840](https://github.com/dutchman-cad/dutchman/issues/840).
+Dutchman recognizes Solid Edge parts (`.par`), sheet-metal parts (`.psm`), and assemblies
+(`.asm`) and reads their geometry through cadmpeg. The desktop app's Open and Add dialogs
+and the SolidCraft plugin's File > Open offer all three extensions.
 
-This page says what Dutchman does with each Solid Edge file today and which issue changes
-that. It is updated as each step lands.
+Parts and sheet-metal parts convert as geometry; feature history is not read yet. Assemblies
+convert the bodies stored in the file; component placements are not read yet. See the
+[formats table](formats.md#solid-edge) for the current reader behavior.
 
-## What happens to each file today
+Drawings (`.dft`) are recognized, but their sheets are not read yet and the plugin does not
+register them. See [Drawings](formats.md#drawings).
 
-| File | What Dutchman does |
-|---|---|
-| Part (`.par`) | Not recognized yet. Converting it on its own stops with "Dutchman does not convert this kind of file", followed by the list of formats it does convert; the JSON report's `input.format` is `null`. In a folder, it's counted as skipped. |
-| Sheet-metal part (`.psm`) | The same as a part: not recognized yet. |
-| Assembly (`.asm`) | The same as a part: not recognized yet. |
-| Drawing (`.dft`) | Recognized and identified, but its sheets aren't read yet, so no drawing is written. The report lists what was found and asks for the file so the reader can be built. See [Drawings](formats.md#drawings). |
-
-`dutchman formats` lists only the Solid Edge drawing today. When a format below starts to
-convert, it gains its own row there and in the [formats table](formats.md).
-
-If you have a STEP export of a Solid Edge part, convert that instead: Dutchman converts STEP
-files today.
+The remaining work is tracked under [#840](https://github.com/dutchman-cad/dutchman/issues/840).
 
 ## What has to land first
 
-Each of these waits on cadmpeg's Solid Edge codec. Nothing on this page converts until the
-first two land.
+The steps below track detection, geometry, and the remaining history and assembly work.
 
 | Step | What it brings | Issue |
 |---|---|---|

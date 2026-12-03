@@ -16,6 +16,7 @@ pub fn format_key(extension: &str) -> Option<&'static str> {
         "f3d" | "f3z" => Some("fusion"),
         "ipt" | "iam" => Some("inventor"),
         "sldprt" | "sldasm" => Some("solidworks"),
+        "par" | "psm" | "asm" => Some("solid_edge"),
         "fcstd" => Some("freecad"),
         "onshapebundle" | "onshape-bundle" => Some("onshape"),
         _ => None,

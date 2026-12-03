@@ -1,7 +1,8 @@
 # Dutchman in SolidCraft
 
 The Dutchman plugin lets SolidCraft open Fusion (`.f3d`, `.f3z`), Inventor (`.ipt`, `.iam`),
-SolidWorks (`.sldprt`, `.sldasm`), and FreeCAD (`.FCStd`) files directly, and downloaded
+SolidWorks (`.sldprt`, `.sldasm`), Solid Edge (`.par`, `.psm`, `.asm`), and FreeCAD (`.FCStd`)
+files directly, and downloaded
 [Onshape bundles](onshape.md) (`.onshape-bundle`). File > Open converts
 the file with the same code as the `dutchman` command and opens the result as a new, unsaved
 design with its editable history. SolidCraft shows what could not be carried over in its
