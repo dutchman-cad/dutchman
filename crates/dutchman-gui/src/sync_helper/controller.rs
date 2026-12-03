@@ -59,7 +59,10 @@ pub fn run(
             Ok(Msg::Quit) | Err(RecvTimeoutError::Disconnected) => {
                 supervisor.stop_all();
                 // The app's switch shows off, as the user quit Sync.
-                let _ = sync_state::update_at(state_file, State::disable_all);
+                sync_state::log_if_failed(
+                    sync_state::update_at(state_file, State::disable_all),
+                    "that Sync was quit",
+                );
                 break;
             }
             Ok(Msg::TogglePause) => {

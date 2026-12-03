@@ -242,6 +242,13 @@ pub fn update_at(path: &Path, change: impl FnOnce(&mut State)) -> Result<(), Str
     write_to(path, &state)
 }
 
+/// Logs a failed save of the shared state, so a lost change is never silent.
+pub fn log_if_failed(result: Result<(), String>, what: &str) {
+    if let Err(error) = result {
+        eprintln!("Dutchman Sync could not save {what}: {error}");
+    }
+}
+
 /// Reads the shared state file, lets `change` edit it, and writes it back.
 pub fn update(change: impl FnOnce(&mut State)) -> Result<(), String> {
     let path = path().ok_or("cannot find the per-user config folder")?;
