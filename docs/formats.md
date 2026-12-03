@@ -143,3 +143,9 @@ refusal. Through-all revolutions report that material-search termination is not
 supported yet. Missing profiles, axes, directions, or limits are never inferred
 from the final geometry; Dutchman keeps the original geometry when replay is refused.
 This does not add native Solid Edge decoding or establish STEP agreement for real parts.
+
+Resolved Solid Edge holes in shared CADIR model history use the common hole mapper:
+simple, drilled, counterbore and countersink forms and supported cosmetic metric
+threads. Missing source dimensions or extents retain geometry with a reason; native
+hole-table decoding and design-only hole projection remain upstream/mapping gaps.
+See [Solid Edge](solidedge.md#resolved-hole-history).
