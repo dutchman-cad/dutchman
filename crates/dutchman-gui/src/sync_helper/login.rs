@@ -227,14 +227,19 @@ pub fn set(on: bool) -> Result<(), String> {
     let appimage = std::env::var_os("APPIMAGE")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from);
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
+    let home = dutchman_telemetry::isolated_dir("home")
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+        })
         .ok_or("cannot find the home folder")?;
-    let config_home = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| home.join(".config"));
+    let config_home = dutchman_telemetry::isolated_dir("config").unwrap_or_else(|| {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| home.join(".config"))
+    });
     let command = command(&exe, appimage.as_deref());
     apply(&entry(Os::current(), &command, &home, &config_home), on)
 }

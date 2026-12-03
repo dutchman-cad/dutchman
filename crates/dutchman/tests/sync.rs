@@ -7,7 +7,7 @@ use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -370,6 +370,21 @@ fn the_record_names_the_search_folders_and_options_a_sync_converts_with() {
     assert_eq!(after["options"]["preset"], "full");
 }
 
+// Budget the whole watch interaction once. A busy runner can pause all file-based
+// tests for a minute; requiring its first event within 60s spends the budget before
+// the watcher can run. This retains the manual test's original 60s + 120s budget.
+const WATCH_TIMEOUT: Duration = Duration::from_secs(180);
+
+// Stop the watcher even when an assertion fails, so it cannot outlive its test.
+struct WatchChild(std::process::Child);
+
+impl Drop for WatchChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Lines of `child`'s output, as they come.
 fn lines_of(child: &mut std::process::Child) -> mpsc::Receiver<String> {
     let stdout = child.stdout.take().unwrap();
@@ -392,7 +407,7 @@ fn watching_converts_a_saved_source_once_it_settles() {
     let (dir, input, output) = converted();
     let before = design_without_times(&output);
     let out = dir.path().join("out");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+    let child = Command::new(env!("CARGO_BIN_EXE_dutchman"))
         .args([
             "sync",
             "--watch",
@@ -409,23 +424,25 @@ fn watching_converts_a_saved_source_once_it_settles() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let lines = lines_of(&mut child);
-    let next = |wait: u64| -> Value {
+    let mut child = WatchChild(child);
+    let lines = lines_of(&mut child.0);
+    let deadline = Instant::now() + WATCH_TIMEOUT;
+    let next = || -> Value {
         let line = lines
-            .recv_timeout(Duration::from_secs(wait))
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .expect("the watch printed no event in time");
         serde_json::from_str(&line).unwrap()
     };
 
     // At start it reports what it found.
-    let first = next(60);
+    let first = next();
     assert_eq!(first["schema"], "dutchman.sync-event/1");
     assert_eq!(first["event"], "unchanged");
 
     let saved = dir.path().join("saved.f3d");
     resave(&input, &saved);
     std::fs::rename(&saved, &input).unwrap();
-    let second = next(120);
+    let second = next();
     assert_eq!(second["event"], "updated", "{second}");
     assert_eq!(second["path"], "part.sc");
     assert_source_mark(&output, &input);
@@ -439,17 +456,17 @@ fn watching_converts_a_saved_source_once_it_settles() {
     let restored = std::fs::read(&input).unwrap();
     let design = std::fs::read(&output).unwrap();
     std::fs::write(&input, [0xffu8; 512]).unwrap();
-    let third = next(120);
+    let third = next();
     assert_eq!(third["event"], "failed", "{third}");
     assert_eq!(std::fs::read(&output).unwrap(), design);
     assert!(lines.recv_timeout(Duration::from_secs(4)).is_err());
 
     std::fs::write(&input, &restored).unwrap();
-    let recovered = next(120);
+    let recovered = next();
     assert_eq!(recovered["event"], "unchanged", "{recovered}");
 
-    child.kill().unwrap();
-    child.wait().unwrap();
+    child.0.kill().unwrap();
+    child.0.wait().unwrap();
 }
 
 #[test]
@@ -492,6 +509,7 @@ fn manual_request_updates_a_changed_design_with_auto_update_off() {
     let folder = dir.path().join("out");
     let design = output.clone();
     let (progress_tx, progress_rx) = mpsc::channel();
+    let deadline = Instant::now() + WATCH_TIMEOUT;
     let thread = std::thread::spawn(move || {
         let mut settings = WatchSettings::new(env!("CARGO_BIN_EXE_dutchman").into());
         settings.interval = Duration::from_millis(20);
@@ -509,8 +527,8 @@ fn manual_request_updates_a_changed_design_with_auto_update_off() {
             },
         )
     });
-    let changed = rx.recv_timeout(Duration::from_secs(60));
-    let updated = rx.recv_timeout(Duration::from_secs(120));
+    let changed = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    let updated = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
     stop.store(true, Ordering::Relaxed);
     thread.join().unwrap().unwrap();
     assert_eq!(changed.unwrap(), Status::Changed);
@@ -623,5 +641,24 @@ fn default_and_explicit_targets_survive_sync() {
             read_record(&record_path)["options"]["solidcraft_version"],
             target
         );
+    }
+}
+
+/// Explicit stress run: no failed round is retried.
+#[test]
+#[ignore = "runs the watcher regressions 50 times serially and 50 times concurrently"]
+fn watcher_stress_50_serial_and_parallel() {
+    for round in 1..=50 {
+        watching_converts_a_saved_source_once_it_settles();
+        manual_request_updates_a_changed_design_with_auto_update_off();
+        eprintln!("Sync serial round {round}/50 passed");
+    }
+    for round in 1..=50 {
+        std::thread::scope(|scope| {
+            scope.spawn(watching_converts_a_saved_source_once_it_settles);
+            scope.spawn(manual_request_updates_a_changed_design_with_auto_update_off);
+            scope.spawn(an_unchanged_source_converts_nothing);
+        });
+        eprintln!("Sync parallel round {round}/50 passed");
     }
 }
