@@ -33,6 +33,7 @@ mod pattern;
 mod primitive;
 mod profile;
 mod reference;
+mod refusal;
 mod revolve;
 mod sheet;
 mod shell;
@@ -1912,6 +1913,7 @@ fn map_into(
                 }
             }
             Err(reason) => {
+                refusal::report(feature, &reason, report);
                 ctx.builds = builds;
                 ctx.profile_unverified = false;
                 ctx.final_body = false;
