@@ -346,6 +346,12 @@ use generic box input faces built in code. A refusal regression uses
 `generated_unit_cube.f3d` as its stored final geometry; its generation is recorded
 above. No member geometry or member file bytes are used.
 
+`fusion_tool_mapping_contract.json` was hand-authored for issue #960 using generic
+flat end mills and a radius mill; it contains no copied library or design data.
+The paired metric/inch tools express identical dimensions and feeds. Their holders
+explicitly use millimeters. The unsupported tool and populated ramp/coolant fields
+exercise named conversion losses. This is a regression contract, not schema evidence.
+
 `openscad/` holds OpenSCAD scripts written for these tests, each dedicated to the public
 domain (CC0-1.0) in its first line. None uses a library or another file; their expected volumes
 are worked out by hand in `crates/dutchman-solidcraft/tests/openscad.rs`.
