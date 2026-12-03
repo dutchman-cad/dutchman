@@ -25025,7 +25025,7 @@ fn solid_edge_revolve_material_search_keeps_a_precise_refusal() {
 #[test]
 fn solid_edge_protrusions_and_cutouts_keep_through_all_extents() {
     for op in ["join", "cut"] {
-        let model = design_cube(
+        let mut model = design_cube(
             vec![
                 design_feature(
                     1,
@@ -25049,7 +25049,20 @@ fn solid_edge_protrusions_and_cutouts_keep_through_all_extents() {
             &[(1, 1), (2, 2)],
             None,
         );
-        let (document, report) = projected(model);
+        let mut report = Report::default();
+        dutchman_core::design_history::project(&mut model.ir, &mut report);
+        // Projection does not infer body outputs. This synthetic base produces the
+        // cube body, which the through-all cut needs as its earlier named scope.
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let body = wire["geometry"]["bodies"][0]["id"].clone();
+        wire["model"]["features"][1]["outputs"] = json!([body]);
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert_eq!(document["features"][1]["type"], "extrude", "{report:?}");
+        assert!(document["features"][1]["body_names"].is_array());
         assert_eq!(document["features"][3]["type"], "extrude", "{report:?}");
         assert_eq!(document["features"][3]["operation"], op);
         assert_eq!(document["features"][3]["extent"]["through_all"], true);
