@@ -2879,6 +2879,48 @@ mod tests {
     }
 
     #[test]
+    fn a_longer_rebuilt_edge_cannot_select_only_the_source_subsegment() {
+        // A blend pick names the entire rebuilt edge, not a parameter interval on it.
+        let input = straight_input(0.0);
+        let mut edge = rebuilt(&input);
+        edge.start[2] = -2.0;
+        edge.end[2] = 12.0;
+        edge.length = 14.0;
+        let bodies = vec![("B".to_owned(), vec![edge])];
+        assert!(super::straight_chain(&input, &bodies).unwrap().is_none());
+        let mut pending = proof(vec![input]);
+        assert_eq!(
+            super::prove(&pending, &bodies, &[]).unwrap_err(),
+            super::INPUT_ENDS
+        );
+        // Earlier group trimming must not authorize extending a source selection either.
+        pending.trimmed = true;
+        assert_eq!(
+            super::prove(&pending, &bodies, &[]).unwrap_err(),
+            super::INPUT_ENDS
+        );
+    }
+
+    #[test]
+    fn an_offset_rebuilt_edge_reports_the_body_difference_without_snapping() {
+        let input = straight_input(0.0);
+        let bodies = vec![("B".to_owned(), vec![rebuilt(&straight_input(0.8))])];
+        assert!(super::straight_chain(&input, &bodies).unwrap().is_none());
+        let pending = proof(vec![input]);
+        assert_eq!(
+            super::prove(&pending, &bodies, &[]).unwrap_err(),
+            format!(
+                "{}; the nearest rebuilt edge is 0.8 mm away, so the body \
+                 SolidCraft rebuilds before it differs from the source there",
+                super::INPUT_NONE
+            )
+        );
+        // The same geometry is selectable when it really is the source geometry.
+        let exact = proof(vec![straight_input(0.8)]);
+        assert!(super::prove(&exact, &bodies, &[]).is_ok());
+    }
+
+    #[test]
     fn a_refused_midpoint_says_which_proof_failed() {
         let (a, b) = (straight_input(0.0), straight_input(20.0));
         let pending = proof(vec![a.clone()]);
