@@ -119,7 +119,9 @@ through the shared assembly file finder. Absolute Windows paths are matched by f
 case-insensitively, beside the assembly first, then through the project and `--search` folders.
 When none of the assembly's part files can be found or read, and the assembly holds no bodies
 of its own, conversion stops with "none of the assembly's parts could be found or read", naming
-the first part files it looked for. "Beside the assembly" also holds for a bare file name such as
+up to three distinct part file names it looked for, followed by `...` when more are missing.
+Repeated placements of one missing file use one name in that summary. "Beside the assembly"
+also holds for a bare file name such as
 `dutchman convert A01a.SLDASM` run in the assembly's own folder.
 See [finding part files](inventor.md#finding-the-part-files) for the shared search rules.
 
