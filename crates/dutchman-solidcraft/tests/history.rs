@@ -18522,7 +18522,7 @@ fn face_extrudes_start_on_their_own_proven_profile_face() {
         }
         let (document, report) = convert(
             &model,
-            &replaying(&cli).target_version(Some(target.parse().unwrap())),
+            &replaying(&cli.path).target_version(Some(target.parse().unwrap())),
         );
         let extrudes = document["features"]
             .as_array()
