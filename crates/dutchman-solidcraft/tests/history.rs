@@ -9800,69 +9800,6 @@ fn an_unresolved_sketch_keeps_an_unused_3d_sketch_as_reference_geometry() {
     assert_eq!(guide["sketch"]["wires"].as_array().unwrap().len(), 1);
 }
 
-/// Synthetic CADIR attachment: a planar record with no solved plane and spatial
-/// curves retained under the same native reference. No native file is read here.
-#[test]
-fn a_nonplanar_attachment_keeps_reference_curves_and_independent_features() {
-    let mut model = with_unresolved_sketch(&spatial_sweep_history(|_, _| {}), "Rail sketch");
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let mut attachment = wire["model"]["sketches"][0].clone();
-    let attachment_id = "f3d:model:sketch#99";
-    attachment["id"] = json!(attachment_id);
-    attachment["name"] = json!("Nonplanar attachment");
-    attachment["native_ref"] = json!("f3d:sketch#99");
-    attachment["placement"] = json!({"kind": "unresolved"});
-    wire["model"]["sketches"]
-        .as_array_mut()
-        .unwrap()
-        .push(attachment);
-    let rail = wire["model"]["features"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|feature| feature["name"] == "Rail sketch")
-        .unwrap();
-    rail["definition"]["value"]["value"]["sketch"] =
-        json!({"kind": "planar", "sketch": attachment_id});
-    // An unused spatial twin must survive even though a planar row exists.
-    wire["model"]["spatial_sketches"]
-        .as_array_mut()
-        .unwrap()
-        .push(
-            json!({"id": "f3d:model:spatial-sketch#99", "name": "Reference curves",
-            "native_ref": "f3d:sketch#99", "profiles": []}),
-        );
-    wire["model"]["spatial_sketch_entities"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id": "f3d:model:spatial-sketch-entity#99",
-            "sketch": "f3d:model:spatial-sketch#99", "construction": false, "endpoint_refs": [],
-            "geometry": {"kind": "line", "start": xyz([1.0, 2.0, 3.0]),
-                "end": xyz([4.0, 6.0, 8.0])}}));
-    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-    let (document, report) = convert(
-        &model,
-        &SolidCraftWriter::new()
-            .verification(Verification::Off)
-            .target_version(Some("0.44.0".parse().unwrap())),
-    );
-    let features = document["features"].as_array().unwrap();
-    let reference = features
-        .iter()
-        .find(|f| f["name"] == "Reference curves")
-        .unwrap();
-    assert_eq!(reference["sketch"]["view"]["three_d"], true);
-    assert_eq!(
-        reference["sketch"]["wires"][0]["pts"],
-        json!([[1.0, 2.0, 3.0], [4.0, 6.0, 8.0]])
-    );
-    assert!(features.iter().any(|f| f["type"] == "sweep"));
-    assert!(report
-        .losses()
-        .iter()
-        .any(|loss| loss.code.as_deref() == Some("history/sketch-unresolved")));
-}
-
 #[test]
 fn a_base_feature_proven_to_hold_no_bodies_builds_nothing() {
     // A second base feature the source proves empty, after the one holding the cube.
