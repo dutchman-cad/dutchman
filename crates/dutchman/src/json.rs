@@ -1786,7 +1786,7 @@ mod tests {
             (Some("0.55.0"), "newer", Some("SolidCraft 0.55 is newer than this Dutchman knows. Designs are written for 0.52 and open fine in 0.55.")),
             (Some("0.17.9"), "too_old", Some("SolidCraft 0.17 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
             (Some("0.18.1"), "current", None),
-            (Some("0.50.9"), "current", None),
+            (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.53.2"), "current", None),
             (Some("0.53.9"), "current", None),
             (Some("0.54.1"), "current", None),
