@@ -153,6 +153,14 @@ fn valid_name(name: &str) -> bool {
 
 /// Per-user module folder; resolving it never creates it.
 pub fn modules_folder() -> Option<PathBuf> {
+    // `DUTCHMAN_USER_DIR` puts every per-user folder under one folder (as dutchman-telemetry's
+    // `isolated_dir`; this crate keeps no dependencies).
+    if let Some(dir) = std::env::var_os("DUTCHMAN_USER_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        return Some(dir.join("modules"));
+    }
     module_folder_for(
         std::env::consts::OS,
         std::env::var_os("HOME").map(PathBuf::from),
