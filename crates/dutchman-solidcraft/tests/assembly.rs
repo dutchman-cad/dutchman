@@ -35,6 +35,7 @@ fn placed_twice() -> Model {
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
         assembly: Some(Assembly {
             own_part: None,
             joints: Vec::new(),
@@ -662,6 +663,7 @@ fn nested() -> Model {
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
         assembly: Some(Assembly {
             own_part: None,
             joints: Vec::new(),
@@ -2995,6 +2997,7 @@ fn holder(
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
         assembly: Some(Assembly {
             own_part: None,
             joints: Vec::new(),
