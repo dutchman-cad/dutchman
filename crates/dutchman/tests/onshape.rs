@@ -3251,13 +3251,13 @@ fn old_layout_bundle_without_featurescript_remains_readable() {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).unwrap();
     assert!(archive
         .file_names()
-        .all(|name| !name.ends_with("featurescript.json")));
+        .all(|name| !name.unwrap().ends_with("featurescript.json")));
     assert!(archive.by_name("partstudios/studio/features.json").is_ok());
     std::fs::write(&path, bytes).unwrap();
     let mut report = dutchman_core::Report::default();
     let model =
         dutchman_core::read(dutchman_core::Format::OnshapeBundle, &path, &mut report).unwrap();
-    assert!(!model.sketches.is_empty());
+    assert!(!model.ir.model.sketches.is_empty());
 }
 
 #[test]
