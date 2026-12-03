@@ -482,6 +482,8 @@ pub enum VersionGate {
     HistoryBody,
     /// Coplanar input faces used as a Split Body tool.
     SplitFaces,
+    /// Historical face partitions using a datum plane.
+    SplitFaceHistory,
     /// Scoped extrude booleans and identities for consumed body results.
     ScopedBodies,
     /// Blends selected by a proven closed circular path.
@@ -497,6 +499,7 @@ pub enum VersionGate {
 impl VersionGate {
     fn minimum(self) -> SolidCraftVersion {
         match self {
+            Self::SplitFaceHistory => SolidCraftVersion::V0_52_0,
             Self::MultiSideTaper => SolidCraftVersion::V0_52_0,
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
@@ -528,6 +531,11 @@ impl VersionGate {
 
 /// Whether the writer's release gates can retain less history than the newest target.
 pub fn target_loses_history(target: SolidCraftVersion) -> bool {
+    if VersionGate::SplitFaceHistory.supported(SolidCraftVersion::default())
+        && !VersionGate::SplitFaceHistory.supported(target)
+    {
+        return true;
+    }
     if VersionGate::ThinExtrude.supported(SolidCraftVersion::default())
         && !VersionGate::ThinExtrude.supported(target)
     {
