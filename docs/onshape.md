@@ -683,3 +683,8 @@ The Part Studio content takes five calls with one STEP poll; initial document
 title adds one call; the feature reply also resolves the microversion. Workspace consistency
 checks, consumed selections and extra STEP polls add calls. Offline support for
 the new member requires the corresponding cadmpeg reader update.
+
+Fetch call estimates include the initial Part Studio feature probe and any assembly
+fallback. Progress and resumed fetches count only missing rollback requests and the
+remaining STEP job requests. A direct Part Studio fetch uses the document title;
+it does not spend a tab-list request solely to obtain the tab name.

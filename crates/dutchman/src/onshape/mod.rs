@@ -568,7 +568,7 @@ pub fn budget_stop_text(calls: u32, estimate: Option<u32>) -> String {
 }
 pub const APPROVAL_DECLINED: &str = "Fetch canceled. No more Onshape API calls were used.";
 
-/// Lists the document, which costs at most three calls and is cached, and counts what the
+/// Lists the document, which costs at most four calls and is cached, and counts what the
 /// fetch will read.
 pub fn estimate_calls<C: HttpClient>(
     client: &mut C,
@@ -1468,12 +1468,12 @@ fn capture<C: HttpClient>(
         mid
     };
     let mut fetcher = Fetcher::new(session, scope, source, mid, content_kind);
-    let name = document_name(&mut fetcher, source)?;
     let root_path = format!(
         "{API}/partstudios/d/{}/{content_kind}/{content_id}/e/{}/features",
         source.document, source.element
     );
     let root_is_studio = fetcher.get(&root_path, FEATURES_QUERY, true)?.is_some();
+    let name = document_name(&mut fetcher, source)?;
     let mut tabs = if root_is_studio {
         vec![json!({"id":source.element,"elementType":"PARTSTUDIO","name":""})]
     } else {
@@ -1570,6 +1570,20 @@ fn capture<C: HttpClient>(
                 fetcher
                     .session
                     .allow(u32::try_from(wanted.len()).unwrap_or(u32::MAX));
+                // Count only requests still missing from this pinned capture. Export job
+                // state survives a stop, so its remaining poll/download calls count once.
+                let mut remaining = 0u32;
+                for i in &wanted {
+                    remaining = remaining.saturating_add(fetcher.missing(
+                        &format!("{base}/bodydetails"),
+                        &bodydetails_query(*i, list.len()),
+                    ));
+                }
+                if !sketch_only(list) {
+                    remaining = remaining.saturating_add(fetcher.step_calls_missing(source, &eid)?);
+                }
+                remaining = remaining.saturating_add(u32::from(source.kind == "w"));
+                fetcher.session.needed = Some(fetcher.session.calls.saturating_add(remaining));
                 let mut indices = Vec::new();
                 for i in wanted {
                     let file = format!("{prefix}/bodydetails/{i}.json");
