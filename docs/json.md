@@ -2419,3 +2419,7 @@ Decoded assembly joint drives that cannot be preserved add individual Dropped no
 with the existing `subject: "joints"`. Each note identifies the joint and drive
 position, and the drive name or id when available, even if the joint connectors
 cannot resolve. No report fields are added.
+
+Alibre geometry conversion reports `alibre/history.not-supported` as a degraded
+loss: embedded STEP geometry is retained, but feature history, sketches and
+parameters are not transferred.
