@@ -25010,6 +25010,9 @@ fn split_face_history_maps_a_datum_plane_and_preserves_volume() {
         .iter()
         .find(|f| f["type"] == "split_face")
         .unwrap_or_else(|| panic!("{}", history_line(&report)));
+    let history = history_line(&report);
+    assert!(history.contains("4 of 4 features rebuilt"), "{history}");
+    assert!(!history.contains("split_face is not mapped yet"), "{history}");
     assert_eq!(split["plane"]["plane"]["origin"], json!([4.0, 0.0, 0.0]));
     assert_eq!(split["faces"].as_array().unwrap().len(), 1);
     assert!(split["body"].is_string());
@@ -25104,6 +25107,7 @@ fn split_face_history_does_not_use_final_faces_or_native_tools() {
             .iter()
             .any(|f| f["type"] == "split_face"));
         let reason = history_line(&report);
+        assert!(!reason.contains("split_face is not mapped yet"), "{reason}");
         assert!(
             reason.contains(if final_faces {
                 "split input face"
