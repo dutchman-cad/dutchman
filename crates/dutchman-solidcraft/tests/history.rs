@@ -9857,12 +9857,10 @@ fn a_nonplanar_attachment_keeps_reference_curves_and_independent_features() {
         json!([[1.0, 2.0, 3.0], [4.0, 6.0, 8.0]])
     );
     assert!(features.iter().any(|f| f["type"] == "sweep"));
-    assert!(report
-        .losses()
-        .iter()
-        .any(|loss| loss.code.as_deref() == Some("history/sketch-unresolved")
-            && loss.detail.contains("sketch left out")
-            && loss.detail.contains("plane")));
+    assert!(report.losses().iter().any(|loss| loss.code.as_deref()
+        == Some("history/sketch-unresolved")
+        && loss.detail.contains("sketch left out")
+        && loss.detail.contains("plane")));
 }
 
 #[test]
