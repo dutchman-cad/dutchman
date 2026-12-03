@@ -290,6 +290,9 @@ pub fn valid_name(name: &str) -> bool {
 
 /// The user's cache folder for Dutchman's downloaded builds.
 pub fn cache_dir() -> Option<PathBuf> {
+    if let Some(dir) = dutchman_telemetry::isolated_dir("cache") {
+        return Some(dir.join("builds"));
+    }
     let var = |name: &str| {
         std::env::var_os(name)
             .filter(|v| !v.is_empty())
