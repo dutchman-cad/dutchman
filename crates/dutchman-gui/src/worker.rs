@@ -128,13 +128,37 @@ impl Run {
         messages: Sender<Message>,
         ctx: egui::Context,
     ) -> Self {
-        Self::start_using(inputs, out_dir, options, messages, ctx, converter_program(), Vec::new())
+        Self::start_using(
+            inputs,
+            out_dir,
+            options,
+            messages,
+            ctx,
+            converter_program(),
+            Vec::new(),
+        )
     }
 
-    pub fn start_choices(inputs: Vec<PathBuf>, out_dir: PathBuf, options: &ConvertOptions,
-        messages: Sender<Message>, ctx: egui::Context, choices: Vec<batch::Collision>) -> Self {
-        if choices.is_empty() { return Self::start(inputs, out_dir, options, messages, ctx); }
-        Self::start_using(inputs, out_dir, options, messages, ctx, converter_program(), choices)
+    pub fn start_choices(
+        inputs: Vec<PathBuf>,
+        out_dir: PathBuf,
+        options: &ConvertOptions,
+        messages: Sender<Message>,
+        ctx: egui::Context,
+        choices: Vec<batch::Collision>,
+    ) -> Self {
+        if choices.is_empty() {
+            return Self::start(inputs, out_dir, options, messages, ctx);
+        }
+        Self::start_using(
+            inputs,
+            out_dir,
+            options,
+            messages,
+            ctx,
+            converter_program(),
+            choices,
+        )
     }
 
     /// Use a real process stub while retaining the production planning and supervision path.
@@ -147,7 +171,15 @@ impl Run {
         ctx: egui::Context,
         program: PathBuf,
     ) -> Self {
-        Self::start_using(inputs, out_dir, options, messages, ctx, Some(program), Vec::new())
+        Self::start_using(
+            inputs,
+            out_dir,
+            options,
+            messages,
+            ctx,
+            Some(program),
+            Vec::new(),
+        )
     }
 
     fn start_using(

@@ -283,7 +283,9 @@ mod tests {
         std::fs::write(&input, b"synthetic").unwrap();
         let output = dir.path().join("bracket.sc");
         let options = crate::ConvertOptions::default();
-        let scan = |options: &crate::ConvertOptions| crate::batch::collisions(std::slice::from_ref(&input), dir.path(), options);
+        let scan = |options: &crate::ConvertOptions| {
+            crate::batch::collisions(std::slice::from_ref(&input), dir.path(), options)
+        };
         assert!(scan(&options).is_empty());
         std::fs::write(&output, b"synthetic design").unwrap();
         let collisions = scan(&options);
@@ -299,13 +301,20 @@ mod tests {
         let other = dir.path().join("other.step");
         std::fs::write(&other, b"synthetic").unwrap();
         std::fs::write(&output, stamp(&design("{}"), &made(&other)).unwrap()).unwrap();
-        assert_eq!(scan(&options)[0].reason, "made by Dutchman from another file");
+        assert_eq!(
+            scan(&options)[0].reason,
+            "made by Dutchman from another file"
+        );
         assert!(!scan(&options)[0].replace);
         // Preserve the provenance but change the document, as an editor would.
         let stamped = stamp(&design("{}"), &made(&input)).unwrap();
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(stamped)).unwrap();
         let mut record = Vec::new();
-        archive.by_name(MARK).unwrap().read_to_end(&mut record).unwrap();
+        archive
+            .by_name(MARK)
+            .unwrap()
+            .read_to_end(&mut record)
+            .unwrap();
         let mut edited = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let stored = zip::write::SimpleFileOptions::default();
         edited.start_file(DOCUMENT, stored).unwrap();
