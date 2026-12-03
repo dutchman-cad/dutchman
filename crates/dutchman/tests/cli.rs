@@ -487,6 +487,42 @@ fn convert_json_reports_what_was_written() {
 }
 
 #[test]
+fn convert_writes_an_openscad_script_as_parameters_and_features() {
+    let output = scratch("openscad.sc");
+    let out = dutchman(&[
+        "convert",
+        "--json",
+        "--no-verify",
+        &fixture("openscad/cube_with_hole.scad"),
+        output.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = json_of(&out);
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["input"]["format"], "openscad");
+    assert_eq!(report["mode"], "history");
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&output).unwrap()).unwrap();
+    let document: serde_json::Value =
+        serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+    assert_eq!(document["params"].as_array().unwrap().len(), 4);
+    assert_eq!(document["features"][0]["type"], "box");
+    let formats = json_of(&dutchman(&["formats", "--json"]));
+    let row = formats["formats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "openscad")
+        .unwrap();
+    assert_eq!(row["status"], "converts");
+    assert_eq!(row["extensions"], serde_json::json!(["scad"]));
+}
+
+#[test]
 fn convert_json_reports_a_failure() {
     let out = dutchman(&[
         "convert",

@@ -228,7 +228,7 @@ A design stores its geometry compressed, so a large assembly stays small: SolidC
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. The supported SolidCraft window is currently 0.43–0.53.
+converted history. The supported SolidCraft window is currently 0.43–0.54.
 
 ## Your first conversion
 
@@ -340,6 +340,15 @@ for detailed parts or large retained preparations. See [presets](presets.md).
 
 The desktop shows the same estimate in the file row and starts converting when you press
 Convert; see [the desktop guide](desktop.md).
+
+## OpenSCAD scripts
+
+`dutchman convert part.scad part.sc` reads an OpenSCAD script and writes its variables as
+design parameters and its solids as editable features, with circles kept exact. Changing a
+parameter in SolidCraft rebuilds the features whose dimensions, positions, polygon points or
+loop counts depend on it. Constructs with no
+SolidCraft feature (`hull`, `minkowski`, `polyhedron`, missing libraries) are named in the
+loss report under codes starting `openscad/`. See [OpenSCAD](openscad.md).
 
 ## Reading the loss report
 
