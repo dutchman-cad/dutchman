@@ -11,6 +11,10 @@ More thread and hole forms, healed Delete Face operations, shell wall selections
 sections and rails, circular pipes, and pattern placements decode for history mapping.
 More extrude profiles and face ends, fillet edge selections, body moves, and component
 placements resolve. Mapping still depends on the resolved operands each feature needs.
+A loft section reported as a native profile has no resolved boundary or point for the writer
+to use. It remains a named loss, with the original shape retained. Resolved historical face
+boundaries and terminal points already have editable sketch representations; Dutchman does
+not interpret native selection identifiers.
 Sketch names follow their timeline sketch features.
 Extrudes ending on a historical whole cylindrical face require SolidCraft 0.51.2
 or newer and a unique replay match of the carrier, area, and boundary. Curved
