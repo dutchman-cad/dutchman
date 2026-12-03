@@ -23,7 +23,8 @@ If saving fails, the app shows a notice; the conversion result is still availabl
 A converted card with losses, and a failed card, offers **Ask your AI about this file**.
 Clicking it always copies a short prompt (a paragraph) and opens it in a read-only text box
 under the button (about five lines tall, scrolling inside), with **Copy** to copy it again and **Close**. **Copied. Paste it into your AI
-assistant.** shows for about two seconds after each copy. The box stays until you close it or
+assistant.** shows for about two seconds after each copy; **Copy** and **Close** keep working while it
+shows and after it goes. The box stays until you close it or
 the card is replaced by a new conversion. The prompt names the original file, the converted
 design (not for a failed file), the saved report (`<stem>.report.json`, or `<stem>.failed.json`)
 and the log of that run. It tells the assistant to start by running
@@ -162,6 +163,9 @@ in this order:
    and your per-user programs folder (`%LOCALAPPDATA%`), then the install folder the
    installer recorded in the registry; on macOS `SolidCraft*.app` in `/Applications` and
    `~/Applications`.
+
+Setting `DUTCHMAN_SOLIDCRAFT_SEARCH=none` turns off steps 2 and 3: only `SOLIDCRAFT_CLI` is used.
+Scripts and tests use it to behave the same on every machine, whatever SolidCraft is installed.
 
 A file you chose with **Choose solidcraft-cli…** in the SolidCraft version window is used
 instead, until you press **Find automatically**; one that no longer answers as SolidCraft is

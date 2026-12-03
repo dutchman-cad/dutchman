@@ -98,6 +98,7 @@ fn projection_group_members_are_saved_as_projected_views() {
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
         assembly: None,
     };
     let mut bytes = Vec::new();
