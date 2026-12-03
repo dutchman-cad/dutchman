@@ -1013,3 +1013,9 @@ When decoded Fusion CADIR contains CAM setups, operations or tools, conversion r
 `f3d/cam-not-converted`: CAM setups, toolpaths and the design's tool library were not
 converted. The loss detail includes decoded record counts for each kind; these are
 record counts, not proof of complete toolpath decoding. No new JSON fields are added.
+
+Replay placement checks compare body centres and bounding boxes independently. A
+missing box does not discard a measured centre, and a missing centre does not
+discard measured bounds. A differing placement keeps the stored geometry visible
+instead of promoting the rebuilt result. This does not infer a missing component
+frame or establish that every offset reported in issue #924 is resolved.
