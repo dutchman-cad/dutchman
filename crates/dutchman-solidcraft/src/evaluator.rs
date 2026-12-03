@@ -89,7 +89,7 @@ impl SolidCraftEvaluator for CliEvaluator {
         {
             return self.evaluate(design, timeout, label);
         }
-        let started = std::time::Instant::now();
+        let started = dutchman_core::time::Instant::now();
         let command = serde_json::json!({"command":"document.inspect","params":{"measure":true}});
         let measured = self
             .run(
