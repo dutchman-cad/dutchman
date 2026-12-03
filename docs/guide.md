@@ -1436,4 +1436,4 @@ Historical blend edges may match a complete, non-overlapping chain of straight r
 edges on one body. Open circular arcs may also match by both ends, measured circular
 carrier and analytic length when display midpoint samples differ. Missing measurements,
 gaps, overlaps and ambiguous body matches retain a named history loss. Position checks
-use the existing millimetre tolerance; they do not grow with model coordinates.
+use the existing millimeter tolerance; they do not grow with model coordinates.
