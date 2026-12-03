@@ -1029,11 +1029,9 @@ fn active_export_polling_is_bounded() {
     assert!(!dir.path().join("test.onshape-bundle").exists());
 }
 #[test]
-fn absent_partstudio_variables_and_configuration_are_omitted_and_cached() {
+fn snapshot_replaces_separate_variables_and_configuration_and_is_cached() {
     let dir = tempfile::tempdir().unwrap();
     let mut mock = partstudio_mock(MID, "1");
-    mock.replies.get_mut(5).unwrap().status = 404;
-    mock.replies.get_mut(6).unwrap().status = 404;
     run(&mut mock, &dir, PS, 50).unwrap();
     let mut zip = open_bundle(&dir);
     assert!(zip
@@ -1475,16 +1473,14 @@ fn sketch_only_fetch_skips_step_and_converts_without_a_body() {
             "parameters":[{"parameterId":"sketchPlane","queries":[{"btType":"BTMIndividualCreatedByQuery-137","featureId":"Top"}]}],
             "entities":[{"btType":"BTMSketchPoint-158","entityId":"point","x":0.003,"y":0.004}],"constraints":[]
         }]})),
-        response(200,json!({"microversionId":MID,"bodies":[]})),
-        response(404,json!({})),response(404,json!({})),
-        response(200, sketch_information(MID)),
+        snapshot_reply(&[]),
     ]);
     let report = run(&mut mock, &dir, PS, 50).unwrap();
-    assert_eq!(report.calls, 8);
-    assert!(mock
-        .sent
-        .iter()
-        .all(|(method, path, _)| method == "GET" && !path.contains("/export/")));
+    assert!(report.calls <= 6);
+    assert_eq!(report.calls as usize, mock.sent.len());
+    assert!(mock.sent.iter().all(|(method, path, _)| (method == "GET"
+        || path.ends_with("/featurescript"))
+        && !path.contains("/export/")));
     assert!(mock.replies.is_empty());
     let bundle = dir.path().join("test.onshape-bundle");
     let mut report = dutchman_core::Report::default();
@@ -1618,19 +1614,14 @@ fn a_sketch_only_part_studio_fetches_without_step_and_keeps_every_sketch_kind() 
             200,
             json!({"sourceMicroversion":MID,"features":[sketch_only_features()]}),
         ),
-        // The plane pick asks for the rollback state; a sketch builds no body there.
-        response(200, json!({"microversionId":MID,"bodies":[]})),
-        response(404, json!({})),
-        response(200, json!([])),
-        response(200, sketch_information(MID)),
+        snapshot_reply(&[]),
     ]);
     let fetched = run(&mut mock, &dir, PS, 50).unwrap();
-    assert_eq!(fetched.calls, 8);
+    assert_eq!(fetched.calls, 5);
     assert!(mock.replies.is_empty());
-    assert!(mock
-        .sent
-        .iter()
-        .all(|(method, path, _)| method == "GET" && !path.contains("/export/")));
+    assert!(mock.sent.iter().all(|(method, path, _)| (method == "GET"
+        || path.ends_with("/featurescript"))
+        && !path.contains("/export/")));
     let bundle = dir.path().join("test.onshape-bundle");
     let mut archive = open_bundle(&dir);
     let manifest = zip_value(&mut archive, "manifest.json");
@@ -1895,12 +1886,15 @@ fn frontend_writer_publishes_derived_design_companions() {
 }
 
 #[test]
-fn sketch_information_is_captured_verbatim_with_manifest_and_source_record() {
+fn featurescript_snapshot_is_captured_verbatim_with_manifest_and_source_record() {
     for workspace in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let mut mock = partstudio_mock(MID, "1");
-        let raw = format!("  {}\n", sketch_information(MID));
-        mock.replies.back_mut().unwrap().body = raw.as_bytes().to_vec();
+        let raw = format!(
+            "  {}\n",
+            String::from_utf8(snapshot_reply(&[]).body).unwrap()
+        );
+        mock.replies.get_mut(4).unwrap().body = raw.as_bytes().to_vec();
         if workspace {
             mock.replies
                 .push_back(response(200, json!({"microversion":MID})));
@@ -1913,21 +1907,21 @@ fn sketch_information_is_captured_verbatim_with_manifest_and_source_record() {
         let request = mock
             .sent
             .iter()
-            .find(|(_, path, _)| path.ends_with("/sketches"))
+            .find(|(_, path, _)| path.ends_with("/featurescript"))
             .unwrap();
         assert_eq!(
             request,
             &(
-                "GET".into(),
-                format!("/api/v17/partstudios/d/{DID}/{kind}/{content}/e/{PS}/sketches"),
+                "POST".into(),
+                format!("/api/v17/partstudios/d/{DID}/{kind}/{content}/e/{PS}/featurescript"),
                 String::new()
             )
         );
         let mut zip = open_bundle(&dir);
         let manifest = assert_sources(&mut zip, MID, kind);
-        let path = format!("partstudios/{PS}/sketches.json");
+        let path = format!("partstudios/{PS}/featurescript.json");
         assert_eq!(manifest["schema"], "dutchman.onshape-bundle/1");
-        assert_eq!(manifest["elements"][0]["files"]["sketches"], path);
+        assert_eq!(manifest["elements"][0]["files"]["featurescript"], path);
         let mut bytes = Vec::new();
         zip.by_name(&path).unwrap().read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, raw.as_bytes());
@@ -1935,35 +1929,33 @@ fn sketch_information_is_captured_verbatim_with_manifest_and_source_record() {
 }
 
 #[test]
-fn sketch_information_budget_stop_resumes_from_cached_feature_and_export_reads() {
+fn featurescript_snapshot_budget_stop_resumes_from_cached_feature_reads() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("test.onshape-bundle"), b"previous").unwrap();
     let mut mock = partstudio_mock(MID, "1");
-    let error = run(&mut mock, &dir, PS, 10).err().unwrap();
+    let error = run(&mut mock, &dir, PS, 4).err().unwrap();
     assert_eq!(error.kind, ErrorKind::Budget);
-    assert_eq!(error.calls, 10);
+    assert_eq!(error.calls, 4);
     assert!(mock
         .sent
         .iter()
-        .all(|(_, path, _)| !path.ends_with("/sketches")));
+        .all(|(_, path, _)| !path.ends_with("/featurescript")));
     assert_eq!(
         std::fs::read(dir.path().join("test.onshape-bundle")).unwrap(),
         b"previous"
     );
     let mut retry = Mock::default();
-    retry
-        .replies
-        .push_back(response(200, sketch_information(MID)));
-    assert_eq!(run(&mut retry, &dir, PS, 1).unwrap().calls, 1);
-    assert_eq!(retry.sent.len(), 1);
-    assert!(retry.sent[0].1.ends_with("/sketches"));
+    retry.replies = mock.replies;
+    assert_eq!(run(&mut retry, &dir, PS, 5).unwrap().calls, 5);
+    assert_eq!(retry.sent.len(), 5);
+    assert!(retry.sent[0].1.ends_with("/featurescript"));
     let mut cached = Mock::default();
     assert_eq!(run(&mut cached, &dir, PS, 0).unwrap().calls, 0);
     assert!(cached.sent.is_empty());
 }
 
 #[test]
-fn sketch_information_uses_existing_microversion_privacy_and_http_guards() {
+fn featurescript_snapshot_uses_existing_microversion_privacy_and_http_guards() {
     for (status, body, expected) in [
         (
             200,
@@ -1979,10 +1971,10 @@ fn sketch_information_uses_existing_microversion_privacy_and_http_guards() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut mock = partstudio_mock(MID, "1");
-        *mock.replies.back_mut().unwrap() = response(status, body);
+        *mock.replies.get_mut(4).unwrap() = response(status, body);
         let error = run(&mut mock, &dir, PS, 50).err().unwrap();
         assert_eq!(error.kind, expected);
-        assert_eq!(error.calls, 11);
+        assert_eq!(error.calls, 5);
         assert!(!error.to_string().contains(SECRET));
         assert!(!dir.path().join("test.onshape-bundle").exists());
     }
@@ -2154,12 +2146,8 @@ impl HttpClient for Router {
             response(200, features)
         } else if path.ends_with("/bodydetails") {
             fixture(include_str!("fixtures/onshape/bodydetails.json"))
-        } else if path.ends_with("/configuration") {
-            fixture(include_str!("fixtures/onshape/configuration.json"))
-        } else if path.ends_with("/variables") {
-            fixture(include_str!("fixtures/onshape/variables.json"))
-        } else if path.ends_with("/sketches") {
-            response(200, sketch_information(MID))
+        } else if path.ends_with("/featurescript") {
+            snapshot_reply(&[])
         } else if request.method == "POST" && path.ends_with("/export/step") {
             response(
                 200,
