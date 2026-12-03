@@ -326,7 +326,7 @@ fn manifest_tells_people_where_to_open_files() {
     let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
     assert_eq!(
         manifest["description"],
-        "Open Fusion, Inventor, SolidWorks or FreeCAD files, or downloaded Onshape bundles, with File > Open. Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case."
+        "Open Fusion, Inventor, SolidWorks, Solid Edge or FreeCAD files, or downloaded Onshape bundles, with File > Open. Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case."
     );
 }
 
@@ -364,6 +364,8 @@ fn failures_keep_a_readable_part_name_without_its_folders() {
 fn folder_refusal_names_the_grant_and_its_purpose() {
     assert!(crate::notice::needs_part_folder("Frame.IAM"));
     assert!(crate::notice::needs_part_folder("rig.sldasm"));
+    assert!(crate::notice::needs_part_folder("gearbox.asm"));
+    assert!(!crate::notice::needs_part_folder("plate.par"));
     assert!(!crate::notice::needs_part_folder("bracket.ipt"));
     assert!(!crate::notice::needs_part_folder("arm.f3z"));
     let text = crate::notice::folder_access("rig.sldasm", "Input folder only");
@@ -573,6 +575,9 @@ fn manifest_registers_one_importer_for_every_format_dutchman_reads() {
             "iam",
             "sldprt",
             "sldasm",
+            "par",
+            "psm",
+            "asm",
             "fcstd",
             "onshapebundle"
         ]
@@ -786,7 +791,7 @@ fn parts_folder_is_shown_only_for_files_that_can_have_parts() {
         &manifest()["runtime"]["entries"][0]["input_schema"]["properties"][crate::PARTS_FOLDER];
     assert_eq!(
         folder["x-solidcraft-visible-when"],
-        serde_json::json!({"file": "extension", "in": ["iam", "sldasm", "f3d", "f3z"]})
+        serde_json::json!({"file": "extension", "in": ["iam", "sldasm", "asm", "f3d", "f3z"]})
     );
     // The other options apply to every format and carry no condition.
     for field in ["editable_history", "up_axis", "include_hidden_bodies"] {
@@ -873,4 +878,29 @@ fn the_plugin_path_never_reads_the_std_clock() {
         found.is_empty(),
         "use dutchman_core::time::Instant, which never panics on wasm32: {found:?}"
     );
+}
+
+#[test]
+fn solid_edge_imports_reach_the_source_reader() {
+    // No native bytes are needed: a host read refusal proves the importer accepts the
+    // suffix and hands the file to the shared conversion path before decoding.
+    for extension in ["par", "psm", "asm", "PAR", "PSM", "ASM"] {
+        let name = format!("synthetic.{extension}");
+        let error = convert(
+            &name,
+            Options::default(),
+            &|path, limit| {
+                assert_eq!(path, Path::new(&name));
+                assert_eq!(limit, dutchman_core::MAX_INPUT_BYTES);
+                Err(dutchman_core::Error::Decode(
+                    "Synthetic host read refusal".into(),
+                ))
+            },
+            &|_, _| None,
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(error, dutchman_core::Error::Decode(ref message)
+            if message == "Synthetic host read refusal"));
+    }
 }

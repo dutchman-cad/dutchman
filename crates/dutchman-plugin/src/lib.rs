@@ -132,6 +132,9 @@ pub fn convert(
             | Format::InventorAssembly
             | Format::SolidWorksPart
             | Format::SolidWorksAssembly
+            | Format::SolidEdgePart
+            | Format::SolidEdgeSheetMetal
+            | Format::SolidEdgeAssembly
             | Format::FreeCadDocument
             | Format::OnshapeBundle
     ) {

@@ -55,6 +55,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn solid_edge_designs_are_selectable() {
+        let filter = designs_with_module(None);
+        for extension in ["par", "psm", "asm", "PAR", "PSM", "ASM"] {
+            assert!(filter.iter().any(|found| found == extension));
+        }
+    }
+
+    #[test]
     fn every_table_and_module_extension_is_selectable() {
         let info = module::Info {
             name: "electronics".into(),
