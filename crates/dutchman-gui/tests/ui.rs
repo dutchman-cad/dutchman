@@ -8391,3 +8391,39 @@ fn installed_sync_switch_screenshot() {
         "Installed Dutchman Sync folder switch at 1280x800, English.",
     );
 }
+
+/// A file dropped on the window while a conversion runs joins the list and says so; it is
+/// never silently ignored.
+#[cfg(feature = "test-support")]
+#[test]
+fn a_file_dropped_during_a_conversion_joins_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let dropped = dir.path().join("second.f3d");
+    std::fs::write(&dropped, b"PK").unwrap();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1100.0, 900.0))
+        .build_eframe(|cc| test_app(cc));
+    harness
+        .state_mut()
+        .preview_running_for_test(dutchman_gui::app::Row {
+            input: PathBuf::from("Bracket.f3d"),
+            output: None,
+            status: Status::Converting,
+            report: None,
+            job: None,
+            size: None,
+            progress: None,
+        });
+    harness.run_steps(2);
+    assert!(harness.state().running());
+    harness.input_mut().dropped_files.push(egui::DroppedFile {
+        path: Some(dropped.clone()),
+        ..Default::default()
+    });
+    harness.step();
+    assert!(harness.state().inputs_for_test().contains(&dropped));
+    harness.run_steps(2);
+    assert!(harness
+        .query_by_label("Added to the list. Press Convert when the current conversion ends.")
+        .is_some());
+}

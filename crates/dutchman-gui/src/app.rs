@@ -358,6 +358,11 @@ const SETTINGS_KEY: &str = "settings";
 
 /// The website's donate page, opened by the header's Donate button.
 const DONATE_URL: &str = "https://dutchmancad.xyz/donate/";
+/// Shown when files are dropped on the window while a conversion runs.
+const DROPPED_WHILE_RUNNING: &str =
+    "Added to the list. Press Convert when the current conversion ends.";
+/// Shown when only links are dropped while a conversion runs: they start on their own after it.
+const LINK_DROPPED_WHILE_RUNNING: &str = "The link starts when the current conversion ends.";
 
 fn preset_label(preset: Preset) -> &'static str {
     match preset {
@@ -2357,9 +2362,6 @@ impl App {
 
     fn take_dropped_files(&mut self, ctx: &egui::Context) {
         self.take_paste(ctx);
-        if self.running() {
-            return;
-        }
         let (dropped, links) = ctx.input(|i| {
             let paths: Vec<_> = i
                 .raw
@@ -2390,6 +2392,13 @@ impl App {
             }
             (paths, links)
         });
+        // A drop during a conversion is kept, never lost: files join the list and links wait in
+        // the queue until the current conversion ends.
+        if self.running() && !dropped.is_empty() {
+            self.notice = Some(DROPPED_WHILE_RUNNING.into());
+        } else if self.running() && !links.is_empty() {
+            self.notice = Some(LINK_DROPPED_WHILE_RUNNING.into());
+        }
         self.add_inputs(dropped);
         if !links.is_empty() {
             ctx.input_mut(|input| {
