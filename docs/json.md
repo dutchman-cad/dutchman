@@ -2414,3 +2414,8 @@ these via `read_options.accept_model.values` and supply them only when requested
 with repeatable `--accept-model`. Currently only `sldprt` is negotiated, matching
 electronics PR #255; SAT is accepted by the reader but not requested. Unknown or unreadable model formats produce
 existing named model/part losses without refusing the board. No report fields change.
+
+Decoded assembly joint drives that cannot be preserved add individual Dropped notes
+with the existing `subject: "joints"`. Each note identifies the joint and drive
+position, and the drive name or id when available, even if the joint connectors
+cannot resolve. No report fields are added.
