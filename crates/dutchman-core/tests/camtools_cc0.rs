@@ -150,8 +150,7 @@ fn both_forms_convert_to_the_same_eleven_tools() {
 
 #[test]
 fn mapping_contract_normalizes_units_and_keeps_tools_after_a_loss() {
-    let converted =
-        camtools::convert_path(&fixture("fusion_tool_mapping_contract.json")).unwrap();
+    let converted = camtools::convert_path(&fixture("fusion_tool_mapping_contract.json")).unwrap();
     assert_eq!(converted.tools_read, 3);
     assert_eq!(converted.tools_written, 2);
     let out: Value = serde_json::from_str(converted.text.as_deref().unwrap()).unwrap();
