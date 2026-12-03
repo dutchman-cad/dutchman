@@ -962,7 +962,10 @@ fn convert_all_converts_a_folder_and_reports_each_file() {
     assert!(out_dir.join("parts").join("block.sc").is_file());
     // The whole text report, every loss in full, beside the designs.
     let log = std::fs::read_to_string(out_dir.join("dutchman.log")).unwrap();
-    assert_eq!(log.lines().next(), Some(dutchman::identity::header(&report).as_str()));
+    assert_eq!(
+        log.lines().next(),
+        Some(dutchman::identity::header(&report).as_str())
+    );
     for key in ["version", "commit", "solidcraft_target", "os", "arch"] {
         assert!(report.get(key).is_some(), "{key}");
     }

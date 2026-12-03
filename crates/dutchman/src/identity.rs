@@ -8,9 +8,17 @@ pub fn commit() -> &'static str {
 }
 
 pub fn target(report: &Value) -> Option<&str> {
-    report.get("solidcraft_target").and_then(Value::as_str)
+    report
+        .get("solidcraft_target")
+        .and_then(Value::as_str)
         .or_else(|| report.pointer("/solidcraft/target").and_then(Value::as_str))
-        .or_else(|| report.get("results").and_then(Value::as_array)?.iter().find_map(target))
+        .or_else(|| {
+            report
+                .get("results")
+                .and_then(Value::as_array)?
+                .iter()
+                .find_map(target)
+        })
 }
 
 pub fn fields(target: Option<&str>) -> Map<String, Value> {
@@ -25,13 +33,21 @@ pub fn fields(target: Option<&str>) -> Map<String, Value> {
 
 pub fn add(report: &mut Value) {
     let fields = fields(target(report));
-    if let Some(out) = report.as_object_mut() { out.extend(fields); }
+    if let Some(out) = report.as_object_mut() {
+        out.extend(fields);
+    }
 }
 
 pub fn header(report: &Value) -> String {
     let target = target(report).map_or_else(|| "not chosen".to_owned(), str::to_owned);
-    format!("Dutchman {} ({}) · SolidCraft target {} · {} {}", crate::BUILD_VERSION,
-        commit(), target, std::env::consts::OS, std::env::consts::ARCH)
+    format!(
+        "Dutchman {} ({}) · SolidCraft target {} · {} {}",
+        crate::BUILD_VERSION,
+        commit(),
+        target,
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    )
 }
 
 #[cfg(test)]
@@ -46,7 +62,11 @@ mod tests {
                 assert!(report.get(key).is_some(), "{key}");
             }
             assert_eq!(report["solidcraft_target"], json!(target));
-            for text in [crate::json::full_log(&report, "converted"), crate::batch::full_log(&report), crate::diagnose::text(&report)] {
+            for text in [
+                crate::json::full_log(&report, "converted"),
+                crate::batch::full_log(&report),
+                crate::diagnose::text(&report),
+            ] {
                 assert_eq!(text.lines().next(), Some(header(&report).as_str()));
             }
         }

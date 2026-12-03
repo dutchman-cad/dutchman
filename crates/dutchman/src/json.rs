@@ -2195,7 +2195,10 @@ mod tests {
         );
         let log = full_log(&report, "converted  top.iam -> top.solidcraft");
         assert!(
-            log.starts_with(&format!("{}\nconverted  top.iam -> top.solidcraft\n", crate::identity::header(&report))),
+            log.starts_with(&format!(
+                "{}\nconverted  top.iam -> top.solidcraft\n",
+                crate::identity::header(&report)
+            )),
             "{log}"
         );
         assert!(log.contains("\nbase.ipt: history flattened"), "{log}");
