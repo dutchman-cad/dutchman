@@ -215,5 +215,8 @@ pub fn convert(
             "Converted design exceeds 256 MiB; convert fewer parts at once".into(),
         ));
     }
-    Ok((design, report::encode(&report)?))
+    Ok((
+        design,
+        report::encode(&report, format == Format::OnshapeBundle)?,
+    ))
 }

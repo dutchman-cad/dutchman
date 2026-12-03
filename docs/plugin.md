@@ -31,7 +31,7 @@ SolidCraft's manifest allows no hyphen in an extension, so the Onshape bundle is
 `onshapebundle`. A downloaded `x.onshape-bundle` opens in SolidCraft after it is renamed
 `x.onshapebundle`; Dutchman reads both names as the same format.
 
-Open Fusion, Inventor, SolidWorks, Solid Edge or FreeCAD files, or downloaded Onshape bundles, with
+Open Fusion, Inventor, SolidWorks, Solid Edge or FreeCAD files, or designs exported from Onshape, with
 **File > Open**. Before reading
 native geometry, the plugin checks bounded archive indexes and the desktop app's measured
 memory/time estimate. The ceilings come from the host: at the start of each import the plugin reads
@@ -43,7 +43,9 @@ estimate exceeds, so those two gates never fire; the memory gate always does. Wh
 answer is unavailable (the unit tests), the manifest's own figures apply: 1,700 MB, five minutes
 and 100 billion fuel (`preflight::PLUGIN_BUDGET`). A refusal
 is one line that names the limit that fired, what the design needs and what the plugin has
-(`preflight::too_large`), then points to the [Dutchman app download](https://github.com/dutchman-cad/dutchman/releases/latest).
+(`preflight::too_large`), then points to the [Dutchman app download](https://dutchmancad.xyz/download).
+Every place the plugin is the limit ends its message with `notice::needs_app`: one plain line saying what the plugin can't do here, then "Use the Dutchman app" and the download link. Sizes and work use `preflight::too_large`; an opened Onshape download, and an "Incomplete" import (linked or missing parts), add a first report item with the code `dutchman.app` (`report::host`); files the plugin does not open, sizes past its input and output limits, and folder refusals carry the line in the message (`notice::failure`, `notice::folder_access`). A timeout or memory trap raised by SolidCraft itself cannot be reworded by the guest, so the estimate refuses before work for what it can predict. Each line has a unit test.
+
 There is no cap on the number of parts or components: the only counts are the archive's
 design files (documents) in the Fusion work estimate below, which the message labels as such, and
 the host's 4096 file reads per import.
