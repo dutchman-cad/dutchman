@@ -57,6 +57,47 @@ const IR_VERSIONS: [&str; 6] = ["6", "7", "8", "9", "10", "11"];
 pub(crate) const AFTER_BLOCKER: &str =
     "after the first blocking feature; kept in the imported final shape";
 
+/// A decoded unread selection is distinct from a stated, empty seed list.
+const UNREAD_PATTERN: &str = "the pattern and everything after it are kept as final shape, not editable history, because this source version's pattern seeds cannot be read";
+const UNREAD_PATTERN_CODE: &str = "history/pattern-seeds-unread";
+
+fn unread_pattern(feature: &Value, design: &Value) -> bool {
+    if operation_kind(feature) != Some("pattern")
+        || !operation(feature)
+            .get("seeds")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    {
+        return false;
+    }
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
+        return false;
+    };
+    let mut records = design
+        .get("features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| row.get("id").and_then(Value::as_str) == Some(id));
+    let Some(record) = records.next() else {
+        return false;
+    };
+    records.next().is_none()
+        && record
+            .pointer("/definition/operation/kind")
+            .and_then(Value::as_str)
+            == Some("pattern")
+        && record
+            .pointer("/definition/operation/value/seeds/picks/kind")
+            .and_then(Value::as_str)
+            == Some("unread")
+}
+
+fn final_pattern_tail(feature: &Value, design: &Value, tail: &mut bool) -> bool {
+    *tail |= unread_pattern(feature, design);
+    *tail
+}
+
 /// A replayable history: SolidCraft parameters and features in timeline order.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct History {
@@ -1573,6 +1614,7 @@ fn map_into(
 
     let mut history = History::default();
     let mut blocked: Option<String> = None;
+    let mut unread_pattern_tail = false;
     let last_builder = features.iter().rposition(|feature| {
         let kind = kind(feature);
         feature.get("suppressed").and_then(Value::as_bool) != Some(true)
@@ -1654,6 +1696,27 @@ fn map_into(
             out.push(outcome(
                 FeatureStatus::LeftOut,
                 Some("changes no geometry in the source".to_owned()),
+            ));
+            continue;
+        }
+        // Use the existing partial-history writer: the editable prefix stays in
+        // history and its visible rest is the checked, imported source final body.
+        // Read the typed design selection before the model projection loses why
+        // its seeds are empty. Never infer unread from emptiness alone.
+        if blocked.is_none() && final_pattern_tail(feature, ctx.design, &mut unread_pattern_tail) {
+            blocked = Some(format!("{}: {UNREAD_PATTERN}", describe(feature)));
+            report.push_coded(
+                Severity::Degraded,
+                describe(feature),
+                UNREAD_PATTERN_CODE,
+                UNREAD_PATTERN,
+            );
+        }
+        if unread_pattern_tail {
+            history.total += 1;
+            out.push(outcome(
+                FeatureStatus::Blocked,
+                Some(UNREAD_PATTERN.to_owned()),
             ));
             continue;
         }
@@ -3207,6 +3270,45 @@ mod tests {
 
     use super::*;
     use crate::testing::{cube, feature, with};
+
+    #[test]
+    fn unread_pattern_selections_keep_the_final_shape_reason() {
+        let feature = json!({"id":"synthetic:pattern", "definition":{
+            "kind":"operation", "value":{"kind":"pattern", "value":{"seeds":[]}}}});
+        let design = |picks: Value| {
+            json!({"features":[{
+            "id":"synthetic:pattern", "definition":{"operation":{
+                "kind":"pattern", "value":{"seeds":{
+                    "at":{"kind":"input"}, "picks":picks}}}}}]})
+        };
+        assert!(unread_pattern(&feature, &design(json!({"kind":"unread"}))));
+        assert!(!unread_pattern(
+            &feature,
+            &design(json!({"kind":"named", "value":[]}))
+        ));
+        assert!(!unread_pattern(&feature, &json!({})));
+        let mut tail = false;
+        assert!(final_pattern_tail(
+            &feature,
+            &design(json!({"kind":"unread"})),
+            &mut tail
+        ));
+        // A later operation must stay final geometry even when it could map alone.
+        let later = json!({"id":"synthetic:later", "definition":{
+            "kind":"operation", "value":{"kind":"extrude", "value":{}}}});
+        assert!(final_pattern_tail(&later, &json!({}), &mut tail));
+        let mut tail = false;
+        assert!(!final_pattern_tail(
+            &feature,
+            &design(json!({"kind":"named","value":[]})),
+            &mut tail
+        ));
+        assert!(!final_pattern_tail(&later, &json!({}), &mut tail));
+        let mut named = feature.clone();
+        named["definition"]["value"]["value"]["seeds"] = json!([
+            {"kind":"feature", "value":"synthetic:seed"}]);
+        assert!(!unread_pattern(&named, &design(json!({"kind":"unread"}))));
+    }
 
     #[test]
     fn a_stopped_prefix_is_unreachable_only_when_nothing_after_it_builds() {

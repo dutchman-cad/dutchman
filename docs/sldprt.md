@@ -76,6 +76,13 @@ reason. Each kind of feature that still stops history has its own issue under
 [#866](https://github.com/dutchman-cad/dutchman/issues/866), with the measurements on the public
 SolidWorks set:
 
+When CADIR marks a pattern's seed selection as `picks.kind = "unread"`, Dutchman keeps
+all editable history it can rebuild before that pattern. The pattern and every later feature
+stay as the imported final source shape, with the named loss `history/pattern-seeds-unread`
+in the report and the reason on history rows. This includes older SolidWorks versions whose
+pattern seed references cannot be read. A stated empty selection (`named` with an empty list)
+keeps its existing refusal. The existing final-body checks still apply to the imported shape.
+
 | Feature | What the report says | Issue |
 |---|---|---|
 | Extrudes | Most map. One whose start is offset from its sketch plane replays out of place, and one whose sketch forms no closed profile has nothing to extrude: both keep the original shape and say why. A profile that arrives unresolved reports "unresolved profiles are not mapped yet"; one with no earlier sketch reports "its feature profile has no earlier active resolved planar sketch mapping; this is not supported yet". | [#788](https://github.com/dutchman-cad/dutchman/issues/788) |
