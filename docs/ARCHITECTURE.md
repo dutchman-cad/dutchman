@@ -78,6 +78,15 @@ crates come from the same git revision; `scripts/use-cadmpeg-main.sh` updates th
 IGES is also refused before opening the input: cadmpeg does not yet sew its faces into
 solids, so Dutchman directs users to SolidCraft's own IGES importer (File > Import).
 
+OpenSCAD scripts are the other exception to the cadmpeg rule. `dutchman-core::openscad`
+runs the clean-room `solidcraft-scad` reader (a pinned git dependency with no Dutchman or
+SolidCraft code in it) under Dutchman's limits, on a thread with a large stack, and resolves
+`include` and `use` only inside the script's folder. The evaluated tree travels in
+`Model::openscad` beside an empty `CadIr`; `dutchman-core` does not learn what a writer makes
+of it. `dutchman-solidcraft::openscad` flattens that tree to solids with their placements and
+writes parameters and features directly: it has no B-rep to compare, so its check is the
+SolidCraft replay. See [OpenSCAD](openscad.md).
+
 The pure memory and time cost model lives in `dutchman-core::estimate`. Desktop and CLI
 planners keep their existing archive sizing and choice policy; the SolidCraft plugin
 uses the same coefficients with bounded host reads before native decoding. Its fixed
@@ -210,7 +219,7 @@ format provides the 0.18.2 compatibility floor. This stays `solidcraft/23` for 0
 targets too: its format 45 additions (nested Browser groups, point cloud properties and
 filters, and print faces) are not used by Dutchman. Feature mapping also respects the writer's
 target SolidCraft release: the found CLI's version capped at the default, even with verification off, else
-`DEFAULT_SOLIDCRAFT` (currently 0.52; `NEWEST_SOLIDCRAFT` is 0.53 and stays supported, but its evaluation is slow), unless an explicit target is supplied.
+`DEFAULT_SOLIDCRAFT` (currently 0.52; `NEWEST_SOLIDCRAFT` is 0.54 and stays supported, but its evaluation is slow), unless an explicit target is supplied.
 `WINDOW_OLDEST` (currently 0.43.0) marks the oldest release in the rolling 14-day window;
 older targets down to the floor remain accepted with the existing feature gates. The
 CLI's `--solidcraft-version x.y.z` selects a target on `convert`, `convert-all`, and `watch`.
