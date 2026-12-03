@@ -196,6 +196,7 @@ fn ask_info(program: &Path, limits: &Limits) -> Result<Info, String> {
             program.display()
         )
     })?;
+    validate_info_identity(&value)?;
     let name = value
         .get("name")
         .and_then(Value::as_str)
@@ -228,6 +229,63 @@ fn ask_info(program: &Path, limits: &Limits) -> Result<Info, String> {
         advertised_extensions,
         read_options: value.get("read_options").cloned(),
     })
+}
+
+// Older Electronics releases omitted these fields. Keep those replies working, but never
+// interpret an explicitly different protocol or module as Electronics.
+fn validate_info_identity(value: &Value) -> Result<(), String> {
+    if value
+        .get("schema")
+        .is_some_and(|schema| schema.as_str() != Some("dutchman.module-info/1"))
+    {
+        return Err(
+            "the electronics module answered info with a schema not supported yet. Install a compatible electronics module or update Dutchman."
+                .to_owned(),
+        );
+    }
+    if value
+        .get("name")
+        .is_some_and(|name| name.as_str() != Some(ELECTRONICS))
+    {
+        return Err(
+            "the electronics module answered info with a different module name. Install dutchman-electronics and try again."
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod info_identity_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn accepts_current_and_legacy_info_with_additive_fields() {
+        assert!(validate_info_identity(&json!({"version": "0.1.0"})).is_ok());
+        assert!(validate_info_identity(&json!({
+            "schema": "dutchman.module-info/1", "name": "electronics", "future": true
+        }))
+        .is_ok());
+    }
+
+    #[test]
+    fn refuses_other_protocols_and_malformed_identity_fields() {
+        for schema in [
+            json!("dutchman.module-info/2"),
+            json!("other/1"),
+            json!(null),
+            json!(1),
+        ] {
+            let error = validate_info_identity(&json!({"schema": schema})).unwrap_err();
+            assert!(error.contains("update Dutchman"), "{error}");
+        }
+        for name in [json!("print"), json!(null), json!(1)] {
+            let error = validate_info_identity(&json!({"name": name})).unwrap_err();
+            assert!(error.contains("Install dutchman-electronics"), "{error}");
+        }
+    }
 }
 
 /// Extensions of circuit board files, used only when the installed module cannot be run, so such
