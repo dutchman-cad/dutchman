@@ -496,9 +496,11 @@ mod blend_tests {
         let mapped = blend_edges(&selection, "blend", std::slice::from_ref(&state)).unwrap();
         assert_eq!(mapped["value"]["state"], "input");
         assert_eq!(mapped["value"]["edges"], json!(["edge"]));
-        assert!(blend_edges(&selection, "other", std::slice::from_ref(&state))
-            .unwrap_err()
-            .contains("missing"));
+        assert!(
+            blend_edges(&selection, "other", std::slice::from_ref(&state))
+                .unwrap_err()
+                .contains("missing")
+        );
         assert!(blend_edges(&selection, "blend", &[state.clone(), state])
             .unwrap_err()
             .contains("ambiguous"));

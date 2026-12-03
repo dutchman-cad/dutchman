@@ -25939,15 +25939,11 @@ fn solid_edge_hole_types_keep_their_resolved_dimensions() {
 
 #[test]
 fn solid_edge_holes_keep_metric_threads_and_refuse_unresolved_entries() {
-    let model = solid_edge_hole(
-        json!({"kind": "simple"}),
-        json!({"kind": "through_all"}),
-        {
-            let mut specification = cosmetic_hole_thread();
-            specification["pitch"] = json!(1.0);
-            specification
-        },
-    );
+    let model = solid_edge_hole(json!({"kind": "simple"}), json!({"kind": "through_all"}), {
+        let mut specification = cosmetic_hole_thread();
+        specification["pitch"] = json!(1.0);
+        specification
+    });
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
