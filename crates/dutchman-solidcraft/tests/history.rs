@@ -25531,8 +25531,10 @@ fn split_face_history_does_not_guess_projection_or_tool_extension() {
 #[test]
 fn through_all_cuts_accept_unique_generated_result_bodies() {
     const CUT_SKETCH: &str = "test:generated:sketch#cut";
+    // Targets before 0.50 keep the earlier refusal (0.45 left the release window).
     for (target, body_count) in [
         ("0.45.0", 1),
+        ("0.50.0", 1),
         ("0.52.0", 1),
         ("0.52.0", 0),
         ("0.52.0", 2),
@@ -25589,7 +25591,7 @@ fn through_all_cuts_accept_unique_generated_result_bodies() {
             .iter()
             .filter(|f| f["operation"] == "cut")
             .collect();
-        if body_count == 1 && target != "0.18.2" {
+        if body_count == 1 && !["0.18.2", "0.45.0"].contains(&target) {
             assert_eq!(cuts.len(), 1, "{target}: {report:?}");
             assert_eq!(doc["features"][1]["body_names"], json!(["Body 1"]));
             if let Some(cli) = solidcraft() {
