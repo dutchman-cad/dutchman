@@ -1298,6 +1298,7 @@ mod option_tests {
             source_step: None,
             configuration_geometry: Default::default(),
             merge_bodies: false,
+            openscad: None,
             assembly: None,
         };
         let writer = ConvertOptions {
