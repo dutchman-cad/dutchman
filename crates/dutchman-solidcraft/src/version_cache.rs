@@ -70,6 +70,14 @@ fn resolve(cli: &Path) -> PathBuf {
 }
 
 fn cache_path() -> Option<PathBuf> {
+    // `DUTCHMAN_USER_DIR` puts every per-user folder under one folder (as dutchman-telemetry's
+    // `isolated_dir`; this crate also builds for the plugin, so it does not depend on that crate).
+    if let Some(dir) = std::env::var_os("DUTCHMAN_USER_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        return Some(dir.join("cache").join("solidcraft-versions.json"));
+    }
     let env_path = |name| {
         std::env::var_os(name)
             .filter(|value| !value.is_empty())
