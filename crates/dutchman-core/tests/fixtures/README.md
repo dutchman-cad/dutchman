@@ -341,6 +341,12 @@ The GUI's Onshape STEP-save tests build temporary ZIP bundles in Rust
 opaque synthetic STEP attachment bytes, with and without the attachment. No CAD
 file from another source is used or stored for these tests.
 
+The Fusion mesh placement writer cases in `dutchman-solidcraft/tests/assembly.rs`
+build synthetic CADIR triangles in code alongside the existing synthetic Inventor
+cube. Their generic translations and rotations model the decoded document-coordinate
+contract; they contain no native Fusion file or third-party geometry. Native Fusion
+Move/Align decoding is not exercised by these cases.
+
 `fusion_tool_mapping_contract.json` was hand-authored for issue #960 using generic
 flat end mills and a radius mill; it contains no copied library or design data.
 The paired metric/inch tools express identical dimensions and feeds. Their holders
