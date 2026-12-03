@@ -25153,3 +25153,65 @@ fn native_loft_profiles_name_the_missing_section_geometry() {
         .iter()
         .all(|feature| feature["type"] != "loft"));
 }
+
+/// Synthetic native records must not become cuts or unchanged corners from their names.
+#[test]
+fn inventor_native_record_classes_explain_the_stop_without_guessing_sheet_metal() {
+    for name in ["Cut2", "Corner1", "Renamed operation"] {
+        let mut model = cube_with_history(10.0, first_profile(), None);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["features"][1]["definition"] = json!({
+            "kind": "operation", "value": {"kind": "sheet_metal_base_flange", "value": {
+                "profile": first_profile(), "thickness": 10.0, "side": "forward"
+            }}
+        });
+        wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "inventor:model:feature#99", "ordinal": 99, "name": name,
+                "suppressed": false, "dependencies": [], "source_properties": {},
+                "source_content": [], "outputs": [],
+                "definition": {"kind": "operation", "value": {"kind": "native", "value": {
+                    "kind": "InventorClass:abcd1234", "parameters": {}
+                }}}
+            }));
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let mut report = Report::default();
+        let outcome = SolidCraftWriter::new().plan(&model, &mut report);
+        assert_eq!(outcome.mode, Mode::PartialHistory);
+        let row = outcome
+            .features
+            .iter()
+            .find(|f| f.name.as_deref() == Some(name))
+            .unwrap();
+        assert_eq!(row.status, dutchman_core::FeatureStatus::Blocked);
+        assert_eq!(row.reason.as_deref(), Some("InventorClass:abcd1234 is not supported yet: cadmpeg retained its native construction; keep the original geometry and report this record class with the feature ID"));
+        assert_eq!(
+            outcome
+                .features
+                .iter()
+                .filter(|f| f.status == dutchman_core::FeatureStatus::Mapped)
+                .count(),
+            2
+        );
+    }
+}
+
+#[test]
+fn inventor_fixture_geometry_survives_history_planning() {
+    // Repo-generated synthetic Inventor envelope; provenance is in the fixture README.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures/synthetic_cube.ipt");
+    let mut report = Report::default();
+    let model =
+        dutchman_core::read(dutchman_core::Format::InventorPart, &path, &mut report).unwrap();
+    let before = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    SolidCraftWriter::new().plan(&model, &mut report);
+    assert_eq!(model.ir.geometry.bodies.len(), 1);
+    assert_eq!(model.ir.geometry.faces.len(), 6);
+    assert_eq!(
+        dutchman_core::ir_wire::to_value(&model.ir).unwrap()["geometry"],
+        before["geometry"]
+    );
+}

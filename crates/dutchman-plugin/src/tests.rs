@@ -963,6 +963,85 @@ fn parts_folder_is_shown_only_for_files_that_can_have_parts() {
 }
 
 #[test]
+fn options_are_remembered_for_each_format_separately() {
+    use crate::settings::{encode, field_defaults, format_key};
+    let fusion = Options {
+        editable_history: false,
+        ..Options::default()
+    };
+    let inventor = Options {
+        up_axis: crate::UpAxis::StandUp,
+        include_hidden_bodies: true,
+        ..Options::default()
+    };
+    // An Inventor import after a Fusion one keeps both formats' choices.
+    let after_fusion = encode(&fusion, "F3D", None);
+    let both = encode(&inventor, "iam", Some(&after_fusion));
+    let defaults = |extension: &str| -> Value {
+        serde_json::from_str(&field_defaults(Some(&both), extension)).unwrap()
+    };
+    assert_eq!(
+        defaults("f3z")["fields"],
+        serde_json::json!({
+            "editable_history": {"default": false},
+            "include_hidden_bodies": {"default": false},
+            "up_axis": {"default": "auto"}
+        })
+    );
+    assert_eq!(
+        defaults("ipt")["fields"],
+        serde_json::json!({
+            "editable_history": {"default": true},
+            "include_hidden_bodies": {"default": true},
+            "up_axis": {"default": "stand_up"}
+        })
+    );
+    // A format with no choices of its own is offered the latest choice (Inventor's here).
+    assert_eq!(defaults("sldprt")["fields"], defaults("iam")["fields"]);
+    // So is a file of a format Dutchman does not know, or no file at all.
+    assert_eq!(defaults("")["fields"], defaults("iam")["fields"]);
+    // Damaged earlier settings are dropped instead of failing the save.
+    let fresh = encode(&fusion, "fcstd", Some("not json"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&fresh).unwrap()["formats"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["freecad"]
+    );
+    // Every extension the manifest registers belongs to a format.
+    for extension in manifest()["runtime"]["entries"][0]["extensions"]
+        .as_array()
+        .unwrap()
+    {
+        assert!(
+            format_key(extension.as_str().unwrap()).is_some(),
+            "{extension}"
+        );
+    }
+}
+
+#[test]
+fn parts_folder_is_shown_only_for_files_that_can_have_parts() {
+    let folder =
+        &manifest()["runtime"]["entries"][0]["input_schema"]["properties"][crate::PARTS_FOLDER];
+    assert_eq!(
+        folder["x-solidcraft-visible-when"],
+        serde_json::json!({"file": "extension", "in": ["iam", "sldasm", "f3d", "f3z"]})
+    );
+    // The other options apply to every format and carry no condition.
+    for field in ["editable_history", "up_axis", "include_hidden_bodies"] {
+        assert!(
+            manifest()["runtime"]["entries"][0]["input_schema"]["properties"][field]
+                .get("x-solidcraft-visible-when")
+                .is_none(),
+            "{field}"
+        );
+    }
+}
+
+#[test]
 fn picked_folder_refusal_names_its_own_grant_and_not_the_install_grant() {
     let text = crate::notice::parts_folder_access("rig.sldasm", "no approved directory");
     for needle in [
