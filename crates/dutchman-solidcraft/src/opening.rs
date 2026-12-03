@@ -31,6 +31,7 @@ impl SolidCraftWriter {
             let minutes = budget.as_secs().div_ceil(60);
             format!("SolidCraft didn't finish checking the written design in {minutes} min")
         };
+        let mut reported_warnings = BTreeSet::new();
         for _ in 0..64 {
             let remaining = budget.saturating_sub(started.elapsed());
             if remaining.is_zero() {
@@ -76,6 +77,33 @@ impl SolidCraftWriter {
                 })
                 .collect();
             if failures.is_empty() {
+                for row in result
+                    .get("timeline")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let Some(warning) = row.get("warning").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    // A successful timeline can still have lost imported geometry. Ordinary
+                    // tolerance and healing notices, and intentionally open sheets, do not
+                    // establish such a loss.
+                    let omitted =
+                        warning.contains("not imported:") || warning.contains("left out:");
+                    if !omitted && !warning.contains("imported as surfaces:") {
+                        continue;
+                    }
+                    let name = row.get("name").and_then(Value::as_str).unwrap_or("Import");
+                    if reported_warnings.insert((name.to_owned(), warning.to_owned())) {
+                        report.push_at(
+                            Stage::SolidCraft,
+                            if omitted { Severity::Dropped } else { Severity::Degraded },
+                            "geometry",
+                            format!("SolidCraft reported geometry loss while opening feature \"{name}\": {warning}. Check the imported geometry against a matching STEP export before using it"),
+                        );
+                    }
+                }
                 if let Some(why) = unnamed {
                     unavailable(
                         report,
@@ -449,6 +477,80 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::time::Duration;
+
+    #[derive(Debug)]
+    struct ImportWarnings(Value);
+
+    impl SolidCraftEvaluator for ImportWarnings {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            Ok(self.0.clone())
+        }
+
+        fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+            Err("No commands expected".to_owned())
+        }
+    }
+
+    #[test]
+    fn successful_opening_reports_imported_geometry_losses_without_rewriting_the_design() {
+        for (warning, severity) in [
+            (
+                "solid #12: not imported: synthetic portable B-rep failure",
+                Severity::Dropped,
+            ),
+            (
+                "solid #12: left out: face #9: synthetic edge failure",
+                Severity::Dropped,
+            ),
+            (
+                "solid #12: imported as surfaces: synthetic closed-face failure",
+                Severity::Degraded,
+            ),
+        ] {
+            let row = json!({"name": "Stored shape", "error": null, "warning": warning});
+            let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(ImportWarnings(
+                json!({"bodies": [], "timeline": [row.clone(), row]}),
+            )));
+            let bytes = crate::container::Container::empty()
+                .finish(&json!({"features": [{"id": 1, "type": "import", "name": "Stored shape"}]}))
+                .unwrap();
+            let mut report = Report::default();
+            assert_eq!(
+                writer
+                    .check_opening(bytes.clone(), &mut report, None)
+                    .unwrap(),
+                bytes
+            );
+            assert_eq!(report.losses().len(), 1);
+            let loss = &report.losses()[0];
+            assert_eq!(loss.stage, Stage::SolidCraft);
+            assert_eq!(loss.upstream(), Some("solidcraft"));
+            assert_eq!(loss.severity, severity);
+            assert!(loss.detail.contains("Stored shape"));
+            assert!(loss.detail.contains(warning));
+        }
+    }
+
+    #[test]
+    fn successful_opening_does_not_treat_healing_or_open_sheets_as_geometry_loss() {
+        let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(ImportWarnings(
+            json!({"bodies": [], "timeline": [
+                {"name": "Sheet", "error": null, "warning": "solid #12: imported as an open body (the shell is not closed)"},
+                {"name": "Healed", "error": null, "warning": "solid #13: 1 faces turned over: their loops disagree with their same_sense"}
+            ]}),
+        )));
+        let bytes = crate::container::Container::empty()
+            .finish(&json!({"features": []}))
+            .unwrap();
+        let mut report = Report::default();
+        assert_eq!(
+            writer
+                .check_opening(bytes.clone(), &mut report, None)
+                .unwrap(),
+            bytes
+        );
+        assert!(report.losses().is_empty());
+    }
 
     #[derive(Debug)]
     struct RefusedImport;

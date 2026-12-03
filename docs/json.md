@@ -956,6 +956,12 @@ it reaches the code that can fix it:
 `upstream` names the project whose code it arose in when that is not Dutchman's. Report it on
 Dutchman all the same: Dutchman's maintainers take it upstream.
 
+A final SolidCraft opening check can add uncoded `geometry` losses with `stage: "solidcraft"`
+and `upstream: "solidcraft"` even when the timeline has no errors. Warnings saying geometry
+was not imported or left out have level `Dropped`; a solid imported as surfaces has level
+`Degraded`. The message includes the feature name and SolidCraft warning. These losses
+do not rewrite the output or change the meaning of the history verification status.
+
 A cadmpeg loss is at `decode` when its code says the bytes could not be read (`…-undecoded`,
 `…-unparsed`, `…-untyped`, framing, a missing or unreadable stream, `…not-transferred`), else
 at `project`.
