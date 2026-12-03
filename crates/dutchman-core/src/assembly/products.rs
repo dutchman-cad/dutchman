@@ -531,7 +531,8 @@ mod tests {
         );
         root.source_name = Some("Root component".to_owned());
         root.label = Some("Root label".to_owned());
-        root.native_ref = Some("sldprt:assembly:model#synthetic".to_owned());
+        root.native_ref =
+            Some(cadmpeg_ir::ids::Identity::new("sldprt:assembly:model#synthetic").unwrap());
         root.occurrences = vec![occurrence("first"), occurrence("second")];
         let mut part =
             ProductDefinition::new(definition("test:model:product#cube"), Storage::Embedded);
@@ -888,13 +889,15 @@ mod tests {
             definition("test:model:product#part"),
             Some(at(-10.)),
         );
-        before.native_ref = Some("f3d:xref/test/xref:reference#before".to_owned());
+        before.native_ref =
+            Some(cadmpeg_ir::ids::Identity::new("f3d:xref/test/xref:reference#before").unwrap());
         let mut after = Occurrence::new(
             occurrence("after"),
             definition("test:model:product#part"),
             Some(at(20.)),
         );
-        after.native_ref = Some("f3d:xref/test/xref:reference#after".to_owned());
+        after.native_ref =
+            Some(cadmpeg_ir::ids::Identity::new("f3d:xref/test/xref:reference#after").unwrap());
         model.ir.model.occurrences = vec![
             Occurrence::new(
                 occurrence("a"),

@@ -48,8 +48,8 @@ pub(super) fn resolve(
         .collect();
     model.ir.model.occurrences.retain(|row| {
         !row.native_ref
-            .as_deref()
-            .is_some_and(|id| bookkeeping.contains(id))
+            .as_ref()
+            .is_some_and(|id| bookkeeping.contains(id.as_str()))
     });
     claim_linked_bodies(&mut model, report);
     if model.ir.model.occurrences.len() > MAX_PLACEMENTS {
@@ -233,7 +233,8 @@ pub(super) fn resolve(
         }
         for joint in joints {
             let id = joint.get("id").and_then(Value::as_str);
-            if !crate::joint_features::joints(&model.ir).any(|row| row.native_ref.as_deref() == id)
+            if !crate::joint_features::joints(&model.ir)
+                .any(|row| row.native_ref.as_ref().map(|id| id.as_str()) == id)
             {
                 assembly.joint_notes.push(JointNote {
                     text: "FreeCAD Assembly joint not carried: its neutral operands and frames are not supported yet; stored part placements are retained".to_owned(),

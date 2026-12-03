@@ -2309,7 +2309,8 @@ fn techdraw_dxf_exports_dimension_text_and_reports_missing_view_geometry() {
             annotation.name.as_deref() == Some("Note")
                 || annotation
                     .native_ref
-                    .as_deref()
+                    .as_ref()
+                    .map(|id| id.as_str())
                     .is_some_and(|name| name == "Note" || name.ends_with("#Note"))
         })
         .unwrap()

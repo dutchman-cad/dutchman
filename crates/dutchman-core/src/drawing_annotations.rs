@@ -172,7 +172,7 @@ pub fn read(
                 SemanticAnnotationKind::Text
             },
             None,
-            pmi.native_ref.clone(),
+            pmi.native_ref.as_ref().map(|id| id.as_str().to_owned()),
         );
         annotation.text = presentation.text.iter().cloned().collect();
         annotation.anchor = presentation.anchor;
@@ -245,7 +245,7 @@ pub fn read(
             object,
             kind,
             Some(runtime.to_owned()),
-            pmi.native_ref.clone(),
+            pmi.native_ref.as_ref().map(|id| id.as_str().to_owned()),
         );
         let parent_frame = drawings
             .iter()
@@ -291,6 +291,7 @@ pub fn read(
         drawing.source_name = pmi
             .native_ref
             .as_ref()
+            .map(|name| name.as_str())
             .map(|name| name.rsplit('#').next().unwrap_or(name).to_owned())
             .or_else(|| pmi.name.clone());
         if let Some(parent) = drawings.iter_mut().find(|row| row.id == on) {
@@ -345,6 +346,8 @@ mod tests {
                 Vec::new(),
             )),
         ));
+        ir.model.pmi.last_mut().unwrap().native_ref =
+            Some(Identity::new("test:frames:native#child-source").unwrap());
         let mut drawings = crate::drawing_records::read(&ir).unwrap();
         let annotations = read(&ir, &mut drawings, &mut crate::Report::default()).unwrap();
         assert_eq!(annotations.len(), 2);
@@ -352,6 +355,11 @@ mod tests {
             .iter()
             .find(|row| row.object.as_str() == child.as_str())
             .unwrap();
+        assert_eq!(
+            child.native_ref.as_deref(),
+            Some("test:frames:native#child-source")
+        );
+        assert_eq!(child.source_name.as_deref(), Some("child-source"));
         assert_eq!(child.position.unwrap().get(), [110.0, 200.0]);
         assert_eq!(child.rotation.unwrap().get(), 0.0);
     }
