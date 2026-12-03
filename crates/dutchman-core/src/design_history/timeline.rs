@@ -1,4 +1,4 @@
-//! The order of the history: one scope, one root timeline, nested timelines flattened.
+//! The order of the history: one root timeline per scope, nested timelines flattened.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,18 +12,39 @@ const MAX_DEPTH: usize = 16;
 /// The features of the history in order.
 pub(super) struct Order {
     pub members: Vec<String>,
+    pub owners: BTreeMap<String, String>,
     /// The members the source rolled back: the one the rollback names and every later one.
     pub rolled_back: BTreeSet<String>,
 }
 
 pub(super) fn order(design: &Value) -> Result<Order, String> {
-    let scopes: Vec<&Value> = rows(design, "scopes").collect();
-    let [scope] = scopes.as_slice() else {
-        return Err(format!(
-            "the design states {} scopes and only one is projected",
-            scopes.len()
-        ));
+    let mut combined = Order {
+        members: Vec::new(),
+        rolled_back: BTreeSet::new(),
+        owners: BTreeMap::new(),
     };
+    for scope in rows(design, "scopes") {
+        let definition = text(scope, "definition").ok_or("a scope has no definition")?;
+        let ordered =
+            scope_order(design, scope).map_err(|reason| format!("scope {definition}: {reason}"))?;
+        for id in ordered.members {
+            if combined
+                .owners
+                .insert(id.clone(), definition.to_owned())
+                .is_some()
+            {
+                return Err(format!(
+                    "scope {definition}: feature {id} belongs to more than one timeline"
+                ));
+            }
+            combined.members.push(id);
+        }
+        combined.rolled_back.extend(ordered.rolled_back);
+    }
+    Ok(combined)
+}
+
+fn scope_order(design: &Value, scope: &Value) -> Result<Order, String> {
     if scope.get("active_configuration").is_some() {
         return Err(
             "the scope has an active configuration, whose overrides are not projected yet"
@@ -34,23 +55,54 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
         .get("roots")
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
-    let [root] = roots else {
+    if roots.is_empty() {
         return Err(format!(
-            "the scope has {} root containers and only one timeline is projected",
+            "the scope has {} root containers and no history is stated",
             roots.len()
         ));
-    };
+    }
     let containers: BTreeMap<&str, &Value> = rows(design, "containers")
         .filter_map(|container| Some((text(payload(container), "id")?, container)))
         .collect();
-    let root_id = root.as_str().ok_or("the scope's root is not an id")?;
     let mut flat = Flat::default();
-    let rollback = timeline(&containers, root_id, 0, &mut flat)?;
     let mut rolled_back = BTreeSet::new();
-    if let Some(start) = rollback {
-        rolled_back.extend(flat.members.iter().skip(start).cloned());
+    let mut ordered = false;
+    for root in roots {
+        let root_id = root.as_str().ok_or("the scope's root is not an id")?;
+        let container = containers
+            .get(root_id)
+            .ok_or("a root container is not stated")?;
+        if kind(container) == Some("unordered") && text(payload(container), "kind") == Some("group")
+        {
+            // Independent sketches have no regeneration order. Only sketch operations
+            // can be emitted here: never invent a build order for solid features.
+            for entry in rows(payload(container), "members") {
+                let (what, id) = member(entry).ok_or("a group member is malformed")?;
+                let feature = rows(design, "features").find(|row| text(row, "id") == Some(id));
+                if what != "feature" || feature.and_then(super::sketch_of).is_none() {
+                    return Err(
+                        "an unordered group holds a member other than an independent planar sketch"
+                            .to_owned(),
+                    );
+                }
+                if flat.members.iter().any(|seen| seen == id) {
+                    return Err(format!("the feature {id} appears twice in the history"));
+                }
+                flat.members.push(id.to_owned());
+            }
+        } else {
+            if ordered {
+                return Err("the scope has more than one ordered root timeline".to_owned());
+            }
+            ordered = true;
+            let rollback = timeline(&containers, root_id, 0, &mut flat)?;
+            if let Some(start) = rollback {
+                rolled_back.extend(flat.members.iter().skip(start).cloned());
+            }
+        }
     }
     Ok(Order {
+        owners: BTreeMap::new(),
         members: flat.members,
         rolled_back,
     })

@@ -617,3 +617,76 @@ fn a_sketch_that_states_construction_for_every_entity_is_not_reported() {
         .get("construction_stated")
         .is_none());
 }
+
+#[test]
+fn member_timelines_keep_their_own_history() {
+    let ir = block(Some(blind(5.0)));
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let first = wire["design"].clone();
+    let second: Value =
+        serde_json::from_str(&first.to_string().replace("test:design:", "test:member:")).unwrap();
+    for arena in [
+        "scopes",
+        "containers",
+        "features",
+        "sketches",
+        "sketch_entities",
+    ] {
+        wire["design"][arena]
+            .as_array_mut()
+            .unwrap()
+            .extend(second[arena].as_array().unwrap().clone());
+    }
+    for scope in [SCOPE, "test:member:product-definition#1"] {
+        wire["model"]["product_definitions"].as_array_mut().unwrap().push(json!({
+            "id": scope, "storage": {"kind":"embedded"},
+            "bodies":[], "sketches":[], "occurrences":[], "instance_bodies":[], "bom_properties":{}
+        }));
+    }
+    let mut ir = crate::ir_wire::from_value(wire).unwrap();
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.features, 4);
+    assert_eq!(written.sketches, 2);
+    let projected = rows(&ir);
+    for row in &projected {
+        let id = row["id"].as_str().unwrap();
+        let expected = if id.starts_with("test:member:") {
+            "test:member:product-definition#1"
+        } else {
+            SCOPE
+        };
+        assert_eq!(row["product_definition"], expected);
+    }
+    assert!(!codes(&report).iter().any(|code| code == CODE_DECLINED));
+}
+
+#[test]
+fn independent_planar_sketches_read_from_an_unordered_group() {
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Sketch",
+            json!({"kind":"sketch", "value":sketch_id(1)}),
+        )],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let container = &mut wire["design"]["containers"][0];
+    container["kind"] = json!("unordered");
+    container["value"]["kind"] = json!("group");
+    for key in ["rollback", "folders", "placement"] {
+        container["value"].as_object_mut().unwrap().remove(key);
+    }
+    let mut ir = crate::ir_wire::from_value(wire.clone()).unwrap();
+    let result = project(&mut ir, &mut Report::default()).unwrap();
+    assert_eq!((result.features, result.sketches), (1, 1));
+
+    // A solid operation in a set must not acquire an invented regeneration order.
+    wire["design"]["features"][0]["definition"]["operation"] = native("solid");
+    let mut ir = crate::ir_wire::from_value(wire).unwrap();
+    let mut report = Report::default();
+    assert!(project(&mut ir, &mut report).is_none());
+    assert_eq!(codes(&report), [CODE_DECLINED]);
+}

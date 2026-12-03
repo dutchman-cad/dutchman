@@ -1431,3 +1431,11 @@ closed-profile selections as surface extrudes. Selected open-curve profiles and
 sheet boolean operations are not supported yet; the history reason names the
 limit and the original geometry is retained. Older targets retain the original
 geometry with a reason asking for SolidCraft 0.52 or newer.
+
+Fusion archives with a timeline for each member keep each member’s history on its own
+component. If a scope cannot be placed, the history report names that scope and keeps
+the final geometry.
+
+Independent planar sketches stored in a design-layer unordered group are also read.
+An unordered group containing other operations is not supported yet; conversion keeps
+the final geometry and reports why its history could not be projected.

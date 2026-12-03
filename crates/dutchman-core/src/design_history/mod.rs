@@ -67,6 +67,25 @@ pub fn project(ir: &mut CadIr, report: &mut Report) -> Option<Projected> {
         return None;
     }
     let design = serde_json::to_value(&ir.design).ok()?;
+    if ir.design.scopes.len() > 1 {
+        for scope in &ir.design.scopes {
+            if !ir
+                .model
+                .product_definitions
+                .iter()
+                .any(|definition| definition.id == scope.definition)
+            {
+                return decline(
+                    ir,
+                    report,
+                    &format!(
+                        "scope {} has no product definition to place its history",
+                        scope.definition
+                    ),
+                );
+            }
+        }
+    }
     let plan = match Plan::new(&design) {
         Ok(plan) => plan,
         Err(reason) => {
@@ -84,7 +103,20 @@ pub fn project(ir: &mut CadIr, report: &mut Report) -> Option<Projected> {
     let mut out = Rows::default();
     let sketches = sketch::Sketches::new(&design);
     for id in &plan.order.members {
+        let start = out.features.len();
         plan.feature(id, &sketches, &mut out, report);
+        if let Some(owner) = plan.order.owners.get(id).filter(|owner| {
+            ir.model
+                .product_definitions
+                .iter()
+                .any(|definition| definition.id.as_str() == owner.as_str())
+        }) {
+            for row in out.features.iter_mut().skip(start) {
+                if let Some(fields) = row.as_object_mut() {
+                    fields.insert("product_definition".to_owned(), json!(owner));
+                }
+            }
+        }
     }
     out.finish(ir, report, &plan)
 }

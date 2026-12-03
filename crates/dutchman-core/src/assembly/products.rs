@@ -268,7 +268,7 @@ fn file_containers(model: &mut Value) -> Result<(), String> {
                 .as_object_mut()
                 .ok_or("a root component placement has no fields")?;
             for (key, source) in [("name", "source_name"), ("native_ref", "native_ref")] {
-                if let Some(value) = definition.get(source) {
+                if let Some(value) = definition.get(source).filter(|value| value.is_string()) {
                     fields.insert(key.to_owned(), value.clone());
                 }
             }
