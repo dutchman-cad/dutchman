@@ -25405,3 +25405,80 @@ fn split_face_history_does_not_guess_projection_or_tool_extension() {
         );
     }
 }
+
+#[test]
+fn through_all_cuts_accept_unique_generated_result_bodies() {
+    const CUT_SKETCH: &str = "test:generated:sketch#cut";
+    for (target, body_count) in [
+        ("0.45.0", 1),
+        ("0.52.0", 1),
+        ("0.52.0", 0),
+        ("0.52.0", 2),
+        ("0.18.2", 1),
+    ] {
+        let mut model = cube_with_history(10.0, first_profile(), None);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let m = &mut wire["model"];
+        m["features"][1]["outputs"] = json!([]);
+        let members: Vec<_> = (0..body_count)
+            .map(|i| json!({"kind":"body", "id":format!("test:generated:body#{i}")}))
+            .collect();
+        m["feature_result_topologies"] = if body_count == 0 {
+            json!([])
+        } else {
+            json!([{
+                "id":"test:generated:result#base", "output_of":"f3d:model:feature#2", "members":members
+            }])
+        };
+        let placement = m["sketches"][0]["placement"].clone();
+        m["sketches"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":CUT_SKETCH,
+            "name":"Cut sketch", "placement":placement,
+            "profiles":[[{"entity":"f3d:model:sketch-entity#5","reversed":false}]]}));
+        let mut cutter = circle(5, [5.0, 5.0], 1.0);
+        cutter["sketch"] = json!(CUT_SKETCH);
+        m["sketch_entities"].as_array_mut().unwrap().push(cutter);
+        let mut sketch = m["features"][0].clone();
+        sketch["id"] = json!("test:generated:feature#cut-sketch");
+        sketch["name"] = json!("Cut sketch");
+        sketch["ordinal"] = json!(2);
+        sketch["definition"]["value"]["value"]["sketch"]["sketch"] = json!(CUT_SKETCH);
+        let mut cut = m["features"][1].clone();
+        cut["id"] = json!("test:generated:feature#cut");
+        cut["name"] = json!("Through cut");
+        cut["ordinal"] = json!(3);
+        cut["dependencies"] = json!(["f3d:model:feature#2", "test:generated:feature#cut-sketch"]);
+        cut["definition"]["value"]["value"]["profile"] = json!({"kind":"planar", "value":{
+            "kind":"sketch_profiles", "value":{"sketch":CUT_SKETCH,"profiles":[0]}}});
+        cut["definition"]["value"]["value"]["op"] = json!("cut");
+        cut["definition"]["value"]["value"]["extent"] =
+            json!({"kind":"symmetric", "side":{"termination":{"kind":"through_all"}}});
+        m["features"].as_array_mut().unwrap().extend([sketch, cut]);
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(target.parse().unwrap()));
+        let (doc, report) = convert(&model, &writer);
+        let cuts: Vec<_> = doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["operation"] == "cut")
+            .collect();
+        if body_count == 1 && target != "0.18.2" {
+            assert_eq!(cuts.len(), 1, "{target}: {report:?}");
+            assert_eq!(doc["features"][1]["body_names"], json!(["Body 1"]));
+            if let Some(cli) = solidcraft() {
+                let got = volumes(&cli, &written_with(&model, &writer).0);
+                assert_eq!(got.len(), 1);
+                let expected = 1000.0 - 10.0 * std::f64::consts::PI;
+                assert!((got[0] - expected).abs() < 1.0, "{target}: {got:?}");
+            }
+        } else {
+            assert!(cuts.is_empty(), "{target}/{body_count}: {report:?}");
+            assert!(history_line(&report).contains("through-all cut has no earlier named body"));
+        }
+    }
+}
