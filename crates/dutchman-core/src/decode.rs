@@ -2703,11 +2703,12 @@ mod tests {
         // definition, which the scope does not span, yet the scope lists it as unproduced.
         let component = ProductDefinitionId::mint("test:model:component#history").unwrap();
         let placed = OccurrenceId::mint("test:model:occurrence#history").unwrap();
-        ir.model.product_definitions[0].occurrences.push(placed.clone());
-        ir.model.product_definitions.push(ProductDefinition::new(
-            component.clone(),
-            Storage::Embedded,
-        ));
+        ir.model.product_definitions[0]
+            .occurrences
+            .push(placed.clone());
+        ir.model
+            .product_definitions
+            .push(ProductDefinition::new(component.clone(), Storage::Embedded));
         ir.model
             .product_definitions
             .sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
