@@ -334,13 +334,12 @@ output is replaced only after a successful fetch.
   EDU Student, Free and Standard, 5,000 per user on Professional, and 10,000 per full user on
   Enterprise ([Onshape API limits](https://onshape-public.github.io/docs/auth/limits/)). Onshape
   counts only calls that succeed. My account > Developer shows how many you have used.
-- **A small Part Studio costs about 11 calls.** From a version link: three to list the document
-  (microversion, name, tabs), the feature list, one body-detail state, the configuration, the
-  variables, the sketches, and the STEP export (request, one poll, download). A workspace link
-  adds one final check. Each feature whose faces or parts the conversion needs adds one
-  body-detail call, and a Derived Part Studio or an assembly adds the studios it reads. Before
-  fetching, Dutchman estimates 30 calls for each Part Studio or assembly and asks above 50; see
-  [Calls and cache](#calls-and-cache). Fetching the same version again is read from the cache and usually costs no calls.
+- **A small solid Part Studio costs about six calls.** Its feature reply supplies the
+  pinned microversion, followed by the document name, one FeatureScript snapshot,
+  and STEP translation, poll and download. Consumed selections, workspace consistency
+  checks and extra export polls add calls. The tab list is fetched only when the
+  element is not a Part Studio or another element's type is needed.
+  Fetching the same version again usually costs no calls.
 - **Cap a fetch with `--max-calls N`** (`max_calls` in the MCP tool). The fetch stops before
   call N+1, and `--max-calls 0` reads only the cache. A stopped fetch picks up later with only
   the calls it is missing ([Continue a stopped fetch](#continue-a-stopped-fetch)).
@@ -503,7 +502,8 @@ A version URL uses `/v/<version>` for every API endpoint with a workspace/versio
 microversion parameter. Dutchman also resolves and records the version's microversion.
 Versions are immutable, so no final head check is needed.
 
-For a workspace URL, Dutchman reads the current microversion at the start. Endpoints
+For a workspace Part Studio URL, Dutchman reads features first and pins subsequent
+requests to the reply’s `sourceMicroversion`. Endpoints
 that support microversions use `/m/<microversion>`; STEP export and variables use
 `/w/<workspace>`, as required by Onshape's API. After fetching everything, Dutchman
 reads the workspace microversion again. If it changed, it deletes that microversion's
@@ -680,6 +680,6 @@ source is `crates/dutchman/src/onshape/snapshot.fs`. Only selections whose IDs
 are absent from the final state, or query forms that cannot be proven there,
 request rollback bodydetails. Older bundles retain their existing member layout.
 The Part Studio content takes five calls with one STEP poll; initial document
-resolution, title and tab discovery add three calls, and workspace consistency
+title adds one call; the feature reply also resolves the microversion. Workspace consistency
 checks, consumed selections and extra STEP polls add calls. Offline support for
 the new member requires the corresponding cadmpeg reader update.

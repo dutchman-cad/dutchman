@@ -3259,3 +3259,48 @@ fn old_layout_bundle_without_featurescript_remains_readable() {
         dutchman_core::read(dutchman_core::Format::OnshapeBundle, &path, &mut report).unwrap();
     assert!(!model.sketches.is_empty());
 }
+
+#[test]
+fn cold_six_feature_solid_fetch_uses_at_most_six_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let features: Vec<_> = (0..6)
+        .map(|i| {
+            json!({
+                "featureId": format!("feature-{i}"), "featureType": "fillet", "parameters": []
+            })
+        })
+        .collect();
+    let mut mock = Mock {
+        replies: VecDeque::from([
+            response(
+                200,
+                json!({"sourceMicroversion": MID, "features": features}),
+            ),
+            response(200, json!({"name": "Synthetic mechanism"})),
+            snapshot_reply(&["edgeA"]),
+            response(
+                200,
+                json!({"id":"export-job","requestState":"ACTIVE","documentId":DID,"requestElementId":PS}),
+            ),
+            response(
+                200,
+                json!({"id":"export-job","requestState":"DONE","documentId":DID,"resultDocumentId":DID,"requestElementId":PS,"resultExternalDataIds":["step-file"]}),
+            ),
+            Response {
+                status: 200,
+                headers: BTreeMap::new(),
+                body: include_bytes!("fixtures/onshape/export.step").to_vec(),
+            },
+        ]),
+        ..Mock::default()
+    };
+    let report = run(&mut mock, &dir, PS, 6).unwrap();
+    assert!(report.calls <= 6);
+    assert_eq!(report.calls as usize, mock.sent.len());
+    assert!(mock.replies.is_empty());
+    assert!(mock.sent[0].1.ends_with("/features"));
+    assert!(!mock
+        .sent
+        .iter()
+        .any(|(_, path, _)| path.ends_with("/elements") || path.ends_with("/currentmicroversion")));
+}

@@ -1107,7 +1107,9 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
             return Ok(Some(bytes));
         }
         let response = self.session.request("GET", path, query, &[])?;
-        if optional && response.status == 404 {
+        if optional
+            && (response.status == 404 || (response.status == 400 && path.ends_with("/features")))
+        {
             self.cache_response(&absent, b"")?;
             return Ok(None);
         }
@@ -1256,13 +1258,78 @@ fn resolve<C: HttpClient>(
     } else if source.kind == "w" && unfinished.exists() {
         String::from_utf8(read_bounded(&unfinished, 128)?).map_err(|_| response_error())?
     } else {
-        let mid = current_microversion(session, source)?;
+        let mid = resolve_features(session, source, &scope)?;
         if source.kind == "v" {
             private_write(&resolution, mid.as_bytes())?;
         }
         mid
     };
     Ok((scope, id(&mid).map_err(|_| response_error())?))
+}
+
+const FEATURES_QUERY: &str = "rollbackBarIndex=-1&includeGeometryIds=true&noSketchGeometry=false";
+
+// Resolve and save the first feature reply under its immutable identity. A workspace
+// reply must never be reused as a head lookup on a later completed fetch.
+fn resolve_features<C: HttpClient>(
+    session: &mut Session<'_, C>,
+    source: &DocumentUrl,
+    scope: &Path,
+) -> Result<String> {
+    let path = format!(
+        "{API}/partstudios/d/{}/{}/{}/e/{}/features",
+        source.document, source.kind, source.version, source.element
+    );
+    let response = session.request("GET", &path, FEATURES_QUERY, &[])?;
+    if matches!(response.status, 400 | 404) {
+        let mid = current_microversion(session, source)?;
+        let kind = if source.kind == "v" { "v" } else { "m" };
+        let pinned = if source.kind == "v" {
+            source.version.as_str()
+        } else {
+            &mid
+        };
+        let path = format!(
+            "{API}/partstudios/d/{}/{kind}/{pinned}/e/{}/features",
+            source.document, source.element
+        );
+        let mut fetcher = Fetcher::new(session, scope, source, &mid, kind);
+        let absent = fetcher
+            .cache_file(&path, FEATURES_QUERY)
+            .with_extension("absent");
+        fetcher.cache_response(&absent, b"")?;
+        return Ok(mid);
+    }
+    if response.status != 200 {
+        return Err(response_error());
+    }
+    session.credentials.check_bytes(&response.body)?;
+    let value: Value = serde_json::from_slice(&response.body).map_err(|_| response_error())?;
+    session.credentials.check_json(&value)?;
+    privacy(&value)?;
+    let mid = value
+        .get("sourceMicroversion")
+        .and_then(|v| {
+            v.as_str()
+                .or_else(|| v.get("theId").and_then(Value::as_str))
+        })
+        .ok_or_else(response_error)?;
+    let mid = id(mid).map_err(|_| response_error())?;
+    check_microversion(&value, &mid)?;
+    let kind = if source.kind == "v" { "v" } else { "m" };
+    let pinned = if source.kind == "v" {
+        source.version.as_str()
+    } else {
+        &mid
+    };
+    let path = format!(
+        "{API}/partstudios/d/{}/{kind}/{pinned}/e/{}/features",
+        source.document, source.element
+    );
+    let mut fetcher = Fetcher::new(session, scope, source, &mid, kind);
+    let file = fetcher.cache_file(&path, FEATURES_QUERY);
+    fetcher.cache_response(&file, &response.body)?;
+    Ok(mid)
 }
 
 /// Where a workspace fetch records the microversion it started from until it finishes.
@@ -1361,6 +1428,29 @@ fn current_microversion<C: HttpClient>(
     .map_err(|_| response_error())
 }
 
+fn fetch_tabs<C: HttpClient>(
+    fetcher: &mut Fetcher<'_, '_, C>,
+    source: &DocumentUrl,
+    kind: &str,
+    revision: &str,
+) -> Result<Vec<Value>> {
+    let value = fetcher.json(
+        &format!(
+            "{API}/documents/d/{}/{kind}/{revision}/elements",
+            source.document
+        ),
+        "",
+    )?;
+    let tabs = value.as_array().ok_or_else(response_error)?;
+    if tabs.len() > 10000 {
+        return Err(Error::new(
+            ErrorKind::Limit,
+            "The Onshape document has too many tabs; fetch a smaller document.",
+        ));
+    }
+    Ok(tabs.clone())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn capture<C: HttpClient>(
     session: &mut Session<'_, C>,
@@ -1379,20 +1469,16 @@ fn capture<C: HttpClient>(
     };
     let mut fetcher = Fetcher::new(session, scope, source, mid, content_kind);
     let name = document_name(&mut fetcher, source)?;
-    let tabs = fetcher.json(
-        &format!(
-            "{API}/documents/d/{}/{content_kind}/{content_id}/elements",
-            source.document
-        ),
-        "",
-    )?;
-    let tabs = tabs.as_array().ok_or_else(response_error)?;
-    if tabs.len() > 10000 {
-        return Err(Error::new(
-            ErrorKind::Limit,
-            "The Onshape document has too many tabs; fetch a smaller document.",
-        ));
-    }
+    let root_path = format!(
+        "{API}/partstudios/d/{}/{content_kind}/{content_id}/e/{}/features",
+        source.document, source.element
+    );
+    let root_is_studio = fetcher.get(&root_path, FEATURES_QUERY, true)?.is_some();
+    let mut tabs = if root_is_studio {
+        vec![json!({"id":source.element,"elementType":"PARTSTUDIO","name":""})]
+    } else {
+        fetch_tabs(&mut fetcher, source, content_kind, content_id)?
+    };
     let mut queue = VecDeque::from([source.element.clone()]);
     let mut title = None;
     let mut assembly_step_note = None;
@@ -1409,6 +1495,12 @@ fn capture<C: HttpClient>(
                 ErrorKind::Limit,
                 "The Onshape assembly references too many elements; fetch a smaller assembly.",
             ));
+        }
+        if !tabs
+            .iter()
+            .any(|t| t.get("id").and_then(Value::as_str) == Some(&eid))
+        {
+            tabs = fetch_tabs(&mut fetcher, source, content_kind, content_id)?;
         }
         let tab = tabs
             .iter()
@@ -1441,7 +1533,7 @@ fn capture<C: HttpClient>(
                 let features = fetcher
                     .raw(
                         &format!("{base}/features"),
-                        "rollbackBarIndex=-1&includeGeometryIds=true&noSketchGeometry=false",
+                        FEATURES_QUERY,
                         file.clone(),
                         false,
                     )?
