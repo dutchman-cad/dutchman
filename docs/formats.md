@@ -131,3 +131,15 @@ What converts today, and what still stands in the way upstream:
 [Fusion](fusion.md), [Inventor](inventor.md), [SolidWorks](sldprt.md),
 [Solid Edge](solidedge.md), [FreeCAD](freecad.md), and [Alibre Design](alibre.md). [cadmpeg](https://github.com/cadmpeg/cadmpeg) reads the native files,
 so a format improves in Dutchman when it improves there.
+
+### Design-layer extrusion and revolution limits
+
+When cadmpeg supplies design-layer history, Dutchman projects stated extrusion and
+revolution extents into the shared history mapper. Finite, symmetric, two-sided, and
+through-all extrusion extents retain their source limits and Boolean (protrusion or
+cutout). Equal two-sided revolutions rebuild as symmetric sweeps; two sides covering
+one full turn rebuild as a full turn. Unequal partial revolutions retain a named
+refusal. Through-all revolutions report that material-search termination is not
+supported yet. Missing profiles, axes, directions, or limits are never inferred
+from the final geometry; Dutchman keeps the original geometry when replay is refused.
+This does not add native Solid Edge decoding or establish STEP agreement for real parts.
