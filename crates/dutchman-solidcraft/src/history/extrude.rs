@@ -186,7 +186,10 @@ pub(crate) fn map(
         sketch.normal,
     )?;
     if face_profile
-        && (extent.contains_key("to")
+        && ((extent.contains_key("to") && ctx.target_version < crate::SolidCraftVersion::V0_52_0)
+            || (extent.contains_key("to")
+                && !matches!(definition.pointer("/start/kind").and_then(Value::as_str),
+                    None | Some("profile_plane")))
             || extent.contains_key("from")
             || definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face"))
     {
@@ -287,7 +290,7 @@ pub(crate) fn map(
             extent.insert("start_offset".to_owned(), json!(mm(offset)));
         }
     }
-    if let Some(target) = extent.get("to") {
+    if let Some(target) = extent.get("to").filter(|_| !face_profile) {
         // SolidCraft's To Object chooses a side from the point, whereas CADIR's
         // side is explicit. Do not silently reverse travel to reach the target.
         let height = |pick: &Value| -> Option<f64> {
@@ -437,18 +440,59 @@ pub(crate) fn map(
     Ok(out)
 }
 
-/// With just one body producer and no intervening operation, Through All cuts that
+/// With one body producer and only body-preserving operations, Through All cuts that
 /// body's geometry regardless of whether the source supplied a persistent body name.
 fn sole_unnamed_seed(preceding: &[Value]) -> bool {
-    let mut producers = preceding
-        .iter()
-        .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"));
-    let Some(seed) = producers.next() else {
-        return false;
+    let mut seeded = false;
+    for feature in preceding {
+        match feature.get("type").and_then(Value::as_str) {
+            Some("sketch") => {}
+            Some("extrude") => match feature.get("operation").and_then(Value::as_str) {
+                Some("new_body") if !seeded => seeded = true,
+                Some("cut" | "join") if seeded => {}
+                _ => return false,
+            },
+            Some("fillet" | "chamfer") if seeded => {}
+            _ => return false,
+        }
+    }
+    seeded
+}
+
+/// Object ends must stay on the selected side after replay establishes the outward normal.
+pub(super) fn check_face_object(
+    feature: &Value,
+    origin: [f64; 3],
+    normal: [f64; 3],
+) -> Result<(), String> {
+    let Some(target) = feature.pointer("/extent/to") else {
+        return Ok(());
     };
-    producers.next().is_none()
-        && seed.get("type").and_then(Value::as_str) == Some("extrude")
-        && seed.get("operation").and_then(Value::as_str) == Some("new_body")
+    let coordinates = target
+        .as_array()
+        .ok_or("its terminating object point is malformed")?;
+    let [x, y, z] = coordinates.as_slice() else {
+        return Err("its terminating object point is malformed".to_owned());
+    };
+    let point = [x, y, z].map(Value::as_f64);
+    let [Some(x), Some(y), Some(z)] = point else {
+        return Err("its terminating object point is malformed".to_owned());
+    };
+    let height: f64 = [x, y, z]
+        .iter()
+        .zip(origin)
+        .zip(normal)
+        .map(|((coordinate, origin), normal)| (coordinate - origin) * normal)
+        .sum();
+    let sign = if feature.pointer("/extent/direction").and_then(Value::as_str) == Some("negative") {
+        -1.0
+    } else {
+        1.0
+    };
+    if height * sign <= 0.0 {
+        return Err("its terminating object is not along the selected extrude side".to_owned());
+    }
+    Ok(())
 }
 
 fn coincident_face_start(definition: &Value) -> bool {
@@ -1038,6 +1082,23 @@ mod tests {
         assert!(!sole_unnamed_seed(&[]));
         assert!(!sole_unnamed_seed(&[seed.clone(), seed.clone()]));
         assert!(!sole_unnamed_seed(&[seed, json!({"type":"remove"})]));
+    }
+
+    #[test]
+    fn object_end_checks_the_replayed_face_side() {
+        let feature = json!({"extent":{"to":[0.0,0.0,20.0], "direction":"positive"}});
+        assert!(check_face_object(&feature, [0.0,0.0,10.0], [0.0,0.0,1.0]).is_ok());
+        assert!(check_face_object(&feature, [0.0,0.0,10.0], [0.0,0.0,-1.0]).is_err());
+    }
+
+    #[test]
+    fn unnamed_seed_survives_boolean_and_edge_operations() {
+        let seed = json!({"type":"extrude", "operation":"new_body"});
+        let cut = json!({"type":"extrude", "operation":"cut"});
+        let join = json!({"type":"extrude", "operation":"join"});
+        assert!(sole_unnamed_seed(&[seed.clone(), cut.clone(), join, json!({"type":"fillet"})]));
+        assert!(!sole_unnamed_seed(&[cut, seed.clone()]));
+        assert!(!sole_unnamed_seed(&[seed.clone(), json!({"type":"import"})]));
     }
 
     #[test]

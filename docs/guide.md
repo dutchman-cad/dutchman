@@ -1442,10 +1442,10 @@ limit and the original geometry is retained. Older targets retain the original
 geometry with a reason asking for SolidCraft 0.52 or newer.
 
 On SolidCraft 0.52 and newer, a through-all cut can also follow a single earlier
-new-body extrude without a decoded body name, provided only sketches intervene.
-Multiple unnamed producers and intervening body operations retain the named
+new-body extrude without a decoded body name, with intervening sketches, extrude joins or cuts, fillets, and chamfers.
+Multiple unnamed producers and other body operations retain the named
 `history/through-all-body-unresolved` loss. A face-profile extrude starting from
 the same historical input face with zero offset uses its proven profile plane;
-the existing boundary and outward-normal replay checks still apply. Other
-face-profile object starts and ends retain `history/face-extrude-object`. Older
+the existing boundary and outward-normal replay checks still apply. Object ends from the profile plane also map with a replay check that the target
+is on the selected outward side. Other face-profile object starts retain `history/face-extrude-object`. Older
 targets retain both previous refusals and the original geometry.

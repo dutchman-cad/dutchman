@@ -2466,6 +2466,12 @@ pub(crate) fn prove_blends(
                             },
                         ),
                         Some(face) => face_profile::prove(face, before).and_then(|mirrored| {
+                            if let Some(feature) = history.features.get(pending.feature.saturating_add(inserted)) {
+                                if feature.get("type").and_then(Value::as_str) == Some("extrude") {
+                                    let (_, sketch) = face.sketch(mirrored)?;
+                                    extrude::check_face_object(feature, sketch.origin, sketch.normal)?;
+                                }
+                            }
                             if let Some(direction) = face.entry_direction(mirrored)? {
                                 Ok(Proven::Hole(direction))
                             } else if mirrored && face.transform_refusal.is_none() {
