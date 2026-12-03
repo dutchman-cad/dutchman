@@ -6,7 +6,7 @@ use dutchman_core::Error;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn needs_part_folder(file_name: &str) -> bool {
     let lower = file_name.to_ascii_lowercase();
-    lower.ends_with(".iam") || lower.ends_with(".sldasm")
+    lower.ends_with(".iam") || lower.ends_with(".sldasm") || lower.ends_with(".asm")
 }
 
 /// Said when SolidCraft refuses the plugin's read of the folder beside the opened file. It
@@ -123,6 +123,9 @@ pub(crate) fn plain(text: &str) -> String {
                             ".iam",
                             ".sldprt",
                             ".sldasm",
+                            ".par",
+                            ".psm",
+                            ".asm",
                             ".fcstd",
                             ".onshape-bundle",
                             ".onshapebundle",
