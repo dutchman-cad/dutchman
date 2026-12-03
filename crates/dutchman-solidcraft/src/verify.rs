@@ -57,6 +57,8 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The environment variable that names the SolidCraft command-line tool.
 pub const CLI_ENV: &str = "SOLIDCRAFT_CLI";
+/// Set to `none` to look for SolidCraft only where `SOLIDCRAFT_CLI` points.
+pub const SEARCH_ENV: &str = "DUTCHMAN_SOLIDCRAFT_SEARCH";
 
 /// The SolidCraft command-line tool's file name.
 const CLI_NAME: &str = "solidcraft-cli";
@@ -148,6 +150,14 @@ impl Sources {
     /// The places this system installs SolidCraft.
     fn system() -> Self {
         let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+        // `DUTCHMAN_SOLIDCRAFT_SEARCH=none`: use only an explicit `SOLIDCRAFT_CLI`, never PATH or an
+        // installed SolidCraft, so scripts and tests behave the same on every machine.
+        if var(SEARCH_ENV).is_some_and(|value| value == "none") {
+            return Sources {
+                env_cli: var(CLI_ENV),
+                ..Sources::default()
+            };
+        }
         let mut sources = Sources {
             env_cli: var(CLI_ENV),
             path: std::env::var_os("PATH"),
