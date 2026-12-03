@@ -94,6 +94,13 @@ only by centroids are refused because a centroid may lie outside its own region.
 feature budget covers region discovery (including `sketch.inspect`), mapping and all candidate
 evaluations; late results keep the refusal.
 
+## OpenSCAD scripts
+
+`inspect`, `convert` and `convert_all` accept `.scad` files. A script's variables become
+design parameters and its solids become editable features; the report names every construct
+that did not convert with a code starting `openscad/`. `include` and `use` read only files
+inside the script's own folder. See [OpenSCAD](openscad.md).
+
 ## Offline Onshape inputs
 
 `inspect`, `convert` and `convert_all` accept `.onshape-bundle` files in builds with
@@ -643,7 +650,7 @@ the helix with `needs SolidCraft 0.25 patch 1 or newer` and the target version, 
 original geometry. The CLI equivalent is `--solidcraft-version x.y.z` on `convert`,
 `convert-all`, and `watch` (default: found CLI version, even with `--no-verify`, else
 the default, currently 0.52 because 0.53's evaluation is slow). The rolling 14-day window
-is currently 0.43–0.53; older targets down to 0.18.2 get simplified features.
+is currently 0.43–0.54; older targets down to 0.18.2 get simplified features.
 Pitch/height/turn laws, handedness, axis, reversed travel, and Boolean operation carry across. Feature parameter
 bindings are retained when available, otherwise dimensions use resolved values. Conical
 and spiral sweeps report the missing SolidCraft cone-angle/radial-growth option.
@@ -716,7 +723,7 @@ The formats report includes each reader's status and cadmpeg's published headlin
 
 | Argument | Type | Meaning |
 |---|---|---|
-| `input` | string | Absolute path of a native CAD file: `.f3d`, `.f3z`, `.ipt`, `.iam` or `.sldprt` or `.FCStd`. |
+| `input` | string | Absolute path of a native CAD file: `.f3d`, `.f3z`, `.ipt`, `.iam` or `.sldprt` or `.FCStd`, or an OpenSCAD `.scad` script. |
 | `output` | string | Absolute path of the `.sc` file to write (`.solidcraft` and `.solvecraft` also work). An existing file is replaced, unless `overwrite` is false. |
 | `inputs` | array of strings, at least one | Absolute paths of files, and of folders to search (with their subfolders) for files Dutchman knows. |
 | `out_dir` | string | Absolute path of the folder for the designs, keeping paths relative to each input folder. Linked design companions stay beside each design. Created if missing; repeated runs reuse the same paths. |
@@ -1063,7 +1070,7 @@ fields require no network check. See [JSON reports](json.md).
 SolidCraft version presentation uses minors: `solidcraft.target` and
 `solidcraft.known_newest` now contain `x.y` strings (for example, `"0.50"`), changing their
 previous `x.y.z` representation. `solidcraft.found` keeps the full CLI release (for example,
-`"0.44.0"`). Status comparisons use minors, so all 0.53 patches are current; 0.54 is newer
+`"0.44.0"`). Status comparisons use minors, so all 0.54 patches are current; 0.55 is newer
 and 0.17 is too old. Patch-sensitive writer gates and the internal 0.18.2 verification
 floor remain unchanged. Explicit `solidcraft_version` inputs still accept `x.y.z` for
 precise gate control.

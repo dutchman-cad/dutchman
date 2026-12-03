@@ -43,6 +43,7 @@ pub(super) fn map(
         ),
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
         name: reference
             .get("name")
             .and_then(Value::as_str)
