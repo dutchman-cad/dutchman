@@ -128,7 +128,13 @@ impl Run {
         messages: Sender<Message>,
         ctx: egui::Context,
     ) -> Self {
-        Self::start_using(inputs, out_dir, options, messages, ctx, converter_program())
+        Self::start_using(inputs, out_dir, options, messages, ctx, converter_program(), Vec::new())
+    }
+
+    pub fn start_choices(inputs: Vec<PathBuf>, out_dir: PathBuf, options: &ConvertOptions,
+        messages: Sender<Message>, ctx: egui::Context, choices: Vec<batch::Collision>) -> Self {
+        if choices.is_empty() { return Self::start(inputs, out_dir, options, messages, ctx); }
+        Self::start_using(inputs, out_dir, options, messages, ctx, converter_program(), choices)
     }
 
     /// Use a real process stub while retaining the production planning and supervision path.
@@ -141,7 +147,7 @@ impl Run {
         ctx: egui::Context,
         program: PathBuf,
     ) -> Self {
-        Self::start_using(inputs, out_dir, options, messages, ctx, Some(program))
+        Self::start_using(inputs, out_dir, options, messages, ctx, Some(program), Vec::new())
     }
 
     fn start_using(
@@ -151,6 +157,7 @@ impl Run {
         messages: Sender<Message>,
         ctx: egui::Context,
         program: Option<PathBuf>,
+        choices: Vec<batch::Collision>,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let mut options = options.clone();
@@ -173,7 +180,7 @@ impl Run {
                 } = batch::plan(&inputs, &out_dir);
                 // What the window shows of a report is what is saved of it.
                 problems.iter_mut().for_each(dutchman::saved_report::mark);
-                batch::prepare(&mut jobs, &options);
+                batch::prepare_choices(&mut jobs, &options, &choices);
                 let refused: Vec<PathBuf> = problems
                     .iter()
                     .filter_map(|report| report.pointer("/input/path")?.as_str())

@@ -222,9 +222,50 @@ fn assign_free_names(jobs: &mut [Job], skip: &[usize]) {
         // A design Dutchman made from this same file, untouched since, is replaced as the
         // normal re-convert; anything else keeps its name and this one is numbered.
         job.replace = crate::mark::slot(&free, &input) == crate::mark::Slot::Ours;
-        job.requested = (free != planned).then_some(planned);
+        if free != planned { job.requested = Some(planned); }
         job.output = free;
     }
+}
+
+/// An existing output and the choice made before a desktop run.
+#[derive(Clone, Debug)]
+pub struct Collision {
+    pub output: PathBuf,
+    pub reason: &'static str,
+    pub replace: bool,
+}
+
+/// Scan the planned output names before assigning numbered names.
+pub fn collisions(inputs: &[PathBuf], out_dir: &Path, options: &ConvertOptions) -> Vec<Collision> {
+    let Plan { mut jobs, .. } = plan(inputs, out_dir);
+    prepare_options(&mut jobs, options);
+    jobs.into_iter().filter(|job| job.output.exists()).map(|job| {
+        let mark = crate::mark::read(&job.output);
+        let same = mark.as_ref().is_some_and(|m| m.untouched && m.source_path_sha256 == crate::mark::path_digest(&job.input));
+        let reason = match mark {
+            Some(m) if !m.untouched => "edited since Dutchman made it",
+            Some(_) if same => "made by Dutchman from this file",
+            Some(_) => "made by Dutchman from another file",
+            None => "not made by Dutchman",
+        };
+        Collision { output: job.output, reason, replace: same || options.replace }
+    }).collect()
+}
+
+/// Prepare desktop jobs with the per-file choices made before conversion.
+pub fn prepare_choices(jobs: &mut [Job], options: &ConvertOptions, choices: &[Collision]) {
+    prepare_options(jobs, options);
+    for job in jobs.iter_mut() {
+        if let Some(choice) = choices.iter().find(|c| c.output == job.output) {
+            job.replace = choice.replace;
+            if !choice.replace {
+                let original = job.output.clone();
+                job.output = dutchman_core::safe_output::free_slot(&original);
+                job.requested = Some(original);
+            }
+        }
+    }
+    assign_free_names(jobs, &[]);
 }
 
 /// The names of the designs already in `out_dir` that a run of `inputs` with `options` would

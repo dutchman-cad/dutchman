@@ -286,9 +286,9 @@ pub struct App {
     written: std::collections::BTreeMap<PathBuf, (u64, std::time::SystemTime)>,
     /// The files already in the output folder that Dutchman did not make from the files being
     /// converted, while the window asks whether to replace them.
-    replace_confirm: Option<Vec<String>>,
+    replace_confirm: Option<Vec<dutchman::batch::Collision>>,
     /// The answer to that question for the run about to start.
-    replace_choice: Option<bool>,
+    replace_choice: Option<Vec<dutchman::batch::Collision>>,
     /// Keep an explicit UI preview independent of the installed CLI.
     solidcraft_preview: bool,
     /// Where the search for `solidcraft-cli` looked, when it found none.
@@ -1823,20 +1823,14 @@ impl App {
         let Some(out_dir) = self.out_dir.clone() else {
             return;
         };
-        let mut options = self.options.clone();
-        if options.replace && self.replace_choice.is_none() {
-            // Replacing is the user's explicit choice, but a file they made themselves is only
-            // replaced after one question that names it.
-            let files = dutchman::batch::unmade_outputs(&self.inputs, &out_dir, &options);
+        let options = self.options.clone();
+        if self.replace_choice.is_none() {
+            let files = dutchman::batch::collisions(&self.inputs, &out_dir, &options);
             if !files.is_empty() {
                 self.replace_confirm = Some(files);
                 return;
             }
         }
-        if self.replace_choice == Some(false) {
-            options.replace = false;
-        }
-        self.replace_choice = None;
         self.batch_report_key = None;
         self.batch_report_finished = false;
         self.batch_report_saved = None;
@@ -1910,12 +1904,13 @@ impl App {
                 self.consent.card = None;
                 self.rows.clear();
                 self.offset = 0;
-                Run::start(
+                Run::start_choices(
                     inputs,
                     out_dir,
                     &pending.options,
                     self.sender.clone(),
                     ctx.clone(),
+                    self.replace_choice.take().unwrap_or_default(),
                 )
             }
             RunKind::Retry { job, index } => {
@@ -3097,43 +3092,46 @@ impl App {
 
     /// The one question before replacing: which of the files already there Dutchman did not make
     /// from the files being converted. Cancelling keeps them and saves under numbered names.
+    fn move_result(&mut self, index: usize, target: PathBuf, replace: bool) -> Result<(), String> {
+        let row = self.rows.get_mut(index).ok_or("The result is no longer available.")?;
+        let source = row.output.as_ref().ok_or("The result has no saved file.")?;
+        move_result_file(source, &target, replace)?;
+        row.output = Some(target.clone());
+        if let Some(job) = row.job.as_mut() {
+            job.output = target;
+            job.requested = None;
+        }
+        Ok(())
+    }
+
     fn replace_window(&mut self, ctx: &egui::Context) {
-        let Some(files) = self.replace_confirm.clone() else {
-            return;
-        };
+        let Some(files) = self.replace_confirm.as_mut() else { return; };
         let mut answer = None;
-        egui::Window::new("Replace files you made yourself")
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .collapsible(false)
-            .resizable(false)
-            .default_width(420.0)
-            .show(ctx, |ui| {
-                let many = files.len() != 1;
-                ui.label(format!(
-                    "Replace {} {} you made yourself?",
-                    files.len(),
-                    if many { "files" } else { "file" }
-                ));
-                for name in files.iter().take(5) {
-                    ui.label(name);
-                }
-                if files.len() > 5 {
-                    ui.label(format!("and {} more", files.len() - 5));
-                }
-                ui.label("Dutchman did not make these from the files being converted. A replaced file goes to the trash.");
-                ui.horizontal(|ui| {
-                    if ui.button("Replace").clicked() {
-                        answer = Some(true);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        answer = Some(false);
+        egui::Window::new("Choose existing outputs")
+            .collapsible(false).default_width(600.0).show(ctx, |ui| {
+                egui::ScrollArea::vertical().max_height(480.0).show(ui, |ui| {
+                    for file in files.iter_mut() {
+                        ui.group(|ui| {
+                            ui.label(file.output.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned()));
+                            ui.label(file.reason);
+                            ui.horizontal(|ui| {
+                                ui.radio_value(&mut file.replace, true, "Replace");
+                                ui.radio_value(&mut file.replace, false, "Keep both");
+                            });
+                        });
                     }
                 });
+                ui.horizontal(|ui| {
+                    if ui.button("Start").clicked() { answer = Some(true); }
+                    if ui.button("Cancel").clicked() { answer = Some(false); }
+                });
             });
-        if let Some(replace) = answer {
-            self.replace_confirm = None;
-            self.replace_choice = Some(replace);
-            self.start(ctx);
+        if let Some(start) = answer {
+            let choices = self.replace_confirm.take();
+            if start {
+                self.replace_choice = choices;
+                self.start(ctx);
+            }
         }
     }
 
@@ -3806,7 +3804,7 @@ impl App {
             .labelled_by(name.id);
         ui.end_row();
         ui.label("Existing files");
-        ui.checkbox(&mut self.options.replace, "Replace existing files");
+        ui.checkbox(&mut self.options.replace, "Replace existing files (you choose per file before it starts)");
         ui.end_row();
         ui.label("Checks");
         {
@@ -4553,6 +4551,26 @@ impl App {
                 }
                 Ok(())
             }
+            Action::ReplaceResult(index, original) => {
+                if self.running() { return Ok(()); }
+                let confirmed = rfd::MessageDialog::new().set_title("Replace the original")
+                    .set_description(format!("Replace {}?", display(&original)))
+                    .set_buttons(rfd::MessageButtons::OkCancel).show();
+                if confirmed == rfd::MessageDialogResult::Ok {
+                    self.move_result(index, original, true)?;
+                }
+                Ok(())
+            }
+            Action::RenameResult(index) => {
+                if self.running() { return Ok(()); }
+                if let Some(path) = self.rows.get(index).and_then(|r| r.output.as_ref()) {
+                    let mut dialog = rfd::FileDialog::new().set_title("Rename converted file");
+                    if let Some(parent) = path.parent() { dialog = dialog.set_directory(parent); }
+                    if let Some(name) = path.file_name() { dialog = dialog.set_file_name(name.to_string_lossy()); }
+                    if let Some(target) = dialog.save_file() { self.move_result(index, target, false)?; }
+                }
+                Ok(())
+            }
             Action::Reveal(path) => platform::reveal(&path),
             Action::SaveStep(path) => {
                 let bytes = crate::onshape::step_bytes(&path)?.ok_or_else(|| {
@@ -5062,6 +5080,8 @@ enum Action {
     Check(usize),
     Open(PathBuf),
     Reveal(PathBuf),
+    ReplaceResult(usize, PathBuf),
+    RenameResult(usize),
     Pick(Pick),
     Consent(usize),
     /// Send the row's file privately on Discord, or the saved bundle given.
@@ -5208,6 +5228,16 @@ fn row_ui(
                     }
                     if ui.button("Show in folder").clicked() {
                         action = Some(Action::Reveal(output.clone()));
+                    }
+                }
+            }
+            if !running {
+                if let Some(original) = row.job.as_ref().and_then(|job| job.requested.as_ref()) {
+                    if ui.button("Replace the original").clicked() {
+                        action = Some(Action::ReplaceResult(index, original.clone()));
+                    }
+                    if ui.button("Rename…").clicked() {
+                        action = Some(Action::RenameResult(index));
                     }
                 }
             }
@@ -8188,5 +8218,35 @@ mod sync_refresh_tests {
         state.add_folder("/demo/Converted".into(), None);
         list.observe_shared(state);
         assert!(list.wanted);
+    }
+}
+
+/// Move a completed design. Rename refuses an occupied destination.
+fn move_result_file(source: &Path, target: &Path, replace: bool) -> Result<(), String> {
+    if source == target { return Ok(()); }
+    if !replace && target.exists() {
+        return Err("That name already exists. Choose another name.".into());
+    }
+    std::fs::rename(source, target).map_err(|e| format!("Could not move the converted file: {e}. Choose another location."))
+}
+
+#[cfg(test)]
+mod result_file_tests {
+    use super::*;
+    #[test]
+    fn rename_keeps_existing_and_replace_moves_design() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("bracket.sc");
+        let new = dir.path().join("bracket (2).sc");
+        std::fs::write(&original, b"original").unwrap();
+        std::fs::write(&new, b"converted").unwrap();
+        assert!(move_result_file(&new, &original, false).is_err());
+        assert_eq!(std::fs::read(&original).unwrap(), b"original");
+        move_result_file(&new, &original, true).unwrap();
+        assert_eq!(std::fs::read(&original).unwrap(), b"converted");
+        let renamed = dir.path().join("renamed.sc");
+        move_result_file(&original, &renamed, false).unwrap();
+        assert!(!original.exists());
+        assert!(renamed.exists());
     }
 }
