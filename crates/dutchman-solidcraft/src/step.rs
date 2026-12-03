@@ -231,6 +231,7 @@ mod tests {
             source_step: None,
             configuration_geometry: Default::default(),
             merge_bodies: false,
+            openscad: None,
             assembly: None,
         };
         let mut report = Report::default();

@@ -245,14 +245,16 @@ fn a_file_handed_over_directly_opens_and_folder_denials_name_the_missing_grant()
         json!({"entry":"convert","file":"A01a.FCStd","grants":{"memory_mib":2048},
             "expect":{"error":"permission_denied","message":"needs the input_folder permission"}}),
     );
-    // A script cannot grant the picked folder by naming it: only the dialog does. SolidCraft
-    // refuses the call itself, before the plugin runs, and says no folder grant applies.
+    // A script cannot grant an unrelated folder by naming it. Use an assembly
+    // extension that shows this field; FCStd hides it and the host ignores it.
+    let ungranted = dir.join("ungranted");
+    std::fs::create_dir_all(&ungranted).unwrap();
     write_case(
         &folder,
         "parts-folder-named-by-a-script",
-        json!({"entry":"convert","file":"A01a.FCStd",
-            "params":{"parts_folder": tests.to_string_lossy()},
-            "expect":{"error":"permission_denied","message":"no applicable folder grant"}}),
+        json!({"entry":"convert","file":"placed_cubes.sldasm",
+            "params":{"parts_folder": ungranted.to_string_lossy()},
+            "expect":{"error":"permission_denied","message":"parts_folder needs read approval"}}),
     );
     let output = solidcraft(
         &["plugin", "test", &folder.to_string_lossy(), "--json"],
@@ -316,11 +318,13 @@ fn per_user_settings_persist_after_an_accepted_import_only() {
         text(&done.stdout),
         text(&done.stderr)
     );
-    assert_eq!(saved(), json!({"options": first}));
+    let mut expected_first = first.clone();
+    expected_first["formats"] = json!({"fusion": first});
+    assert_eq!(saved(), json!({"options": expected_first}));
     // A failed import changes nothing.
     let failed = import(&broken, json!({"editable_history": true}));
     assert!(!failed.status.success());
-    assert_eq!(saved(), json!({"options": first}));
+    assert_eq!(saved(), json!({"options": expected_first}));
     // The next accepted import replaces them, without keeping a folder the person picked.
     let second =
         json!({"editable_history": true, "up_axis": "as_is", "include_hidden_bodies": false});
@@ -331,5 +335,7 @@ fn per_user_settings_persist_after_an_accepted_import_only() {
         text(&done.stdout),
         text(&done.stderr)
     );
-    assert_eq!(saved(), json!({"options": second}));
+    let mut expected_second = second.clone();
+    expected_second["formats"] = json!({"fusion": second});
+    assert_eq!(saved(), json!({"options": expected_second}));
 }
