@@ -27,11 +27,26 @@ env:
 jobs:
   resolve:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # pick-runners.sh reads the repository's queued and running jobs.
+      actions: read
     outputs:
+      mac: ${{ steps.runners.outputs.mac }}
       base: ${{ steps.pick.outputs.base }}
       prefix: ${{ steps.pick.outputs.prefix }}
       label: ${{ steps.pick.outputs.label }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/pick-runners.sh
+          sparse-checkout-cone-mode: false
+      # Our self-hosted runners supplement GitHub's: a job uses ours only when ours is idle.
+      - id: runners
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
+        run: bash scripts/pick-runners.sh
       - id: pick
         env:
           CHOICE: ${{ github.event_name == 'workflow_dispatch' && inputs.release || github.event_name == 'release' && github.event.release.tag_name || 'latest' }}
@@ -78,7 +93,7 @@ jobs:
   macos:
     name: macOS (${{ needs.resolve.outputs.label }})
     needs: resolve
-    runs-on: macos-latest
+    runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || needs.resolve.outputs.mac != 'true') && 'macos-latest' || fromJSON('["self-hosted","macOS","ARM64","mini256"]') }}
     steps:
       - uses: actions/checkout@v7
       - name: Download and check the archive
