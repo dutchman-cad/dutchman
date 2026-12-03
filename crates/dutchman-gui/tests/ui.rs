@@ -3395,9 +3395,22 @@ fn output_settings_collapse_after_conversion_and_reopen() {
         h.run_steps(8);
         convert(&mut h);
         assert!(h.query_by_label("Output format").is_none());
-        h.get_by_label(&out.display().to_string()).click_accesskit();
+        h.get_by_label(&shown_folder(&out)).click_accesskit();
         h.run_steps(8);
         h.get_by_label("Output format");
+    }
+}
+
+/// The output folder as the app labels it: under the home folder it is written as `~/…`
+/// (a runner whose temporary folder is inside the home folder shows it that way).
+fn shown_folder(path: &Path) -> String {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .filter(|home| !home.as_os_str().is_empty());
+    match home.and_then(|home| path.strip_prefix(home).ok().map(Path::to_path_buf)) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()).replace('\\', "/"),
+        None => path.display().to_string(),
     }
 }
 
@@ -6045,6 +6058,17 @@ mod paste_inputs {
         });
         h.step();
         accept_onshape_fetch(&mut h);
+        // The link waits in the queue while the startup update check or the output folder
+        // answer, and starts on a later frame; wait for that, not for a frame count.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while h.state().rows().is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "the dropped Onshape link never started a job"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            h.step();
+        }
         assert_eq!(h.state().rows().len(), 1);
         wait_for_conversion(&mut h);
         assert_bundle_survives_exit(h, output.path());
@@ -8390,4 +8414,67 @@ fn installed_sync_switch_screenshot() {
         "Day",
         "Installed Dutchman Sync folder switch at 1280x800, English.",
     );
+}
+
+/// A file dropped on the window while a conversion runs joins the list and says so; it is
+/// never silently ignored.
+#[cfg(feature = "test-support")]
+#[test]
+fn a_file_dropped_during_a_conversion_joins_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let running = dir.path().join("Bracket.f3d");
+    let dropped = dir.path().join("second.f3d");
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &running).unwrap();
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &dropped).unwrap();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_eframe(|cc| test_app(cc));
+    harness
+        .state_mut()
+        .preview_running_for_test(dutchman_gui::app::Row {
+            input: running,
+            output: None,
+            status: Status::Converting,
+            report: None,
+            job: None,
+            size: None,
+            progress: None,
+        });
+    harness.run_steps(2);
+    assert!(harness.state().running());
+    harness.input_mut().dropped_files.push(egui::DroppedFile {
+        path: Some(dropped.clone()),
+        ..Default::default()
+    });
+    harness.step();
+    assert!(harness.state().inputs_for_test().contains(&dropped));
+    // The summary line recounts on its worker, the list now holding both designs.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while harness.query_by_label_contains("2 parts").is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the summary never counted the dropped file"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+        harness.step();
+    }
+    assert!(harness
+        .query_by_label("Added second.f3d. Press Convert when this conversion finishes.")
+        .is_some());
+    if let Some(dir) = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS") {
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (theme, name) in [
+            (ThemePreference::Light, "day"),
+            (ThemePreference::Dark, "night"),
+        ] {
+            harness.ctx.set_theme(theme);
+            harness.run_steps(2);
+            harness
+                .render()
+                .unwrap()
+                .save(dir.join(format!("drop-while-converting-{name}.png")))
+                .unwrap();
+        }
+    }
 }
