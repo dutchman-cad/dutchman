@@ -152,7 +152,7 @@ The tray menu has:
 
 | Item | What it does |
 | --- | --- |
-| **Pause** / **Resume** | Stops checking and converting, or starts again. |
+| **Pause** / **Resume** | Stops checking and converting, or starts again. If the choice can't be saved (another program holds Sync's settings file for more than about a second), the menu goes back to the state Sync is in. |
 | **Add folder** | Opens the window to choose another pair of folders. |
 | **Open Dutchman** | Opens the Dutchman app. |
 | **Quit Dutchman Sync** | Stops Sync and turns every folder off, so the app's switch shows off. |

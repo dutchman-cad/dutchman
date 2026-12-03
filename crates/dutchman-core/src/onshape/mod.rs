@@ -507,6 +507,7 @@ fn read_studio(
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
     };
     let mut model = if bundle.contains(&step_path) {
         let source = bundle.bytes(&step_path)?;

@@ -235,7 +235,9 @@ fn app_layout_screenshots() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "app_layout_screenshots"])
             .env("DUTCHMAN_LAYOUT_SHOTS_CHILD", "1")
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("HOME", &demo)
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("LOCALAPPDATA", &demo)
             .env("XDG_CONFIG_HOME", demo.join("config"))
             .env("XDG_CACHE_HOME", demo.join("cache"))
@@ -630,7 +632,9 @@ fn fusion_install_screenshots() {
                 .env("DUTCHMAN_FUSION_SHOT_LANGUAGE", language)
                 .env("DUTCHMAN_LANGUAGE", language)
                 .env("DUTCHMAN_GUI_SCREENSHOTS", &dir)
+                .env_remove("DUTCHMAN_USER_DIR")
                 .env("HOME", "/tmp/demo")
+                .env_remove("DUTCHMAN_USER_DIR")
                 .env("XDG_CONFIG_HOME", "/tmp/demo/config")
                 .env("XDG_CACHE_HOME", "/tmp/demo/cache")
                 .env("XDG_STATE_HOME", "/tmp/demo/state")
@@ -1065,7 +1069,9 @@ fn replace_existing_files_screenshots() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "replace_existing_files_screenshots"])
             .env("DUTCHMAN_REPLACE_SHOTS_CHILD", "1")
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("HOME", &demo)
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("LOCALAPPDATA", &demo)
             .env("XDG_CONFIG_HOME", demo.join("config"))
             .env("XDG_CACHE_HOME", demo.join("cache"))
@@ -1142,6 +1148,64 @@ fn replace_existing_files_screenshots() {
 }
 
 #[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn openscad_screenshots() {
+    // Settings and paths are neutral, so the image shows nothing of this machine.
+    let demo = PathBuf::from("/tmp/demo");
+    if std::env::var_os("DUTCHMAN_OPENSCAD_SHOTS_CHILD").is_none() {
+        std::fs::create_dir_all(demo.join("tmp")).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "openscad_screenshots"])
+            .env("DUTCHMAN_OPENSCAD_SHOTS_CHILD", "1")
+            .env("HOME", &demo)
+            .env("LOCALAPPDATA", &demo)
+            .env("XDG_CONFIG_HOME", demo.join("config"))
+            .env("XDG_CACHE_HOME", demo.join("cache"))
+            .env("XDG_DATA_HOME", demo.join("data"))
+            .env("XDG_STATE_HOME", demo.join("state"))
+            .env("TMPDIR", demo.join("tmp"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut index = String::new();
+    for (theme, name) in [
+        (ThemePreference::Light, "day"),
+        (ThemePreference::Dark, "night"),
+    ] {
+        let work = tempfile::tempdir().unwrap();
+        let input = work.path().join("hole_disc.scad");
+        std::fs::copy(fixture("openscad/circular_pattern.scad"), &input).unwrap();
+        let out = demo.join("out");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| test_app(cc));
+        harness.ctx.set_theme(theme);
+        harness.state_mut().add_inputs([input]);
+        harness.state_mut().set_out_dir(out);
+        // Replayed in SolidCraft when SOLIDCRAFT_CLI names one, so the card shows a checked result.
+        harness
+            .state_mut()
+            .set_verify(std::env::var_os("SOLIDCRAFT_CLI").is_some());
+        convert(&mut harness);
+        shot(
+            &mut harness,
+            &dir,
+            &mut index,
+            "openscad-conversion",
+            name,
+            "An OpenSCAD script converted to a SolidCraft design",
+        );
+    }
+    std::fs::write(dir.join("index.md"), index).unwrap();
+}
+
+#[test]
 fn adding_a_design_selects_an_output_folder() {
     let mut harness = harness();
     harness.run_steps(8);
@@ -1174,6 +1238,7 @@ fn screenshots() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "screenshots", "--nocapture"])
             .env("DUTCHMAN_GUI_SCREENSHOT_CHILD", "1")
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("XDG_STATE_HOME", state.path())
             .status()
             .unwrap();
@@ -2082,7 +2147,9 @@ fn readme_screenshots() {
             .args(["--ignored", "--exact", "readme_screenshots", "--nocapture"])
             .current_dir(home.path())
             .env("DUTCHMAN_GUI_SCREENSHOT_CHILD", "1")
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("HOME", home.path())
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("XDG_CONFIG_HOME", home.path().join("config"))
             .env("XDG_CACHE_HOME", home.path().join("cache"))
             .env("XDG_DATA_HOME", home.path().join("data"))
@@ -2938,7 +3005,9 @@ fn run_log_screenshots() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "run_log_screenshots"])
             .env("DUTCHMAN_RUNLOG_SCREENSHOT_CHILD", "1")
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("HOME", state.path())
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("LOCALAPPDATA", state.path())
             .env("XDG_STATE_HOME", state.path())
             .status()
@@ -3056,7 +3125,14 @@ fn copy_with(harness: &mut Harness<'static, App>, label: &str) -> String {
         .commands
         .iter()
         .any(|command| matches!(command, egui::OutputCommand::OpenUrl(_))));
-    harness.run_steps(8);
+    // The action is handled after drawing the panel. Observe its next visible state
+    // instead of spending arbitrary frames on a confirmation that expires.
+    for _ in 0..32 {
+        harness.step();
+        if harness.query_by_label(COPIED).is_some() {
+            break;
+        }
+    }
     harness.get_by_label(COPIED);
     copied.remove(0)
 }
@@ -3141,7 +3217,15 @@ fn ask_ai_copies_a_short_prompt_naming_files_that_exist() {
     assert_eq!(copy_with(&mut harness, "Copy"), prompt);
     assert_eq!(shown_prompt(&harness), prompt);
     harness.get_by_label("Close").click_accesskit();
-    harness.run_steps(4);
+    for _ in 0..32 {
+        harness.step();
+        if harness
+            .query_by_role(egui::accesskit::Role::MultilineTextInput)
+            .is_none()
+        {
+            break;
+        }
+    }
     assert!(harness
         .query_by_role(egui::accesskit::Role::MultilineTextInput)
         .is_none());
@@ -3152,8 +3236,11 @@ fn ask_ai_copies_every_time_and_after_a_new_conversion() {
     let (mut harness, _work) = ai_result_card(ThemePreference::Light);
     let first = copy_ai_prompt(&mut harness);
     // Copied goes away after a short while and the button is as before.
-    std::thread::sleep(Duration::from_millis(2200));
-    harness.run_steps(4);
+    let now = harness.ctx.input(|input| input.time);
+    harness.input_mut().time = Some(now + 2.2);
+    harness.step();
+    harness.input_mut().time = None;
+    harness.run_steps(3);
     assert!(harness.query_by_label(COPIED).is_none());
     assert_eq!(copy_ai_prompt(&mut harness), first);
     // Straight away again: it copies again, without waiting.
@@ -3174,6 +3261,26 @@ fn ask_ai_copies_every_time_and_after_a_new_conversion() {
         .is_none());
     let again = copy_ai_prompt(&mut harness);
     assert!(again.starts_with("Help me with a Dutchman conversion."));
+}
+
+/// Explicit stress run: each round must pass; a failure stops the run, without retrying.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "runs the Ask AI regressions 50 times serially and 50 times concurrently"]
+fn ask_ai_stress_50_serial_and_parallel() {
+    for round in 1..=50 {
+        ask_ai_copies_a_short_prompt_naming_files_that_exist();
+        ask_ai_copies_every_time_and_after_a_new_conversion();
+        eprintln!("Ask AI serial round {round}/50 passed");
+    }
+    for round in 1..=50 {
+        std::thread::scope(|scope| {
+            scope.spawn(ask_ai_copies_a_short_prompt_naming_files_that_exist);
+            scope.spawn(ask_ai_copies_every_time_and_after_a_new_conversion);
+            scope.spawn(ask_ai_prompt_fits_a_narrow_window);
+        });
+        eprintln!("Ask AI parallel round {round}/50 passed");
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -3395,9 +3502,22 @@ fn output_settings_collapse_after_conversion_and_reopen() {
         h.run_steps(8);
         convert(&mut h);
         assert!(h.query_by_label("Output format").is_none());
-        h.get_by_label(&out.display().to_string()).click_accesskit();
+        h.get_by_label(&shown_folder(&out)).click_accesskit();
         h.run_steps(8);
         h.get_by_label("Output format");
+    }
+}
+
+/// The output folder as the app labels it: under the home folder it is written as `~/…`
+/// (a runner whose temporary folder is inside the home folder shows it that way).
+fn shown_folder(path: &Path) -> String {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .filter(|home| !home.as_os_str().is_empty());
+    match home.and_then(|home| path.strip_prefix(home).ok().map(Path::to_path_buf)) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()).replace('\\', "/"),
+        None => path.display().to_string(),
     }
 }
 
@@ -3466,6 +3586,7 @@ fn ask_ai_screenshots() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "ask_ai_screenshots", "--nocapture"])
             .env("DUTCHMAN_AI_SCREENSHOT_CHILD", "1")
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("XDG_STATE_HOME", root.join("state"))
             .env("LOCALAPPDATA", root.join("state"))
             .env("TMPDIR", &root)
@@ -3503,7 +3624,13 @@ fn ask_ai_screenshots() {
         }
         assert_eq!(harness.query_all_by_label_contains("/home/").count(), 0);
         harness.get_by_label("Close").scroll_to_me();
-        harness.run_steps(8);
+        let now = harness.ctx.input(|input| input.time);
+        for frame in 1..=8 {
+            harness.input_mut().time = Some(now + f64::from(frame) / 8.0);
+            harness.step();
+        }
+        harness.input_mut().time = None;
+        harness.get_by_label(COPIED);
         shot(
             &mut harness,
             &dir,
@@ -3512,8 +3639,11 @@ fn ask_ai_screenshots() {
             name,
             "Right after the click: Copied, and the prompt open under the button.",
         );
-        std::thread::sleep(Duration::from_millis(2200));
-        harness.run_steps(8);
+        let now = harness.ctx.input(|input| input.time);
+        harness.input_mut().time = Some(now + 2.2);
+        harness.step();
+        harness.input_mut().time = None;
+        harness.run_steps(7);
         assert!(harness.query_by_label(COPIED).is_none());
         shot(
             &mut harness,
@@ -3545,6 +3675,7 @@ fn converted_report_screenshots() {
                 "--nocapture",
             ])
             .env("DUTCHMAN_GUI_SCREENSHOT_CHILD", "1")
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("XDG_STATE_HOME", state.path())
             .status()
             .unwrap();
@@ -4015,7 +4146,9 @@ fn part_positions_screenshot() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "part_positions_screenshot"])
             .env("DUTCHMAN_PART_POSITIONS_CHILD", "1")
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("HOME", home.path())
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("LOCALAPPDATA", home.path())
             .env("XDG_CONFIG_HOME", home.path().join("config"))
             .env("XDG_CACHE_HOME", home.path().join("cache"))
@@ -4545,7 +4678,9 @@ fn fit_screenshots() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "fit_screenshots", "--nocapture"])
             .env("DUTCHMAN_FIT_CHILD", "1")
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("HOME", home.path())
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("LOCALAPPDATA", home.path())
             .env("XDG_CONFIG_HOME", home.path().join("config"))
             .env("XDG_CACHE_HOME", home.path().join("cache"))
@@ -4624,7 +4759,9 @@ fn first_start_window_screenshots() {
                 "--nocapture",
             ])
             .env("DUTCHMAN_FIT_CHILD", "1")
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("HOME", home.path())
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("LOCALAPPDATA", home.path())
             .env("XDG_CONFIG_HOME", home.path().join("config"))
             .env("XDG_CACHE_HOME", home.path().join("cache"))
@@ -4684,7 +4821,9 @@ fn solidcraft_window_screenshots() {
                 "--nocapture",
             ])
             .env("DUTCHMAN_FIT_CHILD", "1")
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("HOME", home.path())
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("LOCALAPPDATA", home.path())
             .env("XDG_CONFIG_HOME", home.path().join("config"))
             .env("XDG_CACHE_HOME", home.path().join("cache"))
@@ -4763,7 +4902,9 @@ fn update_dialog_screenshots() {
                 "--nocapture",
             ])
             .env("DUTCHMAN_GUI_SCREENSHOT_CHILD", "1")
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("HOME", home.path())
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("XDG_CONFIG_HOME", home.path().join("config"))
             .env("XDG_CACHE_HOME", home.path().join("cache"))
             .env("XDG_DATA_HOME", home.path().join("data"))
@@ -4871,7 +5012,9 @@ fn update_unreachable_screenshots() {
                 "--nocapture",
             ])
             .env("DUTCHMAN_GUI_SCREENSHOT_CHILD", "1")
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("HOME", home.path())
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("XDG_CONFIG_HOME", home.path().join("config"))
             .env("XDG_CACHE_HOME", home.path().join("cache"))
             .env("XDG_DATA_HOME", home.path().join("data"))
@@ -6605,7 +6748,9 @@ fn designs_header_screenshots() {
                 "--nocapture",
             ])
             .env("DUTCHMAN_DESIGNS_HEADER_CHILD", "1")
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("HOME", home.path())
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("LOCALAPPDATA", home.path())
             .env("XDG_CONFIG_HOME", home.path().join("config"))
             .env("XDG_CACHE_HOME", home.path().join("cache"))
@@ -7848,7 +7993,9 @@ fn drawing_screenshots() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "drawing_screenshots"])
             .env("DUTCHMAN_DRAWING_SCREENSHOT_CHILD", "1")
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("HOME", &state)
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("LOCALAPPDATA", &state)
             .env("XDG_STATE_HOME", &state)
             .status()
@@ -7921,7 +8068,9 @@ fn up_axis_screenshots() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "up_axis_screenshots"])
             .env("DUTCHMAN_UP_AXIS_CHILD", "1")
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("HOME", home.path())
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("LOCALAPPDATA", home.path())
             .env("XDG_CONFIG_HOME", home.path().join("config"))
             .env("XDG_CACHE_HOME", home.path().join("cache"))
@@ -8093,7 +8242,9 @@ fn electronics_settings_screenshots() {
             let status = std::process::Command::new(&child)
                 .args(["--ignored", "--exact", "electronics_settings_screenshots"])
                 .env("DUTCHMAN_MODULE_SHOTS_CHILD", state)
+                .env_remove("DUTCHMAN_USER_DIR")
                 .env("HOME", &demo)
+                .env_remove("DUTCHMAN_USER_DIR")
                 .env("XDG_DATA_HOME", demo.join("data"))
                 .env("XDG_CONFIG_HOME", demo.join("config"))
                 .env("XDG_STATE_HOME", demo.join("state"))
@@ -8269,7 +8420,9 @@ fn settings_updates_screenshots() {
                 .env("DUTCHMAN_SETTINGS_SHOTS_CHILD", locale)
                 .env("LANG", format!("{locale}.UTF-8"))
                 .env("LC_ALL", format!("{locale}.UTF-8"))
+                .env_remove("DUTCHMAN_USER_DIR")
                 .env("HOME", &demo)
+                .env_remove("DUTCHMAN_USER_DIR")
                 .env("XDG_CONFIG_HOME", demo.join(locale).join("config"))
                 .env("XDG_DATA_HOME", demo.join(locale).join("data"))
                 .env("XDG_STATE_HOME", demo.join(locale).join("state"))
@@ -8352,7 +8505,9 @@ fn module_update_screenshots() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "module_update_screenshots"])
             .env("DUTCHMAN_MODULE_SHOTS_CHILD", "1")
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("HOME", &demo)
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("XDG_DATA_HOME", demo.join("data"))
             .env("XDG_STATE_HOME", demo.join("state"))
             .status()
