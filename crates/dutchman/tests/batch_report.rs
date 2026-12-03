@@ -118,7 +118,9 @@ fn latest_report_wins_and_cli_can_summarise_saved_results() {
     let md = std::fs::read_to_string(folder.path().join("dutchman-batch-report.md")).unwrap();
     assert!(md.contains("Full history"));
     assert!(!md.contains("Earlier failure."));
-    assert_eq!(md.lines().count(), 7);
+    // The saved report starts with the build identity line, then the 7 summary lines.
+    assert!(md.lines().next().unwrap().starts_with("Dutchman "), "{md}");
+    assert_eq!(md.lines().count(), 8);
     assert!(md.contains("1 file: 1 full history, 0 partial, 0 geometry only, 0 failed"));
 }
 

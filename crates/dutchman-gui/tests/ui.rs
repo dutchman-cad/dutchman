@@ -1812,7 +1812,8 @@ fn solidcraft_status_panel_waits_for_a_click_and_shares_version_notices() {
             Some("0.24.0"),
             "A newer SolidCraft keeps more of their history.",
         ),
-        (Some("0.50.0"), "SolidCraft 0.50 is installed."),
+        // 0.50 now loses split-face history (the 0.24 row covers that notice); 0.53 is current.
+        (Some("0.53.0"), "SolidCraft 0.53 is installed."),
         (None, "SolidCraft not found. Install SolidCraft"),
     ] {
         let mut harness = Harness::builder()
