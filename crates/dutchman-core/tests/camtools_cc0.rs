@@ -147,3 +147,44 @@ fn both_forms_convert_to_the_same_eleven_tools() {
             && l.detail.contains("geometry.tip-diameter")
     }));
 }
+
+#[test]
+fn mapping_contract_normalizes_units_and_keeps_tools_after_a_loss() {
+    let converted =
+        camtools::convert_path(&fixture("fusion_tool_mapping_contract.json")).unwrap();
+    assert_eq!(converted.tools_read, 3);
+    assert_eq!(converted.tools_written, 2);
+    let out: Value = serde_json::from_str(converted.text.as_deref().unwrap()).unwrap();
+    let tools = out["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 2);
+    for tool in tools {
+        let d = &tool["definition"];
+        assert_eq!(d["kind"], "end_mill");
+        near(d, "diameter", 6.35);
+        near(d, "flute_len", 12.7);
+        near(d, "shank_len", 25.4);
+        near(d, "shank_d", 6.35);
+        near(d, "rpm", 4000.0);
+        near(d, "feed", 508.0);
+        // A metric holder stays metric even when its tool uses inches.
+        near(d, "holder_d", 16.0);
+        near(d, "holder_len", 10.0);
+        assert_eq!(d["flutes"], 2);
+        let loss = converted
+            .report
+            .losses()
+            .iter()
+            .find(|l| {
+                l.code.as_deref() == Some("camtools/tool.field-not-carried")
+                    && l.subject.contains(tool["name"].as_str().unwrap())
+            })
+            .unwrap();
+        assert!(loss.detail.contains("preset.v_f_ramp"));
+        assert!(loss.detail.contains("preset.tool-coolant"));
+    }
+    assert!(converted.report.losses().iter().any(|l| {
+        l.code.as_deref() == Some("camtools/tool.not-represented")
+            && l.subject.contains("Contract unsupported")
+            && l.severity == Severity::Dropped
+    }));
+}

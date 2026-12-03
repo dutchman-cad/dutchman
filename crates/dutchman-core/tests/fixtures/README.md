@@ -340,3 +340,9 @@ The GUI's Onshape STEP-save tests build temporary ZIP bundles in Rust
 (`crates/dutchman-gui/src/onshape.rs` and `src/app.rs`): a synthetic manifest and
 opaque synthetic STEP attachment bytes, with and without the attachment. No CAD
 file from another source is used or stored for these tests.
+
+`fusion_tool_mapping_contract.json` was hand-authored for issue #960 using generic
+flat end mills and a radius mill; it contains no copied library or design data.
+The paired metric/inch tools express identical dimensions and feeds. Their holders
+explicitly use millimeters. The unsupported tool and populated ramp/coolant fields
+exercise named conversion losses. This is a regression contract, not schema evidence.
