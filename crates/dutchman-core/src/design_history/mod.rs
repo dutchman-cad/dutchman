@@ -98,6 +98,8 @@ struct Plan {
     sketch_features: BTreeMap<String, String>,
     /// The sketches each timeline feature owns and no timeline feature carries, by owner id.
     owned: BTreeMap<String, Vec<String>>,
+    /// Timeline position of each feature, for input-state selection checks.
+    positions: BTreeMap<String, usize>,
 }
 
 impl Plan {
@@ -133,7 +135,14 @@ impl Plan {
                 .or_default()
                 .push(sketch.to_owned());
         }
+        let positions = order
+            .members
+            .iter()
+            .enumerate()
+            .map(|(position, id)| (id.clone(), position))
+            .collect();
         Ok(Self {
+            positions,
             order,
             features,
             sketch_features,
@@ -204,7 +213,7 @@ impl Plan {
         }
         let built = match refusal {
             Some(reason) => Err(reason),
-            None => ops::project(operation, self, sketches),
+            None => ops::project(operation, id, self, sketches),
         };
         out.operation_feature(header, operation, built, report);
     }
