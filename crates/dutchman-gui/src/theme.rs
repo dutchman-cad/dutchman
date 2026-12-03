@@ -367,14 +367,17 @@ pub fn save_shared(preference: egui::ThemePreference) {
         return;
     }
     if let Some(path) = dutchman::sync_state::path() {
-        let _ = dutchman::sync_state::update_at(&path, |state| {
-            state.theme = match preference {
-                egui::ThemePreference::Light => "light",
-                egui::ThemePreference::Dark => "dark",
-                egui::ThemePreference::System => "system",
-            }
-            .to_owned();
-        });
+        dutchman::sync_state::log_if_failed(
+            dutchman::sync_state::update_at(&path, |state| {
+                state.theme = match preference {
+                    egui::ThemePreference::Light => "light",
+                    egui::ThemePreference::Dark => "dark",
+                    egui::ThemePreference::System => "system",
+                }
+                .to_owned();
+            }),
+            "the theme",
+        );
     }
 }
 
