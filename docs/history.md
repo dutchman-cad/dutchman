@@ -384,8 +384,9 @@ the conical height. Unresolved or unproven targets remain specific history block
 
 A hole placed on a face of the model as it stood before the hole maps when that face is a plane
 the source's own extrusion just before the hole proves (its cap), or a whole cylinder drilled
-along a radius toward its axis (a radial hole in a round part): the hole starts where the source
-places it on the cylinder. A hole on part of a cylinder, or on any other surface, is not mapped
+with an explicit entry point and inward drilling direction, including oblique directions:
+the hole starts where the source places it on the cylinder. An unsigned axis still needs a
+radial intersection whose nearer end uniquely identifies the entry. A hole on part of a cylinder, or on any other surface, is not mapped
 yet, and the report says which.
 
 
@@ -698,6 +699,8 @@ faces, unresolved trims, planar faces with holes and other surface kinds retain
 a named unsupported reason. SolidCraft 0.52 starts at a level on a curved starting
 face rather than following its surface. Straight polygon selections retain their
 existing picks.
+An extrusion parallel to its terminal cylinder axis has no unique intersection depth; it
+retains the original geometry with `history/terminal-cylinder-axis`.
 Older targets preserve the original geometry with a named version reason.
 
 For a final new-body blind extrude starting from a circular planar face, a decoded
