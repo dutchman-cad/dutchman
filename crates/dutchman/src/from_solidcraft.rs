@@ -108,7 +108,7 @@ fn remembered_in(directory: &Path, limit: usize) -> Vec<PathBuf> {
             (modified, entry.path())
         })
         .collect();
-    entries.sort_by(|a, b| b.0.cmp(&a.0));
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.0));
     let mut folders = std::collections::BTreeSet::new();
     for (_, entry) in entries.into_iter().take(limit) {
         let Ok(file) = std::fs::File::open(&entry) else {
