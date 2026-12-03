@@ -48,6 +48,8 @@ impl TestCommand for Command {
 fn dutchman(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dutchman"))
         .env("DUTCHMAN_NO_TRASH", "1")
+        // Never pick up a SolidCraft installed on the test machine.
+        .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
         .args(args)
         .test_output()
         .unwrap()
