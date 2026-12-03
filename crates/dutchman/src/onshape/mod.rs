@@ -1147,6 +1147,40 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         self.files.insert(name, bytes);
         Ok(())
     }
+    /// Cache by source as well as endpoint so a source revision never reuses an old result.
+    fn featurescript(&mut self, base: &str, prefix: &str, features: &[Value]) -> Result<Value> {
+        let ids: Vec<_> = features.iter().filter_map(|f| f.get("featureId").and_then(Value::as_str)).collect();
+        let script = include_str!("snapshot.fs").replace("__FEATURE_IDS__", &serde_json::to_string(&ids).map_err(|_| response_error())?);
+        let body = serde_json::to_vec(&serde_json::json!({"script": script})).map_err(|_| response_error())?;
+        let path = format!("{base}/featurescript");
+        let cache = self.cache_file(&path, &hash(&body));
+        let bytes = if cache.exists() {
+            self.hits += 1;
+            read_bounded(&cache, MAX_RESPONSE)?
+        } else {
+            let response = self.session.request("POST", &path, "", &body)?;
+            if response.status != 200 {
+                return Err(response_error());
+            }
+            response.body
+        };
+        self.session.credentials.check_bytes(&bytes)?;
+        let reply: Value = serde_json::from_slice(&bytes).map_err(|_| response_error())?;
+        self.session.credentials.check_json(&reply)?;
+        privacy(&reply)?;
+        check_microversion(&reply, &self.microversion)?;
+        let snapshot = decode_fs_value(reply.get("result").ok_or_else(response_error)?, 0)?;
+        privacy(&snapshot)?;
+        self.session.credentials.check_json(&snapshot)?;
+        if snapshot.get("schemaVersion").and_then(Value::as_f64) != Some(1.0)
+            || snapshot.get("entityIds").and_then(Value::as_array).is_none()
+        {
+            return Err(response_error());
+        }
+        self.cache_response(&cache, &bytes)?;
+        self.add(format!("{prefix}/featurescript.json"), bytes)?;
+        Ok(snapshot)
+    }
     fn raw(
         &mut self,
         path: &str,
@@ -1414,60 +1448,24 @@ fn capture<C: HttpClient>(
                     ));
                 }
                 derived::capture_references(&mut fetcher, list, scope, ancestry)?;
+                let snapshot = fetcher.featurescript(&base, &prefix, list)?;
+                paths.insert("featurescript", format!("{prefix}/featurescript.json"));
+                let final_ids: BTreeSet<String> = snapshot
+                    .get("entityIds")
+                    .and_then(Value::as_array)
+                    .ok_or_else(response_error)?
+                    .iter()
+                    .map(|id| id.as_str().map(str::to_owned).ok_or_else(response_error))
+                    .collect::<Result<_>>()?;
                 let mut wanted = BTreeSet::new();
                 for (i, feature) in list.iter().enumerate() {
                     if feature.get("suppressed").and_then(Value::as_bool) != Some(true)
-                        && needs_topology(feature, 0)?
+                        && missing_selection(feature, &final_ids, 0)?
                     {
                         wanted.insert(i);
                     }
                 }
-                // The parts present before and after each part-making feature tell the
-                // reader which part, by its name, that feature made.
-                for i in part_creators(list) {
-                    wanted.insert(i);
-                    wanted.insert(i.saturating_add(1));
-                }
-                // Referenced geometry can omit STEP names. Its final parts snapshot
-                // proves the name when the referenced studio has exactly one solid.
-                if ancestry.len() > 1 {
-                    wanted.insert(list.len());
-                }
-                fetcher
-                    .session
-                    .allow(u32::try_from(wanted.len()).unwrap_or(u32::MAX));
-                let configuration_path = format!(
-                    "{API}/elements/d/{}/{content_kind}/{content_id}/e/{eid}/configuration",
-                    source.document
-                );
-                let variables_path = format!(
-                    "{API}/variables/d/{}/{}/{}/e/{eid}/variables",
-                    source.document, source.kind, source.version
-                );
-                const VARIABLES_QUERY: &str = "includeValuesAndReferencedVariables=true";
-                if ancestry.len() == 1 && elements.is_empty() {
-                    // Count only the calls not already cached, so a continued fetch
-                    // estimates what it has left, not the whole document again.
-                    let mut rest = wanted
-                        .iter()
-                        .map(|i| {
-                            fetcher.missing(
-                                &format!("{base}/bodydetails"),
-                                &bodydetails_query(*i, list.len()),
-                            )
-                        })
-                        .sum::<u32>();
-                    rest += fetcher.missing(&configuration_path, "");
-                    rest += fetcher.missing(&variables_path, VARIABLES_QUERY);
-                    rest += fetcher.missing(&format!("{base}/sketches"), "");
-                    if !sketch_only(list) {
-                        rest += fetcher.step_calls_missing(source, &eid)?;
-                    }
-                    if source.kind == "w" {
-                        rest += 1;
-                    }
-                    fetcher.session.needed = Some(fetcher.session.calls.saturating_add(rest));
-                }
+                fetcher.session.allow(u32::try_from(wanted.len()).unwrap_or(u32::MAX));
                 let mut indices = Vec::new();
                 for i in wanted {
                     let file = format!("{prefix}/bodydetails/{i}.json");
@@ -1485,28 +1483,12 @@ fn capture<C: HttpClient>(
                     serde_json::to_vec(&indices).map_err(|_| response_error())?,
                 )?;
                 paths.insert("bodydetails", index);
-                let config = format!("{prefix}/configuration.json");
-                if fetcher
-                    .raw(&configuration_path, "", config.clone(), true)?
-                    .is_some()
-                {
-                    paths.insert("configuration", config);
-                }
-                let variables = format!("{prefix}/variables.json");
-                if fetcher
-                    .raw(&variables_path, VARIABLES_QUERY, variables.clone(), true)?
-                    .is_some()
-                {
-                    paths.insert("variables", variables);
-                }
                 if !sketch_only(list) {
                     let step = format!("{prefix}/export.step");
                     fetcher.export_step(source, &eid, &step)?;
                     paths.insert("step", step);
                 }
-                let sketches = format!("{prefix}/sketches.json");
-                fetcher.raw(&format!("{base}/sketches"), "", sketches.clone(), false)?;
-                paths.insert("sketches", sketches);
+
             }
             "ASSEMBLY" => {
                 root_is_assembly |= eid == source.element;
@@ -1703,57 +1685,59 @@ fn sketch_only(features: &[Value]) -> bool {
         })
 }
 
-/// The ordinals of the unsuppressed features that make new parts.
-fn part_creators(features: &[Value]) -> Vec<usize> {
-    features
-        .iter()
-        .enumerate()
-        .filter(|(_, feature)| {
-            feature.get("suppressed").and_then(Value::as_bool) != Some(true)
-                && matches!(
-                    feature.get("featureType").and_then(Value::as_str),
-                    Some("extrude" | "revolve" | "derived" | "importDerived")
-                )
-                && (matches!(
-                    feature.get("featureType").and_then(Value::as_str),
-                    Some("derived" | "importDerived")
-                ) || feature
-                    .get("parameters")
-                    .and_then(Value::as_array)
-                    .is_some_and(|parameters| {
-                        parameters.iter().any(|p| {
-                            p.get("parameterId").and_then(Value::as_str) == Some("operationType")
-                                && p.get("value").and_then(Value::as_str) == Some("NEW")
-                        })
-                    }))
-        })
-        .map(|(i, _)| i)
-        .collect()
+/// FeatureScript REST values carry typed maps as key/value entries.
+fn decode_fs_value(value: &Value, depth: usize) -> Result<Value> {
+    if depth > 100 {
+        return Err(response_error());
+    }
+    let kind = value.get("typeName").and_then(Value::as_str).ok_or_else(response_error)?;
+    let inner = value.get("value").ok_or_else(response_error)?;
+    match kind {
+        "Map" => {
+            let mut map = serde_json::Map::new();
+            for entry in inner.as_array().ok_or_else(response_error)? {
+                let key = decode_fs_value(entry.get("key").ok_or_else(response_error)?, depth + 1)?;
+                map.insert(key.as_str().ok_or_else(response_error)?.to_owned(),
+                    decode_fs_value(entry.get("value").ok_or_else(response_error)?, depth + 1)?);
+            }
+            Ok(Value::Object(map))
+        }
+        "Array" => inner.as_array().ok_or_else(response_error)?.iter()
+            .map(|v| decode_fs_value(v, depth + 1)).collect::<Result<Vec<_>>>().map(Value::Array),
+        // Geometry and unit-bearing values stay typed in the raw bundle member.
+        _ => Ok(inner.clone()),
+    }
 }
 
-fn needs_topology(value: &Value, depth: usize) -> Result<bool> {
+/// Unknown query forms keep their rollback snapshot; only proven final IDs skip it.
+fn missing_selection(value: &Value, final_ids: &BTreeSet<String>, depth: usize) -> Result<bool> {
     if depth > 100 {
         return Err(response_error());
     }
     match value {
         Value::Object(map) => {
-            let query = map
-                .get("btType")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if query.contains("Query") && !query.contains("Parameter") && !query.contains("Sketch")
-            {
+            if let Some(ids) = map.get("deterministicIds") {
+                let ids = ids.as_array().ok_or_else(response_error)?;
+                for id in ids {
+                    if !final_ids.contains(id.as_str().ok_or_else(response_error)?) {
+                        return Ok(true);
+                    }
+                }
+                return Ok(false);
+            }
+            let kind = map.get("btType").and_then(Value::as_str).unwrap_or_default();
+            if kind.contains("Query") && !kind.contains("Parameter") && !kind.contains("Sketch") {
                 return Ok(true);
             }
             for child in map.values() {
-                if needs_topology(child, depth + 1)? {
+                if missing_selection(child, final_ids, depth + 1)? {
                     return Ok(true);
                 }
             }
         }
-        Value::Array(list) => {
-            for child in list {
-                if needs_topology(child, depth + 1)? {
+        Value::Array(values) => {
+            for child in values {
+                if missing_selection(child, final_ids, depth + 1)? {
                     return Ok(true);
                 }
             }

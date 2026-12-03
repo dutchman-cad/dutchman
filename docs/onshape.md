@@ -41,9 +41,9 @@ SolidCraft.
 The ZIP follows `dutchman.onshape-bundle/1`: `manifest.json`,
 `partstudios/<eid>/features.json`, `bodydetails/index.json` and the required
 `bodydetails/<i>.json` responses, plus `export.step` when the Part Studio has bodies.
-Sketch-only bundles omit STEP. Fresh bundles also include `sketches.json`, the raw
-Part Studio sketch-information response. These are additive v1 members; older
-bundles keep their existing behavior. Features and bodydetails are raw REST responses.
+Sketch-only bundles omit STEP. Older fetchers also wrote `sketches.json`, the raw
+Part Studio sketch-information response. New fetches use the shared FeatureScript
+snapshot described below. Features and bodydetails remain raw REST responses.
 The reader accepts stored and deflated members, without
 extracting them to disk. Assemblies are not supported yet. A manifest with several Part Studio elements must
 name its root with `root_element`; conversion starts with that studio.
@@ -670,3 +670,16 @@ Dutchman opens the saved bundle that matches the tab in your link, or the first 
 bundle. Any other saved bundles get their own **Open** buttons. Saved files stay on your
 computer even when you stop an export. With saved API keys, the API fetch stays the
 default and the CAD Lifeboat button is a small secondary choice.
+
+Fetch now captures `partstudios/<eid>/featurescript.json` with one pinned
+FeatureScript evaluation, replacing the separate configuration, variables and
+sketch-information requests and part-creation rollback snapshots. It retains the
+raw typed REST result (snapshot schema 1): final entity IDs and geometry,
+`createdBy` IDs for each feature, variable values and sketch planes. The checked-in
+source is `crates/dutchman/src/onshape/snapshot.fs`. Only selections whose IDs
+are absent from the final state, or query forms that cannot be proven there,
+request rollback bodydetails. Older bundles retain their existing member layout.
+The Part Studio content takes five calls with one STEP poll; initial document
+resolution, title and tab discovery add three calls, and workspace consistency
+checks, consumed selections and extra STEP polls add calls. Offline support for
+the new member requires the corresponding cadmpeg reader update.

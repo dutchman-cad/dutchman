@@ -312,10 +312,7 @@ fn sketch_information(mid: &str) -> Value {
 fn partstudio_replies(mid: &str, marker: &str) -> VecDeque<Response> {
     let json_at =
         |text: &str| response(200, serde_json::from_str(&text.replace(MID, mid)).unwrap());
-    let mut variables: Value =
-        serde_json::from_str(include_str!("fixtures/onshape/variables.json")).unwrap();
-    variables[0]["variables"][0]["expression"] = json!(marker);
-    variables[0]["variables"][0]["value"] = json!(marker);
+    let _ = marker;
     VecDeque::from([
         response(
             200,
@@ -326,9 +323,8 @@ fn partstudio_replies(mid: &str, marker: &str) -> VecDeque<Response> {
             json!([{"id":PS,"elementType":"PARTSTUDIO","name":"Synthetic tab"}]),
         ),
         json_at(include_str!("fixtures/onshape/partstudio.json")),
+        snapshot_reply(&[]),
         json_at(include_str!("fixtures/onshape/bodydetails.json")),
-        json_at(include_str!("fixtures/onshape/configuration.json")),
-        response(200, variables),
         response(
             200,
             json!({"id":"export-job","requestState":"ACTIVE","documentId":DID,"requestElementId":PS}),
@@ -342,7 +338,6 @@ fn partstudio_replies(mid: &str, marker: &str) -> VecDeque<Response> {
             headers: BTreeMap::new(),
             body: include_bytes!("fixtures/onshape/export.step").to_vec(),
         },
-        response(200, sketch_information(mid)),
     ])
 }
 fn partstudio_mock(mid: &str, marker: &str) -> Mock {
@@ -410,7 +405,7 @@ fn version_partstudio_uses_version_paths_and_writes_complete_bundle_verbatim() {
     let dir = tempfile::tempdir().unwrap();
     let mut mock = partstudio_mock(MID, "1");
     let report = run(&mut mock, &dir, PS, 50).unwrap();
-    assert_eq!(report.calls, 11);
+    assert_eq!(report.calls, 9);
     for (_, path, _) in &mock.sent {
         // The API's document metadata, job polling and result download paths do not have a w/v/m parameter.
         if !path.ends_with(&format!("/documents/{DID}"))
@@ -432,7 +427,7 @@ fn version_partstudio_uses_version_paths_and_writes_complete_bundle_verbatim() {
         topology[0].2,
         "rollbackBarIndex=2&includeGeometricData=true"
     );
-    let post = mock.sent.iter().position(|(m, _, _)| m == "POST").unwrap();
+    let post = mock.sent.iter().position(|(_, p, _)| p.ends_with("/export/step")).unwrap();
     let params: Value = serde_json::from_slice(&mock.bodies[post]).unwrap();
     assert_eq!(params["storeInDocument"], false);
     assert_eq!(params["notifyUser"], false);
@@ -446,15 +441,13 @@ fn version_partstudio_uses_version_paths_and_writes_complete_bundle_verbatim() {
             "manifest.json".to_owned(),
             format!("partstudios/{PS}/bodydetails/2.json"),
             format!("partstudios/{PS}/bodydetails/index.json"),
-            format!("partstudios/{PS}/configuration.json"),
             format!("partstudios/{PS}/export.step"),
             format!("partstudios/{PS}/features.json"),
-            format!("partstudios/{PS}/sketches.json"),
-            format!("partstudios/{PS}/variables.json")
+            format!("partstudios/{PS}/featurescript.json")
         ]
     );
     let manifest = assert_sources(&mut zip, MID, "v");
-    assert_eq!(manifest["calls"], 11);
+    assert_eq!(manifest["calls"], 9);
     assert_eq!(
         manifest["elements"][0]["files"]["step"],
         format!("partstudios/{PS}/export.step")
@@ -485,7 +478,7 @@ fn version_partstudio_uses_version_paths_and_writes_complete_bundle_verbatim() {
     assert!(cached.sent.is_empty());
 }
 #[test]
-fn several_new_parts_fetch_the_states_around_each_part_making_feature() {
+fn several_new_parts_do_not_add_rollback_calls_without_missing_selections() {
     let dir = tempfile::tempdir().unwrap();
     let mut replies = partstudio_replies(MID, "1");
     let mut features: Value =
@@ -503,15 +496,6 @@ fn several_new_parts_fetch_the_states_around_each_part_making_feature() {
     second["featureId"] = json!("second-extrude");
     list.push(second);
     replies[2] = response(200, features);
-    for _ in 0..3 {
-        replies.insert(
-            3,
-            response(
-                200,
-                serde_json::from_str(include_str!("fixtures/onshape/bodydetails.json")).unwrap(),
-            ),
-        );
-    }
     let mut mock = Mock::default();
     mock.replies
         .push_back(response(200, json!({"microversion":MID})));
@@ -525,18 +509,14 @@ fn several_new_parts_fetch_the_states_around_each_part_making_feature() {
         .collect();
     assert_eq!(
         bars,
-        [1, 2, 3]
-            .map(|i| format!("rollbackBarIndex={i}&includeGeometricData=true"))
-            .into_iter()
-            .chain(["rollbackBarIndex=-1&includeGeometricData=true".to_owned()])
-            .collect::<Vec<_>>()
+        vec!["rollbackBarIndex=2&includeGeometricData=true".to_owned()]
     );
     assert_eq!(
         zip_value(
             &mut open_bundle(&dir),
             &format!("partstudios/{PS}/bodydetails/index.json")
         ),
-        json!([1, 2, 3, 4])
+        json!([2])
     );
 }
 
@@ -547,7 +527,7 @@ fn workspace_partstudio_no_change_is_consistent_and_mixes_only_supported_paths()
     mock.replies
         .push_back(response(200, json!({"microversion":MID})));
     let report = workspace_run(&mut mock, &dir, 50).unwrap();
-    assert_eq!(report.calls, 12);
+    assert_eq!(report.calls, 10);
     assert_sources(&mut open_bundle(&dir), MID, "m");
     for (_, path, _) in &mock.sent {
         if path.contains("/variables/")
@@ -2537,7 +2517,7 @@ fn progress_counts_each_call_and_estimates_after_the_feature_list() {
         Some(&mut counted),
     )
     .unwrap();
-    assert_eq!(report.calls, 11);
+    assert_eq!(report.calls, 9);
     let sent: Vec<u32> = counted.0.iter().map(|(sent, _)| *sent).collect();
     assert_eq!(sent, (1..=11).collect::<Vec<_>>());
     // Microversion, document, tabs and features come before the estimate.
@@ -2569,7 +2549,7 @@ fn the_title_comes_from_the_document_and_tab_names_without_extra_calls() {
     )
     .unwrap();
     // The same eleven calls as a fetch nobody names.
-    assert_eq!(report.calls, 11);
+    assert_eq!(report.calls, 9);
     assert_eq!(titles.0, ["Synthetic Part Studio - Synthetic tab"]);
     assert_eq!(
         report.title.as_deref(),
@@ -3200,4 +3180,49 @@ fn optional_assembly_step_refuses_mismatched_keys_without_calls() {
     assert_eq!(error.calls, 0);
     assert!(mock.sent.is_empty());
     assert!(error.message.contains("acme.onshape.com"));
+}
+
+fn snapshot_reply(ids: &[&str]) -> Response {
+    response(200, json!({"result":{"typeName":"Map","value":[
+        {"key":{"typeName":"String","value":"schemaVersion"},"value":{"typeName":"Number","value":1}},
+        {"key":{"typeName":"String","value":"entityIds"},"value":{"typeName":"Array","value":ids.iter().map(|id| json!({"typeName":"String","value":id})).collect::<Vec<_>>()}}
+    ]}}))
+}
+
+#[test]
+fn six_features_share_one_final_snapshot_and_consumed_ids_fetch_rollback() {
+    for consumed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mock = prepare(PS, "PARTSTUDIO");
+        let features: Vec<_> = (0..6).map(|i| json!({
+            "featureId":format!("feature-{i}"), "featureType":"fillet",
+            "parameters":[{"parameterId":"entities","queries":[{
+                "btType":"BTMIndividualQuery-138", "deterministicIds":[if consumed && i == 3 {"consumed"} else {"edgeA"}]
+            }]}]
+        })).collect();
+        mock.replies.push_back(response(200, json!({"sourceMicroversion":MID,"features":features})));
+        mock.replies.push_back(snapshot_reply(&["edgeA"]));
+        if consumed {
+            mock.replies.push_back(response(200, json!({"microversionId":MID,"bodies":[]})));
+        }
+        mock.replies.extend([
+            response(200, json!({"id":"export-job","requestState":"ACTIVE","documentId":DID,"requestElementId":PS})),
+            response(200, json!({"id":"export-job","requestState":"DONE","documentId":DID,"resultDocumentId":DID,"requestElementId":PS,"resultExternalDataIds":["step-file"]})),
+            Response { status:200, headers:BTreeMap::new(), body:include_bytes!("fixtures/onshape/export.step").to_vec() },
+        ]);
+        let report = run(&mut mock, &dir, PS, 50).unwrap();
+        assert!(mock.replies.is_empty());
+        // Resolution, document title and tab discovery are document overhead.
+        let studio_calls = report.calls - 3;
+        assert_eq!(studio_calls, if consumed {6} else {5});
+        let bars: Vec<_> = mock.sent.iter().filter(|(_, p, _)| p.ends_with("/bodydetails")).map(|(_, _, q)| q.as_str()).collect();
+        assert_eq!(bars, if consumed {vec!["rollbackBarIndex=3&includeGeometricData=true"]} else {vec![]});
+        let fs = mock.sent.iter().position(|(_, p, _)| p.ends_with("/featurescript")).unwrap();
+        assert_eq!(mock.sent[fs].0, "POST");
+        let body: Value = serde_json::from_slice(&mock.bodies[fs]).unwrap();
+        assert!(body["script"].as_str().unwrap().contains("qCreatedBy"));
+        assert!(!body["script"].as_str().unwrap().contains("__FEATURE_IDS__"));
+        let mut zip = open_bundle(&dir);
+        assert_eq!(zip_value(&mut zip, &format!("partstudios/{PS}/featurescript.json"))["result"]["typeName"], "Map");
+    }
 }
