@@ -3430,7 +3430,10 @@ fn revolve_axis_requires_source_resolution_even_with_a_straight_profile_edge() {
             if !resolved {
                 construction["kind"] = json!("unresolved");
                 construction["value"]["kind"] = json!("axis");
-                construction["value"].as_object_mut().unwrap().remove("axis");
+                construction["value"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("axis");
             }
         });
         let (document, report) = convert(
