@@ -9860,7 +9860,9 @@ fn a_nonplanar_attachment_keeps_reference_curves_and_independent_features() {
     assert!(report
         .losses()
         .iter()
-        .any(|loss| loss.code.as_deref() == Some("history/sketch-unresolved")));
+        .any(|loss| loss.code.as_deref() == Some("history/sketch-unresolved")
+            && loss.detail.contains("sketch left out")
+            && loss.detail.contains("plane")));
 }
 
 #[test]
