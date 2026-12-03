@@ -340,3 +340,9 @@ The GUI's Onshape STEP-save tests build temporary ZIP bundles in Rust
 (`crates/dutchman-gui/src/onshape.rs` and `src/app.rs`): a synthetic manifest and
 opaque synthetic STEP attachment bytes, with and without the attachment. No CAD
 file from another source is used or stored for these tests.
+
+The issue #858 regression in `src/assembly.rs` builds a neutral Fusion occurrence graph
+in code around the existing synthetic cube (`nested` helper). Its holder and two repeated
+children have generic translations and right-angle rotations; expected world transforms
+are calculated independently. No geometry, names or dimensions from the issue attachment
+are included. This tests assembly projection, not native Fusion decoding or STEP agreement.

@@ -9436,6 +9436,43 @@ mod tests {
     }
 
     #[test]
+    fn issue_858_nested_components_keep_rotations_and_translations() {
+        // Synthetic cube and neutral Fusion occurrence graph: no reporter geometry.
+        // A rotated holder makes flattening and reversed composition observable.
+        let mut holder = placed(0, "frame", root(), 40.0);
+        holder["transform"] = json!([
+            [0.0, -1.0, 0.0, 40.0],
+            [1.0, 0.0, 0.0, 20.0],
+            [0.0, 0.0, 1.0, 10.0]
+        ]);
+        let mut child = placed(1, "block", inside(0), 7.0);
+        child["transform"] = json!([
+            [1.0, 0.0, 0.0, 7.0],
+            [0.0, 0.0, -1.0, 3.0],
+            [0.0, 1.0, 0.0, 2.0]
+        ]);
+        let model = nested(false, Some(json!([
+            holder, child, placed(2, "block", inside(0), 13.0)
+        ])));
+        let assembly = local_assembly(&model).unwrap().unwrap();
+        assert_eq!(assembly.placements.len(), 1, "keep the holder at the root");
+        let outer = &assembly.placements[0];
+        let inner = assembly.parts[outer.part].assembly.as_ref().unwrap();
+        assert_eq!(inner.placements.len(), 2, "keep both children in the holder");
+        assert_eq!(inner.parts.len(), 1, "reuse the component definition");
+        assert_eq!(compose(&outer.transform, &inner.placements[0].transform), [
+            [0.0, 0.0, 1.0, 37.0],
+            [1.0, 0.0, 0.0, 27.0],
+            [0.0, 1.0, 0.0, 12.0],
+        ]);
+        assert_eq!(compose(&outer.transform, &inner.placements[1].transform), [
+            [0.0, -1.0, 0.0, 40.0],
+            [1.0, 0.0, 0.0, 33.0],
+            [0.0, 0.0, 1.0, 10.0],
+        ]);
+    }
+
+    #[test]
     fn components_inside_components_become_sub_assemblies() {
         let assembly = local_assembly(&nested(false, None)).unwrap().unwrap();
         assert_eq!(assembly.parts.len(), 1);
