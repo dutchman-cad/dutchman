@@ -18189,8 +18189,23 @@ fn face_extrude(up: bool, change: impl FnOnce(&mut Value)) -> Model {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn face_extrudes_start_on_their_own_proven_profile_face() {
+    // A historical profile needs proof against the earlier rebuilt body, even when its
+    // start face is the profile itself. Supply the synthetic cube's top face and boundary.
+    let mut edges = prism_edges(&SQUARE, 0.0, 10.0);
+    for edge in &mut edges {
+        if edge["start"][2] == 10.0 && edge["end"][2] == 10.0 {
+            edge["name"] = json!("top");
+        }
+    }
+    let cli = fake_cli_with_faces(
+        &[("unit cube", edges)],
+        &[vec![json!({"name": "top", "area": 100.0,
+            "plane_normal": [0.0, 0.0, 1.0], "point": [5.0, 5.0, 10.0]})]],
+        0,
+    );
     for (offset, target, mapped) in [
         (0.0, "0.52.0", true),
         (1.0, "0.52.0", false),
@@ -18203,11 +18218,27 @@ fn face_extrudes_start_on_their_own_proven_profile_face() {
                     "faces":["test:face:historical-face#target"],
                     "native":"synthetic start face"}}});
         });
+        if mapped {
+            let (without_replay, report) = convert(
+                &model,
+                &SolidCraftWriter::new()
+                    .verification(Verification::Off)
+                    .target_version(Some(target.parse().unwrap())),
+            );
+            assert_eq!(
+                without_replay["features"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|feature| feature["type"] == "extrude")
+                    .count(),
+                1
+            );
+            assert!(history_line(&report).contains("verification turned off"));
+        }
         let (document, report) = convert(
             &model,
-            &SolidCraftWriter::new()
-                .verification(Verification::Off)
-                .target_version(Some(target.parse().unwrap())),
+            &replaying(&cli).target_version(Some(target.parse().unwrap())),
         );
         let extrudes = document["features"]
             .as_array()
