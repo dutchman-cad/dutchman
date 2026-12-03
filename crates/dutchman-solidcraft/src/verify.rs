@@ -4405,7 +4405,10 @@ mod cli_tests {
     fn timed_out_installed_cli_without_cache_uses_the_support_window_floor() {
         let _turn = crate::testing::scripts();
         let dir = tempfile::tempdir().unwrap();
-        let cli = fake_cli(dir.path(), "exec sleep 30");
+        // A CLI that never answers `--version` (fake_cli's output redirect would end it at once).
+        let cli = dir.path().join("solidcraft-cli");
+        std::fs::write(&cli, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
         let verification = Verification::With(cli);
         assert!(cached_solidcraft_version(&verification).is_none());
         version_cache::TEST_WAITS.with(|waits| {
@@ -4421,7 +4424,11 @@ mod cli_tests {
         assert_ne!(detected, SolidCraftVersion::default());
         assert!(version_timed_out(&verification));
         // One probe and one retry, not a second round for the fallback check.
-        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[cfg(unix)]
