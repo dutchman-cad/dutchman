@@ -1449,3 +1449,14 @@ Fillets and equal-distance chamfers can match a straight source edge split acros
 rebuilt faces when the pieces cover that edge exactly once on one body. Gaps,
 overlaps, edges merged beyond the source endpoints, and ambiguous picks still
 retain the original geometry.
+
+When locating a history mismatch, Dutchman can measure several source checkpoints in one
+SolidCraft process. It keeps the same body comparisons and stops at the first unproven
+checkpoint. If measured timeline rollbacks are unavailable or incomplete, it uses individual
+prefix evaluations instead. This reduces process launches without changing conversion choices.
+
+On SolidCraft 0.53 and newer, verification first requests body measurements and timeline
+diagnostics through a measured document inspection. Incomplete answers use the full
+evaluation path within the remaining timeout. Empty or sketch-only designs keep full
+evaluation so that sketch failures remain visible. Older and unidentified releases retain
+the existing evaluation path.

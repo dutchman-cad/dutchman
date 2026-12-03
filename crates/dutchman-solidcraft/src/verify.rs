@@ -5,6 +5,7 @@
 
 use crate::SolidCraftEvaluator;
 
+pub(crate) mod checkpoints;
 mod evidence;
 mod regions;
 use dutchman_core::time::Instant;
@@ -589,6 +590,9 @@ pub fn solidcraft_minor(line: &str) -> Option<String> {
 pub struct SolidCraftVersion([u64; 3]);
 
 impl SolidCraftVersion {
+    /// First release whose CLI eval path can be avoided with a measured inspection.
+    pub const V0_53_0: Self = Self([0, 53, 0]);
+
     /// First release with Transform Face and with symmetric and independent two-sided extrusion
     /// tapers; also the release used to prove circular planar extrude face selections.
     pub const V0_52_0: Self = Self([0, 52, 0]);
@@ -2161,7 +2165,7 @@ fn evaluate(
     name: &str,
     design: &[u8],
 ) -> Result<Evaluation, String> {
-    let value = cli.evaluate(design, timeout, name)?;
+    let value = cli.measure(design, timeout, name)?;
     if let Some(why) = value.get("evaluation_failed").and_then(Value::as_str) {
         return Ok(Evaluation::Failed(why.to_owned()));
     }
@@ -2871,6 +2875,55 @@ fn wait(
             }
         }
     }
+}
+
+/// A measured inspection must provide complete geometry fields, or a named timeline
+/// refusal. Incomplete command answers fall back to the full evaluation transport.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn measured_evaluation(value: &Value) -> bool {
+    let Some(timeline) = value.get("timeline").and_then(Value::as_array) else {
+        return false;
+    };
+    if timeline.iter().any(|row| {
+        row.get("error")
+            .is_some_and(|error| !error.is_null() && !error.is_string())
+    }) || value.get("ok") == Some(&Value::Bool(false))
+        || value.get("success") == Some(&Value::Bool(false))
+        || value.get("error").is_some_and(|error| !error.is_null())
+        || value
+            .get("evaluation_failed")
+            .is_some_and(|error| !error.is_null())
+    {
+        return false;
+    }
+    let Ok(eval) = parse(value) else { return false };
+    if !eval.errors.is_empty() {
+        return true;
+    }
+    // A body-free inspection cannot establish that every sketch was evaluated.
+    // Keep the full evaluation path for sketch-only and empty designs.
+    if eval.bodies.is_empty() {
+        return false;
+    }
+    let Some(bodies) = value.get("bodies").and_then(Value::as_array) else {
+        return false;
+    };
+    bodies.iter().zip(&eval.bodies).all(|(raw, body)| {
+        raw.get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| !name.is_empty())
+            && raw.get("volume_mm3").is_some()
+            && body.volume.is_finite()
+            && body.volume >= 0.0
+            && body
+                .area
+                .is_some_and(|area| area.is_finite() && area >= 0.0)
+            && body.center.is_some()
+            && body.size.is_some()
+            && body
+                .bounds
+                .is_some_and(|(min, max)| min.iter().zip(max).all(|(low, high)| *low <= high))
+    })
 }
 
 /// A reusable answer must also pass the geometry reader's existing schema checks.

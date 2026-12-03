@@ -433,6 +433,11 @@ children have generic translations and right-angle rotations; expected world tra
 are calculated independently. No geometry, names or dimensions from the issue attachment
 are included. This tests assembly projection, not native Fusion decoding or STEP agreement.
 
+The checkpoint batching regression in `dutchman-solidcraft/src/checkpoint_tests.rs` reads
+`generated_unit_cube.f3d` above and overlays generic synthetic feature IDs and checkpoint
+measurements. It compares batched rollback answers with isolated prefix answers, including
+missing measurements and evaluator failures. No member-file geometry or names are used.
+
 `fusion_tool_mapping_contract.json` was hand-authored for issue #960 using generic
 flat end mills and a radius mill; it contains no copied library or design data.
 The paired metric/inch tools express identical dimensions and feeds. Their holders
