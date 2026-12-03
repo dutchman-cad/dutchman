@@ -344,6 +344,39 @@ pub fn load(path: &Path) -> State {
 mod tests {
     use super::*;
 
+    /// Hundreds of saves while another thread keeps reading the file, as the app and a virus
+    /// scanner do. Run on demand on real Windows: `cargo test -p dutchman --lib -- --ignored stress`.
+    #[test]
+    #[ignore = "stress test, run on demand"]
+    fn stress_saves_survive_a_busy_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sync.json");
+        write_to(&file, &State::default()).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader = {
+            let (file, stop) = (file.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    if let Ok(held) = std::fs::File::open(&file) {
+                        std::thread::sleep(std::time::Duration::from_millis(3));
+                        drop(held);
+                    }
+                }
+            })
+        };
+        for round in 0..200 {
+            update_at(&file, |state| state.paused = round % 2 == 0)
+                .unwrap_or_else(|error| panic!("save {round} failed: {error}"));
+            assert_eq!(
+                read_from(&file).paused,
+                round % 2 == 0,
+                "save {round} was lost"
+            );
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        reader.join().unwrap();
+    }
+
     #[test]
     fn a_state_file_held_open_by_a_reader_is_still_replaced() {
         let dir = tempfile::tempdir().unwrap();
