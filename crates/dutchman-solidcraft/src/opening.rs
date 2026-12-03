@@ -475,6 +475,7 @@ fn failure(why: impl std::fmt::Display) -> Error {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use crate::SolidCraftEvaluator;
     use serde_json::json;
     use std::time::Duration;
 
