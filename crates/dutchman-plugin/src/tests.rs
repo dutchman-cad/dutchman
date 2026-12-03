@@ -364,6 +364,8 @@ fn failures_keep_a_readable_part_name_without_its_folders() {
 fn folder_refusal_names_the_grant_and_its_purpose() {
     assert!(crate::notice::needs_part_folder("Frame.IAM"));
     assert!(crate::notice::needs_part_folder("rig.sldasm"));
+    assert!(crate::notice::needs_part_folder("gearbox.asm"));
+    assert!(!crate::notice::needs_part_folder("plate.par"));
     assert!(!crate::notice::needs_part_folder("bracket.ipt"));
     assert!(!crate::notice::needs_part_folder("arm.f3z"));
     let text = crate::notice::folder_access("rig.sldasm", "Input folder only");
@@ -789,7 +791,7 @@ fn parts_folder_is_shown_only_for_files_that_can_have_parts() {
         &manifest()["runtime"]["entries"][0]["input_schema"]["properties"][crate::PARTS_FOLDER];
     assert_eq!(
         folder["x-solidcraft-visible-when"],
-        serde_json::json!({"file": "extension", "in": ["iam", "sldasm", "f3d", "f3z"]})
+        serde_json::json!({"file": "extension", "in": ["iam", "sldasm", "asm", "f3d", "f3z"]})
     );
     // The other options apply to every format and carry no condition.
     for field in ["editable_history", "up_axis", "include_hidden_bodies"] {
