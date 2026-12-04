@@ -222,9 +222,61 @@ fn assign_free_names(jobs: &mut [Job], skip: &[usize]) {
         // A design Dutchman made from this same file, untouched since, is replaced as the
         // normal re-convert; anything else keeps its name and this one is numbered.
         job.replace = crate::mark::slot(&free, &input) == crate::mark::Slot::Ours;
-        job.requested = (free != planned).then_some(planned);
+        if free != planned {
+            job.requested = Some(planned);
+        }
         job.output = free;
     }
+}
+
+/// An existing output and the choice made before a desktop run.
+#[derive(Clone, Debug)]
+pub struct Collision {
+    pub output: PathBuf,
+    pub reason: &'static str,
+    pub replace: bool,
+}
+
+/// Scan the planned output names before assigning numbered names.
+pub fn collisions(inputs: &[PathBuf], out_dir: &Path, options: &ConvertOptions) -> Vec<Collision> {
+    let Plan { mut jobs, .. } = plan(inputs, out_dir);
+    prepare_options(&mut jobs, options);
+    jobs.into_iter()
+        .filter(|job| job.output.exists())
+        .map(|job| {
+            let mark = crate::mark::read(&job.output);
+            let same = mark.as_ref().is_some_and(|m| {
+                m.untouched && m.source_path_sha256 == crate::mark::path_digest(&job.input)
+            });
+            let reason = match mark {
+                Some(m) if !m.untouched => "edited since Dutchman made it",
+                Some(_) if same => "made by Dutchman from this file",
+                Some(_) => "made by Dutchman from another file",
+                None => "not made by Dutchman",
+            };
+            Collision {
+                output: job.output,
+                reason,
+                replace: same || options.replace,
+            }
+        })
+        .collect()
+}
+
+/// Prepare desktop jobs with the per-file choices made before conversion.
+pub fn prepare_choices(jobs: &mut [Job], options: &ConvertOptions, choices: &[Collision]) {
+    prepare_options(jobs, options);
+    for job in jobs.iter_mut() {
+        if let Some(choice) = choices.iter().find(|c| c.output == job.output) {
+            job.replace = choice.replace;
+            if !choice.replace {
+                let original = job.output.clone();
+                job.output = dutchman_core::safe_output::free_slot(&original);
+                job.requested = Some(original);
+            }
+        }
+    }
+    assign_free_names(jobs, &[]);
 }
 
 /// The names of the designs already in `out_dir` that a run of `inputs` with `options` would
@@ -424,7 +476,7 @@ fn convert_all_prepared(
     let converted = results.len() + problems.len() - failed;
     let mut all: Vec<Value> = problems;
     all.extend(results);
-    Ok(json!({
+    let mut report = json!({
         "schema": SCHEMA,
         "plan": project_plan,
         "ok": failed == 0,
@@ -435,7 +487,9 @@ fn convert_all_prepared(
         "skipped_revisions": skipped_revisions,
         "resumed": resumed,
         "results": all,
-    }))
+    });
+    crate::identity::add(&mut report);
+    Ok(report)
 }
 
 /// How many files to convert at once: `jobs`, else the machine's cores, at most 8.
@@ -561,7 +615,7 @@ pub const LOG_NAME: &str = "dutchman.log";
 /// The whole text report of a `dutchman.convert-all/1` report, every note in full: each
 /// file's line, how complete it is and its losses by component, then the counts.
 pub fn full_log(report: &Value) -> String {
-    let mut out = String::new();
+    let mut out = format!("{}\n", crate::identity::header(report));
     if let Some(plan) = report.get("plan").and_then(Value::as_str) {
         out.push_str(plan);
         out.push('\n');
@@ -743,6 +797,24 @@ fn plan_with_limit(
     max_files: usize,
     roots_only: bool,
 ) -> Plan {
+    plan_with_zip_detection(
+        inputs,
+        out_dir,
+        include,
+        max_files,
+        roots_only,
+        dutchman_core::module::zip_is_board,
+    )
+}
+
+fn plan_with_zip_detection(
+    inputs: &[PathBuf],
+    out_dir: &Path,
+    include: fn(&Path) -> bool,
+    max_files: usize,
+    roots_only: bool,
+    zip_is_board: impl Fn(&Path) -> bool,
+) -> Plan {
     let mut jobs = Vec::new();
     let mut problems = Vec::new();
     let mut skipped = BTreeMap::new();
@@ -780,7 +852,7 @@ fn plan_with_limit(
             continue;
         }
         let mut found = Vec::new();
-        let project_files = if extension_of(input) == "zip" {
+        let project_files = if extension_of(input) == "zip" && !zip_is_board(input) {
             match unpack_project(input) {
                 Ok(dir) => Some(std::sync::Arc::new(dir)),
                 Err(message) => {
@@ -2523,6 +2595,55 @@ mod tests {
             converted_names(&planned),
             ["Asm v1.f3d", "Big v1.f3z", "Lone v1.f3d", "Plate v1.f3d"]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn zip_detection_routes_only_claimed_boards_to_the_module() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("fab.zip");
+        project_zip(&archive, &[("part.f3d", b"synthetic project member")]);
+        let program = dir.path().join("electronics");
+        let missing = dir.path().join("missing");
+        for (reply, installed, board) in [
+            (
+                r#"echo '{"detection":"yes","format":"gerber_x2"}'"#,
+                true,
+                true,
+            ),
+            (r#"echo '{"detection":"no"}'"#, true, false),
+            ("exit 1", true, false),
+            ("echo unsupported", true, false),
+            ("", false, false),
+        ] {
+            std::fs::write(&program, format!("#!/bin/sh\n{reply}\n")).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let planned = plan_with_zip_detection(
+                std::slice::from_ref(&archive),
+                &dir.path().join("out"),
+                |_| true,
+                MAX_FILES,
+                false,
+                |path| {
+                    dutchman_core::module::zip_is_board_with(
+                        if installed { &program } else { &missing },
+                        path,
+                        &Default::default(),
+                    )
+                },
+            );
+            assert!(planned.problems.is_empty(), "{:?}", planned.problems);
+            assert_eq!(planned.jobs.len(), 1, "{reply}");
+            let job = planned.jobs.first().unwrap();
+            if board {
+                assert_eq!(job.input, archive);
+                assert!(job.project_files.is_none());
+            } else {
+                assert_eq!(job.input.file_name().unwrap(), "part.f3d");
+                assert!(job.project_files.is_some());
+            }
+        }
     }
 
     #[test]

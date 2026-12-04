@@ -96,6 +96,7 @@ impl Edge {
 /// The boundary of one selected face.
 #[derive(Clone, Debug)]
 struct Boundary {
+    source_id: Option<String>,
     edges: Vec<Edge>,
     /// The area of the face: its loops with holes taken away.
     area: f64,
@@ -1276,7 +1277,11 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
         if total > EDGES {
             return Err("its faces have more boundary edges than the face limit".to_owned());
         }
-        faces.push(Boundary { edges, area: 0.0 });
+        faces.push(Boundary {
+            source_id: id.as_str().map(str::to_owned),
+            edges,
+            area: 0.0,
+        });
     }
     Ok(faces)
 }
@@ -1567,7 +1572,30 @@ fn inside(polygon: &[[f64; 2]], p: [f64; 2]) -> bool {
 
 /// Finds each mapped face among the faces SolidCraft rebuilt before the extrude, and says
 /// whether the sketch has to be mirrored to run along their outward normal.
-pub(crate) fn prove(proof: &Proof, replay: &Replay) -> Result<bool, String> {
+#[cfg(test)]
+fn prove(proof: &Proof, replay: &Replay) -> Result<bool, String> {
+    prove_selected(proof, replay, &mut Vec::new())
+}
+
+/// Attach unresolved source picks to the report without changing the refusal text.
+pub(crate) fn prove_for_outcome(
+    proof: &Proof,
+    replay: &Replay,
+    outcome: Option<&mut dutchman_core::FeatureOutcome>,
+) -> Result<bool, String> {
+    let mut selected = Vec::new();
+    let result = prove_selected(proof, replay, &mut selected);
+    if let Some(outcome) = outcome {
+        outcome.selected_face_ids = selected;
+    }
+    result
+}
+
+fn prove_selected(
+    proof: &Proof,
+    replay: &Replay,
+    selected: &mut Vec<String>,
+) -> Result<bool, String> {
     if replay.faces.len() != replay.bodies.len() {
         return Err("SolidCraft's replay of the history before it has no faces".to_owned());
     }
@@ -1670,7 +1698,10 @@ pub(crate) fn prove(proof: &Proof, replay: &Replay) -> Result<bool, String> {
         }
         match found.as_slice() {
             [side] => sides.push(*side),
-            [] => return Err(not_found(face, nearest)),
+            [] => {
+                selected.extend(face.source_id.clone());
+                return Err(not_found(face, nearest));
+            }
             _ => {
                 return Err(
                     "its face matches several faces SolidCraft rebuilds before it".to_owned(),
@@ -1910,7 +1941,11 @@ mod tests {
     const FRAME: (V3, V3, V3) = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
 
     fn face(edges: Vec<Edge>) -> f64 {
-        let boundary = Boundary { edges, area: 0.0 };
+        let boundary = Boundary {
+            source_id: None,
+            edges,
+            area: 0.0,
+        };
         area(&boundary, FRAME.0, FRAME.1, FRAME.2).unwrap()
     }
 
@@ -1941,10 +1976,12 @@ mod tests {
         );
         let (_, normal) = plane(
             &[Boundary {
+                source_id: None,
                 edges: vec![x.clone()],
                 area: 0.0,
             }],
             &samples(&Boundary {
+                source_id: None,
                 edges: vec![x],
                 area: 0.0,
             }),
@@ -1958,6 +1995,7 @@ mod tests {
             [1.0, 0.0, 0.0],
         );
         let boundary = Boundary {
+            source_id: None,
             edges: vec![y],
             area: 0.0,
         };
@@ -1975,7 +2013,11 @@ mod tests {
                 end: corners[(k + 1) % 4],
             })
             .collect();
-        let boundary = Boundary { edges, area: 0.0 };
+        let boundary = Boundary {
+            source_id: None,
+            edges,
+            area: 0.0,
+        };
         assert!(plane(std::slice::from_ref(&boundary), &samples(&boundary)).is_ok());
     }
 
@@ -1994,7 +2036,11 @@ mod tests {
                 end: corners[(k + 1) % 4],
             })
             .collect();
-        let boundary = Boundary { edges, area: 0.0 };
+        let boundary = Boundary {
+            source_id: None,
+            edges,
+            area: 0.0,
+        };
         let reason = plane(std::slice::from_ref(&boundary), &samples(&boundary)).unwrap_err();
         assert!(
             reason.starts_with("its face boundary is not planar: its edges lie up to 0.0"),
@@ -2019,7 +2065,11 @@ mod tests {
                 [1.0, 0.0, 0.0],
             ),
         ];
-        let boundary = Boundary { edges, area: 0.0 };
+        let boundary = Boundary {
+            source_id: None,
+            edges,
+            area: 0.0,
+        };
         let reason = plane(std::slice::from_ref(&boundary), &samples(&boundary)).unwrap_err();
         assert!(
             reason.contains("not planar") && reason.contains("cylinder"),
@@ -2032,6 +2082,7 @@ mod tests {
         // Concentric synthetic trims. The old corner-triangle candidate is
         // barely inside the outer rim; the scan intervals reach the ring's middle.
         let face = Boundary {
+            source_id: None,
             edges: vec![circle(10.0), circle(4.0)],
             area: 0.0,
         };
@@ -2149,6 +2200,21 @@ mod tests {
         let negative = cylinder_end(&feature, &value, &mut ctx, [-1.0, 0.0, 0.0]).unwrap();
         assert!(positive[0] > 0.0 && negative[0] < 0.0);
         assert!(ctx.terminal_faces[0].cylindrical_terminal);
+        // A generator parallel to the cylinder either never meets it or lies on it:
+        // neither case supplies a unique terminal depth. Keep the named loss.
+        for direction in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
+            let count = ctx.terminal_faces.len();
+            let reason = cylinder_end(&feature, &value, &mut ctx, direction).unwrap_err();
+            assert!(reason.starts_with("an extrude along its terminal cylinder axis"));
+            assert_eq!(ctx.terminal_faces.len(), count);
+            let mut report = dutchman_core::Report::default();
+            super::super::refusal::report(&feature, &reason, &mut report);
+            assert_eq!(
+                report.losses()[0].code.as_deref(),
+                Some("history/terminal-cylinder-axis")
+            );
+        }
+
         let reason =
             super::super::faces::pick(&ctx, &feature, Some(&selection), [1.0, 0.0, 0.0], true)
                 .unwrap_err();
@@ -2178,6 +2244,7 @@ mod tests {
             x: [1.0, 0.0, 0.0],
             y: [0.0, 1.0, 0.0],
             faces: vec![Boundary {
+                source_id: None,
                 edges: edges.clone(),
                 area,
             }],
@@ -2338,6 +2405,49 @@ mod tests {
         }
     }
 
+    #[test]
+    fn missing_face_pick_records_source_ids_on_the_row() {
+        let mut boundary = quarter_disc();
+        boundary.source_id = Some("face-a".to_owned());
+        let mut other = boundary.clone();
+        other.source_id = Some("face-b".to_owned());
+        let proof = Proof {
+            sketch: 0,
+            name: String::new(),
+            origin: [0.0; 3],
+            x: [1.0, 0.0, 0.0],
+            y: [0.0, 1.0, 0.0],
+            faces: vec![boundary, other],
+            entry: None,
+            cylindrical_terminal: false,
+            transform_refusal: None,
+        };
+        let mut row = dutchman_core::FeatureOutcome {
+            source_id: Some("feature-a".to_owned()),
+            selected_face_ids: Vec::new(),
+            output: Default::default(),
+            name: None,
+            kind: "extrude".to_owned(),
+            status: dutchman_core::FeatureStatus::Blocked,
+            reason: None,
+            ordinal: None,
+            variant: None,
+            profile_unverified: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
+        };
+        let replay = Replay {
+            bodies: Vec::new(),
+            faces: Vec::new(),
+        };
+        let reason = prove_for_outcome(&proof, &replay, Some(&mut row)).unwrap_err();
+        assert!(reason.contains("is not among the faces SolidCraft rebuilds before it"));
+        // Only the face that was not found is named, not every face of the pick.
+        assert_eq!(row.selected_face_ids, ["face-a"]);
+        assert_eq!(row.source_id.as_deref(), Some("feature-a"));
+    }
+
     /// A unit quarter disc: an arc from (1, 0) to (0, 1) about the origin, closed by two lines.
     fn quarter_disc() -> Boundary {
         let half = std::f64::consts::FRAC_1_SQRT_2;
@@ -2352,6 +2462,7 @@ mod tests {
             .unwrap()
         };
         Boundary {
+            source_id: None,
             edges: vec![
                 arc,
                 line((0.0, 1.0), (0.0, 0.0)),
@@ -2410,6 +2521,7 @@ mod tests {
             .unwrap()
         };
         let boundary = Boundary {
+            source_id: None,
             edges: vec![
                 line((0.0, 0.0), (10.0, 0.0)),
                 line((10.0, 0.0), (10.0, 10.0)),
@@ -2449,7 +2561,16 @@ mod tests {
             line(quarter),
         ];
         let edges: Vec<Edge> = rows.iter().map(|r| edge(r).unwrap()).collect();
-        let p = point_in(&Boundary { edges, area: 1.0 }, false, false).unwrap();
+        let p = point_in(
+            &Boundary {
+                source_id: None,
+                edges,
+                area: 1.0,
+            },
+            false,
+            false,
+        )
+        .unwrap();
         let half = quarter / 2.0;
         assert!((p[0] - 5.0 * half.cos()).abs() < 1e-6, "{p:?}");
         assert!((p[1] - 5.0 * half.sin()).abs() < 1e-6, "{p:?}");
@@ -2480,7 +2601,16 @@ mod tests {
             radius: 0.35,
             axis: [0.0, 0.0, 1.0],
         }));
-        let p = point_in(&Boundary { edges, area: 0.0 }, true, false).unwrap();
+        let p = point_in(
+            &Boundary {
+                source_id: None,
+                edges,
+                area: 0.0,
+            },
+            true,
+            false,
+        )
+        .unwrap();
         assert_eq!(p[2], 0.0);
         assert!(
             p[0] > 0.001 && p[0] < 119.999 && p[1] > 0.001 && p[1] < 79.999,
@@ -2508,7 +2638,16 @@ mod tests {
                 .unwrap()
             })
             .collect();
-        let p = point_in(&Boundary { edges, area: 100.0 }, false, false).unwrap();
+        let p = point_in(
+            &Boundary {
+                source_id: None,
+                edges,
+                area: 100.0,
+            },
+            false,
+            false,
+        )
+        .unwrap();
         assert!(
             p[0] > 1.0 && p[0] < 9.0 && p[1] > 1.0 && p[1] < 9.0,
             "{p:?}"

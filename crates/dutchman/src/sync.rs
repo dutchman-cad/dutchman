@@ -861,13 +861,9 @@ fn watch_folder(
                 state.handled = None;
                 state.held = false;
             }
-            let age = SystemTime::now()
-                .duration_since(current.modified)
-                .unwrap_or_default();
-            if current.modified > SystemTime::now()
-                || observation.1.elapsed() < settle
-                || age < settle
-            {
+            // Settle by elapsed observation time. A network or cloud file can carry a
+            // future timestamp from another clock; waiting for that date can stall forever.
+            if observation.1.elapsed() < settle {
                 continue;
             }
             let started = Instant::now();
@@ -1011,13 +1007,7 @@ impl Sink for Forward<'_> {
         self.0.requested(design)
     }
     fn event(&mut self, record: &Path, _started: Instant, outcome: &Outcome) -> Result<(), String> {
-        let design = match load(record) {
-            Ok(design) => design.output,
-            Err(_) => {
-                eprintln!("Dutchman Sync: {}", outcome.message);
-                return Ok(());
-            }
-        };
+        let design = load(record).map_or_else(|_| record.to_path_buf(), |design| design.output);
         self.0.event(Observed {
             design,
             status: match outcome.event {
@@ -1144,12 +1134,15 @@ mod windows_acceptance_tests {
     }
 
     #[test]
-    fn malformed_records_are_not_designs() {
+    fn malformed_records_reach_the_observer() {
         let dir = tempfile::tempdir().unwrap();
         let record = dir.path().join("x.link.json");
         struct Rows(usize);
         impl Observer for Rows {
-            fn event(&mut self, _: Observed) {
+            fn event(&mut self, event: Observed) {
+                assert_eq!(event.status, Status::Failed);
+                assert!(event.design.ends_with("x.link.json"));
+                assert_eq!(event.message, "Cannot read record");
                 self.0 += 1;
             }
         }
@@ -1170,7 +1163,80 @@ mod windows_acceptance_tests {
                 )
                 .unwrap();
         }
-        assert_eq!(rows.0, 0);
+        assert_eq!(rows.0, 4);
+    }
+
+    #[test]
+    fn future_source_timestamps_settle_by_observation_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("future.sldprt");
+        std::fs::write(&source, b"synthetic").unwrap();
+        let future = SystemTime::now() + Duration::from_secs(86400);
+        std::fs::File::options()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(future))
+            .unwrap();
+        let record = dir.path().join("future.link.json");
+        std::fs::write(
+            &record,
+            serde_json::json!({
+                "schema": link::SCHEMA,
+                "source": {"path": source},
+                "output": {"file": "future.sc"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let stop = AtomicBool::new(false);
+        struct Rows<'a> {
+            stop: &'a AtomicBool,
+            started: Instant,
+            events: usize,
+        }
+        impl Sink for Rows<'_> {
+            fn auto_update(&self) -> bool {
+                false
+            }
+            fn event(&mut self, _: &Path, _: Instant, outcome: &Outcome) -> Result<(), String> {
+                assert_eq!(outcome.event.names().0, "changed");
+                assert!(self.started.elapsed() >= Duration::from_millis(30));
+                self.events += 1;
+                self.stop.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+            fn scanned(&mut self) {
+                // Bound a regression without leaving a watch thread behind. A passing run
+                // stops at its first event; the bound only has to outlast a busy machine.
+                if self.started.elapsed() > Duration::from_secs(30) {
+                    self.stop.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+        let mut rows = Rows {
+            stop: &stop,
+            started: Instant::now(),
+            events: 0,
+        };
+        let context = Context {
+            program: None,
+            limits: worker::Limits::default(),
+            no_verify: true,
+            solidcraft: None,
+        };
+        watch_folder(
+            &Timing {
+                settle: Duration::from_millis(30),
+                interval: Duration::from_millis(5),
+            },
+            dir.path(),
+            &context,
+            &stop,
+            &mut rows,
+        )
+        .unwrap();
+        assert_eq!(rows.events, 1);
     }
 
     #[test]

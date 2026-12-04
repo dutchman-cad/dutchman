@@ -423,6 +423,7 @@ fn quiet_when_stdout_closes() {
         if is_closed_stdout(message) {
             share_scratch::exit(READER_CLOSED);
         }
+        eprintln!("{}", dutchman::identity::header(&serde_json::Value::Null));
         report(info);
     }));
 }
@@ -1028,7 +1029,10 @@ fn run_cli() -> ExitCode {
                 Ok(anon) => anon,
                 Err(code) => return code,
             };
-            if input.is_dir() || batch::extension_of(&input) == "zip" {
+            if input.is_dir()
+                || (batch::extension_of(&input) == "zip"
+                    && !dutchman_core::module::zip_is_board(&input))
+            {
                 let out_dir = explicit.unwrap_or_else(|| batch::default_output(&default_input));
                 let settings = match batch::Settings::isolated() {
                     Ok(settings) => settings,
