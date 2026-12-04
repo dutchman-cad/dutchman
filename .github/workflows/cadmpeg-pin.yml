@@ -1,0 +1,20 @@
+name: cadmpeg pin
+
+# Warns when the pinned cadmpeg fork carries commits that are not on their way upstream (scripts/check-cadmpeg-upstream.py).
+# A warning for now; add --strict once the current stack's commits carry their Upstream lines.
+on:
+  pull_request:
+    paths: [Cargo.toml, scripts/check-cadmpeg-upstream.py, .github/workflows/cadmpeg-pin.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  upstream:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/check-cadmpeg-upstream.py
+        env:
+          GH_TOKEN: ${{ github.token }}

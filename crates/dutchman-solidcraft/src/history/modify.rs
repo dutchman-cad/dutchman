@@ -718,6 +718,65 @@ fn consumed_target(
     super::base::import_consumed(source, target, ctx)
 }
 
+/// Partition historical input faces by an earlier datum plane without removing material.
+/// A single named body scopes the picks; final-body selections cannot stand in for input faces.
+pub(super) fn split_face(
+    source: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+) -> Result<Value, String> {
+    if !crate::VersionGate::SplitFaceHistory.supported(ctx.target_version) {
+        return Err("splitting input faces needs SolidCraft 0.52 or newer; not supported yet on this target".to_owned());
+    }
+    if definition.pointer("/method/kind").and_then(Value::as_str) != Some("surface_intersection")
+        || definition
+            .pointer("/method/extend")
+            .and_then(Value::as_bool)
+            != Some(true)
+    {
+        return Err("splitting input faces requires a resolved surface intersection with an extended tool; other projection methods are not supported yet".to_owned());
+    }
+    let selection = definition.get("targets").unwrap_or(&Value::Null);
+    let points = match selection.get("kind").and_then(Value::as_str) {
+        Some("historical") => super::face_profile::interior_points(
+            source,
+            selection.get("value").unwrap_or(&Value::Null),
+            ctx,
+        )?,
+        Some("historical_partial") => {
+            return Err("some split input faces are not resolved yet".to_owned())
+        }
+        found => return Err(super::unsupported_selection("split input face", found)),
+    };
+    let names: std::collections::BTreeSet<_> =
+        ctx.named_bodies.iter().map(|(_, name)| name).collect();
+    let body = match names.into_iter().collect::<Vec<_>>().as_slice() {
+        [name] if !ctx.unnamed_bodies => (*name).clone(),
+        _ => return Err("its split faces are not on a unique earlier named body".to_owned()),
+    };
+    let tool = definition.get("tool").unwrap_or(&Value::Null);
+    if tool.get("kind").and_then(Value::as_str) != Some("plane") {
+        return Err(
+            "splitting input faces by tools other than one datum plane is not supported yet"
+                .to_owned(),
+        );
+    }
+    let datum = tool
+        .pointer("/value/plane")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.planes.get(id))
+        .ok_or("its face splitting plane is not an earlier resolved datum plane")?;
+    let frame = super::datum::value(datum);
+    let origin = v3(frame.get("origin")).ok_or("its face splitting plane is not placed")?;
+    let normal = v3(frame.get("normal")).ok_or("its face splitting plane is not placed")?;
+    let plane = plane(origin, normal)?;
+    let id = ctx.id();
+    Ok(
+        json!({"id": id, "name": name(source).map(str::to_owned).unwrap_or_else(|| format!("SplitFace{id}")),
+        "type": "split_face", "suppressed": false, "body": body, "faces": points, "plane": plane}),
+    )
+}
+
 /// Splits one body by a plane or coplanar input faces. SolidCraft keeps the body's name for the piece
 /// on the side the plane's normal points to and names the piece on the other side; the
 /// source's two result bodies are matched to them by the side their vertices lie on. When they

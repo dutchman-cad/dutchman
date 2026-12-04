@@ -123,6 +123,11 @@ texts! {
 
     OnshapeAssemblyStep => "onshape.assembly_step",
     OnshapeAssemblyStepHelp => "onshape.assembly_step_help",
+    OnshapeNoKeyHeading => "onshape.no_key_heading",
+    OnshapeNoKeyWhy => "onshape.no_key_why",
+    OnshapeNoKeyButton => "onshape.no_key_button",
+    OnshapeApiHeading => "onshape.api_heading",
+    OnshapeApiEstimate => "onshape.api_estimate" [calls],
 
     OnshapeSaveStep => "onshape.save_step",
     OnshapeNoStep => "onshape.no_step",

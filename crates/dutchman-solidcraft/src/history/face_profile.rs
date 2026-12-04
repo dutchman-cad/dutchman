@@ -2149,6 +2149,21 @@ mod tests {
         let negative = cylinder_end(&feature, &value, &mut ctx, [-1.0, 0.0, 0.0]).unwrap();
         assert!(positive[0] > 0.0 && negative[0] < 0.0);
         assert!(ctx.terminal_faces[0].cylindrical_terminal);
+        // A generator parallel to the cylinder either never meets it or lies on it:
+        // neither case supplies a unique terminal depth. Keep the named loss.
+        for direction in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
+            let count = ctx.terminal_faces.len();
+            let reason = cylinder_end(&feature, &value, &mut ctx, direction).unwrap_err();
+            assert!(reason.starts_with("an extrude along its terminal cylinder axis"));
+            assert_eq!(ctx.terminal_faces.len(), count);
+            let mut report = dutchman_core::Report::default();
+            super::super::refusal::report(&feature, &reason, &mut report);
+            assert_eq!(
+                report.losses()[0].code.as_deref(),
+                Some("history/terminal-cylinder-axis")
+            );
+        }
+
         let reason =
             super::super::faces::pick(&ctx, &feature, Some(&selection), [1.0, 0.0, 0.0], true)
                 .unwrap_err();
