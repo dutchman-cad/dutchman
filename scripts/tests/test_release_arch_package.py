@@ -22,6 +22,26 @@ def copied():
     return {Path(word).name for word in line.split() if word.startswith("packaging/arch/")}
 
 
+class FinalReleaseBuild(unittest.TestCase):
+    """A release ships its own tag's build, and its programs must print exactly X.Y.Z."""
+
+    def test_release_uses_its_own_tags_build(self):
+        find = RELEASE.read_text().split("      - id: find\n", 1)[1].split("\n  plugin:\n", 1)[0]
+        real = find.split('if [[ "$DRY" != true ]]; then', 1)[1].split("\n          fi\n", 1)[0]
+        self.assertIn('find-release-run.sh "$SHA" "$VERSION" "$TAG"', real)
+        self.assertNotIn("-rc.", real.replace("X.Y.Z-rc.N", ""))
+
+    def test_find_matches_only_the_exact_release_tag(self):
+        script = (ROOT / "scripts/find-release-run.sh").read_text()
+        self.assertIn('if [[ $prefix == "v$version" ]]; then', script)
+        self.assertIn('select(.head_branch == \\"$prefix\\")', script)
+
+    def test_version_check_is_exact(self):
+        text = RELEASE.read_text()
+        self.assertIn('"$reported" != "dutchman $VERSION"', text)
+        self.assertNotIn('grep -qF -- "$VERSION" <<<"$reported"', text)
+
+
 class ArchPackage(unittest.TestCase):
     def test_every_local_source_is_copied(self):
         sources = local_sources()
