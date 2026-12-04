@@ -1,4 +1,9 @@
 {
+  "onshape.no_key_heading": "Export without an API key (recommended)",
+  "onshape.no_key_why": "CAD Lifeboat exports the design from Onshape for you, so no Onshape API calls are used.",
+  "onshape.no_key_button": "Open with CAD Lifeboat (no API key)",
+  "onshape.api_heading": "Or use your own API keys",
+  "onshape.api_estimate": "This download uses about {calls} of your Onshape API calls.",
   "diagnose.title": "Diagnose this file",
   "diagnose.works_locally": "Works locally. Keep the original and local-key.json private.",
   "diagnose.resumes_from_checkpoint": "A stopped run resumes from its checkpoint when you choose Diagnose this file again.",

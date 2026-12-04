@@ -694,7 +694,10 @@ circular boundaries or mixed line and circular boundaries. Dutchman evaluates th
 trim to choose an interior SolidCraft face pick and retains the source checkpoint
 comparison during replay.
 Analytic cylindrical, conical, spherical and toroidal terminating faces can also
-use a resolved interior trim pick on SolidCraft 0.52 or newer. Curved starting
+use a resolved interior trim pick on SolidCraft 0.52 or newer. Exact circular
+bands on cones, spheres and tori are covered by synthetic carrier and trim checks.
+The selected curved face must belong to exactly one earlier named body; shared
+placed faces need an unambiguous body selection before they can be mapped. Curved starting
 faces, unresolved trims, planar faces with holes and other surface kinds retain
 a named unsupported reason. SolidCraft 0.52 starts at a level on a curved starting
 face rather than following its surface. Straight polygon selections retain their

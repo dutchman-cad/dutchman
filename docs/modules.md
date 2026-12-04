@@ -136,7 +136,7 @@ is the only one checked.
 ## The placed-parts package
 
 A module that reads a file Dutchman does not (a circuit board, for example) hands Dutchman its result as a
-**placed-parts package**: a folder of STEP files and a manifest, `manifest.json`, in that folder. Dutchman reads each STEP file the way it reads any
+**placed-parts package**: a folder of model files and a manifest, `manifest.json`, in that folder. Dutchman reads each STEP file the way it reads any
 STEP file, places the parts, and writes the design. Dutchman learns nothing about what the parts are.
 
 The manifest is JSON with `"schema": "dutchman.parts/1"`. Fields Dutchman does not know are ignored.
@@ -145,7 +145,7 @@ The manifest is JSON with `"schema": "dutchman.parts/1"`. Fields Dutchman does n
 |---|---|
 | `name` | The design's display name. |
 | `units` | `mm` (default), `cm`, `m` or `in`: the unit of translations in `transform` and of every overlay coordinate. The STEP files carry their own units. |
-| `models` | Each geometry file once: `{"id", "file", "name"?}`. `file` is a STEP file named relative to the package folder, with `/` separators. |
+| `models` | Each geometry file once: `{"id", "file", "name"?, "format"?}`. `format` defaults to `step`; `sldprt` and `sat` are also supported. `file` is a model file named relative to the package folder, with `/` separators. |
 | `parts` | Placed instances: `{"name", "model", "transform", "notes"}`. `model` is a model `id`. `transform` is 3 rows of 4 numbers, the rotation in the first three columns and the translation in the last: `x' = R x + t`. It defaults to the identity. |
 | `overlays` | Flat graphics on a part, see below. |
 | `notes` | `{"severity": "Info" or "Degraded" or "Dropped", "message"}`: anything the module read but left out. They go into the conversion report as they are. |
@@ -205,7 +205,7 @@ geometry and hands over finished areas.
   The prisms of one overlay are one part with one look, and each keeps its own volume. SolidCraft names the first
   `Body (<overlay>)` and the others `Body (2)`, `Body (3)` and so on.
 - The module sets the stacking through `z`. Dutchman moves nothing.
-- Dutchman caps the faces of all thick overlays in a package at 250,000 (each extruded area costs 2 plus its edge count,
+- Dutchman caps the faces of all thick overlays in a package at 250,000 (each extruded area costs 2 plus the number of straight or circular edges,
   holes included). An overlay that would pass the cap is drawn as a sheet, with a `Degraded` note naming it.
 - `metallic` and `roughness` are optional on every overlay and every part, each a number from 0 to 1. When given, they
   are written into the body's appearance beside the color (SolidCraft's PBR look: `metallic`, `roughness` clamped to
@@ -227,6 +227,16 @@ geometry and hands over finished areas.
 
 Loops of one area may touch at a single point (a hole touching the outer loop, or two holes touching). Points closer
 than 1e-6 mm are one point.
+
+Overlay areas can optionally include `outer_arcs` and `holes_arcs` (Electronics 0.1.4).
+Each arc is `{ "from": 0, "to": 2, "center": [1, 1], "radius": 1, "ccw": true }`:
+zero-based indices refer to the original ring before duplicate-point cleanup and follow it
+forward, wrapping; equal indices describe a full circle.
+`holes_arcs` contains one list per hole. Runs replace at least two edges and cannot overlap.
+Centers and radii use the ring's units and Y direction. Endpoints must lie on the circle
+within 0.000001 mm; intermediate vertices must be within 0.02 mm of the directed swept arc.
+An unusable list keeps that ring's original segments and adds a `Degraded` note. Accepted runs become circular STEP
+edges and, for thick overlays, cylindrical side faces. Omitted keys preserve existing output.
 
 Each overlay becomes one body named after it: a sheet with one planar face per area, or, with a `thickness`, a solid for each area, all in the one body (SolidCraft keeps the separate pieces together, so a board with hundreds of areas opens with one body per overlay). The `Plating` part's tubes are one body the same way. `dutchman contents` on a board lists the solids the module drew (one per area and tube), before they are joined; the converted design holds one body per overlay.
 Color and opacity apply to every face of either.
@@ -259,3 +269,13 @@ offers these names when variant support is advertised or the manifest contains
 available names before Dutchman requests a named variant.
 
 Dutchman passes a selected models folder as `read --models DIR`. Model resolution belongs to the electronics module. Optional bounded package fields `model_sources`, `missing_models`, `kicad_install_found` and `kicad_version_used` describe the result; see the JSON report documentation.
+
+Embedded model entries may include `format`: `step` (also the default), `sldprt`, or
+`sat`. Dutchman passes `--accept-model sldprt`
+only for values advertised in `info --json` under
+`read_options.accept_model.values`. Modules without that option receive no extra
+arguments. IGES and standalone Parasolid text have no usable Dutchman reader and
+are not requested. SAT remains supported by the package reader but is not offered:
+the electronics module does not send it yet. Models use the same guarded decode, byte limits and placements
+as STEP; an unknown format or unreadable model produces named losses for its parts
+while the rest of the board remains readable.
