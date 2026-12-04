@@ -1510,6 +1510,11 @@ On desktop result cards, **Save STEP** saves the captured attachment without API
 calls and confirms replacement in the save dialog. The desktop also keeps a
 matching STEP beside fetched bundles, preserving any existing STEP file.
 
+Review final SolidCraft opening losses even when every timeline feature succeeds.
+Warnings that imported geometry was omitted or a solid became surfaces appear as geometry
+losses at the `solidcraft` stage. A partial history can also import STEP that cadmpeg already
+reported as incomplete: a clean native decode does not establish a lossless STEP write.
+
 Alibre `.AD_PRT` and `.AD_SMP` conversion keeps embedded STEP geometry and
 reports `alibre/history.not-supported` for feature history, sketches and parameters.
 If no usable geometry can be read, export STEP from Alibre Design and convert that

@@ -1300,6 +1300,12 @@ evaluator error or nonzero exit without named failed features means verification
 unavailable: the design is still written, marked unverified, with the reason. Verification
 turned off remains unchecked.
 
+The final opening check also reports SolidCraft warnings that say an imported solid was
+not imported, had faces left out, or was imported as surfaces, even when every timeline
+feature reports success. These geometry losses name the import feature and preserve
+SolidCraft's warning. Compare the result with a matching STEP export before using it.
+Ordinary healing notices and open-sheet warnings alone do not establish geometry loss.
+
 Variable-radius fillets with an unproven chain direction report `variable fillets need
 a proven chain direction: their radius stations are not bound to a source start vertex,
 which is not supported yet`. Mapping a radius law requires
