@@ -812,9 +812,13 @@ impl SolidCraftWriter {
                 replayed
             },
             |history, budget| {
-                if let Some(state) = history.features.last()
-                    .and_then(|feature| feature.get("id")).and_then(Value::as_u64)
-                    .and_then(|id| history.checkpoints.get(&id)) {
+                if let Some(state) = history
+                    .features
+                    .last()
+                    .and_then(|feature| feature.get("id"))
+                    .and_then(Value::as_u64)
+                    .and_then(|id| history.checkpoints.get(&id))
+                {
                     let Ok(step) = step::restate(state, &mut Report::default()) else {
                         return history::infer::Fit::Unknown;
                     };

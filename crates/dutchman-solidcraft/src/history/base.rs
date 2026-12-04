@@ -87,16 +87,23 @@ pub(super) fn insert(
 fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, String> {
     let later = later_changes(feature, ids, ctx);
     let checkpoint = ctx.source.and_then(|model| {
-        let after = feature.get("id").and_then(Value::as_str)
+        let after = feature
+            .get("id")
+            .and_then(Value::as_str)
             .and_then(|id| super::stored_state(model, id));
         after.or_else(|| {
             // The state immediately before the first modifying feature is also a
             // usable base: intervening features have not changed these bodies.
             let next = later.first()?.get("ordinal")?.as_u64()?;
-            let previous = ctx.arena("features").iter()
+            let previous = ctx
+                .arena("features")
+                .iter()
                 .filter(|row| row.get("suppressed").and_then(Value::as_bool) != Some(true))
-                .filter(|row| row.get("ordinal").and_then(Value::as_u64)
-                    .is_some_and(|ordinal| ordinal < next))
+                .filter(|row| {
+                    row.get("ordinal")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|ordinal| ordinal < next)
+                })
                 .max_by_key(|row| row.get("ordinal").and_then(Value::as_u64))?;
             super::stored_state(model, previous.get("id")?.as_str()?)
         })
@@ -639,7 +646,12 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
     import_from(feature, ids, model, ctx)
 }
 
-fn import_from(feature: &Value, ids: &[&str], model: &Model, ctx: &mut Context) -> Result<Value, String> {
+fn import_from(
+    feature: &Value,
+    ids: &[&str],
+    model: &Model,
+    ctx: &mut Context,
+) -> Result<Value, String> {
     if ids.is_empty() {
         return Err("it holds no bodies".to_owned());
     }
@@ -948,7 +960,9 @@ mod tests {
 
     #[test]
     fn current_evaluation_supplies_the_base_before_a_move() {
-        use cadmpeg_ir::design::evaluation::{Evaluation, EvaluationStatus, StateContent, StateBase, StateDelta};
+        use cadmpeg_ir::design::evaluation::{
+            Evaluation, EvaluationStatus, StateBase, StateContent, StateDelta,
+        };
         use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
         let mut source = crate::testing::cube();
         source.ir = cadmpeg_ir::examples::unit_cube().unwrap();
@@ -963,7 +977,10 @@ mod tests {
             status: EvaluationStatus::Current,
             content: Some(StateContent {
                 base: StateBase::Empty,
-                delta: StateDelta { records: source.ir.geometry.clone(), ..Default::default() },
+                delta: StateDelta {
+                    records: source.ir.geometry.clone(),
+                    ..Default::default()
+                },
             }),
             native_ref: None,
         };
@@ -972,7 +989,11 @@ mod tests {
             "definition": {"kind": "operation", "value": {"kind": "move_body", "value": {}}}
         }]});
         let definition = json!({"bodies": {"kind": "resolved", "value": {"bodies": [body]}}});
-        for status in [EvaluationStatus::Current, EvaluationStatus::Stale, EvaluationStatus::Failed] {
+        for status in [
+            EvaluationStatus::Current,
+            EvaluationStatus::Stale,
+            EvaluationStatus::Failed,
+        ] {
             let mut evaluation = evaluation.clone();
             evaluation.status = status;
             source.ir.design.evaluations = vec![evaluation];

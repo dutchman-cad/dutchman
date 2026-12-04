@@ -1956,8 +1956,11 @@ fn map_into(
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
                 if Some(id) == last_emitted {
-                    if let Some(state) = feature.get("id").and_then(Value::as_str)
-                        .and_then(|id| stored_state(model, id)) {
+                    if let Some(state) = feature
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .and_then(|id| stored_state(model, id))
+                    {
                         history.checkpoints.insert(id, state);
                     }
                     if let Some(centers) = out
@@ -4446,18 +4449,28 @@ pub(crate) fn stored_state(model: &Model, feature: &str) -> Option<Model> {
     if candidates.next().is_some() {
         return None;
     }
-    let state = model.ir.resolved_evaluation_state(
-        &evaluation.id, &cadmpeg_core::decode::ResourceLimits::desktop(),
-    ).ok()?;
+    let state = model
+        .ir
+        .resolved_evaluation_state(
+            &evaluation.id,
+            &cadmpeg_core::decode::ResourceLimits::desktop(),
+        )
+        .ok()?;
     let mut result = model.clone();
     result.ir.geometry = state.records().clone();
     for definition in &mut result.ir.model.product_definitions {
-        definition.bodies = state.owners().iter()
+        definition.bodies = state
+            .owners()
+            .iter()
             .filter(|(_, owner)| *owner == &definition.id)
-            .map(|(body, _)| body.clone()).collect();
-        definition.occurrences = state.members().iter()
+            .map(|(body, _)| body.clone())
+            .collect();
+        definition.occurrences = state
+            .members()
+            .iter()
             .filter(|(_, member)| *member == &definition.id)
-            .map(|(occurrence, _)| occurrence.clone()).collect();
+            .map(|(occurrence, _)| occurrence.clone())
+            .collect();
     }
     result.source_step = None;
     result.assembly = None;
@@ -4470,8 +4483,12 @@ fn checkpoint_measure(
     at: usize,
     measure: &mut impl FnMut(&History, std::time::Duration) -> infer::Fit,
 ) -> infer::Fit {
-    let Some(id) = history.features.get(at)
-        .and_then(|feature| feature.get("id")).and_then(Value::as_u64) else {
+    let Some(id) = history
+        .features
+        .get(at)
+        .and_then(|feature| feature.get("id"))
+        .and_then(Value::as_u64)
+    else {
         return infer::Fit::Unknown;
     };
     if !history.checkpoints.contains_key(&id) {
@@ -4493,9 +4510,12 @@ mod checkpoint_tests {
             features: vec![json!({"id": 1}), json!({"id": 2})],
             ..History::default()
         };
-        assert!(matches!(checkpoint_measure(&history, 0, &mut |_, _| {
-            panic!("no checkpoint must not measure the final body")
-        }), infer::Fit::Unknown));
+        assert!(matches!(
+            checkpoint_measure(&history, 0, &mut |_, _| {
+                panic!("no checkpoint must not measure the final body")
+            }),
+            infer::Fit::Unknown
+        ));
         history.checkpoints.insert(1, crate::testing::cube());
         for differs in [false, true] {
             let fit = checkpoint_measure(&history, 0, &mut |prefix, _| {
