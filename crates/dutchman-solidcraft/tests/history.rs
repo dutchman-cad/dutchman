@@ -18588,6 +18588,78 @@ fn face_extrude(up: bool, change: impl FnOnce(&mut Value)) -> Model {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn face_extrudes_start_on_their_own_proven_profile_face() {
+    // A historical profile needs proof against the earlier rebuilt body, even when its
+    // start face is the profile itself. Supply the synthetic cube's top face and boundary.
+    let mut edges = prism_edges(&SQUARE, 0.0, 10.0);
+    for edge in &mut edges {
+        if edge["start"][2] == 10.0 && edge["end"][2] == 10.0 {
+            edge["name"] = json!("top");
+        }
+    }
+    let cli = fake_cli_with_faces(
+        &[("unit cube", edges)],
+        &[vec![json!({"name": "top", "area": 100.0,
+            "plane_normal": [0.0, 0.0, 1.0], "point": [5.0, 5.0, 10.0]})]],
+        0,
+    );
+    for (offset, target, mapped) in [
+        (0.0, "0.52.0", true),
+        (1.0, "0.52.0", false),
+        (0.0, "0.51.2", false),
+    ] {
+        let model = face_extrude(true, |definition| {
+            definition["start"] = json!({"kind":"from_face", "offset":offset,
+                "face":{"kind":"historical", "value":{
+                    "state":"test:face:feature-input#3",
+                    "faces":["test:face:historical-face#target"],
+                    "native":"synthetic start face"}}});
+        });
+        if mapped {
+            let (without_replay, report) = convert(
+                &model,
+                &SolidCraftWriter::new()
+                    .verification(Verification::Off)
+                    .target_version(Some(target.parse().unwrap())),
+            );
+            assert_eq!(
+                without_replay["features"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|feature| feature["type"] == "extrude")
+                    .count(),
+                1
+            );
+            assert!(history_line(&report).contains("verification turned off"));
+        }
+        let (document, report) = convert(
+            &model,
+            &replaying(&cli.path).target_version(Some(target.parse().unwrap())),
+        );
+        let extrudes = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|feature| feature["type"] == "extrude")
+            .count();
+        assert_eq!(
+            extrudes,
+            if mapped { 2 } else { 1 },
+            "{}",
+            history_line(&report)
+        );
+        if !mapped {
+            assert!(report
+                .losses()
+                .iter()
+                .any(|loss| loss.code.as_deref() == Some("history/face-extrude-object")));
+        }
+    }
+}
+
 /// `face_extrude`'s cube with a revolve of its top face (as it was before) about an axis in that
 /// face's plane, 5 mm outside the face: the profile is a face, not a sketch region.
 fn face_revolve(extent: Value) -> Model {
@@ -20158,7 +20230,14 @@ fn a_join_before_any_body_makes_and_names_the_first_body() {
 #[test]
 fn through_all_cuts_require_a_body_before_the_cut_in_ordinal_order() {
     const CUT_SKETCH: &str = "test:model:sketch#cut";
-    for with_boss in [false, true] {
+    for (with_boss, named, generated, target, maps) in [
+        (false, false, false, "0.52.0", false),
+        (true, true, false, "0.52.0", true),
+        (true, false, false, "0.52.0", true),
+        (true, false, false, "0.51.2", false),
+        (true, false, true, "0.45.0", false),
+        (true, false, true, "0.50.0", true),
+    ] {
         let model = cube_with_history(10.0, whole_sketch(), None);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         let mut cut = wire["model"]["features"][1].clone();
@@ -20192,6 +20271,15 @@ fn through_all_cuts_require_a_body_before_the_cut_in_ordinal_order() {
             .push(json!({"id": CUT_SKETCH,
             "name": "Cut sketch", "placement": placement,
             "profiles": [[{"entity": "f3d:model:sketch-entity#5", "reversed": false}]]}));
+        if !named {
+            wire["model"]["features"][1]["outputs"] = json!([]);
+        }
+        if generated {
+            wire["model"]["feature_result_topologies"] = json!([{
+                "id": "test:cut:feature-result#seed", "output_of": "f3d:model:feature#2",
+                "members": [{"kind": "body", "id": "test:cut:generated-body#seed"}]
+            }]);
+        }
         let features = wire["model"]["features"].as_array_mut().unwrap();
         if !with_boss {
             features.retain(|f| f["ordinal"] == 0);
@@ -20203,31 +20291,28 @@ fn through_all_cuts_require_a_body_before_the_cut_in_ordinal_order() {
             ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
             ..model
         };
-        let (document, report) = convert(
-            &changed,
-            &SolidCraftWriter::new().verification(Verification::Off),
-        );
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(target.parse().unwrap()));
+        let (document, report) = convert(&changed, &writer);
         let cuts: Vec<_> = document["features"]
             .as_array()
             .unwrap()
             .iter()
             .filter(|f| f["operation"] == "cut")
             .collect();
-        if with_boss {
+        if maps {
             assert_eq!(cuts.len(), 1, "{}", history_line(&report));
             let features = document["features"].as_array().unwrap();
             assert_eq!(features[1]["name"], "Block");
             assert_eq!(features[2]["name"], "Cut sketch");
             assert_eq!(features[3]["name"], "Through cut");
-            if let Some(cli) = solidcraft() {
-                let got = volumes(
-                    &cli,
-                    &written_with(
-                        &changed,
-                        &SolidCraftWriter::new().verification(Verification::Off),
-                    )
-                    .0,
-                );
+            // Replay on a SolidCraft at least as new as the case's target.
+            if let Some(cli) = solidcraft().filter(|cli| {
+                dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+                    >= target.parse().unwrap()
+            }) {
+                let got = volumes(&cli, &written_with(&changed, &writer).0);
                 assert_eq!(got.len(), 1);
                 assert!(
                     (got[0] - (1000.0 - std::f64::consts::PI * 10.0)).abs() < 1.0,
@@ -25367,6 +25452,201 @@ fn whole_sketch_sheet_extrudes_keep_open_curves() {
     assert!(surface.get("profiles").is_none());
 }
 
+/// Generic synthetic boxes exercise first-face selection without native file bytes.
+fn next_ended_extrude(stepped: bool) -> Model {
+    let mut model = body_ended_extrude(stepped);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][2]["definition"]["value"]["value"]["extent"]["side"]["termination"] =
+        json!({"kind":"through_next"});
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn through_next_extrudes_require_input_geometry_and_result_replay() {
+    let writer = SolidCraftWriter::new()
+        .target_version(Some("0.52.0".parse().unwrap()))
+        .verification(Verification::Off);
+    let model = next_ended_extrude(false);
+    let (_, report) = convert(&model, &writer);
+    assert!(!history_line(&report).starts_with("3 of 3 features rebuilt"));
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["feature_input_topologies"] = json!([]);
+    let mut missing = model;
+    missing.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(&missing, &writer);
+    assert!(
+        history_line(&report).contains("without stored input face geometry"),
+        "{}",
+        history_line(&report)
+    );
+    let (_, report) = convert(&next_ended_extrude(true), &writer);
+    assert!(
+        history_line(&report).contains("sweep ending on multiple faces"),
+        "{}",
+        history_line(&report)
+    );
+    let (_, report) = convert(
+        &next_ended_extrude(false),
+        &SolidCraftWriter::new()
+            .target_version(Some("0.51.0".parse().unwrap()))
+            .verification(Verification::Off),
+    );
+    assert!(history_line(&report).contains("require SolidCraft 0.52"));
+}
+
+#[test]
+fn through_next_extrudes_replay_the_first_input_face() {
+    let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < "0.52.0".parse().unwrap()
+    {
+        return;
+    }
+    let (document, report) = convert(
+        &next_ended_extrude(false),
+        &replaying(&cli)
+            .target_version(Some("0.52.0".parse().unwrap()))
+            .verification(Verification::With(cli.clone())),
+    );
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(report.outcome().unwrap().check, Check::Verified);
+    assert_eq!(document["features"][2]["extent"]["to"][2], 8.0);
+    // A cut starting inside a taller box stops at its first exit face, leaving
+    // the same stored ten-millimetre cube. All dimensions remain synthetic.
+    let mut cut = next_ended_extrude(false);
+    let mut wire = dutchman_core::ir_wire::to_value(&cut.ir).unwrap();
+    wire["model"]["features"][1]["definition"]["value"]["value"]["extent"]["side"]["termination"]
+        ["length"] = json!(12.0);
+    let operation = &mut wire["model"]["features"][2]["definition"]["value"]["value"];
+    operation["op"] = json!("cut");
+    operation["direction"] = json!({"kind":"profile_normal"});
+    for edge in wire["model"]["feature_input_topologies"][0]["edge_geometry"]
+        .as_array_mut()
+        .unwrap()
+    {
+        for field in ["start", "end", "interior"] {
+            let z = edge[field]["z"].as_f64().unwrap();
+            edge[field]["z"] = json!(z * 1.5);
+        }
+    }
+    cut.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (document, report) = convert(
+        &cut,
+        &replaying(&cli)
+            .target_version(Some("0.52.0".parse().unwrap()))
+            .verification(Verification::With(cli.clone())),
+    );
+    assert_eq!(
+        report.outcome().unwrap().check,
+        Check::Verified,
+        "{}",
+        history_line(&report)
+    );
+    assert!(history_line(&report).starts_with("3 of 3 features rebuilt"));
+    assert_eq!(document["features"][2]["extent"]["to"][2], 12.0);
+
+    // Omitting the nearer cap would select the bottom face. Joining that far
+    // still produces the same final cube, so result equality alone cannot prove
+    // a next-face end. Replacing the cap with a duplicate side also defeats a
+    // face-count-only check; the replay proof must be a bijection.
+    for duplicate_side in [false, true] {
+        let mut incomplete = next_ended_extrude(false);
+        let mut wire = dutchman_core::ir_wire::to_value(&incomplete.ir).unwrap();
+        let input = &mut wire["model"]["feature_input_topologies"][0];
+        let top = input["faces"][0].clone();
+        if duplicate_side {
+            let side = input["faces"][2].clone();
+            let replacements = input["edge_geometry"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|edge| edge["faces"] == json!([side]))
+                .cloned()
+                .collect::<Vec<_>>();
+            let edges = input["edge_geometry"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .filter(|edge| edge["faces"] == json!([top]));
+            for (edge, replacement) in edges.zip(replacements) {
+                for field in ["start", "end", "interior", "tangent"] {
+                    edge[field] = replacement[field].clone();
+                }
+            }
+        } else {
+            input["faces"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|face| *face != top);
+            input["edge_geometry"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|edge| edge["faces"] != json!([top]));
+        }
+        incomplete.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let (_, report) = convert(
+            &incomplete,
+            &replaying(&cli)
+                .target_version(Some("0.52.0".parse().unwrap()))
+                .verification(Verification::With(cli.clone())),
+        );
+        assert_ne!(report.outcome().unwrap().check, Check::Verified);
+        assert!(
+            history_line(&report).contains("complete input face coverage"),
+            "{}",
+            history_line(&report)
+        );
+    }
+
+    // Meeting a plausible input face is insufficient when the swept result differs.
+    let mut mismatch = next_ended_extrude(false);
+    let mut wire = dutchman_core::ir_wire::to_value(&mismatch.ir).unwrap();
+    wire["model"]["features"][2]["definition"]["value"]["value"]["start"]["offset"] = json!(11.0);
+    mismatch.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(
+        &mismatch,
+        &replaying(&cli)
+            .target_version(Some("0.52.0".parse().unwrap()))
+            .verification(Verification::With(cli)),
+    );
+    assert_ne!(report.outcome().unwrap().check, Check::Verified);
+    assert!(!history_line(&report).starts_with("3 of 3 features rebuilt"));
+}
+
+#[test]
+fn through_next_extrudes_keep_fixture_geometry_without_input_faces() {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
+    let mut model = dutchman_core::read(
+        dutchman_core::Format::FusionArchive,
+        &fixture,
+        &mut Report::default(),
+    )
+    .unwrap();
+    let history = next_ended_extrude(false);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"] = dutchman_core::ir_wire::to_value(&history.ir).unwrap()["model"].clone();
+    wire["model"]["feature_input_topologies"] = json!([]);
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .target_version(Some("0.52.0".parse().unwrap()))
+            .verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("without stored input face geometry"),
+        "{}",
+        history_line(&report)
+    );
+    assert_partial(&document, &report, 1);
+}
+
 #[test]
 fn native_loft_profiles_name_the_missing_section_geometry() {
     let model = loft_history(10.0, |definition| {
@@ -25706,9 +25986,14 @@ fn through_all_cuts_accept_unique_generated_result_bodies() {
             .iter()
             .filter(|f| f["operation"] == "cut")
             .collect();
-        if body_count == 1 && !["0.18.2", "0.45.0"].contains(&target) {
-            assert_eq!(cuts.len(), 1, "{target}: {report:?}");
-            assert_eq!(doc["features"][1]["body_names"], json!(["Body 1"]));
+        // On 0.52 a through-all cut may also follow the single earlier new-body extrude
+        // when no result body is stored (only sketches intervene).
+        let single_seed = body_count == 0 && target == "0.52.0";
+        if (body_count == 1 && !["0.18.2", "0.45.0"].contains(&target)) || single_seed {
+            assert_eq!(cuts.len(), 1, "{target}/{body_count}: {report:?}");
+            if body_count == 1 {
+                assert_eq!(doc["features"][1]["body_names"], json!(["Body 1"]));
+            }
             if let Some(cli) = solidcraft() {
                 let got = volumes(&cli, &written_with(&model, &writer).0);
                 assert_eq!(got.len(), 1);
