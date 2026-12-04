@@ -1699,7 +1699,7 @@ fn prove_selected(
         match found.as_slice() {
             [side] => sides.push(*side),
             [] => {
-                selected.extend(proof.faces.iter().filter_map(|face| face.source_id.clone()));
+                selected.extend(face.source_id.clone());
                 return Err(not_found(face, nearest));
             }
             _ => {
@@ -2443,7 +2443,8 @@ mod tests {
         };
         let reason = prove_for_outcome(&proof, &replay, Some(&mut row)).unwrap_err();
         assert!(reason.contains("is not among the faces SolidCraft rebuilds before it"));
-        assert_eq!(row.selected_face_ids, ["face-a", "face-b"]);
+        // Only the face that was not found is named, not every face of the pick.
+        assert_eq!(row.selected_face_ids, ["face-a"]);
         assert_eq!(row.source_id.as_deref(), Some("feature-a"));
     }
 

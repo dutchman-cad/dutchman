@@ -2379,7 +2379,9 @@ mod tests {
             Some(&json!(["face-a", "face-b"]))
         );
         assert!(fields.pointer("/history/features/1/source_id").is_none());
-        assert!(fields.pointer("/history/features/1/selected_face_ids").is_none());
+        assert!(fields
+            .pointer("/history/features/1/selected_face_ids")
+            .is_none());
     }
 
     #[test]
