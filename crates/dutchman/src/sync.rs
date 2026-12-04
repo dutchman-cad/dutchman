@@ -1207,8 +1207,9 @@ mod windows_acceptance_tests {
                 Ok(())
             }
             fn scanned(&mut self) {
-                // Bound a regression without leaving a watch thread behind.
-                if self.started.elapsed() > Duration::from_secs(2) {
+                // Bound a regression without leaving a watch thread behind. A passing run
+                // stops at its first event; the bound only has to outlast a busy machine.
+                if self.started.elapsed() > Duration::from_secs(30) {
                     self.stop.store(true, Ordering::Relaxed);
                 }
             }

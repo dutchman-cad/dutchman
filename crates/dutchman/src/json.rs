@@ -1548,7 +1548,34 @@ pub(crate) fn solidcraft_info(options: &crate::ConvertOptions) -> Option<Value> 
         .reported_solidcraft_version()
         .and_then(|line| solidcraft_release(&line));
     let searched = found.is_none() && options.searches_for_solidcraft();
-    let mut values = solidcraft_values(options.solidcraft_version, found);
+    let detection = options
+        .solidcraft
+        .as_ref()
+        .map_or(dutchman_solidcraft::Verification::Auto, |path| {
+            dutchman_solidcraft::Verification::With(path.clone())
+        });
+    let unreadable = options.solidcraft_version.is_none()
+        && found.is_none()
+        && dutchman_solidcraft::version_timed_out(&detection);
+    let selected = if unreadable {
+        let [major, minor, patch] = dutchman_solidcraft::WINDOW_OLDEST;
+        format!("{major}.{minor}.{patch}").parse().ok()
+    } else {
+        options.solidcraft_version
+    };
+    let reason = if unreadable {
+        "cli_unreadable"
+    } else if options.solidcraft_version.is_some() {
+        "explicit"
+    } else if found.is_some() {
+        "installed_or_cached"
+    } else {
+        "no_cli"
+    };
+    let mut values = solidcraft_values(selected, found);
+    if let Some(fields) = values.as_object_mut() {
+        fields.insert("target_reason".to_owned(), json!(reason));
+    }
     if let (true, Some(fields)) = (searched, values.as_object_mut()) {
         fields.insert("search".to_owned(), options.solidcraft_search(true));
     }
@@ -1615,6 +1642,14 @@ pub const SOLIDCRAFT_DOWNLOAD: &str = "https://github.com/tangency-labs/solidcra
 /// A non-blocking notice using the same report values in the CLI and desktop.
 pub fn solidcraft_notice(report: &Value) -> Option<String> {
     solidcraft_line(report)?;
+    if report
+        .pointer("/solidcraft/target_reason")
+        .and_then(Value::as_str)
+        == Some("cli_unreadable")
+    {
+        let [major, minor, patch] = dutchman_solidcraft::WINDOW_OLDEST;
+        return Some(format!("Couldn't read your SolidCraft version; wrote for {major}.{minor}.{patch} so it opens in any supported SolidCraft; some history may be kept as shapes. Re-run to get the full result."));
+    }
     let found =
         dutchman_solidcraft::solidcraft_minor(report.pointer("/solidcraft/found")?.as_str()?)?;
     let target = report.pointer("/solidcraft/target")?.as_str()?;
@@ -1835,7 +1870,7 @@ mod tests {
         conversion_choices(&mut report, Path::new("missing.ipt"), &options);
         assert_eq!(
             report["solidcraft"],
-            json!({"target": "0.25", "found": null, "known_newest": "0.54", "status": "none_found"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.54", "status": "none_found", "target_reason": "explicit"})
         );
     }
 
@@ -1861,10 +1896,23 @@ mod tests {
         assert_eq!(writer.resolved_version(), target);
         assert_eq!(
             solidcraft_info(&options).unwrap(),
-            json!({"target": "0.25", "found": null, "known_newest": "0.54", "status": "none_found"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.54", "status": "none_found", "target_reason": "explicit"})
         );
         assert!(options.reported_solidcraft_version().is_none());
         assert!(!dir.path().join("solidcraft-cli.spawned").exists());
+    }
+
+    #[test]
+    fn unreadable_cli_report_explains_the_safe_target() {
+        let report = json!({"solidcraft": {
+            "target": "0.46", "found": null, "target_reason": "cli_unreadable"
+        }});
+        let [major, minor, patch] = dutchman_solidcraft::WINDOW_OLDEST;
+        let expected = format!("Couldn't read your SolidCraft version; wrote for {major}.{minor}.{patch} so it opens in any supported SolidCraft; some history may be kept as shapes. Re-run to get the full result.");
+        assert_eq!(
+            solidcraft_notice(&report).as_deref(),
+            Some(expected.as_str())
+        );
     }
 
     #[test]
