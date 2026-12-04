@@ -2103,6 +2103,13 @@ no later active modification. Joins, cuts and intersections remain blockers.
 
 ### History output links (additive to version 1)
 
+History feature rows optionally include `source_id`, the source feature's string id
+(`feature.id`). It is omitted when the source id is unavailable.
+When a face-profile pick cannot be found among the faces rebuilt before the feature,
+`selected_face_ids` lists the selected source face id strings for that pick. These ids
+refer to the source input topology, not the saved design's faces. The field is omitted
+when empty. Both fields are additive within the existing schema version.
+
 `history.features[].output_ids` and `output_match` are additive fields within
 `dutchman.convert/1` and `dutchman.inspect/1`. Existing fields keep their names,
 types and meanings. Readers can ignore the additions; older saved reports may omit
