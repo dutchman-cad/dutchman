@@ -39,12 +39,14 @@ pub(crate) struct MeshBody {
 }
 
 /// The mesh bodies of `model`. A design with solids keeps the meshes the source stores as mesh
-/// bodies; the display meshes of its solids are not bodies. A design with no solids has only
+/// bodies; the display meshes of its solids are not bodies. A single-part design with no solids has only
 /// mesh bodies, whatever role cadmpeg gave them. A mesh of a suppressed mesh-import feature, and
 /// a mesh of a past state, is not a body.
 pub(crate) fn bodies(model: &Model, version: SolidCraftVersion) -> Vec<MeshBody> {
     let ir = &model.ir;
-    let only_meshes = ir.geometry.bodies.is_empty();
+    // An assembly can have no root bodies while placing solid parts. Its display
+    // meshes must not become extra bodies alongside those placed solids.
+    let only_meshes = ir.geometry.bodies.is_empty() && model.assembly.is_none();
     let mut suppressed = BTreeSet::new();
     for feature in &ir.model.features {
         if feature.suppressed != Some(true) {
@@ -430,6 +432,7 @@ mod tests {
             source_step: None,
             configuration_geometry: Default::default(),
             merge_bodies: false,
+            openscad: None,
         }
     }
 

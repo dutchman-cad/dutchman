@@ -21,8 +21,14 @@ fn shown(report: &Report) -> Vec<&Loss> {
 }
 /// The loss report SolidCraft shows: a one-line summary, one item per loss, and plain-language
 /// conversion details.
-pub(crate) fn host(report: &Report) -> Value {
+///
+/// A plugin limit the person has reached gets one more item, first in the list, with the line
+/// that sends them to the Dutchman app: an opened Onshape download (`onshape`), or an assembly
+/// that is missing parts.
+pub(crate) fn host(report: &Report, onshape: bool) -> Value {
     const MAX_ITEMS: usize = 4096;
+    let app = app_line(report, onshape);
+    let reserved = usize::from(app.is_some());
     let mut losses = shown(report);
     // Stable sorting retains source order within each severity.
     losses.sort_by_key(|loss| match loss.severity {
@@ -30,10 +36,10 @@ pub(crate) fn host(report: &Report) -> Value {
         Severity::Degraded => 1,
         Severity::Info => 2,
     });
-    let truncated = losses.len() > MAX_ITEMS;
-    let items: Vec<_> = losses
+    let truncated = losses.len() > MAX_ITEMS - reserved;
+    let mut items: Vec<_> = losses
         .into_iter()
-        .take(if truncated { MAX_ITEMS - 1 } else { MAX_ITEMS })
+        .take(MAX_ITEMS - reserved - usize::from(truncated))
         .map(|loss| {
             let code = loss.code.as_deref().unwrap_or_default();
             // A cadmpeg loss's subject is its code: say it once, under the code.
@@ -49,11 +55,37 @@ pub(crate) fn host(report: &Report) -> Value {
             })
         })
         .collect();
-    let mut host = json!({"summary": clip(&summary(report), 240), "items": items, "details": readable(report)});
+    let mut details = readable(report);
+    if let Some(line) = &app {
+        items.insert(
+            0,
+            json!({"severity": "info", "title": "Use the Dutchman app", "code": APP_CODE, "subject": "plugin limits", "message": clip(line, 1024)}),
+        );
+        if let Some(details) = details.as_object_mut() {
+            details.insert("use_the_dutchman_app".into(), json!(line));
+        }
+    }
+    let mut host =
+        json!({"summary": clip(&summary(report), 240), "items": items, "details": details});
     if truncated {
         truncation(&mut host, shown(report).len(), false);
     }
     host
+}
+
+/// The code of the item that sends a person to the Dutchman app.
+const APP_CODE: &str = "dutchman.app";
+
+/// The line to the app for what this conversion could not do: the Onshape download, else
+/// missing parts. Nothing when the plugin did everything the file asked for.
+fn app_line(report: &Report, onshape: bool) -> Option<String> {
+    if onshape {
+        Some(crate::notice::onshape_needs_app())
+    } else if status(report) == "Incomplete" {
+        Some(crate::notice::missing_parts_need_app())
+    } else {
+        None
+    }
 }
 
 /// Reserve a row for the omission notice; it participates in both host limits.
@@ -67,7 +99,11 @@ fn truncation(host: &mut Value, total: usize, details_omitted: bool) {
         if items.len() == 4096 {
             items.pop();
         }
-        let omitted = total.saturating_sub(items.len());
+        let listed = items
+            .iter()
+            .filter(|item| item.get("code").and_then(Value::as_str) != Some(APP_CODE))
+            .count();
+        let omitted = total.saturating_sub(listed);
         let detail = if details_omitted {
             "Full loss details are omitted."
         } else {
@@ -87,11 +123,11 @@ fn truncation(host: &mut Value, total: usize, details_omitted: bool) {
     }
 }
 
-pub(crate) fn encode(report: &Report) -> Result<String, dutchman_core::Error> {
+pub(crate) fn encode(report: &Report, onshape: bool) -> Result<String, dutchman_core::Error> {
     let encode = |value: &Value| {
         serde_json::to_string(value).map_err(|e| dutchman_core::Error::Encode(e.to_string()))
     };
-    let mut host = host(report);
+    let mut host = host(report, onshape);
     let text = encode(&host)?;
     if text.len() <= crate::MAX_REPORT_BYTES {
         return Ok(text);
@@ -229,7 +265,7 @@ mod tests {
             unplaced: [("Panel".into(), 1)].into(),
             ..Default::default()
         });
-        let value = host(&report);
+        let value = host(&report, false);
         assert_eq!(
             value["summary"],
             "Incomplete. 1 part couldn't be placed (its position in the archive couldn't be read)."
@@ -245,7 +281,7 @@ mod tests {
     fn missing_inserted_designs_make_the_import_report_incomplete() {
         let mut report = Report::default();
         report.record_missing_inserted_designs(&["Washer".into()]);
-        let value = host(&report);
+        let value = host(&report, false);
         // The host's one-line summary is at most 240 bytes: it keeps the start of the sentence.
         let summary = value["summary"].as_str().unwrap();
         assert!(summary.len() <= 240, "{summary}");
@@ -274,7 +310,7 @@ mod tests {
         ] {
             report.push_coded(Severity::Degraded, code, code, message);
         }
-        let value = host(&report);
+        let value = host(&report, false);
         let items = value["items"].as_array().unwrap();
         assert_eq!(items.len(), 2);
         for item in items {
@@ -296,8 +332,8 @@ mod tests {
         }
         report.push(Severity::Degraded, "appearance", "Late appearance changed");
         report.push(Severity::Dropped, "shape", "Late shape dropped");
-        assert!(serde_json::to_vec(&host(&report)).unwrap().len() > crate::MAX_REPORT_BYTES);
-        let text = encode(&report).unwrap();
+        assert!(serde_json::to_vec(&host(&report, false)).unwrap().len() > crate::MAX_REPORT_BYTES);
+        let text = encode(&report, false).unwrap();
         assert!(text.len() <= crate::MAX_REPORT_BYTES);
         let value: Value = serde_json::from_str(&text).unwrap();
         let items = value["items"].as_array().unwrap();

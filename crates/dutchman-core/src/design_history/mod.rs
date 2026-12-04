@@ -67,7 +67,7 @@ pub fn project(ir: &mut CadIr, report: &mut Report) -> Option<Projected> {
         return None;
     }
     let design = serde_json::to_value(&ir.design).ok()?;
-    let plan = match Plan::new(&design) {
+    let mut plan = match Plan::new(&design) {
         Ok(plan) => plan,
         Err(reason) => {
             report.push_coded(
@@ -81,6 +81,12 @@ pub fn project(ir: &mut CadIr, report: &mut Report) -> Option<Projected> {
             return None;
         }
     };
+    plan.input_topologies = ir
+        .model
+        .feature_input_topologies
+        .iter()
+        .filter_map(|state| serde_json::to_value(state).ok())
+        .collect();
     let mut out = Rows::default();
     let sketches = sketch::Sketches::new(&design);
     for id in &plan.order.members {
@@ -91,6 +97,7 @@ pub fn project(ir: &mut CadIr, report: &mut Report) -> Option<Projected> {
 
 /// The history the design states, ahead of any row.
 struct Plan {
+    input_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
     features: BTreeMap<String, Value>,
@@ -98,6 +105,8 @@ struct Plan {
     sketch_features: BTreeMap<String, String>,
     /// The sketches each timeline feature owns and no timeline feature carries, by owner id.
     owned: BTreeMap<String, Vec<String>>,
+    /// Timeline position of each feature, for input-state selection checks.
+    positions: BTreeMap<String, usize>,
 }
 
 impl Plan {
@@ -133,7 +142,15 @@ impl Plan {
                 .or_default()
                 .push(sketch.to_owned());
         }
+        let positions = order
+            .members
+            .iter()
+            .enumerate()
+            .map(|(position, id)| (id.clone(), position))
+            .collect();
         Ok(Self {
+            input_topologies: Vec::new(),
+            positions,
             order,
             features,
             sketch_features,
@@ -204,7 +221,7 @@ impl Plan {
         }
         let built = match refusal {
             Some(reason) => Err(reason),
-            None => ops::project(operation, self, sketches),
+            None => ops::project(operation, id, self, sketches),
         };
         out.operation_feature(header, operation, built, report);
     }

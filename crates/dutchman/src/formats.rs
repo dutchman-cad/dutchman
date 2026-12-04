@@ -11,7 +11,7 @@ pub fn converts(format: Format) -> &'static str {
         return "SolidCraft imports IGES itself (File > Import)";
     }
     if format == Format::FreeCadDocument && format.codec_id().is_none() {
-        return "left out of this build (the `freecad` feature); release builds convert them: https://github.com/dutchman-cad/dutchman/releases";
+        return "left out of this build (the `freecad` feature); release builds convert them: https://dutchmancad.xyz/download";
     }
     if format.needs_module() {
         return "placed parts and flat board layers, through the electronics module (`dutchman-electronics`, included in every Dutchman download; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards)";
@@ -32,6 +32,9 @@ pub fn converts(format: Format) -> &'static str {
         Format::InventorPart => "geometry; feature history when every feature maps",
         Format::OnshapeBundle => {
             "one offline Part Studio; geometry and editable history where features map"
+        }
+        Format::OpenScad => {
+            "top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns and booleans, with true circles; constructs SolidCraft has no feature for are named in the report"
         }
         Format::InventorAssembly | Format::SolidWorksAssembly => {
             "placed parts and sub-assemblies, read from their files in the project"

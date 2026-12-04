@@ -592,31 +592,36 @@ pub(crate) fn resolve(
                 continue;
             }
         };
-        let path = match finder.locate(stored, folder) {
-            Ok(found) => {
-                crate::names::saw_path(&found.path, report);
-                if let Some((count, used)) = found.ambiguous {
-                    crate::names::saw_stored(&used, report);
-                    report.push_at(
-                        Stage::Input,
-                        Severity::Info,
-                        file,
-                        format!("{count} files in the project have this name; used \"{used}\""),
-                    );
+        let path =
+            match finder.inventor(stored, folder) {
+                Ok(found) => {
+                    crate::names::saw_path(&found.path, report);
+                    if crate::locate::inventor_backup(&found.path) {
+                        report.push_at(Stage::Input, Severity::Info, file,
+                        "used an OldVersions copy because no current file of this name was found");
+                    }
+                    if let Some((count, used)) = found.ambiguous {
+                        crate::names::saw_stored(&used, report);
+                        report.push_at(
+                            Stage::Input,
+                            Severity::Info,
+                            file,
+                            format!("{count} files in the project have this name; used \"{used}\""),
+                        );
+                    }
+                    found.path
                 }
-                found.path
-            }
-            Err(missing) => {
-                leave_out(
-                    report,
-                    &mut left_out,
-                    (&subject, &name, Some(file)),
-                    Stage::Input,
-                    format!("{file}: {missing}"),
-                );
-                continue;
-            }
-        };
+                Err(missing) => {
+                    leave_out(
+                        report,
+                        &mut left_out,
+                        (&subject, &name, Some(file)),
+                        Stage::Input,
+                        format!("{file}: {missing}"),
+                    );
+                    continue;
+                }
+            };
         let part = match by_file.get(&path) {
             Some(known) => known.clone(),
             None => {
@@ -707,11 +712,30 @@ pub(crate) fn resolve(
             "the assembly places no parts: it is empty, as Inventor's assembly templates are",
         );
     } else if placements.is_empty() {
-        return Err(Error::Assembly(
-            "none of the assembly's parts could be found or read; if they are elsewhere, give \
-             the project folder that holds them"
-                .to_owned(),
-        ));
+        let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
+        for left in &left_out {
+            // Remove the per-file prefix so repeated failures count together.
+            let reason = left
+                .file
+                .as_ref()
+                .and_then(|file| left.reason.strip_prefix(file))
+                .unwrap_or(&left.reason)
+                .trim_start_matches(": ")
+                .to_owned();
+            *reasons.entry(reason).or_default() += 1;
+        }
+        let mut reasons: Vec<_> = reasons.into_iter().collect();
+        reasons.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let summary = reasons
+            .iter()
+            .take(5)
+            .map(|(reason, count)| format!("{count}: {reason}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(Error::Assembly(format!(
+            "none of the assembly's parts could be found or read ({summary}); if they are elsewhere, \
+             give the project folder that holds them"
+        )));
     }
     Ok(Assembly {
         own_part: None,
@@ -2650,6 +2674,11 @@ fn joints(
                 family: family.clone(),
             });
         };
+        // Report motion independently of connector resolution: a missing part must not
+        // hide a second loss of the source drive. Keep the static joint when it resolves.
+        for reason in unsupported_drives(row) {
+            note(reason);
+        }
         match result {
             // A joint from a part inside a copy would hold the whole copy; when another joint
             // already joins that copy itself to the same occurrence, it holds the copy, and
@@ -2784,6 +2813,29 @@ fn freecad_ground_rows(model: &Model, rows: &mut Vec<Value>) {
             }}
         }));
     }
+}
+
+/// Motion laws are not static joint values. Never silently treat a drive as its
+/// current pose, or claim that writing a movable joint preserves its animation.
+fn unsupported_drives(row: &Value) -> Vec<String> {
+    row.get("drives")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(index, drive)| {
+            let name = drive
+                .get("name")
+                .or_else(|| drive.get("id"))
+                .and_then(Value::as_str);
+            let label = name.map_or_else(String::new, |name| format!(" {name:?}"));
+            format!(
+                "drive {}{label} is left out: joint motion laws are not supported yet; \
+                 set positions manually in SolidCraft",
+                index + 1
+            )
+        })
+        .collect()
 }
 
 /// A joint row's kind: `grounded` for a joint to the ground, else its pair kind.
@@ -4181,6 +4233,7 @@ fn slice(
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
     })
 }
 
@@ -4572,6 +4625,7 @@ mod tests {
                 source_step: None,
                 configuration_geometry: Default::default(),
                 merge_bodies: false,
+                openscad: None,
                 assembly: None,
             })
         }
@@ -5104,6 +5158,43 @@ mod tests {
                 .any(|(part, reason)| part == "Unplaced block"
                     && *reason == crate::PlacementAssumption::Identity));
             assert!(assembly.placements.iter().all(|p| p.transform == IDENTITY));
+            // A fallback inside an inserted document inherits its holder's frame.
+            // Check a noncommuting rotation/translation explicitly: identity at the
+            // document root must not become identity in the outer assembly's world.
+            let project =
+                Project::new(&[("top.iam", vec![occurrence(0, "cube.ipt", root(), 0.0)])]);
+            let mut top = project.read("top.iam", &mut Report::default()).unwrap();
+            let outer = top.assembly.as_mut().unwrap();
+            let holder = [
+                [0.0, -1.0, 0.0, 40.0],
+                [1.0, 0.0, 0.0, 50.0],
+                [0.0, 0.0, 1.0, 60.0],
+            ];
+            outer.placements[0].transform = holder;
+            let part = outer.placements[0].part;
+            let fallback_index = assembly.placements.iter().position(|p| p.unproven).unwrap();
+            let decoded_index = assembly
+                .placements
+                .iter()
+                .position(|p| !p.unproven)
+                .unwrap();
+            let mut inserted = assembly.clone();
+            inserted.placements[decoded_index].transform[0][3] = 7.0;
+            outer.parts[part].assembly = Some(inserted);
+            assert_eq!(world_at(outer, &[0, fallback_index]), Some(holder));
+            let expected_child = [
+                [0.0, -1.0, 0.0, 40.0],
+                [1.0, 0.0, 0.0, 57.0],
+                [0.0, 0.0, 1.0, 60.0],
+            ];
+            assert_eq!(world_at(outer, &[0, decoded_index]), Some(expected_child));
+            // Matching frames alone are not independent evidence. The decoded
+            // identity stays proven; the fallback remains unplaced after nesting.
+            let nested = outer.completeness();
+            assert_eq!(nested.placed, 2);
+            assert_eq!(nested.unplaced_count(), 1);
+            assert_eq!(nested.placements(), 3);
+
             let counts = assembly.completeness();
             assert_eq!(counts.placed, 1);
             assert_eq!(counts.unplaced.get("Unplaced block"), Some(&1));
@@ -6103,6 +6194,7 @@ mod tests {
             source_step: None,
             configuration_geometry: Default::default(),
             merge_bodies: false,
+            openscad: None,
         }
     }
 
@@ -8837,6 +8929,28 @@ mod tests {
         assert_eq!(suppressed, [false, true]);
     }
 
+    #[test]
+    fn every_motion_drive_is_reported_even_when_the_joint_cannot_resolve() {
+        // Synthetic projection rows exercise loss reporting without assuming a native
+        // codec's drive-law representation. Missing connectors deliberately refuse joints.
+        let row = json!({"drives": [{"id": "synthetic:drive#1"}, {},
+            {"name": "Travel"}]});
+        let (kept, notes) = joints(
+            &[&row],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        assert!(kept.is_empty());
+        assert_eq!(notes.len(), 4);
+        assert!(notes[0].text.contains("drive 1 \"synthetic:drive#1\""));
+        assert!(notes[1].text.contains("drive 2 is left out"));
+        assert!(notes[2].text.contains("drive 3 \"Travel\""));
+        assert!(notes.iter().all(|note| note.text.starts_with("joint 1:")));
+        assert!(unsupported_drives(&json!({"drives": []})).is_empty());
+        assert!(unsupported_drives(&json!({})).is_empty());
+    }
+
     fn joint(key: u32, kind: Value, a: Value, b: Value) -> Value {
         json!({"id": format!("f3d:model:joint#{key}"), "operands": {"kind": "pair", "value": {"kind": kind, "connectors": [a, b]}}, "suppressed": false, "drives": []})
     }
@@ -9433,6 +9547,54 @@ mod tests {
         let mut held = assembly.held.clone();
         held.sort();
         assert_eq!(held, [vec![0], vec![0, 0]]);
+    }
+
+    #[test]
+    fn issue_858_nested_components_keep_rotations_and_translations() {
+        // Synthetic cube and neutral Fusion occurrence graph: no reporter geometry.
+        // A rotated holder makes flattening and reversed composition observable.
+        let mut holder = placed(0, "frame", root(), 40.0);
+        holder["transform"] = json!([
+            [0.0, -1.0, 0.0, 40.0],
+            [1.0, 0.0, 0.0, 20.0],
+            [0.0, 0.0, 1.0, 10.0]
+        ]);
+        let mut child = placed(1, "block", inside(0), 7.0);
+        child["transform"] = json!([
+            [1.0, 0.0, 0.0, 7.0],
+            [0.0, 0.0, -1.0, 3.0],
+            [0.0, 1.0, 0.0, 2.0]
+        ]);
+        let model = nested(
+            false,
+            Some(json!([holder, child, placed(2, "block", inside(0), 13.0)])),
+        );
+        let assembly = local_assembly(&model).unwrap().unwrap();
+        assert_eq!(assembly.placements.len(), 1, "keep the holder at the root");
+        let outer = &assembly.placements[0];
+        let inner = assembly.parts[outer.part].assembly.as_ref().unwrap();
+        assert_eq!(
+            inner.placements.len(),
+            2,
+            "keep both children in the holder"
+        );
+        assert_eq!(inner.parts.len(), 1, "reuse the component definition");
+        assert_eq!(
+            compose(&outer.transform, &inner.placements[0].transform),
+            [
+                [0.0, 0.0, 1.0, 37.0],
+                [1.0, 0.0, 0.0, 27.0],
+                [0.0, 1.0, 0.0, 12.0],
+            ]
+        );
+        assert_eq!(
+            compose(&outer.transform, &inner.placements[1].transform),
+            [
+                [0.0, -1.0, 0.0, 40.0],
+                [1.0, 0.0, 0.0, 33.0],
+                [0.0, 0.0, 1.0, 10.0],
+            ]
+        );
     }
 
     #[test]
