@@ -19831,11 +19831,13 @@ fn a_join_before_any_body_makes_and_names_the_first_body() {
 #[test]
 fn through_all_cuts_require_a_body_before_the_cut_in_ordinal_order() {
     const CUT_SKETCH: &str = "test:model:sketch#cut";
-    for (with_boss, named, target, maps) in [
-        (false, false, "0.52.0", false),
-        (true, true, "0.52.0", true),
-        (true, false, "0.52.0", true),
-        (true, false, "0.51.2", false),
+    for (with_boss, named, generated, target, maps) in [
+        (false, false, false, "0.52.0", false),
+        (true, true, false, "0.52.0", true),
+        (true, false, false, "0.52.0", true),
+        (true, false, false, "0.51.2", false),
+        (true, false, true, "0.45.0", false),
+        (true, false, true, "0.50.0", true),
     ] {
         let model = cube_with_history(10.0, whole_sketch(), None);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
@@ -19872,6 +19874,12 @@ fn through_all_cuts_require_a_body_before_the_cut_in_ordinal_order() {
             "profiles": [[{"entity": "f3d:model:sketch-entity#5", "reversed": false}]]}));
         if !named {
             wire["model"]["features"][1]["outputs"] = json!([]);
+        }
+        if generated {
+            wire["model"]["feature_result_topologies"] = json!([{
+                "id": "test:cut:feature-result#seed", "output_of": "f3d:model:feature#2",
+                "members": [{"kind": "body", "id": "test:cut:generated-body#seed"}]
+            }]);
         }
         let features = wire["model"]["features"].as_array_mut().unwrap();
         if !with_boss {

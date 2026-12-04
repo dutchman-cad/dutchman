@@ -337,10 +337,16 @@ pub(crate) fn map(
     if operation == "cut"
         && extent.get("through_all").and_then(Value::as_bool) == Some(true)
         && ctx.named_bodies.is_empty()
-        && !(ctx.target_version >= crate::SolidCraftVersion::V0_52_0
-            && sole_unnamed_seed(preceding))
+        && (ctx.target_version < crate::SolidCraftVersion::V0_50_0
+            || ctx.generated_bodies.is_empty())
     {
-        return Err("its through-all cut has no earlier named body; resolve its body-producing feature first".to_owned());
+        // Keep the generated-body gate above independent of the newer exception:
+        // a sole unnamed seed has no captured result identity to bind.
+        if !(ctx.target_version >= crate::SolidCraftVersion::V0_52_0
+            && sole_unnamed_seed(preceding))
+        {
+            return Err("its through-all cut has no earlier named body; resolve its body-producing feature first".to_owned());
+        }
     }
     let end = end_of_sweep(definition, &extent, &sketch, start_height, forward)
         .filter(|_| !slanted_start);
