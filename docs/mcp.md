@@ -1452,6 +1452,12 @@ evaluator error or nonzero exit without named failed features means verification
 unavailable: the design is still written, marked unverified, with the reason. Verification
 turned off remains unchecked.
 
+The final opening check also reports SolidCraft warnings that say an imported solid was
+not imported, had faces left out, or was imported as surfaces, even when every timeline
+feature reports success. These geometry losses name the import feature and preserve
+SolidCraft's warning. Compare the result with a matching STEP export before using it.
+Ordinary healing notices and open-sheet warnings alone do not establish geometry loss.
+
 The SolidCraft plugin checks estimated memory and time before native decoding. When it
 says the design is too large to open inside SolidCraft, use the
 [Dutchman desktop app](https://github.com/dutchman-cad/dutchman/releases/latest) to save a

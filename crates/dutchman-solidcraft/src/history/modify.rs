@@ -615,19 +615,27 @@ const TOPOLOGY: [&str; 8] = [
 /// Most vertices looked at to place a body on one side of a plane.
 const VERTEX_LIMIT: usize = 100_000;
 
-/// The positions of a body's vertices, in its own frame; `None` when the body is moved by a
-/// transform of its own, or its topology does not reach its vertices.
+/// The positions of a body's vertices, placed by the body's own transform when it has one;
+/// `None` when that transform is not a 3x4 matrix, or the body's topology does not reach its
+/// vertices.
 fn vertices(ctx: &Context, body: &str) -> Option<Vec<[f64; 3]>> {
-    let row = ctx.row("bodies", body)?;
-    if row.get("transform").is_some_and(|t| !t.is_null()) {
-        return None;
+    let body_row = ctx.row("bodies", body)?;
+    if let Some(transform) = body_row.get("transform").filter(|t| !t.is_null()) {
+        let rows = transform.as_array()?;
+        if rows.len() != 3
+            || rows
+                .iter()
+                .any(|r| r.as_array().is_none_or(|r| r.len() != 4))
+        {
+            return None;
+        }
     }
     let mut seen = std::collections::BTreeSet::new();
-    let mut queue = vec![row];
+    let mut queue = vec![body_row];
     let mut points = Vec::new();
     while let Some(row) = queue.pop() {
         if let Some(position) = super::sketch::v3(row.get("position")) {
-            points.push(position);
+            points.push(super::faces::placed(body_row, position)?);
         }
         let mut refs = Vec::new();
         strings(row, &mut refs);
