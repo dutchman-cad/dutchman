@@ -1455,6 +1455,18 @@ carrier and analytic length when display midpoint samples differ. Missing measur
 gaps, overlaps and ambiguous body matches retain a named history loss. Position checks
 use the existing millimeter tolerance; they do not grow with model coordinates.
 
+In the desktop app, **Replace existing files (you choose per file before it starts)**
+sets the default choice for existing outputs. Pressing Start lists every existing planned
+output, its Dutchman provenance, and a Replace / Keep both choice. Untouched outputs made
+from the same input default to Replace; all other defaults follow the checkbox. Start
+accepts the choices, and Cancel leaves the batch unstarted. No collision questions appear
+while conversion runs.
+
+After conversion, a numbered result offers **Replace the original** (with a confirmation
+naming the original) and **Rename…** (choose a free destination name). These actions move
+the converted design; existing reports keep their original names. The CLI retains its
+existing behavior: explicit `--replace` permits replacing any existing output.
+
 When locating a history mismatch, Dutchman can measure several source checkpoints in one
 SolidCraft process. It keeps the same body comparisons and stops at the first unproven
 checkpoint. If measured timeline rollbacks are unavailable or incomplete, it uses individual
