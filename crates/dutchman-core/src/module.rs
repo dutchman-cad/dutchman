@@ -196,6 +196,7 @@ fn ask_info(program: &Path, limits: &Limits) -> Result<Info, String> {
             program.display()
         )
     })?;
+    validate_info_identity(&value)?;
     let name = value
         .get("name")
         .and_then(Value::as_str)
@@ -228,6 +229,63 @@ fn ask_info(program: &Path, limits: &Limits) -> Result<Info, String> {
         advertised_extensions,
         read_options: value.get("read_options").cloned(),
     })
+}
+
+// Older Electronics releases omitted these fields. Keep those replies working, but never
+// interpret an explicitly different protocol or module as Electronics.
+fn validate_info_identity(value: &Value) -> Result<(), String> {
+    if value
+        .get("schema")
+        .is_some_and(|schema| schema.as_str() != Some("dutchman.module-info/1"))
+    {
+        return Err(
+            "the electronics module answered info with a schema not supported yet. Install a compatible electronics module or update Dutchman."
+                .to_owned(),
+        );
+    }
+    if value
+        .get("name")
+        .is_some_and(|name| name.as_str() != Some(ELECTRONICS))
+    {
+        return Err(
+            "the electronics module answered info with a different module name. Install dutchman-electronics and try again."
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod info_identity_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn accepts_current_and_legacy_info_with_additive_fields() {
+        assert!(validate_info_identity(&json!({"version": "0.1.0"})).is_ok());
+        assert!(validate_info_identity(&json!({
+            "schema": "dutchman.module-info/1", "name": "electronics", "future": true
+        }))
+        .is_ok());
+    }
+
+    #[test]
+    fn refuses_other_protocols_and_malformed_identity_fields() {
+        for schema in [
+            json!("dutchman.module-info/2"),
+            json!("other/1"),
+            json!(null),
+            json!(1),
+        ] {
+            let error = validate_info_identity(&json!({"schema": schema})).unwrap_err();
+            assert!(error.contains("update Dutchman"), "{error}");
+        }
+        for name in [json!("print"), json!(null), json!(1)] {
+            let error = validate_info_identity(&json!({"name": name})).unwrap_err();
+            assert!(error.contains("Install dutchman-electronics"), "{error}");
+        }
+    }
 }
 
 /// Extensions of circuit board files, used only when the installed module cannot be run, so such
@@ -697,6 +755,11 @@ pub fn read_board_models_with(
         if copper_all {
             args.push(OsStr::new("--copper"));
             args.push(OsStr::new("all"));
+        }
+        for format in crate::package::ACCEPTED_MODEL_FORMATS {
+            if supports("accept_model", format) {
+                args.extend([OsStr::new("--accept-model"), OsStr::new(format)]);
+            }
         }
         if accept {
             for kind in crate::package::ACCEPTED_OVERLAY_KINDS {
@@ -1401,6 +1464,53 @@ cat "$out/manifest.json""#
         assert!(read_option_accepts(Some(&options), "bodies", "file"));
         assert!(!read_option_accepts(Some(&options), "bodies", "standard"));
         assert!(!read_option_accepts(Some(&options), "copper", "all"));
+    }
+
+    #[test]
+    fn advertised_models_are_forwarded_to_module() {
+        let _scripts = scripts();
+        for advertise in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("args");
+            let body = format!("echo \"$*\" >> '{}'\n{}", log.display(), ok_read());
+            let program = fake(dir.path(), 1, &body);
+            if advertise {
+                let script = std::fs::read_to_string(&program).unwrap().replace(
+                    "\"interface\":1",
+                    "\"read_options\":{\"accept_model\":{\"values\":[\"sldprt\",\"iges\",\"parasolid_text\"]}},\"interface\":1");
+                std::fs::write(&program, script).unwrap();
+            }
+            let _ = read_with(
+                &program,
+                &board(dir.path()),
+                CopperLayers::Outer,
+                BoardBodies::Standard,
+                &Limits::default(),
+                &mut Report::default(),
+            );
+            let args = std::fs::read_to_string(log).unwrap();
+            assert!(!args.contains("--accept-model sat"));
+            assert_eq!(args.contains("--accept-model sldprt"), advertise);
+            assert!(!args.contains("--accept-model iges"));
+            assert!(!args.contains("--accept-model parasolid_text"));
+        }
+    }
+
+    #[test]
+    fn embedded_model_options_require_advertisement() {
+        assert!(!read_option_accepts(None, "accept_model", "sat"));
+        let options =
+            serde_json::json!({"accept_model":{"values":["sldprt","iges","parasolid_text"]}});
+        let accepted: Vec<_> = crate::package::ACCEPTED_MODEL_FORMATS
+            .iter()
+            .filter(|format| read_option_accepts(Some(&options), "accept_model", format))
+            .copied()
+            .collect();
+        assert_eq!(accepted, ["sldprt"]);
+        assert!(!accepted.contains(&"parasolid_text"));
+        assert!(!accepted.contains(&"iges"));
+        assert!(!accepted.contains(&"sat"));
+        assert!(!read_option_accepts(None, "accept_model", "sldprt"));
     }
 
     #[test]

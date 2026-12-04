@@ -225,7 +225,8 @@ pub fn run(
     let reports = reports
         .into_inner()
         .map_err(|_| "Folder checks stopped unexpectedly.".to_owned())?;
-    let report = summarize(&reports, plan.problems.len(), workers, settings.memory);
+    let mut report = summarize(&reports, plan.problems.len(), workers, settings.memory);
+    crate::identity::add(&mut report);
     diagnose::write_file(
         &out.join("report.json"),
         &serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?,
