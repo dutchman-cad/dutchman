@@ -228,11 +228,12 @@ A design stores its geometry compressed, so a large assembly stays small: SolidC
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. The supported SolidCraft window is currently 0.43–0.53.
+converted history. The supported SolidCraft window is currently 0.43–0.54.
 
 ## Your first conversion
 
-You need a native CAD file. Dutchman has no public sample designs yet, but its tests use
+You need a native CAD file: your own, or one of the small test files below. To see converted
+designs first, open the [browser demo](https://dutchmancad.xyz/demo/). Dutchman's tests use
 small synthetic files that are fine to try: they are in
 [`crates/dutchman-core/tests/fixtures/`](../crates/dutchman-core/tests/fixtures/), with
 where each came from in that folder's README. None is a real design. `solidworks_cube.sldprt`
@@ -312,6 +313,7 @@ SolidWorks assemblies (`.sldasm`) convert with their external part files. Keep p
 the assembly or give `--project DIR` and `--search DIR`. Missing or unreadable occurrences
 are reported and left out; unavailable referenced configurations use the saved active
 configuration with a Degraded loss. See [SolidWorks assemblies](sldprt.md#assemblies-sldasm).
+If no referenced part can be read, the stop message names up to three distinct part files to find.
 
 Before a history is built, Dutchman checks each extrude's profile region against the
 source. When the design's only geometry-building feature is a blind one-sided extrude whose
@@ -841,8 +843,11 @@ faces cannot establish which face existed before shelling.
 A body made by a new-body feature is named from the source; when the source leaves it
 unnamed, it is named "Body 1", "Body 2" and so on (the first number not yet taken), so later
 features can still target it. An extrude stored as a join before any feature has built a
-body makes that first body. A through-all cut with no earlier named body (no earlier
-new-body feature mapped) is `blocked` before replay, with a reason asking for its
+body makes that first body. On SolidCraft 0.45 or newer, a through-all cut can also use
+an earlier body named by its unique captured feature result, even without a final-model
+output ID. Missing or ambiguous captured identities do not supply a name. A through-all
+cut is `blocked` before replay if no earlier mapped feature supplied a usable body name,
+with a reason asking for its
 body-producing feature to resolve first. Source storage order does not
 change replay order: the neutral ordinal controls it.
 
@@ -1207,6 +1212,10 @@ A sketch whose plane or 3D curves the source does not state (a Fusion sketch on 
 face can read this way) is left out with the Degraded loss `history/sketch-unresolved` instead
 of stopping the history. Later features that name the sketch's curves directly still map with
 them; one that needs curves the source does not give stops with its own reason.
+This also applies to planar sketch records with unresolved attachments. With reference sketches
+kept on SolidCraft 0.44 and newer, supported spatial curves survive even when their planar
+record has no usable plane. Coordinates are kept as supplied by cadmpeg; Dutchman does not
+guess a projection plane or recover geometry absent from the decoded source.
 
 Each history row in `dutchman.convert/1` and `dutchman.inspect/1` now includes
 `output_ids` and `output_match`, linking it to features in the saved design. A split
@@ -1440,3 +1449,33 @@ closed-profile selections as surface extrudes. Selected open-curve profiles and
 sheet boolean operations are not supported yet; the history reason names the
 limit and the original geometry is retained. Older targets retain the original
 geometry with a reason asking for SolidCraft 0.52 or newer.
+
+In the desktop app, **Replace existing files (you choose per file before it starts)**
+sets the default choice for existing outputs. Pressing Start lists every existing planned
+output, its Dutchman provenance, and a Replace / Keep both choice. Untouched outputs made
+from the same input default to Replace; all other defaults follow the checkbox. Start
+accepts the choices, and Cancel leaves the batch unstarted. No collision questions appear
+while conversion runs.
+
+After conversion, a numbered result offers **Replace the original** (with a confirmation
+naming the original) and **Rename…** (choose a free destination name). These actions move
+the converted design; existing reports keep their original names. The CLI retains its
+existing behavior: explicit `--replace` permits replacing any existing output.
+
+Fillets and equal-distance chamfers can match a straight source edge split across
+rebuilt faces when the pieces cover that edge exactly once on one body. Gaps,
+overlaps, edges merged beyond the source endpoints, and ambiguous picks still
+retain the original geometry.
+
+When locating a history mismatch, Dutchman can measure several source checkpoints in one
+SolidCraft process. It keeps the same body comparisons and stops at the first unproven
+checkpoint. If measured timeline rollbacks are unavailable or incomplete, it uses individual
+prefix evaluations instead. This reduces process launches without changing conversion choices.
+
+On SolidCraft 0.53 and newer, verification first requests body measurements and timeline
+diagnostics through a measured document inspection. Incomplete answers use the full
+evaluation path within the remaining timeout. Empty or sketch-only designs keep full
+evaluation so that sketch failures remain visible. Older and unidentified releases retain
+the existing evaluation path.
+
+Saved conversion logs and batch reports begin with the Dutchman version, build commit, SolidCraft target, and OS/architecture; diagnostic JSONL start records carry the same identity in `header`, and copies saved from the app begin with that plain header.

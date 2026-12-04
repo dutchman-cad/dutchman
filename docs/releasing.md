@@ -319,7 +319,7 @@ Our self-hosted runners supplement GitHub's; they never make a run wait. At the 
 `scripts/pick-runners.sh` reads the repository's queued and running jobs: a macOS job (tests, the
 first-run check, the nightly Mac builds) uses our Mac runner only when no other job is running on
 it or waiting for it, and a `flyer` job uses `flyer` only while fewer jobs than `FLYER_SLOTS`
-(repository variable, default 3) hold or wait for it. Otherwise, and whenever the check fails, the
+(repository variable, default 6) hold or wait for it. Otherwise, and whenever the check fails, the
 job runs on GitHub's hosted runners (`macos-latest`, `ubuntu-latest`). Pull requests from forks
 always use GitHub's runners. Moving a release
 build to a self-hosted runner needs a GitHub build and a self-hosted build of the same commit
@@ -363,7 +363,9 @@ trip still have to pass; a build whose tests failed is never published. The work
 issue, titled "Nightly build problem" with the label `nightly`: it opens or updates it when the
 fallback was used or no nightly could be published, and closes it when a nightly on cadmpeg's
 `main` succeeds again. The decisions live in `scripts/nightly-cadmpeg.py`, tested by
-`scripts/tests/test_nightly_cadmpeg.py`.
+`scripts/tests/test_nightly_cadmpeg.py`. Probe diagnostics strip Cargo terminal colors before
+selecting the first error, so downloads of crates such as `thiserror` do not hide it.
+The tracking issue distinguishes a published pinned build from a failed or skipped publication.
 
 Nightly and release macOS builds use the same release profile, target triples, packages, and
 default features. The nightly saves their Rust cache per target (`release-<target>`) on `main`, on pinned-cadmpeg nights;

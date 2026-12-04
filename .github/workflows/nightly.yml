@@ -463,7 +463,7 @@ jobs:
           echo "Issue action: $action"
           [ "$action" != none ] || exit 0
           number=$(gh issue list --label nightly --state open --json number -q '.[0].number')
-          python3 -I scripts/nightly-cadmpeg.py issue-body "$action" "$MODE" "$RUN_URL" "$CADMPEG_ERROR" > body.md
+          python3 -I scripts/nightly-cadmpeg.py issue-body "$action" "$MODE" "$RUN_URL" "$CADMPEG_ERROR" "$PUBLISH_RESULT" > body.md
           if [ "$action" = close ]; then
             if [ -n "$number" ]; then
               gh issue close "$number" --comment "$(cat body.md)"
