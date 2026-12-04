@@ -50,9 +50,10 @@ use serde_json::{json, Value};
 
 pub use verify::{
     cached_solidcraft_version, chosen_cli, discover, find_cli, search_report, solidcraft_minor,
-    solidcraft_status, solidcraft_version, target_loses_history, usable_cli, Discovery, NoCli,
-    Place, SolidCraftVersion, Verification, VersionGate, CLI_ENV, DEFAULT_SOLIDCRAFT,
-    DEFAULT_TIMEOUT, NEWEST_SOLIDCRAFT, OLDEST_SOLIDCRAFT, VOLUME_TOLERANCE, WINDOW_OLDEST,
+    solidcraft_status, solidcraft_version, target_loses_history, usable_cli, version_timed_out,
+    Discovery, NoCli, Place, SolidCraftVersion, Verification, VersionGate, CLI_ENV,
+    DEFAULT_SOLIDCRAFT, DEFAULT_TIMEOUT, NEWEST_SOLIDCRAFT, OLDEST_SOLIDCRAFT, VOLUME_TOLERANCE,
+    WINDOW_OLDEST,
 };
 
 #[cfg(not(target_family = "wasm"))]
