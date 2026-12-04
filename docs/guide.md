@@ -232,7 +232,8 @@ converted history. The supported SolidCraft window is currently 0.43–0.54.
 
 ## Your first conversion
 
-You need a native CAD file. Dutchman has no public sample designs yet, but its tests use
+You need a native CAD file: your own, or one of the small test files below. To see converted
+designs first, open the [browser demo](https://dutchmancad.xyz/demo/). Dutchman's tests use
 small synthetic files that are fine to try: they are in
 [`crates/dutchman-core/tests/fixtures/`](../crates/dutchman-core/tests/fixtures/), with
 where each came from in that folder's README. None is a real design. `solidworks_cube.sldprt`
@@ -1457,6 +1458,18 @@ the same historical input face with zero offset uses its proven profile plane;
 the existing boundary and outward-normal replay checks still apply. Object ends from the profile plane also map with a replay check that the target
 is on the selected outward side. Other face-profile object starts retain `history/face-extrude-object`. Older
 targets retain both previous refusals and the original geometry.
+
+In the desktop app, **Replace existing files (you choose per file before it starts)**
+sets the default choice for existing outputs. Pressing Start lists every existing planned
+output, its Dutchman provenance, and a Replace / Keep both choice. Untouched outputs made
+from the same input default to Replace; all other defaults follow the checkbox. Start
+accepts the choices, and Cancel leaves the batch unstarted. No collision questions appear
+while conversion runs.
+
+After conversion, a numbered result offers **Replace the original** (with a confirmation
+naming the original) and **Rename…** (choose a free destination name). These actions move
+the converted design; existing reports keep their original names. The CLI retains its
+existing behavior: explicit `--replace` permits replacing any existing output.
 
 Fillets and equal-distance chamfers can match a straight source edge split across
 rebuilt faces when the pieces cover that edge exactly once on one body. Gaps,

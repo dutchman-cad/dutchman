@@ -1723,17 +1723,20 @@ fn map_into(
         let before = history.features.len();
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
-        let inferred = infer::map(
-            feature,
-            &mut ctx,
-            report,
-            &mut history,
-            &params,
-            last_builder == Some(position),
-            check,
-        );
-        let mapped = inferred
-            .unwrap_or_else(|| map_feature(feature, &mut ctx, report, &mut history.features));
+        let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses) {
+            Err(reason)
+        } else {
+            infer::map(
+                feature,
+                &mut ctx,
+                report,
+                &mut history,
+                &params,
+                last_builder == Some(position),
+                check,
+            )
+            .unwrap_or_else(|| map_feature(feature, &mut ctx, report, &mut history.features))
+        };
         // A cut or intersection with no body before it: SolidCraft has nothing to cut and
         // refuses the feature when it replays.
         let mapped = mapped.and_then(|mapped| match &mapped {
