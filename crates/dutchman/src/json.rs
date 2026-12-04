@@ -489,7 +489,7 @@ pub fn grouped_lines(report: &Value) -> Vec<String> {
 /// The whole text report of one file, every note in full: what it became, how complete it
 /// is, then every loss by component.
 pub fn full_log(report: &Value, line: &str) -> String {
-    let mut out = format!("{line}\n");
+    let mut out = format!("{}\n{line}\n", crate::identity::header(report));
     for completeness in completeness_lines(report) {
         out.push_str(&completeness);
         out.push('\n');
@@ -546,12 +546,14 @@ pub fn failure_at(
     stage: Stage,
     upstream: Option<&str>,
 ) -> Value {
-    json!({
+    let mut report = json!({
         "schema": schema,
         "ok": false,
         "input": input,
         "error": {"message": message, "stage": stage.id(), "upstream": upstream},
-    })
+    });
+    crate::identity::add(&mut report);
+    report
 }
 
 /// Makes a report that did not convert say why: a message, its stage, a kind and a reason
@@ -660,7 +662,7 @@ pub fn ensure_reason(report: &mut Value) {
 
 /// The fields every successful report shares: what was (or would be) written, and the losses.
 pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value> {
-    let mut out = Map::new();
+    let mut out = crate::identity::fields(None);
     out.insert("schema".to_owned(), json!(schema));
     out.insert(
         "ok".to_owned(),
@@ -1546,7 +1548,34 @@ pub(crate) fn solidcraft_info(options: &crate::ConvertOptions) -> Option<Value> 
         .reported_solidcraft_version()
         .and_then(|line| solidcraft_release(&line));
     let searched = found.is_none() && options.searches_for_solidcraft();
-    let mut values = solidcraft_values(options.solidcraft_version, found);
+    let detection = options
+        .solidcraft
+        .as_ref()
+        .map_or(dutchman_solidcraft::Verification::Auto, |path| {
+            dutchman_solidcraft::Verification::With(path.clone())
+        });
+    let unreadable = options.solidcraft_version.is_none()
+        && found.is_none()
+        && dutchman_solidcraft::version_timed_out(&detection);
+    let selected = if unreadable {
+        let [major, minor, patch] = dutchman_solidcraft::WINDOW_OLDEST;
+        format!("{major}.{minor}.{patch}").parse().ok()
+    } else {
+        options.solidcraft_version
+    };
+    let reason = if unreadable {
+        "cli_unreadable"
+    } else if options.solidcraft_version.is_some() {
+        "explicit"
+    } else if found.is_some() {
+        "installed_or_cached"
+    } else {
+        "no_cli"
+    };
+    let mut values = solidcraft_values(selected, found);
+    if let Some(fields) = values.as_object_mut() {
+        fields.insert("target_reason".to_owned(), json!(reason));
+    }
     if let (true, Some(fields)) = (searched, values.as_object_mut()) {
         fields.insert("search".to_owned(), options.solidcraft_search(true));
     }
@@ -1613,6 +1642,14 @@ pub const SOLIDCRAFT_DOWNLOAD: &str = "https://github.com/tangency-labs/solidcra
 /// A non-blocking notice using the same report values in the CLI and desktop.
 pub fn solidcraft_notice(report: &Value) -> Option<String> {
     solidcraft_line(report)?;
+    if report
+        .pointer("/solidcraft/target_reason")
+        .and_then(Value::as_str)
+        == Some("cli_unreadable")
+    {
+        let [major, minor, patch] = dutchman_solidcraft::WINDOW_OLDEST;
+        return Some(format!("Couldn't read your SolidCraft version; wrote for {major}.{minor}.{patch} so it opens in any supported SolidCraft; some history may be kept as shapes. Re-run to get the full result."));
+    }
     let found =
         dutchman_solidcraft::solidcraft_minor(report.pointer("/solidcraft/found")?.as_str()?)?;
     let target = report.pointer("/solidcraft/target")?.as_str()?;
@@ -1634,6 +1671,7 @@ pub fn conversion_choices(report: &mut Value, input: &Path, options: &crate::Con
             fields.insert("solidcraft".to_owned(), solidcraft);
         }
     }
+    crate::identity::add(report);
     let mut choices = options.choices();
     if report
         .get("losses")
@@ -1783,7 +1821,7 @@ mod tests {
             (Some("0.55.0"), "newer", Some("SolidCraft 0.55 is newer than this Dutchman knows. Designs are written for 0.52 and open fine in 0.55.")),
             (Some("0.17.9"), "too_old", Some("SolidCraft 0.17 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
             (Some("0.18.1"), "current", None),
-            (Some("0.50.9"), "current", None),
+            (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.53.2"), "current", None),
             (Some("0.53.9"), "current", None),
             (Some("0.54.1"), "current", None),
@@ -1832,7 +1870,7 @@ mod tests {
         conversion_choices(&mut report, Path::new("missing.ipt"), &options);
         assert_eq!(
             report["solidcraft"],
-            json!({"target": "0.25", "found": null, "known_newest": "0.54", "status": "none_found"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.54", "status": "none_found", "target_reason": "explicit"})
         );
     }
 
@@ -1858,10 +1896,23 @@ mod tests {
         assert_eq!(writer.resolved_version(), target);
         assert_eq!(
             solidcraft_info(&options).unwrap(),
-            json!({"target": "0.25", "found": null, "known_newest": "0.54", "status": "none_found"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.54", "status": "none_found", "target_reason": "explicit"})
         );
         assert!(options.reported_solidcraft_version().is_none());
         assert!(!dir.path().join("solidcraft-cli.spawned").exists());
+    }
+
+    #[test]
+    fn unreadable_cli_report_explains_the_safe_target() {
+        let report = json!({"solidcraft": {
+            "target": "0.46", "found": null, "target_reason": "cli_unreadable"
+        }});
+        let [major, minor, patch] = dutchman_solidcraft::WINDOW_OLDEST;
+        let expected = format!("Couldn't read your SolidCraft version; wrote for {major}.{minor}.{patch} so it opens in any supported SolidCraft; some history may be kept as shapes. Re-run to get the full result.");
+        assert_eq!(
+            solidcraft_notice(&report).as_deref(),
+            Some(expected.as_str())
+        );
     }
 
     #[test]
@@ -2192,7 +2243,10 @@ mod tests {
         );
         let log = full_log(&report, "converted  top.iam -> top.solidcraft");
         assert!(
-            log.starts_with("converted  top.iam -> top.solidcraft\n"),
+            log.starts_with(&format!(
+                "{}\nconverted  top.iam -> top.solidcraft\n",
+                crate::identity::header(&report)
+            )),
             "{log}"
         );
         assert!(log.contains("\nbase.ipt: history flattened"), "{log}");

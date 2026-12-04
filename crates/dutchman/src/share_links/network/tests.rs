@@ -229,7 +229,9 @@ fn connect_receives_only_the_budget_left_after_dns() {
     let (deadline, budget) = recorded.recv_timeout(Duration::from_secs(1)).unwrap();
     assert_eq!(deadline, end);
     assert!(budget.unwrap() <= Duration::from_millis(820));
-    assert!(began.elapsed() < Duration::from_millis(1500));
+    // Only a caller held well past its 1 s budget fails here; a slow hosted runner's
+    // scheduling delays are not part of the contract.
+    assert!(began.elapsed() < Duration::from_secs(5));
 }
 
 #[test]

@@ -90,6 +90,12 @@ SolidWorks set:
 | Sheet metal | Sheet-Metal, Corner Relief and Hem arrive untyped: "native is not mapped yet". | [#873](https://github.com/dutchman-cad/dutchman/issues/873) |
 | Other untyped features (for example `EquationDrivenCurve`) | "native is not mapped yet". | cadmpeg |
 
+A pattern can arrive with decoded directions and instance counts but no seed operands
+(the features or bodies to repeat). In that case, "it patterns nothing" means the CADIR
+seed list is empty; it does not establish that the source design repeats nothing. The decoder
+needs to resolve those operands before Dutchman can rebuild the pattern. Dutchman keeps the
+original shape and does not substitute the preceding feature as a seed.
+
 Each needs the decoder to supply the missing reference, profile or feature type first; Dutchman
 never selects a nearby sketch, infers contours from final faces, or picks edges and faces by
 guesswork. Geometry fidelity of the imported shape is tracked in

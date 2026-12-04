@@ -286,19 +286,19 @@ still mounts, retains all three items and passes `hdiutil verify`.
 
 Every binary that is published (release archives, the AppImage, the Windows installer, the
 plugin zip, the container image) is built on GitHub's hosted runners, which start clean for
-each job. The self-hosted `flyer` runners run CI checks only (`ci.yml`: clippy, wasm, msrv,
+each job. The self-hosted `flyer` runners run CI checks only (`ci.yml`: clippy, wasm,
 docs, the Linux tests and the SolidCraft round-trip; `placements.yml`: the two small placement
 checks), never anything that ships. A job uses them only when the run is a merge queue group, a
 push to `main`, or a pull request from this repository (not a fork) whose author is not a bot
 (Dependabot stays on GitHub, because it runs new dependencies' build scripts); everything else,
 and every run while the repository variable `FLYER` is `off`, uses GitHub's runners. ARM, Windows,
-Docker and root-needing jobs stay on GitHub.
+Docker, root-needing jobs and `msrv` (which installs an older toolchain) stay on GitHub.
 
 Our self-hosted runners supplement GitHub's; they never make a run wait. At the start of each run,
 `scripts/pick-runners.sh` reads the repository's queued and running jobs: a macOS job (tests, the
 first-run check, the nightly Mac builds) uses our Mac runner only when no other job is running on
 it or waiting for it, and a `flyer` job uses `flyer` only while fewer jobs than `FLYER_SLOTS`
-(repository variable, default 3) hold or wait for it. Otherwise, and whenever the check fails, the
+(repository variable, default 6) hold or wait for it. Otherwise, and whenever the check fails, the
 job runs on GitHub's hosted runners (`macos-latest`, `ubuntu-latest`). Pull requests from forks
 always use GitHub's runners. Moving a release
 build to a self-hosted runner needs a GitHub build and a self-hosted build of the same commit
