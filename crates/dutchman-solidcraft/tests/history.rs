@@ -25323,7 +25323,7 @@ fn whole_sketch_sheet_extrudes_keep_open_curves() {
 fn draft_writer() -> SolidCraftWriter {
     SolidCraftWriter::new()
         .verification(Verification::Off)
-        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_45_0))
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_46_0))
 }
 
 /// The example 10 mm cube with a fixed-plane draft of its +X side face about the top face. The
@@ -25470,8 +25470,8 @@ fn solidcraft_drafts_the_side_face_out_or_in_below_the_top_face() {
     let Some(cli) = solidcraft() else { return };
     let version =
         dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()));
-    if version < dutchman_solidcraft::SolidCraftVersion::V0_45_0 {
-        eprintln!("skipped: drafts need SolidCraft 0.45 or newer");
+    if version < dutchman_solidcraft::SolidCraftVersion::V0_46_0 {
+        eprintln!("skipped: drafts need SolidCraft 0.46 or newer");
         return;
     }
     // Turned about its top edge, the face's foot moves by 10 tan 5°: out along the top face's
@@ -25586,7 +25586,7 @@ fn drafts_below_the_release_window_keep_the_original_geometry_with_a_named_reaso
             .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_44_0)),
     );
     assert!(
-        history_line(&report).contains("drafts require SolidCraft 0.45 or newer"),
+        history_line(&report).contains("drafts require SolidCraft 0.46 or newer"),
         "{}",
         history_line(&report)
     );
