@@ -275,6 +275,8 @@ pub struct App {
     sender: Sender<Message>,
     /// A one-line notice, such as an app that could not be opened.
     notice: Option<String>,
+    /// A neutral one-line note, such as files dropped during a conversion; cleared on Convert.
+    note: Option<String>,
     has_app: bool,
     /// The SolidCraft CLI that checks histories when nothing else is chosen, if one is found.
     checker: Result<PathBuf, dutchman_solidcraft::NoCli>,
@@ -358,6 +360,20 @@ const SETTINGS_KEY: &str = "settings";
 
 /// The website's donate page, opened by the header's Donate button.
 const DONATE_URL: &str = "https://dutchmancad.xyz/donate/";
+/// Shown when only links are dropped while a conversion runs: they start on their own after it.
+const LINK_DROPPED_WHILE_RUNNING: &str = "The link starts when this conversion finishes.";
+
+/// The note for files dropped while a conversion runs: they joined the list.
+fn dropped_while_running(dropped: &[PathBuf]) -> String {
+    let what = match dropped {
+        [one] => one.file_name().map_or_else(
+            || one.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        ),
+        many => format!("{} files", many.len()),
+    };
+    format!("Added {what}. Press Convert when this conversion finishes.")
+}
 
 fn preset_label(preset: Preset) -> &'static str {
     match preset {
@@ -713,6 +729,7 @@ impl App {
             messages,
             sender,
             notice: None,
+            note: None,
             has_app: platform::has_solidcraft_app(),
             checker: dutchman_solidcraft::usable_cli(&checking_with),
             solidcraft_open: false,
@@ -1164,6 +1181,14 @@ impl App {
                 }
                 Message::Note(note) => {
                     self.onshape_note = Some(note);
+                }
+                Message::Estimated(calls) => {
+                    let calls = dutchman::onshape::calls_text(calls);
+                    self.set_transfer_caption(crate::i18n::format(
+                        self.onshape_locale,
+                        crate::i18n::Text::OnshapeApiEstimate,
+                        &[("calls", &calls)],
+                    ));
                 }
                 Message::Calls(sent, needed) => {
                     self.set_transfer_caption(match needed {
@@ -1693,7 +1718,7 @@ impl App {
             index,
             AiPrompt {
                 text,
-                copied: std::time::Instant::now(),
+                copied: ctx.input(|input| input.time),
             },
         );
         Ok(())
@@ -1801,6 +1826,7 @@ impl App {
         if self.updater.blocks_conversions() {
             return;
         }
+        self.note = None;
         self.refresh_blocked_checker();
         let Some(out_dir) = self.out_dir.clone() else {
             return;
@@ -2357,9 +2383,6 @@ impl App {
 
     fn take_dropped_files(&mut self, ctx: &egui::Context) {
         self.take_paste(ctx);
-        if self.running() {
-            return;
-        }
         let (dropped, links) = ctx.input(|i| {
             let paths: Vec<_> = i
                 .raw
@@ -2390,6 +2413,13 @@ impl App {
             }
             (paths, links)
         });
+        // A drop during a conversion is kept, never lost: files join the list and links wait in
+        // the queue until the current conversion ends.
+        if self.running() && !dropped.is_empty() {
+            self.note = Some(dropped_while_running(&dropped));
+        } else if self.running() && !links.is_empty() {
+            self.note = Some(LINK_DROPPED_WHILE_RUNNING.into());
+        }
         self.add_inputs(dropped);
         if !links.is_empty() {
             ctx.input_mut(|input| {
@@ -4343,6 +4373,9 @@ impl App {
             }
         }
         // What a copy button did is said on its own card in the report panel, not here.
+        if let Some(note) = &self.note {
+            ui.label(RichText::new(note).color(p.ink));
+        }
         if let Some(notice) = &self.notice {
             ui.label(RichText::new(notice).color(p.danger));
         }
@@ -5599,8 +5632,8 @@ const COPIED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 /// The prompt shown on a result card after **Ask your AI about this file**.
 struct AiPrompt {
     text: String,
-    /// When it was last copied.
-    copied: std::time::Instant,
+    /// Egui time when it was last copied, shared with the repaint/animation clock.
+    copied: f64,
 }
 
 /// **Ask your AI about this file**: always copies, and the prompt it copied stays open under the
@@ -5611,11 +5644,16 @@ fn ask_ai_ui(
     ai: Option<&AiPrompt>,
     reveal: bool,
 ) -> Option<Action> {
-    let mut action = None;
-    if ui.button("Ask your AI about this file").clicked() {
-        action = Some(Action::AskAi(index));
-    }
-    ai_prompt_ui(ui, index, ai, reveal).or(action)
+    // Status labels elsewhere in the panel can disappear between an AccessKit action
+    // being queued and delivered. Keep these targets independent of those automatic IDs.
+    ui.scope_builder(egui::UiBuilder::new().id(("ask-ai-actions", index)), |ui| {
+        let mut action = None;
+        if ui.button("Ask your AI about this file").clicked() {
+            action = Some(Action::AskAi(index));
+        }
+        ai_prompt_ui(ui, index, ai, reveal).or(action)
+    })
+    .inner
 }
 
 /// Lines of the prompt box shown at once; the rest scrolls inside it.
@@ -5632,7 +5670,8 @@ fn ai_prompt_ui(
     let Some(ai) = ai else {
         return action;
     };
-    if let Some(left) = COPIED_FOR.checked_sub(ai.copied.elapsed()) {
+    let elapsed = ui.input(|input| input.time) - ai.copied;
+    if let Ok(left) = std::time::Duration::try_from_secs_f64(COPIED_FOR.as_secs_f64() - elapsed) {
         ui.label("Copied. Paste it into your AI assistant.");
         ui.ctx().request_repaint_after(left);
     }
@@ -5651,14 +5690,20 @@ fn ai_prompt_ui(
                     .id_salt(("ask-ai-text", index)),
             );
         });
-    let buttons = ui.horizontal(|ui| {
-        if ui.button("Copy").clicked() {
-            action = Some(Action::AskAi(index));
-        }
-        if ui.button("Close").clicked() {
-            action = Some(Action::CloseAi(index));
-        }
-    });
+    // The temporary Copied label above must not change the Copy and Close targets.
+    let buttons = ui.scope_builder(
+        egui::UiBuilder::new().id(("ask-ai-prompt-actions", index)),
+        |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Copy").clicked() {
+                    action = Some(Action::AskAi(index));
+                }
+                if ui.button("Close").clicked() {
+                    action = Some(Action::CloseAi(index));
+                }
+            });
+        },
+    );
     // Just copied: bring the prompt and its buttons into view.
     if reveal {
         buttons.response.scroll_to_me(None);
@@ -6043,6 +6088,50 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn ai_buttons_keep_their_targets_when_labels_expire() {
+        use egui_kittest::kittest::Queryable;
+        for label in ["Ask your AI about this file", "Copy", "Close"] {
+            let mut h = egui_kittest::Harness::builder().build_ui_state(
+                |ui, (expired, action): &mut (bool, Option<Action>)| {
+                    // A transient status earlier in the panel also changes automatic IDs.
+                    if !*expired {
+                        ui.label("Temporary status");
+                    }
+                    let ai = AiPrompt {
+                        text: "Synthetic prompt".into(),
+                        copied: ui.input(|input| input.time)
+                            - if *expired {
+                                COPIED_FOR.as_secs_f64() + 1.0
+                            } else {
+                                0.0
+                            },
+                    };
+                    if let Some(chosen) = ask_ai_ui(ui, 0, Some(&ai), false) {
+                        *action = Some(chosen);
+                    }
+                },
+                (false, None),
+            );
+            h.run_steps(2);
+            h.get_by_label(label).click_accesskit();
+            // Expire between locating the button and delivering its action, without sleeping.
+            h.state_mut().0 = true;
+            h.step();
+            assert!(
+                matches!(
+                    (&h.state().1, label),
+                    (Some(Action::CloseAi(0)), "Close")
+                        | (
+                            Some(Action::AskAi(0)),
+                            "Copy" | "Ask your AI about this file"
+                        )
+                ),
+                "lost {label} action when a label expired"
+            );
+        }
+    }
 
     #[test]
     fn cutting_a_path_in_the_middle_keeps_both_ends_and_never_panics() {

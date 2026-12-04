@@ -1,15 +1,15 @@
 //! Reads a placed-parts package (`dutchman.parts/1`, dutchman-cad/dutchman#1005) into a
 //! [`Model`].
 //!
-//! A package is a folder of STEP files and a manifest an optional module prints:
+//! A package is a folder of model files and a manifest an optional module prints:
 //!
-//! - `models`: each geometry file once, `{id, file}` (a STEP file named relative to the folder),
+//! - `models`: each geometry file once, `{id, file, format?}` (STEP by default),
 //! - `parts`: placed instances, `{name, model, transform, notes}`; `name` is the stable
 //!   identity, `transform` a 3 x 4 matrix (rotation rows, translation in the last column),
 //! - `overlays`: flat graphics on a part (copper, silkscreen) as finished polygons,
 //! - `units`, `name` and `notes`.
 //!
-//! Every STEP file goes through the one guarded decode path ([`crate::read_bytes`]). The parts
+//! Every model file goes through the one guarded decode path ([`crate::read_bytes`]). The parts
 //! become [`Model::assembly`] the way a design's own components do: one part per model, one
 //! placement per package part, so a model used a hundred times is one definition. The package
 //! is untrusted: its size, its counts and its file names are checked before anything is read,
@@ -37,7 +37,7 @@ use crate::{
 pub const PARTS_SCHEMA: &str = "dutchman.parts/1";
 /// The largest manifest read, in bytes.
 pub const MAX_MANIFEST_BYTES: usize = 16 << 20;
-/// The most STEP bytes one package may bring in, counting each model file once.
+/// The most model bytes one package may bring in, counting each model file once.
 pub const MAX_PACKAGE_BYTES: u64 = 4 << 30;
 /// The most overlays one package may carry.
 pub const MAX_OVERLAYS: usize = 64;
@@ -100,6 +100,8 @@ struct ModelEntry {
     file: String,
     #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
+    format: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -158,6 +160,17 @@ struct AreaEntry {
     outer: Vec<[f64; 2]>,
     #[serde(default)]
     holes: Vec<Vec<[f64; 2]>>,
+    #[serde(default, deserialize_with = "arc_list_value")]
+    outer_arcs: Option<Value>,
+    #[serde(default, deserialize_with = "arc_list_value")]
+    holes_arcs: Option<Value>,
+}
+
+/// Preserve explicit nulls so malformed lists produce a ring fallback note too.
+fn arc_list_value<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
 }
 
 /// One validated area: its loops without a repeated closing point.
@@ -165,6 +178,172 @@ struct AreaEntry {
 struct Area {
     outer: Vec<[f64; 2]>,
     holes: Vec<Vec<[f64; 2]>>,
+    arcs: Vec<Vec<ArcRun>>,
+    arc_notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ArcRun {
+    from: usize,
+    to: usize,
+    center: [f64; 2],
+    radius: f64,
+    ccw: bool,
+}
+
+/// Reject a whole ring's hints together, keeping its original polygon usable.
+fn checked_arcs(
+    value: Option<&Value>,
+    original: &[[f64; 2]],
+    ring: &[[f64; 2]],
+    index_map: &[usize],
+    scale: f64,
+) -> Result<Vec<ArcRun>, String> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let mut arcs: Vec<ArcRun> =
+        serde_json::from_value(value.clone()).map_err(|_| "arc list cannot be read".to_owned())?;
+    let original: Vec<_> = original.iter().map(|p| p.map(|v| v * scale)).collect();
+    validate_arcs(&mut arcs, &original, scale, 2)?;
+    for arc in &mut arcs {
+        let original_from = arc.from;
+        let full = arc.from == arc.to;
+        let count = if full {
+            original.len()
+        } else {
+            (arc.to + original.len() - arc.from) % original.len()
+        };
+        let (Some(&from), Some(&to)) = (index_map.get(arc.from), index_map.get(arc.to)) else {
+            return Err("arc vertices could not be mapped after duplicate removal".into());
+        };
+        // A run ending at a repeated closing point can still cover the whole circle.
+        // A run containing only removed vertices cannot become a full circle.
+        if from == to
+            && !full
+            && !(0..count).any(|offset| {
+                index_map
+                    .get((original_from + offset) % original.len())
+                    .is_some_and(|index| *index != from)
+            })
+        {
+            return Err("arc run collapses after duplicate vertices are removed".into());
+        }
+        arc.from = from;
+        arc.to = to;
+    }
+    // Removed zero-length edges may leave a one-edge run. Check the new endpoints and
+    // shared edges again before emitting it, using the already scaled circle.
+    validate_arcs(&mut arcs, ring, 1.0, 1)?;
+    Ok(arcs)
+}
+
+fn validate_arcs(
+    arcs: &mut [ArcRun],
+    ring: &[[f64; 2]],
+    scale: f64,
+    minimum_edges: usize,
+) -> Result<(), String> {
+    if arcs.len() > ring.len() {
+        return Err("too many arc runs".into());
+    }
+    let mut used = vec![false; ring.len()];
+    for arc in arcs.iter_mut() {
+        if arc.from >= ring.len()
+            || arc.to >= ring.len()
+            || !arc.radius.is_finite()
+            || arc.radius <= 0.0
+            || !arc.center.iter().all(|v| v.is_finite())
+        {
+            return Err("arc indices, center or radius are outside the supported range".into());
+        }
+        arc.center = arc.center.map(|v| v * scale);
+        arc.radius *= scale;
+        if !arc.radius.is_finite()
+            || arc.radius > MAX_COORDINATE
+            || arc
+                .center
+                .iter()
+                .any(|v| !v.is_finite() || v.abs() > MAX_COORDINATE)
+        {
+            return Err("arc circle exceeds the supported coordinate range".into());
+        }
+        let count = if arc.from == arc.to {
+            ring.len()
+        } else {
+            (arc.to + ring.len() - arc.from) % ring.len()
+        };
+        if count < minimum_edges {
+            return Err("an arc run needs at least two edges".into());
+        }
+        let (Some(start), Some(end)) = (ring.get(arc.from), ring.get(arc.to)) else {
+            return Err("arc endpoint is missing".into());
+        };
+        let angle = |point: &[f64; 2]| (point[1] - arc.center[1]).atan2(point[0] - arc.center[0]);
+        let direction = if arc.ccw { 1.0 } else { -1.0 };
+        let start_angle = angle(start);
+        let sweep = (direction * (angle(end) - start_angle)).rem_euclid(std::f64::consts::TAU);
+        let full_circle = arc.from == arc.to || start == end;
+        for offset in 0..=count {
+            let index = (arc.from + offset) % ring.len();
+            let Some(point) = ring.get(index) else {
+                return Err("arc vertex is missing".into());
+            };
+            let tolerance = if offset == 0 || offset == count {
+                1e-6
+            } else {
+                0.02
+            };
+            if (dist(*point, arc.center) - arc.radius).abs() > tolerance {
+                return Err("arc vertices do not lie on the circle within tolerance".into());
+            }
+            if offset > 0 && offset < count && !full_circle {
+                let along =
+                    (direction * (angle(point) - start_angle)).rem_euclid(std::f64::consts::TAU);
+                // Outside the angular span, the nearest point on the swept arc is an endpoint.
+                if along > sweep && dist(*point, *start).min(dist(*point, *end)) > 0.02 {
+                    return Err(
+                        "arc interior vertices do not follow the swept arc within tolerance".into(),
+                    );
+                }
+            }
+            if offset < count {
+                let Some(edge) = used.get_mut(index) else {
+                    return Err("arc edge is missing".into());
+                };
+                if *edge {
+                    return Err("arc runs share an edge".into());
+                }
+                *edge = true;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Effective edges in ring order, starting at a run boundary when a run wraps zero.
+fn ring_edges<'a>(
+    ring: &[[f64; 2]],
+    arcs: &'a [ArcRun],
+) -> Vec<(usize, usize, Option<&'a ArcRun>)> {
+    let start = arcs.first().map_or(0, |a| a.from);
+    let by_start: BTreeMap<_, _> = arcs.iter().map(|arc| (arc.from, arc)).collect();
+    let mut edges = Vec::new();
+    let mut i = start;
+    let mut consumed = 0;
+    while consumed < ring.len() {
+        let arc = by_start.get(&i).copied();
+        let next = arc.map_or((i + 1) % ring.len(), |a| a.to);
+        let count = if next == i {
+            ring.len()
+        } else {
+            (next + ring.len() - i) % ring.len()
+        };
+        edges.push((i, next, arc));
+        consumed += count;
+        i = next;
+    }
+    edges
 }
 
 /// How many millimetres one of the package's `units` is, when it names a known unit.
@@ -245,7 +424,7 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
 
     // Every model file is checked against the folder first, so one escaping name refuses the
     // package before any file is opened.
-    let mut models: BTreeMap<String, (PathBuf, String, String)> = BTreeMap::new();
+    let mut models: BTreeMap<String, (PathBuf, String, String, String)> = BTreeMap::new();
     for value in &manifest.models {
         let entry: ModelEntry = match serde_json::from_value(value.clone()) {
             Ok(entry) => entry,
@@ -274,7 +453,15 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
             continue;
         }
         let display = entry.name.unwrap_or_else(|| entry.id.clone());
-        models.insert(entry.id, (path, entry.file, display));
+        models.insert(
+            entry.id,
+            (
+                path,
+                entry.file,
+                display,
+                entry.format.unwrap_or_else(|| "step".into()),
+            ),
+        );
     }
 
     let mut assembly = Assembly {
@@ -317,7 +504,7 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
         for note in &entry.notes {
             notes.add(report, format!("part \"{}\"", clip(&entry.name, 64)), note);
         }
-        let Some((path, file, display)) = models.get(&entry.model) else {
+        let Some((path, file, display, format)) = models.get(&entry.model) else {
             left_out(
                 report,
                 &mut assembly,
@@ -337,6 +524,7 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
             None => {
                 let index = read_model(
                     path,
+                    format,
                     file,
                     display,
                     &entry.model,
@@ -548,6 +736,7 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
     })
 }
 
@@ -671,6 +860,7 @@ fn put_in_folders(assembly: &mut Assembly, groups: &BTreeMap<usize, String>, rep
             source_step: None,
             configuration_geometry: Default::default(),
             merge_bodies: false,
+            openscad: None,
         });
         assembly.definitions.push(None);
         assembly.identities.push(None);
@@ -908,10 +1098,24 @@ fn inside(dir: &Path, file: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Additional embedded model formats with a guarded Dutchman reader.
+pub(crate) const ACCEPTED_MODEL_FORMATS: &[&str] = &["sldprt"];
+
+fn model_format(name: &str) -> Option<Format> {
+    match name {
+        "step" => Some(Format::Step),
+        "sldprt" => Some(Format::SolidWorksPart),
+        "sat" => Some(Format::Acis),
+        _ => None,
+    }
+}
+
 /// Reads one model file through the decode path and adds it as a part. `Ok(None)` after a
 /// loss: the file is missing, too large or does not decode.
+#[allow(clippy::too_many_arguments)]
 fn read_model(
     path: &Path,
+    format: &str,
     file: &str,
     display: &str,
     id: &str,
@@ -922,6 +1126,16 @@ fn read_model(
     let subject = format!("model \"{}\"", clip(id, 64));
     let drop_note = |report: &mut Report, why: String| {
         report.push_at(Stage::Input, Severity::Dropped, subject.clone(), why);
+    };
+    let format = match model_format(format) {
+        Some(format) => format,
+        None => {
+            drop_note(
+                report,
+                format!("model format {} is not supported yet", clip(format, 64)),
+            );
+            return Ok(None);
+        }
     };
     let meta = match std::fs::metadata(path) {
         Ok(meta) if meta.is_file() => meta,
@@ -972,7 +1186,7 @@ fn read_model(
         || PathBuf::from("model.step"),
         |name| PathBuf::from(name.to_owned()),
     );
-    let model = crate::read_bytes(Format::Step, &name, &bytes, &mut scratch);
+    let model = crate::read_bytes(format, &name, &bytes, &mut scratch);
     // The package says where each part goes: a model read on its own is not placed by a guess.
     scratch.forget_part_positions();
     report.append_prefixed(scratch, &subject);
@@ -1298,7 +1512,17 @@ fn overlays(
                     validate_area(area, scale, &mut work_left)
                 });
             match checked {
-                Ok(area) => areas.push(area),
+                Ok(area) => {
+                    for note in &area.arc_notes {
+                        report.push_at(
+                            Stage::Input,
+                            Severity::Degraded,
+                            subject.clone(),
+                            format!("area {}: {note}", number + 1),
+                        );
+                    }
+                    areas.push(area);
+                }
                 Err(why) => {
                     bad_count = bad_count.saturating_add(1);
                     if bad.len() < MAX_NAMED_AREAS {
@@ -1445,9 +1669,12 @@ fn near(a: &[f64; 2], b: &[f64; 2]) -> bool {
     (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-6
 }
 
+/// Cleaned points and the surviving vertex index for each original vertex.
+type CleanedRing = (Vec<[f64; 2]>, Vec<usize>);
+
 /// A loop as drawn: finite, in range, without repeated points or a repeated closing point, with
 /// at least three points, scaled to mm.
-fn clean_ring(points: &[[f64; 2]], scale: f64, what: &str) -> Result<Vec<[f64; 2]>, String> {
+fn clean_ring(points: &[[f64; 2]], scale: f64, what: &str) -> Result<CleanedRing, String> {
     if points.len() < 3 {
         return Err(format!("{what} has fewer than 3 points"));
     }
@@ -1458,6 +1685,7 @@ fn clean_ring(points: &[[f64; 2]], scale: f64, what: &str) -> Result<Vec<[f64; 2
         ));
     }
     let mut out: Vec<[f64; 2]> = Vec::with_capacity(points.len());
+    let mut index_map = Vec::with_capacity(points.len());
     for p in points {
         let q = [p[0] * scale, p[1] * scale];
         if !(q[0].is_finite()
@@ -1472,6 +1700,7 @@ fn clean_ring(points: &[[f64; 2]], scale: f64, what: &str) -> Result<Vec<[f64; 2
         if out.last().is_none_or(|last| !near(last, &q)) {
             out.push(q);
         }
+        index_map.push(out.len().saturating_sub(1));
     }
     while out.len() > 1 && out.first().zip(out.last()).is_some_and(|(a, b)| near(a, b)) {
         out.pop();
@@ -1479,14 +1708,19 @@ fn clean_ring(points: &[[f64; 2]], scale: f64, what: &str) -> Result<Vec<[f64; 2
     if out.len() < 3 {
         return Err(format!("{what} has fewer than 3 different points"));
     }
-    Ok(out)
+    for index in &mut index_map {
+        if *index >= out.len() {
+            *index = 0;
+        }
+    }
+    Ok((out, index_map))
 }
 
 /// Checks one area: finite points, at least 3 in every loop, the outer loop counter-clockwise,
 /// holes clockwise and inside it (and not inside each other), no loop crossing itself, and no
 /// two loops crossing or sharing part of an edge. Loops may touch at a point.
 fn validate_area(area: AreaEntry, scale: f64, work_left: &mut u64) -> Result<Area, String> {
-    let outer = clean_ring(&area.outer, scale, "the outer loop")?;
+    let (outer, outer_map) = clean_ring(&area.outer, scale, "the outer loop")?;
     let outer_area = twice_area(&outer);
     if outer_area == 0.0 {
         return Err("the outer loop has no area".to_owned());
@@ -1495,9 +1729,10 @@ fn validate_area(area: AreaEntry, scale: f64, work_left: &mut u64) -> Result<Are
         return Err("the outer loop runs clockwise, not counter-clockwise".to_owned());
     }
     let mut holes: Vec<Vec<[f64; 2]>> = Vec::with_capacity(area.holes.len());
+    let mut hole_maps = Vec::with_capacity(area.holes.len());
     for (n, hole) in area.holes.iter().enumerate() {
         let what = format!("hole {}", n.saturating_add(1));
-        let ring = clean_ring(hole, scale, &what)?;
+        let (ring, index_map) = clean_ring(hole, scale, &what)?;
         let hole_area = twice_area(&ring);
         if hole_area == 0.0 {
             return Err(format!("{what} has no area"));
@@ -1517,13 +1752,56 @@ fn validate_area(area: AreaEntry, scale: f64, work_left: &mut u64) -> Result<Are
             }
         }
         holes.push(ring);
+        hole_maps.push(index_map);
     }
     let mut rings: Vec<&[[f64; 2]]> = vec![outer.as_slice()];
     rings.extend(holes.iter().map(Vec::as_slice));
     if let Some(what) = crossing(&rings, work_left) {
         return Err(what);
     }
-    Ok(Area { outer, holes })
+    let mut arcs = Vec::new();
+    let mut arc_notes = Vec::new();
+    let hole_values = area.holes_arcs.as_ref().and_then(Value::as_array);
+    let bad_hole_lists =
+        area.holes_arcs.is_some() && hole_values.is_none_or(|values| values.len() != holes.len());
+    if holes.is_empty() && bad_hole_lists {
+        arc_notes.push("holes_arcs needs one list per hole; original segments are used".to_owned());
+    }
+    for (n, ring) in std::iter::once(&outer).chain(holes.iter()).enumerate() {
+        let value = if n == 0 {
+            area.outer_arcs.as_ref()
+        } else {
+            hole_values.and_then(|v| v.get(n - 1))
+        };
+        let result = if n > 0 && bad_hole_lists {
+            Err("holes_arcs needs one list per hole".into())
+        } else {
+            let original = if n == 0 {
+                area.outer.as_slice()
+            } else {
+                area.holes.get(n - 1).map_or(&[][..], Vec::as_slice)
+            };
+            let index_map = if n == 0 {
+                outer_map.as_slice()
+            } else {
+                hole_maps.get(n - 1).map_or(&[][..], Vec::as_slice)
+            };
+            checked_arcs(value, original, ring, index_map, scale)
+        };
+        match result {
+            Ok(list) => arcs.push(list),
+            Err(reason) => {
+                arcs.push(Vec::new());
+                arc_notes.push(format!("ring {n}: {reason}; original segments are used"));
+            }
+        }
+    }
+    Ok(Area {
+        outer,
+        holes,
+        arcs,
+        arc_notes,
+    })
 }
 
 /// Whether `inner` lies inside `outer`: judged by the first of its first few points that is not
@@ -1814,6 +2092,17 @@ impl Step {
         self.add(format!("EDGE_CURVE('',#{from},#{to},#{line},.T.)"))
     }
 
+    fn circle_edge(&mut self, from: usize, to: usize, z: f64, arc: &ArcRun) -> usize {
+        let frame = self.placement(
+            [arc.center[0], arc.center[1], z],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+        );
+        let circle = self.add(format!("CIRCLE('',#{frame},{})", real(arc.radius)));
+        let sense = if arc.ccw { ".T." } else { ".F." };
+        self.add(format!("EDGE_CURVE('',#{from},#{to},#{circle},{sense})"))
+    }
+
     fn vertex(&mut self, p: [f64; 3]) -> usize {
         let point = self.point(p);
         self.add(format!("VERTEX_POINT('',#{point})"))
@@ -1927,10 +2216,16 @@ fn sheet_step(
             let at = |p: &[f64; 2]| [p[0], p[1], z];
             let vertices: Vec<usize> = ring.iter().map(|p| w.vertex(at(p))).collect();
             let mut edges = Vec::new();
-            for (i, (p, q)) in ring.iter().zip(ring.iter().cycle().skip(1)).enumerate() {
-                let next = (i + 1) % ring.len();
+            for (i, next, arc) in ring_edges(ring, area.arcs.get(n).map_or(&[], Vec::as_slice)) {
+                let (Some(p), Some(q)) = (ring.get(i), ring.get(next)) else {
+                    continue;
+                };
                 if let (Some(&from), Some(&to)) = (vertices.get(i), vertices.get(next)) {
-                    edges.push((w.edge(from, to, at(p), at(q)), true));
+                    let edge = match arc {
+                        Some(arc) => w.circle_edge(from, to, z, arc),
+                        None => w.edge(from, to, at(p), at(q)),
+                    };
+                    edges.push((edge, true));
                 }
             }
             let ring_loop = w.edge_loop(&edges);
@@ -2013,11 +2308,11 @@ const MAX_SOLID_FACES: usize = 600;
 
 /// The faces one area costs as a prism: top, bottom, and one side for each edge of every loop.
 fn prism_faces(area: &Area) -> usize {
-    area.holes
-        .iter()
-        .map(Vec::len)
-        .fold(area.outer.len(), usize::saturating_add)
-        .saturating_add(2)
+    std::iter::once(&area.outer)
+        .chain(area.holes.iter())
+        .enumerate()
+        .map(|(n, ring)| ring_edges(ring, area.arcs.get(n).map_or(&[], Vec::as_slice)).len())
+        .fold(2usize, usize::saturating_add)
 }
 
 /// An overlay as STEP with a thickness: one closed solid for each area, between heights `low`
@@ -2047,6 +2342,12 @@ fn solid_step(
             .chain(area.holes.iter())
             .enumerate()
         {
+            let effective = ring_edges(ring, area.arcs.get(n).map_or(&[], Vec::as_slice));
+            let points: Vec<_> = effective
+                .iter()
+                .filter_map(|(i, _, _)| ring.get(*i).copied())
+                .collect();
+            let ring = &points;
             let count = ring.len();
             let up = |p: &[f64; 2]| [p[0], p[1], high];
             let down = |p: &[f64; 2]| [p[0], p[1], low];
@@ -2063,8 +2364,13 @@ fn solid_step(
                     bottom_v.get(i),
                     bottom_v.get(next),
                 ) {
-                    top_e.push(w.edge(t0, t1, up(p), up(q)));
-                    bottom_e.push(w.edge(b0, b1, down(p), down(q)));
+                    if let Some(arc) = effective.get(i).and_then(|e| e.2) {
+                        top_e.push(w.circle_edge(t0, t1, high, arc));
+                        bottom_e.push(w.circle_edge(b0, b1, low, arc));
+                    } else {
+                        top_e.push(w.edge(t0, t1, up(p), up(q)));
+                        bottom_e.push(w.edge(b0, b1, down(p), down(q)));
+                    }
                 }
                 if let (Some(&b0), Some(&t0)) = (bottom_v.get(i), top_v.get(i)) {
                     rise_e.push(w.edge(b0, t0, down(p), up(p)));
@@ -2091,13 +2397,34 @@ fn solid_step(
             for (i, (p, q)) in ring.iter().zip(ring.iter().cycle().skip(1)).enumerate() {
                 let next = (i + 1) % count;
                 let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
-                let len = dx.hypot(dy);
+                let len = dx.hypot(dy).max(1e-30);
                 let frame = w.placement(
                     down(p),
-                    [dy / len, -dx / len, 0.0],
-                    [dx / len, dy / len, 0.0],
+                    if len <= 1e-30 {
+                        [1.0, 0.0, 0.0]
+                    } else {
+                        [dy / len, -dx / len, 0.0]
+                    },
+                    if len <= 1e-30 {
+                        [0.0, 1.0, 0.0]
+                    } else {
+                        [dx / len, dy / len, 0.0]
+                    },
                 );
-                let plane = w.add(format!("PLANE('',#{frame})"));
+                let arc = effective.get(i).and_then(|e| e.2);
+                let plane = if let Some(arc) = arc {
+                    let frame = w.placement(
+                        [arc.center[0], arc.center[1], low],
+                        [0.0, 0.0, 1.0],
+                        [1.0, 0.0, 0.0],
+                    );
+                    w.add(format!(
+                        "CYLINDRICAL_SURFACE('',#{frame},{})",
+                        real(arc.radius)
+                    ))
+                } else {
+                    w.add(format!("PLANE('',#{frame})"))
+                };
                 if let (Some(&b), Some(&r1), Some(&t), Some(&r0)) = (
                     bottom_e.get(i),
                     rise_e.get(next),
@@ -2106,7 +2433,12 @@ fn solid_step(
                 ) {
                     let side_loop = w.edge_loop(&[(b, true), (r1, true), (t, false), (r0, false)]);
                     let bound = w.add(format!("FACE_OUTER_BOUND('',#{side_loop},.T.)"));
-                    prism.push(w.add(format!("ADVANCED_FACE('',(#{bound}),#{plane},.T.)")));
+                    let sense = if arc.is_some_and(|a| !a.ccw) {
+                        ".F."
+                    } else {
+                        ".T."
+                    };
+                    prism.push(w.add(format!("ADVANCED_FACE('',(#{bound}),#{plane},{sense})")));
                 }
             }
         }
@@ -2149,6 +2481,235 @@ pub(crate) use tests::box_step;
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn arc_package(name: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.lane")
+            .join(format!("{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn package_arc_hints_keep_invalid_rings_with_a_note() {
+        let dir = arc_package("arc-hints");
+        write_models(&dir);
+        for bad in [false, true] {
+            let area = json!({"outer": [[0,0],[4,0],[4,4],[0,4]], "holes": [[[3,2],[2,1],[1,2],[2,3]]], "holes_arcs": [[{"from":0,"to":if bad {9} else {0},"center":[2,2],"radius":1,"ccw":false}]]});
+            let value = manifest(json!({"overlays": [overlay("Round pad", json!([area]))]}));
+            let (model, report) = read(&dir, &value);
+            assert!(model.is_ok());
+            assert_eq!(
+                mentions(&report, Severity::Degraded, "original segments"),
+                bad
+            );
+        }
+    }
+
+    #[test]
+    fn wrong_arc_direction_keeps_segments_with_a_degraded_note() {
+        let dir = arc_package("wrong-arc-direction");
+        write_models(&dir);
+        for ccw in [false, true] {
+            let value = json!({"outer": [[0,0],[3,0],[3.707106781,0.292893219],[4,1],[4,4],[0,4]], "outer_arcs": [{"from":1,"to":3,"center":[3,1],"radius":1,"ccw":ccw}]});
+            let mut work = u64::MAX;
+            let area = validate_area(
+                serde_json::from_value(value.clone()).unwrap(),
+                1.0,
+                &mut work,
+            )
+            .unwrap();
+            assert_eq!(area.arc_notes.is_empty(), ccw);
+            let step = sheet_step("Direction", 0.0, &[area], [0.5; 3], None);
+            assert_eq!(step.contains("CIRCLE("), ccw);
+            let (model, report) = read(
+                &dir,
+                &manifest(json!({"overlays": [overlay("Direction", json!([value]))]})),
+            );
+            assert!(model
+                .unwrap()
+                .assembly
+                .unwrap()
+                .placements
+                .iter()
+                .any(|p| p.name.as_deref() == Some("Direction")));
+            assert_eq!(mentions(&report, Severity::Degraded, "swept arc"), !ccw);
+        }
+    }
+
+    #[test]
+    fn holes_arc_lists_are_checked_even_without_holes() {
+        let dir = arc_package("no-hole-arc-lists");
+        write_models(&dir);
+        for (lists, bad) in [
+            (json!([[{}]]), true),
+            (Value::Null, true),
+            (json!([]), false),
+        ] {
+            let value = json!({"outer": square(4.0), "holes": [], "holes_arcs": lists});
+            let mut work = u64::MAX;
+            let area = validate_area(
+                serde_json::from_value(value.clone()).unwrap(),
+                1.0,
+                &mut work,
+            )
+            .unwrap();
+            assert_eq!(area.arc_notes.len(), usize::from(bad));
+            assert_eq!(area.outer.len(), 4);
+            assert!(area.holes.is_empty());
+            let (model, report) = read(
+                &dir,
+                &manifest(json!({"overlays": [overlay("No holes", json!([value]))]})),
+            );
+            assert!(model
+                .unwrap()
+                .assembly
+                .unwrap()
+                .placements
+                .iter()
+                .any(|p| p.name.as_deref() == Some("No holes")));
+            assert_eq!(
+                mentions(
+                    &report,
+                    Severity::Degraded,
+                    "holes_arcs needs one list per hole"
+                ),
+                bad
+            );
+        }
+    }
+
+    #[test]
+    fn null_arc_list_keeps_the_ring_and_reports_fallback() {
+        let mut work = u64::MAX;
+        let area = validate_area(
+            serde_json::from_value(json!({"outer": square(4.0), "outer_arcs": null})).unwrap(),
+            1.0,
+            &mut work,
+        )
+        .unwrap();
+        assert_eq!(area.arc_notes.len(), 1);
+        assert!(area.arcs[0].is_empty());
+        assert_eq!(area.outer.len(), 4);
+    }
+
+    #[test]
+    fn arc_indices_follow_original_vertices_through_ring_cleanup() {
+        for (points, from, to, expected) in [
+            (
+                json!([[1, 0], [1, 0], [0, 1], [-1, 0], [0, -1]]),
+                0,
+                3,
+                (0, 2),
+            ),
+            (
+                json!([[1, 0], [0, 1], [-1, 0], [0, -1], [1, 0]]),
+                4,
+                4,
+                (0, 0),
+            ),
+            (
+                json!([[1, 0], [0, 1], [-1, 0], [0, -1], [1, 0]]),
+                0,
+                4,
+                (0, 0),
+            ),
+        ] {
+            let mut work = u64::MAX;
+            let area = validate_area(serde_json::from_value(json!({"outer": points, "outer_arcs": [{"from":from,"to":to,"center":[0,0],"radius":1,"ccw":true}]})).unwrap(), 1.0, &mut work).unwrap();
+            assert!(area.arc_notes.is_empty(), "{:?}", area.arc_notes);
+            assert_eq!((area.arcs[0][0].from, area.arcs[0][0].to), expected);
+        }
+    }
+
+    #[test]
+    fn overlay_arc_runs_and_fallback() {
+        let mut work_left = u64::MAX;
+        let circle = json!({"from":0,"to":0,"center":[2,2],"radius":1,"ccw":false});
+        let cases = [
+            json!({"outer": [[0,0],[4,0],[4,4],[0,4]], "holes": [[[3,2],[2,1],[1,2],[2,3]]], "holes_arcs": [[circle]]}),
+            json!({"outer": [[0,0],[3,0],[3.707106781,0.292893219],[4,1],[4,4],[0,4]], "outer_arcs": [{"from":1,"to":3,"center":[3,1],"radius":1,"ccw":true}]}),
+            json!({"outer": [[0,-1],[2,-1],[3,0],[2,1],[0,1],[-1,0]], "outer_arcs": [{"from":1,"to":3,"center":[2,0],"radius":1,"ccw":true},{"from":4,"to":0,"center":[0,0],"radius":1,"ccw":true}]}),
+        ];
+        for (i, value) in cases.into_iter().enumerate() {
+            let dir = arc_package(&format!("arc-shape-{i}"));
+            write_models(&dir);
+            let mut entry = overlay("Arc shape", json!([value.clone()]));
+            entry["thickness"] = json!(0.1);
+            let (model, report) = read(&dir, &manifest(json!({"overlays": [entry]})));
+            let model = model.unwrap();
+            assert!(model
+                .assembly
+                .unwrap()
+                .placements
+                .iter()
+                .any(|placement| placement.name.as_deref() == Some("Arc shape")));
+            assert!(
+                !report
+                    .losses()
+                    .iter()
+                    .any(|loss| loss.severity == Severity::Degraded
+                        && loss.subject.contains("Arc shape")
+                        && loss.code.as_deref() != Some("step/decode.opaque-record-preserved")),
+                "case {i}: {:?}",
+                report.losses()
+            );
+            let area =
+                validate_area(serde_json::from_value(value).unwrap(), 1.0, &mut work_left).unwrap();
+            assert!(area.arc_notes.is_empty());
+            let solid = solid_step(
+                "arcs",
+                0.0,
+                0.1,
+                std::slice::from_ref(&area),
+                [0.5; 3],
+                None,
+            );
+            assert_eq!(
+                solid.matches("CYLINDRICAL_SURFACE(").count(),
+                if i == 2 { 2 } else { 1 }
+            );
+            assert_eq!(
+                solid.matches("ADVANCED_FACE(").count(),
+                if i < 2 { 7 } else { 6 }
+            );
+            if let Some(cli) = std::env::var_os("SOLIDCRAFT_CLI") {
+                let dir = arc_package(&format!("arc-import-{i}"));
+                let path = dir.join("arcs.step");
+                std::fs::write(&path, &solid).unwrap();
+                let measured = dir.join("eval.json");
+                let output = std::process::Command::new(cli)
+                    .current_dir(&dir)
+                    .env("TMPDIR", &dir)
+                    .arg("eval")
+                    .arg(&path)
+                    .arg("--json-out")
+                    .arg(&measured)
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let result: Value =
+                    serde_json::from_slice(&std::fs::read(measured).unwrap()).unwrap();
+                let bodies = result["bodies"].as_array().unwrap();
+                assert_eq!(bodies.len(), 1, "{result}");
+                assert_eq!(
+                    bodies[0]["faces"],
+                    json!(if i < 2 { 7 } else { 6 }),
+                    "{result}"
+                );
+                assert_eq!(bodies[0]["closed"], json!(true), "{result}");
+            }
+            let sheet = sheet_step("arcs", 0.0, &[area], [0.5; 3], None);
+            assert!(sheet.contains("CIRCLE("));
+        }
+        let area = validate_area(serde_json::from_value(json!({"outer": [[0,0],[4,0],[4,4],[0,4]], "outer_arcs":[{"from":0,"to":9,"center":[0,0],"radius":1,"ccw":true}]})).unwrap(), 1.0, &mut work_left).unwrap();
+        assert_eq!(area.arc_notes.len(), 1);
+        assert!(!sheet_step("fallback", 0.0, &[area], [0.5; 3], None).contains("CIRCLE("));
+    }
 
     /// A solid box of the given size with a corner at the origin, as STEP text.
     pub(crate) fn box_step(name: &str, size: [f64; 3]) -> String {
@@ -2267,6 +2828,49 @@ mod tests {
         report.losses().iter().any(|l| {
             l.severity == severity && format!("{} {}", l.subject, l.detail).contains(needle)
         })
+    }
+
+    #[test]
+    fn electronics_pr255_package_uses_native_model_and_implied_step() {
+        let dir = package("native-model");
+        write_models(&dir);
+        std::fs::write(
+            dir.join("model-1.sldprt"),
+            include_bytes!("../tests/fixtures/solidworks_cube.sldprt"),
+        )
+        .unwrap();
+        let mut manifest = manifest(json!({}));
+        // PR #255 emits {id,file} for STEP and adds only format for a native model.
+        manifest["models"] = json!([
+            {"id":"board", "file":"board.step"},
+            {"id":"model-1", "file":"model-1.sldprt", "format":"sldprt"}
+        ]);
+        manifest["parts"][1]["model"] = json!("model-1");
+        manifest["parts"][2]["model"] = json!("model-1");
+        assert!(manifest["models"][0].get("format").is_none());
+        let (model, _) = read(&dir, &manifest);
+        let model = model.unwrap();
+        let assembly = model.assembly.unwrap();
+        assert_eq!(assembly.parts.len(), 2);
+        assert_eq!(assembly.placements.len(), 3);
+        assert_eq!(assembly.placements[1].transform[0][3], 10.0);
+    }
+
+    #[test]
+    fn unreadable_embedded_models_leave_board_readable() {
+        let dir = package("unreadable-native-model");
+        write_models(&dir);
+        for format in ["future_model", "sat", "sldprt"] {
+            std::fs::write(dir.join("broken.model"), b"not a model").unwrap();
+            let mut manifest = manifest(json!({}));
+            manifest["models"][1]["file"] = json!("broken.model");
+            manifest["models"][1]["format"] = json!(format);
+            let (model, report) = read(&dir, &manifest);
+            let assembly = model.unwrap().assembly.unwrap();
+            assert_eq!(assembly.parts.len(), 1);
+            assert_eq!(assembly.left_out.len(), 2);
+            assert!(mentions(&report, Severity::Dropped, "C1"));
+        }
     }
 
     #[test]
@@ -2877,6 +3481,8 @@ mod tests {
         let area = AreaEntry {
             outer: serde_json::from_value(json!(points)).unwrap(),
             holes: Vec::new(),
+            outer_arcs: None,
+            holes_arcs: None,
         };
         let err = validate_area(area, 1.0, &mut 1_000).unwrap_err();
         assert!(err.contains("the limit is"), "{err}");
@@ -3617,12 +4223,8 @@ pub(crate) fn read_model_sources(value: &Value, report: &mut Report) -> Result<(
         }
         for row in rows {
             let row = row.as_object().ok_or_else(bad)?;
-            if row.keys().any(|key| {
-                !matches!(
-                    key.as_str(),
-                    "designator" | "footprint" | "link" | "fallback"
-                )
-            }) {
+            // Newer modules may add fields to a row; unknown ones are dropped below, never refused.
+            if row.get("partial").is_some_and(|p| !p.is_boolean()) {
                 return Err(bad());
             }
             for key in ["designator", "footprint", "link"] {
@@ -3641,11 +4243,40 @@ pub(crate) fn read_model_sources(value: &Value, report: &mut Report) -> Result<(
                 return Err(bad());
             }
         }
+        let mut ignored: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for row in rows.iter().filter_map(Value::as_object) {
+            for key in row.keys() {
+                if !matches!(
+                    key.as_str(),
+                    "designator" | "footprint" | "link" | "fallback" | "partial"
+                ) {
+                    ignored.insert(clip(key, 64));
+                }
+            }
+        }
+        if !ignored.is_empty() {
+            let names: Vec<String> = ignored.into_iter().take(8).collect();
+            report.push_at(
+                Stage::Input,
+                Severity::Info,
+                "package",
+                format!(
+                    "the electronics module's missing-model list has fields this Dutchman does not read yet ({}); they were ignored",
+                    names.join(", ")
+                ),
+            );
+        }
         let cleaned = rows
             .iter()
             .filter_map(Value::as_object)
             .map(|row| {
                 let mut row = row.clone();
+                row.retain(|key, _| {
+                    matches!(
+                        key.as_str(),
+                        "designator" | "footprint" | "link" | "fallback" | "partial"
+                    )
+                });
                 if row.get("fallback").is_some_and(Value::is_null) {
                     row.remove("fallback");
                 }
@@ -3679,6 +4310,27 @@ pub(crate) fn read_model_sources(value: &Value, report: &mut Report) -> Result<(
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod model_source_tests {
     use super::*;
+    #[test]
+    fn missing_model_rows_keep_partial_and_drop_newer_fields() {
+        let mut value: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/electronics-0.1.4-missing.json"
+        ))
+        .unwrap();
+        let rows = value["missing_models"].as_array_mut().unwrap();
+        rows[0]["partial"] = serde_json::json!(false);
+        rows[0]["added_by_a_newer_module"] = serde_json::json!({"any": "shape"});
+        let mut report = Report::default();
+        read_model_sources(&value, &mut report).unwrap();
+        let details = report.board_model_details.clone().unwrap();
+        let first = &details["board_missing_models"][0];
+        assert_eq!(first["partial"], false);
+        assert!(first.get("added_by_a_newer_module").is_none());
+        assert!(report.losses().iter().any(|l| l.severity == Severity::Info
+            && l.detail.contains("added_by_a_newer_module")
+            && l.detail.contains("ignored")));
+        value["missing_models"][0]["partial"] = serde_json::json!("no");
+        assert!(read_model_sources(&value, &mut Report::default()).is_err());
+    }
     #[test]
     fn supplied_module_manifest() {
         let value: Value =

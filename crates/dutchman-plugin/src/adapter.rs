@@ -167,10 +167,10 @@ mod guest {
 
     struct Importer;
     impl exports::craft::plugin::dialog_provider::Guest for Importer {
-        /// The form's defaults are the person's last accepted options. A file-aware update
-        /// needs nothing from the file itself, and a settings read that fails leaves the
+        /// The form's defaults are the person's last accepted options for the selected file's
+        /// format. A file-aware update reads only the file's extension, and a settings read that fails leaves the
         /// manifest's defaults rather than keeping the dialog from opening.
-        fn update_fields(entry: String, _context: String) -> Result<String, PluginError> {
+        fn update_fields(entry: String, context: String) -> Result<String, PluginError> {
             if entry != ENTRY {
                 return Err(invalid(
                     "entry",
@@ -178,7 +178,22 @@ mod guest {
                 ));
             }
             let stored = user_storage::get(crate::settings::KEY).ok().flatten();
-            Ok(crate::settings::field_defaults(stored.as_deref()))
+            // The selected file's extension picks that format's saved choices; a context without
+            // one offers the latest choice.
+            let extension = serde_json::from_str::<serde_json::Value>(&context)
+                .ok()
+                .and_then(|context| {
+                    context
+                        .get("file")?
+                        .get("extension")?
+                        .as_str()
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default();
+            Ok(crate::settings::field_defaults(
+                stored.as_deref(),
+                &extension,
+            ))
         }
     }
     impl exports::craft::plugin::importer::Guest for Importer {
@@ -219,7 +234,12 @@ mod guest {
                 Some(path) if !path.is_empty() => Parts::Picked,
                 _ => Parts::Input,
             };
-            let saved = crate::settings::encode(&options);
+            let extension = Path::new(&file.name)
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .unwrap_or_default();
+            let earlier = user_storage::get(crate::settings::KEY).ok().flatten();
+            let saved = crate::settings::encode(&options, extension, earlier.as_deref());
             // An assembly cannot convert without its parts: ask for the folder now, before
             // reading the assembly, instead of failing on the first missing part.
             if crate::notice::needs_part_folder(&file.name) || parts == Parts::Picked {
@@ -290,7 +310,8 @@ mod guest {
                 })?;
                 if size > limit {
                     return Err(keep(PluginError::LimitExceeded(format!(
-                        "{host_path}: input exceeds the {limit}-byte file limit; choose a smaller CAD file"
+                        "{host_path}: input exceeds the {limit}-byte file limit; choose a smaller CAD file. {}",
+                        crate::notice::size_needs_app()
                     ))));
                 }
                 // The 1 GiB aggregate limit is `read`'s to report; the memory refusal is for
@@ -303,9 +324,10 @@ mod guest {
                 report(progress.part_read());
                 files.set(files.get() + 1);
                 if files.get() > 4096 {
-                    return Err(keep(PluginError::LimitExceeded(
-                        "More than 4096 input files; convert a smaller assembly".into(),
-                    )));
+                    return Err(keep(PluginError::LimitExceeded(format!(
+                        "More than 4096 input files; convert a smaller assembly. {}",
+                        crate::notice::many_files_need_app()
+                    ))));
                 }
                 read(parts, &host_path, size, &budget).map_err(keep)
             };
@@ -467,9 +489,10 @@ mod guest {
     ) -> Result<Vec<u8>, PluginError> {
         if size > dutchman_core::MAX_INPUT_BYTES || size > (1u64 << 30).saturating_sub(budget.get())
         {
-            return Err(PluginError::LimitExceeded(
-                "Input exceeds the 1 GiB conversion limit; choose a smaller CAD file".into(),
-            ));
+            return Err(PluginError::LimitExceeded(format!(
+                "Input exceeds the 1 GiB conversion limit; choose a smaller CAD file. {}",
+                crate::notice::size_needs_app()
+            )));
         }
         budget.set(budget.get() + size);
         let mut bytes = Vec::new();

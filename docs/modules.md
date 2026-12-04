@@ -5,6 +5,44 @@ and KiCad 9 and 10 boards (`.kicad_pcb`, file version 20241229 or later). Open o
 boards in KiCad 9 or 10 and save before converting. It also reads tscircuit boards (see
 [tscircuit boards](#tscircuit-boards)).
 
+## Infrastructure status and scope
+
+This is the current contract for issue #1005. Its original proposal predates the
+implementation: Electronics is now bundled, rather than a download that everyone must
+opt into. It remains a separate executable, released independently and called only when
+needed; it is not linked into the mechanical decoders.
+
+The implementation lives in these places:
+
+| Responsibility | Implementation |
+|---|---|
+| Companion executable discovery and direct `dutchman electronics ...` dispatch | `dutchman-launcher` (`find_tool`, `module_candidates`, `exec`) |
+| Electronics selection, cached info, detection, bounded subprocess reads and option negotiation | `dutchman-core/src/module.rs` |
+| STEP models, placements, overlays and package limits | `dutchman-core/src/package.rs`, then the existing SolidCraft writer |
+| Conversion and format listings | `dutchman` and `dutchman-core` format/tool-library paths |
+| Per-user module updates | `dutchman-gui/src/module_update.rs` and `updates/sources/electronics.rs` |
+| Bundled release pin | `packaging/electronics.lock` and `scripts/fetch-electronics.sh` |
+
+This is an Electronics client, not a general plug-in registry. Dutchman does not run
+`info` on every `dutchman-*` program: companion tools such as Print are not modules.
+Adding another module still requires explicit discovery, routing and listing work.
+The launcher has no shared `run_capture` contract; the bounded module runner is currently
+private to the core. Generalising it remains a separate step, with cross-platform timeout,
+output-cap, stdin and exit-status tests before migrating callers.
+
+The small compatibility step here checks explicit `info` schema and name fields before
+caching a reply. `schema` must be `dutchman.module-info/1` and `name` must be
+`electronics`. A different value (including a non-string) gives an actionable error;
+unknown additional fields are ignored. Older replies omitting either field remain
+accepted. New module authors should always send both. Interface compatibility remains
+a separate check at read time (`interface: 1`); schema and interface are not release versions.
+
+The placed-parts contract below supersedes the proposed neutral Board writer: the module
+supplies STEP geometry, and Dutchman uses its existing assembly writer. Editable board
+history is not promised by this contract. Sync currently tracks the selected source and
+any advertised source inputs; automatic re-conversion on a module version change still
+needs a module identity/version in the link record and a defined upgrade policy.
+
 ## How Dutchman finds and runs a module
 
 A module is a separate program named `dutchman-<name>` (the electronics module is
@@ -98,7 +136,7 @@ is the only one checked.
 ## The placed-parts package
 
 A module that reads a file Dutchman does not (a circuit board, for example) hands Dutchman its result as a
-**placed-parts package**: a folder of STEP files and a manifest, `manifest.json`, in that folder. Dutchman reads each STEP file the way it reads any
+**placed-parts package**: a folder of model files and a manifest, `manifest.json`, in that folder. Dutchman reads each STEP file the way it reads any
 STEP file, places the parts, and writes the design. Dutchman learns nothing about what the parts are.
 
 The manifest is JSON with `"schema": "dutchman.parts/1"`. Fields Dutchman does not know are ignored.
@@ -107,7 +145,7 @@ The manifest is JSON with `"schema": "dutchman.parts/1"`. Fields Dutchman does n
 |---|---|
 | `name` | The design's display name. |
 | `units` | `mm` (default), `cm`, `m` or `in`: the unit of translations in `transform` and of every overlay coordinate. The STEP files carry their own units. |
-| `models` | Each geometry file once: `{"id", "file", "name"?}`. `file` is a STEP file named relative to the package folder, with `/` separators. |
+| `models` | Each geometry file once: `{"id", "file", "name"?, "format"?}`. `format` defaults to `step`; `sldprt` and `sat` are also supported. `file` is a model file named relative to the package folder, with `/` separators. |
 | `parts` | Placed instances: `{"name", "model", "transform", "notes"}`. `model` is a model `id`. `transform` is 3 rows of 4 numbers, the rotation in the first three columns and the translation in the last: `x' = R x + t`. It defaults to the identity. |
 | `overlays` | Flat graphics on a part, see below. |
 | `notes` | `{"severity": "Info" or "Degraded" or "Dropped", "message"}`: anything the module read but left out. They go into the conversion report as they are. |
@@ -167,7 +205,7 @@ geometry and hands over finished areas.
   The prisms of one overlay are one part with one look, and each keeps its own volume. SolidCraft names the first
   `Body (<overlay>)` and the others `Body (2)`, `Body (3)` and so on.
 - The module sets the stacking through `z`. Dutchman moves nothing.
-- Dutchman caps the faces of all thick overlays in a package at 250,000 (each extruded area costs 2 plus its edge count,
+- Dutchman caps the faces of all thick overlays in a package at 250,000 (each extruded area costs 2 plus the number of straight or circular edges,
   holes included). An overlay that would pass the cap is drawn as a sheet, with a `Degraded` note naming it.
 - `metallic` and `roughness` are optional on every overlay and every part, each a number from 0 to 1. When given, they
   are written into the body's appearance beside the color (SolidCraft's PBR look: `metallic`, `roughness` clamped to
@@ -189,6 +227,16 @@ geometry and hands over finished areas.
 
 Loops of one area may touch at a single point (a hole touching the outer loop, or two holes touching). Points closer
 than 1e-6 mm are one point.
+
+Overlay areas can optionally include `outer_arcs` and `holes_arcs` (Electronics 0.1.4).
+Each arc is `{ "from": 0, "to": 2, "center": [1, 1], "radius": 1, "ccw": true }`:
+zero-based indices refer to the original ring before duplicate-point cleanup and follow it
+forward, wrapping; equal indices describe a full circle.
+`holes_arcs` contains one list per hole. Runs replace at least two edges and cannot overlap.
+Centers and radii use the ring's units and Y direction. Endpoints must lie on the circle
+within 0.000001 mm; intermediate vertices must be within 0.02 mm of the directed swept arc.
+An unusable list keeps that ring's original segments and adds a `Degraded` note. Accepted runs become circular STEP
+edges and, for thick overlays, cylindrical side faces. Omitted keys preserve existing output.
 
 Each overlay becomes one body named after it: a sheet with one planar face per area, or, with a `thickness`, a solid for each area, all in the one body (SolidCraft keeps the separate pieces together, so a board with hundreds of areas opens with one body per overlay). The `Plating` part's tubes are one body the same way. `dutchman contents` on a board lists the solids the module drew (one per area and tube), before they are joined; the converted design holds one body per overlay.
 Color and opacity apply to every face of either.
@@ -221,3 +269,13 @@ offers these names when variant support is advertised or the manifest contains
 available names before Dutchman requests a named variant.
 
 Dutchman passes a selected models folder as `read --models DIR`. Model resolution belongs to the electronics module. Optional bounded package fields `model_sources`, `missing_models`, `kicad_install_found` and `kicad_version_used` describe the result; see the JSON report documentation.
+
+Embedded model entries may include `format`: `step` (also the default), `sldprt`, or
+`sat`. Dutchman passes `--accept-model sldprt`
+only for values advertised in `info --json` under
+`read_options.accept_model.values`. Modules without that option receive no extra
+arguments. IGES and standalone Parasolid text have no usable Dutchman reader and
+are not requested. SAT remains supported by the package reader but is not offered:
+the electronics module does not send it yet. Models use the same guarded decode, byte limits and placements
+as STEP; an unknown format or unreadable model produces named losses for its parts
+while the rest of the board remains readable.

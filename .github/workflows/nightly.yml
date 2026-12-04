@@ -42,11 +42,26 @@ env:
 jobs:
   changes:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # pick-runners.sh reads the repository's queued and running jobs.
+      actions: read
     outputs:
+      mac: ${{ steps.runners.outputs.mac }}
       build: ${{ steps.compare.outputs.build }}
       dutchman: ${{ steps.compare.outputs.dutchman }}
       cadmpeg: ${{ steps.compare.outputs.cadmpeg }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/pick-runners.sh
+          sparse-checkout-cone-mode: false
+      # Our self-hosted runners supplement GitHub's: a job uses ours only when ours is idle.
+      - id: runners
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
+        run: bash scripts/pick-runners.sh
       - id: compare
         env:
           GH_TOKEN: ${{ github.token }}
@@ -251,7 +266,7 @@ jobs:
       fail-fast: false
       matrix:
         target: [aarch64-apple-darwin, x86_64-apple-darwin]
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'macos-latest' || fromJSON('["self-hosted","macOS","ARM64","mini256"]') }}
+    runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || needs.changes.outputs.mac != 'true') && 'macos-latest' || fromJSON('["self-hosted","macOS","ARM64","mini256"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -447,7 +462,7 @@ jobs:
           echo "Issue action: $action"
           [ "$action" != none ] || exit 0
           number=$(gh issue list --label nightly --state open --json number -q '.[0].number')
-          python3 -I scripts/nightly-cadmpeg.py issue-body "$action" "$MODE" "$RUN_URL" "$CADMPEG_ERROR" > body.md
+          python3 -I scripts/nightly-cadmpeg.py issue-body "$action" "$MODE" "$RUN_URL" "$CADMPEG_ERROR" "$PUBLISH_RESULT" > body.md
           if [ "$action" = close ]; then
             if [ -n "$number" ]; then
               gh issue close "$number" --comment "$(cat body.md)"
