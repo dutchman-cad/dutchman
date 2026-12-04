@@ -9,8 +9,11 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         source: &DocumentUrl,
         eid: &str,
         name: &str,
+        configuration: Option<&str>,
+        linked_document: Option<&str>,
     ) -> Result<()> {
-        self.export_step_kind(source, eid, name, false)
+        let query = part_query("", configuration, linked_document);
+        self.export_step_kind(source, eid, name, false, &query)
     }
 
     pub(super) fn export_assembly_step(
@@ -19,7 +22,7 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         eid: &str,
         name: &str,
     ) -> Result<()> {
-        self.export_step_kind(source, eid, name, true)
+        self.export_step_kind(source, eid, name, true, "")
     }
 
     fn export_step_kind(
@@ -28,8 +31,9 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         eid: &str,
         name: &str,
         assembly: bool,
+        query: &str,
     ) -> Result<()> {
-        let (path, body, cache_file) = self.step_request_kind(source, eid, assembly)?;
+        let (path, body, cache_file) = self.step_request_kind(source, eid, assembly, query)?;
         if cache_file.exists() {
             let bytes = read_bounded(&cache_file, MAX_RESPONSE)?;
             self.session.credentials.check_bytes(&bytes)?;
@@ -54,11 +58,11 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
                 String::from_utf8(read_bounded(&job_file, 256)?).map_err(|_| response_error())?;
             let tid = resource_id(&tid)?;
             (
-                self.translation("GET", &format!("{API}/translations/{tid}"), &[])?,
+                self.translation("GET", &format!("{API}/translations/{tid}"), "", &[])?,
                 Some(tid),
             )
         } else {
-            (self.translation("POST", &path, &body)?, None)
+            (self.translation("POST", &path, query, &body)?, None)
         };
         validate_job(&info, source, eid)?;
         let tid = info
@@ -95,7 +99,8 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
                     }
                     self.session.client.sleep(Duration::from_secs(delay));
                     delay = (delay * 2).min(30);
-                    info = self.translation("GET", &format!("{API}/translations/{tid}"), &[])?;
+                    info =
+                        self.translation("GET", &format!("{API}/translations/{tid}"), "", &[])?;
                     validate_job(&info, source, eid)?;
                     if let Some(actual) = info
                         .get("id")
@@ -112,7 +117,10 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
             }
         }
         if !done {
-            return Err(Error::new(ErrorKind::Export, "Onshape's STEP export is still running after 20 polls; retry later using the cache."));
+            return Err(Error::new(
+                ErrorKind::Export,
+                "Onshape's STEP export is still running after 20 polls; retry later using the cache.",
+            ));
         }
         let files = info
             .get("resultExternalDataIds")
@@ -127,15 +135,12 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
     }
 
     /// The export request, its body, and where its STEP file is cached.
-    fn step_request(&self, source: &DocumentUrl, eid: &str) -> Result<(String, Vec<u8>, PathBuf)> {
-        self.step_request_kind(source, eid, false)
-    }
-
     fn step_request_kind(
         &self,
         source: &DocumentUrl,
         eid: &str,
         assembly: bool,
+        query: &str,
     ) -> Result<(String, Vec<u8>, PathBuf)> {
         let collection = if assembly {
             "assemblies"
@@ -152,16 +157,26 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
             "stepVersionString": "AP242", "stepUnit": "METER"
         }))
         .map_err(|_| response_error())?;
-        let cache_file = self.cache_dir(&path).join(hash(
-            format!("POST {path}\n{}", String::from_utf8_lossy(&body)).as_bytes(),
-        ));
+        let cache_key = if query.is_empty() {
+            format!("POST {path}\n{}", String::from_utf8_lossy(&body))
+        } else {
+            format!("POST {path}?{query}\n{}", String::from_utf8_lossy(&body))
+        };
+        let cache_file = self.cache_dir(&path).join(hash(cache_key.as_bytes()));
         Ok((path, body, cache_file))
     }
 
     /// Calls the STEP export still needs: none once cached, the download alone after a
     /// finished job, a poll and the download after a started one, else all of them.
-    pub(super) fn step_calls_missing(&self, source: &DocumentUrl, eid: &str) -> Result<u32> {
-        let (_, _, cache_file) = self.step_request(source, eid)?;
+    pub(super) fn step_calls_missing(
+        &self,
+        source: &DocumentUrl,
+        eid: &str,
+        configuration: Option<&str>,
+        linked_document: Option<&str>,
+    ) -> Result<u32> {
+        let query = part_query("", configuration, linked_document);
+        let (_, _, cache_file) = self.step_request_kind(source, eid, false, &query)?;
         Ok(if cache_file.exists() {
             0
         } else if cache_file.with_extension("result").exists() {
@@ -191,8 +206,8 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         Ok(())
     }
 
-    fn translation(&mut self, method: &str, path: &str, body: &[u8]) -> Result<Value> {
-        let response = self.session.request(method, path, "", body)?;
+    fn translation(&mut self, method: &str, path: &str, query: &str, body: &[u8]) -> Result<Value> {
+        let response = self.session.request(method, path, query, body)?;
         if !(200..300).contains(&response.status) {
             return Err(response_error());
         }
@@ -217,19 +232,17 @@ fn resource_id(value: &str) -> Result<String> {
 }
 
 fn validate_job(value: &Value, source: &DocumentUrl, eid: &str) -> Result<()> {
-    for (key, expected) in [
+    let mut expected_fields = vec![
         ("documentId", source.document.as_str()),
         ("requestElementId", eid),
-        (
-            if source.kind == "v" {
-                "versionId"
-            } else {
-                "workspaceId"
-            },
-            source.version.as_str(),
-        ),
         ("resultDocumentId", source.document.as_str()),
-    ] {
+    ];
+    if source.kind == "v" {
+        expected_fields.push(("versionId", source.version.as_str()));
+    } else if source.kind == "w" {
+        expected_fields.push(("workspaceId", source.version.as_str()));
+    }
+    for (key, expected) in expected_fields {
         if let Some(actual) = value.get(key).filter(|v| !v.is_null()) {
             let actual = actual.as_str().ok_or_else(response_error)?;
             if !actual.is_empty() && actual != expected {
