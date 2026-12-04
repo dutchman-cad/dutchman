@@ -505,7 +505,8 @@ impl VersionGate {
             Self::MultiSideTaper => SolidCraftVersion::V0_52_0,
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
-            Self::MoveBody | Self::Draft => SolidCraftVersion::V0_45_0,
+            Self::MoveBody => SolidCraftVersion::V0_45_0,
+            Self::Draft => SolidCraftVersion::V0_46_0,
             Self::LinkedDesign => SolidCraftVersion::V0_44_0,
             Self::ThinExtrude => SolidCraftVersion::V0_44_0,
             Self::TopologicalEdges => SolidCraftVersion::V0_44_0,
@@ -612,6 +613,8 @@ impl SolidCraftVersion {
     /// First release with inch Unified (UNC, UNF) thread designations.
     pub const V0_51_2: Self = Self([0, 51, 2]);
     pub const V0_50_0: Self = Self([0, 50, 0]);
+    /// Oldest release in the window when fixed-plane draft history was added.
+    pub const V0_46_0: Self = Self([0, 46, 0]);
 
     /// Release used to prove profiles from resolved sketch features.
     pub const V0_45_0: Self = Self([0, 45, 0]);
@@ -4800,8 +4803,8 @@ mod version_tests {
         assert_eq!(target.extension(), previous.extension());
         assert!(!VersionGate::MoveBody.supported(previous));
         assert!(VersionGate::MoveBody.supported(target));
-        assert!(!VersionGate::Draft.supported(previous));
-        assert!(VersionGate::Draft.supported(target));
+        assert!(!VersionGate::Draft.supported(target));
+        assert!(VersionGate::Draft.supported(SolidCraftVersion::V0_46_0));
         assert!(!loses_history_before_split_faces(previous));
         assert!(!loses_history_before_split_faces(target));
     }
