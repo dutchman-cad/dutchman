@@ -312,6 +312,7 @@ SolidWorks assemblies (`.sldasm`) convert with their external part files. Keep p
 the assembly or give `--project DIR` and `--search DIR`. Missing or unreadable occurrences
 are reported and left out; unavailable referenced configurations use the saved active
 configuration with a Degraded loss. See [SolidWorks assemblies](sldprt.md#assemblies-sldasm).
+If no referenced part can be read, the stop message names up to three distinct part files to find.
 
 Before a history is built, Dutchman checks each extrude's profile region against the
 source. When the design's only geometry-building feature is a blind one-sided extrude whose
@@ -841,8 +842,11 @@ faces cannot establish which face existed before shelling.
 A body made by a new-body feature is named from the source; when the source leaves it
 unnamed, it is named "Body 1", "Body 2" and so on (the first number not yet taken), so later
 features can still target it. An extrude stored as a join before any feature has built a
-body makes that first body. A through-all cut with no earlier named body (no earlier
-new-body feature mapped) is `blocked` before replay, with a reason asking for its
+body makes that first body. On SolidCraft 0.45 or newer, a through-all cut can also use
+an earlier body named by its unique captured feature result, even without a final-model
+output ID. Missing or ambiguous captured identities do not supply a name. A through-all
+cut is `blocked` before replay if no earlier mapped feature supplied a usable body name,
+with a reason asking for its
 body-producing feature to resolve first. Source storage order does not
 change replay order: the neutral ordinal controls it.
 
@@ -1207,6 +1211,10 @@ A sketch whose plane or 3D curves the source does not state (a Fusion sketch on 
 face can read this way) is left out with the Degraded loss `history/sketch-unresolved` instead
 of stopping the history. Later features that name the sketch's curves directly still map with
 them; one that needs curves the source does not give stops with its own reason.
+This also applies to planar sketch records with unresolved attachments. With reference sketches
+kept on SolidCraft 0.44 and newer, supported spatial curves survive even when their planar
+record has no usable plane. Coordinates are kept as supplied by cadmpeg; Dutchman does not
+guess a projection plane or recover geometry absent from the decoded source.
 
 Each history row in `dutchman.convert/1` and `dutchman.inspect/1` now includes
 `output_ids` and `output_match`, linking it to features in the saved design. A split
@@ -1449,3 +1457,21 @@ the same historical input face with zero offset uses its proven profile plane;
 the existing boundary and outward-normal replay checks still apply. Object ends from the profile plane also map with a replay check that the target
 is on the selected outward side. Other face-profile object starts retain `history/face-extrude-object`. Older
 targets retain both previous refusals and the original geometry.
+
+Fillets and equal-distance chamfers can match a straight source edge split across
+rebuilt faces when the pieces cover that edge exactly once on one body. Gaps,
+overlaps, edges merged beyond the source endpoints, and ambiguous picks still
+retain the original geometry.
+
+When locating a history mismatch, Dutchman can measure several source checkpoints in one
+SolidCraft process. It keeps the same body comparisons and stops at the first unproven
+checkpoint. If measured timeline rollbacks are unavailable or incomplete, it uses individual
+prefix evaluations instead. This reduces process launches without changing conversion choices.
+
+On SolidCraft 0.53 and newer, verification first requests body measurements and timeline
+diagnostics through a measured document inspection. Incomplete answers use the full
+evaluation path within the remaining timeout. Empty or sketch-only designs keep full
+evaluation so that sketch failures remain visible. Older and unidentified releases retain
+the existing evaluation path.
+
+Saved conversion logs and batch reports begin with the Dutchman version, build commit, SolidCraft target, and OS/architecture; diagnostic JSONL start records carry the same identity in `header`, and copies saved from the app begin with that plain header.

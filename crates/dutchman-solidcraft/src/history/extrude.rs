@@ -188,8 +188,10 @@ pub(crate) fn map(
     if face_profile
         && ((extent.contains_key("to") && ctx.target_version < crate::SolidCraftVersion::V0_52_0)
             || (extent.contains_key("to")
-                && !matches!(definition.pointer("/start/kind").and_then(Value::as_str),
-                    None | Some("profile_plane")))
+                && !matches!(
+                    definition.pointer("/start/kind").and_then(Value::as_str),
+                    None | Some("profile_plane")
+                ))
             || extent.contains_key("from")
             || definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face"))
     {
@@ -340,7 +342,10 @@ pub(crate) fn map(
     if operation == "cut"
         && extent.get("through_all").and_then(Value::as_bool) == Some(true)
         && ctx.named_bodies.is_empty()
+        && (ctx.target_version < crate::SolidCraftVersion::V0_50_0
+            || ctx.generated_bodies.is_empty())
         && !(ctx.target_version >= crate::SolidCraftVersion::V0_52_0
+            && ctx.arena("feature_result_topologies").is_empty()
             && sole_unnamed_seed(preceding))
     {
         return Err("its through-all cut has no earlier named body; resolve its body-producing feature first".to_owned());
@@ -1087,8 +1092,8 @@ mod tests {
     #[test]
     fn object_end_checks_the_replayed_face_side() {
         let feature = json!({"extent":{"to":[0.0,0.0,20.0], "direction":"positive"}});
-        assert!(check_face_object(&feature, [0.0,0.0,10.0], [0.0,0.0,1.0]).is_ok());
-        assert!(check_face_object(&feature, [0.0,0.0,10.0], [0.0,0.0,-1.0]).is_err());
+        assert!(check_face_object(&feature, [0.0, 0.0, 10.0], [0.0, 0.0, 1.0]).is_ok());
+        assert!(check_face_object(&feature, [0.0, 0.0, 10.0], [0.0, 0.0, -1.0]).is_err());
     }
 
     #[test]
@@ -1096,9 +1101,17 @@ mod tests {
         let seed = json!({"type":"extrude", "operation":"new_body"});
         let cut = json!({"type":"extrude", "operation":"cut"});
         let join = json!({"type":"extrude", "operation":"join"});
-        assert!(sole_unnamed_seed(&[seed.clone(), cut.clone(), join, json!({"type":"fillet"})]));
+        assert!(sole_unnamed_seed(&[
+            seed.clone(),
+            cut.clone(),
+            join,
+            json!({"type":"fillet"})
+        ]));
         assert!(!sole_unnamed_seed(&[cut, seed.clone()]));
-        assert!(!sole_unnamed_seed(&[seed.clone(), json!({"type":"import"})]));
+        assert!(!sole_unnamed_seed(&[
+            seed.clone(),
+            json!({"type":"import"})
+        ]));
     }
 
     #[test]

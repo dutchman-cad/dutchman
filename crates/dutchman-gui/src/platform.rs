@@ -246,8 +246,16 @@ pub fn copy_log(source: &Path, destination: &Path) -> Result<(), String> {
     {
         return Ok(());
     }
-    std::fs::copy(source, destination)
-        .map(|_| ())
+    let text = std::fs::read_to_string(source)
+        .map_err(|e| format!("Could not read the log: {e}. Try again."))?;
+    let header = text
+        .lines()
+        .find_map(|line| {
+            let record: serde_json::Value = serde_json::from_str(line).ok()?;
+            record.get("header")?.as_str().map(str::to_owned)
+        })
+        .unwrap_or_else(|| dutchman::identity::header(&serde_json::Value::Null));
+    std::fs::write(destination, format!("{header}\n{text}"))
         .map_err(|e| format!("Could not copy the log: {e}. Choose another location."))
 }
 
@@ -508,9 +516,18 @@ mod tests {
         let target = dir.path().join("copy.jsonl");
         std::fs::write(&source, "synthetic diagnostic\n").unwrap();
         copy_log(&source, &target).unwrap();
+        let saved = std::fs::read_to_string(&target).unwrap();
         assert_eq!(
-            std::fs::read(&source).unwrap(),
-            std::fs::read(&target).unwrap()
+            saved.lines().next(),
+            Some(dutchman::identity::header(&serde_json::Value::Null).as_str())
+        );
+        assert_eq!(
+            saved.lines().skip(1).collect::<Vec<_>>(),
+            ["synthetic diagnostic"]
+        );
+        assert_eq!(
+            std::fs::read_to_string(&source).unwrap(),
+            "synthetic diagnostic\n"
         );
         copy_log(&source, &source).unwrap();
         assert!(copy_log(&source, &dir.path().join("missing/copy")).is_err());

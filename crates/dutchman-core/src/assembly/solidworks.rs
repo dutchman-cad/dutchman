@@ -230,12 +230,22 @@ pub(super) fn resolve(
         && external.values().all(Result::is_err)
         && model.ir.geometry.bodies.is_empty()
     {
-        let missing: Vec<&str> = external.keys().take(3).map(String::as_str).collect();
+        let missing_files: BTreeSet<&str> = external
+            .values()
+            .filter_map(|part| part.as_ref().err())
+            .map(|part| {
+                part.file
+                    .as_deref()
+                    .or(part.name.as_deref())
+                    .unwrap_or("unnamed part")
+            })
+            .collect();
+        let missing: Vec<&str> = missing_files.iter().copied().take(3).collect();
         return Err(Error::Assembly(format!(
             "none of the assembly's parts could be found or read ({}{}); if they are elsewhere, \
              give the project folder that holds them",
             missing.join(", "),
-            if external.len() > missing.len() {
+            if missing_files.len() > missing.len() {
                 ", ..."
             } else {
                 ""
@@ -438,6 +448,13 @@ mod tests {
                 .contains("none of the assembly's parts could be found or read"),
             "{error}"
         );
+        let message = error.to_string();
+        assert!(message.contains("renamed-a.sldprt"), "{message}");
+        assert!(message.contains("renamed-b.SLDPRT"), "{message}");
+        assert!(
+            !message.contains("synthetic:assembly:occurrence"),
+            "{message}"
+        );
         // Each missing part is still reported, so the user sees which files to look for.
         assert_eq!(
             report
@@ -447,6 +464,43 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn missing_parts_summary_counts_distinct_files_instead_of_occurrences() {
+        let dir = tempfile::tempdir().unwrap();
+        let cube = cube();
+        for (paths, expected) in [
+            (
+                vec!["a.sldprt", "a.sldprt", "a.sldprt", "b.sldprt"],
+                "(a.sldprt, b.sldprt)",
+            ),
+            (
+                vec!["a.sldprt", "a.sldprt", "b.sldprt", "c.sldprt", "d.sldprt"],
+                "(a.sldprt, b.sldprt, c.sldprt, ...)",
+            ),
+        ] {
+            let rows = paths
+                .into_iter()
+                .enumerate()
+                .map(|(id, path)| occurrence(id, path, json!({"kind":"root"})))
+                .collect();
+            let source = assembly(&cube, rows);
+            let decode = |_: Format, _: &Path, _: &mut Report| Ok(cube.clone());
+            let settings = PartSearch::project(dir.path());
+            let error = resolve(
+                &source,
+                &dir.path().join("Top.SLDASM"),
+                &mut Report::default(),
+                &decode,
+                &Finder::new(&settings),
+                &mut Vec::new(),
+                &mut SolidWorksReads::new(),
+            )
+            .unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains(expected), "{message}");
+        }
     }
 
     #[test]

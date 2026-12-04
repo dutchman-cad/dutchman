@@ -583,6 +583,8 @@ index and kind. Tiny numeric drift is corrected.
 SolidWorks `.sldasm` uses the same `project` and `search` arguments as Inventor assemblies.
 External parts and sub-assemblies resolve recursively; unreadable occurrences and unavailable
 referenced configurations appear in the shared conversion report.
+If no referenced part can be read, the stop message names up to three distinct part files
+to find, with `...` when there are more.
 
 FreeCAD external Body and Part links are resolved beside the assembly first, then through
 `project` and `search`. A missing linked `.FCStd` file is left out and named in losses and
@@ -1517,10 +1519,16 @@ polls. `assembly_step_note` in the fetch report explains an optional export/save
 the bundle still converts. The STEP is an attachment, not a conversion input.
 
 On SolidCraft 0.52 and newer, a through-all cut can also follow a single earlier
-new-body extrude without a decoded body name, provided only sketches intervene.
-Multiple unnamed producers and intervening body operations retain the named
+new-body extrude without a decoded body name, with intervening sketches, extrude
+joins or cuts, fillets, and chamfers. Multiple unnamed producers and other body
+operations retain the named
 `history/through-all-body-unresolved` loss. A face-profile extrude starting from
 the same historical input face with zero offset uses its proven profile plane;
 the existing boundary and outward-normal replay checks still apply. Other
 face-profile object starts and ends retain `history/face-extrude-object`. Older
 targets retain both previous refusals and the original geometry.
+
+Alibre `.AD_PRT` and `.AD_SMP` conversion keeps embedded STEP geometry and
+reports `alibre/history.not-supported` for feature history, sketches and parameters.
+If no usable geometry can be read, export STEP from Alibre Design and convert that
+file instead. See [Alibre Design](alibre.md).
