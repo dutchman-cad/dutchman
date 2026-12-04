@@ -86,6 +86,24 @@ pub(super) fn insert(
 /// feature changes them in a way that would apply twice.
 fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, String> {
     let later = later_changes(feature, ids, ctx);
+    let checkpoint = ctx.source.and_then(|model| {
+        let after = feature.get("id").and_then(Value::as_str)
+            .and_then(|id| super::stored_state(model, id));
+        after.or_else(|| {
+            // The state immediately before the first modifying feature is also a
+            // usable base: intervening features have not changed these bodies.
+            let next = later.first()?.get("ordinal")?.as_u64()?;
+            let previous = ctx.arena("features").iter()
+                .filter(|row| row.get("suppressed").and_then(Value::as_bool) != Some(true))
+                .filter(|row| row.get("ordinal").and_then(Value::as_u64)
+                    .is_some_and(|ordinal| ordinal < next))
+                .max_by_key(|row| row.get("ordinal").and_then(Value::as_u64))?;
+            super::stored_state(model, previous.get("id")?.as_str()?)
+        })
+    });
+    if let Some(model) = checkpoint.as_ref() {
+        return import_from(feature, ids, model, ctx);
+    }
     if let Some(twice) = later.iter().find(|row| !reapplies(row)) {
         return Err(format!(
             "its body is stored only as the design ends, and the later feature \"{}\" \
@@ -617,6 +635,11 @@ pub(super) fn stored(
 }
 
 fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, String> {
+    let model = ctx.source.ok_or("its source geometry is not available")?;
+    import_from(feature, ids, model, ctx)
+}
+
+fn import_from(feature: &Value, ids: &[&str], model: &Model, ctx: &mut Context) -> Result<Value, String> {
     if ids.is_empty() {
         return Err("it holds no bodies".to_owned());
     }
@@ -627,7 +650,6 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
         .unwrap_or_else(|| format!("Base Feature{id}"));
     // Validate the emitted sequence before committing body names to later selections
     // or colours. A colour correspondence gap must not discard usable history.
-    let model = ctx.source.ok_or("its source geometry is not available")?;
     let part = dutchman_core::with_bodies(model, ids, name.clone())
         .map_err(|why| format!("base feature \"{name}\": {why}"))?;
     let text = step::restate(&part, &mut Report::default())
@@ -922,6 +944,50 @@ mod tests {
             "its body is stored only as the design ends, and the later feature \"Move 1\" changes it"
         );
         assert!(ctx.reapplied.is_empty());
+    }
+
+    #[test]
+    fn current_evaluation_supplies_the_base_before_a_move() {
+        use cadmpeg_ir::design::evaluation::{Evaluation, EvaluationStatus, StateContent, StateBase, StateDelta};
+        use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+        let mut source = crate::testing::cube();
+        source.ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let body = source.ir.geometry.bodies[0].id.as_str().to_owned();
+        let feature = base(1);
+        let id = serde_json::from_value(feature["id"].clone()).unwrap();
+        let evaluation = Evaluation {
+            id: serde_json::from_value(json!("evaluation#1")).unwrap(),
+            scope: source.ir.model.product_definitions[0].id.clone(),
+            configuration: None,
+            of: Evaluated::State(Position::After(Member::Feature(id))),
+            status: EvaluationStatus::Current,
+            content: Some(StateContent {
+                base: StateBase::Empty,
+                delta: StateDelta { records: source.ir.geometry.clone(), ..Default::default() },
+            }),
+            native_ref: None,
+        };
+        let model = json!({"features": [feature, {
+            "id": "move", "name": "Move 1", "ordinal": 2, "outputs": [body],
+            "definition": {"kind": "operation", "value": {"kind": "move_body", "value": {}}}
+        }]});
+        let definition = json!({"bodies": {"kind": "resolved", "value": {"bodies": [body]}}});
+        for status in [EvaluationStatus::Current, EvaluationStatus::Stale, EvaluationStatus::Failed] {
+            let mut evaluation = evaluation.clone();
+            evaluation.status = status;
+            source.ir.design.evaluations = vec![evaluation];
+            let mut ctx = Context::testing(&model);
+            ctx.source = Some(&source);
+            let result = map(&feature, &definition, &mut ctx);
+            if status == EvaluationStatus::Current {
+                let mapped = result.unwrap();
+                assert!(mapped[STEP].as_str().unwrap().contains("ISO-10303-21"));
+                assert!(!ctx.final_body);
+                assert!(ctx.reapplied.is_empty());
+            } else {
+                assert_eq!(result.unwrap_err(), "its body is stored only as the design ends, and the later feature \"Move 1\" changes it");
+            }
+        }
     }
 
     #[test]

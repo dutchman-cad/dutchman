@@ -78,6 +78,7 @@ pub(crate) struct History {
     pub(crate) sketch_sources: BTreeMap<u64, String>,
     /// The centres of the bodies the source stores in the state right after a feature, by the
     /// id of the feature it became. Absent when the source doesn't say, which is not "none".
+    pub(crate) checkpoints: BTreeMap<u64, Model>,
     pub(crate) stored_bodies: BTreeMap<u64, Vec<crate::verify::StoredBody>>,
     pub(crate) params: Vec<Value>,
     pub(crate) features: Vec<Value>,
@@ -1955,6 +1956,10 @@ fn map_into(
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
                 if Some(id) == last_emitted {
+                    if let Some(state) = feature.get("id").and_then(Value::as_str)
+                        .and_then(|id| stored_state(model, id)) {
+                        history.checkpoints.insert(id, state);
+                    }
                     if let Some(centers) = out
                         .last()
                         .and_then(|outcome| compared_state(outcome, feature))
@@ -2700,7 +2705,7 @@ pub(crate) fn prove_blends(
             let fit = if final_state {
                 measure(history, infer::MEASURE_BUDGET)
             } else {
-                infer::Fit::Unknown
+                checkpoint_measure(history, at, &mut measure)
             };
             let refusal = match fit {
                 infer::Fit::Matches(measure)
@@ -4424,5 +4429,93 @@ mod tests {
         assert_eq!(replays, 3);
         assert!(history.features[0].get("flip").is_none());
         assert_eq!(history.features[1]["flip"], true);
+    }
+}
+
+/// Resolve only an unambiguous current checkpoint, with the decoder's desktop ceilings.
+pub(crate) fn stored_state(model: &Model, feature: &str) -> Option<Model> {
+    use cadmpeg_ir::design::evaluation::EvaluationStatus;
+    use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+    let mut candidates = model.ir.design.evaluations.iter().filter(|evaluation| {
+        evaluation.status == EvaluationStatus::Current
+            && evaluation.configuration.is_none()
+            && matches!(&evaluation.of,
+                Evaluated::State(Position::After(Member::Feature(id))) if id.as_str() == feature)
+    });
+    let evaluation = candidates.next()?;
+    if candidates.next().is_some() {
+        return None;
+    }
+    let state = model.ir.resolved_evaluation_state(
+        &evaluation.id, &cadmpeg_core::decode::ResourceLimits::desktop(),
+    ).ok()?;
+    let mut result = model.clone();
+    result.ir.geometry = state.records().clone();
+    for definition in &mut result.ir.model.product_definitions {
+        definition.bodies = state.owners().iter()
+            .filter(|(_, owner)| *owner == &definition.id)
+            .map(|(body, _)| body.clone()).collect();
+        definition.occurrences = state.members().iter()
+            .filter(|(_, member)| *member == &definition.id)
+            .map(|(occurrence, _)| occurrence.clone()).collect();
+    }
+    result.source_step = None;
+    result.assembly = None;
+    result.configuration_geometry.clear();
+    Some(result)
+}
+
+fn checkpoint_measure(
+    history: &History,
+    at: usize,
+    measure: &mut impl FnMut(&History, std::time::Duration) -> infer::Fit,
+) -> infer::Fit {
+    let Some(id) = history.features.get(at)
+        .and_then(|feature| feature.get("id")).and_then(Value::as_u64) else {
+        return infer::Fit::Unknown;
+    };
+    if !history.checkpoints.contains_key(&id) {
+        return infer::Fit::Unknown;
+    }
+    let mut prefix = history.clone();
+    prefix.features.truncate(at.saturating_add(1));
+    prefix.next_id = id.saturating_add(1);
+    measure(&prefix, infer::MEASURE_BUDGET)
+}
+
+#[cfg(test)]
+mod checkpoint_tests {
+    use super::*;
+
+    #[test]
+    fn intermediate_result_checks_use_only_the_checkpoint_prefix() {
+        let mut history = History {
+            features: vec![json!({"id": 1}), json!({"id": 2})],
+            ..History::default()
+        };
+        assert!(matches!(checkpoint_measure(&history, 0, &mut |_, _| {
+            panic!("no checkpoint must not measure the final body")
+        }), infer::Fit::Unknown));
+        history.checkpoints.insert(1, crate::testing::cube());
+        for differs in [false, true] {
+            let fit = checkpoint_measure(&history, 0, &mut |prefix, _| {
+                assert_eq!(prefix.features.len(), 1);
+                assert_eq!(prefix.next_id, 2);
+                assert!(prefix.checkpoints.contains_key(&1));
+                if differs {
+                    infer::Fit::Differs("volume differs".to_owned())
+                } else {
+                    infer::Fit::Matches(infer::Measure {
+                        against: dutchman_core::InferredAgainst::OriginalShape,
+                        deviation: None,
+                    })
+                }
+            });
+            if differs {
+                assert!(matches!(fit, infer::Fit::Differs(why) if why == "volume differs"));
+            } else {
+                assert!(matches!(fit, infer::Fit::Matches(_)));
+            }
+        }
     }
 }
