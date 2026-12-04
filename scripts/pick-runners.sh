@@ -7,7 +7,7 @@
 # Reads the jobs of this repository's queued and running workflow runs with the job's own
 # GITHUB_TOKEN (needs `actions: read`), and counts the jobs that hold, or wait for, our runners:
 #   mac=true    no job holds or may be about to request our Mac runner
-#   flyer=true  fewer jobs than FLYER_SLOTS (default 3) are running on, or waiting for, a flyer runner
+#   flyer=true  fewer jobs than FLYER_SLOTS (default 6) are running on, or waiting for, a flyer runner
 # Writes those two lines to $GITHUB_OUTPUT (or stdout outside Actions).
 #
 # Env: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID (this run's own jobs are not counted),
@@ -19,8 +19,8 @@ pick() { printf 'mac=%s\nflyer=%s\n' "$1" "$2" >>"$out"; echo "picked: mac=$1 fl
 
 repo="${GITHUB_REPOSITORY:-}"
 self="${GITHUB_RUN_ID:-0}"
-slots="${FLYER_SLOTS:-3}"
-[[ "$slots" =~ ^[0-9]+$ ]] || slots=3
+slots="${FLYER_SLOTS:-6}"
+[[ "$slots" =~ ^[0-9]+$ ]] || slots=6
 [ -n "$repo" ] && [ -n "${GH_TOKEN:-}" ] || pick false false "no repository or token"
 
 runs=$(

@@ -112,3 +112,24 @@ The `.camtools` format is read from CamCraft's own repository (Apache-2.0), comm
 `crates/app/src/tool_library.rs`, the tool record in `crates/app/src/project/file.rs`, and the rules
 CamCraft refuses a tool by in `crates/tools/src/tool_sanity.rs`. The Fusion side is the structure of
 Fusion's exported libraries. No other tool-library converter was consulted.
+
+## Mapping evidence and regression contract
+
+The tables above describe the implemented mapping, not a complete published Fusion
+JSON schema. The checked-in evidence is the synthetic Fusion export recorded in
+`crates/dutchman-core/tests/fixtures/README.md` and the CamCraft revision cited above.
+A versioned Fusion schema reference is still needed before claiming coverage of
+all Fusion exports; unfamiliar types and meaningful fields must remain visible in
+the report. This work does not establish support for tools inside CAM designs.
+
+`fusion_tool_mapping_contract.json` is a hand-authored synthetic regression library,
+not an Autodesk sample or an export used to infer new schema fields. It pairs a
+metric and an inch flat end mill with equivalent geometry and feeds, separated by
+an unsupported radius mill. The integration test checks normalization to mm and
+mm/min, unchanged rpm and flute count, metric holder dimensions independent of the
+tool's units, and named losses for the radius mill, ramp feed and coolant. It
+ensures an unsupported entry does not prevent later supported tools converting.
+
+Holder segments default to millimeters independently of the tool's unit; an
+explicit holder unit controls their conversion. Shaft diameter maps through
+`geometry.SFDM` to `shank_d`; this does not preserve a drawn shaft profile.

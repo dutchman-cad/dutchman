@@ -292,3 +292,8 @@ a `reference_direction` defining parameter zero. Negative sweeps keep their
 source start, midpoint and end samples and reverse the written arc normal.
 Projection onto a planar profile accounts for opposing curve and plane normals.
 Multi-turn 3D sketch arcs are not supported yet and leave history reported.
+
+Design-only profile selections at a feature's input may reference a preceding sketch
+or a sketch owned by that feature. A reference to a later sketch stops projection
+at that feature with `design-history/feature-not-projected`. Repeated or cyclic
+timelines decline projection with `design-history/not-projected`, keeping final geometry.

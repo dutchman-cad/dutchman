@@ -583,6 +583,8 @@ index and kind. Tiny numeric drift is corrected.
 SolidWorks `.sldasm` uses the same `project` and `search` arguments as Inventor assemblies.
 External parts and sub-assemblies resolve recursively; unreadable occurrences and unavailable
 referenced configurations appear in the shared conversion report.
+If no referenced part can be read, the stop message names up to three distinct part files
+to find, with `...` when there are more.
 
 FreeCAD external Body and Part links are resolved beside the assembly first, then through
 `project` and `search`. A missing linked `.FCStd` file is left out and named in losses and
@@ -648,7 +650,7 @@ the helix with `needs SolidCraft 0.25 patch 1 or newer` and the target version, 
 original geometry. The CLI equivalent is `--solidcraft-version x.y.z` on `convert`,
 `convert-all`, and `watch` (default: found CLI version, even with `--no-verify`, else
 the default, currently 0.52 because 0.53's evaluation is slow). The rolling 14-day window
-is currently 0.43–0.53; older targets down to 0.18.2 get simplified features.
+is currently 0.43–0.54; older targets down to 0.18.2 get simplified features.
 Pitch/height/turn laws, handedness, axis, reversed travel, and Boolean operation carry across. Feature parameter
 bindings are retained when available, otherwise dimensions use resolved values. Conical
 and spiral sweeps report the missing SolidCraft cone-angle/radial-growth option.
@@ -1068,7 +1070,7 @@ fields require no network check. See [JSON reports](json.md).
 SolidCraft version presentation uses minors: `solidcraft.target` and
 `solidcraft.known_newest` now contain `x.y` strings (for example, `"0.50"`), changing their
 previous `x.y.z` representation. `solidcraft.found` keeps the full CLI release (for example,
-`"0.44.0"`). Status comparisons use minors, so all 0.53 patches are current; 0.54 is newer
+`"0.44.0"`). Status comparisons use minors, so all 0.54 patches are current; 0.55 is newer
 and 0.17 is too old. Patch-sensitive writer gates and the internal 0.18.2 verification
 floor remain unchanged. Explicit `solidcraft_version` inputs still accept `x.y.z` for
 precise gate control.
@@ -1515,3 +1517,8 @@ For project-local models, place a `3dmodels` folder beside the `.kicad_pcb`, con
 links this also captures a placed assembly STEP, costing 2 to 22 more API calls including
 polls. `assembly_step_note` in the fetch report explains an optional export/save failure;
 the bundle still converts. The STEP is an attachment, not a conversion input.
+
+Alibre `.AD_PRT` and `.AD_SMP` conversion keeps embedded STEP geometry and
+reports `alibre/history.not-supported` for feature history, sketches and parameters.
+If no usable geometry can be read, export STEP from Alibre Design and convert that
+file instead. See [Alibre Design](alibre.md).

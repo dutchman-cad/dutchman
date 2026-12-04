@@ -380,6 +380,22 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
             .and_modify(|target| *target = None)
             .or_insert(Some(drawing.id.as_str()));
     }
+    // Keep ambiguous semantic records unresolved rather than silently picking one.
+    let mut annotations = BTreeMap::new();
+    for annotation in model.ir.model.semantic_annotations.iter().take(MAX_OBJECTS) {
+        annotations
+            .entry(annotation.object.as_str())
+            .and_modify(|record| *record = None)
+            .or_insert(Some(annotation));
+    }
+    if model.ir.model.semantic_annotations.len() > MAX_OBJECTS {
+        report.push_coded(
+            Severity::Dropped,
+            "drawing",
+            code::LIMIT,
+            "the file has too many semantic annotations; only the first 100000 were considered",
+        );
+    }
     let mut views_total = 0_usize;
     let mut source_noted = false;
     for page in pages {
@@ -455,12 +471,43 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
         for (drawing, offset, group) in order {
             match drawing.kind {
                 DrawingKind::Page | DrawingKind::Template => {}
-                DrawingKind::Dimension => plan.dimensions_read += 1,
+                DrawingKind::Dimension => {
+                    plan.dimensions_read += 1;
+                    let reason = match annotations.get(drawing.object.as_str()) {
+                        None => "the dimension has no semantic annotation record; associative dimensions are not supported yet",
+                        Some(None) => "the dimension has multiple semantic annotation records; choosing an association is not supported yet",
+                        Some(Some(annotation)) if annotation.references.is_empty() =>
+                            "the dimension has no model references; a saved measurement or paper anchors cannot make an associative dimension",
+                        Some(Some(_)) =>
+                            "the dimension has source references, but mapping them to saved SolidCraft geometry names is not supported yet; the dimension was left out",
+                    };
+                    report.push_coded(
+                        Severity::Dropped,
+                        name(drawing),
+                        code::DIMENSION_UNSUPPORTED,
+                        reason,
+                    );
+                }
                 DrawingKind::Annotation
                 | DrawingKind::Balloon
                 | DrawingKind::Symbol
                 | DrawingKind::Image
-                | DrawingKind::Leader => plan.annotations_read += 1,
+                | DrawingKind::Leader => {
+                    plan.annotations_read += 1;
+                    let reason = match drawing.kind {
+                        DrawingKind::Annotation => "notes and their fields are not supported yet; the annotation was left out",
+                        DrawingKind::Balloon => "balloons and their item associations are not supported yet; the balloon was left out",
+                        DrawingKind::Symbol => "manufacturing symbols are not supported yet; the symbol was left out",
+                        DrawingKind::Image => "drawing images are not supported yet; the image was left out",
+                        _ => "leaders and their model associations are not supported yet; the leader was left out",
+                    };
+                    report.push_coded(
+                        Severity::Dropped,
+                        name(drawing),
+                        code::ANNOTATION_UNSUPPORTED,
+                        reason,
+                    );
+                }
                 DrawingKind::Other => {}
                 DrawingKind::Section | DrawingKind::Detail => {
                     plan.views_read += 1;
@@ -595,25 +642,6 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
             report,
         );
         plan.sheets.push(sheet_plan);
-    }
-    if plan.dimensions_read > 0 {
-        report.push_coded(
-            Severity::Dropped,
-            "dimensions",
-            code::DIMENSION_UNSUPPORTED,
-            format!("{} dimensions are not written yet; they need model edge references that the drawing does not carry", plan.dimensions_read),
-        );
-    }
-    if plan.annotations_read > 0 {
-        report.push_coded(
-            Severity::Dropped,
-            "annotations",
-            code::ANNOTATION_UNSUPPORTED,
-            format!(
-                "{} notes, balloons, leaders, symbols and images are not written yet",
-                plan.annotations_read
-            ),
-        );
     }
     plan
 }
@@ -910,6 +938,65 @@ mod tests {
             .iter()
             .position(|v| v.name == "Front")
             .unwrap()
+    }
+
+    #[test]
+    fn annotation_losses_name_each_object_and_distinguish_missing_associations() {
+        use cadmpeg_ir::semantic_annotations::{
+            SemanticAnnotation, SemanticAnnotationId, SemanticAnnotationKind,
+        };
+        let mut model = group_model(
+            None,
+            vec![
+                object("Missing", DrawingKind::Dimension),
+                object("Measured", DrawingKind::Dimension),
+                object("Referenced", DrawingKind::Dimension),
+                object("Balloon", DrawingKind::Balloon),
+                object("Symbol", DrawingKind::Symbol),
+            ],
+        );
+        for (name, references) in [
+            ("Measured", vec![]),
+            ("Referenced", vec![link("Body.Edge1")]),
+        ] {
+            let mut annotation = SemanticAnnotation::new(
+                SemanticAnnotationId::mint(format!("synthetic:model:annotation#{name}")).unwrap(),
+                Identity::new(format!("fcstd:model:object#{name}")).unwrap(),
+                SemanticAnnotationKind::Dimension,
+                None,
+                None,
+            );
+            annotation.value = cadmpeg_ir::scalar::FiniteReal::new(12.0);
+            if !references.is_empty() {
+                annotation
+                    .references
+                    .insert(NonBlankString::new("References2D").unwrap(), references);
+            }
+            model.ir.model.semantic_annotations.push(annotation);
+        }
+        let mut report = Report::default();
+        let result = plan(&model, &mut report);
+        assert_eq!((result.dimensions_read, result.annotations_read), (3, 2));
+        for item in ["Missing", "Measured", "Referenced"] {
+            assert_eq!(codes(&report, item), [code::DIMENSION_UNSUPPORTED]);
+        }
+        for item in ["Balloon", "Symbol"] {
+            assert_eq!(codes(&report, item), [code::ANNOTATION_UNSUPPORTED]);
+        }
+        let message = |item: &str| {
+            report
+                .losses()
+                .iter()
+                .find(|loss| loss.subject == item)
+                .unwrap()
+                .detail
+                .as_str()
+        };
+        assert!(message("Missing").contains("no semantic annotation"));
+        assert!(message("Measured").contains("no model references"));
+        assert!(message("Referenced").contains("saved SolidCraft geometry names"));
+        assert!(message("Balloon").contains("item associations"));
+        assert!(message("Symbol").contains("manufacturing symbols"));
     }
 
     #[test]
