@@ -671,7 +671,11 @@ fn appearance_point(ctx: &Context, face: &Value) -> Option<V3> {
     uv::point(ctx, face, geometry).or_else(|| point_on(ctx, face))
 }
 
-fn placed(body: &Value, p: V3) -> Option<V3> {
+/// `p`, given in a body's own frame, moved by the body's row-major 3x4 transform; unchanged
+/// when the body has none. `None` when an entry is not a number or the result is not finite.
+/// Rows past the third and columns past the fourth are not read, and a missing row leaves its
+/// coordinate at zero, so a caller that cannot trust the shape checks it first.
+pub(super) fn placed(body: &Value, p: V3) -> Option<V3> {
     let Some(rows) = body.get("transform").and_then(Value::as_array) else {
         return Some(p);
     };
