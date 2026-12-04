@@ -1175,6 +1175,7 @@ impl SolidCraftWriter {
             return None;
         }
         let started = dutchman_core::time::Instant::now();
+        let batch = self.checkpoint_batch(model, history, step, cli, budget / 4);
         for feature in &history.features {
             if feature.get("type").and_then(Value::as_str) == Some("sketch") {
                 continue;
@@ -1204,17 +1205,22 @@ impl SolidCraftWriter {
             if self.memory_refusal().is_some() {
                 return Some(Some(unverified()));
             }
-            let prefix = through_last(history, &[id]);
-            let design = self
-                .history_design(
-                    model,
-                    prefix.as_ref().unwrap_or(history),
-                    step,
-                    Live::History,
-                    false,
-                )
-                .ok()?;
-            let (outcome, bodies) = verify::replay(cli, remaining, &design);
+            let (outcome, bodies) =
+                if let Some(bodies) = batch.as_ref().and_then(|batch| batch.get(&id)) {
+                    (verify::Outcome::Matches, Some(bodies.clone()))
+                } else {
+                    let prefix = through_last(history, &[id]);
+                    let design = self
+                        .history_design(
+                            model,
+                            prefix.as_ref().unwrap_or(history),
+                            step,
+                            Live::History,
+                            false,
+                        )
+                        .ok()?;
+                    verify::replay(cli, remaining, &design)
+                };
             if !matches!(outcome, verify::Outcome::Matches) || bodies.is_none() {
                 return Some(Some(unverified()));
             }
@@ -1231,6 +1237,70 @@ impl SolidCraftWriter {
             }
         }
         Some(None)
+    }
+
+    /// Batch only the measured leading checkpoints, leaving the original walk responsible
+    /// for missing checkpoints, mismatches, and unsupported or incomplete host answers.
+    fn checkpoint_batch(
+        &self,
+        model: &Model,
+        history: &history::History,
+        step: &str,
+        cli: &(impl SolidCraftEvaluator + ?Sized),
+        budget: Duration,
+    ) -> Option<std::collections::BTreeMap<u64, Vec<verify::Placed>>> {
+        if !cli.supports_measured_rollbacks() || self.memory_refusal().is_some() {
+            return None;
+        }
+        let started = dutchman_core::time::Instant::now();
+        let budget = budget.min(Duration::from_secs(30));
+        let mut ids = Vec::new();
+        for feature in &history.features {
+            if feature.get("type").and_then(Value::as_str) == Some("sketch") {
+                continue;
+            }
+            let Some(id) = feature.get("id").and_then(Value::as_u64) else {
+                break;
+            };
+            let Some(source) = history.sources.get(&id) else {
+                break;
+            };
+            let helper = history
+                .features
+                .iter()
+                .skip_while(|other| other.get("id").and_then(Value::as_u64) != Some(id))
+                .skip(1)
+                .filter(|other| other.get("type").and_then(Value::as_str) != Some("sketch"))
+                .find_map(|other| history.sources.get(&other.get("id")?.as_u64()?))
+                == Some(source);
+            if helper {
+                continue;
+            }
+            if !history.stored_bodies.contains_key(&id) {
+                break;
+            }
+            ids.push(id);
+            if ids.len() == verify::checkpoints::LIMIT {
+                break;
+            }
+        }
+        if ids.len() < 2 {
+            return None;
+        }
+        let prefix = through_last(history, &[*ids.last()?]);
+        let design = self
+            .history_design(
+                model,
+                prefix.as_ref().unwrap_or(history),
+                step,
+                Live::History,
+                false,
+            )
+            .ok()?;
+        if self.memory_refusal().is_some() {
+            return None;
+        }
+        verify::checkpoints::replay(cli, budget.checked_sub(started.elapsed())?, &design, &ids)
     }
 
     /// Why the replay of the retained `history` cannot be the state before the source features
@@ -2045,6 +2115,15 @@ impl Writer for SolidCraftWriter {
         let final_evaluator = self.final_evaluator();
         if let Some(assembly) = &model.assembly {
             let bytes = assembly::write(self, model, assembly, report, progress)?;
+            // Decoded Fusion tessellations are already in document coordinates.
+            // Keep them at the design root: placing them inside the solid components
+            // would apply those transforms a second time.
+            let meshes = mesh::bodies(model, self.resolved_version());
+            let bytes = if meshes.is_empty() {
+                bytes
+            } else {
+                mesh::add_to_container(&bytes, model, &meshes, self.should_stand_up(), report)?
+            };
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
             // Each part is placed any number of times, so only SolidCraft's own warnings count.
             let expected = verify::Expected {
@@ -2671,3 +2750,6 @@ mod mesh_only_tests {
 
 #[cfg(test)]
 mod reuse_tests;
+
+#[cfg(test)]
+mod checkpoint_tests;

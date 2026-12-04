@@ -424,7 +424,7 @@ fn convert_all_prepared(
     let converted = results.len() + problems.len() - failed;
     let mut all: Vec<Value> = problems;
     all.extend(results);
-    Ok(json!({
+    let mut report = json!({
         "schema": SCHEMA,
         "plan": project_plan,
         "ok": failed == 0,
@@ -435,7 +435,9 @@ fn convert_all_prepared(
         "skipped_revisions": skipped_revisions,
         "resumed": resumed,
         "results": all,
-    }))
+    });
+    crate::identity::add(&mut report);
+    Ok(report)
 }
 
 /// How many files to convert at once: `jobs`, else the machine's cores, at most 8.
@@ -561,7 +563,7 @@ pub const LOG_NAME: &str = "dutchman.log";
 /// The whole text report of a `dutchman.convert-all/1` report, every note in full: each
 /// file's line, how complete it is and its losses by component, then the counts.
 pub fn full_log(report: &Value) -> String {
-    let mut out = String::new();
+    let mut out = format!("{}\n", crate::identity::header(report));
     if let Some(plan) = report.get("plan").and_then(Value::as_str) {
         out.push_str(plan);
         out.push('\n');

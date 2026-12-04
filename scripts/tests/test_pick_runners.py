@@ -82,9 +82,25 @@ class PickRunners(unittest.TestCase):
 
     def test_flyer_is_busy_only_when_every_slot_is_taken(self):
         flyer = job("in_progress", "self-hosted", "flyer")
-        data = {"runs": {"in_progress": [2, 3]}, "jobs": {"2": [flyer], "3": [flyer]}}
-        self.assertEqual(self.pick(data)["flyer"], "true")
+        for count in (5, 6):
+            data = {"runs": {"in_progress": [2]}, "jobs": {"2": [flyer] * count}}
+            self.assertEqual(self.pick(data)["flyer"], "true" if count < 6 else "false")
+
+    def test_flyer_slot_override_is_respected(self):
+        flyer = job("queued", "self-hosted", "flyer")
+        data = {"runs": {"queued": [2]}, "jobs": {"2": [flyer] * 2}}
+        self.assertEqual(self.pick(data, slots="3")["flyer"], "true")
         self.assertEqual(self.pick(data, slots="2")["flyer"], "false")
+        self.assertEqual(self.pick(data, slots="0")["flyer"], "false")
+
+    def test_empty_or_invalid_slot_setting_uses_six_slots(self):
+        flyer = job("in_progress", "self-hosted", "flyer")
+        for slots in ("", "not-a-number"):
+            for count in (5, 6):
+                data = {"runs": {"in_progress": [2]}, "jobs": {"2": [flyer] * count}}
+                self.assertEqual(
+                    self.pick(data, slots=slots)["flyer"], "true" if count < 6 else "false"
+                )
 
     def test_this_runs_own_jobs_do_not_count(self):
         data = {"runs": {"in_progress": [7]}, "jobs": {"7": [job("queued", "self-hosted", "macOS")]}}

@@ -5,6 +5,7 @@
 
 use crate::SolidCraftEvaluator;
 
+pub(crate) mod checkpoints;
 mod evidence;
 mod regions;
 use dutchman_core::time::Instant;
@@ -530,11 +531,14 @@ impl VersionGate {
 
 /// Whether the writer's release gates can retain less history than the newest target.
 pub fn target_loses_history(target: SolidCraftVersion) -> bool {
-    if VersionGate::SplitFaceHistory.supported(SolidCraftVersion::default())
-        && !VersionGate::SplitFaceHistory.supported(target)
-    {
-        return true;
-    }
+    (VersionGate::SplitFaceHistory.supported(SolidCraftVersion::default())
+        && !VersionGate::SplitFaceHistory.supported(target))
+        || loses_history_before_split_faces(target)
+}
+
+/// Whether `target` lacks a capability the newest target has, apart from split-face history
+/// (SolidCraft 0.52). Every older target loses that one, so the per-version tests check the rest.
+fn loses_history_before_split_faces(target: SolidCraftVersion) -> bool {
     if VersionGate::ThinExtrude.supported(SolidCraftVersion::default())
         && !VersionGate::ThinExtrude.supported(target)
     {
@@ -597,6 +601,9 @@ pub fn solidcraft_minor(line: &str) -> Option<String> {
 pub struct SolidCraftVersion([u64; 3]);
 
 impl SolidCraftVersion {
+    /// First release whose CLI eval path can be avoided with a measured inspection.
+    pub const V0_53_0: Self = Self([0, 53, 0]);
+
     /// First release with Transform Face and with symmetric and independent two-sided extrusion
     /// tapers; also the release used to prove circular planar extrude face selections.
     pub const V0_52_0: Self = Self([0, 52, 0]);
@@ -2045,29 +2052,20 @@ fn match_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcome {
         };
         let got = replayed.remove(index);
         let got = &got;
-        if let (
-            Some((min_a, max_a)),
-            Some((min_b, max_b)),
-            Some(at),
-            Some(to),
-            Some(sa),
-            Some(sb),
-        ) = (
-            got.bounds,
-            want.bounds,
-            got.center,
-            want.center,
-            got.size,
-            want.size,
-        ) {
-            let (minimum, share) = POSITION_BOX_ALLOWANCE;
-            let allowed = (share * sa.max(sb)).max(minimum);
+        // Placement evidence remains useful even when one evaluator omits bounds.
+        // Requiring the complete tuple silently accepted translated rebuilt bodies.
+        let (minimum, share) = POSITION_BOX_ALLOWANCE;
+        let size = got.size.zip(want.size).map_or(0.0, |(a, b)| a.max(b));
+        let allowed = (share * size).max(minimum);
+        if let (Some(at), Some(to)) = (got.center, want.center) {
             let shift = center_distance(&at, &to);
             if !within(shift, allowed) {
                 return Outcome::Differs(format!(
                     "a body sits {shift:.3} mm from the original's position"
                 ));
             }
+        }
+        if let (Some((min_a, max_a)), Some((min_b, max_b))) = (got.bounds, want.bounds) {
             let difference = min_a
                 .iter()
                 .chain(&max_a)
@@ -2178,7 +2176,7 @@ fn evaluate(
     name: &str,
     design: &[u8],
 ) -> Result<Evaluation, String> {
-    let value = cli.evaluate(design, timeout, name)?;
+    let value = cli.measure(design, timeout, name)?;
     if let Some(why) = value.get("evaluation_failed").and_then(Value::as_str) {
         return Ok(Evaluation::Failed(why.to_owned()));
     }
@@ -2890,6 +2888,55 @@ fn wait(
     }
 }
 
+/// A measured inspection must provide complete geometry fields, or a named timeline
+/// refusal. Incomplete command answers fall back to the full evaluation transport.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn measured_evaluation(value: &Value) -> bool {
+    let Some(timeline) = value.get("timeline").and_then(Value::as_array) else {
+        return false;
+    };
+    if timeline.iter().any(|row| {
+        row.get("error")
+            .is_some_and(|error| !error.is_null() && !error.is_string())
+    }) || value.get("ok") == Some(&Value::Bool(false))
+        || value.get("success") == Some(&Value::Bool(false))
+        || value.get("error").is_some_and(|error| !error.is_null())
+        || value
+            .get("evaluation_failed")
+            .is_some_and(|error| !error.is_null())
+    {
+        return false;
+    }
+    let Ok(eval) = parse(value) else { return false };
+    if !eval.errors.is_empty() {
+        return true;
+    }
+    // A body-free inspection cannot establish that every sketch was evaluated.
+    // Keep the full evaluation path for sketch-only and empty designs.
+    if eval.bodies.is_empty() {
+        return false;
+    }
+    let Some(bodies) = value.get("bodies").and_then(Value::as_array) else {
+        return false;
+    };
+    bodies.iter().zip(&eval.bodies).all(|(raw, body)| {
+        raw.get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| !name.is_empty())
+            && raw.get("volume_mm3").is_some()
+            && body.volume.is_finite()
+            && body.volume >= 0.0
+            && body
+                .area
+                .is_some_and(|area| area.is_finite() && area >= 0.0)
+            && body.center.is_some()
+            && body.size.is_some()
+            && body
+                .bounds
+                .is_some_and(|(min, max)| min.iter().zip(max).all(|(low, high)| *low <= high))
+    })
+}
+
 /// A reusable answer must also pass the geometry reader's existing schema checks.
 pub(crate) fn reusable_evaluation(value: &Value) -> bool {
     parse(value).is_ok_and(|eval| timeline_outcome(&eval).is_none())
@@ -3528,6 +3575,38 @@ mod tests {
             match_bodies(&[shifted], &[original]),
             Outcome::Differs("a body sits 6.000 mm from the original's position".to_owned())
         );
+    }
+
+    #[test]
+    fn translated_multi_body_replay_checks_centers_without_complete_bounds() {
+        let first = boxed([40.0, 50.0, 60.0], [44.0, 56.0, 68.0]);
+        let second = boxed([70.0, 80.0, 90.0], [74.0, 86.0, 98.0]);
+        assert_eq!(
+            match_bodies(
+                &[second.clone(), first.clone()],
+                &[first.clone(), second.clone()]
+            ),
+            Outcome::Matches
+        );
+        for axis in 0..3 {
+            for missing in 0..3 {
+                let expected = [first.clone(), second.clone()];
+                let mut replayed = [second.clone(), first.clone()];
+                replayed[0].center.as_mut().unwrap()[axis] += 12.0;
+                let (min, max) = replayed[0].bounds.as_mut().unwrap();
+                min[axis] += 12.0;
+                max[axis] += 12.0;
+                match missing {
+                    0 => replayed[0].bounds = None,
+                    1 => replayed[0].size = None,
+                    _ => replayed[0].center = None,
+                }
+                assert!(matches!(
+                    match_bodies(&replayed, &expected),
+                    Outcome::Differs(_)
+                ));
+            }
+        }
     }
 
     #[test]
@@ -4638,8 +4717,20 @@ mod version_tests {
         assert_eq!(target.extension(), previous.extension());
         assert!(!VersionGate::MoveBody.supported(previous));
         assert!(VersionGate::MoveBody.supported(target));
-        assert!(!target_loses_history(previous));
-        assert!(!target_loses_history(target));
+        assert!(!loses_history_before_split_faces(previous));
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
+    fn every_target_before_052_loses_only_split_face_history() {
+        for v in ["0.44.1", "0.45.0", "0.48.0", "0.50.9", "0.51.0"] {
+            let target: SolidCraftVersion = v.parse().unwrap();
+            assert!(!VersionGate::SplitFaceHistory.supported(target), "{v}");
+            assert!(target_loses_history(target), "{v}");
+            assert!(!loses_history_before_split_faces(target), "{v}");
+        }
+        let current: SolidCraftVersion = "0.52.0".parse().unwrap();
+        assert!(!target_loses_history(current));
     }
 
     #[test]
@@ -4660,7 +4751,7 @@ mod version_tests {
             assert_eq!(gate.supported(target), gate.supported(previous));
         }
         assert_eq!(target.extension(), previous.extension());
-        assert!(!target_loses_history(target));
+        assert!(!loses_history_before_split_faces(target));
     }
 
     #[test]
@@ -4681,7 +4772,7 @@ mod version_tests {
             assert_eq!(gate.supported(target), gate.supported(previous));
         }
         assert_eq!(target.extension(), previous.extension());
-        assert!(!target_loses_history(target));
+        assert!(!loses_history_before_split_faces(target));
     }
 
     #[test]
@@ -4702,7 +4793,7 @@ mod version_tests {
             assert_eq!(gate.supported(target), gate.supported(previous));
         }
         assert_eq!(target.extension(), previous.extension());
-        assert!(!target_loses_history(target));
+        assert!(!loses_history_before_split_faces(target));
     }
 
     #[test]
@@ -4723,7 +4814,7 @@ mod version_tests {
             assert_eq!(gate.supported(target), gate.supported(previous));
         }
         assert_eq!(target.extension(), previous.extension());
-        assert!(!target_loses_history(target));
+        assert!(!loses_history_before_split_faces(target));
     }
 
     #[test]
@@ -4744,7 +4835,7 @@ mod version_tests {
             assert_eq!(gate.supported(target), gate.supported(previous));
         }
         assert_eq!(target.extension(), previous.extension());
-        assert!(!target_loses_history(target));
+        assert!(!loses_history_before_split_faces(target));
     }
 
     #[test]
@@ -4766,7 +4857,7 @@ mod version_tests {
             assert_eq!(gate.supported(target), gate.supported(previous));
         }
         assert_eq!(target.extension(), previous.extension());
-        assert!(!target_loses_history(target));
+        assert!(!loses_history_before_split_faces(target));
     }
 
     #[test]
@@ -4798,7 +4889,7 @@ mod version_tests {
             assert_eq!(gate.supported(target), gate.supported(previous));
         }
         assert_eq!(target.extension(), previous.extension());
-        assert!(!target_loses_history(target));
+        assert!(!loses_history_before_split_faces(target));
     }
 
     #[test]
@@ -4823,7 +4914,7 @@ mod version_tests {
             assert_eq!(gate.supported(target), gate.supported(previous));
         }
         assert_eq!(target.extension(), previous.extension());
-        assert!(!target_loses_history(target));
+        assert!(!loses_history_before_split_faces(target));
     }
 
     #[test]
@@ -4848,7 +4939,7 @@ mod version_tests {
             assert_eq!(gate.supported(target), gate.supported(previous));
         }
         assert_eq!(target.extension(), previous.extension());
-        assert!(!target_loses_history(target));
+        assert!(!loses_history_before_split_faces(target));
     }
 
     #[test]
@@ -4907,7 +4998,9 @@ mod version_tests {
         assert!(VersionGate::ThinExtrude.supported(SolidCraftVersion::V0_44_0));
         // The newest target also retains closed-circle blends, added in 0.44.1.
         assert!(target_loses_history(SolidCraftVersion::V0_44_0));
-        assert!(!target_loses_history(SolidCraftVersion::V0_44_1));
+        assert!(!loses_history_before_split_faces(
+            SolidCraftVersion::V0_44_1
+        ));
         assert!(!VersionGate::EntryRecessTip.supported("0.22.0".parse().unwrap()));
         assert!(VersionGate::EntryRecessTip.supported(SolidCraftVersion::V0_22_1));
         assert!(!VersionGate::HoleThreadDepth.supported(SolidCraftVersion::V0_30_0));

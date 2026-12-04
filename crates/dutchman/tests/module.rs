@@ -170,7 +170,10 @@ fn a_module_that_cannot_run_info_is_named() {
     assert!(!out.status.success());
     let text = text(&out);
     assert!(text.contains("installed but could not be run"), "{text}");
-    assert!(!text.contains("unknown"), "{text}");
+    // The error must name the failure; the report's build identity may say `"commit":"unknown"`
+    // in a build without a commit hash, which is not part of the error.
+    let message = text.replace("\"commit\":\"unknown\"", "");
+    assert!(!message.contains("unknown"), "{text}");
 }
 
 /// A read that lists the board and `lib.ts` (beside the project's `package.json`, one folder

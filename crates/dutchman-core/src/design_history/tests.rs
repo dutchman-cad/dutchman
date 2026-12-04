@@ -617,3 +617,41 @@ fn a_sketch_that_states_construction_for_every_entity_is_not_reported() {
         .get("construction_stated")
         .is_none());
 }
+
+#[test]
+fn an_input_profile_cannot_read_a_later_owned_sketch() {
+    let mut ir = design_only(
+        vec![
+            feature(1, "Early", extrude(2, Some(blind(3.0)), new_body())),
+            feature(2, "Later", extrude(2, Some(blind(4.0)), new_body())),
+        ],
+        vec![square_sketch(2, 2)],
+        None,
+    );
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    let projected = rows(&ir);
+    assert_eq!(operation(&projected[0])["kind"], "native");
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("not available before")));
+    assert_eq!(operation(projected.last().unwrap())["kind"], "extrude");
+}
+
+#[test]
+fn a_repeated_empty_timeline_is_declined() {
+    let design = json!({
+        "scopes": [{"roots": ["root"]}],
+        "containers": [
+            {"kind": "ordered", "value": {"id": "root", "kind": "timeline", "members": [
+                {"kind": "container", "value": "child"},
+                {"kind": "container", "value": "child"}]}},
+            {"kind": "ordered", "value": {"id": "child", "kind": "timeline", "members": []}}
+        ]
+    });
+    assert!(super::timeline::order(&design)
+        .err()
+        .unwrap()
+        .contains("repeated or cyclic"));
+}
