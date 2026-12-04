@@ -1468,9 +1468,9 @@ mod tests {
     #[test]
     fn saved_cylinder_requires_an_earlier_matching_builder() {
         let mut model = json!({
-            "features": [{"id":"base", "ordinal":0, "definition":{"kind":"primitive", "value":{
+            "features": [{"id":"base", "ordinal":0, "definition":{"kind":"operation", "value":{"kind":"primitive", "value":{
                 "solid":{"kind":"cylinder", "radius":4.0, "height":12.0, "angle":std::f64::consts::TAU},
-                "placement":[[1,0,0,0],[0,1,0,0],[0,0,1,0]], "op":"new_body"}}}],
+                "placement":[[1,0,0,0],[0,1,0,0],[0,0,1,0]], "op":"new_body"}}}}],
             "faces":[{"id":"wall", "surface":"carrier", "sense":"forward"}],
             "surfaces":[{"id":"carrier", "geometry":{"kind":"solved", "value":{
                 "kind":"cylinder", "origin":{"x":0,"y":0,"z":0},
@@ -1494,6 +1494,13 @@ mod tests {
         let (position, direction, _) = placement(&feature, &definition, &mut ctx).unwrap();
         assert_eq!(position, [4.0, 0.0, 6.0]);
         assert_eq!(direction, [-1.0, 0.0, 0.0]);
+        // A directed saved-face placement also retains main's oblique drilling support.
+        let mut oblique = definition.clone();
+        oblique["placements"][0]["direction"]["z"] = json!(1);
+        let (position, direction, _) = placement(&feature, &oblique, &mut ctx).unwrap();
+        assert_eq!(position, [4.0, 0.0, 6.0]);
+        let diagonal = 1.0 / 2.0_f64.sqrt();
+        assert_eq!(direction, [-diagonal, 0.0, diagonal]);
         let mut outside = definition.clone();
         outside["placements"][0]["position"]["z"] = json!(13);
         assert!(placement(&feature, &outside, &mut ctx).is_err());
@@ -1501,7 +1508,7 @@ mod tests {
         outside["placements"][0]["direction"]["x"] = json!(1);
         assert!(placement(&feature, &outside, &mut ctx).is_err());
         drop(ctx);
-        model["features"][0]["definition"]["value"]["solid"]["radius"] = json!(5);
+        model["features"][0]["definition"]["value"]["value"]["solid"]["radius"] = json!(5);
         let mut ctx = Context::testing(&model);
         ctx.feature_names.insert("base".into(), "Cylinder".into());
         assert!(saved_round(&feature, &selection, &ctx).is_none());
