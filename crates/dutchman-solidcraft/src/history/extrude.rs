@@ -327,6 +327,8 @@ pub(crate) fn map(
     if operation == "cut"
         && extent.get("through_all").and_then(Value::as_bool) == Some(true)
         && ctx.named_bodies.is_empty()
+        && (ctx.target_version < crate::SolidCraftVersion::V0_50_0
+            || ctx.generated_bodies.is_empty())
     {
         return Err("its through-all cut has no earlier named body; resolve its body-producing feature first".to_owned());
     }

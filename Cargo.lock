@@ -1748,7 +1748,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "dutchman"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "aho-corasick",
  "base64 0.23.1",
@@ -1786,7 +1786,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-core"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "base64 0.23.1",
  "cadmpeg-codec-f3d",
@@ -1800,6 +1800,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "solidcraft-scad",
  "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
@@ -1808,7 +1809,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-dxf"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "cadmpeg-ir",
  "dutchman-core",
@@ -1816,7 +1817,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-freecad"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "cadmpeg-ir",
  "dutchman-core",
@@ -1827,7 +1828,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-gui"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "arboard",
  "dutchman",
@@ -1862,7 +1863,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-launcher"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "semver",
  "serde_json",
@@ -1882,7 +1883,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-plugin"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "dutchman-core",
  "dutchman-solidcraft",
@@ -1895,11 +1896,11 @@ dependencies = [
 
 [[package]]
 name = "dutchman-plugin-measure"
-version = "0.4.1"
+version = "0.5.0"
 
 [[package]]
 name = "dutchman-serve"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -1909,7 +1910,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-solidcraft"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "cadmpeg-ir",
  "cadmpeg-registry",
@@ -1917,13 +1918,14 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.2",
+ "solidcraft-scad",
  "tempfile",
  "zip",
 ]
 
 [[package]]
 name = "dutchman-solidworks"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "cadmpeg-ir",
  "dutchman-core",
@@ -1933,7 +1935,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-telemetry"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "fs2",
  "getrandom 0.4.3",
@@ -1944,7 +1946,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-web"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "askama",
  "axum",
@@ -5141,6 +5143,14 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.60.2",
+]
+
+[[package]]
+name = "solidcraft-scad"
+version = "0.1.0"
+source = "git+https://github.com/raykholo/solidcraft?tag=scad-2026-12-02#beebba6bd22542d3bb39a21bff8b5b030712be15"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
