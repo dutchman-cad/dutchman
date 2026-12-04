@@ -552,7 +552,8 @@ assembly may use every Part Studio of the document; a Part Studio is read alone)
 listing calls already made. Replies already in the cache cost no call and are not counted,
 in the estimate or in any limit.
 
-- **Up to 50 estimated calls:** it prints the estimate and fetches.
+- **Up to 50 estimated calls:** it prints the estimate and fetches. The desktop app shows
+  "This download uses about N of your Onshape API calls." as the fetch starts.
 - **Above 50:** it asks first. On a terminal the command line prints the estimate and asks
   `y/N`. Off a terminal (a script, a pipe, `--json`) it stops before fetching and says to
   pass `--yes`; nothing beyond the listing is spent. `--yes` allows the fetch.
@@ -656,8 +657,10 @@ prompts. This uses the existing attachment without contacting Onshape.
 
 ## Without an API key: CAD Lifeboat
 
-Install and open the CAD Lifeboat app on the same computer. In Dutchman's Onshape panel,
-paste a document link and choose **Open with CAD Lifeboat (no API key)**. Company Onshape
+This is the first choice in Dutchman's Onshape panel, because it uses no Onshape API calls
+and needs no keys. Install and open the CAD Lifeboat app on the same computer. In the panel,
+paste a document link and choose **Open with CAD Lifeboat (no API key)**; pressing Enter in the
+link field does the same. Company Onshape
 links work too. Sign in inside CAD Lifeboat. Dutchman saves the export in its output folder,
 as an API fetch does, in a folder named after the document; when no output folder is
 set yet, it asks for one. Dutchman sends the request through local files and does not
@@ -668,5 +671,5 @@ Dutchman shows progress and offers **Stop**. If Onshape asks CAD Lifeboat to slo
 Dutchman shows the time on this computer when it carries on by itself. When finished,
 Dutchman opens the saved bundle that matches the tab in your link, or the first saved
 bundle. Any other saved bundles get their own **Open** buttons. Saved files stay on your
-computer even when you stop an export. With saved API keys, the API fetch stays the
-default and the CAD Lifeboat button is a small secondary choice.
+computer even when you stop an export. The panel lists the API-key route second, under **Or
+use your own API keys**, whether or not keys are saved.

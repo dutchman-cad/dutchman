@@ -804,6 +804,8 @@ source expression was decoded or that edits reproduce the source design's depend
 SolidWorks assembly reports use `input.format: "solidworks_assembly"` and
 `input.words: "reads geometry"`. The existing assembly completeness and loss fields report
 external occurrences left out and configuration fallbacks.
+When no referenced part can be read, `error.message` names up to three distinct part files,
+followed by `...` if there are more; repeated placements do not repeat the file name.
 
 A failed file always names what stopped it: `error.message`, `error.stage`, `error.kind` and a
 reason code in `error.code`. A converter that stopped without a report says how: for example
@@ -1427,6 +1429,13 @@ Reason codes: `drawing.format.not_decoded`, `drawing.format.content_mismatch`,
 `drawing.view.written_as_base` (Info: a projection group's view is written as a view of its
 own, not projected from its group's front view). A `message` is one
 line with no path and no sheet or view name; names go in `item`.
+
+For FreeCAD TechDraw to SolidCraft, `drawing.dimension.unsupported` and
+`drawing.annotation.unsupported` losses identify each omitted source object in `item`,
+rather than combining all dimensions or annotations into a count-only loss. Dimension messages
+distinguish missing or ambiguous semantic records, absent model references, and source
+references whose SolidCraft geometry-name mapping is not supported yet. Counts retain their
+existing meaning; no associative dimensions are reported as written.
 
 `views.by_kind.other` and `model.source` are present for every report; for the formats
 that are not decoded, every count is 0 and `model.source` is `null`. `views.read` counts
@@ -2392,3 +2401,29 @@ empty. A decoder loss scoped to that sketch supplies its known cause, when prese
 When the decoded model provides no cause, it explicitly says the cause is
 unknown. The same explanation appears in the CLI history row and the app's
 history notes. Consumers must not interpret a non-null reason as a blocked status.
+
+History mapping reports `history/terminal-cylinder-axis`, `history/curved-face-hole`,
+`history/through-all-body-unresolved`, `history/face-extrude-object`,
+`history/fillet-construction-unresolved`, and `history/thread-unit-mismatch` as
+Degraded map-stage losses when these constructions stop editable replay. Their
+messages retain the mapper's reason and explain the missing construction evidence.
+The imported final geometry and existing history stop are unchanged. These are
+additional loss records; no fields or schema versions change.
+
+Placed-parts package `models` entries accept an optional `format` string, defaulting
+to `step`; supported embedded alternatives are `sldprt` and `sat`. Modules advertise
+these via `read_options.accept_model.values` and supply them only when requested
+with repeatable `--accept-model`. Currently only `sldprt` is negotiated, matching
+electronics PR #255; SAT is accepted by the reader but not requested. Unknown or unreadable model formats produce
+existing named model/part losses without refusing the board. No report fields change.
+
+Decoded assembly joint drives that cannot be preserved add individual Dropped notes
+with the existing `subject: "joints"`. Each note identifies the joint and drive
+position, and the drive name or id when available, even if the joint connectors
+cannot resolve. No report fields are added.
+
+Alibre geometry conversion reports `alibre/history.not-supported` as a degraded
+loss: embedded STEP geometry is retained, but feature history, sketches and
+parameters are not transferred.
+
+Conversion, batch, diagnose, and doctor reports add top-level `version` (Dutchman build version), `commit` (short build hash, or `unknown`), `solidcraft_target` (version string, or null before a target is chosen), `os`, and `arch` fields. Diagnostic JSONL start records include a human-readable `header`, `commit`, `arch`, and `solidcraft_target` alongside their existing version and OS fields.

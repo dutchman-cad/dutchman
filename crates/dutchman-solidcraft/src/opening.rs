@@ -41,7 +41,7 @@ impl SolidCraftWriter {
                 unavailable(report, "the final opening check stopped for memory");
                 return Ok(bytes);
             }
-            let result = match cli.evaluate(&bytes, remaining, "opening") {
+            let result = match cli.measure(&bytes, remaining, "opening") {
                 Ok(result) => result,
                 Err(why) if why.contains("timed out") => {
                     unavailable(report, &unfinished());

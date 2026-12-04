@@ -423,6 +423,7 @@ fn quiet_when_stdout_closes() {
         if is_closed_stdout(message) {
             share_scratch::exit(READER_CLOSED);
         }
+        eprintln!("{}", dutchman::identity::header(&serde_json::Value::Null));
         report(info);
     }));
 }
