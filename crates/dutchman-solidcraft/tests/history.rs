@@ -25907,3 +25907,170 @@ fn solid_edge_holes_keep_metric_threads_and_refuse_unresolved_entries() {
         assert!(format!("{report:?}").contains(reason), "{report:?}");
     }
 }
+
+// A closed synthetic cylinder with two circular cap edges, shared by the band and caps.
+fn thread_base_cylinder(with_input: bool) -> Model {
+    let mut model = based_cube();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let g = &mut wire["geometry"];
+    let shell = g["shells"][0]["id"].clone();
+    for arena in [
+        "faces", "loops", "coedges", "edges", "vertices", "points", "surfaces", "curves", "pcurves",
+    ] {
+        g[arena] = json!([]);
+    }
+    let id = |kind: &str, n: usize| format!("synthetic:thread:{kind}#{n}");
+    let cylinder = json!({"kind":"cylinder", "origin":{"x":0,"y":0,"z":0},
+        "axis":{"x":0,"y":0,"z":1}, "ref_direction":{"x":1,"y":0,"z":0}, "radius":3.933});
+    g["surfaces"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":id("surface",2), "geometry":{"kind":"solved","value":cylinder}}));
+    for n in 0..2 {
+        let z = n * 10;
+        g["surfaces"].as_array_mut().unwrap().push(json!({"id":id("surface",n),"geometry":{"kind":"solved","value":{
+            "kind":"plane","origin":{"x":0,"y":0,"z":z},"normal":{"x":0,"y":0,"z":1},"u_axis":{"x":1,"y":0,"z":0}}}}));
+        g["curves"].as_array_mut().unwrap().push(json!({"id":id("curve",n),"geometry":{"kind":"solved","value":{
+            "kind":"circle","center":{"x":0,"y":0,"z":z},"axis":{"x":0,"y":0,"z":1},"ref_direction":{"x":1,"y":0,"z":0},"radius":3.933}}}));
+        g["edges"].as_array_mut().unwrap().push(json!({"id":id("edge",n),"carrier":{"curve":id("curve",n),"param_range":[0,std::f64::consts::TAU]}}));
+        for band in [false, true] {
+            let k = n + if band { 2 } else { 0 };
+            g["coedges"].as_array_mut().unwrap().push(json!({"id":id("coedge",k),"edge":id("edge",n),"owner_loop":id("loop",k),
+                "radial_next":id("coedge",if band {n} else {n+2}),"sense":if (n==0)==band {"forward"} else {"reversed"},"pcurves":[]}));
+            g["loops"].as_array_mut().unwrap().push(
+                json!({"id":id("loop",k),"face":id("face",if band {2} else {n}),
+                "boundary":{"kind":"ring","coedges":[id("coedge",k)],"vertex_uses":[]}}),
+            );
+        }
+        g["faces"].as_array_mut().unwrap().push(json!({"id":id("face",n),"shell":shell,"surface":id("surface",n),
+            "sense":if n==0 {"reversed"} else {"forward"},"loops":{"kind":"unspecified","loops":[id("loop",n)]}}));
+    }
+    g["faces"].as_array_mut().unwrap().push(
+        json!({"id":id("face",2),"shell":shell,"surface":id("surface",2),"sense":"forward",
+        "loops":{"kind":"unspecified","loops":[id("loop",2),id("loop",3)]}}),
+    );
+    g["shells"][0]["members"] = json!((0..3)
+        .map(|n| json!({"kind":"face","id":id("face",n)}))
+        .collect::<Vec<_>>());
+    let mut topology = serde_json::Map::new();
+    topology.insert("body".to_owned(), g["bodies"][0].clone());
+    for arena in [
+        "regions", "shells", "faces", "loops", "coedges", "edges", "vertices", "surfaces",
+        "curves", "pcurves", "points",
+    ] {
+        topology.insert(arena.to_owned(), g[arena].clone());
+    }
+    for surface in topology["surfaces"].as_array_mut().unwrap() {
+        if surface["geometry"]["value"]["kind"] == "cylinder" {
+            surface["geometry"]["value"]["radius"] = json!(3.9625);
+        }
+    }
+    for curve in topology["curves"].as_array_mut().unwrap() {
+        curve["geometry"]["value"]["radius"] = json!(3.9625);
+    }
+    // Keep snapshot ids distinct from the saved final geometry.
+    let topology: Value = serde_json::from_str(
+        &serde_json::to_string(&topology)
+            .unwrap()
+            .replace("synthetic:", "snapshot:"),
+    )
+    .unwrap();
+    let m = &mut wire["model"];
+    m["history_bodies"] = json!([{"id":"synthetic:thread:history#0","produced_by":"f3d:model:feature#1",
+        "state":{"ordinal":1,"identifier":7},"topology":topology}]);
+    m["features"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|f| f["ordinal"] == 0);
+    m["sketches"] = json!([]);
+    m["sketch_entities"] = json!([]);
+    m["sketch_constraints"] = json!([]);
+    m["features"].as_array_mut().unwrap().push(json!({"id":"thread","ordinal":1,"name":"Thread1","suppressed":false,
+        "definition":{"kind":"operation","value":{"kind":"cosmetic_thread","value":{
+            "face":{"kind":"faces","value":[id("face",2)]},"designation":"M8x1.25","diameter":8.0,"pitch":1.25,
+            "major_diameter":7.866,"modeled":false,"extent":{"kind":"through"}}}},
+        "dependencies":[],"outputs":[],"source_properties":{},"source_content":[]}));
+    if with_input {
+        let mut before = cylinder;
+        before["radius"] = json!(3.9625);
+        m["feature_input_topologies"] = json!([{"id":"input","input_of":"thread","edges":[],"faces":[id("face",2)],
+            "vertices":[],"bodies":[],"face_owners":[],"body_writers":[],"edge_geometry":[],
+            "face_geometry":[{"face":id("face",2),"surface":before,"reversed":false}]}]);
+    }
+    let profile = nested_circles(&[3.933], whole_sketch());
+    let profile = dutchman_core::ir_wire::to_value(&profile.ir).unwrap();
+    m["sketches"] = profile["model"]["sketches"].clone();
+    m["sketches"][0]["placement"]["frame"]["origin"]["z"] = json!(10.0);
+    m["sketch_entities"] = profile["model"]["sketch_entities"].clone();
+    for (i, mut feature) in profile["model"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .cloned()
+        .enumerate()
+    {
+        feature["id"] = json!(format!("synthetic:thread:feature#{}", i + 2));
+        feature["ordinal"] = json!(i + 2);
+        if i == 1 {
+            feature["definition"]["value"]["value"]["op"] = json!("join");
+        }
+        m["features"].as_array_mut().unwrap().push(feature);
+    }
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn imported_thread_class_resize_uses_the_input_cylinder() {
+    let Some(cli) = solidcraft() else { return };
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.54.1".parse().unwrap()));
+    let (document, report) = convert(&thread_base_cylinder(true), &writer);
+    let resize = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["type"] == "offset_face")
+        .unwrap_or_else(|| panic!("{report:?} {document}"));
+    assert_eq!(resize["distance"], "-0.0295 mm");
+    assert!(
+        document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "extrude" && f["suppressed"] == false),
+        "{report:?} {document}"
+    );
+    let mut bytes = Vec::new();
+    writer
+        .write(
+            &thread_base_cylinder(true),
+            &mut bytes,
+            &mut Report::default(),
+        )
+        .unwrap();
+    evaluated(&cli, &bytes);
+}
+
+#[test]
+fn imported_thread_without_input_keeps_the_unproven_note() {
+    let (document, report) = convert(
+        &thread_base_cylinder(false),
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.54.1".parse().unwrap())),
+    );
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "offset_face"));
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|l| l.code.as_deref() == Some("history/thread-face-resize-unproven")),
+        "{report:?}"
+    );
+}
