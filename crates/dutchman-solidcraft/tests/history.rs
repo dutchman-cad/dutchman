@@ -20307,15 +20307,12 @@ fn through_all_cuts_require_a_body_before_the_cut_in_ordinal_order() {
             assert_eq!(features[1]["name"], "Block");
             assert_eq!(features[2]["name"], "Cut sketch");
             assert_eq!(features[3]["name"], "Through cut");
-            if let Some(cli) = solidcraft() {
-                let got = volumes(
-                    &cli,
-                    &written_with(
-                        &changed,
-                        &SolidCraftWriter::new().verification(Verification::Off),
-                    )
-                    .0,
-                );
+            // Replay on a SolidCraft at least as new as the case's target.
+            if let Some(cli) = solidcraft().filter(|cli| {
+                dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+                    >= target.parse().unwrap()
+            }) {
+                let got = volumes(&cli, &written_with(&changed, &writer).0);
                 assert_eq!(got.len(), 1);
                 assert!(
                     (got[0] - (1000.0 - std::f64::consts::PI * 10.0)).abs() < 1.0,
