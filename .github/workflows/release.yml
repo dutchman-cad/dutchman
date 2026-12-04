@@ -317,7 +317,7 @@ jobs:
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D /tmp/release \
             -p "dutchman-$VERSION-*-unknown-linux-gnu.tar.gz*"
           packaging/arch/update.sh "$VERSION" /tmp/release
-          cp packaging/arch/PKGBUILD packaging/arch/dutchman.desktop packaging/arch/dutchman.svg /tmp/pkg/
+          cp packaging/arch/PKGBUILD packaging/arch/dutchman.desktop packaging/arch/dutchman.svg packaging/arch/dutchman-sync.svg /tmp/pkg/
           # makepkg uses the archive beside the PKGBUILD instead of downloading it.
           cp "/tmp/release/dutchman-$VERSION-x86_64-unknown-linux-gnu.tar.gz" /tmp/pkg/
           useradd --create-home builder
