@@ -878,43 +878,73 @@ fn saved_round(feature: &Value, selection: &Value, ctx: &Context) -> Option<Roun
         "faces" => selection.get("value")?,
         "resolved" => selection.pointer("/value/faces")?,
         _ => return None,
-    }.as_array()?;
-    let [id] = ids.as_slice() else { return None; };
+    }
+    .as_array()?;
+    let [id] = ids.as_slice() else {
+        return None;
+    };
     let face = ctx.row("faces", id.as_str()?)?;
     if face.get("sense").and_then(Value::as_str) == Some("reversed") {
         return None;
     }
-    let surface = ctx.row("surfaces", face.get("surface")?.as_str()?)?
+    let surface = ctx
+        .row("surfaces", face.get("surface")?.as_str()?)?
         .pointer("/geometry/value")?;
-    if surface.get("kind")?.as_str()? != "cylinder" { return None; }
+    if surface.get("kind")?.as_str()? != "cylinder" {
+        return None;
+    }
     let origin = v3(surface.get("origin"))?;
     let axis = v3(surface.get("axis")).and_then(unit)?;
     let radius = number(surface.get("radius"))?;
-    let previous = ctx.arena("features").iter().filter(|row| {
-        row.get("id").and_then(Value::as_str).is_some_and(|id| ctx.feature_names.contains_key(id))
-            && super::operation_kind(row) != Some("sketch")
-            && row.get("ordinal").and_then(Value::as_u64) < feature.get("ordinal").and_then(Value::as_u64)
-    }).max_by_key(|row| row.get("ordinal").and_then(Value::as_u64))?;
-    if super::operation_kind(previous) != Some("primitive") { return None; }
+    let previous = ctx
+        .arena("features")
+        .iter()
+        .filter(|row| {
+            row.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| ctx.feature_names.contains_key(id))
+                && super::operation_kind(row) != Some("sketch")
+                && row.get("ordinal").and_then(Value::as_u64)
+                    < feature.get("ordinal").and_then(Value::as_u64)
+        })
+        .max_by_key(|row| row.get("ordinal").and_then(Value::as_u64))?;
+    if super::operation_kind(previous) != Some("primitive") {
+        return None;
+    }
     let op = super::operation(previous);
     if op.get("op")?.as_str()? != "new_body"
         || op.pointer("/solid/kind")?.as_str()? != "cylinder"
         || (number(op.pointer("/solid/angle"))? - std::f64::consts::TAU).abs() > 1e-9
         || (number(op.pointer("/solid/radius"))? - radius).abs() > ON
-        || radius <= 0.0 { return None; }
+        || radius <= 0.0
+    {
+        return None;
+    }
     let height = number(op.pointer("/solid/height"))?;
-    if height <= 0.0 { return None; }
+    if height <= 0.0 {
+        return None;
+    }
     let frame = op.get("placement")?.as_array()?;
     let component = |row: usize, column: usize| number(frame.get(row)?.get(column));
-    let base = [component(0,3)?, component(1,3)?, component(2,3)?];
-    let along = unit([component(0,2)?, component(1,2)?, component(2,2)?])?;
-    if dot(along, axis).abs() < 1.0 - 1e-9 { return None; }
+    let base = [component(0, 3)?, component(1, 3)?, component(2, 3)?];
+    let along = unit([component(0, 2)?, component(1, 2)?, component(2, 2)?])?;
+    if dot(along, axis).abs() < 1.0 - 1e-9 {
+        return None;
+    }
     let delta = sub(base, origin);
     let low = dot(delta, axis);
-    let off = sub(delta, add([0.0;3], axis, low));
-    if dot(off, off).sqrt() > ON { return None; }
+    let off = sub(delta, add([0.0; 3], axis, low));
+    if dot(off, off).sqrt() > ON {
+        return None;
+    }
     let end = low + height * dot(along, axis);
-    Some(Round { origin, axis, radius, low: low.min(end), high: low.max(end) })
+    Some(Round {
+        origin,
+        axis,
+        radius,
+        low: low.min(end),
+        high: low.max(end),
+    })
 }
 
 /// The whole cylinder a historical entry face is, when it is one; `None` for any other
@@ -1450,16 +1480,20 @@ mod tests {
         let selection = json!({"kind":"faces", "value":["wall"]});
         let mut ctx = Context::testing(&model);
         // This is the precise stop from the saved-result selection path.
-        assert_eq!(earlier_face(&feature, Some(&selection), &ctx).err().unwrap(),
-            "a hole referring to a curved face is not mapped yet");
+        assert_eq!(
+            earlier_face(&feature, Some(&selection), &ctx)
+                .err()
+                .unwrap(),
+            "a hole referring to a curved face is not mapped yet"
+        );
         assert!(saved_round(&feature, &selection, &ctx).is_none());
         ctx.feature_names.insert("base".into(), "Cylinder".into());
         let definition = hole(json!({"profile":null, "face":selection,
             "placements":[{"kind":"directed", "position":{"x":4,"y":0,"z":6},
                 "direction":{"x":-1,"y":0,"z":0}}]}));
         let (position, direction, _) = placement(&feature, &definition, &mut ctx).unwrap();
-        assert_eq!(position, [4.0,0.0,6.0]);
-        assert_eq!(direction, [-1.0,0.0,0.0]);
+        assert_eq!(position, [4.0, 0.0, 6.0]);
+        assert_eq!(direction, [-1.0, 0.0, 0.0]);
         let mut outside = definition.clone();
         outside["placements"][0]["position"]["z"] = json!(13);
         assert!(placement(&feature, &outside, &mut ctx).is_err());
