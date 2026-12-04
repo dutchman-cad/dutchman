@@ -200,6 +200,11 @@ and excluded from job, failure and skipped-file counts.
 ZIP directory data and ZIP64 extensible records are limited to 16 MiB each before
 the ZIP directory is allocated; entry budgets count every declared entry.
 
+When an installed electronics module recognizes a ZIP as a Gerber fabrication set,
+we send it directly to that module in the desktop app and CLI. We keep the project
+archive route for every other ZIP, including when the module is missing, does not
+support ZIP detection yet, or cannot answer within its query limit.
+
 Folders and project ZIPs can be passed directly to `dutchman convert` or `convert-all`.
 The default output is a new `Project (SolidCraft)` folder beside the input. Project planning
 selects top-level Inventor and SolidWorks assemblies by their references, converts them
@@ -843,7 +848,7 @@ faces cannot establish which face existed before shelling.
 A body made by a new-body feature is named from the source; when the source leaves it
 unnamed, it is named "Body 1", "Body 2" and so on (the first number not yet taken), so later
 features can still target it. An extrude stored as a join before any feature has built a
-body makes that first body. On SolidCraft 0.45 or newer, a through-all cut can also use
+body makes that first body. On SolidCraft 0.50 or newer, a through-all cut can also use
 an earlier body named by its unique captured feature result, even without a final-model
 output ID. Missing or ambiguous captured identities do not supply a name. A through-all
 cut is `blocked` before replay if no earlier mapped feature supplied a usable body name,
@@ -1299,6 +1304,12 @@ evaluator error or nonzero exit without named failed features means verification
 unavailable: the design is still written, marked unverified, with the reason. Verification
 turned off remains unchecked.
 
+The final opening check also reports SolidCraft warnings that say an imported solid was
+not imported, had faces left out, or was imported as surfaces, even when every timeline
+feature reports success. These geometry losses name the import feature and preserve
+SolidCraft's warning. Compare the result with a matching STEP export before using it.
+Ordinary healing notices and open-sheet warnings alone do not establish geometry loss.
+
 Variable-radius fillets with an unproven chain direction report `variable fillets need
 a proven chain direction: their radius stations are not bound to a source start vertex,
 which is not supported yet`. Mapping a radius law requires
@@ -1458,6 +1469,12 @@ circular carrier and analytic length when display midpoint samples differ. Missi
 measurements, gaps, overlaps, edges merged beyond the source endpoints and ambiguous
 picks retain the original geometry with a named history loss. Position checks use the
 existing millimeter tolerance; they do not grow with model coordinates.
+
+Historical blend edges may match a complete, non-overlapping chain of straight rebuilt
+edges on one body. Open circular arcs may also match by both ends, measured circular
+carrier and analytic length when display midpoint samples differ. Missing measurements,
+gaps, overlaps and ambiguous body matches retain a named history loss. Position checks
+use the existing millimeter tolerance; they do not grow with model coordinates.
 
 In the desktop app, **Replace existing files (you choose per file before it starts)**
 sets the default choice for existing outputs. Pressing Start lists every existing planned

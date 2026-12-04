@@ -333,6 +333,10 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
+        // Each probe is killed after a few milliseconds, so on a loaded machine the script may
+        // not have written its line yet: compare counts before and after rather than exact ones.
+        let runs = || std::fs::read_to_string(cli.with_extension("count")).unwrap_or_default();
+        let after_first = runs();
         assert_eq!(
             version_at_with_waits(
                 &cli,
@@ -343,19 +347,18 @@ mod tests {
             ),
             Ok(None)
         );
-        // Asked again within the window: no second wait, and still nothing remembered on disk.
-        assert_eq!(
-            std::fs::read_to_string(cli.with_extension("count")).unwrap(),
-            "run\nrun\n"
-        );
+        // Asked again within the window: no second probe, and still nothing remembered on disk.
+        assert_eq!(runs(), after_first);
         assert!(timed_out(&cli));
-        // Once the window has passed, the CLI is asked again.
+        // Once the window has passed, the CLI is asked again: the probe runs out of time anew
+        // and records a fresh timeout in place of the expired one.
+        let expired = std::time::Instant::now() - TIMEOUT_MEMORY;
         TIMED_OUT
             .get()
             .unwrap()
             .lock()
             .unwrap()
-            .insert(resolve(&cli), std::time::Instant::now() - TIMEOUT_MEMORY);
+            .insert(resolve(&cli), expired);
         assert_eq!(
             version_at_with_waits(
                 &cli,
@@ -367,10 +370,15 @@ mod tests {
             Ok(None)
         );
         assert!(!cache.exists());
-        assert_eq!(
-            std::fs::read_to_string(cli.with_extension("count")).unwrap(),
-            "run\nrun\nrun\nrun\n"
-        );
+        let recorded = *TIMED_OUT
+            .get()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .get(&resolve(&cli))
+            .unwrap();
+        assert!(recorded > expired, "the CLI was not asked again");
+        assert!(timed_out(&cli));
     }
 
     #[cfg(unix)]

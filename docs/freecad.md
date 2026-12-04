@@ -465,3 +465,8 @@ geometry remains in the document, hidden after a successful rebuild. The macro c
 rebuilt geometry with STEP; a rebuild failure or difference restores the original and
 prints a warning in FreeCAD's report view. Temporary execution and STEP files are removed.
 
+
+A clean cadmpeg native decode does not guarantee a lossless STEP restatement. Check the
+`step/` losses as well as the history blocker. SolidCraft import warnings about omitted
+geometry or solids imported as surfaces are also reported by the final opening check,
+even when its timeline reports success.

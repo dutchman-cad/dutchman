@@ -107,6 +107,22 @@ let text = r#"SolidCraftVersion::V0_22_1 { //"#;
         after = gates.inventory({FILE: OLD.replace('target >=', 'target /* reason */\n >=')})
         self.assertEqual([r[0] for r in base], [r[0] for r in after])
 
+    def test_char_literals_and_lifetimes_do_not_change_later_gate_identity(self):
+        # A ';' or ')' char literal must not end a statement or unbalance parentheses, so a
+        # gate after it keeps the identity it has without the literal.
+        # The gate sits among commas inside parentheses, where a stray ')' changes the split.
+        gate = 'fn g() { call(a, SolidCraftVersion::V0_22_1); }\n'
+        base = gates.inventory({FILE: gate})
+        for prefix in [
+            "fn trim(w: &str) -> &str { w.trim_end_matches(|c: char| matches!(c, '.' | ';' | ')')) }\n",
+            "fn quote(c: char) -> bool { c == '\\'' || c == '\\\\' || c == '\\u{1F600}' || c == 'é' }\n",
+            "fn pick<'a, 'b>(x: &'a str, _y: &'b str) -> &'a str { x }\n",
+        ]:
+            after = gates.inventory({FILE: prefix + gate})
+            self.assertEqual([r[0] for r in base], [r[0] for r in after], prefix)
+            self.assertEqual(gates.check(after, base, Counter(r[0] for r in base),
+                                         Counter(r[0] for r in base), (0, 30, 0)), [], prefix)
+
     def test_bootstrap_only_allows_actual_base_inventory(self):
         base = gates.inventory({FILE: OLD})
         allowed = Counter(row[0] for row in base)

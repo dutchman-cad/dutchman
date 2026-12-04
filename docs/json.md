@@ -965,6 +965,12 @@ it reaches the code that can fix it:
 `upstream` names the project whose code it arose in when that is not Dutchman's. Report it on
 Dutchman all the same: Dutchman's maintainers take it upstream.
 
+A final SolidCraft opening check can add uncoded `geometry` losses with `stage: "solidcraft"`
+and `upstream: "solidcraft"` even when the timeline has no errors. Warnings saying geometry
+was not imported or left out have level `Dropped`; a solid imported as surfaces has level
+`Degraded`. The message includes the feature name and SolidCraft warning. These losses
+do not rewrite the output or change the meaning of the history verification status.
+
 A cadmpeg loss is at `decode` when its code says the bytes could not be read (`…-undecoded`,
 `…-unparsed`, `…-untyped`, framing, a missing or unreadable stream, `…not-transferred`), else
 at `project`.
@@ -2102,6 +2108,13 @@ supply a unique history body produced by the feature, or its final output body w
 no later active modification. Joins, cuts and intersections remain blockers.
 
 ### History output links (additive to version 1)
+
+History feature rows optionally include `source_id`, the source feature's string id
+(`feature.id`). It is omitted when the source id is unavailable.
+When a face-profile pick cannot be found among the faces rebuilt before the feature,
+`selected_face_ids` lists the selected source face id strings for that pick. These ids
+refer to the source input topology, not the saved design's faces. The field is omitted
+when empty. Both fields are additive within the existing schema version.
 
 `history.features[].output_ids` and `output_match` are additive fields within
 `dutchman.convert/1` and `dutchman.inspect/1`. Existing fields keep their names,

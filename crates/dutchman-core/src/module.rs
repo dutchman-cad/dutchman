@@ -380,6 +380,9 @@ fn detection(program: &Path, input: &Path, limits: &Limits) -> Option<Detection>
         return None;
     }
     let value: Value = serde_json::from_slice(&run.stdout).ok()?;
+    if value.get("ok").and_then(Value::as_bool) == Some(false) {
+        return None;
+    }
     match value.get("detection").and_then(Value::as_str)? {
         "yes" => Some(Detection::Yes),
         "maybe_by_name" => Some(Detection::MaybeByName),
@@ -429,11 +432,34 @@ fn json_is_board_name(path: &Path, info: &Info) -> bool {
         && info.extensions.iter().any(|e| e.ends_with(".json"))
 }
 
+/// Whether a ZIP is a board according to the installed electronics module. Only a
+/// positive content detection claims it; missing, older or failing modules leave it
+/// available to the project archive reader.
+pub fn zip_is_board(path: &Path) -> bool {
+    if !is_zip_name(path) {
+        return false;
+    }
+    find().is_some_and(|program| zip_is_board_with(&program, path, &Limits::default()))
+}
+
+fn is_zip_name(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+}
+
+/// Asks a specific module whether a ZIP is a board, bounded by the query limits.
+pub fn zip_is_board_with(program: &Path, path: &Path, limits: &Limits) -> bool {
+    is_zip_name(path) && detection(program, path, limits) == Some(Detection::Yes)
+}
+
 /// Whether the electronics module reads this file: its name ends with an extension the module
 /// advertises (compound ones such as `circuit.json` included), or it is a plain `.json` file the
-/// module's `detect` says is a board. Without the module, only a tscircuit export is recognised
-/// by name, so it gets the "install the module" message.
+/// module's `detect` says is a board. ZIPs require positive detection too. Without the module,
+/// only a tscircuit export is recognized by name, so it gets the "install the module" message.
 pub fn reads_file(path: &Path) -> bool {
+    if is_zip_name(path) {
+        return zip_is_board(path);
+    }
     let Some(program) = find() else {
         return name_suffix(path, FALLBACK_COMPOUND_SUFFIXES.iter().copied()).is_some();
     };
@@ -660,7 +686,8 @@ pub fn read_board_models_with(
     // A plain `.json` is read only when the module itself says it is a board.
     let plain_json =
         !by_name && detected == Some(Detection::Yes) && json_is_board_name(input, &info);
-    if !by_name && !plain_json {
+    let detected_zip = is_zip_name(input) && detected == Some(Detection::Yes);
+    if !by_name && !plain_json && !detected_zip {
         let extension = input
             .extension()
             .and_then(OsStr::to_str)
@@ -1268,6 +1295,79 @@ cat "$out/manifest.json""#
             limits,
             &mut Report::default(),
         )
+    }
+
+    #[test]
+    fn zip_detection_requires_a_positive_bounded_reply() {
+        let _scripts = scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("fab.ZIP");
+        let limits = Limits::default();
+        assert!(!zip_is_board_with(
+            &dir.path().join("missing"),
+            &input,
+            &limits
+        ));
+        for (reply, expected) in [
+            (
+                r#"echo '{"detection":"yes","format":"gerber_x2","ok":true}'"#,
+                true,
+            ),
+            (r#"echo '{"detection":"no"}'"#, false),
+            (r#"echo '{"detection":"maybe_by_name"}'"#, false),
+            (r#"echo '{"detection":"yes","ok":false}'"#, false),
+            ("echo old-module", false),
+            ("exit 1", false),
+        ] {
+            let program = fake(dir.path(), 1, "");
+            std::fs::write(&program, format!("#!/bin/sh\n{reply}\n")).unwrap();
+            assert_eq!(
+                zip_is_board_with(&program, &input, &limits),
+                expected,
+                "{reply}"
+            );
+            assert!(!zip_is_board_with(
+                &program,
+                &input.with_extension("f3d"),
+                &limits
+            ));
+        }
+        let program = fake(dir.path(), 1, "");
+        std::fs::write(&program, "#!/bin/sh\nsleep 1\n").unwrap();
+        let short = Limits {
+            query_timeout: Duration::from_millis(50),
+            ..Limits::default()
+        };
+        assert!(!zip_is_board_with(&program, &input, &short));
+    }
+
+    #[test]
+    fn a_detected_zip_can_be_read_without_an_advertised_zip_extension() {
+        let _scripts = scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("read-called");
+        let program = fake(
+            dir.path(),
+            1,
+            &format!("touch '{}'\nexit 1", marker.display()),
+        );
+        let input = dir.path().join("fab.zip");
+        std::fs::write(
+            &input,
+            b"synthetic input; fake module does not inspect bytes",
+        )
+        .unwrap();
+        // The fake advertises board extensions only. Reaching read proves a detected ZIP
+        // passes the module's input checks without an advertised ZIP extension.
+        let _ = read_with(
+            &program,
+            &input,
+            CopperLayers::Outer,
+            BoardBodies::Standard,
+            &Limits::default(),
+            &mut Report::default(),
+        );
+        assert!(marker.is_file());
     }
 
     #[test]

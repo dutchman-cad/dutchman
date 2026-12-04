@@ -2918,6 +2918,56 @@ mod tests {
     }
 
     #[test]
+    fn main_split_straight_edges_require_complete_unique_coverage() {
+        let input = straight_input(0.0);
+        let mut a = rebuilt(&input);
+        a.end[2] = 4.0;
+        a.mid[2] = 2.0;
+        a.length = 4.0;
+        let mut b = rebuilt(&input);
+        b.start[2] = 4.0;
+        b.mid[2] = 7.0;
+        b.length = 6.0;
+        let pending = proof(vec![input]);
+        let bodies = vec![("B".to_owned(), vec![a.clone(), b.clone()])];
+        let selected = super::prove(&pending, &bodies, &[]).unwrap();
+        assert_eq!(selected[0].points, vec![a.mid, b.mid]);
+        b.start[2] += 0.1;
+        b.length -= 0.1;
+        assert!(super::prove(&pending, &vec![("B".to_owned(), vec![a, b])], &[]).is_err());
+        let mut duplicate = bodies.clone();
+        duplicate.push(("Other".to_owned(), bodies[0].1.clone()));
+        assert!(super::prove(&pending, &duplicate, &[]).is_err());
+    }
+
+    #[test]
+    fn main_measured_arc_matches_ends_and_carrier_without_matching_display_midpoint() {
+        let mut input = circle_input();
+        input.ends = ([5.0, 0.0, 10.0], [-5.0, 0.0, 10.0]);
+        input.point = [0.0, 5.0, 10.0];
+        input.tangent = [-1.0, 0.0, 0.0];
+        input.length = 5.0 * std::f64::consts::PI;
+        input.circle = None;
+        let mut edge = circle_pieces(2).remove(0);
+        edge.start = input.ends.0;
+        edge.end = input.ends.1;
+        edge.mid = [3.0, 4.0, 10.0];
+        edge.length = 14.0;
+        let carrier = edge.circle.as_mut().unwrap();
+        carrier.whole = false;
+        carrier.length = input.length;
+        let pending = proof(vec![input]);
+        assert!(super::measured_open_arc(&pending.edges[0], &edge));
+        assert_eq!(
+            super::prove(&pending, &vec![("B".to_owned(), vec![edge.clone()])], &[]).unwrap()[0]
+                .points,
+            vec![edge.mid]
+        );
+        edge.mid[1] = -4.0;
+        assert!(!super::measured_open_arc(&pending.edges[0], &edge));
+    }
+
+    #[test]
     fn a_refused_midpoint_says_which_proof_failed() {
         let (a, b) = (straight_input(0.0), straight_input(20.0));
         let pending = proof(vec![a.clone()]);

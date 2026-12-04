@@ -3508,6 +3508,38 @@ fn revolve_construction_options_map_or_name_the_face_maker() {
     }
 }
 
+/// An axis candidate in the profile is not evidence that the source selected it.
+#[test]
+fn revolve_axis_requires_source_resolution_even_with_a_straight_profile_edge() {
+    for resolved in [false, true] {
+        let model = changed_ring(|construction| {
+            if !resolved {
+                construction["kind"] = json!("unresolved");
+                construction["value"]["kind"] = json!("axis");
+                construction["value"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("axis");
+            }
+        });
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        if resolved {
+            assert!(history_line(&report).starts_with("2 of 2 features rebuilt"));
+            assert_eq!(document["features"][1]["axis"]["type"], "line");
+        } else {
+            assert!(history_line(&report).contains("revolve axis is not resolved"));
+            assert!(!document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["type"] == "revolve"));
+        }
+    }
+}
+
 #[test]
 fn unresolved_revolve_inputs_name_the_missing_operand() {
     for missing in ["profile", "axis", "extent"] {
@@ -15232,15 +15264,32 @@ fn solidcraft_blends_same_size_groups_that_run_on_smoothly_as_one() {
     let fillets: Vec<_> = features.iter().filter(|f| f["type"] == "fillet").collect();
     assert_eq!(fillets.len(), 2, "{report:?}");
     let h = std::f64::consts::FRAC_1_SQRT_2;
-    assert_eq!(
-        fillets[1]["edges"],
-        json!([
-            [6.0, 0.0, 10.0],
-            [2.0 - 2.0 * h, 2.0 - 2.0 * h, 10.0],
-            [0.0, 6.0, 10.0]
-        ]),
-        "{report:?}"
-    );
+    // The arc pick is computed, so its last bits may differ from this closed form.
+    let picks: Vec<Vec<f64>> = fillets[1]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|point| {
+            point
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_f64().unwrap())
+                .collect()
+        })
+        .collect();
+    let expected_picks = [
+        [6.0, 0.0, 10.0],
+        [2.0 - 2.0 * h, 2.0 - 2.0 * h, 10.0],
+        [0.0, 6.0, 10.0],
+    ];
+    assert_eq!(picks.len(), expected_picks.len(), "{report:?}");
+    for (got, want) in picks.iter().zip(expected_picks) {
+        assert_eq!(got.len(), 3, "{report:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 1e-9, "{picks:?} {report:?}");
+        }
+    }
     assert_eq!(fillets[1]["radius"], "1 mm");
     let (bytes, _) = written_with(&model, &replaying(&cli));
     let dir = tempfile::tempdir().unwrap();

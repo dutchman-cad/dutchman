@@ -1029,6 +1029,13 @@ When decoded Fusion CADIR contains CAM setups, operations or tools, conversion r
 converted. The loss detail includes decoded record counts for each kind; these are
 record counts, not proof of complete toolpath decoding. No new JSON fields are added.
 
+Revolve axes use the decoded CADIR construction's model-space `axis.origin` and
+`axis.direction`. The selected reference may be a sketch line, construction axis,
+straight edge, or origin axis; its resolved placement supplies the sweep direction.
+An unresolved axis remains a stop: Dutchman does not choose a nearby sketch line or
+an origin axis on the source's behalf. A newer decode that resolves the construction
+can therefore move the first stop to a later feature without a mapper change.
+
 When a hole reports that the source decoder did not resolve its termination,
 CADIR contains an unresolved end condition. Dutchman keeps the imported shape;
 it cannot safely infer a blind depth or a through-all hole from this record.
