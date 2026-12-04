@@ -2872,7 +2872,17 @@ fn empty_external_configuration_uses_the_default_query_and_reference_prefix() {
             200,
             json!([{"id":OTHER_ELEMENT,"elementType":"PARTSTUDIO","name":"Part"}]),
         ),
-        response(200, json!({"sourceMicroversion":OTHER_MID,"features":[]})),
+        response(
+            200,
+            json!({
+                "sourceMicroversion": OTHER_MID,
+                "features": [{
+                    "featureId": "sketch",
+                    "featureType": "newSketch",
+                    "parameters": []
+                }]
+            }),
+        ),
         root_features,
     ]);
     let estimate = estimate_calls(&mut mock, &auth, &source(AS), &cache).unwrap();
@@ -2882,6 +2892,7 @@ fn empty_external_configuration_uses_the_default_query_and_reference_prefix() {
         .iter()
         .all(|(_, _, query)| !query.contains("configuration=")));
     mock.replies.extend([
+        response(200, json!({"microversionId":OTHER_MID,"bodies":[]})),
         response(200, json!({"sourceMicroversion":OTHER_MID,"configurationParameters":[],"currentConfiguration":[]})),
         response(200, json!({"variables":[]})),
         response(200, sketch_information(OTHER_MID)),
@@ -2889,7 +2900,11 @@ fn empty_external_configuration_uses_the_default_query_and_reference_prefix() {
     let output = dir.path().join("empty-config.onshape-bundle");
     let report = fetch_approved(&mut mock, &auth, &source(AS), &output, &cache, &estimate).unwrap();
     assert!(mock.replies.is_empty());
-    assert_eq!(report.calls, 4);
+    assert_eq!(report.calls, 5);
+    assert!(mock
+        .sent
+        .iter()
+        .all(|(_, _, query)| !query.contains("configuration=")));
     let mut archive = open_bundle_path(&output);
     let prefix = format!("references/{OTHER}/{OTHER_VERSION}/{OTHER_ELEMENT}/");
     let files: Vec<_> = archive
