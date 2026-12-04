@@ -1463,7 +1463,8 @@ geometry with a reason asking for SolidCraft 0.52 or newer.
 
 On SolidCraft 0.52 and newer, a through-all cut can also follow a single earlier
 new-body extrude without a decoded body name, provided only sketches intervene.
-Multiple unnamed producers and intervening body operations retain the named
+Multiple unnamed producers, intervening body operations, and stored result bodies
+that do not resolve to one body retain the named
 `history/through-all-body-unresolved` loss. A face-profile extrude starting from
 the same historical input face with zero offset uses its proven profile plane;
 the existing boundary and outward-normal replay checks still apply. Other
