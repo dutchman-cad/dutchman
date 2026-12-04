@@ -821,14 +821,22 @@ impl Report {
     }
 
     fn push_cadmpeg(&mut self, stage: Stage, note: &LossNote, code: String) {
+        let (detail, subject) = if code.starts_with("onshape/") {
+            note.message.rsplit_once("; subject: ").map_or(
+                (note.message.as_str(), code.as_str()),
+                |(detail, subject)| (detail, subject),
+            )
+        } else {
+            (note.message.as_str(), code.as_str())
+        };
         self.losses.push(Loss {
             severity: note.severity.into(),
-            subject: code.clone(),
+            subject: subject.to_owned(),
             code: Some(code.clone()),
             detail: if code == "f3d/material.not-transferred" {
                 "Materials and appearances were not carried over.".to_owned()
             } else {
-                note.message.clone()
+                detail.to_owned()
             },
             stage,
         });

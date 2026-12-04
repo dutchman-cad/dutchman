@@ -270,6 +270,7 @@ impl Format {
             Self::Rhino => Some("rhino"),
             Self::Acis => Some("sat"),
             Self::Step => Some("step"),
+            // cadmpeg-registry/onshape supplies the offline bundle codec.
             Self::OnshapeBundle => Some("onshape-bundle"),
             Self::Iges => Some("iges"),
         }
