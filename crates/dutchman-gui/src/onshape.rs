@@ -392,16 +392,35 @@ impl Panel {
                 false,
             )
         };
-        // The route that needs no key.
+        // The route that needs no key comes first, and Enter in the link field takes it.
         ui.separator();
+        let locale = self.locale;
+        ui.label(
+            RichText::new(crate::i18n::text(
+                locale,
+                crate::i18n::Text::OnshapeNoKeyHeading,
+            ))
+            .strong(),
+        );
+        ui.label(crate::i18n::text(
+            locale,
+            crate::i18n::Text::OnshapeNoKeyWhy,
+        ));
         let ready = can_open && !self.lifeboat.active() && lifeboat::source(&self.link).is_ok();
-        if ui
-            .add_enabled(
-                ready,
-                egui::Button::new("Open with CAD Lifeboat (no API key)"),
+        let enter = ready && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let p = theme::palette(ui);
+        let primary = ui.add_enabled(
+            ready,
+            egui::Button::new(
+                RichText::new(crate::i18n::text(
+                    locale,
+                    crate::i18n::Text::OnshapeNoKeyButton,
+                ))
+                .color(p.on_spectre),
             )
-            .clicked()
-        {
+            .fill(p.spectre),
+        );
+        if primary.clicked() || enter {
             // Like an API fetch: save into the output folder when there is one, else ask
             // for a folder.
             let folder = self.output_dir.clone().or_else(|| {
@@ -419,7 +438,13 @@ impl Panel {
         self.lifeboat.ui(ui);
         // The route with the user's own keys.
         ui.separator();
-        ui.label(RichText::new("Or use your own API keys").strong());
+        ui.label(
+            RichText::new(crate::i18n::text(
+                locale,
+                crate::i18n::Text::OnshapeApiHeading,
+            ))
+            .strong(),
+        );
         if self.bearer {
             ui.label("Using an OAuth bearer token for fetching.");
         }
@@ -457,7 +482,6 @@ impl Panel {
             if link_open_ui(
                 ui,
                 &self.link,
-                field,
                 can_open && !self.busy,
                 &mut self.assembly_step,
                 self.locale,
@@ -624,11 +648,10 @@ fn link_field_ui(
 }
 
 /// The API route's own controls under the link field: key host check, the assembly choice
-/// and the Open button. `field` is the link field's response (Enter in it also opens).
+/// and the Open button. Enter in the link field opens with CAD Lifeboat instead.
 fn link_open_ui(
     ui: &mut egui::Ui,
     link: &str,
-    field: egui::Response,
     enabled: bool,
     assembly_step: &mut bool,
     locale: crate::i18n::Locale,
@@ -652,10 +675,6 @@ fn link_open_ui(
     let enabled = enabled && mismatch.is_none();
     ui.add_enabled(enabled && looks_like_link(link), egui::Button::new("Open"))
         .clicked()
-        || (enabled
-            && looks_like_link(link)
-            && field.lost_focus()
-            && ui.input(|i| i.key_pressed(egui::Key::Enter)))
 }
 
 /// Calls a continued fetch may use, at most. The replies already fetched are reused and
