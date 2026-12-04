@@ -1922,8 +1922,10 @@ fn featurescript_snapshot_budget_stop_resumes_from_cached_feature_reads() {
         std::fs::read(dir.path().join("test.onshape-bundle")).unwrap(),
         b"previous"
     );
-    let mut retry = Mock::default();
-    retry.replies = mock.replies;
+    let mut retry = Mock {
+        replies: mock.replies,
+        ..Mock::default()
+    };
     assert_eq!(run(&mut retry, &dir, PS, 5).unwrap().calls, 5);
     assert_eq!(retry.sent.len(), 5);
     assert!(retry.sent[0].1.ends_with("/featurescript"));
