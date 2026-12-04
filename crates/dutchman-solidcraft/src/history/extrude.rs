@@ -101,6 +101,43 @@ pub(crate) fn map(
     let forward = forward(definition.get("direction"), sketch.normal)?;
     let mut reduced_definition = definition.clone();
     let mut reduced = false;
+    let through_next = definition
+        .pointer("/extent/side/termination/kind")
+        .and_then(Value::as_str)
+        == Some("through_next");
+    if through_next {
+        if ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
+            return Err("through-next extrudes require SolidCraft 0.52 or newer; choose a newer target to keep this feature editable".to_owned());
+        }
+        // A final body cannot identify the first face in the feature's input. Use only
+        // the uniquely owned historical input state, then run the same face and
+        // source-result proofs as a reduced to-shape sweep below.
+        let states = ctx.arena("feature_input_topologies");
+        if states.len() > 10_000 {
+            return Err("through-next input topology exceeds the resolution limit".to_owned());
+        }
+        let mut states = states
+            .iter()
+            .filter(|state| state.get("input_of") == feature.get("id"));
+        let state = states.next().ok_or("through-next extrude is not supported yet without stored input face geometry; cadmpeg must supply the feature's input topology")?;
+        if states.next().is_some() {
+            return Err("through-next extrude input topology is not uniquely resolved".to_owned());
+        }
+        let faces = state
+            .get("faces")
+            .and_then(Value::as_array)
+            .filter(|faces| faces.len() > 1 && faces.len() <= 64)
+            .ok_or(
+                "through-next extrude is not supported yet without an input set of 2 to 64 faces",
+            )?;
+        if let Some(termination) = reduced_definition.pointer_mut("/extent/side/termination") {
+            *termination = json!({"kind":"to_shape", "target":{"kind":"historical", "value":{
+                "state":state.get("id"), "faces":faces, "native":"through-next input faces"
+            }}});
+        }
+    }
+    let next_definition = reduced_definition.clone();
+    let definition = &next_definition;
     if let Some(target) = definition
         .pointer("/extent/side/termination/target")
         .filter(|_| {
@@ -130,8 +167,12 @@ pub(crate) fn map(
                     "a to-shape sweep from this profile or start is not supported yet".to_owned(),
                 );
             }
-            let samples = super::profile::sweep_samples(reference, ctx)
-                .ok_or("a to-shape sweep needs resolved profile boundary samples")?;
+            let samples = if through_next {
+                super::profile::sweep_enclosure(reference, ctx).ok_or("through-next extrude is not supported yet without a finite enclosure of its stored primitive sketch curves")?
+            } else {
+                super::profile::sweep_samples(reference, ctx)
+                    .ok_or("a to-shape sweep needs resolved profile boundary samples")?
+            };
             let offset = start_offset(definition.get("start"))?.unwrap_or(0.0);
             let origins = samples
                 .into_iter()
@@ -153,6 +194,7 @@ pub(crate) fn map(
                 ctx,
                 &origins,
                 travel,
+                through_next,
             )?;
             if let Some(fields) = reduced_definition
                 .pointer_mut("/extent/side/termination")
