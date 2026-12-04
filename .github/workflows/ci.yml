@@ -243,8 +243,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true'
     # Stays on GitHub-hosted runners: it needs the wasm32-wasip2 target, which the shared runners do not carry,
-    # and a job must not install targets on a shared box.
-    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
+    # and a job must not install targets on a shared box. rust-cache's cleanup of a runner's cargo bin
+    # directory also removed the rustup the shared runners use.
+    runs-on: ubuntu-latest
     # A cold wasm32 build of the plugin takes longer than 5 minutes; the tight limit cancelled it
     # on release-candidate runs.
     timeout-minutes: 20

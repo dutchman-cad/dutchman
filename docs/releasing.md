@@ -286,13 +286,14 @@ still mounts, retains all three items and passes `hdiutil verify`.
 
 Every binary that is published (release archives, the AppImage, the Windows installer, the
 plugin zip, the container image) is built on GitHub's hosted runners, which start clean for
-each job. The self-hosted `flyer` runners run CI checks only (`ci.yml`: clippy, wasm,
+each job. The self-hosted `flyer` runners run CI checks only (`ci.yml`: clippy,
 docs, the Linux tests and the SolidCraft round-trip; `placements.yml`: the two small placement
 checks), never anything that ships. A job uses them only when the run is a merge queue group, a
 push to `main`, or a pull request from this repository (not a fork) whose author is not a bot
 (Dependabot stays on GitHub, because it runs new dependencies' build scripts); everything else,
 and every run while the repository variable `FLYER` is `off`, uses GitHub's runners. ARM, Windows,
-Docker, root-needing jobs and `msrv` (which installs an older toolchain) stay on GitHub.
+Docker, root-needing jobs, `msrv` and `wasm` (which install an older toolchain or extra targets)
+stay on GitHub.
 
 Our self-hosted runners supplement GitHub's; they never make a run wait. At the start of each run,
 `scripts/pick-runners.sh` reads the repository's queued and running jobs: a macOS job (tests, the
