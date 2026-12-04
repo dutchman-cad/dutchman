@@ -1449,6 +1449,10 @@ sheet boolean operations are not supported yet; the history reason names the
 limit and the original geometry is retained. Older targets retain the original
 geometry with a reason asking for SolidCraft 0.52 or newer.
 
+Saved cylindrical hole supports can map when the immediately preceding mapped solid
+is a matching whole cylinder primitive. Directed placements must enter that cylinder
+within its height; an unproven saved curved face still keeps the original geometry.
+
 Fillets and equal-distance chamfers can match a straight source edge split across
 rebuilt faces when the pieces cover that edge exactly once on one body. Gaps,
 overlaps, edges merged beyond the source endpoints, and ambiguous picks still
