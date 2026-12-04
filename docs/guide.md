@@ -1450,6 +1450,15 @@ sheet boolean operations are not supported yet; the history reason names the
 limit and the original geometry is retained. Older targets retain the original
 geometry with a reason asking for SolidCraft 0.52 or newer.
 
+On SolidCraft 0.52 and newer, a through-all cut can also follow a single earlier
+new-body extrude without a decoded body name, with intervening sketches, extrude joins or cuts, fillets, and chamfers.
+Multiple unnamed producers and other body operations retain the named
+`history/through-all-body-unresolved` loss. A face-profile extrude starting from
+the same historical input face with zero offset uses its proven profile plane;
+the existing boundary and outward-normal replay checks still apply. Object ends from the profile plane also map with a replay check that the target
+is on the selected outward side. Other face-profile object starts retain `history/face-extrude-object`. Older
+targets retain both previous refusals and the original geometry.
+
 In the desktop app, **Replace existing files (you choose per file before it starts)**
 sets the default choice for existing outputs. Pressing Start lists every existing planned
 output, its Dutchman provenance, and a Replace / Keep both choice. Untouched outputs made

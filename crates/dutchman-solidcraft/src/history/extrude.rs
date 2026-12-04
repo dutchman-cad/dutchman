@@ -26,6 +26,16 @@ pub(crate) fn map(
     if surface && ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
         return Err("sheet extrudes require SolidCraft 0.52 or newer; choose a newer target to keep this feature editable".to_owned());
     }
+    // Starting on the very face used as the profile is exactly the profile plane.
+    // Keep the boundary/outward-normal replay proof; no independent object pick is needed.
+    let mut normalized = definition.clone();
+    if ctx.target_version >= crate::SolidCraftVersion::V0_52_0 && coincident_face_start(definition)
+    {
+        if let Some(fields) = normalized.as_object_mut() {
+            fields.insert("start".to_owned(), json!({"kind":"profile_plane"}));
+        }
+    }
+    let definition = &normalized;
     let thin = super::thin::map(feature, definition, ctx)?;
     let reference = definition.get("profile").map(super::profile::planar);
     let face_profile = reference
@@ -176,7 +186,12 @@ pub(crate) fn map(
         sketch.normal,
     )?;
     if face_profile
-        && (extent.contains_key("to")
+        && ((extent.contains_key("to") && ctx.target_version < crate::SolidCraftVersion::V0_52_0)
+            || (extent.contains_key("to")
+                && !matches!(
+                    definition.pointer("/start/kind").and_then(Value::as_str),
+                    None | Some("profile_plane")
+                ))
             || extent.contains_key("from")
             || definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face"))
     {
@@ -277,7 +292,7 @@ pub(crate) fn map(
             extent.insert("start_offset".to_owned(), json!(mm(offset)));
         }
     }
-    if let Some(target) = extent.get("to") {
+    if let Some(target) = extent.get("to").filter(|_| !face_profile) {
         // SolidCraft's To Object chooses a side from the point, whereas CADIR's
         // side is explicit. Do not silently reverse travel to reach the target.
         let height = |pick: &Value| -> Option<f64> {
@@ -329,6 +344,9 @@ pub(crate) fn map(
         && ctx.named_bodies.is_empty()
         && (ctx.target_version < crate::SolidCraftVersion::V0_50_0
             || ctx.generated_bodies.is_empty())
+        && !(ctx.target_version >= crate::SolidCraftVersion::V0_52_0
+            && ctx.arena("feature_result_topologies").is_empty()
+            && sole_unnamed_seed(preceding))
     {
         return Err("its through-all cut has no earlier named body; resolve its body-producing feature first".to_owned());
     }
@@ -425,6 +443,90 @@ pub(crate) fn map(
         fields.insert("body_names".to_owned(), json!(names));
     }
     Ok(out)
+}
+
+/// With one body producer and only body-preserving operations, Through All cuts that
+/// body's geometry regardless of whether the source supplied a persistent body name.
+fn sole_unnamed_seed(preceding: &[Value]) -> bool {
+    let mut seeded = false;
+    for feature in preceding {
+        match feature.get("type").and_then(Value::as_str) {
+            Some("sketch") => {}
+            Some("extrude") => match feature.get("operation").and_then(Value::as_str) {
+                Some("new_body") if !seeded => seeded = true,
+                Some("cut" | "join") if seeded => {}
+                _ => return false,
+            },
+            Some("fillet" | "chamfer") if seeded => {}
+            _ => return false,
+        }
+    }
+    seeded
+}
+
+/// Object ends must stay on the selected side after replay establishes the outward normal.
+pub(super) fn check_face_object(
+    feature: &Value,
+    origin: [f64; 3],
+    normal: [f64; 3],
+) -> Result<(), String> {
+    let Some(target) = feature.pointer("/extent/to") else {
+        return Ok(());
+    };
+    let coordinates = target
+        .as_array()
+        .ok_or("its terminating object point is malformed")?;
+    let [x, y, z] = coordinates.as_slice() else {
+        return Err("its terminating object point is malformed".to_owned());
+    };
+    let point = [x, y, z].map(Value::as_f64);
+    let [Some(x), Some(y), Some(z)] = point else {
+        return Err("its terminating object point is malformed".to_owned());
+    };
+    let height: f64 = [x, y, z]
+        .iter()
+        .zip(origin)
+        .zip(normal)
+        .map(|((coordinate, origin), normal)| (coordinate - origin) * normal)
+        .sum();
+    let sign = if feature.pointer("/extent/direction").and_then(Value::as_str) == Some("negative") {
+        -1.0
+    } else {
+        1.0
+    };
+    if height * sign <= 0.0 {
+        return Err("its terminating object is not along the selected extrude side".to_owned());
+    }
+    Ok(())
+}
+
+fn coincident_face_start(definition: &Value) -> bool {
+    if definition.pointer("/start/kind").and_then(Value::as_str) != Some("from_face")
+        || definition
+            .pointer("/start/offset")
+            .is_some_and(|offset| number(Some(offset)) != Some(0.0))
+    {
+        return false;
+    }
+    let profile = definition.get("profile").map(super::profile::planar);
+    let Some(profile) = profile
+        .filter(|profile| profile.get("kind").and_then(Value::as_str) == Some("historical_faces"))
+    else {
+        return false;
+    };
+    let Some(start) = definition
+        .pointer("/start/face")
+        .filter(|face| face.get("kind").and_then(Value::as_str) == Some("historical"))
+    else {
+        return false;
+    };
+    let same = |key: &str| {
+        profile
+            .get("value")
+            .and_then(|value| value.get(key))
+            .is_some_and(|value| Some(value) == start.get("value").and_then(|value| value.get(key)))
+    };
+    same("state") && same("faces")
 }
 
 /// Where a one-sided blind sweep of `definition` ends, for the cap proof. `None` for every
@@ -975,6 +1077,41 @@ mod tests {
 
     fn blind(length: f64) -> Value {
         json!({"termination": {"kind": "blind", "length": length}})
+    }
+
+    #[test]
+    fn unnamed_seed_requires_one_unmodified_body_producer() {
+        let seed = json!({"type":"extrude", "operation":"new_body"});
+        let sketch = json!({"type":"sketch"});
+        assert!(sole_unnamed_seed(&[sketch.clone(), seed.clone(), sketch]));
+        assert!(!sole_unnamed_seed(&[]));
+        assert!(!sole_unnamed_seed(&[seed.clone(), seed.clone()]));
+        assert!(!sole_unnamed_seed(&[seed, json!({"type":"remove"})]));
+    }
+
+    #[test]
+    fn object_end_checks_the_replayed_face_side() {
+        let feature = json!({"extent":{"to":[0.0,0.0,20.0], "direction":"positive"}});
+        assert!(check_face_object(&feature, [0.0, 0.0, 10.0], [0.0, 0.0, 1.0]).is_ok());
+        assert!(check_face_object(&feature, [0.0, 0.0, 10.0], [0.0, 0.0, -1.0]).is_err());
+    }
+
+    #[test]
+    fn unnamed_seed_survives_boolean_and_edge_operations() {
+        let seed = json!({"type":"extrude", "operation":"new_body"});
+        let cut = json!({"type":"extrude", "operation":"cut"});
+        let join = json!({"type":"extrude", "operation":"join"});
+        assert!(sole_unnamed_seed(&[
+            seed.clone(),
+            cut.clone(),
+            join,
+            json!({"type":"fillet"})
+        ]));
+        assert!(!sole_unnamed_seed(&[cut, seed.clone()]));
+        assert!(!sole_unnamed_seed(&[
+            seed.clone(),
+            json!({"type":"import"})
+        ]));
     }
 
     #[test]

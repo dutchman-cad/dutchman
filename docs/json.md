@@ -2410,6 +2410,16 @@ messages retain the mapper's reason and explain the missing construction evidenc
 The imported final geometry and existing history stop are unchanged. These are
 additional loss records; no fields or schema versions change.
 
+On SolidCraft 0.52 and newer, a through-all cut can also follow a single earlier
+new-body extrude without a decoded body name, with intervening sketches, extrude
+joins or cuts, fillets, and chamfers. Multiple unnamed producers and other body
+operations retain the named
+`history/through-all-body-unresolved` loss. A face-profile extrude starting from
+the same historical input face with zero offset uses its proven profile plane;
+the existing boundary and outward-normal replay checks still apply. Other
+face-profile object starts and ends retain `history/face-extrude-object`. Older
+targets retain both previous refusals and the original geometry.
+
 Placed-parts package `models` entries accept an optional `format` string, defaulting
 to `step`; supported embedded alternatives are `sldprt` and `sat`. Modules advertise
 these via `read_options.accept_model.values` and supply them only when requested
