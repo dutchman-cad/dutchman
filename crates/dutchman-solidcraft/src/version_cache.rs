@@ -1,6 +1,6 @@
 //! Best-effort CLI version caching. No design data is stored here.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -11,8 +11,11 @@ use super::parse_version;
 
 type Answer = Result<Option<String>, String>;
 static VERSIONS: OnceLock<Mutex<HashMap<PathBuf, Answer>>> = OnceLock::new();
-/// CLIs whose latest live probe ran out of time, even after its retry.
-static TIMED_OUT: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+/// CLIs whose latest live probe ran out of time, even after its retry, and when.
+static TIMED_OUT: OnceLock<Mutex<HashMap<PathBuf, std::time::Instant>>> = OnceLock::new();
+/// How long a timed-out CLI is not asked again: a batch pays for one slow probe, not one per
+/// file, and a later conversion (or the next run) asks again once the CLI may have warmed up.
+const TIMEOUT_MEMORY: std::time::Duration = std::time::Duration::from_secs(600);
 
 #[cfg(test)]
 thread_local! {
@@ -47,7 +50,17 @@ pub(super) fn timed_out(cli: &Path) -> bool {
     TIMED_OUT.get().is_some_and(|set| {
         set.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(&cli)
+            .contains_key(&cli)
+    })
+}
+
+/// Whether this CLI timed out recently enough that probing it again would only wait again.
+fn recently_timed_out(cli: &Path) -> bool {
+    TIMED_OUT.get().is_some_and(|set| {
+        set.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(cli)
+            .is_some_and(|when| when.elapsed() < TIMEOUT_MEMORY)
     })
 }
 
@@ -73,7 +86,7 @@ fn version_at_with_waits(
         versions.insert(cli, answer.clone());
         return answer;
     }
-    if !live {
+    if !live || recently_timed_out(&cli) {
         return Ok(None);
     }
     let started = std::time::Instant::now();
@@ -93,7 +106,7 @@ fn version_at_with_waits(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if timed_out {
-            slow.insert(cli.clone());
+            slow.insert(cli.clone(), std::time::Instant::now());
         } else {
             slow.remove(&cli);
         }
@@ -320,6 +333,29 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
+        assert_eq!(
+            version_at_with_waits(
+                &cli,
+                true,
+                Some(cache.clone()),
+                std::time::Duration::from_millis(30),
+                std::time::Duration::from_millis(80)
+            ),
+            Ok(None)
+        );
+        // Asked again within the window: no second wait, and still nothing remembered on disk.
+        assert_eq!(
+            std::fs::read_to_string(cli.with_extension("count")).unwrap(),
+            "run\nrun\n"
+        );
+        assert!(timed_out(&cli));
+        // Once the window has passed, the CLI is asked again.
+        TIMED_OUT
+            .get()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .insert(resolve(&cli), std::time::Instant::now() - TIMEOUT_MEMORY);
         assert_eq!(
             version_at_with_waits(
                 &cli,
