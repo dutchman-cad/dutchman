@@ -18543,11 +18543,10 @@ fn stored_face_extrude_geometry(offset: f64) -> Value {
             _ => {}
         }
     }
-    let mut geometry = dutchman_core::ir_wire::to_value(
-        &cube_with_history(10.0, first_profile(), None).ir,
-    )
-    .unwrap()["geometry"]
-        .clone();
+    let mut geometry =
+        dutchman_core::ir_wire::to_value(&cube_with_history(10.0, first_profile(), None).ir)
+            .unwrap()["geometry"]
+            .clone();
     positions(&mut geometry, offset);
     geometry
 }
@@ -18574,12 +18573,15 @@ fn imported_face_extrude_with_state(status: Option<&str>, offset: f64) -> Model 
     wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
     wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#2");
     wire["model"]["features"][2]["outputs"] = json!([body.clone()]);
-    wire["model"]["features"].as_array_mut().unwrap().push(json!({
-        "id": "f3d:model:feature#4", "ordinal": 3, "name": "Later move",
-        "suppressed": false, "dependencies": ["f3d:model:feature#3"],
-        "definition": {"kind": "operation", "value": body_move([0.0, 0.0, 1.0], None)},
-        "outputs": [body], "source_properties": {}, "source_content": []
-    }));
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "f3d:model:feature#4", "ordinal": 3, "name": "Later move",
+            "suppressed": false, "dependencies": ["f3d:model:feature#3"],
+            "definition": {"kind": "operation", "value": body_move([0.0, 0.0, 1.0], None)},
+            "outputs": [body], "source_properties": {}, "source_content": []
+        }));
     wire["geometry"] = stored_face_extrude_geometry(1.0);
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     if let Some(status) = status {
@@ -18587,7 +18589,7 @@ fn imported_face_extrude_with_state(status: Option<&str>, offset: f64) -> Model 
         state["geometry"] = stored_face_extrude_geometry(offset);
         let state = dutchman_core::ir_wire::from_str(&state.to_string()).unwrap();
         model.ir.design.evaluations = vec![Evaluation {
-            id: serde_json::from_value(json!("synthetic:evaluation#extrude")).unwrap(),
+            id: serde_json::from_value(json!("f3d:model:evaluation#1")).unwrap(),
             scope: model.ir.model.product_definitions[0].id.clone(),
             configuration: None,
             of: Evaluated::State(Position::After(Member::Feature(
@@ -18615,11 +18617,26 @@ fn imported_face_extrude_accepts_a_matching_current_after_state_and_continues() 
         &replaying(&cli).verification(Verification::With(cli.clone())),
     );
     for name in ["Face extrude", "Later move"] {
-        let outcome = report.outcome().unwrap().features.iter()
-            .find(|feature| feature.name.as_deref() == Some(name)).unwrap();
-        assert_eq!(outcome.status, dutchman_core::FeatureStatus::Mapped, "{report:?}");
-        assert!(document["features"].as_array().unwrap().iter()
-            .any(|feature| feature["name"] == name), "{document}");
+        let outcome = report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .find(|feature| feature.name.as_deref() == Some(name))
+            .unwrap();
+        assert_eq!(
+            outcome.status,
+            dutchman_core::FeatureStatus::Mapped,
+            "{report:?}"
+        );
+        assert!(
+            document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|feature| feature["name"] == name),
+            "{document}"
+        );
     }
     assert_eq!(report.outcome().unwrap().mode, Mode::History, "{report:?}");
 }
@@ -18631,28 +18648,64 @@ fn imported_face_extrude_refuses_a_different_current_after_state() {
         &imported_face_extrude_with_state(Some("current"), 2.0),
         &replaying(&cli).verification(Verification::With(cli.clone())),
     );
-    let outcome = report.outcome().unwrap().features.iter()
-        .find(|feature| feature.name.as_deref() == Some("Face extrude")).unwrap();
-    assert_eq!(outcome.status, dutchman_core::FeatureStatus::Blocked, "{report:?}");
+    let outcome = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some("Face extrude"))
+        .unwrap();
+    assert_eq!(
+        outcome.status,
+        dutchman_core::FeatureStatus::Blocked,
+        "{report:?}"
+    );
     let reason = outcome.reason.as_deref().unwrap();
     assert!(reason.starts_with("a face extrude on an imported base is not supported yet without a matching source result check: "), "{reason}");
-    assert!(reason.contains("volume") || reason.contains("area") || reason.contains("surfaces differ") || reason.contains("mm"), "{reason}");
-    assert!(!document["features"].as_array().unwrap().iter()
+    assert!(
+        reason.contains("volume")
+            || reason.contains("area")
+            || reason.contains("surfaces differ")
+            || reason.contains("mm"),
+        "{reason}"
+    );
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
         .any(|feature| feature["name"] == "Face extrude"));
 }
 
 #[cfg(unix)]
 #[test]
 fn imported_face_extrude_without_a_current_after_state_keeps_the_refusal() {
-    let cli = fake_cli(&[("unit cube", prism_edges(&SQUARE, 0.0, 10.0))], 0);
+    // Face replay requests faces as well as edges before the result guard runs.
+    let faces = vec![json!({"name": "bottom", "area": 100.0,
+        "plane_normal": [0.0, 0.0, -1.0], "point": [5.0, 5.0, 0.0]})];
+    let mut edges = prism_edges(&SQUARE, 0.0, 10.0);
+    for edge in &mut edges {
+        if edge["start"][2] == json!(0.0) && edge["end"][2] == json!(0.0) {
+            edge["name"] = json!("bottom");
+        }
+    }
+    let cli = fake_cli_with_faces(&[("unit cube", edges)], &[faces], 0);
     for status in [None, Some("stale"), Some("failed")] {
         let (_, report) = convert(
             &imported_face_extrude_with_state(status, 0.0),
             &replaying(&cli.path),
         );
-        let outcome = report.outcome().unwrap().features.iter()
-            .find(|feature| feature.name.as_deref() == Some("Face extrude")).unwrap();
-        assert_eq!(outcome.status, dutchman_core::FeatureStatus::Blocked, "{status:?}: {report:?}");
+        let outcome = report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .find(|feature| feature.name.as_deref() == Some("Face extrude"))
+            .unwrap();
+        assert_eq!(
+            outcome.status,
+            dutchman_core::FeatureStatus::Blocked,
+            "{status:?}: {report:?}"
+        );
         assert_eq!(outcome.reason.as_deref(), Some("a face extrude on an imported base is not supported yet without a matching source result check"), "{status:?}: {report:?}");
     }
 }

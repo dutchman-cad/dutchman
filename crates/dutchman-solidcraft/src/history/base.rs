@@ -967,10 +967,12 @@ mod tests {
         let mut source = crate::testing::cube();
         source.ir = cadmpeg_ir::examples::unit_cube().unwrap();
         let body = source.ir.geometry.bodies[0].id.as_str().to_owned();
-        let feature = base(1);
+        let mut feature = base(1);
+        feature["id"] = json!("f3d:model:feature#1");
+        feature["outputs"] = json!([body]);
         let id = serde_json::from_value(feature["id"].clone()).unwrap();
         let evaluation = Evaluation {
-            id: serde_json::from_value(json!("evaluation#1")).unwrap(),
+            id: serde_json::from_value(json!("f3d:model:evaluation#1")).unwrap(),
             scope: source.ir.model.product_definitions[0].id.clone(),
             configuration: None,
             of: Evaluated::State(Position::After(Member::Feature(id))),
