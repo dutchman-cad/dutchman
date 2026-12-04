@@ -705,6 +705,11 @@ An extrusion parallel to its terminal cylinder axis has no unique intersection d
 retains the original geometry with `history/terminal-cylinder-axis`.
 Older targets preserve the original geometry with a named version reason.
 
+A planar face profile is matched to a rebuilt face by its outline, not by how its
+edges are split: consecutive collinear straight pieces are joined on both sides
+before comparing, so a source edge split where another feature once touched it
+matches the same edge rebuilt whole. A real turn, a gap or an overlap still fails.
+
 For a final new-body blind extrude starting from a circular planar face, a decoded
 start reference can disagree with the source checkpoint. Dutchman then measures
 at most eight parallel faces of the same earlier body. A replacement is accepted
