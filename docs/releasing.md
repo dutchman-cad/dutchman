@@ -100,14 +100,18 @@ Release notes get a "Breaking changes" section whenever there is a breaking chan
    `vX.Y.Z-rc.2` on the new `main` commit; a newer candidate cancels a candidate build still
    running. Candidates install over each other (the MSI allows same-version upgrades).
 5. Cut the release: tag the candidate commit that passed with `vX.Y.Z` (no `-rc`) and push the
-   tag: `git tag vX.Y.Z <commit> && git push origin vX.Y.Z`. The `Release` workflow
-   (`release.yml`) does not build. It finds the successful candidate run for exactly that
-   commit, downloads its release files, checks every SHA-256, the exact file set and that
-   `dutchman --version` from the Linux archive reports `X.Y.Z`, adds the version-less copies,
+   tag: `git tag vX.Y.Z <commit> && git push origin vX.Y.Z`. Pushing it starts two runs: the
+   tag's own full build (`release-build.yml`, about 1.5 hours), whose programs carry no
+   candidate label and so report `X.Y.Z`, and the `Release` workflow (`release.yml`). The
+   release ships that build, not the candidate's: a candidate's programs call themselves
+   `X.Y.Z-rc.N`, which sorts below `X.Y.Z`, so a release made from them would offer itself as
+   an update forever. `release.yml` waits up to four hours for the tag's build, downloads its
+   release files, checks every SHA-256, the exact file set and that `dutchman --version` from
+   the Linux archive prints exactly `dutchman X.Y.Z`, adds the version-less copies,
    and creates the draft GitHub release from `release-notes/X.Y.Z.md` with the files attached.
-   That takes about five minutes. It fails if a release for that tag already exists, if the tag
-   does not match the `Cargo.toml` version, or if no successful candidate run exists for the
-   commit (it says so; tag a candidate on that commit and wait for it). A maintainer verifies
+   It fails if a release for that tag already exists, if the tag
+   does not match the `Cargo.toml` version, or if the tag's own build did not succeed (re-run
+   its failed jobs, then `gh workflow run release.yml -f tag=vX.Y.Z`). A maintainer verifies
    the body and downloads, then publishes the release. Before publishing, check that the draft
    shows tag `vX.Y.Z`, not `untagged-…`.
    Publishing the release (not the tag or the draft) runs `Release image`
@@ -461,7 +465,7 @@ the shared archive, AppImage, MSI and disk image packagers fetch and verify the 
 including it beside Dutchman's programs. The app includes it in both MacOS and Helpers before
 ad hoc deep signing. Notices go in THIRD-PARTY/dutchman-electronics (in the app's Resources
 or the AppImage's license folder). The container images inherit the module and notices from
-the Linux archives. Final release promotion reuses the candidate archives unchanged.
+the Linux archives. A final release ships its own tag's build of the same commit, made the same way.
 `packaging/arch/update.sh` reads the same lock when updating PKGBUILD and .SRCINFO; run it
 after filling the lock and before publishing the Arch package.
 

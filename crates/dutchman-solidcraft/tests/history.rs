@@ -15264,15 +15264,32 @@ fn solidcraft_blends_same_size_groups_that_run_on_smoothly_as_one() {
     let fillets: Vec<_> = features.iter().filter(|f| f["type"] == "fillet").collect();
     assert_eq!(fillets.len(), 2, "{report:?}");
     let h = std::f64::consts::FRAC_1_SQRT_2;
-    assert_eq!(
-        fillets[1]["edges"],
-        json!([
-            [6.0, 0.0, 10.0],
-            [2.0 - 2.0 * h, 2.0 - 2.0 * h, 10.0],
-            [0.0, 6.0, 10.0]
-        ]),
-        "{report:?}"
-    );
+    // The arc pick is computed, so its last bits may differ from this closed form.
+    let picks: Vec<Vec<f64>> = fillets[1]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|point| {
+            point
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_f64().unwrap())
+                .collect()
+        })
+        .collect();
+    let expected_picks = [
+        [6.0, 0.0, 10.0],
+        [2.0 - 2.0 * h, 2.0 - 2.0 * h, 10.0],
+        [0.0, 6.0, 10.0],
+    ];
+    assert_eq!(picks.len(), expected_picks.len(), "{report:?}");
+    for (got, want) in picks.iter().zip(expected_picks) {
+        assert_eq!(got.len(), 3, "{report:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 1e-9, "{picks:?} {report:?}");
+        }
+    }
     assert_eq!(fillets[1]["radius"], "1 mm");
     let (bytes, _) = written_with(&model, &replaying(&cli));
     let dir = tempfile::tempdir().unwrap();

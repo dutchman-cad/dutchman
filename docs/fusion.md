@@ -973,10 +973,11 @@ reason keeps the original refusal first, says the source states no sketch for th
 the later feature that changes the body.
 
 Fusion thread construction records carry a designation, nominal-size text, profile/type,
-physical pitch, and, in extended records, class and hand controls. The pinned codec projects
-the designation, numeric nominal size, profile as `standard`, and pitch into CADIR; it does
-not expose nominal-size text precision, class, hand, an internal/external control, or the
-exact groove profile on the neutral cosmetic-thread operation.
+physical pitch, and, in extended records, class and hand controls. The cosmetic mapper reads
+the designation, numeric `diameter`, string `standard`, pitch and extent from CADIR. It does
+not consume structured ThreadSpec standard/class, hand or major/minor/pitch diameters;
+modeled operations stop before that mapping. Their presence alone does not prove an exact
+target groove profile.
 Dutchman uses only that neutral operation. The table designation supplies the nominal size;
 secondary numeric values are compared at their serialized decimal precision. Unsupported
 class or hand suffixes in a designation are still reported. See [cosmetic threads](history.md)
@@ -989,8 +990,8 @@ ambiguous and are refused; native identifiers and final geometry do not establis
 a historical match. A Combine, Mirror, Move or pattern that selects that body by its final
 identity also finds the one body, not two bodies sharing a name.
 
-Modeled thread history remains blocked even on SolidCraft 0.45: the available nominal
-thread data cannot prove an exact helical reconstruction. The final modeled geometry is
+Modeled thread history remains blocked even on SolidCraft 0.45: SolidCraft's nominal
+profile without tolerance allowances cannot prove an exact helical reconstruction. The final modeled geometry is
 retained, with the source designation in a Degraded `history/modeled-thread-retained`
 loss. See [modeled threads](history.md) for the profile and face-selection limits.
 

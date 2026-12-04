@@ -205,8 +205,8 @@ A matching UNC/UNF designation is written as a Unified Thread for SolidCraft 0.5
 and earlier targets report that missing support. These use the existing loss fields; no report schema or field changes.
 When reached in the timeline, a `cosmetic_thread` feature with `modeled: true` adds a
 Degraded loss with code `history/modeled-thread-retained`.
-Its `detail` includes the source designation when available and explains that hand,
-tolerance class and the exact groove profile are not resolved. The feature remains
+Its `detail` includes the source designation when available and explains that an exact groove profile
+with tolerance allowances cannot be reproduced by the target modeled thread. The feature remains
 `blocked`; it is not counted as rebuilt or replaced with a cosmetic thread. The imported
 final geometry retains the helical shape. Existing loss fields and schema remain unchanged.
 
@@ -2108,6 +2108,13 @@ supply a unique history body produced by the feature, or its final output body w
 no later active modification. Joins, cuts and intersections remain blockers.
 
 ### History output links (additive to version 1)
+
+History feature rows optionally include `source_id`, the source feature's string id
+(`feature.id`). It is omitted when the source id is unavailable.
+When a face-profile pick cannot be found among the faces rebuilt before the feature,
+`selected_face_ids` lists the selected source face id strings for that pick. These ids
+refer to the source input topology, not the saved design's faces. The field is omitted
+when empty. Both fields are additive within the existing schema version.
 
 `history.features[].output_ids` and `output_match` are additive fields within
 `dutchman.convert/1` and `dutchman.inspect/1`. Existing fields keep their names,
