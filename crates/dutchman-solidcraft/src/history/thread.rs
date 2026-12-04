@@ -163,8 +163,7 @@ pub(super) fn map(
             fields.insert("body".to_owned(), json!(body));
         }
         ctx.extra.push(resize);
-    } else if class_radius
-        && resized_by_thread(ctx, on_axis, axis, radius, nominal, true).is_some()
+    } else if class_radius && resized_by_thread(ctx, on_axis, axis, radius, nominal, true).is_some()
     {
         report.push_coded(Severity::Degraded, describe(feature),
             "history/thread-face-resize-unproven",
@@ -212,7 +211,8 @@ pub(super) fn map(
 
 // The outward normal of an internal cylindrical face points toward its axis.
 fn thread_face_reversed(definition: &Value, ctx: &Context) -> bool {
-    definition.pointer("/face/value")
+    definition
+        .pointer("/face/value")
         .and_then(Value::as_array)
         .and_then(|ids| ids.first())
         .and_then(Value::as_str)
@@ -571,13 +571,9 @@ fn resized_by_thread(
             circles.into_iter().find_map(|entity| {
                 if extended {
                     let center = entity.pointer("/geometry/center")?;
-                    let at = mapped.world([
-                        number(center.get("u"))?,
-                        number(center.get("v"))?,
-                    ]);
+                    let at = mapped.world([number(center.get("u"))?, number(center.get("v"))?]);
                     let delta = [0, 1, 2].map(|i| {
-                        at.get(i).copied().unwrap_or(0.0)
-                            - on_axis.get(i).copied().unwrap_or(0.0)
+                        at.get(i).copied().unwrap_or(0.0) - on_axis.get(i).copied().unwrap_or(0.0)
                     });
                     let along = dot(delta, axis);
                     if dot(delta, delta) - along * along > 1e-12 {
@@ -968,7 +964,8 @@ mod tests {
             (true, 3.22275, 3.2, "-0.02275 mm"),
         ] {
             let mut d = definition();
-            d["standard"] = json!({"standard": "ISO Metric profile", "size": "M8x1.25", "class": "6g"});
+            d["standard"] =
+                json!({"standard": "ISO Metric profile", "size": "M8x1.25", "class": "6g"});
             d["diameter"] = json!(7.866);
             d["pitch"] = json!(1.25);
             d["major_diameter"] = json!(7.866);
@@ -988,9 +985,7 @@ mod tests {
                 assert_eq!(!ctx.extra.is_empty(), expected, "{target} {internal}");
                 if expected {
                     assert_eq!(ctx.extra[0]["distance"], distance);
-                    assert!(
-                        (ctx.extra[0]["faces"][0][0].as_f64().unwrap() - sketch).abs() < 1e-9
-                    );
+                    assert!((ctx.extra[0]["faces"][0][0].as_f64().unwrap() - sketch).abs() < 1e-9);
                     assert!(ctx.topological_replay_required);
                     assert_eq!(out["face"][0], face_radius);
                 }
