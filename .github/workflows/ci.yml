@@ -153,7 +153,7 @@ jobs:
   fmt:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
@@ -244,7 +244,7 @@ jobs:
     if: needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true'
     # Stays on GitHub-hosted runners: it needs the wasm32-wasip2 target, which the shared runners do not carry,
     # and a job must not install targets on a shared box.
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     # A cold wasm32 build of the plugin takes longer than 5 minutes; the tight limit cancelled it
     # on release-candidate runs.
     timeout-minutes: 20
@@ -686,7 +686,7 @@ jobs:
     if: (needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true') || needs.changes.outputs.lockfile == 'true'
     # Stays on GitHub-hosted runners: it needs the pinned older toolchain (1.88), and a job must not
     # install a toolchain on a shared box.
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
@@ -776,7 +776,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SOLIDCRAFT_CACHE: solidcraft-cache
         run: |
-          # "newest" follows NEWEST_SOLIDCRAFT (0.53); retain the separate 0.18.2 floor job.
+          # "newest" follows NEWEST_SOLIDCRAFT (0.54); retain the separate 0.18.2 floor job.
           if [ "$SOLIDCRAFT_VERSION" = newest ]; then
             SOLIDCRAFT_VERSION=$(sed -n 's/^pub const NEWEST_SOLIDCRAFT: \[u64; 2\] = \[0, \([0-9]*\)\];$/0.\1/p' crates/dutchman-solidcraft/src/verify.rs)
             [[ $SOLIDCRAFT_VERSION =~ ^0\.[0-9]+$ ]] || { echo "NEWEST_SOLIDCRAFT not found" >&2; exit 1; }

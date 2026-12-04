@@ -223,17 +223,21 @@ pub(super) fn end_pick(
                 .to_owned(),
         );
     }
-    let body = ctx
-        .named_bodies
-        .iter()
-        .find_map(|(body, _)| {
-            ctx.row("bodies", body).filter(|body| {
-                faces(ctx, body)
-                    .iter()
-                    .any(|f| f.get("id").and_then(Value::as_str) == Some(id))
-            })
+    // A shared face can occur on multiple placed bodies. A model-space point
+    // must identify the selected instance, so do not choose the first owner.
+    let mut owners = ctx.named_bodies.iter().filter_map(|(body, _)| {
+        ctx.row("bodies", body).filter(|body| {
+            faces(ctx, body)
+                .iter()
+                .any(|f| f.get("id").and_then(Value::as_str) == Some(id))
         })
+    });
+    let body = owners
+        .next()
         .ok_or("its selected face is not on an earlier named body")?;
+    if owners.next().is_some() {
+        return Err("a curved terminating face shared by multiple earlier bodies is not supported yet; select a face on one body".to_owned());
+    }
     uv::point(ctx, face, geometry)
         .and_then(|point| placed(body, point))
         .ok_or_else(|| "its curved terminating face has no resolved interior trim point".to_owned())
@@ -1214,6 +1218,31 @@ mod tests {
         });
         let face = model["faces"][0].clone();
         (model, face)
+    }
+
+    #[test]
+    fn curved_end_picks_require_one_earlier_body_owner() {
+        let (mut model, _) = cylinder_face(&[[5.0, 0.0, 0.0], [5.0, 0.0, 10.0]], 1);
+        model["faces"][0]["shell"] = json!("shared");
+        model["bodies"] = json!([{"id":"a"}, {"id":"b"}]);
+        model["regions"] = json!([
+            {"id":"ra","body":"a","shells":["shared"]},
+            {"id":"rb","body":"b","shells":["shared"]}
+        ]);
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_52_0;
+        ctx.named_bodies = vec![("a".into(), "A".into()), ("b".into(), "B".into())];
+        let selection = json!({"kind":"faces","value":["f"]});
+        let reason =
+            end_pick(&ctx, &json!({}), Some(&selection), [0.0, 0.0, 1.0], true).unwrap_err();
+        assert!(
+            reason.contains("shared by multiple earlier bodies"),
+            "{reason}"
+        );
+        ctx.named_bodies.clear();
+        let reason =
+            end_pick(&ctx, &json!({}), Some(&selection), [0.0, 0.0, 1.0], true).unwrap_err();
+        assert!(reason.contains("not on an earlier named body"), "{reason}");
     }
 
     #[test]
