@@ -986,6 +986,25 @@ ambiguous and are refused; native identifiers and final geometry do not establis
 a historical match. A Combine, Mirror, Move or pattern that selects that body by its final
 identity also finds the one body, not two bodies sharing a name.
 
+A later feature can select one copy made by a circular body pattern of one body, such as a
+Combine whose tool is the third copy. Dutchman then works out which SolidCraft copy that is.
+SolidCraft makes copy `k` by turning the seed right-handed about the axis `k` steps, so
+Dutchman turns the seed's stored box center the same way and matches each of the pattern's
+result bodies to the one copy whose stored center it lands on. It names the copies in the
+pattern's `body_names`, in copy order: `Seed (2)`, `Seed (3)` and so on. A pattern that
+nothing selects from, and a pattern of two instances, keep SolidCraft's own names.
+
+The stored centers are the centers of axis-aligned boxes. They turn with the body only when
+the body is point-symmetric, or the pattern turns in quarter turns about a coordinate axis.
+For other bodies the centers don't line up, and the pick is refused. The pick is also
+refused, and history stops there, in these cases:
+
+- Two copies share a center, for example when the axis runs through the seed.
+- More than one body could be the seed.
+- The source stores no complete center for each copy.
+- An earlier feature made bodies the history could not name, so SolidCraft may already use
+  a copy's name.
+
 Modeled thread history remains blocked even on SolidCraft 0.45: the available nominal
 thread data cannot prove an exact helical reconstruction. The final modeled geometry is
 retained, with the source designation in a Degraded `history/modeled-thread-retained`

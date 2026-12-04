@@ -801,6 +801,9 @@ struct Context<'a> {
     /// Bodies an earlier feature makes that the final model leaves out, under their names:
     /// ((CADIR producing feature id, feature-local body id), name).
     generated_bodies: Vec<((String, String), String)>,
+    /// Body patterns whose copies a later feature selects but which can't be named, by CADIR
+    /// feature id, with why.
+    unnamed_copies: BTreeMap<String, String>,
     /// Trial names that must be discarded unless the complete source body check passes.
     confirming_consumed_bodies: bool,
     default_bodies: BTreeMap<String, String>,
@@ -877,6 +880,7 @@ impl<'a> Context<'a> {
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
             generated_bodies: Vec::new(),
+            unnamed_copies: BTreeMap::new(),
             confirming_consumed_bodies: false,
             default_bodies: BTreeMap::new(),
             imported_regions: BTreeMap::new(),

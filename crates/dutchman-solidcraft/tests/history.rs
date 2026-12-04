@@ -22788,6 +22788,226 @@ fn scoped_extrudes_reject_targets_that_disagree_with_the_source() {
     );
 }
 
+/// The synthetic cube patterned as a body four times round a +Z axis through `axis`, with a
+/// later feature (`later`, an operation picking the pattern's result body `local`) when given.
+/// The result state lists the copies out of order: `a`, `b` and `c` are the copies turned
+/// 90, 180 and 270 degrees right-handed, and `body_centers` holds each one's box center,
+/// worked out here from the seed's [0, 10]^3 box.
+fn circular_body_copies(axis: [f64; 2], later: Option<(&str, Value)>) -> Model {
+    let mut model = pattern_seeds(
+        patterned(json!({"kind": "circular",
+            "axis_origin": {"x": axis[0], "y": axis[1], "z": 0.0},
+            "axis_dir": {"x": 0.0, "y": 0.0, "z": 1.0},
+            "angle": std::f64::consts::TAU, "count": 4})),
+        json!([{"kind": "bodies", "value": cube_body()}]),
+    );
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let (x, y) = (5.0 - axis[0], 5.0 - axis[1]);
+    let at = |turns: [f64; 2]| format!("{},{},5", axis[0] + turns[0], axis[1] + turns[1]);
+    wire["model"]["features"][2]["source_properties"] = json!({"body_centers": format!(
+        "seed:5,5,5;a:{};b:{};c:{}",
+        at([-y, x]),
+        at([-x, -y]),
+        at([y, -x])
+    )});
+    wire["model"]["feature_result_topologies"] = json!([{"id": "synthetic:history-result:state#0",
+        "output_of": "f3d:model:feature#3",
+        "members": [{"kind": "body", "id": "c"}, {"kind": "body", "id": "a"}, {"kind": "body", "id": "b"}]}]);
+    if let Some((local, operation)) = later {
+        let mut operation = operation;
+        let picked = json!({"kind": "generated", "value": {
+            "bodies": [{"feature": "f3d:model:feature#3", "local_id": local}], "native": "Synthetic pattern copy"}});
+        match operation["kind"].as_str() {
+            Some("combine") => operation["value"]["operands"]["tools"] = picked,
+            _ => operation["value"]["bodies"] = picked,
+        }
+        wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+            "id": "f3d:model:feature#4", "ordinal": 3, "name": "Pick", "suppressed": false,
+            "definition": {"kind": "operation", "value": operation},
+            "outputs": [], "dependencies": [], "source_properties": {}, "source_content": []}));
+    }
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    model
+}
+
+fn join_into_cube() -> Value {
+    json!({"kind": "combine", "value": {"operands": {"target": cube_body(), "tools": null},
+        "op": "join", "keep_tools": false, "destination": "target_component"}})
+}
+
+#[test]
+fn a_combine_picks_a_circular_body_pattern_copy_by_its_stored_center() {
+    let model = circular_body_copies([-20.0, 0.0], Some(("b", join_into_cube())));
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("4 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let features = document["features"].as_array().unwrap();
+    let pattern = features.iter().find(|f| f["type"] == "pattern").unwrap();
+    let combine = features.iter().find(|f| f["type"] == "combine").unwrap();
+    // Copy k is named in slot k whatever order the source lists the result bodies in;
+    // `b`, turned twice, is the second copy.
+    assert_eq!(
+        pattern["body_names"],
+        json!(["unit cube (2)", "unit cube (3)", "unit cube (4)"])
+    );
+    assert_eq!(combine["tools"], json!(["unit cube (3)"]));
+}
+
+#[test]
+fn a_body_pattern_nothing_picks_from_keeps_solidcraft_names() {
+    let model = circular_body_copies([-20.0, 0.0], None);
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(history_line(&report).starts_with("3 of 3 features rebuilt"));
+    let pattern = &document["features"][2];
+    assert_eq!(pattern["type"], "pattern");
+    assert!(pattern.get("body_names").is_none(), "{pattern}");
+}
+
+#[test]
+fn body_pattern_copies_sharing_a_center_stop_the_pick() {
+    // The axis runs through the seed's center: every copy has the same box center.
+    let model = circular_body_copies([5.0, 5.0], Some(("b", join_into_cube())));
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains(
+            "picking one copy of a body pattern is not supported yet when two copies share a center: which one it selects is unknown"
+        ),
+        "{}",
+        history_line(&report)
+    );
+    let pattern = &document["features"][2];
+    assert!(pattern.get("body_names").is_none(), "{pattern}");
+}
+
+#[test]
+fn body_pattern_copies_whose_centers_are_not_the_turned_seed_stop_the_pick() {
+    let mut model = circular_body_copies([-20.0, 0.0], Some(("b", join_into_cube())));
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    // `b` sits 5 mm from where the seed turned twice would put it.
+    wire["model"]["features"][2]["source_properties"]["body_centers"] =
+        json!("seed:5,5,5;a:-25,25,5;b:-40,-5,5;c:-15,-25,5");
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains(
+            "picking one copy of a body pattern is not supported yet when the copies' stored box centers are not the seed's turned about the axis"
+        ),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn a_two_instance_body_pattern_keeps_solidcraft_names_when_its_copy_is_picked() {
+    let mut model = circular_body_copies([-20.0, 0.0], Some(("b", join_into_cube())));
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["model"]["features"][2]["definition"]["value"]["value"]["pattern"]["count"] = json!(2);
+    wire["model"]["features"][2]["source_properties"]["body_centers"] =
+        json!("seed:5,5,5;b:-45,-5,5");
+    wire["model"]["feature_result_topologies"][0]["members"] = json!([{"kind": "body", "id": "b"}]);
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let pattern = &document["features"][2];
+    assert_eq!(pattern["type"], "pattern");
+    assert!(pattern.get("body_names").is_none(), "{pattern}");
+    assert!(
+        !history_line(&report).contains("picking one copy of a body pattern"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn a_pick_of_a_pattern_copy_after_unnamed_copies_is_refused() {
+    let mut model = circular_body_copies([-20.0, 0.0], Some(("b", join_into_cube())));
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    // An earlier pattern of the same cube that nothing picks from: SolidCraft names its
+    // copies `unit cube (2)` and so on, which the history does not track.
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    let mut earlier = features[2].clone();
+    earlier["id"] = json!("f3d:model:feature#5");
+    earlier["name"] = json!("Earlier copies");
+    earlier["source_properties"] = json!({});
+    features[2]["ordinal"] = json!(3);
+    features[3]["ordinal"] = json!(4);
+    features.insert(2, earlier);
+    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains(
+            "picking one copy of a body pattern is not supported yet after an earlier feature made bodies the history could not name"
+        ),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn solidcraft_removes_the_circular_pattern_copy_the_source_picks() {
+    // The replay writes for the CLI's own version, and Remove needs SolidCraft 0.40.
+    let Some(cli) = solidcraft().filter(|cli| {
+        dutchman_solidcraft::VersionGate::RemoveBody.supported(
+            dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone())),
+        )
+    }) else {
+        return;
+    };
+    // Removing the 90 degree copy: a copy turned the other way would leave it and remove
+    // the 270 degree one, which has the same volume.
+    let model = circular_body_copies(
+        [-20.0, 0.0],
+        Some((
+            "a",
+            json!({"kind": "delete_body", "value": {"bodies": null, "mode": "delete_selected"}}),
+        )),
+    );
+    let (design, report) = written(&model);
+    assert!(
+        history_line(&report).starts_with("4 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let mut boxes = bounds(&cli, &design);
+    boxes.sort_by(|(a, _), (b, _)| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    // The seed's [0, 10]^3 box turned about (-20, 0) by 180 and 270 degrees, and the seed.
+    let expected = [
+        ([-50.0, -10.0, 0.0], [-40.0, 0.0, 10.0]),
+        ([-20.0, -30.0, 0.0], [-10.0, -20.0, 10.0]),
+        ([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]),
+    ];
+    assert_eq!(boxes.len(), expected.len(), "{boxes:?}");
+    for ((min, max), (want_min, want_max)) in boxes.iter().zip(expected) {
+        for axis in 0..3 {
+            assert!((min[axis] - want_min[axis]).abs() < 1e-6, "{boxes:?}");
+            assert!((max[axis] - want_max[axis]).abs() < 1e-6, "{boxes:?}");
+        }
+    }
+}
+
 #[test]
 fn body_mirror_outputs_name_consumed_generated_boolean_tools() {
     let Some(cli) = solidcraft() else { return };
