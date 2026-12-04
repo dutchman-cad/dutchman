@@ -331,9 +331,10 @@ fn an_assembly_parts_unverified_history_can_be_kept_hidden_beside_its_original()
         assert!(hidden
             .iter()
             .any(|path| path.as_array().unwrap().last() == Some(&occurrence["id"])));
-        assert!(report.losses().iter().any(|note| note
-            .detail
-            .contains("unverified: verification turned off; kept hidden")));
+        assert!(report.losses().iter().any(|note| {
+            note.detail
+                .contains("unverified: verification turned off; kept hidden")
+        }));
         // The hidden history's body-building features are written suppressed, so only the two
         // visible parts evaluate to bodies (an export holds one body per part).
         if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
@@ -450,11 +451,13 @@ fn a_part_with_no_bodies_is_an_empty_component_its_joints_still_join() {
         .losses()
         .iter()
         .any(|loss| loss.detail.contains("left out")));
-    assert!(report.losses().iter().any(|loss| loss.subject == "part 2"
-        && loss.severity == dutchman_core::Severity::Degraded
-        && loss
-            .detail
-            .starts_with("placed as an empty component: it has no bodies")));
+    assert!(report.losses().iter().any(|loss| {
+        loss.subject == "part 2"
+            && loss.severity == dutchman_core::Severity::Degraded
+            && loss
+                .detail
+                .starts_with("placed as an empty component: it has no bodies")
+    }));
     let completeness = report.completeness().unwrap();
     assert_eq!(completeness.placed, 1);
     assert_eq!(completeness.placed_empty, 1);
@@ -2718,9 +2721,11 @@ fn reflection_flattens_only_the_mirrored_definitions_history() {
     assert!(features.iter().any(|f| f["component"] == *original
         && f["suppressed"] == false
         && f["name"] != "Original geometry (imported)"));
-    assert!(report.losses().iter().any(|n| n.subject == "history"
-        && n.detail
-            .contains("mirrored definition written as imported geometry only")));
+    assert!(report.losses().iter().any(|n| {
+        n.subject == "history"
+            && n.detail
+                .contains("mirrored definition written as imported geometry only")
+    }));
 }
 
 #[test]
@@ -3080,9 +3085,10 @@ fn a_part_repeated_across_layouts_is_one_definition_placed_in_each() {
         ]
     );
     assert_eq!(placed_in(&carriage), [(cube, json!("Block"))]);
-    assert!(report.losses().iter().any(|loss| loss
-        .detail
-        .starts_with("3 repeated component(s) written once")));
+    assert!(report.losses().iter().any(|loss| {
+        loss.detail
+            .starts_with("3 repeated component(s) written once")
+    }));
     if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
         assert_eq!(evaluate(&cli, &bytes).len(), 4);
     }
@@ -3395,4 +3401,214 @@ fn a_geometry_free_assembly_keeps_its_empty_occurrences() {
     assert!(document["features"].as_array().unwrap().is_empty());
     let completeness = report.completeness().unwrap();
     assert_eq!(completeness.placed_empty, 2);
+}
+
+// Synthetic writer boundary: supply already placed mesh vertices in document
+// millimetres beside an assembly of solids. Native occurrence and Move/Align
+// decoding are not exercised by these cases.
+fn fusion_placed_mesh(frames: &[[[f64; 4]; 3]]) {
+    use cadmpeg_ir::ids::ProductDefinitionId;
+    use cadmpeg_ir::math::Point3;
+    use cadmpeg_ir::products::{ProductDefinition, Storage};
+    use cadmpeg_ir::tessellation::{Tessellation, TessellationId, TessellationMesh};
+    use dutchman_core::placement::{compose, IDENTITY};
+
+    let frame = frames
+        .iter()
+        .fold(IDENTITY, |parent, child| compose(&parent, child));
+    let mut child = placed_twice().assembly.unwrap().parts.remove(0);
+    for placement in frames.iter().rev() {
+        let mut parent = placed_twice();
+        let assembly = parent.assembly.as_mut().unwrap();
+        assembly.parts = vec![child];
+        assembly.placements.truncate(1);
+        assembly.placements[0].transform = *placement;
+        child = parent;
+    }
+    let mut model = child;
+    model.source_file = Some("synthetic.f3d".into());
+    let local = [[1.0, 2.0, 3.0], [5.0, 2.0, 3.0], [1.0, 7.0, 3.0]];
+    let world: Vec<_> = local
+        .iter()
+        .map(|p| frame.map(|row| row[0] * p[0] + row[1] * p[1] + row[2] * p[2] + row[3]))
+        .collect();
+    model.ir.model.tessellations.push(
+        Tessellation::new(
+            TessellationId::mint("f3d:model:tessellation#placed").unwrap(),
+            TessellationMesh::List {
+                vertices: world
+                    .iter()
+                    .map(|p| Point3 {
+                        x: p[0],
+                        y: p[1],
+                        z: p[2],
+                    })
+                    .collect(),
+                triangles: vec![[0, 1, 2]],
+            },
+            Vec::new(),
+        )
+        .unwrap(),
+    );
+    let definition = ProductDefinitionId::mint("synthetic:model:component#mesh").unwrap();
+    model.ir.model.tessellations.last_mut().unwrap().of =
+        cadmpeg_ir::tessellation::Meshed::Definition {
+            definition: definition.clone(),
+            name: None,
+            color: None,
+            visible: Some(true),
+        };
+    // Sketch ownership is omitted from the CADIR wire. Build the typed record
+    // directly instead of deserializing design-only fields as wire fields.
+    let mut product = ProductDefinition::new(definition, Storage::Embedded);
+    product.label = Some("Mesh".to_owned());
+    model.ir.model.product_definitions.push(product);
+    let mut bytes = Vec::new();
+    SolidCraftWriter::new()
+        .stand_up(Some(true))
+        .verification(Verification::Off)
+        .write(&model, &mut bytes, &mut Report::default())
+        .unwrap();
+    let doc = document(&bytes);
+    let features: Vec<_> = doc["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["type"] == "mesh_import")
+        .collect();
+    assert_eq!(
+        features.len(),
+        1,
+        "a placed mesh must be written exactly once"
+    );
+    let component = features[0]["component"].clone();
+    let occurrence = doc["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["component"] == component)
+        .unwrap();
+    assert_eq!(occurrence["parent"], 0);
+    // A single common stand-up, with no occurrence translation applied again.
+    assert_eq!(
+        occurrence["transform"],
+        json!([
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0]
+        ])
+    );
+    // Follow the actual solid component's output occurrence chain, including
+    // stand-up, rather than assuming that the assembly writer kept its frames.
+    let solid = doc["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["type"] == "import" && f["suppressed"] == false)
+        .unwrap();
+    let mut at = solid["component"].as_u64().unwrap();
+    let mut solid_frame = IDENTITY;
+    while at != 0 {
+        let placed = doc["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["component"].as_u64() == Some(at))
+            .unwrap();
+        let columns: [[f64; 4]; 4] = serde_json::from_value(placed["transform"].clone()).unwrap();
+        let rows = std::array::from_fn(|r| std::array::from_fn(|c| columns[c][r]));
+        solid_frame = compose(&rows, &solid_frame);
+        at = placed["parent"].as_u64().unwrap();
+    }
+    for (point, mesh_point) in local.iter().zip(&world) {
+        let solid_point = solid_frame
+            .map(|row| row[0] * point[0] + row[1] * point[1] + row[2] * point[2] + row[3]);
+        assert_eq!(solid_point, [mesh_point[0], -mesh_point[2], mesh_point[1]]);
+    }
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut blob = Vec::new();
+    archive
+        .by_name(features[0]["meshes"][0]["mesh_blob"].as_str().unwrap())
+        .unwrap()
+        .read_to_end(&mut blob)
+        .unwrap();
+    // SCMESH01: three u64 header words, then the welded vertex coordinates.
+    let positions: Vec<_> = blob[24..24 + 9 * 8]
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|v| f64::from_le_bytes(*v))
+        .collect();
+    assert_eq!(positions, world.into_iter().flatten().collect::<Vec<_>>());
+}
+
+const MESH_TRANSLATION: [[f64; 4]; 3] = [
+    [1.0, 0.0, 0.0, 17.0],
+    [0.0, 1.0, 0.0, -11.0],
+    [0.0, 0.0, 1.0, 6.0],
+];
+const MESH_ROTATION: [[f64; 4]; 3] = [
+    [0.0, -1.0, 0.0, 0.0],
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+];
+
+#[test]
+fn fusion_mesh_in_translated_occurrence() {
+    fusion_placed_mesh(&[MESH_TRANSLATION]);
+}
+#[test]
+fn fusion_mesh_in_rotated_occurrence() {
+    fusion_placed_mesh(&[MESH_ROTATION]);
+}
+#[test]
+fn fusion_mesh_in_two_nested_occurrences() {
+    fusion_placed_mesh(&[MESH_ROTATION, MESH_TRANSLATION]);
+}
+#[test]
+fn fusion_mesh_keeps_decoded_move_coordinates() {
+    fusion_placed_mesh(&[MESH_TRANSLATION, MESH_ROTATION, MESH_TRANSLATION]);
+}
+
+#[test]
+fn assembly_display_meshes_do_not_duplicate_placed_solids() {
+    use cadmpeg_ir::math::Point3;
+    use cadmpeg_ir::tessellation::{Tessellation, TessellationId, TessellationMesh};
+    let mut model = placed_twice();
+    model.ir.geometry.bodies.clear();
+    model.ir.model.tessellations.push(
+        Tessellation::new(
+            TessellationId::mint("synthetic:model:tessellation#display").unwrap(),
+            TessellationMesh::List {
+                vertices: vec![
+                    Point3 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    Point3 {
+                        x: 1.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    Point3 {
+                        x: 0.0,
+                        y: 1.0,
+                        z: 0.0,
+                    },
+                ],
+                triangles: vec![[0, 1, 2]],
+            },
+            Vec::new(),
+        )
+        .unwrap(),
+    );
+    let (bytes, _) = written(&model);
+    let doc = document(&bytes);
+    assert!(!doc["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "mesh_import"));
 }
