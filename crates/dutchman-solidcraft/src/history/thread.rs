@@ -979,7 +979,8 @@ mod tests {
                 let mut d = definition();
                 d["modeled"] = json!(true);
                 d["hand"] = json!(hand);
-                d["standard"] = json!({"standard": "ISO metric", "size": "M8x1.25", "class": class});
+                d["standard"] =
+                    json!({"standard": "ISO metric", "size": "M8x1.25", "class": class});
                 d["major_diameter"] = json!(8.0);
                 d["minor_diameter"] = json!(6.5);
                 d["pitch_diameter"] = json!(7.2);
