@@ -4804,8 +4804,9 @@ mod version_tests {
         assert_eq!(target.extension(), previous.extension());
         assert!(!VersionGate::MoveBody.supported(previous));
         assert!(VersionGate::MoveBody.supported(target));
+        // Drafts start at 0.46, the oldest release in the window when they were mapped.
         assert!(!VersionGate::Draft.supported(previous));
-        assert!(VersionGate::Draft.supported(target));
+        assert!(!VersionGate::Draft.supported(target));
         assert!(!loses_history_before_split_faces(previous));
         assert!(!loses_history_before_split_faces(target));
     }
@@ -4836,10 +4837,11 @@ mod version_tests {
             VersionGate::ScopedBodies,
             VersionGate::ClosedCircleBlend,
             VersionGate::MoveBody,
-            VersionGate::Draft,
         ] {
             assert_eq!(gate.supported(target), gate.supported(previous));
         }
+        assert!(!VersionGate::Draft.supported(previous));
+        assert!(VersionGate::Draft.supported(target));
         assert_eq!(target.extension(), previous.extension());
         assert!(!loses_history_before_split_faces(target));
     }

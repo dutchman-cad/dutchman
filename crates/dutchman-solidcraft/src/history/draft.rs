@@ -109,6 +109,7 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let [body] = names.as_slice() else {
         return Err("drafting several bodies at once is not supported yet".to_owned());
     };
+    check_face_owners(feature, selection, body, ctx)?;
     // Checked last, so a draft that is not supported for another reason says so on any target.
     if !crate::VersionGate::Draft.supported(ctx.target_version) {
         return Err("drafts require SolidCraft 0.46 or newer; choose a newer target to keep this feature editable".to_owned());
@@ -164,4 +165,51 @@ fn outward_normal(feature: &Value, value: &Value, face: &str, ctx: &Context) -> 
         1.0
     };
     Some([normal[0] * sign, normal[1] * sign, normal[2] * sign])
+}
+
+/// Bind picks to the same written body as the command, rather than merely to its input state.
+fn check_face_owners(
+    feature: &Value,
+    selection: &Value,
+    target: &str,
+    ctx: &Context,
+) -> Result<(), String> {
+    let reason = "its selected faces are not on the body it drafts";
+    let value = selection.get("value").ok_or(reason)?;
+    let state = value
+        .get("state")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.row("feature_input_topologies", id))
+        .ok_or(reason)?;
+    let faces = value.get("faces").and_then(Value::as_array).ok_or(reason)?;
+    let owners = state
+        .get("face_owners")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= FACE_ROWS)
+        .ok_or(reason)?;
+    let held = state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .ok_or(reason)?;
+    for face in faces {
+        let mut matches = owners.iter().filter(|row| row.get("face") == Some(face));
+        let owner = matches
+            .next()
+            .and_then(|row| row.get("body"))
+            .ok_or(reason)?;
+        if matches.next().is_some() || !held.contains(owner) {
+            return Err(reason.to_owned());
+        }
+        let chosen = json!({"kind": "bodies", "value": [owner]});
+        let names = super::modify::body_names(feature, &chosen, ctx).ok();
+        let slot = json!({"value": {"bodies": [owner]}});
+        let names = names.or_else(|| {
+            super::modify::slot_bodies(feature, held, &slot, ctx)
+                .map(|rows| rows.into_iter().map(|(_, name)| name).collect())
+        });
+        if names.as_deref() != Some(&[target.to_owned()]) {
+            return Err(reason.to_owned());
+        }
+    }
+    Ok(())
 }

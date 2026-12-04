@@ -25421,7 +25421,9 @@ fn cube_draft(change: impl FnOnce(&mut Value), top_reversed: bool) -> Model {
     ]);
     wire["model"]["feature_input_topologies"] = json!([{"id": state, "input_of": "f3d:model:feature#3",
         "edges": edges, "faces": faces, "edge_geometry": geometry, "face_geometry": face_geometry,
-        "bodies": [], "face_owners": [], "body_writers": [], "vertices": []}]);
+        "bodies": ["synthetic:cube:body#0"],
+        "face_owners": [{"face": face("+x"), "body": "synthetic:cube:body#0"}],
+        "body_writers": [], "vertices": []}]);
     let mut definition = json!({"kind": "draft", "value": {
         "faces": {"kind": "historical", "value": {"state": state, "faces": [face("+x")], "native": "synthetic selection"}},
         "anchor": {"kind": "neutral_plane", "plane": {"kind": "historical", "value": {"state": state, "faces": [face("+z")], "native": "synthetic plane"}}},
@@ -26162,5 +26164,134 @@ fn solid_edge_holes_keep_metric_threads_and_refuse_unresolved_entries() {
             &SolidCraftWriter::new().verification(Verification::Off),
         );
         assert!(format!("{report:?}").contains(reason), "{report:?}");
+    }
+}
+
+#[test]
+fn drafts_require_selected_faces_on_the_target_body() {
+    for other in [false, true] {
+        let model = cube_draft(
+            |d| d["faces"]["value"]["faces"] = json!(["test:draft:face#+x", "test:draft:face#-y"]),
+            false,
+        );
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let state = &mut wire["model"]["feature_input_topologies"][0];
+        state["bodies"] = json!(["synthetic:cube:body#0", "synthetic:other:body#0"]);
+        state["face_owners"].as_array_mut().unwrap().push(json!({
+            "face": "test:draft:face#-y", "body": "synthetic:cube:body#0"
+        }));
+        if other {
+            state["face_owners"][1]["body"] = json!("synthetic:other:body#0");
+        }
+        let model = Model {
+            ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+            ..model
+        };
+        let (document, report) = convert(&model, &draft_writer());
+        assert_eq!(
+            document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["type"] == "draft"),
+            !other,
+            "{report:?}"
+        );
+        if other {
+            assert!(
+                history_line(&report).contains("its selected faces are not on the body it drafts")
+            );
+        }
+    }
+}
+
+/// A radius-3, height-10 boss, with its planar bottom as the neutral base.
+fn cylindrical_draft(flipped: bool) -> Model {
+    let model = cube_draft(|d| d["outward"] = json!(flipped), false);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["sketch_entities"] = json!([circle(1, [0.0, 0.0], 3.0)]);
+    wire["model"]["sketches"][0]["profiles"] =
+        json!([[{"entity":"f3d:model:sketch-entity#1","reversed":false}]]);
+    wire["model"]["sketch_constraints"] = json!([]);
+    let wall = "test:draft:face#+x";
+    let base = "test:draft:face#+z";
+    let mut rows = Vec::new();
+    for (i, z) in [0.0, 10.0].into_iter().enumerate() {
+        rows.push(json!({"edge":format!("ring{i}"),"faces":if i == 0 {vec![wall, base]} else {vec![wall]},"supports":[],
+            "start":{"x":3.0,"y":0.0,"z":z},"end":{"x":3.0,"y":0.0,"z":z},
+            "interior":{"x":-3.0,"y":0.0,"z":z},"tangent":{"x":0.0,"y":1.0,"z":0.0}}));
+    }
+    rows.push(json!({"edge":"seam","faces":[wall],"supports":[],
+        "start":{"x":3.0,"y":0.0,"z":0.0},"end":{"x":3.0,"y":0.0,"z":10.0},
+        "interior":{"x":3.0,"y":0.0,"z":5.0},"tangent":{"x":0.0,"y":0.0,"z":1.0}}));
+    let state = &mut wire["model"]["feature_input_topologies"][0];
+    state["edges"] = json!(["ring0", "ring1", "seam"]);
+    state["faces"] = json!([wall, base]);
+    state["edge_geometry"] = json!(rows);
+    state["face_geometry"] = json!([
+        {"face":base,"reversed":false,"surface":{"kind":"plane",
+            "origin":{"x":0.0,"y":0.0,"z":0.0},"normal":{"x":0.0,"y":0.0,"z":-1.0},
+            "u_axis":{"x":1.0,"y":0.0,"z":0.0}}}
+    ]);
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn cylindrical_drafts_select_the_wall_and_write_both_taper_directions() {
+    for flipped in [false, true] {
+        let (document, report) = convert(&cylindrical_draft(flipped), &draft_writer());
+        let draft = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "draft")
+            .unwrap_or_else(|| panic!("{report:?}"));
+        assert_eq!(
+            draft["pull"],
+            json!([0.0, 0.0, if flipped { 1.0 } else { -1.0 }])
+        );
+        let picks = draft["faces"].as_array().unwrap();
+        assert_eq!(picks.len(), 1);
+        let p = &picks[0];
+        let r2 = p[0].as_f64().unwrap().powi(2) + p[1].as_f64().unwrap().powi(2);
+        assert!((r2 - 9.0).abs() < 1e-9);
+        assert!(p[2].as_f64().unwrap() > 0.0 && p[2].as_f64().unwrap() < 10.0);
+        let angle: f64 = draft["angle"]
+            .as_str()
+            .unwrap()
+            .trim_end_matches(" deg")
+            .parse()
+            .unwrap();
+        assert!((angle - 5.0).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn solidcraft_drafts_a_cylindrical_boss_outward_and_inward() {
+    let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < dutchman_solidcraft::SolidCraftVersion::V0_46_0
+    {
+        return;
+    }
+    for flipped in [false, true] {
+        let top = 3.0 + if flipped { -1.0 } else { 1.0 } * 10.0 * 5f64.to_radians().tan();
+        let expected = std::f64::consts::PI * 10.0 / 3.0 * (9.0 + 3.0 * top + top * top);
+        let got = volumes(
+            &cli,
+            &written_with(
+                &cylindrical_draft(flipped),
+                &SolidCraftWriter::new().verification(Verification::Off),
+            )
+            .0,
+        );
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            (got[0] - expected).abs() < 1e-3,
+            "{flipped}: {got:?} vs {expected}"
+        );
     }
 }
