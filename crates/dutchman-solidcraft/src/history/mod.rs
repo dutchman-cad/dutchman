@@ -34,6 +34,7 @@ mod pattern;
 mod primitive;
 mod profile;
 mod reference;
+mod refusal;
 mod revolve;
 mod sheet;
 mod shell;
@@ -1678,11 +1679,18 @@ fn map_into(
             ));
             continue;
         }
-        if kind(feature) == "sketch"
-            && operation(feature)
-                .pointer("/sketch/kind")
+        let binding = operation(feature);
+        let binding = binding.get("sketch").unwrap_or(&Value::Null);
+        let missing_plane = binding.get("kind").and_then(Value::as_str) == Some("planar")
+            && binding
+                .get("sketch")
                 .and_then(Value::as_str)
-                == Some("unresolved")
+                .and_then(|id| ctx.row("sketches", id))
+                .is_some_and(|sketch| {
+                    sketch.pointer("/placement/kind").and_then(Value::as_str) == Some("unresolved")
+                });
+        if kind(feature) == "sketch"
+            && (binding.get("kind").and_then(Value::as_str) == Some("unresolved") || missing_plane)
         {
             // The source states no plane or 3D curves for this sketch (a Fusion sketch on a
             // non-planar face reads this way). Later features name the curves they use
@@ -1694,7 +1702,7 @@ fn map_into(
                 describe(feature),
                 "history/sketch-unresolved",
                 format!(
-                    "left out: {reason}; later features that use its curves continue with them"
+                    "sketch left out: {reason}; later features that use its curves continue with them"
                 ),
             );
             out.push(outcome(FeatureStatus::LeftOut, Some(reason.to_owned())));
@@ -1716,17 +1724,20 @@ fn map_into(
         let before = history.features.len();
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
-        let inferred = infer::map(
-            feature,
-            &mut ctx,
-            report,
-            &mut history,
-            &params,
-            last_builder == Some(position),
-            check,
-        );
-        let mapped = inferred
-            .unwrap_or_else(|| map_feature(feature, &mut ctx, report, &mut history.features));
+        let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses) {
+            Err(reason)
+        } else {
+            infer::map(
+                feature,
+                &mut ctx,
+                report,
+                &mut history,
+                &params,
+                last_builder == Some(position),
+                check,
+            )
+            .unwrap_or_else(|| map_feature(feature, &mut ctx, report, &mut history.features))
+        };
         // A cut or intersection with no body before it: SolidCraft has nothing to cut and
         // refuses the feature when it replays.
         let mapped = mapped.and_then(|mapped| match &mapped {
@@ -1906,6 +1917,7 @@ fn map_into(
                 }
             }
             Err(reason) => {
+                refusal::report(feature, &reason, report);
                 ctx.builds = builds;
                 ctx.profile_unverified = false;
                 ctx.final_body = false;
@@ -2007,6 +2019,12 @@ fn map_into(
         let planar: std::collections::BTreeSet<&str> = ctx
             .arena("sketches")
             .iter()
+            .filter(|sketch| {
+                sketch
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| ctx.sketches.contains_key(id))
+            })
             .filter_map(|sketch| sketch.get("native_ref").and_then(Value::as_str))
             .collect();
         for sketch in ctx.arena("spatial_sketches") {
@@ -2948,6 +2966,7 @@ fn map_feature(
         Some("shell") => shell::map(feature, definition, ctx).map(Mapped::Feature),
         Some("draft") => draft::map(feature, definition, ctx).map(Mapped::Feature),
         Some("combine") => modify::combine(feature, definition, ctx).map(Mapped::Feature),
+        Some("split_face") => modify::split_face(feature, definition, ctx).map(Mapped::Feature),
         Some("split_body") => modify::split(feature, definition, ctx).map(Mapped::Feature),
         Some("delete_body") => modify::remove(feature, definition, ctx).map(Mapped::Feature),
         Some("mirror_shape") => Err(
@@ -3023,6 +3042,23 @@ fn map_feature(
             ) =>
         {
             Ok(Mapped::Nothing)
+        }
+        Some("native")
+            if definition
+                .get("kind")
+                .and_then(Value::as_str)
+                .and_then(|name| name.strip_prefix("InventorClass:"))
+                .is_some_and(|class| {
+                    class.len() == 8 && class.bytes().all(|byte| byte.is_ascii_hexdigit())
+                }) =>
+        {
+            let class = definition
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            Err(format!(
+                "{class} is not supported yet: cadmpeg retained its native construction; keep the original geometry and report this record class with the feature ID"
+            ))
         }
         _ => Err(format!("{} is not mapped yet", kind(feature))),
     }

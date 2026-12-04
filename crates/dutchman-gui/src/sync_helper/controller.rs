@@ -59,11 +59,20 @@ pub fn run(
             Ok(Msg::Quit) | Err(RecvTimeoutError::Disconnected) => {
                 supervisor.stop_all();
                 // The app's switch shows off, as the user quit Sync.
-                let _ = sync_state::update_at(state_file, State::disable_all);
+                sync_state::log_if_failed(
+                    sync_state::update_at(state_file, State::disable_all),
+                    "that Sync was quit",
+                );
                 break;
             }
             Ok(Msg::TogglePause) => {
-                let _ = sync_state::update_at(state_file, |state| state.paused = !state.paused);
+                if let Err(error) =
+                    sync_state::update_at(state_file, |state| state.paused = !state.paused)
+                {
+                    // Say so instead of leaving the menu showing a state Sync isn't in.
+                    eprintln!("Dutchman Sync could not save pause or resume: {error}");
+                    shell.show_paused(sync_state::read_from(state_file).paused);
+                }
             }
             Ok(Msg::ShowWindow) => shell.show_window(),
             Ok(Msg::OpenApp) => shell.open_app(),

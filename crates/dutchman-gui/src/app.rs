@@ -275,6 +275,8 @@ pub struct App {
     sender: Sender<Message>,
     /// A one-line notice, such as an app that could not be opened.
     notice: Option<String>,
+    /// A neutral one-line note, such as files dropped during a conversion; cleared on Convert.
+    note: Option<String>,
     has_app: bool,
     /// The SolidCraft CLI that checks histories when nothing else is chosen, if one is found.
     checker: Result<PathBuf, dutchman_solidcraft::NoCli>,
@@ -284,9 +286,9 @@ pub struct App {
     written: std::collections::BTreeMap<PathBuf, (u64, std::time::SystemTime)>,
     /// The files already in the output folder that Dutchman did not make from the files being
     /// converted, while the window asks whether to replace them.
-    replace_confirm: Option<Vec<String>>,
+    replace_confirm: Option<Vec<dutchman::batch::Collision>>,
     /// The answer to that question for the run about to start.
-    replace_choice: Option<bool>,
+    replace_choice: Option<Vec<dutchman::batch::Collision>>,
     /// Keep an explicit UI preview independent of the installed CLI.
     solidcraft_preview: bool,
     /// Where the search for `solidcraft-cli` looked, when it found none.
@@ -358,6 +360,20 @@ const SETTINGS_KEY: &str = "settings";
 
 /// The website's donate page, opened by the header's Donate button.
 const DONATE_URL: &str = "https://dutchmancad.xyz/donate/";
+/// Shown when only links are dropped while a conversion runs: they start on their own after it.
+const LINK_DROPPED_WHILE_RUNNING: &str = "The link starts when this conversion finishes.";
+
+/// The note for files dropped while a conversion runs: they joined the list.
+fn dropped_while_running(dropped: &[PathBuf]) -> String {
+    let what = match dropped {
+        [one] => one.file_name().map_or_else(
+            || one.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        ),
+        many => format!("{} files", many.len()),
+    };
+    format!("Added {what}. Press Convert when this conversion finishes.")
+}
 
 fn preset_label(preset: Preset) -> &'static str {
     match preset {
@@ -713,6 +729,7 @@ impl App {
             messages,
             sender,
             notice: None,
+            note: None,
             has_app: platform::has_solidcraft_app(),
             checker: dutchman_solidcraft::usable_cli(&checking_with),
             solidcraft_open: false,
@@ -1164,6 +1181,14 @@ impl App {
                 }
                 Message::Note(note) => {
                     self.onshape_note = Some(note);
+                }
+                Message::Estimated(calls) => {
+                    let calls = dutchman::onshape::calls_text(calls);
+                    self.set_transfer_caption(crate::i18n::format(
+                        self.onshape_locale,
+                        crate::i18n::Text::OnshapeApiEstimate,
+                        &[("calls", &calls)],
+                    ));
                 }
                 Message::Calls(sent, needed) => {
                     self.set_transfer_caption(match needed {
@@ -1693,7 +1718,7 @@ impl App {
             index,
             AiPrompt {
                 text,
-                copied: std::time::Instant::now(),
+                copied: ctx.input(|input| input.time),
             },
         );
         Ok(())
@@ -1801,24 +1826,19 @@ impl App {
         if self.updater.blocks_conversions() {
             return;
         }
+        self.note = None;
         self.refresh_blocked_checker();
         let Some(out_dir) = self.out_dir.clone() else {
             return;
         };
-        let mut options = self.options.clone();
-        if options.replace && self.replace_choice.is_none() {
-            // Replacing is the user's explicit choice, but a file they made themselves is only
-            // replaced after one question that names it.
-            let files = dutchman::batch::unmade_outputs(&self.inputs, &out_dir, &options);
+        let options = self.options.clone();
+        if self.replace_choice.is_none() {
+            let files = dutchman::batch::collisions(&self.inputs, &out_dir, &options);
             if !files.is_empty() {
                 self.replace_confirm = Some(files);
                 return;
             }
         }
-        if self.replace_choice == Some(false) {
-            options.replace = false;
-        }
-        self.replace_choice = None;
         self.batch_report_key = None;
         self.batch_report_finished = false;
         self.batch_report_saved = None;
@@ -1892,12 +1912,13 @@ impl App {
                 self.consent.card = None;
                 self.rows.clear();
                 self.offset = 0;
-                Run::start(
+                Run::start_choices(
                     inputs,
                     out_dir,
                     &pending.options,
                     self.sender.clone(),
                     ctx.clone(),
+                    self.replace_choice.take().unwrap_or_default(),
                 )
             }
             RunKind::Retry { job, index } => {
@@ -2266,6 +2287,9 @@ impl App {
                     }
                 }
                 Message::Progress(Event::Finished(index, report)) => {
+                    if let Some(notice) = dutchman::json::solidcraft_notice(&report) {
+                        self.notice = Some(notice);
+                    }
                     self.ai_prompts.remove(&(self.offset + index));
                     // A file ended by Stop did not fail: it was not finished.
                     let stopped = self.diagnostic_stopped
@@ -2357,9 +2381,6 @@ impl App {
 
     fn take_dropped_files(&mut self, ctx: &egui::Context) {
         self.take_paste(ctx);
-        if self.running() {
-            return;
-        }
         let (dropped, links) = ctx.input(|i| {
             let paths: Vec<_> = i
                 .raw
@@ -2390,6 +2411,13 @@ impl App {
             }
             (paths, links)
         });
+        // A drop during a conversion is kept, never lost: files join the list and links wait in
+        // the queue until the current conversion ends.
+        if self.running() && !dropped.is_empty() {
+            self.note = Some(dropped_while_running(&dropped));
+        } else if self.running() && !links.is_empty() {
+            self.note = Some(LINK_DROPPED_WHILE_RUNNING.into());
+        }
         self.add_inputs(dropped);
         if !links.is_empty() {
             ctx.input_mut(|input| {
@@ -3075,43 +3103,68 @@ impl App {
 
     /// The one question before replacing: which of the files already there Dutchman did not make
     /// from the files being converted. Cancelling keeps them and saves under numbered names.
+    fn move_result(&mut self, index: usize, target: PathBuf, replace: bool) -> Result<(), String> {
+        let row = self
+            .rows
+            .get_mut(index)
+            .ok_or("The result is no longer available.")?;
+        let source = row.output.as_ref().ok_or("The result has no saved file.")?;
+        move_result_file(source, &target, replace)?;
+        row.output = Some(target.clone());
+        if let Some(job) = row.job.as_mut() {
+            job.output = target;
+            job.requested = None;
+        }
+        Ok(())
+    }
+
     fn replace_window(&mut self, ctx: &egui::Context) {
-        let Some(files) = self.replace_confirm.clone() else {
+        let Some(files) = self.replace_confirm.as_mut() else {
             return;
         };
         let mut answer = None;
-        egui::Window::new("Replace files you made yourself")
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .collapsible(false)
-            .resizable(false)
-            .default_width(420.0)
+        egui::Modal::new(egui::Id::new("existing-outputs"))
             .show(ctx, |ui| {
-                let many = files.len() != 1;
-                ui.label(format!(
-                    "Replace {} {} you made yourself?",
-                    files.len(),
-                    if many { "files" } else { "file" }
-                ));
-                for name in files.iter().take(5) {
-                    ui.label(name);
-                }
-                if files.len() > 5 {
-                    ui.label(format!("and {} more", files.len() - 5));
-                }
-                ui.label("Dutchman did not make these from the files being converted. A replaced file goes to the trash.");
+                ui.set_width(560.0_f32.min(ctx.content_rect().width() - 48.0));
+                ui.heading("These files already exist");
+                ui.label("Choose what happens to each before the conversion starts. Nothing will be asked while it runs.");
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Replace").clicked() {
-                        answer = Some(true);
+                    if ui.button("Replace all").clicked() {
+                        for file in files.iter_mut() { file.replace = true; }
                     }
-                    if ui.button("Cancel").clicked() {
-                        answer = Some(false);
+                    if ui.button("Keep all").clicked() {
+                        for file in files.iter_mut() { file.replace = false; }
                     }
                 });
+                egui::ScrollArea::vertical()
+                    .max_height(256.0)
+                    .show(ui, |ui| {
+                        for file in files.iter_mut() {
+                            ui.horizontal(|ui| {
+                                ui.add_sized([125.0, 24.0], egui::Label::new(
+                                    file.output.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+                                ).truncate());
+                                ui.add_sized([240.0, 24.0], egui::Label::new(egui::RichText::new(file.reason).weak()).truncate());
+                                ui.radio_value(&mut file.replace, true, "Replace");
+                                ui.radio_value(&mut file.replace, false, "Keep both");
+                            });
+                        }
+                    });
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new("Start").fill(ui.visuals().selection.bg_fill)).clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() { answer = Some(false); }
+                });
             });
-        if let Some(replace) = answer {
-            self.replace_confirm = None;
-            self.replace_choice = Some(replace);
-            self.start(ctx);
+        if let Some(start) = answer {
+            let choices = self.replace_confirm.take();
+            if start {
+                self.replace_choice = choices;
+                self.start(ctx);
+            }
         }
     }
 
@@ -3784,7 +3837,8 @@ impl App {
             .labelled_by(name.id);
         ui.end_row();
         ui.label("Existing files");
-        ui.checkbox(&mut self.options.replace, "Replace existing files");
+        ui.checkbox(&mut self.options.replace, "Replace existing files")
+            .on_hover_text("You choose per file before it starts");
         ui.end_row();
         ui.label("Checks");
         {
@@ -4343,6 +4397,9 @@ impl App {
             }
         }
         // What a copy button did is said on its own card in the report panel, not here.
+        if let Some(note) = &self.note {
+            ui.label(RichText::new(note).color(p.ink));
+        }
         if let Some(notice) = &self.notice {
             ui.label(RichText::new(notice).color(p.danger));
         }
@@ -4525,6 +4582,38 @@ impl App {
                     self.notice = Some(
                         "No SolidCraft is chosen, so the design opened with the system's default app for it, which may be another SolidCraft release. Choose a solidcraft-cli in the SolidCraft version window to open it in that release.".into(),
                     );
+                }
+                Ok(())
+            }
+            Action::ReplaceResult(index, original) => {
+                if self.running() {
+                    return Ok(());
+                }
+                let confirmed = rfd::MessageDialog::new()
+                    .set_title("Replace the original")
+                    .set_description(format!("Replace {}?", display(&original)))
+                    .set_buttons(rfd::MessageButtons::OkCancel)
+                    .show();
+                if confirmed == rfd::MessageDialogResult::Ok {
+                    self.move_result(index, original, true)?;
+                }
+                Ok(())
+            }
+            Action::RenameResult(index) => {
+                if self.running() {
+                    return Ok(());
+                }
+                if let Some(path) = self.rows.get(index).and_then(|r| r.output.as_ref()) {
+                    let mut dialog = rfd::FileDialog::new().set_title("Rename converted file");
+                    if let Some(parent) = path.parent() {
+                        dialog = dialog.set_directory(parent);
+                    }
+                    if let Some(name) = path.file_name() {
+                        dialog = dialog.set_file_name(name.to_string_lossy());
+                    }
+                    if let Some(target) = dialog.save_file() {
+                        self.move_result(index, target, false)?;
+                    }
                 }
                 Ok(())
             }
@@ -5037,6 +5126,8 @@ enum Action {
     Check(usize),
     Open(PathBuf),
     Reveal(PathBuf),
+    ReplaceResult(usize, PathBuf),
+    RenameResult(usize),
     Pick(Pick),
     Consent(usize),
     /// Send the row's file privately on Discord, or the saved bundle given.
@@ -5183,6 +5274,16 @@ fn row_ui(
                     }
                     if ui.button("Show in folder").clicked() {
                         action = Some(Action::Reveal(output.clone()));
+                    }
+                }
+            }
+            if !running {
+                if let Some(original) = row.job.as_ref().and_then(|job| job.requested.as_ref()) {
+                    if ui.button("Replace the original").clicked() {
+                        action = Some(Action::ReplaceResult(index, original.clone()));
+                    }
+                    if ui.button("Rename…").clicked() {
+                        action = Some(Action::RenameResult(index));
                     }
                 }
             }
@@ -5599,8 +5700,8 @@ const COPIED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 /// The prompt shown on a result card after **Ask your AI about this file**.
 struct AiPrompt {
     text: String,
-    /// When it was last copied.
-    copied: std::time::Instant,
+    /// Egui time when it was last copied, shared with the repaint/animation clock.
+    copied: f64,
 }
 
 /// **Ask your AI about this file**: always copies, and the prompt it copied stays open under the
@@ -5611,11 +5712,16 @@ fn ask_ai_ui(
     ai: Option<&AiPrompt>,
     reveal: bool,
 ) -> Option<Action> {
-    let mut action = None;
-    if ui.button("Ask your AI about this file").clicked() {
-        action = Some(Action::AskAi(index));
-    }
-    ai_prompt_ui(ui, index, ai, reveal).or(action)
+    // Status labels elsewhere in the panel can disappear between an AccessKit action
+    // being queued and delivered. Keep these targets independent of those automatic IDs.
+    ui.scope_builder(egui::UiBuilder::new().id(("ask-ai-actions", index)), |ui| {
+        let mut action = None;
+        if ui.button("Ask your AI about this file").clicked() {
+            action = Some(Action::AskAi(index));
+        }
+        ai_prompt_ui(ui, index, ai, reveal).or(action)
+    })
+    .inner
 }
 
 /// Lines of the prompt box shown at once; the rest scrolls inside it.
@@ -5632,7 +5738,8 @@ fn ai_prompt_ui(
     let Some(ai) = ai else {
         return action;
     };
-    if let Some(left) = COPIED_FOR.checked_sub(ai.copied.elapsed()) {
+    let elapsed = ui.input(|input| input.time) - ai.copied;
+    if let Ok(left) = std::time::Duration::try_from_secs_f64(COPIED_FOR.as_secs_f64() - elapsed) {
         ui.label("Copied. Paste it into your AI assistant.");
         ui.ctx().request_repaint_after(left);
     }
@@ -5651,14 +5758,20 @@ fn ai_prompt_ui(
                     .id_salt(("ask-ai-text", index)),
             );
         });
-    let buttons = ui.horizontal(|ui| {
-        if ui.button("Copy").clicked() {
-            action = Some(Action::AskAi(index));
-        }
-        if ui.button("Close").clicked() {
-            action = Some(Action::CloseAi(index));
-        }
-    });
+    // The temporary Copied label above must not change the Copy and Close targets.
+    let buttons = ui.scope_builder(
+        egui::UiBuilder::new().id(("ask-ai-prompt-actions", index)),
+        |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Copy").clicked() {
+                    action = Some(Action::AskAi(index));
+                }
+                if ui.button("Close").clicked() {
+                    action = Some(Action::CloseAi(index));
+                }
+            });
+        },
+    );
     // Just copied: bring the prompt and its buttons into view.
     if reveal {
         buttons.response.scroll_to_me(None);
@@ -6043,6 +6156,50 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn ai_buttons_keep_their_targets_when_labels_expire() {
+        use egui_kittest::kittest::Queryable;
+        for label in ["Ask your AI about this file", "Copy", "Close"] {
+            let mut h = egui_kittest::Harness::builder().build_ui_state(
+                |ui, (expired, action): &mut (bool, Option<Action>)| {
+                    // A transient status earlier in the panel also changes automatic IDs.
+                    if !*expired {
+                        ui.label("Temporary status");
+                    }
+                    let ai = AiPrompt {
+                        text: "Synthetic prompt".into(),
+                        copied: ui.input(|input| input.time)
+                            - if *expired {
+                                COPIED_FOR.as_secs_f64() + 1.0
+                            } else {
+                                0.0
+                            },
+                    };
+                    if let Some(chosen) = ask_ai_ui(ui, 0, Some(&ai), false) {
+                        *action = Some(chosen);
+                    }
+                },
+                (false, None),
+            );
+            h.run_steps(2);
+            h.get_by_label(label).click_accesskit();
+            // Expire between locating the button and delivering its action, without sleeping.
+            h.state_mut().0 = true;
+            h.step();
+            assert!(
+                matches!(
+                    (&h.state().1, label),
+                    (Some(Action::CloseAi(0)), "Close")
+                        | (
+                            Some(Action::AskAi(0)),
+                            "Copy" | "Ask your AI about this file"
+                        )
+                ),
+                "lost {label} action when a label expired"
+            );
+        }
+    }
 
     #[test]
     fn cutting_a_path_in_the_middle_keeps_both_ends_and_never_panics() {
@@ -8107,5 +8264,113 @@ mod sync_refresh_tests {
         state.add_folder("/demo/Converted".into(), None);
         list.observe_shared(state);
         assert!(list.wanted);
+    }
+}
+
+/// Move a completed design. Rename refuses an occupied destination.
+fn move_result_file(source: &Path, target: &Path, replace: bool) -> Result<(), String> {
+    if source == target {
+        return Ok(());
+    }
+    if !replace && target.exists() {
+        return Err("That name already exists. Choose another name.".into());
+    }
+    std::fs::rename(source, target)
+        .map_err(|e| format!("Could not move the converted file: {e}. Choose another location."))
+}
+
+#[cfg(test)]
+mod result_file_tests {
+    use super::*;
+    #[test]
+    fn rename_keeps_existing_and_replace_moves_design() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("bracket.sc");
+        let new = dir.path().join("bracket (2).sc");
+        std::fs::write(&original, b"original").unwrap();
+        std::fs::write(&new, b"converted").unwrap();
+        assert!(move_result_file(&new, &original, false).is_err());
+        assert_eq!(std::fs::read(&original).unwrap(), b"original");
+        move_result_file(&new, &original, true).unwrap();
+        assert_eq!(std::fs::read(&original).unwrap(), b"converted");
+        let renamed = dir.path().join("renamed.sc");
+        move_result_file(&original, &renamed, false).unwrap();
+        assert!(!original.exists());
+        assert!(renamed.exists());
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod replace_screenshots {
+    use super::*;
+
+    #[test]
+    #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn replace_upfront_screenshots() {
+        let directory = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+        let directory = if directory.is_absolute() {
+            directory
+        } else {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(directory)
+        };
+        std::fs::create_dir_all(&directory).unwrap();
+        for case in 0..3 {
+            let finished = case == 1;
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1280.0, 800.0))
+                .build_eframe(move |cc| {
+                    crate::worker::convert_in_process_for_tests();
+                    crate::set_diagnostics_folder(PathBuf::from("/tmp/demo/diagnostics"));
+                    let mut app = App::new(cc);
+                    app.sync_state_path = None;
+                    app.preview_solidcraft(Some("0.52.0"));
+                    app.checker = Ok(PathBuf::from("/tmp/demo/solidcraft-cli"));
+                    app.inputs = ["bracket", "plate", "pin"].map(|name| PathBuf::from(format!("/tmp/demo/{name}.step"))).to_vec();
+                    app.size_inputs = Some(app.inputs.clone());
+                    app.out_dir = Some(PathBuf::from("/tmp/demo/Converted"));
+                    app.estimate_key = Some(app.current_estimate_key());
+                    if finished {
+                        let input = PathBuf::from("/tmp/demo/bracket.step");
+                        let output = PathBuf::from("/tmp/demo/Converted/bracket (2).sc");
+                        app.rows = vec![Row {
+                            input: input.clone(), output: Some(output.clone()), status: Status::Converted,
+                            progress: None, size: Some(4096),
+                            report: Some(serde_json::json!({"ok":true,"mode":"import","losses":[],"input":{"path":"/tmp/demo/bracket.step","format":"step"}})),
+                            job: Some(Job { project_files: None, fallback: None, input, output, replace: false,
+                                requested: Some(PathBuf::from("/tmp/demo/Converted/bracket.sc")), search: Default::default() }),
+                        }];
+                    } else {
+                        app.replace_confirm = Some([
+                            ("bracket", "not made by Dutchman", false),
+                            ("plate", "made by Dutchman from this file", true),
+                            ("pin", "edited since Dutchman made it", false),
+                        ].map(|(name, reason, replace)| dutchman::batch::Collision {
+                            output: PathBuf::from(format!("/tmp/demo/Converted/{name}.sc")), reason, replace,
+                        }).to_vec());
+                    }
+                    if case == 2 {
+                        app.replace_confirm = Some((1..=12).map(|n| dutchman::batch::Collision {
+                            output: PathBuf::from(format!("/tmp/demo/Converted/part-{n:02}.sc")),
+                            reason: "not made by Dutchman", replace: false,
+                        }).collect());
+                    }
+                    app
+                });
+            harness.ctx.set_theme(egui::Theme::Light);
+            harness.run_steps(16);
+            let image = harness.render().unwrap();
+            assert_eq!(image.dimensions(), (1280, 800));
+            image
+                .save(directory.join(if finished {
+                    "result.png"
+                } else if case == 2 {
+                    "many.png"
+                } else {
+                    "upfront.png"
+                }))
+                .unwrap();
+        }
     }
 }

@@ -106,6 +106,30 @@ fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Stri
     Ok(mapped)
 }
 
+/// The reason an extrude cannot be written when the source keeps its wall thickness outside
+/// CADIR: the decoder's loss names this exact feature. Written as a solid it would fill the wall.
+pub(super) fn undecoded_wall(feature: &Value, losses: &[dutchman_core::Loss]) -> Option<String> {
+    if super::operation_kind(feature) != Some("extrude") {
+        return None;
+    }
+    let id = feature.get("id").and_then(Value::as_str)?;
+    losses
+        .iter()
+        .any(|loss| {
+            loss.code
+                .as_deref()
+                .is_some_and(|code| code.ends_with("/feature.extrude-wall-thickness-native"))
+                && (loss.subject == id
+                    || loss.detail.split_whitespace().any(|word| {
+                        word.trim_end_matches(|c: char| c.is_ascii_punctuation()) == id
+                    }))
+        })
+        .then(|| {
+            "its wall thickness is not decoded yet, so this thin extrude is not supported yet"
+                .to_owned()
+        })
+}
+
 /// Whether CADIR or a loss attributed to this feature proves a required input absent.
 /// Native selections and unresolved carriers alone do not prove an external design.
 pub(super) fn missing_input(
@@ -375,6 +399,7 @@ fn nested_model(model: &Model, nest: &cadmpeg_ir::history_body::HistoryBody, nam
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
     }
 }
 
@@ -720,6 +745,41 @@ mod tests {
 
     fn base(ordinal: u64) -> Value {
         json!({"id": "b", "name": "Base Feature 1", "ordinal": ordinal, "outputs": ["body#1"]})
+    }
+
+    #[test]
+    fn an_extrude_whose_wall_stays_native_is_refused_only_by_its_own_loss() {
+        let extrude = |id: &str| {
+            json!({"id": id, "name": "Wall", "definition": {"kind": "operation", "value": {
+                "kind": "extrude", "value": {"profile": {"kind": "planar", "value": {
+                    "kind": "native", "value": "synthetic:profile#1"}}}}}})
+        };
+        let mut report = Report::default();
+        report.push_coded(
+            Severity::Degraded,
+            "source",
+            "f3d/feature.extrude-wall-thickness-native",
+            "Extrude synthetic:feature#5 retains its wall-thickness inputs in the native scope.",
+        );
+        assert!(
+            undecoded_wall(&extrude("synthetic:feature#5"), report.losses())
+                .is_some_and(|reason| reason.contains("thin extrude is not supported yet"))
+        );
+        // Another feature, even one whose id the named one starts with, keeps its mapping.
+        assert!(undecoded_wall(&extrude("synthetic:feature#5x"), report.losses()).is_none());
+        assert!(undecoded_wall(&extrude("synthetic:feature#6"), report.losses()).is_none());
+        // The detail may close the sentence right after the id.
+        let mut closed = Report::default();
+        closed.push_coded(
+            Severity::Degraded,
+            "source",
+            "f3d/feature.extrude-wall-thickness-native",
+            "The wall of Extrude synthetic:feature#7.",
+        );
+        assert!(undecoded_wall(&extrude("synthetic:feature#7"), closed.losses()).is_some());
+        let mut revolve = extrude("synthetic:feature#5");
+        revolve["definition"]["value"]["kind"] = json!("revolve");
+        assert!(undecoded_wall(&revolve, report.losses()).is_none());
     }
 
     #[test]
