@@ -2891,6 +2891,7 @@ fn empty_external_configuration_uses_the_default_query_and_reference_prefix() {
         .sent
         .iter()
         .all(|(_, _, query)| !query.contains("configuration=")));
+    let calls_before_fetch = mock.sent.len();
     mock.replies.extend([
         response(200, json!({"microversionId":OTHER_MID,"bodies":[]})),
         response(200, json!({"sourceMicroversion":OTHER_MID,"configurationParameters":[],"currentConfiguration":[]})),
@@ -2900,7 +2901,9 @@ fn empty_external_configuration_uses_the_default_query_and_reference_prefix() {
     let output = dir.path().join("empty-config.onshape-bundle");
     let report = fetch_approved(&mut mock, &auth, &source(AS), &output, &cache, &estimate).unwrap();
     assert!(mock.replies.is_empty());
-    assert_eq!(report.calls, 5);
+    assert_eq!(mock.sent.len() - calls_before_fetch, 5);
+    assert_eq!(report.calls, 12); // Seven estimate calls plus the five calls after approval.
+    assert_eq!(report.calls, u32::try_from(mock.sent.len()).unwrap());
     assert!(mock
         .sent
         .iter()
