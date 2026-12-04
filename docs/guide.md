@@ -232,7 +232,8 @@ converted history. The supported SolidCraft window is currently 0.43–0.54.
 
 ## Your first conversion
 
-You need a native CAD file. Dutchman has no public sample designs yet, but its tests use
+You need a native CAD file: your own, or one of the small test files below. To see converted
+designs first, open the [browser demo](https://dutchmancad.xyz/demo/). Dutchman's tests use
 small synthetic files that are fine to try: they are in
 [`crates/dutchman-core/tests/fixtures/`](../crates/dutchman-core/tests/fixtures/), with
 where each came from in that folder's README. None is a real design. `solidworks_cube.sldprt`
