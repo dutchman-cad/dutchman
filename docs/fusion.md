@@ -974,14 +974,22 @@ the later feature that changes the body.
 
 Fusion thread construction records carry a designation, nominal-size text, profile/type,
 physical pitch, and, in extended records, class and hand controls. The cosmetic mapper reads
-the designation, numeric `diameter`, string `standard`, pitch and extent from CADIR. It does
-not consume structured ThreadSpec standard/class, hand or major/minor/pitch diameters;
+the designation, numeric `diameter`, string `standard`, pitch and extent from CADIR, or
+the nominal size and standard from an extended ThreadSpec. It does not reproduce the
+class annotation, hand or pitch diameter;
 modeled operations stop before that mapping. Their presence alone does not prove an exact
 target groove profile.
 Dutchman uses only that neutral operation. The table designation supplies the nominal size;
 secondary numeric values are compared at their serialized decimal precision. Unsupported
 class or hand suffixes in a designation are still reported. See [cosmetic threads](history.md)
 for rounding, inch units, and target limits.
+
+On SolidCraft 0.54.1 and newer, a cosmetic thread can also resize a slightly smaller
+sketched cylinder to its stored class diameter: the external major diameter or internal
+minor diameter must agree with the resolved face. Dutchman inserts an offset-face step
+before the annotation and requires complete replay verification. Cylinders already at that
+radius keep their size; older targets keep the existing behavior and report an unproven
+resize as `history/thread-face-resize-unproven`.
 
 A captured base import can name the same body by its final and historical geometry
 identities. A Move selecting the sole body in its own input state resolves those

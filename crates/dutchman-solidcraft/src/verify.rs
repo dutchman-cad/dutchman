@@ -601,6 +601,9 @@ pub fn solidcraft_minor(line: &str) -> Option<String> {
 pub struct SolidCraftVersion([u64; 3]);
 
 impl SolidCraftVersion {
+    /// Release used to prove cosmetic thread face resizing from class diameters.
+    pub const V0_54_1: Self = Self([0, 54, 1]);
+
     /// First release whose CLI eval path can be avoided with a measured inspection.
     pub const V0_53_0: Self = Self([0, 53, 0]);
 
