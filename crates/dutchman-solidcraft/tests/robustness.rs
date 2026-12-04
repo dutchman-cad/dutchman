@@ -21,12 +21,12 @@ const CUTS: usize = 24;
 const FLIPS: usize = 48;
 /// Many-byte corruptions per fixture.
 const SCRAMBLES: usize = 8;
-/// The longest one hostile variant may take: a damaged file must end quickly, in a design or
-/// an error, never hang.
+/// The longest a damaged variant that ends in an error may take: rejecting a damaged file must
+/// be quick, never a hang.
 const SLOWEST: Duration = Duration::from_secs(10);
-/// The longest the unchanged fixture may take. It is a full, valid conversion, which a cold
-/// debug build on a shared Windows runner has taken 10-17 s to finish; the hang check above is
-/// for the damaged variants.
+/// The longest a conversion that ends in a design may take: the unchanged fixture, or a variant
+/// whose change still leaves a valid design. Either is a full conversion, which a cold debug
+/// build on a busy shared runner has taken 10-23 s to finish.
 const SLOWEST_UNCHANGED: Duration = Duration::from_secs(60);
 
 /// How many times over to run the variants (`DUTCHMAN_ROBUSTNESS_SCALE`).
@@ -122,7 +122,7 @@ fn hostile_inputs_end_in_a_design_or_an_error() {
                 let outcome = catch_unwind(AssertUnwindSafe(|| convert(&input, &output, &writer)));
                 let took = started.elapsed();
                 let what = format!("{name} as .{ext}: {label}");
-                let limit = if label == "unchanged" {
+                let limit = if label == "unchanged" || matches!(outcome, Ok(Ok(_))) {
                     SLOWEST_UNCHANGED
                 } else {
                     SLOWEST
