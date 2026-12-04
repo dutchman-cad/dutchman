@@ -59,6 +59,8 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
 #[derive(Default)]
 struct Flat {
     members: Vec<String>,
+    seen: BTreeSet<String>,
+    containers: BTreeSet<String>,
 }
 
 /// Flattens a timeline. The result is the position the root's rollback names, when it names
@@ -71,6 +73,9 @@ fn timeline(
 ) -> Result<Option<usize>, String> {
     if depth > MAX_DEPTH {
         return Err("the timelines nest too deeply".to_owned());
+    }
+    if !flat.containers.insert(id.to_owned()) {
+        return Err(format!("the timeline {id} is repeated or cyclic"));
     }
     let container = containers
         .get(id)
@@ -93,7 +98,7 @@ fn timeline(
         local.insert((what.to_owned(), target.to_owned()), position);
         match what {
             "feature" => {
-                if flat.members.iter().any(|seen| seen == target) {
+                if !flat.seen.insert(target.to_owned()) {
                     return Err(format!("the feature {target} appears twice in the history"));
                 }
                 flat.members.push(target.to_owned());

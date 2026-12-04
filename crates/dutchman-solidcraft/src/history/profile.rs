@@ -148,6 +148,12 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
     }
     if kind == "sketch" {
         let sketch = value.as_str().ok_or("its profile sketch is malformed")?;
+        if !sketch_entities(ctx, sketch).into_iter().any(profile_curve) {
+            return Err(
+                "its profile sketch has no resolved non-construction curves; the source must state its profile geometry before this feature can be mapped"
+                    .to_owned(),
+            );
+        }
         // Every loop of the sketch, as the extrude takes them: loops inside loops are holes.
         if let Some(mapped) = ctx.sketches.get(sketch) {
             let every: Vec<usize> = (0..profile_count(ctx, sketch)).collect();

@@ -310,7 +310,8 @@ mod guest {
                 })?;
                 if size > limit {
                     return Err(keep(PluginError::LimitExceeded(format!(
-                        "{host_path}: input exceeds the {limit}-byte file limit; choose a smaller CAD file"
+                        "{host_path}: input exceeds the {limit}-byte file limit; choose a smaller CAD file. {}",
+                        crate::notice::size_needs_app()
                     ))));
                 }
                 // The 1 GiB aggregate limit is `read`'s to report; the memory refusal is for
@@ -323,9 +324,10 @@ mod guest {
                 report(progress.part_read());
                 files.set(files.get() + 1);
                 if files.get() > 4096 {
-                    return Err(keep(PluginError::LimitExceeded(
-                        "More than 4096 input files; convert a smaller assembly".into(),
-                    )));
+                    return Err(keep(PluginError::LimitExceeded(format!(
+                        "More than 4096 input files; convert a smaller assembly. {}",
+                        crate::notice::many_files_need_app()
+                    ))));
                 }
                 read(parts, &host_path, size, &budget).map_err(keep)
             };
@@ -487,9 +489,10 @@ mod guest {
     ) -> Result<Vec<u8>, PluginError> {
         if size > dutchman_core::MAX_INPUT_BYTES || size > (1u64 << 30).saturating_sub(budget.get())
         {
-            return Err(PluginError::LimitExceeded(
-                "Input exceeds the 1 GiB conversion limit; choose a smaller CAD file".into(),
-            ));
+            return Err(PluginError::LimitExceeded(format!(
+                "Input exceeds the 1 GiB conversion limit; choose a smaller CAD file. {}",
+                crate::notice::size_needs_app()
+            )));
         }
         budget.set(budget.get() + size);
         let mut bytes = Vec::new();
