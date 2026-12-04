@@ -432,7 +432,7 @@ pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 52];
 
 /// The oldest SolidCraft release published in the 14 days before the tag, never below
 /// OLDEST_SOLIDCRAFT. Update alongside NEWEST_SOLIDCRAFT and the CI roundtrip pins at release time.
-pub const WINDOW_OLDEST: [u64; 3] = [0, 44, 0];
+pub const WINDOW_OLDEST: [u64; 3] = [0, 46, 0];
 
 /// Writer capabilities whose output depends on the target release.
 #[derive(Clone, Copy, PartialEq, Eq)]
