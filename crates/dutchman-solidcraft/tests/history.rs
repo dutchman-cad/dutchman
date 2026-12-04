@@ -24982,26 +24982,53 @@ fn solid_edge_two_sided_revolve_extents_keep_both_ends() {
     ] {
         let mut operation = design_revolve(1, 1.0);
         operation["value"]["span"] = design_span(design_amount(first), design_amount(second));
-        let (document, report) = projected(design_cube(
+        let mut model = design_cube(
             vec![design_feature(1, "Protrusion", operation)],
             &[(1, 1)],
             None,
-        ));
-        if let Some(expected) = expected {
-            let feature = &document["features"][1];
-            assert_eq!(feature["type"], "revolve", "{report:?}");
-            let degrees: f64 = feature["angle"]
-                .as_str()
-                .unwrap()
-                .trim_end_matches(" deg")
-                .parse()
-                .unwrap();
-            assert!((degrees.abs() - expected).abs() < 1e-6);
-        } else {
-            assert!(
-                history_line(&report).contains("unequal two-sided revolves"),
-                "{report:?}"
+        );
+        let mut projection = Report::default();
+        dutchman_core::design_history::project(&mut model.ir, &mut projection);
+        for target in ["0.18.2", "0.45.0", "0.52.0"] {
+            let (document, report) = convert(
+                &model,
+                &SolidCraftWriter::new()
+                    .verification(Verification::Off)
+                    .target_version(Some(target.parse().unwrap())),
             );
+            if expected.is_some() && target == "0.18.2" {
+                let reason = "profiles from sketch features require SolidCraft 0.45";
+                assert!(history_line(&report).contains(reason), "{report:?}");
+                assert!(!document["features"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|f| f["type"] == "revolve"));
+                continue;
+            }
+            if let Some(expected) = expected {
+                let feature = &document["features"][1];
+                assert_eq!(feature["type"], "revolve", "{report:?}");
+                assert_eq!(
+                    feature
+                        .get("symmetric")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    first == second
+                );
+                let degrees: f64 = feature["angle"]
+                    .as_str()
+                    .unwrap()
+                    .trim_end_matches(" deg")
+                    .parse()
+                    .unwrap();
+                assert!((degrees.abs() - expected).abs() < 1e-6);
+            } else {
+                assert!(
+                    history_line(&report).contains("unequal two-sided revolves"),
+                    "{report:?}"
+                );
+            }
         }
     }
 }
@@ -25057,9 +25084,24 @@ fn solid_edge_protrusions_and_cutouts_keep_through_all_extents() {
         let body = wire["geometry"]["bodies"][0]["id"].clone();
         wire["model"]["features"][1]["outputs"] = json!([body]);
         model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let (older, report) = convert(
+            &model,
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .target_version(Some("0.18.2".parse().unwrap())),
+        );
+        let reason = "profiles from sketch features require SolidCraft 0.45";
+        assert!(history_line(&report).contains(reason), "{report:?}");
+        assert!(!older["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "extrude"));
         let (document, report) = convert(
             &model,
-            &SolidCraftWriter::new().verification(Verification::Off),
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .target_version(Some("0.52.0".parse().unwrap())),
         );
         assert_eq!(document["features"][1]["type"], "extrude", "{report:?}");
         assert!(document["features"][1]["body_names"].is_array());
