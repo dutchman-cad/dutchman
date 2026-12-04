@@ -4504,7 +4504,7 @@ mod cli_tests {
                 std::time::Duration::from_millis(80),
             )))
         });
-        let started = std::time::Instant::now();
+        let started = dutchman_core::time::Instant::now();
         let detected = SolidCraftVersion::detected(&verification);
         version_cache::TEST_WAITS.with(|waits| waits.set(None));
         assert_eq!(detected, SolidCraftVersion(WINDOW_OLDEST));
