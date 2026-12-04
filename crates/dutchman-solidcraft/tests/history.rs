@@ -18490,9 +18490,10 @@ fn face_extrudes_can_end_on_an_object_on_the_proven_outward_side() {
     );
     let model = face_extrude(true, |definition| {
         definition["extent"] = json!({"kind":"one_sided", "side":{"termination":{
-            "kind":"to_plane", "source":"face_surface", "plane":{
+            "kind":"to_plane", "native":"synthetic object plane", "source":"face_surface", "plane":{
                 "origin":{"x":5.0,"y":5.0,"z":20.0},
-                "normal":{"x":0.0,"y":0.0,"z":1.0}}}}});
+                "normal":{"x":0.0,"y":0.0,"z":1.0},
+                "u_axis":{"x":1.0,"y":0.0,"z":0.0}}}}});
     });
     let (document, report) = convert(
         &model,
