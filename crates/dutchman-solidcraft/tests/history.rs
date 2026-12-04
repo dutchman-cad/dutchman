@@ -25794,9 +25794,14 @@ fn through_all_cuts_accept_unique_generated_result_bodies() {
             .iter()
             .filter(|f| f["operation"] == "cut")
             .collect();
-        if body_count == 1 && !["0.18.2", "0.45.0"].contains(&target) {
-            assert_eq!(cuts.len(), 1, "{target}: {report:?}");
-            assert_eq!(doc["features"][1]["body_names"], json!(["Body 1"]));
+        // On 0.52 a through-all cut may also follow the single earlier new-body extrude
+        // when no result body is stored (only sketches intervene).
+        let single_seed = body_count == 0 && target == "0.52.0";
+        if (body_count == 1 && !["0.18.2", "0.45.0"].contains(&target)) || single_seed {
+            assert_eq!(cuts.len(), 1, "{target}/{body_count}: {report:?}");
+            if body_count == 1 {
+                assert_eq!(doc["features"][1]["body_names"], json!(["Body 1"]));
+            }
             if let Some(cli) = solidcraft() {
                 let got = volumes(&cli, &written_with(&model, &writer).0);
                 assert_eq!(got.len(), 1);

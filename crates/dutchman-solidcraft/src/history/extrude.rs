@@ -341,8 +341,11 @@ pub(crate) fn map(
             || ctx.generated_bodies.is_empty())
     {
         // Keep the generated-body gate above independent of the newer exception:
-        // a sole unnamed seed has no captured result identity to bind.
+        // a sole unnamed seed has no captured result identity to bind. Stored result
+        // bodies that did not resolve to one generated body (for example two bodies
+        // from the seed) leave the target ambiguous, so the refusal stays.
         if !(ctx.target_version >= crate::SolidCraftVersion::V0_52_0
+            && ctx.arena("feature_result_topologies").is_empty()
             && sole_unnamed_seed(preceding))
         {
             return Err("its through-all cut has no earlier named body; resolve its body-producing feature first".to_owned());
