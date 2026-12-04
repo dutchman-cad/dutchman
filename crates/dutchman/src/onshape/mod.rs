@@ -755,6 +755,7 @@ fn estimate_calls_with_limit<C: HttpClient>(
                 remaining = remaining.saturating_add(estimate_external_partstudio(
                     fetcher.session,
                     &scope,
+                    &source.host,
                     &document,
                     &external_version,
                     &element,
@@ -874,6 +875,7 @@ fn cached_partstudio_missing<C: HttpClient>(
 fn estimate_external_partstudio<C: HttpClient>(
     session: &mut Session<'_, C>,
     scope: &Path,
+    host: &str,
     document: &str,
     version: &str,
     element: &str,
@@ -895,6 +897,7 @@ fn estimate_external_partstudio<C: HttpClient>(
     }
     *elements = (*elements).saturating_add(1);
     let source = DocumentUrl {
+        host: host.to_owned(),
         document: document.to_owned(),
         kind: "v".into(),
         version: version.to_owned(),
@@ -1018,6 +1021,7 @@ fn estimate_external_partstudio<C: HttpClient>(
             String::from_utf8(read_bounded(&resolution, 128)?).map_err(|_| response_error())?
         } else {
             let derived_source = DocumentUrl {
+                host: host.to_owned(),
                 document: derived_document.clone(),
                 kind: "v".into(),
                 version: derived_version.clone(),
@@ -1032,6 +1036,7 @@ fn estimate_external_partstudio<C: HttpClient>(
         remaining = remaining.saturating_add(estimate_external_partstudio(
             session,
             scope,
+            host,
             &derived_document,
             &derived_version,
             &derived_element,
@@ -2042,6 +2047,7 @@ fn capture<C: HttpClient>(
             ));
         }
         let source = DocumentUrl {
+            host: source.host.clone(),
             document: document.clone(),
             kind: "v".into(),
             version: external_version.clone(),
