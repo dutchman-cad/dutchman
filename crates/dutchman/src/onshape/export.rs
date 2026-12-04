@@ -62,7 +62,7 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
                 Some(tid),
             )
         } else {
-            (self.translation("POST", &path, &query, &body)?, None)
+            (self.translation("POST", &path, query, &body)?, None)
         };
         validate_job(&info, source, eid)?;
         let tid = info
