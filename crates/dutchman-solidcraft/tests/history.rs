@@ -18629,6 +18629,12 @@ fn imported_face_extrude_with_state(status: Option<&str>, offset: f64) -> Model 
 #[test]
 fn imported_face_extrude_accepts_a_matching_current_after_state_and_continues() {
     let Some(cli) = solidcraft() else { return };
+    // History continues into a body move, which needs SolidCraft 0.45.
+    if !dutchman_solidcraft::VersionGate::MoveBody.supported(
+        dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone())),
+    ) {
+        return;
+    }
     let (document, report) = convert(
         &imported_face_extrude_with_state(Some("current"), 0.0),
         &replaying(&cli).verification(Verification::With(cli.clone())),
