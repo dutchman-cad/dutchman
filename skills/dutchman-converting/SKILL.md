@@ -399,7 +399,9 @@ For anything else, don't try workarounds such as renaming the file. Tell the use
   refusal; do not invite the user to make IGES test files.
 - **SolidWorks assemblies (`.sldasm`)** convert placed parts and sub-assemblies. Keep part
   files beside the assembly, or use `project` / `search` (`--project` / `--search`). Missing
-  and unreadable occurrences are left out and reported. Resolved configuration body memberships
+  and unreadable occurrences are left out and reported. If none can be read, the stop message
+  names up to three distinct part files to find, with `...` when more are missing.
+  Resolved configuration body memberships
   select each occurrence’s geometry as separate components. Alternate states omit history with
   an explanatory note until configuration overrides are supported by the writer. Unavailable referenced configurations
   fall back to the saved active configuration with a Degraded loss per occurrence, naming
@@ -1348,6 +1350,11 @@ usual refusal. The Degraded loss `history/body-fallback-imported` explains the
 absent input. Recover the original external design to recover the editable recipe.
 Cuts and joins cannot use this fallback.
 
+A loft section reported as a native profile with no resolved boundary or point
+cannot supply an editable section. Keep the reported loss; do not infer a face or
+point from the final body or interpret its native identifier. Resolved terminal
+points and historical planar face boundaries have exact sketch representations.
+
 Each history row in `dutchman.convert/1` and `dutchman.inspect/1` now includes
 `output_ids` and `output_match`, linking it to features in the saved design. A split
 can have several ids; dropped or merged rows have none. Inspection returns empty ids
@@ -1501,3 +1508,8 @@ An `assembly_step_note` is a non-fatal optional export/save note.
 On desktop result cards, **Save STEP** saves the captured attachment without API
 calls and confirms replacement in the save dialog. The desktop also keeps a
 matching STEP beside fetched bundles, preserving any existing STEP file.
+
+Alibre `.AD_PRT` and `.AD_SMP` conversion keeps embedded STEP geometry and
+reports `alibre/history.not-supported` for feature history, sketches and parameters.
+If no usable geometry can be read, export STEP from Alibre Design and convert that
+file instead. See `docs/alibre.md`.

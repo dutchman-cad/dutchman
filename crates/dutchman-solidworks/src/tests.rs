@@ -124,6 +124,34 @@ fn slot_rows() -> Vec<Value> {
     ]
 }
 
+/// Two blind pockets in the slot, on either side of the XY plane.
+fn pocket_rows() -> Vec<Value> {
+    let mut rows = slot_rows();
+    rows.push(sketch_row(
+        4,
+        "Pocket sketch",
+        json!([
+            {"type": "circle", "id": "c1", "c": 0, "r": 1.0, "construction": false}
+        ]),
+        points(&[[0.0, 0.0]]),
+    ));
+    rows.push(extrude_row(
+        5,
+        4,
+        "Pocket front",
+        "cut",
+        json!({"direction": "positive", "distance": "3 mm"}),
+    ));
+    rows.push(extrude_row(
+        6,
+        4,
+        "Pocket back",
+        "cut",
+        json!({"direction": "negative", "distance": "back / 2"}),
+    ));
+    rows
+}
+
 fn generated(rows: &[Value]) -> Result<String, String> {
     let parameters = BTreeMap::from([("back".to_owned(), "(0.2 cm)".to_owned())]);
     generate::macro_text(rows, &parameters).map(|(script, _)| script)
@@ -136,6 +164,11 @@ fn synthetic_histories_match_macro_goldens() {
     assert_eq!(report.outcome().unwrap().features.len(), 2);
     for (kind, script, golden) in [
         ("pad", pad, include_str!("../tests/golden/pad.swb")),
+        (
+            "pockets",
+            generated(&pocket_rows()).unwrap(),
+            include_str!("../tests/golden/pockets.swb"),
+        ),
         (
             "slot",
             generated(&slot_rows()).unwrap(),
@@ -201,7 +234,10 @@ fn forms_beyond_the_first_slice_are_refused_by_name() {
         extent
     };
     for (error, expected) in [
-        (with(1, "operation", json!("cut")), "cut extrusions"),
+        (
+            with(1, "operation", json!("cut")),
+            "cut extrusions before a solid",
+        ),
         (
             with(2, "operation", json!("intersect")),
             "intersecting extrusions",
@@ -337,4 +373,35 @@ fn long_sketches_are_split_across_procedures_and_suppressed_rows_are_left_out() 
     assert!(!script.contains("Feature2"));
     assert_eq!(notes.len(), 1);
     assert!(notes[0].1.contains("suppressed"));
+}
+
+#[test]
+fn blind_cuts_keep_extent_guards_and_require_a_solid() {
+    let base = pocket_rows();
+    for extent in [
+        json!({"distance": "0 mm"}),
+        json!({"distance": "-1 mm"}),
+        json!({"distance": "1 mm", "through_all": true}),
+        json!({"distance": "1 mm", "direction": "symmetric"}),
+        json!({"distance": "1 mm", "distance2": "2 mm"}),
+        json!({"distance": "1 mm", "taper": "1 deg"}),
+        json!({"distance": "1 mm", "start_offset": "1 mm"}),
+        json!({"distance": "1 mm", "to": {"type": "face"}}),
+    ] {
+        let mut rows = base.clone();
+        rows[4]["extent"] = extent;
+        assert!(generated(&rows).unwrap_err().contains("not supported yet"));
+    }
+    let mut rows = base.clone();
+    rows[4]["sketch"] = json!(999);
+    assert!(generated(&rows).unwrap_err().contains("sketch is not in"));
+    let mut rows = base.clone();
+    rows[4]["profiles"] = json!({"type": "curves", "ids": ["c1"]});
+    assert!(generated(&rows)
+        .unwrap_err()
+        .contains("selected sketch regions"));
+    let mut rows = slot_rows();
+    rows[1]["suppressed"] = json!(true);
+    rows[2]["operation"] = json!("cut");
+    assert!(generated(&rows).unwrap_err().contains("before a solid"));
 }
