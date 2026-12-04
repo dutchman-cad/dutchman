@@ -2263,6 +2263,45 @@ mod tests {
     }
 
     #[test]
+    fn split_straight_blend_edges_require_one_complete_unambiguous_partition() {
+        let input = straight_input(0.0);
+        let mut a = rebuilt(&input);
+        a.end[2] = 5.0;
+        a.mid[2] = 2.5;
+        a.length = 5.0;
+        let mut b = a.clone();
+        b.start[2] = 5.0;
+        b.end[2] = 10.0;
+        b.mid[2] = 7.5;
+        let pending = proof(vec![input]);
+        let bodies = vec![("A".to_owned(), vec![a.clone(), b.clone()])];
+        let picks = super::prove(&pending, &bodies, &[]).unwrap();
+        assert_eq!(picks[0].points, vec![a.mid, b.mid]);
+        // Gaps, overlaps, and pieces on separate bodies cannot prove a partition.
+        for start in [4.0, 6.0] {
+            let mut changed = b.clone();
+            changed.start[2] = start;
+            changed.length = 10.0 - start;
+            changed.mid[2] = (10.0 + start) / 2.0;
+            assert!(
+                super::prove(&pending, &vec![("A".into(), vec![a.clone(), changed])], &[]).is_err()
+            );
+        }
+        assert!(super::prove(
+            &pending,
+            &vec![("A".into(), vec![a.clone()]), ("B".into(), vec![b.clone()])],
+            &[]
+        )
+        .is_err());
+        assert!(super::prove(
+            &pending,
+            &vec![("A".into(), vec![a.clone(), b.clone(), b])],
+            &[]
+        )
+        .is_err());
+    }
+
+    #[test]
     fn closed_circles_prove_geometry_across_moved_seams_and_split_paths() {
         let pending = proof(vec![circle_input()]);
         for count in [1, 2, 3, 8] {

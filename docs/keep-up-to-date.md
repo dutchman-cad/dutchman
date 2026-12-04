@@ -55,7 +55,12 @@ dutchman sync out/ --watch
 This keeps running, like [`dutchman watch`](command-line.md#watch-a-folder). Every `--interval`
 seconds (default 5) it looks at each record's source; a source that was saved is converted again
 once its size and modified time have stayed the same for `--settle` seconds (default 10), so a
-save in progress is not converted half written. Stop it with Ctrl+C.
+save in progress is not converted half written. Files with future modification times (for
+example, from a network folder with a different clock) settle after the same observation
+period. Stop it with Ctrl+C.
+
+Unreadable link records are reported as failures in Sync too, using the record path when
+the design cannot be identified. Convert the source again to replace an unreadable record.
 
 For scripts, `--json` prints one `dutchman.sync-event/1` object per line, as
 `dutchman watch --json` does:
@@ -152,7 +157,7 @@ The tray menu has:
 
 | Item | What it does |
 | --- | --- |
-| **Pause** / **Resume** | Stops checking and converting, or starts again. |
+| **Pause** / **Resume** | Stops checking and converting, or starts again. If the choice can't be saved (another program holds Sync's settings file for more than about a second), the menu goes back to the state Sync is in. |
 | **Add folder** | Opens the window to choose another pair of folders. |
 | **Open Dutchman** | Opens the Dutchman app. |
 | **Quit Dutchman Sync** | Stops Sync and turns every folder off, so the app's switch shows off. |
