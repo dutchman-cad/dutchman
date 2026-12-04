@@ -734,3 +734,9 @@ SolidCraft's drawing commands, so SolidCraft writes its own drawing format.
 Certify Geometry setting defaults off, including for older designs; STEP export
 and explicit validation prove unchecked faces on demand. The default Dutchman
 target remains 0.52 pending performance measurements on representative designs.
+
+SolidCraft 0.55.0 saves design format 78 and drawing format 15. Dutchman still
+writes design format 23; drawings are created through SolidCraft's drawing
+commands, so SolidCraft writes its own drawing format. None of Dutchman's written
+features change shape in this release. The default Dutchman target remains 0.52
+pending performance measurements on representative designs.

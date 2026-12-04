@@ -2274,7 +2274,7 @@ mod output_tests {
             if command != "convert" {
                 args.extend(["--out-dir", "out"]);
             }
-            for version in ["0.18.2", "0.25.1", "0.50.0", "0.53.2", "0.54.1"] {
+            for version in ["0.18.2", "0.25.1", "0.50.0", "0.53.2", "0.54.1", "0.55.0"] {
                 let mut valid = args.clone();
                 valid.extend(["--solidcraft-version", version, "--no-verify"]);
                 let cli = Cli::try_parse_from(valid).unwrap();
