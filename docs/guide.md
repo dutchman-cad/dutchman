@@ -200,6 +200,11 @@ and excluded from job, failure and skipped-file counts.
 ZIP directory data and ZIP64 extensible records are limited to 16 MiB each before
 the ZIP directory is allocated; entry budgets count every declared entry.
 
+When an installed electronics module recognizes a ZIP as a Gerber fabrication set,
+we send it directly to that module in the desktop app and CLI. We keep the project
+archive route for every other ZIP, including when the module is missing, does not
+support ZIP detection yet, or cannot answer within its query limit.
+
 Folders and project ZIPs can be passed directly to `dutchman convert` or `convert-all`.
 The default output is a new `Project (SolidCraft)` folder beside the input. Project planning
 selects top-level Inventor and SolidWorks assemblies by their references, converts them

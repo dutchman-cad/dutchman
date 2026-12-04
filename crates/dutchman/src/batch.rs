@@ -797,6 +797,24 @@ fn plan_with_limit(
     max_files: usize,
     roots_only: bool,
 ) -> Plan {
+    plan_with_zip_detection(
+        inputs,
+        out_dir,
+        include,
+        max_files,
+        roots_only,
+        dutchman_core::module::zip_is_board,
+    )
+}
+
+fn plan_with_zip_detection(
+    inputs: &[PathBuf],
+    out_dir: &Path,
+    include: fn(&Path) -> bool,
+    max_files: usize,
+    roots_only: bool,
+    zip_is_board: impl Fn(&Path) -> bool,
+) -> Plan {
     let mut jobs = Vec::new();
     let mut problems = Vec::new();
     let mut skipped = BTreeMap::new();
@@ -834,7 +852,7 @@ fn plan_with_limit(
             continue;
         }
         let mut found = Vec::new();
-        let project_files = if extension_of(input) == "zip" {
+        let project_files = if extension_of(input) == "zip" && !zip_is_board(input) {
             match unpack_project(input) {
                 Ok(dir) => Some(std::sync::Arc::new(dir)),
                 Err(message) => {
@@ -2577,6 +2595,55 @@ mod tests {
             converted_names(&planned),
             ["Asm v1.f3d", "Big v1.f3z", "Lone v1.f3d", "Plate v1.f3d"]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn zip_detection_routes_only_claimed_boards_to_the_module() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("fab.zip");
+        project_zip(&archive, &[("part.f3d", b"synthetic project member")]);
+        let program = dir.path().join("electronics");
+        let missing = dir.path().join("missing");
+        for (reply, installed, board) in [
+            (
+                r#"echo '{"detection":"yes","format":"gerber_x2"}'"#,
+                true,
+                true,
+            ),
+            (r#"echo '{"detection":"no"}'"#, true, false),
+            ("exit 1", true, false),
+            ("echo unsupported", true, false),
+            ("", false, false),
+        ] {
+            std::fs::write(&program, format!("#!/bin/sh\n{reply}\n")).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let planned = plan_with_zip_detection(
+                std::slice::from_ref(&archive),
+                &dir.path().join("out"),
+                |_| true,
+                MAX_FILES,
+                false,
+                |path| {
+                    dutchman_core::module::zip_is_board_with(
+                        if installed { &program } else { &missing },
+                        path,
+                        &Default::default(),
+                    )
+                },
+            );
+            assert!(planned.problems.is_empty(), "{:?}", planned.problems);
+            assert_eq!(planned.jobs.len(), 1, "{reply}");
+            let job = planned.jobs.first().unwrap();
+            if board {
+                assert_eq!(job.input, archive);
+                assert!(job.project_files.is_none());
+            } else {
+                assert_eq!(job.input.file_name().unwrap(), "part.f3d");
+                assert!(job.project_files.is_some());
+            }
+        }
     }
 
     #[test]
