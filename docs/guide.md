@@ -200,6 +200,11 @@ and excluded from job, failure and skipped-file counts.
 ZIP directory data and ZIP64 extensible records are limited to 16 MiB each before
 the ZIP directory is allocated; entry budgets count every declared entry.
 
+When an installed electronics module recognizes a ZIP as a Gerber fabrication set,
+we send it directly to that module in the desktop app and CLI. We keep the project
+archive route for every other ZIP, including when the module is missing, does not
+support ZIP detection yet, or cannot answer within its query limit.
+
 Folders and project ZIPs can be passed directly to `dutchman convert` or `convert-all`.
 The default output is a new `Project (SolidCraft)` folder beside the input. Project planning
 selects top-level Inventor and SolidWorks assemblies by their references, converts them
@@ -1298,6 +1303,12 @@ the result. If a named failure cannot be removed, conversion stops without writi
 evaluator error or nonzero exit without named failed features means verification is
 unavailable: the design is still written, marked unverified, with the reason. Verification
 turned off remains unchecked.
+
+The final opening check also reports SolidCraft warnings that say an imported solid was
+not imported, had faces left out, or was imported as surfaces, even when every timeline
+feature reports success. These geometry losses name the import feature and preserve
+SolidCraft's warning. Compare the result with a matching STEP export before using it.
+Ordinary healing notices and open-sheet warnings alone do not establish geometry loss.
 
 Variable-radius fillets with an unproven chain direction report `variable fillets need
 a proven chain direction: their radius stations are not bound to a source start vertex,

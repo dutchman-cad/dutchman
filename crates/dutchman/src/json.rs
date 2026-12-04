@@ -1053,6 +1053,12 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
                     dutchman_core::OutputMatch::NotWritten => "not_written",
                 },
             });
+            if let (Some(id), Some(fields)) = (&feature.source_id, row.as_object_mut()) {
+                fields.insert("source_id".to_owned(), json!(id));
+            }
+            if let (false, Some(fields)) = (feature.selected_face_ids.is_empty(), row.as_object_mut()) {
+                fields.insert("selected_face_ids".to_owned(), json!(feature.selected_face_ids));
+            }
             if let (true, Some(fields)) = (feature.profile_unverified, row.as_object_mut()) {
                 fields.insert("profile_unverified".to_owned(), json!(true));
             }
@@ -2031,6 +2037,8 @@ mod tests {
             mode: Mode::PartialHistory,
             check: Check::Partial(format!("history stopped at {raw} (2 of 3 features kept)")),
             features: vec![FeatureOutcome {
+                source_id: None,
+                selected_face_ids: Vec::new(),
                 output: Default::default(),
                 name: Some("Fillet3".to_owned()),
                 kind: "fillet".to_owned(),
@@ -2335,6 +2343,8 @@ mod tests {
 
     fn feature(kind: &str, status: FeatureStatus) -> FeatureOutcome {
         FeatureOutcome {
+            source_id: None,
+            selected_face_ids: Vec::new(),
             output: Default::default(),
             name: Some(format!("{kind}1")),
             kind: kind.to_owned(),
@@ -2347,6 +2357,31 @@ mod tests {
             final_body: false,
             inferred: None,
         }
+    }
+
+    #[test]
+    fn history_source_ids_are_present_only_when_available() {
+        let absent = feature("extrude", FeatureStatus::Blocked);
+        let mut present = absent.clone();
+        present.source_id = Some("feature-a".to_owned());
+        present.selected_face_ids = vec!["face-a".to_owned(), "face-b".to_owned()];
+        let fields = Value::Object(outcome_fields(&Outcome {
+            mode: Mode::PartialHistory,
+            check: Check::Partial("face not found".to_owned()),
+            features: vec![present, absent],
+        }));
+        assert_eq!(
+            fields.pointer("/history/features/0/source_id"),
+            Some(&json!("feature-a"))
+        );
+        assert_eq!(
+            fields.pointer("/history/features/0/selected_face_ids"),
+            Some(&json!(["face-a", "face-b"]))
+        );
+        assert!(fields.pointer("/history/features/1/source_id").is_none());
+        assert!(fields
+            .pointer("/history/features/1/selected_face_ids")
+            .is_none());
     }
 
     #[test]
@@ -2806,6 +2841,8 @@ mod output_link_tests {
                 mode: Mode::History,
                 check: Check::Unverified("not checked".into()),
                 features: vec![dutchman_core::FeatureOutcome {
+                    source_id: None,
+                    selected_face_ids: Vec::new(),
                     output: dutchman_core::FeatureOutput { ids, method },
                     name: Some("Feature".into()),
                     kind: "extrude".into(),

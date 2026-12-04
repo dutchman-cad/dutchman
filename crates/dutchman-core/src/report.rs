@@ -461,6 +461,10 @@ pub enum OutputMatch {
 /// What became of one source feature.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FeatureOutcome {
+    /// The feature id in the source model, when available.
+    pub source_id: Option<String>,
+    /// Source face ids that could not be found during face-profile proof.
+    pub selected_face_ids: Vec<String>,
     /// Link to the features retained in the saved design.
     pub output: FeatureOutput,
     /// Its name in the source, when it has one.
