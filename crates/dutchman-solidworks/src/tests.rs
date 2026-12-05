@@ -11,6 +11,13 @@ use super::{generate, SolidWorksWriter};
 // the history is authored here to test macro text only.
 /// A synthetic part: a sketched circle extruded 5 mm, beside the unit cube's final shape.
 fn pad() -> Model {
+    pad_with(
+        json!({"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 5.0}}}),
+    )
+}
+
+/// [`pad`] with another extent.
+fn pad_with(extent: Value) -> Model {
     let mut wire =
         dutchman_core::ir_wire::to_value(&cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
     let arena = &mut wire["model"];
@@ -29,6 +36,7 @@ fn pad() -> Model {
         {"id": "synthetic:test:feature#1", "ordinal": 0, "name": "Profile", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": "synthetic:test:sketch#1"}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []},
         {"id": "synthetic:test:feature#2", "ordinal": 1, "name": "Solid", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {"profile": {"kind":"planar", "value": {"kind": "sketch", "value": "synthetic:test:sketch#1"}}, "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"}, "extent": {"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 5.0}}}, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}
     ]);
+    arena["features"][1]["definition"]["value"]["value"]["extent"] = extent;
     model(&wire)
 }
 
@@ -152,6 +160,66 @@ fn pocket_rows() -> Vec<Value> {
     rows
 }
 
+/// A 20 x 10 mm block padded 10 mm symmetric about XY, a boss run 8 mm up and 7 mm down, and
+/// three through-all cuts: both ways, down only, and up with 2 mm down. Each feature has its
+/// own sketch so a volunteer can check each feature's volume on its own.
+fn extent_rows() -> Vec<Value> {
+    let block = json!([
+        {"type": "line", "id": "c1", "a": 0, "b": 1, "construction": false},
+        {"type": "line", "id": "c2", "a": 1, "b": 2, "construction": false},
+        {"type": "line", "id": "c3", "a": 2, "b": 3, "construction": false},
+        {"type": "line", "id": "c4", "a": 3, "b": 0, "construction": false}
+    ]);
+    let circle = |radius: f64| json!([{"type": "circle", "id": "c1", "c": 0, "r": radius, "construction": false}]);
+    vec![
+        sketch_row(
+            1,
+            "Block sketch",
+            block,
+            points(&[[-10.0, -5.0], [10.0, -5.0], [10.0, 5.0], [-10.0, 5.0]]),
+        ),
+        extrude_row(
+            2,
+            1,
+            "Block",
+            "new_body",
+            json!({"direction": "symmetric", "convention": "total_distance", "distance": "10 mm"}),
+        ),
+        sketch_row(3, "Boss sketch", circle(2.0), points(&[[5.0, 0.0]])),
+        extrude_row(
+            4,
+            3,
+            "Boss",
+            "join",
+            json!({"direction": "positive", "distance": "8 mm", "distance2": "7 mm"}),
+        ),
+        sketch_row(5, "Hole sketch", circle(1.0), points(&[[-5.0, 0.0]])),
+        extrude_row(
+            6,
+            5,
+            "Hole",
+            "cut",
+            json!({"direction": "symmetric", "convention": "total_distance", "distance": "0 mm", "through_all": true}),
+        ),
+        sketch_row(7, "Notch sketch", circle(1.0), points(&[[0.0, -3.0]])),
+        extrude_row(
+            8,
+            7,
+            "Notch",
+            "cut",
+            json!({"direction": "negative", "distance": "0 mm", "through_all": true}),
+        ),
+        sketch_row(9, "Groove sketch", circle(1.0), points(&[[0.0, 3.0]])),
+        extrude_row(
+            10,
+            9,
+            "Groove",
+            "cut",
+            json!({"direction": "positive", "distance": "0 mm", "through_all": true, "distance2": "2 mm"}),
+        ),
+    ]
+}
+
 fn generated(rows: &[Value]) -> Result<String, String> {
     let parameters = BTreeMap::from([("back".to_owned(), "(0.2 cm)".to_owned())]);
     generate::macro_text(rows, &parameters).map(|(script, _)| script)
@@ -164,6 +232,11 @@ fn synthetic_histories_match_macro_goldens() {
     assert_eq!(report.outcome().unwrap().features.len(), 2);
     for (kind, script, golden) in [
         ("pad", pad, include_str!("../tests/golden/pad.swb")),
+        (
+            "extents",
+            generated(&extent_rows()).unwrap(),
+            include_str!("../tests/golden/extents.swb"),
+        ),
         (
             "pockets",
             generated(&pocket_rows()).unwrap(),
@@ -245,18 +318,18 @@ fn forms_beyond_the_first_slice_are_refused_by_name() {
         (with(2, "operation", json!("new_body")), "second body"),
         (
             with(1, "extent", extent(json!({"direction": "symmetric"}))),
-            "symmetric",
-        ),
-        (
-            with(1, "extent", extent(json!({"distance2": "3 mm"}))),
-            "two-sided",
+            "not measured by their total distance",
         ),
         (
             with(1, "extent", extent(json!({"through_all": true}))),
-            "through-all",
+            "through-all boss extrusions",
         ),
         (
             with(1, "extent", extent(json!({"taper": "1 deg"}))),
+            "tapered",
+        ),
+        (
+            with(1, "extent", extent(json!({"taper2": "1 deg"}))),
             "tapered",
         ),
         (
@@ -381,9 +454,6 @@ fn blind_cuts_keep_extent_guards_and_require_a_solid() {
     for extent in [
         json!({"distance": "0 mm"}),
         json!({"distance": "-1 mm"}),
-        json!({"distance": "1 mm", "through_all": true}),
-        json!({"distance": "1 mm", "direction": "symmetric"}),
-        json!({"distance": "1 mm", "distance2": "2 mm"}),
         json!({"distance": "1 mm", "taper": "1 deg"}),
         json!({"distance": "1 mm", "start_offset": "1 mm"}),
         json!({"distance": "1 mm", "to": {"type": "face"}}),
@@ -404,4 +474,122 @@ fn blind_cuts_keep_extent_guards_and_require_a_solid() {
     rows[1]["suppressed"] = json!(true);
     rows[2]["operation"] = json!("cut");
     assert!(generated(&rows).unwrap_err().contains("before a solid"));
+}
+
+#[test]
+fn other_extrusion_ends_call_their_own_helpers() {
+    let script = generated(&extent_rows()).unwrap();
+    for call in [
+        "Set Made(1) = ExtrudeEnds(Made(0), Title, 6, 0.01, -1, 0, False, False)\n",
+        "Set Made(3) = ExtrudeEnds(Made(2), Title, 0, 0.008, 0, 0.007, False, True)\n",
+        "Set Made(5) = CutEnds(Made(4), Title, 1, 0, 1, 0, False)\n",
+        "Set Made(7) = CutEnds(Made(6), Title, 1, 0, -1, 0, True)\n",
+        "Set Made(9) = CutEnds(Made(8), Title, 1, 0, 0, 0.002, False)\n",
+    ] {
+        assert!(script.contains(call), "{call}");
+    }
+    // Helpers a macro does not call are left out.
+    assert!(!script.contains("Private Function Cut("));
+    let slot = generated(&slot_rows()).unwrap();
+    assert!(!slot.contains("Ends(") && !slot.contains("Cut("));
+    let pockets = generated(&pocket_rows()).unwrap();
+    assert!(pockets.contains("Private Function Cut(") && !pockets.contains("Ends("));
+}
+
+#[test]
+fn extrusion_ends_without_a_safe_placement_are_refused_by_name() {
+    let base = extent_rows();
+    let with = |index: usize, extent: Value| {
+        let mut rows = base.clone();
+        rows[index]["extent"] = extent;
+        generated(&rows).unwrap_err()
+    };
+    for (error, expected) in [
+        (
+            with(
+                1,
+                json!({"direction": "symmetric", "convention": "half", "distance": "10 mm"}),
+            ),
+            "not measured by their total distance",
+        ),
+        (
+            with(
+                1,
+                json!({"direction": "positive", "convention": "total_distance", "distance": "10 mm"}),
+            ),
+            "these extrusion extents",
+        ),
+        (
+            with(
+                3,
+                json!({"direction": "symmetric", "convention": "total_distance", "distance": "8 mm", "distance2": "7 mm"}),
+            ),
+            "symmetric extrusions with a second distance",
+        ),
+        (
+            with(
+                3,
+                json!({"direction": "negative", "distance": "8 mm", "distance2": "7 mm"}),
+            ),
+            "first side runs against the sketch normal",
+        ),
+        (
+            with(
+                3,
+                json!({"direction": "positive", "distance": "8 mm", "distance2": "0 mm"}),
+            ),
+            "without a positive second depth",
+        ),
+        (
+            with(
+                3,
+                json!({"direction": "positive", "distance": "0 mm", "through_all": true}),
+            ),
+            "through-all boss extrusions",
+        ),
+        (
+            with(
+                1,
+                json!({"direction": "symmetric", "convention": "total_distance", "distance": "0 mm"}),
+            ),
+            "without a positive depth",
+        ),
+        (
+            with(
+                9,
+                json!({"direction": "negative", "distance": "0 mm", "through_all": true, "distance2": "2 mm"}),
+            ),
+            "first side runs against the sketch normal",
+        ),
+        (
+            with(1, json!({"direction": "sideways", "distance": "10 mm"})),
+            "sideways extrusion directions",
+        ),
+    ] {
+        assert!(error.contains(expected), "{error}");
+        assert!(error.contains("not supported yet"), "{error}");
+    }
+    let mut rows = base.clone();
+    rows[1]["operation"] = json!("cut");
+    assert!(generated(&rows).unwrap_err().contains("before a solid"));
+}
+
+#[test]
+fn symmetric_and_two_sided_cadir_extrusions_reach_the_macro() {
+    for (extent, call) in [
+        (
+            json!({"kind": "symmetric", "side": {"termination": {"kind": "blind", "length": 4.0}}}),
+            // CADIR's symmetric length is the total distance, as the mid plane end takes it.
+            "Set Made(1) = ExtrudeEnds(Made(0), Title, 6, 0.004, -1, 0, False, False)\n",
+        ),
+        (
+            json!({"kind": "two_sided",
+                "first": {"termination": {"kind": "blind", "length": 4.0}},
+                "second": {"termination": {"kind": "blind", "length": 6.0}}}),
+            "Set Made(1) = ExtrudeEnds(Made(0), Title, 0, 0.004, 0, 0.006, False, False)\n",
+        ),
+    ] {
+        let (script, _) = written(&pad_with(extent)).unwrap();
+        assert!(script.contains(call), "{script}");
+    }
 }

@@ -400,6 +400,64 @@ texts! {
     SyncTrayQuit => "sync_tray.quit",
     /// The tray icon's tooltip, and its title on Linux.
     SyncTrayTooltip => "sync_tray.tooltip",
+    // The Dutchman Sync window: its folder list and the add-folder page.
+    /// The window's title bar and the name beside the mark.
+    SyncWindowTitle => "sync_window.title",
+    SyncWindowAddFolder => "sync_window.add_folder",
+    SyncWindowAutoUpdate => "sync_window.auto_update",
+    /// A folder's pause button while it syncs; it names the next action.
+    SyncWindowPause => "sync_window.pause",
+    SyncWindowResume => "sync_window.resume",
+    /// `{when}` is one of the `sync_window.*_ago` strings or `sync_window.never`.
+    SyncWindowLastChecked => "sync_window.last_checked" [when],
+    SyncWindowNever => "sync_window.never",
+    SyncWindowSecondsAgo => "sync_window.seconds_ago" [count],
+    SyncWindowMinutesAgo => "sync_window.minutes_ago" [count],
+    SyncWindowHoursAgo => "sync_window.hours_ago" [count],
+    SyncWindowDaysAgo => "sync_window.days_ago" [count],
+    SyncWindowUpdateAll => "sync_window.update_all",
+    SyncWindowNoDesigns => "sync_window.no_designs",
+    SyncWindowColumnDesign => "sync_window.column_design",
+    SyncWindowColumnProgram => "sync_window.column_program",
+    SyncWindowColumnStatus => "sync_window.column_status",
+    SyncWindowColumnAction => "sync_window.column_action",
+    SyncWindowStatusChanged => "sync_window.status_changed",
+    SyncWindowStatusUpdating => "sync_window.status_updating" [percent],
+    SyncWindowStatusFailed => "sync_window.status_failed",
+    SyncWindowStatusMissing => "sync_window.status_missing",
+    SyncWindowStatusUpToDate => "sync_window.status_up_to_date",
+    SyncWindowStatusUnchecked => "sync_window.status_unchecked",
+    SyncWindowFetchAgain => "sync_window.fetch_again",
+    SyncWindowUpdate => "sync_window.update",
+    /// Opens a failed design's report.
+    SyncWindowWhy => "sync_window.why",
+    /// `{reason}` is the system's message, in English.
+    SyncWindowCannotOpenApp => "sync_window.cannot_open_app" [reason],
+    SyncWindowBack => "sync_window.back",
+    SyncWindowHeading => "sync_window.heading",
+    SyncWindowSourceFolder => "sync_window.source_folder",
+    /// The title of the folder dialog the source folder's button opens.
+    SyncWindowSourceDialog => "sync_window.source_dialog",
+    SyncWindowOutputFolder => "sync_window.output_folder",
+    /// The title of the folder dialog the output folder's button opens.
+    SyncWindowOutputDialog => "sync_window.output_dialog",
+    SyncWindowChoose => "sync_window.choose",
+    SyncWindowStart => "sync_window.start",
+    SyncWindowStartAtLogin => "sync_window.start_at_login",
+    /// `{reason}` is the system's message, in English.
+    SyncWindowCannotSaveSetting => "sync_window.cannot_save_setting" [reason],
+    SyncWindowFolders => "sync_window.folders",
+    /// `{reason}` is the system's message, in English.
+    SyncWindowCannotSaveSwitch => "sync_window.cannot_save_switch" [reason],
+    SyncWindowChooseSource => "sync_window.choose_source",
+    SyncWindowChooseOutput => "sync_window.choose_output",
+    SyncWindowNotAFolder => "sync_window.not_a_folder" [folder],
+    SyncWindowNested => "sync_window.nested",
+    /// `{reason}` is the system's message, in English.
+    SyncWindowCannotCreate => "sync_window.cannot_create" [folder, reason],
+    /// The notification shown when a folder is added.
+    SyncWindowStartedTitle => "sync_window.started_title",
+    SyncWindowStartedBody => "sync_window.started_body" [folder],
     /// Why a Fusion export or design list stopped, by the exporter's reason code.
     FusionExportInvalidJob => "fusion_export.invalid_job",
     FusionExportUnsupportedProtocol => "fusion_export.unsupported_protocol",

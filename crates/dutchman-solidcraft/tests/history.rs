@@ -19571,6 +19571,58 @@ fn an_inventor_extrude_distance_keeps_its_value_when_the_bound_parameter_differs
 const INVENTOR_EXPRESSIONS_FIXTURE: &str = "inventor_parameter_expressions.ipt";
 
 #[test]
+fn an_inventor_parts_hole_center_alignments_are_carried() {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures")
+        .join(INVENTOR_EXPRESSIONS_FIXTURE);
+    let model = dutchman_core::read(
+        dutchman_core::Format::InventorPart,
+        &input,
+        &mut Report::default(),
+    )
+    .unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    // Each hole circle's center alignment holds by construction: the circle is built on the
+    // sketch point it names, so nothing is reported as not carried.
+    let dropped: Vec<&str> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.detail.contains("constraints not carried"))
+        .map(|loss| loss.detail.as_str())
+        .collect();
+    assert!(dropped.is_empty(), "{dropped:?}");
+    let sketch = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["type"] == "sketch")
+        .unwrap();
+    let circles: Vec<&Value> = sketch["sketch"]["curves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["type"] == "circle")
+        .collect();
+    assert_eq!(circles.len(), 2);
+    // Both centers are still placed by dimensions, not only by their solved positions.
+    for circle in circles {
+        let center = &circle["c"];
+        assert!(
+            sketch["sketch"]["constraints"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|k| k["value"].is_number() && (&k["p"] == center || &k["q"] == center)),
+            "circle {} has no dimension on its center",
+            circle["id"]
+        );
+    }
+}
+
+#[test]
 fn an_inventor_part_keeps_its_parameter_expressions() {
     let input = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../dutchman-core/tests/fixtures")
