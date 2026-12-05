@@ -21,6 +21,11 @@ add-folder page and the reasons it gives when a folder can't be added or saved. 
 status, program names and errors from the system, such as one from the start-at-login setting,
 stay English for now.
 
+The **From SolidCraft** dialog, shown when SolidCraft sends a design to Dutchman, uses the
+catalogs for its title, status, the line with the save and conversion dates, and its buttons.
+The dates themselves, the Onshape status and errors from the sync engine or the system, such as
+a failed update, stay English for now.
+
 ## The files
 
 All catalogs are in `crates/dutchman-gui/locales/`:

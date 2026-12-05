@@ -1,14 +1,18 @@
 //! The design actions offered when SolidCraft sends a design to Dutchman.
 use eframe::egui;
+use std::borrow::Cow;
 use std::path::PathBuf;
+
+use crate::i18n::{self, Locale, Text};
 
 pub struct Design {
     pub path: PathBuf,
     pub entry: Option<dutchman::sync::Entry>,
-    pub message: String,
-    evidence: Option<String>,
+    message: Message,
+    evidence: Option<Evidence>,
     focus_pending: bool,
-    update: Option<std::sync::mpsc::Receiver<String>>,
+    update: Option<std::sync::mpsc::Receiver<Message>>,
+    locale: Locale,
 }
 #[derive(PartialEq, Eq)]
 pub enum Action {
@@ -17,6 +21,74 @@ pub enum Action {
     FetchAgain,
     Report,
 }
+
+/// What the dialog says about the design, drawn in the dialog's language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Message {
+    UpToDate,
+    SourceChanged,
+    InputMissing,
+    InputChanged,
+    Unavailable,
+    NotMade,
+    /// The source isn't where the link record says; both paths are shown.
+    Missing {
+        source: String,
+        record: String,
+    },
+    Checking,
+    /// Text from the sync engine or the system, which stays English for now.
+    Plain(String),
+}
+
+impl Message {
+    fn text(&self, locale: Locale) -> Cow<'_, str> {
+        let id = match self {
+            Self::UpToDate => Text::SendToAppStatusUpToDate,
+            Self::SourceChanged => Text::SendToAppSourceChanged,
+            Self::InputMissing => Text::SendToAppInputMissing,
+            Self::InputChanged => Text::SendToAppInputChanged,
+            Self::Unavailable => Text::SendToAppSourceUnavailable,
+            Self::NotMade => Text::SendToAppNotMadeExplained,
+            Self::Checking => Text::SendToAppChecking,
+            Self::Missing { source, record } => {
+                return Cow::Owned(i18n::format(
+                    locale,
+                    Text::SendToAppSourceMissing,
+                    &[("source", source), ("record", record)],
+                ));
+            }
+            Self::Plain(text) => return Cow::Borrowed(text),
+        };
+        Cow::Borrowed(i18n::text(locale, id))
+    }
+}
+
+/// When the source was saved and the design converted, already formatted as dates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Evidence {
+    /// Set only when the source changed after the conversion.
+    saved: Option<String>,
+    converted: String,
+}
+
+impl Evidence {
+    fn text(&self, locale: Locale) -> String {
+        match &self.saved {
+            Some(saved) => i18n::format(
+                locale,
+                Text::SendToAppEvidenceChanged,
+                &[("saved", saved), ("converted", &self.converted)],
+            ),
+            None => i18n::format(
+                locale,
+                Text::SendToAppEvidence,
+                &[("converted", &self.converted)],
+            ),
+        }
+    }
+}
+
 impl Design {
     pub fn open(path: PathBuf) -> Self {
         Self::open_with_time_formatter(path, local_time)
@@ -35,30 +107,24 @@ impl Design {
         folders.sort();
         folders.dedup();
         let entry = dutchman::from_solidcraft::lookup(&path, &folders);
-        let message = match entry.as_ref().map(|e| &e.status) {
-            Some(dutchman::sync::ScanStatus::Current) => "Up to date",
-            Some(dutchman::sync::ScanStatus::Changed) => entry
-                .as_ref()
-                .and_then(|e| e.input_change.as_ref())
-                .map_or("Source changed", |change| {
-                    if change.missing {
-                        "Input file missing"
-                    } else {
-                        "Input file changed"
-                    }
-                }),
-            Some(dutchman::sync::ScanStatus::Onshape) => dutchman::sync::ONSHAPE_STATUS,
-            Some(_) => "Source unavailable. Check its location and try again.",
-            None => "This design wasn't made by Dutchman, or its link record is missing.",
-        }
-        .to_owned();
-        let message = if let Some(entry) = entry
-            .as_ref()
-            .filter(|e| matches!(e.status, dutchman::sync::ScanStatus::Missing))
-        {
-            format!("Source unavailable. Looked for {} relative to {}, then the stored original path and registered Sync output folders. Restore the source or convert it again.", entry.source.display(), entry.record.display())
-        } else {
-            message
+        let message = match entry.as_ref() {
+            Some(entry) => match entry.status {
+                dutchman::sync::ScanStatus::Current => Message::UpToDate,
+                dutchman::sync::ScanStatus::Changed => match &entry.input_change {
+                    None => Message::SourceChanged,
+                    Some(change) if change.missing => Message::InputMissing,
+                    Some(_) => Message::InputChanged,
+                },
+                dutchman::sync::ScanStatus::Onshape => {
+                    Message::Plain(dutchman::sync::ONSHAPE_STATUS.to_owned())
+                }
+                dutchman::sync::ScanStatus::Missing => Message::Missing {
+                    source: entry.source.display().to_string(),
+                    record: entry.record.display().to_string(),
+                },
+                _ => Message::Unavailable,
+            },
+            None => Message::NotMade,
         };
         let evidence = entry.as_ref().and_then(|entry| evidence(entry, &format));
         Self {
@@ -68,12 +134,13 @@ impl Design {
             entry,
             message,
             update: None,
+            locale: Locale::default(),
         }
     }
     pub fn ui(&mut self, ctx: &egui::Context) -> Option<Action> {
         if let Some(receiver) = &self.update {
             if let Ok(message) = receiver.try_recv() {
-                if message == "Up to date" {
+                if message == Message::UpToDate {
                     let refreshed = Self::open(self.path.clone());
                     self.entry = refreshed.entry;
                     self.evidence = refreshed.evidence;
@@ -83,13 +150,15 @@ impl Design {
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
+        let locale = self.locale;
+        let t = |id| i18n::text(locale, id);
         let mut action = None;
         let modal = egui::Modal::new(egui::Id::new("from-solidcraft")).show(ctx, |ui| {
             ui.set_width(480.0);
             ui.horizontal(|ui| {
-                ui.strong("From SolidCraft");
+                ui.strong(t(Text::SendToAppTitle));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let close = ui.button("×").on_hover_text("Close dialog");
+                    let close = ui.button("×").on_hover_text(t(Text::SendToAppCloseDialog));
                     if self.focus_pending {
                         close.request_focus();
                         self.focus_pending = false;
@@ -103,11 +172,11 @@ impl Design {
             ui.heading(self.path.file_name().unwrap_or_default().to_string_lossy());
             let p = crate::theme::palette(ui);
             let (status, color) = if self.entry.is_none() {
-                ("Not made by Dutchman", p.lantern_text)
-            } else if self.message == "Up to date" {
-                ("Up to date", p.spectre)
+                (Cow::Borrowed(t(Text::SendToAppNotMade)), p.lantern_text)
+            } else if self.message == Message::UpToDate {
+                (self.message.text(locale), p.spectre)
             } else {
-                (self.message.as_str(), p.lantern_text)
+                (self.message.text(locale), p.lantern_text)
             };
             egui::Frame::new()
                 .fill(color.gamma_multiply(0.12))
@@ -117,11 +186,11 @@ impl Design {
                     ui.colored_label(color, status);
                 });
             if let Some(evidence) = &self.evidence {
-                ui.label(evidence);
+                ui.label(evidence.text(locale));
             }
             ui.add_space(12.0);
             if self.entry.is_none() {
-                ui.label(&self.message);
+                ui.label(self.message.text(locale));
             }
             if let Some(entry) = &self.entry {
                 ui.horizontal_wrapped(|ui| {
@@ -132,26 +201,26 @@ impl Design {
                             .unwrap_or_default()
                             .to_string_lossy(),
                     );
-                    if ui.link("Show source").clicked() {
+                    if ui.link(t(Text::SendToAppShowSource)).clicked() {
                         if let Err(message) = crate::platform::reveal(&entry.source) {
-                            self.message = message;
+                            self.message = Message::Plain(message);
                         }
                     }
                 });
                 ui.add_space(12.0);
-                let current = self.message == "Up to date";
+                let current = self.message == Message::UpToDate;
                 let onshape = entry.status == dutchman::sync::ScanStatus::Onshape;
                 if ui
                     .add_enabled(
                         self.update.is_none() && !current,
                         egui::Button::new(
-                            egui::RichText::new(if onshape {
-                                "Fetch again"
+                            egui::RichText::new(t(if onshape {
+                                Text::SendToAppFetchAgain
                             } else if current {
-                                "Up to date"
+                                Text::SendToAppUpToDateButton
                             } else {
-                                "Update from source"
-                            })
+                                Text::SendToAppUpdate
+                            }))
                             .color(p.on_spectre),
                         )
                         .fill(p.spectre)
@@ -165,7 +234,7 @@ impl Design {
                         let path = self.path.clone();
                         let (send, receive) = std::sync::mpsc::channel();
                         self.update = Some(receive);
-                        self.message = "Checking source…".into();
+                        self.message = Message::Checking;
                         std::thread::spawn(move || {
                             let design = Self::open(path);
                             let message = match design.entry {
@@ -175,7 +244,7 @@ impl Design {
                                         dutchman::sync::ScanStatus::Current
                                     ) =>
                                 {
-                                    "Up to date".to_owned()
+                                    Message::UpToDate
                                 }
                                 Some(entry) => {
                                     let context = dutchman::sync::Context {
@@ -185,8 +254,8 @@ impl Design {
                                         solidcraft: None,
                                     };
                                     match dutchman::sync::update(&entry, &context, None, &|_| {}) {
-                                        Ok(_) => "Up to date".into(),
-                                        Err((why, _)) => why,
+                                        Ok(_) => Message::UpToDate,
+                                        Err((why, _)) => Message::Plain(why),
                                     }
                                 }
                                 None => design.message,
@@ -195,15 +264,15 @@ impl Design {
                         });
                     }
                 }
-                if ui.button("Convert again with other options").clicked() {
+                if ui.button(t(Text::SendToAppConvertAgain)).clicked() {
                     action = Some(Action::Options);
                 }
             }
-            if ui.button("Report a problem").clicked() {
+            if ui.button(t(Text::SendToAppReport)).clicked() {
                 action = Some(Action::Report);
             }
             ui.separator();
-            if ui.button("Close").clicked() {
+            if ui.button(t(Text::SendToAppClose)).clicked() {
                 action = Some(Action::Close);
             }
         });
@@ -218,7 +287,7 @@ impl Design {
 fn evidence(
     entry: &dutchman::sync::Entry,
     format: &impl Fn(&str) -> Option<String>,
-) -> Option<String> {
+) -> Option<Evidence> {
     use std::io::Read;
     let file = std::fs::File::open(&entry.record).ok()?;
     let mut bytes = Vec::new();
@@ -229,7 +298,7 @@ fn evidence(
     let record: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     let converted = record.get("converted_at")?.as_str()?;
     let saved = std::fs::metadata(&entry.source).ok()?.modified().ok()?;
-    evidence_with(
+    evidence_of(
         entry.status == dutchman::sync::ScanStatus::Changed,
         saved,
         converted,
@@ -237,23 +306,31 @@ fn evidence(
     )
 }
 
-/// Formatter seam keeps tests independent of the machine's clock and timezone.
+/// Formatter seam keeps tests independent of the machine's clock and timezone. The line is in
+/// English; the dialog draws it in its own language.
 pub fn evidence_with(
     changed: bool,
     saved: std::time::SystemTime,
     converted: &str,
     format: impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
+    evidence_of(changed, saved, converted, format).map(|evidence| evidence.text(Locale::En))
+}
+
+fn evidence_of(
+    changed: bool,
+    saved: std::time::SystemTime,
+    converted: &str,
+    format: impl Fn(&str) -> Option<String>,
+) -> Option<Evidence> {
     let converted = format(converted)?;
-    if changed {
+    let saved = if changed {
         let seconds = saved.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-        Some(format!(
-            "Source saved {} · design converted {converted}",
-            format(&format!("@{seconds}"))?
-        ))
+        Some(format(&format!("@{seconds}"))?)
     } else {
-        Some(format!("Converted {converted}"))
-    }
+        None
+    };
+    Some(Evidence { saved, converted })
 }
 
 // Use the operating system's timezone database (including historical daylight saving).
@@ -358,4 +435,102 @@ pub fn original_options(entry: &dutchman::sync::Entry) -> Result<dutchman::Conve
         )
     })?;
     dutchman::link::options_from_record(&record, folder)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+    use super::*;
+
+    /// Each string of the dialog with the English it had before it moved to the catalogs.
+    const PLAIN: &[(Text, &str)] = &[
+        (Text::SendToAppTitle, "From SolidCraft"),
+        (Text::SendToAppCloseDialog, "Close dialog"),
+        (Text::SendToAppNotMade, "Not made by Dutchman"),
+        (Text::SendToAppStatusUpToDate, "Up to date"),
+        (Text::SendToAppSourceChanged, "Source changed"),
+        (Text::SendToAppInputMissing, "Input file missing"),
+        (Text::SendToAppInputChanged, "Input file changed"),
+        (
+            Text::SendToAppSourceUnavailable,
+            "Source unavailable. Check its location and try again.",
+        ),
+        (
+            Text::SendToAppNotMadeExplained,
+            "This design wasn't made by Dutchman, or its link record is missing.",
+        ),
+        (Text::SendToAppShowSource, "Show source"),
+        (Text::SendToAppFetchAgain, "Fetch again"),
+        (Text::SendToAppUpToDateButton, "Up to date"),
+        (Text::SendToAppUpdate, "Update from source"),
+        (Text::SendToAppChecking, "Checking source…"),
+        (
+            Text::SendToAppConvertAgain,
+            "Convert again with other options",
+        ),
+        (Text::SendToAppReport, "Report a problem"),
+        (Text::SendToAppClose, "Close"),
+    ];
+
+    #[test]
+    fn the_dialog_reads_as_before_in_a_language_with_every_string_pending() {
+        for locale in [Locale::En, Locale::De] {
+            for (text, english) in PLAIN {
+                assert_eq!(i18n::text(locale, *text), *english, "{text:?}");
+            }
+            let missing = Message::Missing {
+                source: "/tmp/demo/Synthetic bracket.f3d".into(),
+                record: "/tmp/demo/Synthetic bracket.sc.dutchman.json".into(),
+            };
+            assert_eq!(
+                missing.text(locale),
+                "Source unavailable. Looked for /tmp/demo/Synthetic bracket.f3d relative to \
+                 /tmp/demo/Synthetic bracket.sc.dutchman.json, then the stored original path \
+                 and registered Sync output folders. Restore the source or convert it again."
+            );
+            let changed = Evidence {
+                saved: Some("Nov 28 14:42".into()),
+                converted: "Nov 28 14:02".into(),
+            };
+            assert_eq!(
+                changed.text(locale),
+                "Source saved Nov 28 14:42 · design converted Nov 28 14:02"
+            );
+            let current = Evidence {
+                saved: None,
+                converted: "Nov 28 14:02".into(),
+            };
+            assert_eq!(current.text(locale), "Converted Nov 28 14:02");
+            assert_eq!(
+                Message::Plain("Onshape design".into()).text(locale),
+                "Onshape design"
+            );
+        }
+    }
+
+    #[test]
+    fn a_language_with_every_string_pending_shows_the_english_dialog() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut design = Design::open_with_time_formatter(dir.path().join("Unlinked.sc"), |_| {
+            Some("Nov 28 14:02".into())
+        });
+        design.locale = Locale::De;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(
+                |ctx, design: &mut Design| {
+                    egui::CentralPanel::default().show(ctx, |_| {});
+                    design.ui(ctx);
+                },
+                design,
+            );
+        harness.run_steps(4);
+        use egui_kittest::kittest::Queryable;
+        harness.get_by_label(i18n::text(Locale::En, Text::SendToAppTitle));
+        harness.get_by_label("Not made by Dutchman");
+        harness.get_by_label("This design wasn't made by Dutchman, or its link record is missing.");
+        harness.get_by_label("Report a problem");
+        harness.get_by_label("Close");
+    }
 }

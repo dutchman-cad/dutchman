@@ -482,6 +482,33 @@ texts! {
     FusionExportUnexpectedError => "fusion_export.unexpected_error",
     /// The same, with the error name the exporter gave (never a design or path).
     FusionExportUnexpectedErrorNamed => "fusion_export.unexpected_error_named" [message],
+    // The From SolidCraft dialog, shown when SolidCraft sends a design to Dutchman.
+    SendToAppTitle => "send_to_app.title",
+    /// The hover text of the dialog's × button.
+    SendToAppCloseDialog => "send_to_app.close_dialog",
+    /// The status badge of a design without a link record.
+    SendToAppNotMade => "send_to_app.not_made",
+    /// The status badge of a design that matches its source.
+    SendToAppStatusUpToDate => "send_to_app.status_up_to_date",
+    SendToAppSourceChanged => "send_to_app.source_changed",
+    SendToAppInputMissing => "send_to_app.input_missing",
+    SendToAppInputChanged => "send_to_app.input_changed",
+    SendToAppSourceUnavailable => "send_to_app.source_unavailable",
+    /// `{source}` and `{record}` are paths.
+    SendToAppSourceMissing => "send_to_app.source_missing" [source, record],
+    SendToAppNotMadeExplained => "send_to_app.not_made_explained",
+    /// `{saved}` and `{converted}` are dates, formatted in English.
+    SendToAppEvidenceChanged => "send_to_app.evidence_changed" [saved, converted],
+    SendToAppEvidence => "send_to_app.evidence" [converted],
+    SendToAppShowSource => "send_to_app.show_source",
+    SendToAppFetchAgain => "send_to_app.fetch_again",
+    /// The disabled update button of a design that matches its source.
+    SendToAppUpToDateButton => "send_to_app.up_to_date_button",
+    SendToAppUpdate => "send_to_app.update",
+    SendToAppChecking => "send_to_app.checking",
+    SendToAppConvertAgain => "send_to_app.convert_again",
+    SendToAppReport => "send_to_app.report",
+    SendToAppClose => "send_to_app.close",
 }
 
 /// A language the app has a catalog for.
