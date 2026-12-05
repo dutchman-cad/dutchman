@@ -456,6 +456,9 @@ pub enum VersionGate {
     MoveBody,
     /// Fixed-plane drafts of faces of the feature's own input topology.
     Draft,
+    /// Trimmed regions whose boundary is pinched where a hole touches the outer boundary from
+    /// inside, named by one interior point; older releases pick a different region there.
+    PinchedRegion,
     /// Planar face translation and rotation with a replay proof.
     TransformFace,
     /// Linked Insert Design with cached bodies and a source file.
@@ -522,6 +525,7 @@ impl VersionGate {
             Self::TransformFace => SolidCraftVersion::V0_52_0,
             Self::MoveBody => SolidCraftVersion::V0_45_0,
             Self::Draft => SolidCraftVersion::V0_46_0,
+            Self::PinchedRegion => SolidCraftVersion::V0_54_0,
             Self::LinkedDesign => SolidCraftVersion::V0_44_0,
             Self::ThinExtrude => SolidCraftVersion::V0_44_0,
             Self::TopologicalEdges => SolidCraftVersion::V0_44_0,
@@ -622,6 +626,9 @@ pub struct SolidCraftVersion([u64; 3]);
 impl SolidCraftVersion {
     /// First release whose CLI eval path can be avoided with a measured inspection.
     pub const V0_53_0: Self = Self([0, 53, 0]);
+    /// First release whose point pick names the region beside a hole that touches the outer
+    /// boundary from inside; 0.53 picks the region and the hole together.
+    pub const V0_54_0: Self = Self([0, 54, 0]);
 
     /// First release with Transform Face and with symmetric and independent two-sided extrusion
     /// tapers; also the release used to prove circular planar extrude face selections.
@@ -5081,6 +5088,8 @@ mod version_tests {
         }
         assert_eq!(target.extension(), previous.extension());
         assert!(!loses_history_before_split_faces(target));
+        assert!(!VersionGate::PinchedRegion.supported(previous));
+        assert!(VersionGate::PinchedRegion.supported(target));
     }
 
     #[test]
@@ -5101,6 +5110,7 @@ mod version_tests {
             VersionGate::ClosedCircleBlend,
             VersionGate::MoveBody,
             VersionGate::UnifiedThread,
+            VersionGate::PinchedRegion,
         ] {
             assert_eq!(gate.supported(target), gate.supported(previous));
         }

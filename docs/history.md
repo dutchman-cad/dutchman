@@ -602,7 +602,10 @@ hidden **Editable history (unverified)** component beside the visible original, 
 `mode: partial_history` and verification `unverified`. In an assembly each part with a mapped
 history is written that way, inside the part's own component.
 
-A trimmed profile region, including a revolve's, is selected by a point inside its boundary. When a
+A trimmed profile region, including a revolve's, is selected by a point inside its boundary. A
+region whose boundary is pinched where a hole touches it from inside, such as a circle tangent to a
+side of the square it lies in, is selected the same way when the target is SolidCraft 0.54 or
+newer; older targets pick the hole too, so they keep the refusal. When a
 native profile selection can't be resolved, Dutchman tries the selected curves and then the whole
 sketch, and keeps the feature only when SolidCraft's body check confirms it; the loss
 `history/profile-region-inferred` says so. Otherwise the feature stays blocked with its reason.

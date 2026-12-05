@@ -6055,6 +6055,112 @@ fn solidcraft_replays_regions_resolved_by_a_shared_circle() {
     );
 }
 
+/// A 20 mm square beside the cube's sketch with a 5 mm circle inside it that touches its right
+/// side at (40, 10). As Fusion states it, the region between them is one boundary pinched at the
+/// touch: the right side is split there and the circle is run round clockwise from it.
+fn tangent_hole_history() -> Model {
+    let line_use = |key: u32| {
+        json!({"entity": format!("f3d:model:sketch-entity#{key}"),
+        "parameter_range": [0.0, 1.0], "reversed": false})
+    };
+    let circle_use = json!({"entity": "f3d:model:sketch-entity#7",
+        "parameter_range": [0.0, std::f64::consts::TAU], "reversed": true});
+    let profile = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH,
+    "regions": [{"kind": "trimmed", "outer_boundary": [
+        line_use(5), line_use(6), circle_use, line_use(8), line_use(9), line_use(10)
+    ], "hole_boundaries": []}]}});
+    let mut model = cube_with_history(2.0, profile, None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            line(5, [20.0, 0.0], [40.0, 0.0]),
+            line(6, [40.0, 0.0], [40.0, 10.0]),
+            circle(7, [35.0, 10.0], 5.0),
+            line(8, [40.0, 10.0], [40.0, 20.0]),
+            line(9, [40.0, 20.0], [20.0, 20.0]),
+            line(10, [20.0, 20.0], [20.0, 0.0]),
+        ]);
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+fn pinched_region_writer(version: dutchman_solidcraft::SolidCraftVersion) -> SolidCraftWriter {
+    SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(version))
+}
+
+#[test]
+fn a_hole_touching_its_square_from_inside_is_named_by_a_point_between_them() {
+    let (document, report) = convert(
+        &tangent_hole_history(),
+        &pinched_region_writer(dutchman_solidcraft::SolidCraftVersion::V0_54_0),
+    );
+    assert!(
+        history_line(&report).starts_with("2 of 2 features rebuilt"),
+        "{report:?}"
+    );
+    let extrude = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|f| f["type"] == "extrude")
+        .unwrap();
+    let points = extrude["profiles"]["points"].as_array().unwrap();
+    assert_eq!(points.len(), 1, "{extrude}");
+    let (x, y) = (
+        points[0][0].as_f64().unwrap(),
+        points[0][1].as_f64().unwrap(),
+    );
+    assert!(x > 20.0 && x < 40.0 && y > 0.0 && y < 20.0, "{points:?}");
+    assert!((x - 35.0).hypot(y - 10.0) > 5.0, "{points:?}");
+}
+
+#[test]
+fn a_hole_touching_its_square_keeps_the_refusal_before_solidcraft_054() {
+    // The default target (0.52, capped there whatever CLI is installed) keeps it too.
+    for writer in [
+        pinched_region_writer(dutchman_solidcraft::SolidCraftVersion::V0_53_0),
+        SolidCraftWriter::new().verification(Verification::Off),
+    ] {
+        let (_, report) = convert(&tangent_hole_history(), &writer);
+        assert!(
+            format!("{report:?}").contains("does not close unambiguously"),
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
+fn solidcraft_extrudes_the_square_without_the_hole_that_touches_it() {
+    let Some(cli) = solidcraft() else { return };
+    // Use the CLI's actual release: detected() intentionally caps the default output target.
+    let version = dutchman_solidcraft::solidcraft_version(&Verification::With(cli.clone()))
+        .and_then(|line| {
+            line.split_whitespace()
+                .last()?
+                .trim_start_matches('v')
+                .parse::<dutchman_solidcraft::SolidCraftVersion>()
+                .ok()
+        })
+        .expect("the configured SolidCraft CLI must report its release");
+    if !dutchman_solidcraft::VersionGate::PinchedRegion.supported(version) {
+        eprintln!("skipped: pinched regions need SolidCraft 0.54 or newer");
+        return;
+    }
+    let (design, _) = written_with(
+        &tangent_hole_history(),
+        &pinched_region_writer(dutchman_solidcraft::SolidCraftVersion::V0_54_0),
+    );
+    let got = volumes(&cli, &design);
+    // SolidCraft 0.53 also took the disk: 2 (400 + 25 pi).
+    let want = 2.0 * (400.0 - 25.0 * std::f64::consts::PI);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!((got[0] - want).abs() / want < 1e-3, "{got:?} vs {want}");
+}
+
 /// Two half-discs on the same circle and a strict interval of a longer diameter.
 /// Opposite directed boundaries must select opposite interiors despite identical curve sets.
 fn trimmed_half_disc_revolve(upper: bool, angle: f64) -> Model {

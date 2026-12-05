@@ -332,7 +332,11 @@ copy with unused splitters as construction: any solid curve the extrude does not
 touches, enters or crosses one of its selected loops, a curve it cannot follow included; the original sketch's geometry, constraints, and
 parameters are preserved. Boundary matching remains exact and unique. Trimmed boundary rings
 sharing a curved carrier resolve their parameter reading together, retaining the refusal when
-the surviving readings disagree. One-sided extrudes may
+the surviving readings disagree. A trimmed ring that meets itself is refused unless, for targets
+of SolidCraft 0.54 or newer, it meets itself only at one vertex where a hole touches its outer
+boundary from inside (`single_inner_pinch` in `history/crossing.rs`), and its curves, compared
+exactly, meet nowhere else but where consecutive ones join (`contacts_only_at`): two loops that
+touch from outside, a real crossing, or a second contact keep the refusal. One-sided extrudes may
 carry draft (positive grows outward), end on such a face with an offset, or end on a resolved
 parallel plane. Before any body-building feature, a plane end uses its origin as a fixed
 To Object point (SolidCraft accepts a free point without a construction plane or body face).
