@@ -1413,8 +1413,8 @@ mod link_feedback_tests {
             assert!(super::looks_like_link(&link));
             let error = dutchman::onshape::DocumentUrl::parse(&link, None).unwrap_err();
             assert_eq!(error.message, dutchman::onshape::LINK_HELP);
-            assert!(error.message.contains("browser’s address bar"));
-            assert!(error.message.contains("/e/<element>"));
+            assert!(error.message.contains("Part Studio’s own address"));
+            assert!(error.message.contains("/e/ followed by the tab’s ID"));
         }
         for kind in ["w", "v"] {
             let link = format!("{root}/{kind}/bbbbbbbbbbbbbbbbbbbbbbbb/e/cccccccccccccccccccccccc?renderMode=0#tab");

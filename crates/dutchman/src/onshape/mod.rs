@@ -121,7 +121,7 @@ fn id(value: &str) -> Result<String> {
 }
 
 /// Guidance shared by link parsing and desktop feedback for links without a Part Studio.
-pub const LINK_HELP: &str = "Open the Part Studio tab in Onshape and copy the address from your browser’s address bar; Dutchman needs a link that ends in /e/<element>.";
+pub const LINK_HELP: &str = "Dutchman needs the Part Studio’s own address: open that tab in Onshape and copy the address from your browser (it contains /e/ followed by the tab’s ID).";
 
 pub const DEFAULT_HOST: &str = "cad.onshape.com";
 pub const HOST_HELP: &str = "Use cad.onshape.com or your company's <company>.onshape.com address, optionally as an https URL.";

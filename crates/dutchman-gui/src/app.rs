@@ -1052,10 +1052,10 @@ impl App {
 
     fn queue_link(&mut self, source: crate::paste::Source, ctx: &egui::Context) {
         if let crate::paste::Source::Onshape(link) = &source {
-            if let Err(error) = dutchman::onshape::DocumentUrl::parse(link, None) {
+            // The panel shows why the link can't be used, under its link field.
+            if dutchman::onshape::DocumentUrl::parse(link, None).is_err() {
                 self.onshape.link = link.clone();
                 self.onshape.open = true;
-                self.notice = Some(error.message);
                 return;
             }
             if !self.onshape.connected() {
@@ -1373,7 +1373,8 @@ impl App {
                 self.onshape.link = link.to_owned();
                 self.onshape.open = true;
                 match dutchman::onshape::DocumentUrl::parse(link, None) {
-                    Err(error) => self.notice = Some(error.message),
+                    // The panel shows why, under its link field.
+                    Err(_) => {}
                     Ok(_) if !self.onshape.connected() => {
                         self.notice = Some(
                             crate::i18n::text(
@@ -6641,10 +6642,9 @@ mod tests {
         h.run_steps(4);
         assert!(h.state().pending_links.is_empty());
         assert!(h.state().onshape.open);
-        assert_eq!(
-            h.state().notice.as_deref(),
-            Some(dutchman::onshape::LINK_HELP)
-        );
+        // Shown once, in the panel under its link field; no footer notice repeats it.
+        assert_eq!(h.state().notice, None);
+        h.get_by_label(dutchman::onshape::LINK_HELP);
     }
 
     #[test]
