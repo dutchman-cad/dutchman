@@ -1883,7 +1883,7 @@ fn prove_selected(
 /// edges differ.
 fn not_found(face: &Boundary, nearest: Option<(f64, &ReplayedFace, &[ReplayedEdge])>) -> String {
     let head = format!(
-        "its face ({:.4} mm2, {} boundary edges) is not among the faces SolidCraft rebuilds \
+        "its face ({:.4} mm2, {} source boundary edges before joining collinear lines) is not among the faces SolidCraft rebuilds \
          before it",
         face.area,
         face.edges.len()
@@ -1932,20 +1932,112 @@ fn not_found(face: &Boundary, nearest: Option<(f64, &ReplayedFace, &[ReplayedEdg
         None => "its edges all match".to_owned(),
     };
     format!(
-        "{head}: the nearest face on its plane is {:.4} mm2 with {} edges, and {detail}",
+        "{head}: the nearest face on its plane is {:.4} mm2 with {} rebuilt edges before joining collinear lines, and {detail}",
         candidate.area,
         named.len()
     )
 }
 
+/// Join only endpoint-connected, forward-running pieces of the same straight carrier.
+/// Keep every original endpoint so repeated joins cannot gradually erase a bend.
+fn straight_runs(lines: Vec<(V3, V3)>) -> Vec<(V3, V3)> {
+    let mut runs: Vec<(V3, V3, Vec<V3>)> =
+        lines.into_iter().map(|(a, b)| (a, b, vec![a, b])).collect();
+    loop {
+        let mut join = None;
+        'pairs: for (i, (a, b, points)) in runs.iter().enumerate() {
+            for (j, (c, d, other)) in runs.iter().enumerate().skip(i + 1) {
+                for (start, at, next, end) in [
+                    (*a, *b, *c, *d),
+                    (*a, *b, *d, *c),
+                    (*b, *a, *c, *d),
+                    (*b, *a, *d, *c),
+                ] {
+                    if !close(at, next) || dot(sub(at, start), sub(end, next)) <= 0.0 {
+                        continue;
+                    }
+                    let direction = sub(end, start);
+                    let length = norm(direction);
+                    if length <= NEAR {
+                        continue;
+                    }
+                    let on = |p: &V3| norm(cross(sub(*p, start), direction)) / length <= NEAR;
+                    if points.iter().chain(other).all(on) {
+                        join = Some((i, j, start, end));
+                        break 'pairs;
+                    }
+                }
+            }
+        }
+        let Some((i, j, start, end)) = join else {
+            break;
+        };
+        let (_, _, other) = runs.remove(j);
+        if let Some(run) = runs.get_mut(i) {
+            run.0 = start;
+            run.1 = end;
+            run.2.extend(other);
+        }
+    }
+    runs.into_iter().map(|(a, b, _)| (a, b)).collect()
+}
+
 /// Whether `named`, the edges SolidCraft names for a face, are exactly the face's edges: each
 /// lies along one of them, and together they run its whole length. SolidCraft may split a
 /// circle in two, and measures a curved edge from its mesh: a short arc can come back as a
-/// single chord. So a line is covered by length, and an arc or circle by the turn its pieces
-/// span about its centre.
+/// single chord. Straight runs are joined on both sides before comparing endpoints;
+/// an arc or circle is covered by the turn its pieces span about its centre.
 fn bounds(face: &Boundary, named: &[&ReplayedEdge]) -> bool {
-    let mut covered = vec![0.0; face.edges.len()];
+    let source_lines = straight_runs(
+        face.edges
+            .iter()
+            .filter_map(|edge| match edge {
+                Edge::Line { start, end } => Some((*start, *end)),
+                _ => None,
+            })
+            .collect(),
+    );
+    let is_line = |edge: &ReplayedEdge| {
+        let chord = sub(edge.end, edge.start);
+        let length = norm(chord);
+        edge.circle.is_none()
+            && length > NEAR
+            && norm(cross(sub(edge.mid, edge.start), chord)) / length <= NEAR
+            && dot(sub(edge.mid, edge.start), sub(edge.end, edge.mid)) >= 0.0
+            && (edge.length - length).abs() <= NEAR
+    };
+    let mut line_pieces = Vec::new();
+    let mut curved = Vec::new();
     for rebuilt in named {
+        if is_line(rebuilt)
+            && source_lines.iter().any(|(a, b)| {
+                let direction = sub(*b, *a);
+                [rebuilt.start, rebuilt.end]
+                    .iter()
+                    .all(|p| norm(cross(sub(*p, *a), direction)) / norm(direction) <= NEAR)
+            })
+        {
+            line_pieces.push((rebuilt.start, rebuilt.end));
+        } else {
+            curved.push(*rebuilt);
+        }
+    }
+    let rebuilt_lines = straight_runs(line_pieces);
+    if source_lines.len() != rebuilt_lines.len()
+        || source_lines.iter().any(|(a, b)| {
+            rebuilt_lines
+                .iter()
+                .filter(|(c, d)| {
+                    (close(*a, *c) && close(*b, *d)) || (close(*a, *d) && close(*b, *c))
+                })
+                .count()
+                != 1
+        })
+    {
+        return false;
+    }
+    let mut covered = vec![0.0; face.edges.len()];
+    for rebuilt in curved {
         let mut along = face
             .edges
             .iter()
@@ -1966,10 +2058,7 @@ fn bounds(face: &Boundary, named: &[&ReplayedEdge]) -> bool {
         .iter()
         .zip(&covered)
         .all(|(edge, total)| match edge {
-            Edge::Line { .. } => {
-                (total - edge.length()).abs()
-                    <= crate::tolerances::FACE_LINE_COVER * edge.length().max(1.0)
-            }
+            Edge::Line { .. } => *total == 0.0,
             Edge::Arc { .. } => (total - edge_sweep(edge).abs()).abs() <= TURN_SLACK,
             Edge::Circle { .. } => (total - TAU).abs() <= TURN_SLACK,
         })
@@ -2630,6 +2719,99 @@ mod tests {
             index: None,
             circle: None,
         }
+    }
+
+    fn square_boundary(split: bool) -> Boundary {
+        let points = if split {
+            vec![
+                (0.0, 0.0),
+                (4.0, 0.0),
+                (10.0, 0.0),
+                (10.0, 3.0),
+                (10.0, 7.0),
+                (10.0, 10.0),
+                (0.0, 10.0),
+                (0.0, 0.0),
+            ]
+        } else {
+            vec![
+                (0.0, 0.0),
+                (10.0, 0.0),
+                (10.0, 10.0),
+                (0.0, 10.0),
+                (0.0, 0.0),
+            ]
+        };
+        Boundary {
+            source_id: None,
+            area: 100.0,
+            edges: points
+                .windows(2)
+                .map(|pair| Edge::Line {
+                    start: [pair[0].0, pair[0].1, 0.0],
+                    end: [pair[1].0, pair[1].1, 0.0],
+                })
+                .collect(),
+        }
+    }
+
+    fn replay_lines(face: &Boundary) -> Vec<ReplayedEdge> {
+        face.edges
+            .iter()
+            .map(|edge| {
+                let (a, b) = edge.ends();
+                rebuilt(
+                    (a[0], a[1]),
+                    ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0),
+                    (b[0], b[1]),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn collinear_partition_matches_in_both_directions() {
+        for (source, target) in [(true, false), (false, true)] {
+            let source = square_boundary(source);
+            let mut target = replay_lines(&square_boundary(target));
+            // Naming order and edge orientation need not follow loop traversal.
+            target.reverse();
+            for edge in &mut target {
+                std::mem::swap(&mut edge.start, &mut edge.end);
+            }
+            assert!(bounds(&source, &target.iter().collect::<Vec<_>>()));
+        }
+    }
+
+    #[test]
+    fn collinear_partition_rejects_a_real_turn_gap_or_overlap() {
+        for offset in [0.001, -0.001] {
+            let mut source = square_boundary(true);
+            if let Some(Edge::Line { end, .. }) = source.edges.get_mut(0) {
+                end[0] += offset;
+            }
+            let target = replay_lines(&square_boundary(false));
+            assert!(!bounds(&source, &target.iter().collect::<Vec<_>>()));
+            let split = replay_lines(&source);
+            assert!(!bounds(
+                &square_boundary(false),
+                &split.iter().collect::<Vec<_>>()
+            ));
+        }
+        let mut source = square_boundary(true);
+        if let Some(Edge::Line { end, .. }) = source.edges.get_mut(0) {
+            end[1] = 0.001;
+        }
+        if let Some(Edge::Line { start, .. }) = source.edges.get_mut(1) {
+            start[1] = 0.001;
+        }
+        let target = replay_lines(&square_boundary(false));
+        assert!(!bounds(&source, &target.iter().collect::<Vec<_>>()));
+        let split = replay_lines(&source);
+        assert!(!bounds(
+            &square_boundary(false),
+            &split.iter().collect::<Vec<_>>()
+        ));
     }
 
     #[test]

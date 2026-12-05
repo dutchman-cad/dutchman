@@ -15264,7 +15264,8 @@ fn solidcraft_blends_same_size_groups_that_run_on_smoothly_as_one() {
     let fillets: Vec<_> = features.iter().filter(|f| f["type"] == "fillet").collect();
     assert_eq!(fillets.len(), 2, "{report:?}");
     let h = std::f64::consts::FRAC_1_SQRT_2;
-    // The arc pick is computed, so its last bits may differ from this closed form.
+    // The arc pick is computed from SolidCraft's measured arc, so its last bits differ from this
+    // closed form by version (0.55 lands 1.6e-9 away); 1e-6 is still far inside one edge.
     let picks: Vec<Vec<f64>> = fillets[1]["edges"]
         .as_array()
         .unwrap()
@@ -15287,7 +15288,7 @@ fn solidcraft_blends_same_size_groups_that_run_on_smoothly_as_one() {
     for (got, want) in picks.iter().zip(expected_picks) {
         assert_eq!(got.len(), 3, "{report:?}");
         for (g, w) in got.iter().zip(want) {
-            assert!((g - w).abs() < 1e-9, "{picks:?} {report:?}");
+            assert!((g - w).abs() < 1e-6, "{picks:?} {report:?}");
         }
     }
     assert_eq!(fillets[1]["radius"], "1 mm");

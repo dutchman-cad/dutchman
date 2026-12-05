@@ -7,6 +7,30 @@ Candidate and stable tags also run the full CI matrix and release builds; the st
 rebuild does not replace the promoted candidate files. PRs run fast Linux checks, and the
 merge queue runs the full matrix once per group. Pushes to `main` keep their existing checks.
 
+## Pause scheduled runs during a release
+
+Before tagging, set the repository variable `RELEASE_WINDOW` to `1`:
+
+```sh
+gh variable set RELEASE_WINDOW --body 1 -R dutchman-cad/dutchman
+```
+
+While it is `1`, scheduled workflow runs skip all jobs, including result and issue
+reporting jobs. Manual (`workflow_dispatch`), push (including tags), pull request
+and merge group runs keep their usual behavior. This does not stop runs already
+in progress. Only `1` pauses schedules. An unset variable or any other value allows schedules as usual;
+CI warns on scheduled runs when a nonempty value other than `1` is set. An
+organization-level variable named `RELEASE_WINDOW` applies to every repository
+with access to that variable.
+
+After the final release ships, restore schedules:
+
+```sh
+gh variable delete RELEASE_WINDOW -R dutchman-cad/dutchman
+```
+
+These steps are manual for now; the release tool will manage the variable later.
+
 ## Links that must resolve before a release
 
 - The CAD Lifeboat download link, `LIFEBOAT_DOWNLOAD_URL` in
