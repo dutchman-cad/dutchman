@@ -3,16 +3,32 @@ use std::collections::BTreeSet;
 
 use dutchman_core::{module, Format};
 
-/// The Formats menu shows every registry entry, including recognized-only formats.
-/// Preserve that order while showing each program/format family only once.
-pub(crate) fn drop_zone_formats() -> String {
-    let mut families = Vec::new();
+/// The programs and formats whose designs Dutchman converts, from the format registry in its
+/// order, each named once: drawings, IGES and the ambiguous `.prt` (recognized, not converted)
+/// are left out, and a shared name such as "Creo or NX" counts as its programs.
+pub(crate) fn drop_zone_families() -> Vec<String> {
+    let mut families: Vec<String> = Vec::new();
     for format in Format::ALL {
-        let family = format.family();
-        if !families.contains(&family) {
-            families.push(family);
+        if format.is_drawing() || !(format.reads_geometry() || format.needs_module()) {
+            continue;
+        }
+        let family = if format.needs_module() {
+            "circuit boards"
+        } else {
+            format.family()
+        };
+        for name in family.split(" or ") {
+            if !families.iter().any(|known| known == name) {
+                families.push(name.to_owned());
+            }
         }
     }
+    families
+}
+
+/// The drop zone's list of what it converts, generated from the format registry.
+pub(crate) fn drop_zone_formats() -> String {
+    let families = drop_zone_families();
     match families.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => families.concat(),
@@ -72,24 +88,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn drop_zone_names_every_registry_family_once_in_order() {
-        let text = drop_zone_formats();
-        let families: Vec<_> = text
-            .replace(" and ", ", ")
-            .split(", ")
-            .map(str::to_owned)
-            .collect();
-        let mut expected = Vec::new();
+    fn drop_zone_names_every_converted_family_once() {
+        let families = drop_zone_families();
+        for (i, name) in families.iter().enumerate() {
+            assert!(!families[..i].contains(name), "{name} twice");
+            assert!(!name.contains(" or "), "{name}");
+        }
         for format in Format::ALL {
-            let family = format.family().to_owned();
-            if !expected.contains(&family) {
-                expected.push(family);
+            if format.is_drawing() || !(format.reads_geometry() || format.needs_module()) {
+                continue;
+            }
+            let family = if format.needs_module() {
+                "circuit boards"
+            } else {
+                format.family()
+            };
+            for name in family.split(" or ") {
+                assert!(families.iter().any(|known| known == name), "{name} missing");
             }
         }
-        assert_eq!(families, expected);
-        for family in ["Solid Edge", "OpenSCAD", "Circuit board"] {
-            assert!(families.iter().any(|name| name == family), "{family}");
+        for name in ["Solid Edge", "OpenSCAD", "circuit boards", "Fusion", "STEP"] {
+            assert!(families.iter().any(|known| known == name), "{name}");
         }
+        assert!(!families
+            .iter()
+            .any(|known| known == "IGES" || known == "AutoCAD"));
+        assert!(drop_zone_formats().ends_with(&format!(" and {}", families[families.len() - 1])));
     }
 
     #[test]
