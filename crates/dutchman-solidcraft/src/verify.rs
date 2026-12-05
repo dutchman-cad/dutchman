@@ -8,6 +8,8 @@ use crate::SolidCraftEvaluator;
 pub(crate) mod checkpoints;
 mod evidence;
 mod regions;
+#[cfg(not(target_family = "wasm"))]
+use dutchman_core::activity::Process;
 use dutchman_core::time::Instant;
 pub(crate) use evidence::{compare_report, record_unavailable};
 use std::path::{Path, PathBuf};
@@ -1067,7 +1069,7 @@ fn probe_version_with_waits(
 
 #[cfg(not(target_family = "wasm"))]
 fn probe_version_once(cli: &Path, timeout: Duration) -> Result<(VersionProbe, bool), String> {
-    let mut child = match spawn(cli, |command| {
+    let mut child = match spawn(cli, "check the SolidCraft version", |command| {
         command
             .arg("--version")
             .stdin(Stdio::null())
@@ -2256,7 +2258,7 @@ pub(crate) fn evaluate_json(
     let output = dir.join(format!("{name}.json"));
     std::fs::write(&input, design).map_err(|err| format!("cannot stage the design: {err}"))?;
     // Like every other run of the CLI, retry while the system says it is busy being written.
-    let mut child = spawn(cli, |command| {
+    let mut child = spawn(cli, "check the written design", |command| {
         command
             .arg("eval")
             .arg(&input)
@@ -2736,7 +2738,7 @@ pub(crate) fn run_script(
     let text =
         serde_json::to_string(script).map_err(|err| format!("cannot write the script: {err}"))?;
     std::fs::write(&path, text).map_err(|err| format!("cannot stage the script: {err}"))?;
-    let mut child = spawn(cli, |command| {
+    let mut child = spawn(cli, "replay the design's history checks", |command| {
         command
             .arg("run")
             .arg(&path)
@@ -2784,7 +2786,7 @@ pub(crate) fn run_and_save(
     let text =
         serde_json::to_string(script).map_err(|err| format!("cannot write the script: {err}"))?;
     std::fs::write(&path, text).map_err(|err| format!("cannot stage the script: {err}"))?;
-    let mut child = spawn(cli, |command| {
+    let mut child = spawn(cli, "save the drawing", |command| {
         command
             .arg("run")
             .arg(&path)
@@ -2833,8 +2835,9 @@ pub fn hide_console(command: &mut Command) {
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn spawn(
     cli: &Path,
+    purpose: &str,
     configure: impl Fn(&mut Command),
-) -> std::io::Result<std::process::Child> {
+) -> std::io::Result<Process> {
     let mut tries = 0;
     loop {
         let mut command = dutchman_core::background_command(cli);
@@ -2846,7 +2849,11 @@ pub(crate) fn spawn(
                 tries += 1;
                 std::thread::sleep(POLL);
             }
-            spawned => return spawned,
+            Ok(child) => return Ok(Process::started(child, cli, purpose)),
+            Err(err) => {
+                Process::start_failed(cli, purpose, &err);
+                return Err(err);
+            }
         }
     }
 }
@@ -2908,7 +2915,7 @@ fn check_must_stop() -> bool {
 /// Waits for `child` until `deadline`, killing it then.
 #[cfg(not(target_family = "wasm"))]
 fn wait(
-    child: &mut std::process::Child,
+    child: &mut Process,
     cli: &Path,
     deadline: Instant,
 ) -> Result<std::process::ExitStatus, String> {
@@ -4711,6 +4718,95 @@ mod cli_tests {
             shown(&eval(&[1000.0, -2629.0], &[open]), Expected::default()),
             Shown::Short(_)
         ));
+    }
+
+    /// A stand-in CLI that runs `body`, for the activity log tests.
+    fn activity_cli(dir: &Path, body: &str) -> PathBuf {
+        let cli = dir.join(CLI_NAME);
+        std::fs::write(&cli, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        cli
+    }
+
+    #[test]
+    fn a_cli_run_records_its_start_and_exit_in_the_activity_log() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        // `run <script> --in <design> --results --allow-errors --json-out <output>`
+        let cli = activity_cli(dir.path(), "printf '[]' > \"$8\"");
+        let log = dir.path().join(dutchman_core::activity::FILE_NAME);
+        let design = dir.path().join("design.sc");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let results = dutchman_core::activity::with_log(Some(log.clone()), || {
+            run_script(&cli, deadline, dir.path(), "check", &design, &[])
+        });
+        assert_eq!(results, Ok(Vec::new()));
+        let text = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(
+            lines[0].contains("process start: solidcraft-cli (pid ")
+                && lines[0].ends_with(") to replay the design's history checks"),
+            "{text}"
+        );
+        assert!(
+            lines[1].ends_with("to replay the design's history checks: exit code 0"),
+            "{text}"
+        );
+        // Only the program's name and purpose: never its folder, arguments or files.
+        assert!(!text.contains(&*dir.path().to_string_lossy()), "{text}");
+    }
+
+    #[test]
+    fn a_cli_run_stopped_at_its_deadline_says_so_in_the_activity_log() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let cli = activity_cli(dir.path(), "exec sleep 30");
+        let log = dir.path().join(dutchman_core::activity::FILE_NAME);
+        let design = dir.path().join("design.sc");
+        let deadline = Instant::now() + Duration::from_millis(200);
+        let results = dutchman_core::activity::with_log(Some(log.clone()), || {
+            run_script(&cli, deadline, dir.path(), "check", &design, &[])
+        });
+        assert!(results.is_err());
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(text.lines().count(), 2, "{text}");
+        assert!(
+            text.ends_with("to replay the design's history checks: stopped by Dutchman\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_cli_that_cannot_start_is_recorded_in_the_activity_log() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join(dutchman_core::activity::FILE_NAME);
+        let missing = dir.path().join("missing").join(CLI_NAME);
+        let spawned = dutchman_core::activity::with_log(Some(log.clone()), || {
+            spawn(&missing, "check the written design", |_| {}).map(|_| ())
+        });
+        assert!(spawned.is_err());
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(
+            text.contains("process did not start: solidcraft-cli to check the written design: "),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_cli_run_writes_no_activity_log_while_it_is_off() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let cli = activity_cli(dir.path(), "printf '[]' > \"$8\"");
+        let design = dir.path().join("design.sc");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let results = dutchman_core::activity::with_log(None, || {
+            run_script(&cli, deadline, dir.path(), "check", &design, &[])
+        });
+        assert_eq!(results, Ok(Vec::new()));
+        assert!(!dir.path().join(dutchman_core::activity::FILE_NAME).exists());
     }
 }
 

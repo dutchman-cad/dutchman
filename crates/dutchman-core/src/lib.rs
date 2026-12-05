@@ -7,6 +7,7 @@
 
 pub use dutchman_launcher::{background_command, background_command_with_flags};
 
+pub mod activity;
 mod assembly;
 /// The file name of a bulk export's manifest.
 pub const EXPORT_MANIFEST: &str = export_folder::MANIFEST;
