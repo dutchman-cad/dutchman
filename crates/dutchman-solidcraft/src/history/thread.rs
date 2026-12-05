@@ -212,9 +212,10 @@ pub(super) fn map(
             fields.insert("body".to_owned(), json!(body));
         }
         ctx.extra.push(resize);
-    } else if class_radius
+    } else if (class_radius
         && (resized_by_thread(ctx, on_axis, axis, radius, nominal, true).is_some()
-            || input_radius(feature, ctx, on_axis, axis, radius).is_some())
+            || input_radius(feature, ctx, on_axis, axis, radius).is_some()))
+        || (from_input_only && (radius - nominal / 2.0).abs() > 1e-4)
     {
         report.push_coded(Severity::Degraded, describe(feature),
             "history/thread-face-resize-unproven",
@@ -1349,6 +1350,28 @@ mod tests {
             .unwrap()
             .push(other);
         assert!(run(&model, "0.54.1").0.is_empty());
+    }
+
+    #[test]
+    fn thread_without_class_or_input_reports_unproven_sizing() {
+        let mut model = model();
+        model["surfaces"][0]["geometry"]["value"]["radius"] = json!(3.933);
+        for curve in 0..2 {
+            model["curves"][curve]["geometry"]["value"]["radius"] = json!(3.933);
+        }
+        let mut d = definition();
+        d["designation"] = json!("M8x1.25");
+        d["diameter"] = json!(8.0);
+        d["pitch"] = json!(1.25);
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = "0.54.1".parse().unwrap();
+        let mut report = Report::default();
+        map(&json!({}), &d, &mut ctx, &mut report).unwrap();
+        assert!(ctx.extra.is_empty());
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("history/thread-face-resize-unproven")));
     }
 
     #[test]
