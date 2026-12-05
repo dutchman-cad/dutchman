@@ -1954,7 +1954,18 @@ fn not_found(face: &Boundary, nearest: Option<(f64, &ReplayedFace, &[ReplayedEdg
                 theirs.join("; ")
             )
         }
-        None => "its edges all match".to_owned(),
+        None => format!(
+            "its edges individually match but their boundary coverage differs: {}",
+            named
+                .iter()
+                .take(SHOWN_EDGES)
+                .map(|rebuilt| format!(
+                    "start {:?}, midpoint {:?}, end {:?}, length {:.4}",
+                    rebuilt.start, rebuilt.mid, rebuilt.end, rebuilt.length
+                ))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
     };
     format!(
         "{head}: the nearest face on its plane is {:.4} mm2 with {} rebuilt edges before joining collinear lines, and {detail}",
@@ -2709,6 +2720,53 @@ mod tests {
         assert!(prove(&proof, &replay)
             .unwrap_err()
             .contains("several faces"));
+    }
+
+    #[test]
+    fn planar_circle_accepts_two_halves_but_refuses_incomplete_or_extra_arcs() {
+        let radius = 2.5;
+        let face = entry_from_rows(vec![row(
+            (radius, 0.0),
+            (-radius, 0.0),
+            (radius, 0.0),
+            (0.0, 1.0),
+        )])
+        .unwrap()
+        .unwrap();
+        let mut proof = face.pending([0.0, 0.0, 1.0], false).face.unwrap();
+        proof.entry = None;
+        let arc = |start: f64, end: f64, r: f64| {
+            let at = |t: f64| (r * t.cos(), r * t.sin());
+            let mut edge = rebuilt(at(start), at((start + end) / 2.0), at(end));
+            edge.length = r * (end - start).abs();
+            edge
+        };
+        let mut replay = Replay {
+            bodies: vec![(
+                "body".to_owned(),
+                vec![arc(0.0, TAU / 2.0, radius), arc(TAU / 2.0, TAU, radius)],
+            )],
+            faces: vec![vec![ReplayedFace {
+                name: "f".to_owned(),
+                area: std::f64::consts::PI * radius * radius,
+                normal: Some([0.0, 0.0, 1.0]),
+                cylinder: None,
+                point: [0.0; 3],
+            }]],
+        };
+        assert!(prove_selected(&proof, &replay, &mut Vec::new()).is_ok());
+        replay.bodies[0].1[1] = arc(TAU / 2.0, TAU * 0.75, radius);
+        assert!(prove_selected(&proof, &replay, &mut Vec::new()).is_err());
+        replay.bodies[0].1[1] = arc(TAU / 2.0, TAU, radius);
+        replay.bodies[0].1.push(arc(0.0, TAU / 2.0, 3.0));
+        assert!(prove_selected(&proof, &replay, &mut Vec::new()).is_err());
+        replay.bodies[0].1.pop();
+        let mut other = arc(0.0, TAU, radius);
+        for point in [&mut other.start, &mut other.mid, &mut other.end] {
+            point[0] += 20.0;
+        }
+        replay.bodies[0].1.push(other);
+        assert!(prove_selected(&proof, &replay, &mut Vec::new()).is_err());
     }
 
     #[test]
