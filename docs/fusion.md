@@ -388,7 +388,7 @@ circular arcs and full circles in one plane, chains them into closed loops (a lo
 is a hole) and writes a sketch of them on that plane, ahead of the extrude, taking every
 profile. The extrude runs along the face's outward normal, which only the body knows: after
 SolidCraft has replayed the history before the extrude, Dutchman finds the face among the
-rebuilt faces (same plane, same area, every boundary edge on it and named for it; SolidCraft reports
+rebuilt faces (same plane, same area, every boundary edge on it, whether named for that face, for an earlier feature or the imported body, or not named at all; SolidCraft reports
 a curved edge from its mesh, so an arc counts as found when the pieces it reports, a single chord
 for a small rounded corner, span the arc's whole turn about its center) and mirrors the
 sketch if it was written on the inner side; fillets and chamfers after a mirrored sketch are then
