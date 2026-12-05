@@ -1,5 +1,5 @@
 {
-  "onshape.link_keys": "Onshape links need your Onshape API keys; connect in the Onshape panel to open this link.",
+  "onshape.link_keys": "Choose how to open this Onshape link below: without an API key, or with your own Onshape API keys.",
   "diagnose.title": "Diagnose this file",
   "diagnose.works_locally": "Works locally. Keep the original and local-key.json private.",
   "diagnose.resumes_from_checkpoint": "A stopped run resumes from its checkpoint when you choose Diagnose this file again.",

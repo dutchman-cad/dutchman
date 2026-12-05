@@ -374,7 +374,8 @@ impl Panel {
             ui.small(KEYCHAIN_NOTE);
         }
         // The document link comes first: both routes use it.
-        if !self.connected && looks_like_link(&self.link) {
+        if !self.connected && dutchman::onshape::DocumentUrl::parse(self.link.trim(), None).is_ok()
+        {
             ui.label(crate::i18n::text(
                 self.locale,
                 crate::i18n::Text::OnshapeLinkKeys,
