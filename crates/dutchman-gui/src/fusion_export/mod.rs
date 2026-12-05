@@ -44,6 +44,8 @@ pub struct Env {
     pub give_up: Duration,
     /// How long a written job may wait for its first status before Dutchman gives up.
     pub no_answer: Duration,
+    /// How long to wait before offering help for an unacknowledged job.
+    pub waiting_hint: Duration,
 }
 
 impl Env {
@@ -62,6 +64,7 @@ impl Env {
             pid_alive: agent::pid_alive_system,
             give_up: Duration::from_secs(60),
             no_answer: Duration::from_secs(120),
+            waiting_hint: Duration::from_secs(15),
         }
     }
 
@@ -514,7 +517,7 @@ impl Panel {
         self.running.as_ref().is_some_and(|running| {
             let waited = running.since.elapsed();
             let first_status_missing = running.status.is_none();
-            first_status_missing && waited >= Duration::from_secs(15)
+            first_status_missing && waited >= self.env.waiting_hint
         })
     }
 
