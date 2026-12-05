@@ -146,6 +146,41 @@ jobs:
         run: scripts/use-cadmpeg-main.sh "${{ needs.changes.outputs.cadmpeg }}"
       - run: cargo test --workspace
 
+  plugin-size:
+    needs: [changes, probe]
+    if: needs.changes.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.changes.outputs.dutchman }}
+      - name: Add swap for the plugin build
+        run: |
+          sudo fallocate -l 20G /plugin-swap
+          sudo chmod 600 /plugin-swap
+          sudo mkswap /plugin-swap
+          sudo swapon /plugin-swap
+          free -h
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - if: needs.probe.outputs.mode == 'main'
+        run: scripts/use-cadmpeg-main.sh "${{ needs.changes.outputs.cadmpeg }}"
+      - name: Install wasm-tools
+        run: cargo install --locked wasm-tools --version 1.263.0
+      - name: Build and package the shipping plugin
+        run: |
+          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          export VERSION
+          bash scripts/build-shipping-plugin.sh
+      # Packaging leaves the component in place even when it exceeds its budget.
+      - name: Report shipping component size
+        if: always()
+        run: python3 scripts/check-plugin-size.py plugin-out/dutchman.wasm
+
   roundtrip:
     needs: [changes, probe]
     if: needs.changes.outputs.build == 'true'
@@ -340,7 +375,7 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: [changes, probe, test, roundtrip, build, macos]
+    needs: [changes, probe, test, roundtrip, plugin-size, build, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
