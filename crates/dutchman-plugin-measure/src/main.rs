@@ -1,4 +1,7 @@
 //! Run the measurement script through buildq's Cargo-only queue, with no extra dependencies.
+// A Unix-only developer tool that is never shipped: its build script runs in the measuring
+// terminal.
+#![allow(clippy::disallowed_methods)]
 use std::path::Path;
 use std::process::{Command, ExitCode};
 

@@ -6,8 +6,11 @@ fn violations(source: &str, allow_helper: bool) -> Vec<usize> {
     let mut helper = false;
     let mut found = Vec::new();
     for (index, line) in source.lines().enumerate() {
-        // Only the shared constructor may create a raw background Command.
-        if allow_helper && line.starts_with("pub fn background_command_with_flags(") {
+        // Only the shared constructors may create a raw Command.
+        if allow_helper
+            && (line.starts_with("pub fn background_command_with_flags(")
+                || line.starts_with("pub fn visible_command("))
+        {
             helper = true;
         }
         if line.contains("Command::new(")
@@ -37,7 +40,7 @@ fn walk(path: &Path, root: &Path, failures: &mut Vec<String>) -> std::io::Result
             for line in violations(&source, path.ends_with("dutchman-launcher/src/lib.rs")) {
                 failures.push(format!(
                     "{}:{line}",
-                    path.strip_prefix(root).unwrap().display()
+                    path.strip_prefix(root).unwrap_or(&path).display()
                 ));
             }
         }

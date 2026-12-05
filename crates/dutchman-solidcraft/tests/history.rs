@@ -4,7 +4,8 @@
 //! The tests that replay the history in SolidCraft run when `SOLIDCRAFT_CLI` names a
 //! SolidCraft CLI (CI's round-trip job sets it) and are skipped otherwise. Set
 //! `UPDATE_GOLDEN=1` to rewrite the golden file after an intended change.
-
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 

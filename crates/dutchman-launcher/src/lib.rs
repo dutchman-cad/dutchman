@@ -556,6 +556,7 @@ pub fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 }
 
 /// Create a background command, preserving additional Windows creation flags.
+#[allow(clippy::disallowed_methods)] // The one place background commands are built.
 pub fn background_command_with_flags(
     program: impl AsRef<std::ffi::OsStr>,
     extra_flags: u32,
@@ -571,4 +572,12 @@ pub fn background_command_with_flags(
     // Keep the binding mutable on Windows without platform-specific declarations.
     let _ = &mut command;
     command
+}
+
+/// Create a command that opens something the person asked to see (a file, a folder, a web page,
+/// an app or an installer), so it may show its own window. Everything else uses
+/// `background_command`.
+#[allow(clippy::disallowed_methods)] // The one place visible commands are built.
+pub fn visible_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    Command::new(program)
 }

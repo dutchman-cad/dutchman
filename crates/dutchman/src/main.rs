@@ -535,7 +535,7 @@ fn run_cli() -> ExitCode {
                 return ExitCode::FAILURE;
             };
             // visible: Open the app, file, folder or installer requested by the user.
-            match std::process::Command::new(program)
+            match dutchman_launcher::visible_command(program)
                 .arg("from-solidcraft")
                 .arg(file)
                 .spawn()
