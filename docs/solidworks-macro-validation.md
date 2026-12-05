@@ -1,15 +1,21 @@
 # SolidWorks rebuild macro volunteer checks
 
 The experimental macro writer remains off by default. This developer checklist covers
-its blind cut extrusions, its symmetric, two-sided and through-all extrusion ends, and
-its sketches on the XZ and YZ origin planes; it does not enable a new public output option.
+its blind cut extrusions, its symmetric, two-sided and through-all extrusion ends, its
+sketches on the XZ and YZ origin planes, and its revolves; it does not enable a new public
+output option.
 The writer accepts boss and cut extrusions of all closed sketch regions, on the XY, XZ or
 YZ origin plane (offset and custom sketch planes remain not supported yet): one-sided
 blind, symmetric blind (measured by total distance), and two-sided blind whose first side
 follows the sketch normal. Cuts may also run through all: one way, both ways, or through
 all with a blind second side. A cut requires an earlier solid. Selected regions,
-through-all bosses, taper, offsets and up-to-face ends remain not supported yet. Other
-feature families and partial-history body fallback remain future work.
+through-all bosses, taper, offsets and up-to-face ends remain not supported yet. Revolves
+of all closed sketch regions may make the first solid, join or cut, through a full turn or
+symmetric about the sketch plane, about a line that lies in the sketch plane (a model-space
+line or a line of the sketch) and that the profile does not cross. One-sided partial turns,
+two-sided revolves, surface and thin revolves and revolves of open curves or faces remain
+not supported yet. Other feature families and partial-history body fallback remain future
+work.
 
 The plain-text macros in `crates/dutchman-solidworks/tests/golden/` are synthetic,
 authored in Rust tests, with no SolidWorks input file or vendor code. Their text tests
@@ -29,6 +35,7 @@ template's origin and planes). Check each feature remains editable.
 | `pockets.swb` | 1920 + 188π ≈ 2510.619419 | 6: two sketches, two bosses, two cuts |
 | `extents.swb` | 2000 − 2π ≈ 1993.716815 | 10: five sketches, two bosses, three cuts |
 | `planes.swb` | 1240 | 6: three sketches, two bosses, one cut |
+| `revolve.swb` | 145π ≈ 455.530935 | 6: three sketches, two revolved bosses, one revolved cut |
 
 The slot is a 20 × 8 mm rectangle with radius-4 semicircular ends, extending from
 Z = −2 to +10 mm. The pockets use a radius-1 circle at the origin on XY. The first cut
@@ -83,3 +90,26 @@ These plane assumptions are unverified too:
   macro writes a point at model (Y, Z) as sketch (−Z, Y).
 - `SketchManager` create calls take sketch-space coordinates on every plane.
 - Extrusion and cut directions follow the plane normal the same way as on the Front plane.
+
+`revolve.swb` checks revolves, with lengths in mm:
+
+| Feature | Sketch | Expected result | Volume after it (mm³) |
+| --- | --- | --- | --- |
+| Tube, full turn about model Y | XY (Front): rectangle X 2 to 6, Y 0 to 4 | tube, radius 2 to 6, Y 0 to 4 | 128π |
+| Boss, full turn about model Y, joined | YZ (Right): rectangle Y 4 to 7, Z 0 to 3 | disc, radius 3, Y 4 to 7 | 155π |
+| Groove, cut, 90° symmetric about its own construction line on model Y | XY (Front): rectangle X 4 to 6, Y 1 to 3, and a construction line (0, 0) to (0, 4) | removes radius 4 to 6, Y 1 to 3, from 45° toward −Z to 45° toward +Z about +X | 145π |
+
+The macro draws each axis as a construction line in its sketch: a model-space axis after
+the profile, and a sketch line in place of that line. The Tube and Boss sketches each get
+their own copy of the Y axis. A groove centered anywhere but +X means the symmetric angle
+was not split evenly about the sketch plane.
+
+These revolve assumptions are unverified too:
+
+- `IFeatureManager::FeatureRevolve2` takes its angles in radians, end condition 0 (blind)
+  for one direction and 6 (mid plane) for a symmetric revolve, and a mid-plane angle is
+  the total angle.
+- The axis is the sketch's construction line, selected with mark 16 next to the selected
+  sketch; a construction line serves as the revolve axis like a centerline does.
+- The sketch segment object stays valid for selection after the sketch is closed.
+- A cut revolve with merge off still removes material from the single body.
