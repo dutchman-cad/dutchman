@@ -1052,7 +1052,17 @@ impl App {
 
     fn queue_link(&mut self, source: crate::paste::Source, ctx: &egui::Context) {
         if let crate::paste::Source::Onshape(link) = &source {
+            if let Err(error) = dutchman::onshape::DocumentUrl::parse(link, None) {
+                self.onshape.link = link.clone();
+                self.onshape.open = true;
+                self.notice = Some(error.message);
+                return;
+            }
             if !self.onshape.connected() {
+                self.notice = Some(
+                    crate::i18n::text(self.onshape_locale, crate::i18n::Text::OnshapeLinkKeys)
+                        .into(),
+                );
                 self.onshape.keep_link(link.clone(), ctx);
                 return;
             }
@@ -1359,6 +1369,29 @@ impl App {
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.starts_with('#'))
         {
+            if crate::onshape::looks_like_link(link) {
+                self.onshape.link = link.to_owned();
+                self.onshape.open = true;
+                match dutchman::onshape::DocumentUrl::parse(link, None) {
+                    Err(error) => self.notice = Some(error.message),
+                    Ok(_) if !self.onshape.connected() => {
+                        self.notice = Some(
+                            crate::i18n::text(
+                                self.onshape_locale,
+                                crate::i18n::Text::OnshapeLinkKeys,
+                            )
+                            .into(),
+                        );
+                    }
+                    Ok(_) => {
+                        let source = crate::paste::Source::Onshape(link.to_owned());
+                        if !self.intake.queue.contains(&source) {
+                            self.intake.queue.push_back(source);
+                        }
+                    }
+                }
+                continue;
+            }
             if self.pending_links.len() >= 16 {
                 self.notice = Some("Add at most 16 share links at a time.".into());
                 break;
@@ -3443,15 +3476,18 @@ impl App {
                 let height = theme::control_height(ui);
                 // The field takes what the button leaves, so field and button share one row.
                 let button_room = 80.0;
-                let field = ui.add_enabled(
-                    enabled,
-                    egui::TextEdit::singleline(&mut self.share_link)
-                        .hint_text("Public Fusion or Google Drive file link")
-                        .char_limit(8192)
-                        .desired_width((ui.available_width() - button_room).clamp(120.0, 360.0))
-                        .min_size(egui::vec2(0.0, height))
-                        .vertical_align(Align::Center),
-                );
+                let link_label = ui.label("Link address");
+                let field = ui
+                    .add_enabled(
+                        enabled,
+                        egui::TextEdit::singleline(&mut self.share_link)
+                            .hint_text("Onshape, public Fusion or Google Drive file link")
+                            .char_limit(8192)
+                            .desired_width((ui.available_width() - button_room).clamp(120.0, 360.0))
+                            .min_size(egui::vec2(0.0, height))
+                            .vertical_align(Align::Center),
+                    )
+                    .labelled_by(link_label.id);
                 if ui
                     .add_enabled(enabled, egui::Button::new("Add link"))
                     .clicked()
@@ -6582,6 +6618,26 @@ mod tests {
             drop(harness);
             assert!(!scratch.exists());
         }
+    }
+
+    #[test]
+    fn onshape_root_in_share_field_explains_the_browser_address() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| App::new(cc));
+        h.run_steps(4);
+        h.get_by_label("Link address")
+            .type_text("https://cad.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa");
+        h.run_steps(2);
+        h.get_by_label("Add link").click();
+        h.run_steps(4);
+        assert!(h.state().pending_links.is_empty());
+        assert!(h.state().onshape.open);
+        assert_eq!(
+            h.state().notice.as_deref(),
+            Some(dutchman::onshape::LINK_HELP)
+        );
     }
 
     #[test]

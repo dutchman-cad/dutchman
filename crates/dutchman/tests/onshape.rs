@@ -3059,7 +3059,7 @@ fn enterprise_document_host_validation() {
         )
         .is_err());
     }
-    for (scheme, suffix) in [("http", ""), ("https", "?x=y"), ("https", "#fragment")] {
+    for (scheme, suffix) in [("http", ""), ("ftp", "")] {
         assert!(DocumentUrl::parse(
             &format!("{scheme}://acme.onshape.com/documents/{DID}/w/{VID}/e/{PS}{suffix}"),
             None

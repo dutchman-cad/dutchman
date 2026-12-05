@@ -694,3 +694,5 @@ it does not spend a tab-list request solely to obtain the tab name.
 
 Offline conversion uses sketch planes from the stored FeatureScript snapshot when present,
 with legacy `sketches.json` attachment information as a fallback for older bundles.
+
+In the desktop app, open the Part Studio tab in Onshape and copy the browser address, including `/w/<workspace>/e/<element>` or `/v/<version>/e/<element>`; query strings and fragments are accepted. Paste it anywhere or use **From a link**; API downloads need your Onshape API keys, and document-only links show which address to copy.

@@ -47,6 +47,7 @@ macro_rules! texts {
 }
 
 texts! {
+    OnshapeLinkKeys => "onshape.link_keys",
     UpdatesPromptAppName => "updates.prompt_app_name",
     UpdatesPromptElectronicsName => "updates.prompt_electronics_name",
     UpdatesPromptFusionName => "updates.prompt_fusion_name",

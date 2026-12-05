@@ -1,4 +1,5 @@
 {
+  "onshape.link_keys": "Onshape links need your Onshape API keys; connect in the Onshape panel to open this link.",
   "onshape.no_key_heading": "Export without an API key (recommended)",
   "onshape.no_key_why": "CAD Lifeboat exports the design from Onshape for you, so no Onshape API calls are used.",
   "onshape.no_key_button": "Open with CAD Lifeboat (no API key)",
