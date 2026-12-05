@@ -33,12 +33,17 @@ Onshape installation is used by this reader.
 dutchman convert bracket.onshape-bundle bracket.sc
 ```
 
+The [SolidCraft plugin](solidcraft-plugin.md) opens the same bundle with **File > Open**, with
+the same reader and the same report. It stays offline too: the plugin asks for no network
+access, and making a bundle (`dutchman onshape fetch` or the app) still happens outside
+SolidCraft.
+
 The ZIP follows `dutchman.onshape-bundle/1`: `manifest.json`,
 `partstudios/<eid>/features.json`, `bodydetails/index.json` and the required
 `bodydetails/<i>.json` responses, plus `export.step` when the Part Studio has bodies.
-Sketch-only bundles omit STEP. Fresh bundles also include `sketches.json`, the raw
-Part Studio sketch-information response. These are additive v1 members; older
-bundles keep their existing behavior. Features and bodydetails are raw REST responses.
+Sketch-only bundles omit STEP. Older fetchers also wrote `sketches.json`, the raw
+Part Studio sketch-information response. New fetches use the shared FeatureScript
+snapshot described below. Features and bodydetails remain raw REST responses.
 The reader accepts stored and deflated members, without
 extracting them to disk. Assemblies are not supported yet. A manifest with several Part Studio elements must
 name its root with `root_element`; conversion starts with that studio.
@@ -46,10 +51,10 @@ name its root with `root_element`; conversion starts with that studio.
 A Part Studio with several parts converts as one design holding every part as a
 body, with one shared history, as in Onshape. Its STEP export lists each part as a
 product of its own; when every part sits once in the Part Studio's own frame, those
-products are not written as an assembly. Each part keeps its name and colour when
+products are not written as an assembly: the design's root product holds every part's bodies. Each part keeps its name and color when
 the bundle proves which feature made it: exactly one named part appears across that
 feature, and exactly one body in the STEP export has that name. Otherwise SolidCraft
-names the part, its colour is left out, and the conversion says how many parts were
+names the part, its color is left out, and the conversion says how many parts were
 not matched. Bundles fetched before this check lack the states it needs; fetch them
 again.
 
@@ -61,7 +66,7 @@ continue to apply. A present consistency flag must be a JSON boolean.
 
 Face-attached sketches use their stored `sketches.json` record, matched by
 `featureId`. Onshape's sixteen-value, row-major `sketchMatrix` supplies the sketch's
-origin (metres), x direction and normal as a sketch-to-world transform. The reader
+origin (meters), x direction and normal as a sketch-to-world transform. The reader
 checks finite, rigid axes and agreement with the selected planar rollback face;
 it never substitutes that face's origin or chooses an in-plane direction. An
 absent member in an older bundle, missing sketch entry or contradictory frame
@@ -107,7 +112,7 @@ and pinned microversion, and the shared source-body comparison before history co
 Assigned variables remain design parameters even if no sketch can be mapped and
 conversion falls back to the STEP body. Sketch dimensions and blind extrude depths
 that use `#name` retain the parameter dependency, including symmetric extrudes.
-The reader evaluates lengths in millimetres while keeping literal units in the
+The reader evaluates lengths in millimeters while keeping literal units in the
 written expression and a compatible display unit on design parameters. Neutral
 parameter properties explicitly request retention without sketches, and feature
 properties identify symmetric parameters measured over the total span. Readers
@@ -211,7 +216,7 @@ The reader emits CADIR v11: final STEP topology and solved carriers belong to
 `model`. Parameter ordinals start at zero within each owning feature. The wire
 schema changes do not change the reader's selections, units or history limits.
 
-Lengths from REST geometry are converted from metres to millimetres; angles use
+Lengths from REST geometry are converted from meters to millimeters; angles use
 radians. The source axes, origin and scale are preserved. Unsupported constructions
 stop body-building history rather than guessing a selection.
 
@@ -313,6 +318,32 @@ already there is replaced; when another file has the name, the new bundle gets `
 and so on. An explicit `--out` is used exactly as given, and an existing
 output is replaced only after a successful fetch.
 
+### Before you fetch
+
+- **You need Onshape API keys.** Fetching reads the document through the Onshape API with your
+  own keys. Converting a `.onshape-bundle` you already have needs no keys. Make them in Onshape
+  under My account > Developer > API keys
+  ([Onshape help: My Account - Developer](https://cad.onshape.com/help/Content/Plans/my_account_developer.htm));
+  [Connect your Onshape account](#connect-your-onshape-account) lists the two permissions to tick.
+- **Not every account can make keys.** Onshape caps individual accounts at two API keys, and
+  company, classroom and enterprise accounts have no cap (same help page). A newly created Free
+  account was seen without the option to create keys, while another user's account could
+  create them. If you don't see **Create new API key**, someone who can make keys and open the
+  document can fetch it and send you the `.onshape-bundle`.
+- **A fetch spends your yearly API calls.** Onshape allows 2,500 API calls a year per user on
+  EDU Student, Free and Standard, 5,000 per user on Professional, and 10,000 per full user on
+  Enterprise ([Onshape API limits](https://onshape-public.github.io/docs/auth/limits/)). Onshape
+  counts only calls that succeed. My account > Developer shows how many you have used.
+- **A small solid Part Studio costs about six calls.** Its feature reply supplies the
+  pinned microversion, followed by the document name, one FeatureScript snapshot,
+  and STEP translation, poll and download. Consumed selections, workspace consistency
+  checks and extra export polls add calls. The tab list is fetched only when the
+  element is not a Part Studio or another element's type is needed.
+  Fetching the same version again usually costs no calls.
+- **Cap a fetch with `--max-calls N`** (`max_calls` in the MCP tool). The fetch stops before
+  call N+1, and `--max-calls 0` reads only the cache. A stopped fetch picks up later with only
+  the calls it is missing ([Continue a stopped fetch](#continue-a-stopped-fetch)).
+
 ### Connect your Onshape account
 
 In the Dutchman app, choose **Connect Onshape**. Create API keys in Onshape under
@@ -321,7 +352,7 @@ My account > Developer > API keys > Create new API key. Name it `dutchman` (any 
 and **Application can read your documents**. Leave write, delete, purchase and share unticked.
 Paste the access key and the secret key (the secret is masked), and choose
 **Test connection**, then **Save**. Save switches the dialog to
-**Paste your Onshape Part Studio link** and focuses its link field. Paste your link and choose
+**Paste your Onshape document link (Part Studio or assembly)** and focuses its link field. Paste your link and choose
 **Open** to fetch and convert it. If the clipboard already contains an Onshape link,
 Dutchman fills it in for you; otherwise the field is empty with a faint URL hint.
 An output folder already selected for local files is reused; otherwise Dutchman asks
@@ -333,8 +364,15 @@ private report flow. Nothing is uploaded until you choose **Send**.
 
 To share a document with us, send the .onshape-bundle; never send your keys.
 
-The main button now reads **Onshape connected ✓**. Its initial state comes from the
-local credential store, without a network connection test. Open it to see
+The main button now reads **Onshape connected ✓**. Its initial state comes from a flag in
+the app's settings file (`onshape_keys_saved`), written when you save keys in the app and
+cleared when you disconnect. It holds no secret, and starting the app does not open the
+credential store, so macOS does not ask for Keychain access at launch. Dutchman reads the
+keys only when you act on Onshape: Connect Onshape, pasting an Onshape link, or a fetch.
+The window then says why: "Dutchman reads your Onshape keys from the Keychain to fetch from
+Onshape." If the keys turn out to be gone, the button goes back to **Connect Onshape**. Keys
+saved with `dutchman onshape login` or set in the environment show as connected once you
+open Onshape. No network connection test runs. Open it to see
 **Connected to Onshape as <name>**, **Change keys**, and **Disconnect**. The key fields
 appear only when connecting or choosing **Change keys**. **Disconnect** forgets the
 saved keys and changes the main button back to **Connect Onshape**.
@@ -366,6 +404,16 @@ variables, then the credential store, then the private file.
 Do not paste keys into chat, URLs, command arguments, shell history, logs, or issue
 reports. Dutchman signs API-key requests with Onshape's HMAC-SHA256 scheme and never
 prints, logs, caches, or bundles credentials.
+
+### Onshape Enterprise
+
+Links on `<company>.onshape.com` use API keys created on that same domain
+under My account > Developer. Connect with
+`dutchman onshape login --host <company>.onshape.com` (an HTTPS address also works),
+or fill in **Company Onshape address (Enterprise only)** in the app's API keys area.
+For scripts, set `DUTCHMAN_ONSHAPE_HOST=<company>.onshape.com` beside
+`ONSHAPE_ACCESS_KEY` and `ONSHAPE_SECRET_KEY`. Leaving the host unset uses
+`cad.onshape.com`. Keys for a different host stop a fetch before any API calls.
 
 ### OAuth bearer tokens
 
@@ -432,7 +480,7 @@ The ZIP contains `manifest.json` and raw response bytes without rewriting the JS
   included when their endpoints return data. A Part Studio containing only sketches
   and assigned variables skips the export request and has no `export.step`. For
   other Part Studios, final `export.step` is fetched through
-  an asynchronous AP242 STEP export, grouped into one file, in metres with the
+  an asynchronous AP242 STEP export, grouped into one file, in meters with the
   source orientation. The export does not store a blob in the source document,
   email anyone, or trigger a browser download.
 - An assembly has `assemblies/<element>/definition.json` and `features.json`, with
@@ -454,7 +502,8 @@ A version URL uses `/v/<version>` for every API endpoint with a workspace/versio
 microversion parameter. Dutchman also resolves and records the version's microversion.
 Versions are immutable, so no final head check is needed.
 
-For a workspace URL, Dutchman reads the current microversion at the start. Endpoints
+For a workspace Part Studio URL, Dutchman reads features first and pins subsequent
+requests to the reply’s `sourceMicroversion`. Endpoints
 that support microversions use `/m/<microversion>`; STEP export and variables use
 `/w/<workspace>`, as required by Onshape's API. After fetching everything, Dutchman
 reads the workspace microversion again. If it changed, it deletes that microversion's
@@ -503,16 +552,23 @@ assembly may use every Part Studio of the document; a Part Studio is read alone)
 listing calls already made. Replies already in the cache cost no call and are not counted,
 in the estimate or in any limit.
 
-- **Up to 50 estimated calls:** it prints the estimate and fetches.
+- **Up to 50 estimated calls:** it prints the estimate and fetches. The desktop app shows
+  "This download uses about N of your Onshape API calls." as the fetch starts.
 - **Above 50:** it asks first. On a terminal the command line prints the estimate and asks
   `y/N`. Off a terminal (a script, a pipe, `--json`) it stops before fetching and says to
   pass `--yes`; nothing beyond the listing is spent. `--yes` allows the fetch.
 - **`--max-calls N`** is a hard ceiling that nothing goes past, and it is also your go: with
   it the fetch runs without an estimate or a question and stops before call N+1.
   `--max-calls 0` permits cache reads only.
-- **Without `--max-calls`** (after the go) the limit starts at 50 and grows as Dutchman
-  finds work: 30 more for each Part Studio or assembly and one more for each body-detail
-  request, up to an automatic ceiling of 2000 calls that no document can raise.
+- **Without `--max-calls`** (after the go) the limit starts at the larger of 50 and the
+  estimate you were shown, and grows as Dutchman finds work: 30 more for each Part Studio or
+  assembly and one more for each body-detail request, up to an automatic ceiling of 2000
+  calls that no document can raise. `--yes`, the MCP tool and the app all estimate first, so
+  a document that needs 51 calls is not stopped at 50.
+- **A stop at the limit** says how many calls were spent and about how many the document
+  needs. On the command line: "Onshape call budget reached after 50 API calls; this document
+  needs about 51. Rerun with --max-calls 51 to finish"; the replies already fetched cost
+  nothing on the rerun. With `--json` the report has `estimated_calls` beside `calls`.
 
 Calls count every HTTP attempt, including metadata, consistency checks, export creation,
 polling, download, retries, and a refetch; the calls that listed the document count against
@@ -524,7 +580,7 @@ its user and calls again with an explicit `max_calls`. In the desktop app, a fet
 estimated calls asks "This document needs about N of your yearly Onshape API calls (2,500 on
 Free plans). Continue?" with Continue and Cancel before it fetches anything. If a fetch
 stops at the call limit, the Results card is titled Stopped (not Failed), says how many
-calls were made and about how many more are needed, and offers only Continue fetching; the
+calls were made, about how many more are needed and how many the document needs in all, and offers only Continue fetching (which confirms the larger estimate); the
 footer reads "0 converted, 1 stopped". Continue fetching asks the same way with that number
 (or says it may use up to 2,000 more calls when it is unknown) and carries on over the
 cached replies (which cost nothing). While it fetches, the Results card counts the calls sent and, once the root Part Studio's feature list is read, the estimated total: one per body-detail state, configuration, variables, sketches, the STEP export (request, one poll, download) and, for a workspace, the final microversion check. Slow export polls and retries can take it past the estimate. `--json`
@@ -553,9 +609,88 @@ include no server error bodies.
 ### Privacy
 
 Fetch only documents you own. This command does not search, scrape, or enumerate
-public documents. Its requests go directly to `cad.onshape.com`; nothing is sent to
+public documents. Its requests go directly to the link’s Onshape host; nothing is sent to
 Dutchman or uploaded to us. Keys are used in memory for signing and are never
 printed, logged, or added to a bundle. Known credential/account fields and responses
 echoing either key are refused. Raw document metadata containing owners or account
 information is not cached or bundled. Bundles and caches contain private design
 names, identifiers, and geometry; review them before sharing.
+
+### Save the captured STEP
+
+On a desktop result card, choose **Save STEP** beside **Show bundle** to save the
+selected Part Studio's captured final shape. The save dialog starts beside the bundle
+with the same name and a `.step` extension, and asks before replacing an existing file.
+Saving is atomic and uses no API calls. For a sketch-only Part Studio the button is
+disabled with a plain explanation: sketch-only Part Studios have no solid shape;
+assemblies need the optional STEP fetch.
+By default an assembly bundle has no single captured assembly STEP attachment.
+
+In **Connect Onshape**, enable **Also fetch an assembly STEP for assembly links (uses 2 to 22
+more API calls, depending on how long Onshape takes)** to capture an assembly’s placed parts in
+a single STEP. The checkbox starts off and is remembered in GUI settings. **Open** starts
+fetching immediately; the option only applies when the fetched document is an assembly.
+
+Submission, polling and download consume the yearly allowance; slow translations need
+additional polls. The STEP is kept beside the bundle, remains available through
+**Save STEP**, and is not converted. An optional STEP failure does not prevent bundle
+conversion. CLI uses `--assembly-step`; MCP uses `assembly_step: true`.
+
+With assembly STEP enabled, the bundle also holds the opaque `assembly.step`
+attachment; it is not passed to the converter as a separate input.
+
+The desktop retains fetched bundles beside converted output and also keeps their
+captured Part Studio or assembly STEP. Existing STEP files are preserved; use
+**Save STEP** to choose another path or confirm replacement. CLI/MCP have no
+keep-source option; their Part Studio fetch behavior is unchanged (the STEP remains
+in the bundle unless saved by the desktop).
+
+A fresh assembly STEP export adds 2–22 API calls: one submission, zero to 20
+status polls, and one download. The final workspace consistency check also runs
+without this option, so it is not an additional call. Cached exports need fewer
+calls; HTTP retries can spend additional calls within the configured budget.
+
+When a bundle carries a captured STEP, the desktop uses it automatically for
+local matching-STEP checks. The result card hides **Add matching STEP** and the
+report panel omits the request for a STEP export. Sketch-only bundles keep those
+prompts. This uses the existing attachment without contacting Onshape.
+
+## Without an API key: CAD Lifeboat
+
+This is the first choice in Dutchman's Onshape panel, because it uses no Onshape API calls
+and needs no keys. Install and open the CAD Lifeboat app on the same computer. In the panel,
+paste a document link and choose **Open with CAD Lifeboat (no API key)**; pressing Enter in the
+link field does the same. Company Onshape
+links work too. Sign in inside CAD Lifeboat. Dutchman saves the export in its output folder,
+as an API fetch does, in a folder named after the document; when no output folder is
+set yet, it asks for one. Dutchman sends the request through local files and does not
+contact Onshape for this path. You can send a request before CAD Lifeboat is open: Dutchman
+says so and offers **Open CAD Lifeboat**, or a download link when CAD Lifeboat is not installed.
+
+Dutchman shows progress and offers **Stop**. If Onshape asks CAD Lifeboat to slow down,
+Dutchman shows the time on this computer when it carries on by itself. When finished,
+Dutchman opens the saved bundle that matches the tab in your link, or the first saved
+bundle. Any other saved bundles get their own **Open** buttons. Saved files stay on your
+computer even when you stop an export. The panel lists the API-key route second, under **Or
+use your own API keys**, whether or not keys are saved.
+
+Fetch now captures `partstudios/<eid>/featurescript.json` with one pinned
+FeatureScript evaluation, replacing the separate configuration, variables and
+sketch-information requests and part-creation rollback snapshots. It retains the
+raw typed REST result (snapshot schema 1): final entity IDs and geometry,
+`createdBy` IDs for each feature, variable values and sketch planes. The checked-in
+source is `crates/dutchman/src/onshape/snapshot.fs`. Only selections whose IDs
+are absent from the final state, or query forms that cannot be proven there,
+request rollback bodydetails. Older bundles retain their existing member layout.
+The Part Studio content takes five calls with one STEP poll; initial document
+title adds one call; the feature reply also resolves the microversion. Workspace consistency
+checks, consumed selections and extra STEP polls add calls. Offline support for
+the new member requires the corresponding cadmpeg reader update.
+
+Fetch call estimates include the initial Part Studio feature probe and any assembly
+fallback. Progress and resumed fetches count only missing rollback requests and the
+remaining STEP job requests. A direct Part Studio fetch uses the document title;
+it does not spend a tab-list request solely to obtain the tab name.
+
+Offline conversion uses sketch planes from the stored FeatureScript snapshot when present,
+with legacy `sketches.json` attachment information as a fallback for older bundles.

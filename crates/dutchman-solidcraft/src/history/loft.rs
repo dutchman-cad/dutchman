@@ -75,7 +75,7 @@ pub(crate) fn map(
             .get("value")
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice),
-        Some("centerline") => return Err("lofts along a centreline are not mapped yet".to_owned()),
+        Some("centerline") => return Err("lofts along a centerline are not mapped yet".to_owned()),
         Some(_) => return Err("its guidance is malformed".to_owned()),
     };
     if guides.len() > 2 {
@@ -136,6 +136,8 @@ pub(crate) fn map(
     }
     let mut sections = Vec::with_capacity(sources.len());
     let mut apex_sketches = Vec::new();
+    // Keep CADIR section order, including when it opposes sketch creation order.
+    // Do not sort by sketch id: correspondence along the loft depends on this order.
     for (index, section) in sources.iter().enumerate() {
         let section = section
             .get("value")
@@ -198,6 +200,9 @@ pub(crate) fn map(
         // boundary; the replay proves that face exists, and which side the sketch faces
         // does not change the lofted shape.
         let reference = super::profile::planar(section);
+        if reference.get("kind").and_then(Value::as_str) == Some("native") {
+            return Err("its loft section is a native profile: cadmpeg has not supplied a resolved boundary or point; this profile is not supported yet".to_owned());
+        }
         let (sketch_id, profiles) =
             if reference.get("kind").and_then(Value::as_str) == Some("historical_faces") {
                 super::face_profile::map(

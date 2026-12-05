@@ -4,6 +4,10 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::time::{Duration, SystemTime};
 
+/// How long a running service may take to write a file. The wait ends as soon as the file is
+/// there, so a long cap only matters on a busy machine, where 15 s was not always enough.
+const FILE_WAIT: Duration = Duration::from_secs(60);
+
 fn cube(path: &Path) {
     std::fs::copy(
         concat!(
@@ -32,6 +36,51 @@ fn watch(input: &Path, output: &Path, settle: &str) -> Output {
         ])
         .output()
         .unwrap()
+}
+
+/// A running service whose stdout and stderr are read while it runs. Read only at the end,
+/// a pipe can fill (8 KiB on a machine short of pipe buffers) and block the service on its
+/// next progress line, so it never writes what the test waits for.
+struct Drained {
+    child: std::process::Child,
+    stdout: std::thread::JoinHandle<Vec<u8>>,
+    stderr: std::thread::JoinHandle<Vec<u8>>,
+}
+
+impl Drained {
+    fn spawn(command: &mut Command) -> Self {
+        use std::io::Read;
+        use std::process::Stdio;
+        let mut child = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        fn read(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+            std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                pipe.read_to_end(&mut bytes).unwrap();
+                bytes
+            })
+        }
+        let stdout = read(child.stdout.take().unwrap());
+        let stderr = read(child.stderr.take().unwrap());
+        Drained {
+            child,
+            stdout,
+            stderr,
+        }
+    }
+
+    /// Waits for the service to end and returns everything it wrote.
+    fn output(mut self) -> Output {
+        let status = self.child.wait().unwrap();
+        Output {
+            status,
+            stdout: self.stdout.join().unwrap(),
+            stderr: self.stderr.join().unwrap(),
+        }
+    }
 }
 
 fn events(output: &Output) -> Vec<serde_json::Value> {
@@ -242,22 +291,19 @@ fn output_symlinks_and_outputs_inside_the_inbox_never_write_to_it() {
 #[cfg(unix)]
 #[test]
 fn polling_settles_changes_and_sigterm_saves_state() {
-    use std::process::Stdio;
     use std::time::Instant;
     let root = tempfile::tempdir().unwrap();
     let inbox = root.path().join("in");
     let out = root.path().join("out");
     std::fs::create_dir(&inbox).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_dutchman"))
-        .arg("watch")
-        .arg(&inbox)
-        .arg("--out-dir")
-        .arg(&out)
-        .args(["--interval", "1", "--settle", "1", "--no-verify", "--json"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut service = Drained::spawn(
+        Command::new(env!("CARGO_BIN_EXE_dutchman"))
+            .arg("watch")
+            .arg(&inbox)
+            .arg("--out-dir")
+            .arg(&out)
+            .args(["--interval", "1", "--settle", "1", "--no-verify", "--json"]),
+    );
     let input = inbox.join("cube.f3d");
     cube(&input);
     // A copy that keeps its source's old modification time still waits a settle period.
@@ -279,24 +325,24 @@ fn polling_settles_changes_and_sigterm_saves_state() {
             .unwrap();
         assert!(!out.join("cube.sc").exists());
     }
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + FILE_WAIT;
     while !out.join("cube.report.json").exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
     let converted = out.join("cube.report.json").exists();
     Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
+        .args(["-TERM", &service.child.id().to_string()])
         .status()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+    while service.child.try_wait().unwrap().is_none() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let exited = child.try_wait().unwrap().is_some();
+    let exited = service.child.try_wait().unwrap().is_some();
     if !exited {
-        child.kill().unwrap();
+        service.child.kill().unwrap();
     }
-    let result = child.wait_with_output().unwrap();
+    let result = service.output();
     assert!(converted, "{}", String::from_utf8_lossy(&result.stderr));
     assert!(exited && result.status.success());
     assert_eq!(events(&result).len(), 1);
@@ -339,30 +385,27 @@ fn alternate_format_and_unrelated_report_sidecars() {
 
 #[test]
 fn a_hard_restart_reuses_saved_hashes() {
-    use std::process::Stdio;
     use std::time::Instant;
     let root = tempfile::tempdir().unwrap();
     let inbox = root.path().join("in");
     let out = root.path().join("out");
     std::fs::create_dir(&inbox).unwrap();
     cube(&inbox.join("cube.f3d"));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_dutchman"))
-        .arg("watch")
-        .arg(&inbox)
-        .arg("--out-dir")
-        .arg(&out)
-        .args(["--interval", "1", "--settle", "0", "--no-verify", "--json"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut service = Drained::spawn(
+        Command::new(env!("CARGO_BIN_EXE_dutchman"))
+            .arg("watch")
+            .arg(&inbox)
+            .arg("--out-dir")
+            .arg(&out)
+            .args(["--interval", "1", "--settle", "0", "--no-verify", "--json"]),
+    );
+    let deadline = Instant::now() + FILE_WAIT;
     while !out.join(".dutchman-watch.json").exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
     let saved = out.join(".dutchman-watch.json").exists();
-    child.kill().unwrap();
-    let stopped = child.wait_with_output().unwrap();
+    service.child.kill().unwrap();
+    let stopped = service.output();
     assert!(saved, "{}", String::from_utf8_lossy(&stopped.stderr));
     let restarted = watch(&inbox, &out, "0");
     assert!(
@@ -398,4 +441,33 @@ fn a_later_same_stem_input_cannot_replace_another_inputs_design() {
     assert_eq!(events(&result)[0]["event"], "skipped");
     assert_eq!(std::fs::read(out.join("cube.sc")).unwrap(), design);
     assert_eq!(std::fs::read(out.join("cube.report.json")).unwrap(), report);
+}
+
+#[test]
+fn a_published_design_gets_a_link_record_naming_its_inbox_file() {
+    let root = tempfile::tempdir().unwrap();
+    let inbox = root.path().join("in");
+    let out = root.path().join("out");
+    std::fs::create_dir_all(inbox.join("nested")).unwrap();
+    cube(&inbox.join("nested/cube.f3d"));
+    let first = watch(&inbox, &out, "0");
+    assert!(first.status.success());
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("nested/cube.link.json")).unwrap()).unwrap();
+    assert_eq!(record["schema"], "dutchman.link/1");
+    assert_eq!(record["source"]["path"], "../../in/nested/cube.f3d");
+    assert_eq!(record["output"]["file"], "cube.sc");
+    let state = std::fs::read_to_string(out.join(".dutchman-watch.json")).unwrap();
+    // The watch state keeps native paths (backslashes on Windows, escaped in JSON).
+    let owned = std::path::Path::new("nested").join("cube.link.json");
+    let owned = serde_json::to_string(&owned.to_string_lossy()).unwrap();
+    assert!(state.contains(owned.trim_matches('"')), "{state}");
+    // Nothing from the staging folder is left behind.
+    let names: Vec<_> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(names
+        .iter()
+        .all(|name| !name.to_string_lossy().starts_with(".tmp")));
 }

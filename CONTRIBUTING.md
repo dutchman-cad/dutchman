@@ -10,12 +10,12 @@ Open a pull request when you're ready. For a bigger change, a short comment on t
 helps avoid two people building the same thing; it isn't a reservation.
 
 Pick a CAD program below, then an unchecked item on its parent issue, and open a pull
-request. Every issue labelled [help wanted](https://github.com/dutchman-cad/dutchman/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
+request. Every issue labeled [help wanted](https://github.com/dutchman-cad/dutchman/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
 or [good first issue](https://github.com/dutchman-cad/dutchman/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 is open to anyone. Each issue states what is known, what is unknown, and how to verify the change
 with public CC0 files and their STEP exports, so you can hand it straight to an AI agent: start it
 with [AGENTS.md](AGENTS.md). Reading a native file belongs in
-[cadmpeg](https://github.com/cadmpeg/cadmpeg); its issues use the same format. Issues labelled
+[cadmpeg](https://github.com/cadmpeg/cadmpeg); its issues use the same format. Issues labeled
 `blocked` wait on a cadmpeg piece first; the issue says which.
 
 ### Pick a CAD program
@@ -29,7 +29,7 @@ holes, fillets, sweeps, lofts, sheet metal and mates.
 
 ```
 Read https://github.com/dutchman-cad/dutchman/issues/866
-Pick one unchecked sub-issue that is not labelled blocked
+Pick one unchecked sub-issue that is not labeled blocked
 Clone https://github.com/dutchman-cad/dutchman
 Follow AGENTS.md and docs/agents/solidworks.md
 Open a pull request when the sub-issue's "How to verify" passes
@@ -41,7 +41,7 @@ on cadmpeg, so the cadmpeg side is the place to start.
 
 ```
 Read https://github.com/dutchman-cad/dutchman/issues/840
-Pick one unchecked sub-issue that is not labelled blocked; if all are blocked, take the
+Pick one unchecked sub-issue that is not labeled blocked; if all are blocked, take the
   open cadmpeg issue one of them depends on instead (its own block is at its top)
 Clone https://github.com/dutchman-cad/dutchman
 Follow AGENTS.md and docs/agents/solid-edge.md
@@ -55,7 +55,7 @@ open now.
 
 ```
 Read https://github.com/dutchman-cad/dutchman/issues/891
-Pick one unchecked sub-issue that is not labelled blocked; if all are blocked, take the
+Pick one unchecked sub-issue that is not labeled blocked; if all are blocked, take the
   open cadmpeg pull request or issue one of them depends on instead
 Clone https://github.com/dutchman-cad/dutchman
 Follow AGENTS.md and docs/agents/onshape.md
@@ -149,9 +149,12 @@ SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test 
 ### Build Dutchman against a local cadmpeg
 
 The workspace `Cargo.toml` pins every cadmpeg crate it names directly (`cadmpeg-codec-f3d`,
-`cadmpeg-core`, `cadmpeg-ir` and `cadmpeg-registry`) to one commit of cadmpeg's repository:
-`git = "https://github.com/cadmpeg/cadmpeg", rev = ...`. To try a change in a cadmpeg
-checkout without pushing it, patch that source to your checkout. Put this in
+`cadmpeg-core`, `cadmpeg-ir` and `cadmpeg-registry`) to one cadmpeg Git revision.
+The tagged pin candidate temporarily uses the fork at
+`https://github.com/raykholo/cadmpeg`; see [the release pin policy](docs/releasing.md).
+To try a change in a cadmpeg checkout without pushing it, patch that source to your checkout.
+The `[patch]` header must match the Git URL in `Cargo.toml`: replace the upstream URL
+in the example below with the fork URL while using this candidate. Put this in
 `.cargo/config.toml` in the Dutchman checkout, with cadmpeg cloned beside it (change the
 paths if yours is elsewhere). Every cadmpeg crate in `Cargo.lock` needs a line, because the
 registry pulls in the codecs too:
@@ -193,7 +196,7 @@ updates `Cargo.lock`; do not commit what it changes either.
 ### Check one file quickly
 
 A `--release` build takes a long time, and a plain debug build converts a large design too
-slowly to wait for. A debug build optimised enough (`opt-level = 2`, no debug information)
+slowly to wait for. A debug build optimized enough (`opt-level = 2`, no debug information)
 converts one design in reasonable time, and it builds much faster than `--release`:
 
 ```sh
@@ -206,7 +209,7 @@ Use `--release` for timings and for anything you report as a speed.
 ### Use CI-built binaries instead of building locally
 
 Pull requests and pushes to main build the debug profile and run the tests, which is what
-checks them. The optimised programs (thin LTO, the same `dutchman`, `dutchman-mcp` and
+checks them. The optimized programs (thin LTO, the same `dutchman`, `dutchman-mcp` and
 `dutchman-gui` a release ships) come from three places:
 
 - `main`: the nightly build, made every day from main and kept for 7 days. The script says which
@@ -251,18 +254,26 @@ artifact has lost its executable bit, so `chmod +x` the programs.
 3. Update the docs it affects: [docs/guide.md](docs/guide.md) for commands and messages,
    [docs/mcp.md](docs/mcp.md) for the MCP tools, [docs/json.md](docs/json.md) for report
    fields, the format pages, and [skills/](skills/) when a tool or message the skill
-   describes changes.
+   describes changes. Desktop app text that is in the catalogs changes there; see
+   [docs/translations.md](docs/translations.md).
 4. Add a [changelog.d/](changelog.d/) fragment for the change; do not edit `CHANGELOG.md`.
    Run `python3 scripts/changelog.py check` and `python3 scripts/changelog.py preview`.
 5. Open the pull request against `main` and make sure CI passes.
 
 A few things reviewers ask about most:
 
+- **Which version a change belongs to.** Better results on formats Dutchman already accepts, a newer
+  cadmpeg pin with no visible change of shape, bug fixes, wording, docs and performance go in a patch
+  release (`0.x.Y`). A new way in (a new format, source or module), a new command, option, setting or
+  app flow, any breaking change (CLI flags or exit codes, output file layout, the plugin manifest,
+  dropping a supported SolidCraft version) or a new newest SolidCraft minor goes in a minor release
+  (`0.X.0`), whose notes carry a "Breaking changes" section when there is one. The full rule is in
+  [docs/releasing.md](docs/releasing.md#choosing-the-version).
 - **SolidCraft versions.** Keep the 0.18.2 opens-in floor, its CI job and all existing writer checks.
   Before starting, run `scripts/solidcraft-window.sh --print`: new work targets only newest plus releases
   published in the last 14 days. Never back-port features or add gates older than that window;
   flatten new features for older targets with a named reason, keeping the file opening.
-- **Keep the default output.** A new behaviour that changes what an existing file converts to
+- **Keep the default output.** A new behavior that changes what an existing file converts to
   (orientation, units, placement, names) is opt-in behind a flag, and the default output stays
   the same. Change a golden file or a placement expectation only when the change means to, and
   say why in the pull request.
@@ -272,6 +283,12 @@ A few things reviewers ask about most:
 - **Land what works.** If your change needs an unmerged cadmpeg change, keep it as a draft until
   cadmpeg merges it and Dutchman's pin includes it, then switch everything on in one pull
   request. No commented-out code, ignored tests, or docs announcing what the build can't do yet.
+- **Big features land in small pieces on `main`.** Don't keep a feature on a long-lived branch: it
+  drifts from `main` and gets harder to merge each day. Land it as a series of small pull requests
+  behind a setting that is off by default and absent from the docs and the app's visible settings
+  until the feature is finished. The pull request that turns it on is the one that meets the
+  feature's "Done means" list, and it adds the docs and changelog fragment. A branch with unmerged
+  work older than 7 days is a problem to act on: land a piece of it, or close it.
 - **Measure numbers that drive decisions**, such as the memory and time estimates in
   `crates/dutchman/src/choices.rs`, and put the measurements in the pull request.
 - **Changelog fragments are for users:** one to three short bullets on what they get. Detail
@@ -280,10 +297,10 @@ A few things reviewers ask about most:
 Write commit messages and pull request titles in the imperative, in sentence case, saying
 what changes for the user: "Map patterns of features", "Convert SolidWorks parts".
 
-## Licence
+## License
 
 Dutchman is licensed under the [Apache License, Version 2.0](LICENSE). By contributing, you
-agree that your contributions are licensed under the same terms (section 5 of the licence).
+agree that your contributions are licensed under the same terms (section 5 of the license).
 There is no separate contributor agreement or sign-off.
 
 ## Clean-room rule

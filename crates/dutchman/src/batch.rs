@@ -4,14 +4,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use dutchman_core::{Format, Writer};
 use serde_json::{json, Value};
 
 use crate::json as report;
+use crate::schedule::Take;
 use crate::worker::{self, Limits};
 use crate::{ConvertOptions, PartSearch};
 
@@ -19,7 +20,7 @@ use crate::{ConvertOptions, PartSearch};
 pub const SCHEMA: &str = "dutchman.convert-all/1";
 
 /// This Dutchman's version, which a journal's records must match.
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION: &str = crate::BUILD_VERSION;
 
 /// The journal's own format. A report recorded in an older one may lack what this version
 /// records (the names an anonymous report takes out, among others), so its file is converted
@@ -46,9 +47,88 @@ pub struct Job {
     pub output: PathBuf,
     /// Whether an existing design at `output` is replaced.
     pub replace: bool,
+    /// The name the design was planned under, when a design already there that Dutchman did not
+    /// make from this file kept it, and `output` is the numbered name used instead.
+    pub requested: Option<PathBuf>,
     /// Where an assembly's part files are looked for: in the folder given that holds the
     /// file as its project, unless the options name one.
     pub search: PartSearch,
+}
+
+// The batch path plan has no decoded feature counts. Each planned root design therefore
+// costs one unit; within a resolved assembly the writer uses planned feature weights.
+// Fractional units let that assembly's progress advance the whole job without re-decoding.
+struct BatchProgress {
+    states: Mutex<Vec<(u64, bool, Option<dutchman_core::ProgressEvent>)>>,
+}
+impl BatchProgress {
+    fn new(total: usize) -> Self {
+        Self {
+            states: Mutex::new(vec![(0, false, None); total]),
+        }
+    }
+    fn event(
+        &self,
+        index: usize,
+        mut event: dutchman_core::ProgressEvent,
+        finished: bool,
+        sink: &impl Fn(dutchman_core::ProgressEvent),
+    ) {
+        let Ok(mut states) = self.states.lock() else {
+            return;
+        };
+        if states.len() <= 1 {
+            sink(event);
+            return;
+        }
+        let Some(state) = states.get_mut(index) else {
+            return;
+        };
+        let fraction = event
+            .job
+            .as_ref()
+            .filter(|j| j.work_total > 0)
+            .map(|j| {
+                ((u128::from(j.work_done) * 1_000_000 / u128::from(j.work_total)).min(999_999))
+                    as u64
+            })
+            .unwrap_or(0);
+        state.0 = if finished {
+            1_000_000
+        } else {
+            state.0.max(fraction)
+        };
+        state.1 |= finished;
+        state.2 = Some(event.clone());
+        event.job = Some(Box::new(dutchman_core::WorkProgress {
+            done: states.iter().filter(|s| s.1).count() as u64,
+            total: states.len() as u64,
+            work_done: states.iter().fold(0u64, |sum, s| sum.saturating_add(s.0)),
+            work_total: (states.len() as u64).saturating_mul(1_000_000),
+        }));
+        sink(event);
+    }
+    fn finish(&self, index: usize, sink: &impl Fn(dutchman_core::ProgressEvent)) {
+        if self.states.lock().is_ok_and(|states| states.len() <= 1) {
+            return;
+        }
+        let last = self
+            .states
+            .lock()
+            .ok()
+            .and_then(|states| states.get(index).and_then(|s| s.2.clone()));
+        let event = last.unwrap_or(dutchman_core::ProgressEvent {
+            stage: dutchman_core::Stage::Input,
+            elapsed_ms: 0,
+            designs_read: 0,
+            designs_total: None,
+            job: None,
+            assembly: None,
+            heartbeat: false,
+            running: None,
+        });
+        self.event(index, event, true, sink);
+    }
 }
 
 /// What happens to a job while a batch runs.
@@ -89,10 +169,17 @@ impl Settings {
     }
 }
 
-/// Sets planned `jobs` to replace designs and look for part files as `options` say: in the
-/// options' project folder when they name one, else in the folder given that holds each file,
-/// then in the options' other folders. Numbered saves keep existing output files.
+/// Sets planned `jobs` to look for part files as `options` say, and gives each a free output
+/// name (see [`assign_free_names`]). Part files are looked for in the options' project folder
+/// when they name one, else in the folder given that holds each file, then in the options'
+/// other folders. Numbered saves never replace existing output files.
 pub fn prepare(jobs: &mut [Job], options: &ConvertOptions) {
+    prepare_options(jobs, options);
+    assign_free_names(jobs, &[]);
+}
+
+/// [`prepare`], leaving each job's output name as planned.
+pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
     let extension = options.output_extension();
     for job in jobs {
         let _ = job
@@ -102,19 +189,118 @@ pub fn prepare(jobs: &mut [Job], options: &ConvertOptions) {
             } else {
                 extension
             });
-        job.replace = !options.no_clobber && Format::part_revision(&job.input).is_none();
+        job.replace = options.replace && Format::part_revision(&job.input).is_none();
         if options.project.is_some() {
             job.search.project.clone_from(&options.project);
         }
         job.search.also.clone_from(&options.search);
+        job.search.models_dir.clone_from(&options.models_dir);
         job.search.threads = options.threads;
         job.search.part_positions = options.effective_part_positions();
     }
 }
 
+/// Gives every job that does not replace (and is not in `skip`, by index) an output slot
+/// nothing is in: when its design or a report beside it exists, or another job writes there,
+/// the next free `name (2).sc`, `name (3).sc`. A job never takes a file Dutchman did not write
+/// in this same slot.
+fn assign_free_names(jobs: &mut [Job], skip: &[usize]) {
+    let key = dutchman_core::safe_output::portable_path_key;
+    let mut claimed: BTreeSet<String> = jobs.iter().map(|job| key(&job.output)).collect();
+    for (index, job) in jobs.iter_mut().enumerate() {
+        if job.replace || skip.contains(&index) {
+            continue;
+        }
+        let planned = job.output.clone();
+        let input = job.input.clone();
+        let taken = |path: &Path| {
+            (path != planned.as_path() && claimed.contains(&key(path)))
+                || crate::mark::slot(path, &input) == crate::mark::Slot::Taken
+        };
+        let free = dutchman_core::safe_output::next_free(&planned, &taken);
+        claimed.insert(key(&free));
+        // A design Dutchman made from this same file, untouched since, is replaced as the
+        // normal re-convert; anything else keeps its name and this one is numbered.
+        job.replace = crate::mark::slot(&free, &input) == crate::mark::Slot::Ours;
+        if free != planned {
+            job.requested = Some(planned);
+        }
+        job.output = free;
+    }
+}
+
+/// An existing output and the choice made before a desktop run.
+#[derive(Clone, Debug)]
+pub struct Collision {
+    pub output: PathBuf,
+    pub reason: &'static str,
+    pub replace: bool,
+}
+
+/// Scan the planned output names before assigning numbered names.
+pub fn collisions(inputs: &[PathBuf], out_dir: &Path, options: &ConvertOptions) -> Vec<Collision> {
+    let Plan { mut jobs, .. } = plan(inputs, out_dir);
+    prepare_options(&mut jobs, options);
+    jobs.into_iter()
+        .filter(|job| job.output.exists())
+        .map(|job| {
+            let mark = crate::mark::read(&job.output);
+            let same = mark.as_ref().is_some_and(|m| {
+                m.untouched && m.source_path_sha256 == crate::mark::path_digest(&job.input)
+            });
+            let reason = match mark {
+                Some(m) if !m.untouched => "edited since Dutchman made it",
+                Some(_) if same => "made by Dutchman from this file",
+                Some(_) => "made by Dutchman from another file",
+                None => "not made by Dutchman",
+            };
+            Collision {
+                output: job.output,
+                reason,
+                replace: same || options.replace,
+            }
+        })
+        .collect()
+}
+
+/// Prepare desktop jobs with the per-file choices made before conversion.
+pub fn prepare_choices(jobs: &mut [Job], options: &ConvertOptions, choices: &[Collision]) {
+    prepare_options(jobs, options);
+    for job in jobs.iter_mut() {
+        if let Some(choice) = choices.iter().find(|c| c.output == job.output) {
+            job.replace = choice.replace;
+            if !choice.replace {
+                let original = job.output.clone();
+                job.output = dutchman_core::safe_output::free_slot(&original);
+                job.requested = Some(original);
+            }
+        }
+    }
+    assign_free_names(jobs, &[]);
+}
+
+/// The names of the designs already in `out_dir` that a run of `inputs` with `options` would
+/// replace and that Dutchman did not make from the file that replaces them: the files the
+/// desktop app asks about before it replaces anything.
+pub fn unmade_outputs(inputs: &[PathBuf], out_dir: &Path, options: &ConvertOptions) -> Vec<String> {
+    let Plan { mut jobs, .. } = plan(inputs, out_dir);
+    prepare_options(&mut jobs, options);
+    jobs.iter()
+        .filter(|job| job.output.try_exists().unwrap_or(false))
+        .filter(|job| !crate::mark::made_from(&job.output, &job.input))
+        .map(|job| {
+            job.output
+                .strip_prefix(out_dir)
+                .unwrap_or(&job.output)
+                .display()
+                .to_string()
+        })
+        .collect()
+}
+
 /// Converts every file `inputs` names or holds into `out_dir` as `settings` say, writing
-/// nothing outside `out_dir` (and the journal) and replacing designs already there unless
-/// `options` turn that off, and returns the `dutchman.convert-all/1` report. `Err` when the
+/// nothing outside `out_dir` (and the journal) and never replacing a design already there
+/// unless `options` ask for it (a new design gets the next free name), and returns the `dutchman.convert-all/1` report. `Err` when the
 /// journal cannot be read or written.
 pub fn convert_all(
     inputs: &[PathBuf],
@@ -176,7 +362,7 @@ fn convert_all_prepared(
         skipped_revisions,
         description: project_plan,
     } = plan(inputs, out_dir);
-    prepare(&mut work, options);
+    prepare_options(&mut work, options);
     let mut journal = match &settings.journal {
         Some(path) => Some(Journal::open(path)?),
         None => None,
@@ -203,6 +389,10 @@ fn convert_all_prepared(
         })
         .collect();
     let resumed = results.iter().flatten().count();
+    let skip: Vec<usize> = (0..work.len())
+        .filter(|&i| results.get(i).is_some_and(Option::is_some))
+        .collect();
+    assign_free_names(&mut work, &skip);
     let todo: Vec<usize> = (0..work.len())
         .filter(|&i| results.get(i).is_some_and(Option::is_none))
         .collect();
@@ -210,9 +400,20 @@ fn convert_all_prepared(
     let fresh: Mutex<Vec<Option<Value>>> = Mutex::new(vec![None; pending.len()]);
     let journal_error: Mutex<Option<String>> = Mutex::new(None);
     let journal_lock = Mutex::new(journal.take());
-    let convert = |job: &Job, _: usize| {
-        let callback = |event| on_progress(&job.input, event);
-        match &settings.worker {
+    let progress = BatchProgress::new(work.len());
+    if let Ok(mut states) = progress.states.lock() {
+        for &index in &skip {
+            if let Some(state) = states.get_mut(index) {
+                state.0 = 1_000_000;
+                state.1 = true;
+            }
+        }
+    }
+    let convert = |job: &Job, index: usize| {
+        let index = todo.get(index).copied().unwrap_or(index);
+        let sink = |event| on_progress(&job.input, event);
+        let callback = |event| progress.event(index, event, false, &sink);
+        let result = match &settings.worker {
             Some(program) => convert_isolated_job_with_progress(
                 program,
                 job,
@@ -222,7 +423,9 @@ fn convert_all_prepared(
                 &callback,
             ),
             None => convert_options_job_with_progress(job, options, &callback),
-        }
+        };
+        progress.finish(index, &sink);
+        result
     };
     run_with(
         &pending,
@@ -256,7 +459,14 @@ fn convert_all_prepared(
             *slot = report;
         }
     }
-    let results: Vec<Value> = results.into_iter().flatten().collect();
+    let results: Vec<Value> = results
+        .into_iter()
+        .flatten()
+        .map(|mut report| {
+            report::ensure_reason(&mut report);
+            report
+        })
+        .collect();
 
     let failed = results
         .iter()
@@ -266,7 +476,7 @@ fn convert_all_prepared(
     let converted = results.len() + problems.len() - failed;
     let mut all: Vec<Value> = problems;
     all.extend(results);
-    Ok(json!({
+    let mut report = json!({
         "schema": SCHEMA,
         "plan": project_plan,
         "ok": failed == 0,
@@ -277,7 +487,9 @@ fn convert_all_prepared(
         "skipped_revisions": skipped_revisions,
         "resumed": resumed,
         "results": all,
-    }))
+    });
+    crate::identity::add(&mut report);
+    Ok(report)
 }
 
 /// How many files to convert at once: `jobs`, else the machine's cores, at most 8.
@@ -330,12 +542,14 @@ pub fn text(report: &Value, verbose: bool) -> String {
             out.push_str(&line);
             out.push('\n');
         }
-        let losses = result
-            .get("losses")
-            .and_then(Value::as_array)
-            .map_or(&[][..], Vec::as_slice);
+        if let Some(meaning) = report::unverified_history(result, true) {
+            out.push_str("           ");
+            out.push_str(&meaning);
+            out.push('\n');
+        }
+        let losses = report::listed_losses(result, verbose);
         if verbose || losses.len() <= report::LISTED {
-            for loss in losses {
+            for loss in &losses {
                 let (line, shortened) = report::loss_line(loss, verbose);
                 cut |= shortened;
                 out.push_str("           ");
@@ -401,7 +615,7 @@ pub const LOG_NAME: &str = "dutchman.log";
 /// The whole text report of a `dutchman.convert-all/1` report, every note in full: each
 /// file's line, how complete it is and its losses by component, then the counts.
 pub fn full_log(report: &Value) -> String {
-    let mut out = String::new();
+    let mut out = format!("{}\n", crate::identity::header(report));
     if let Some(plan) = report.get("plan").and_then(Value::as_str) {
         out.push_str(plan);
         out.push('\n');
@@ -428,6 +642,22 @@ pub fn full_log(report: &Value) -> String {
 
 /// One file's line of the text reports: what it became, or why it failed.
 pub fn line(result: &Value) -> String {
+    let mut base = line_of(result);
+    if result.get("ok").and_then(Value::as_bool) == Some(true)
+        && crate::present::is_board_report(result)
+    {
+        if let Some(models) = crate::present::board_model_text(result) {
+            base.push('\n');
+            base.push_str(&models);
+        }
+    }
+    match result.pointer("/output/note").and_then(Value::as_str) {
+        Some(note) => format!("{base}\n           {note}"),
+        None => base,
+    }
+}
+
+fn line_of(result: &Value) -> String {
     let input = result
         .pointer("/input/path")
         .and_then(Value::as_str)
@@ -499,7 +729,16 @@ pub fn line(result: &Value) -> String {
         } else {
             written.to_owned()
         };
-        if let Some(message) = report::unplaced_message(result) {
+        // Designs missing from the file are the larger cause: say so first.
+        let message = [
+            report::missing_links_message(result),
+            report::unplaced_message(result),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        if !message.is_empty() {
+            let message = message.join(" ");
             format!("incomplete {input} -> {output} ({written}). {message}")
         } else {
             format!("converted  {input} -> {output} ({written})")
@@ -507,8 +746,9 @@ pub fn line(result: &Value) -> String {
     } else {
         let message = result
             .pointer("/error/message")
+            .or_else(|| result.pointer("/reason/message"))
             .and_then(Value::as_str)
-            .unwrap_or("failed");
+            .unwrap_or("the conversion failed and its report gave no reason");
         format!("failed     {input}: {message}")
     }
 }
@@ -534,13 +774,20 @@ pub struct Plan {
 /// neither a known file nor a readable folder; and how many files in the folders searched
 /// were skipped as unknown formats or older numbered saves.
 pub fn plan(inputs: &[PathBuf], out_dir: &Path) -> Plan {
-    plan_with_limit(inputs, out_dir, |_| true, MAX_FILES)
+    plan_with_limit(inputs, out_dir, |_| true, MAX_FILES, true)
 }
 
 /// Builds a service's conversion list, excluding paths before descending into folders.
 /// Unlike one batch, a service may process more than `MAX_FILES` over its lifetime.
 pub fn plan_filtered(inputs: &[PathBuf], out_dir: &Path, include: fn(&Path) -> bool) -> Plan {
-    plan_with_limit(inputs, out_dir, include, usize::MAX)
+    plan_with_limit(inputs, out_dir, include, usize::MAX, true)
+}
+
+/// Plans every Sync source, including parts also placed by an assembly.
+pub fn plan_sync(inputs: &[PathBuf], out_dir: &Path) -> Plan {
+    let mut plan = plan_with_limit(inputs, out_dir, |_| true, MAX_FILES, false);
+    prepare(&mut plan.jobs, &ConvertOptions::default());
+    plan
 }
 
 fn plan_with_limit(
@@ -548,18 +795,64 @@ fn plan_with_limit(
     out_dir: &Path,
     include: fn(&Path) -> bool,
     max_files: usize,
+    roots_only: bool,
+) -> Plan {
+    plan_with_zip_detection(
+        inputs,
+        out_dir,
+        include,
+        max_files,
+        roots_only,
+        dutchman_core::module::zip_is_board,
+    )
+}
+
+fn plan_with_zip_detection(
+    inputs: &[PathBuf],
+    out_dir: &Path,
+    include: fn(&Path) -> bool,
+    max_files: usize,
+    roots_only: bool,
+    zip_is_board: impl Fn(&Path) -> bool,
 ) -> Plan {
     let mut jobs = Vec::new();
     let mut problems = Vec::new();
     let mut skipped = BTreeMap::new();
     let mut skipped_revisions = Vec::new();
     let mut outputs = BTreeSet::new();
+    // A native file passed by name keeps the same-stem STEP export beside it as its fallback,
+    // as it would when found in a folder; that export is not converted a second time.
+    let mut fallbacks: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut claimed = BTreeSet::new();
+    for input in inputs {
+        if !input.is_file()
+            || is_lock_file(input)
+            || is_step(input)
+            || extension_of(input) == "zip"
+            || Format::from_path(input).is_none()
+        {
+            continue;
+        }
+        if let Some(step) = sibling_step(input) {
+            claimed.insert(step.canonicalize().unwrap_or_else(|_| step.clone()));
+            fallbacks.insert(
+                input.with_extension("").to_string_lossy().to_lowercase(),
+                step,
+            );
+        }
+    }
     for input in inputs {
         if input.is_file() && is_lock_file(input) {
             continue;
         }
+        if input.is_file()
+            && is_step(input)
+            && claimed.contains(&input.canonicalize().unwrap_or_else(|_| input.clone()))
+        {
+            continue;
+        }
         let mut found = Vec::new();
-        let project_files = if extension_of(input) == "zip" {
+        let project_files = if extension_of(input) == "zip" && !zip_is_board(input) {
             match unpack_project(input) {
                 Ok(dir) => Some(std::sync::Arc::new(dir)),
                 Err(message) => {
@@ -598,12 +891,31 @@ fn plan_with_limit(
             ));
             continue;
         }
+        // A bulk export may write a rebuilt .f3z beside an assembly's .f3d: it carries the
+        // inserted designs, so it is the one converted.
+        if root.is_dir() {
+            let archives: BTreeSet<_> = found
+                .iter()
+                .filter(|(path, _)| extension_of(path) == "f3z")
+                .map(|(path, _)| path.with_extension("").to_string_lossy().to_lowercase())
+                .collect();
+            let exported = |path: &Path| {
+                path.ancestors()
+                    .skip(1)
+                    .take_while(|folder| folder.starts_with(root))
+                    .any(|folder| folder.join(dutchman_core::EXPORT_MANIFEST).is_file())
+            };
+            found.retain(|(path, _)| {
+                extension_of(path) != "f3d"
+                    || !archives.contains(&path.with_extension("").to_string_lossy().to_lowercase())
+                    || !exported(path)
+            });
+        }
         let natives: BTreeSet<_> = found
             .iter()
             .filter(|(path, _)| !is_step(path))
             .map(|(path, _)| path.with_extension("").to_string_lossy().to_lowercase())
             .collect();
-        let mut fallbacks = BTreeMap::new();
         found.retain(|(path, _)| {
             let key = path.with_extension("").to_string_lossy().to_lowercase();
             if is_step(path) && natives.contains(&key) {
@@ -622,11 +934,20 @@ fn plan_with_limit(
                 ));
                 continue;
             }
+            // A drawing next to its model would take the model's name: it is named apart.
+            let is_drawing = Format::from_path(&path).is_some_and(Format::is_drawing);
+            let relative_named = if is_drawing {
+                let mut name = relative.with_extension("").into_os_string();
+                name.push(".drawing");
+                PathBuf::from(name)
+            } else {
+                relative.clone()
+            };
             let output = unique(
                 out_dir
                     .join(
-                        Format::part_revision(&relative)
-                            .map_or_else(|| relative.clone(), |(part, _)| part),
+                        Format::part_revision(&relative_named)
+                            .map_or_else(|| relative_named.clone(), |(part, _)| part),
                     )
                     .with_extension(if crate::tool_library::is_library(&path) {
                         dutchman_core::camtools::EXTENSION
@@ -635,7 +956,7 @@ fn plan_with_limit(
                     }),
                 &mut outputs,
             );
-            let replace = Format::part_revision(&path).is_none();
+            let replace = false;
             jobs.push(Job {
                 project_files: project_files.clone(),
                 fallback: fallbacks
@@ -644,17 +965,30 @@ fn plan_with_limit(
                 input: path,
                 output,
                 replace,
+                requested: None,
                 search: PartSearch {
                     threads: 0,
                     part_positions: dutchman_core::PartPositions::Smart,
                     project: root.is_dir().then(|| root.to_path_buf()),
                     also: Vec::new(),
+                    copper: Default::default(),
+                    board_bodies: Default::default(),
+                    board_mask: Default::default(),
+                    board_variant: None,
+                    models_dir: None,
                 },
             });
         }
     }
-    let description = summary(&jobs);
-    project_roots(&mut jobs);
+    let mut description = summary(&jobs);
+    for note in if roots_only {
+        project_roots(&mut jobs)
+    } else {
+        Vec::new()
+    } {
+        description.push_str("; ");
+        description.push_str(&note);
+    }
     Plan {
         description,
         jobs,
@@ -665,14 +999,16 @@ fn plan_with_limit(
     }
 }
 
-// Retain roots and unused parts. Keep cycles visible so conversion can report them.
-fn project_roots(jobs: &mut Vec<Job>) {
+// Retain roots and unused parts, and say what was decided about cycles.
+fn project_roots(jobs: &mut Vec<Job>) -> Vec<String> {
     let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let mut edges = BTreeMap::new();
-    for job in jobs
-        .iter()
-        .filter(|job| Format::from_path(&job.input).is_some_and(Format::is_assembly))
-    {
+    for job in jobs.iter().filter(|job| {
+        Format::from_path(&job.input).is_some_and(|format| {
+            format.is_assembly()
+                || matches!(format, Format::FusionArchive | Format::FusionMultiDocument)
+        })
+    }) {
         if let Ok(references) = dutchman_core::assembly_references(&job.input, &job.search) {
             edges.insert(
                 canonical(&job.input),
@@ -683,26 +1019,72 @@ fn project_roots(jobs: &mut Vec<Job>) {
             );
         }
     }
-    retain_roots(jobs, &edges);
+    let notes = retain_roots(jobs, &edges);
     jobs.sort_by_key(|job| !Format::from_path(&job.input).is_some_and(Format::is_assembly));
+    notes
 }
 
-fn retain_roots(jobs: &mut Vec<Job>, edges: &BTreeMap<PathBuf, Vec<PathBuf>>) {
+/// Drops from `jobs` the files an assembly places, given each assembly's `edges` to the files
+/// it actually places (matched to an insertion and readable: a design the assembly lists but
+/// does not place stays a result of its own). Files only a reference cycle places would all be
+/// dropped, so the first member of each cycle in path order stays a root; the returned notes
+/// say which.
+fn retain_roots(jobs: &mut Vec<Job>, edges: &BTreeMap<PathBuf, Vec<PathBuf>>) -> Vec<String> {
     let referenced: BTreeSet<_> = edges.values().flatten().cloned().collect();
-    let mut covered = BTreeSet::new();
-    let mut pending: Vec<_> = edges
+    let mut roots: BTreeSet<PathBuf> = edges
         .keys()
         .filter(|path| !referenced.contains(*path))
         .cloned()
         .collect();
-    while let Some(path) = pending.pop() {
-        if let Some(children) = edges.get(&path) {
-            for child in children {
-                if covered.insert(child.clone()) {
+    let mut covered = BTreeSet::new();
+    fn cover(
+        edges: &BTreeMap<PathBuf, Vec<PathBuf>>,
+        roots: &BTreeSet<PathBuf>,
+        covered: &mut BTreeSet<PathBuf>,
+        from: Vec<PathBuf>,
+    ) {
+        let mut pending = from;
+        while let Some(path) = pending.pop() {
+            for child in edges.get(&path).into_iter().flatten() {
+                if !roots.contains(child) && covered.insert(child.clone()) {
                     pending.push(child.clone());
                 }
             }
         }
+    }
+    cover(edges, &roots, &mut covered, roots.iter().cloned().collect());
+    let reaches_itself = |start: &PathBuf| {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![start];
+        while let Some(path) = pending.pop() {
+            for child in edges.get(path).into_iter().flatten() {
+                if child == start {
+                    return true;
+                }
+                if seen.insert(child) {
+                    pending.push(child);
+                }
+            }
+        }
+        false
+    };
+    let mut notes = Vec::new();
+    // What is left uncovered and referenced is placed only by a cycle (or by what one places).
+    while let Some(start) = edges
+        .keys()
+        .find(|path| !covered.contains(*path) && !roots.contains(*path) && reaches_itself(path))
+        .cloned()
+    {
+        roots.insert(start.clone());
+        cover(edges, &roots, &mut covered, vec![start.clone()]);
+        notes.push(format!(
+            "{} and the designs it places place each other in a cycle; it converts as a result of \
+             its own, with the others inside it",
+            start.file_name().map_or_else(
+                || start.display().to_string(),
+                |name| name.to_string_lossy().into_owned()
+            )
+        ));
     }
     jobs.retain(|job| {
         !covered.contains(
@@ -711,11 +1093,40 @@ fn retain_roots(jobs: &mut Vec<Job>, edges: &BTreeMap<PathBuf, Vec<PathBuf>>) {
                 .unwrap_or_else(|_| job.input.clone()),
         )
     });
+    notes
 }
 
 fn is_lock_file(path: &Path) -> bool {
     path.file_name()
         .is_some_and(|name| name.to_string_lossy().starts_with("~$"))
+}
+
+/// The same-stem STEP export beside `native`, whatever the case of its extension.
+/// With both `.step` and `.stp` present, the first by name is used.
+fn sibling_step(native: &Path) -> Option<PathBuf> {
+    let stem = native.file_stem()?.to_string_lossy().to_lowercase();
+    let folder = match native.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder,
+        _ => Path::new("."),
+    };
+    let mut steps: Vec<PathBuf> = std::fs::read_dir(folder)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            is_step(path)
+                && path.is_file()
+                && path
+                    .file_stem()
+                    .is_some_and(|name| name.to_string_lossy().to_lowercase() == stem)
+        })
+        .collect();
+    steps.sort();
+    let step = steps.into_iter().next()?;
+    Some(match native.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => step,
+        _ => PathBuf::from(step.file_name()?),
+    })
 }
 
 fn is_step(path: &Path) -> bool {
@@ -769,6 +1180,14 @@ pub fn default_output(input: &Path) -> PathBuf {
     }
     .unwrap_or_default()
     .to_string_lossy();
+    // `board.circuit.json` is the board `board`.
+    let is_json = input
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+    let name = match name.strip_suffix(".circuit") {
+        Some(board) if is_json && !board.is_empty() => board.to_owned(),
+        _ => name.into_owned(),
+    };
     let base = input.with_file_name(format!("{name} (SolidCraft)"));
     if !base.exists() {
         return base;
@@ -788,10 +1207,15 @@ pub fn summary(jobs: &[Job]) -> String {
     let mut parts = 0;
     let mut steps = 0;
     let mut libraries = 0;
+    let mut drawings = 0;
     let fallbacks = jobs.iter().filter(|job| job.fallback.is_some()).count();
     for job in jobs {
         if crate::tool_library::is_library(&job.input) {
             libraries += 1;
+            continue;
+        }
+        if Format::from_path(&job.input).is_some_and(Format::is_drawing) {
+            drawings += 1;
             continue;
         }
         match extension_of(&job.input).as_str() {
@@ -820,6 +1244,12 @@ pub fn summary(jobs: &[Job]) -> String {
         format!("{assemblies} {assembly_word}, {parts} {part_word}, {steps} STEP {file_word}");
     if libraries > 0 {
         text.push_str(&format!(", {libraries} {library_word}"));
+    }
+    if drawings > 0 {
+        text.push_str(&format!(
+            ", {drawings} {}",
+            if drawings == 1 { "drawing" } else { "drawings" }
+        ));
     }
     if assemblies > 0 {
         text.push_str("; converting assemblies with their parts");
@@ -915,9 +1345,7 @@ fn search(
             search(root, &path, depth + 1, out, skipped, include, left);
         } else if meta.is_file()
             && Format::from_path(&path).is_none()
-            && !path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("tools"))
+            && !crate::tool_library::is_library(&path)
         {
             *skipped.entry(extension_of(&path)).or_insert(0) += 1;
         } else if meta.is_file() {
@@ -930,13 +1358,47 @@ fn search(
     }
 }
 
+/// Names Windows keeps for devices: a file called one of these, with any extension, cannot be made.
+const RESERVED: [&str; 22] = [
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+/// `path` with a file name every system can make: no trailing dots or spaces in the stem
+/// (Windows drops them, so `a.sc` and `a .sc` would be one file) and no device name (`con.sc`
+/// becomes `con_.sc`).
+fn portable_name(path: &Path) -> PathBuf {
+    let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
+        return path.to_path_buf();
+    };
+    let mut clean = stem.trim_end_matches(['.', ' ']).to_owned();
+    if clean.is_empty() {
+        clean = "_".to_owned();
+    }
+    let head = clean.split('.').next().unwrap_or_default().to_lowercase();
+    if RESERVED.contains(&head.as_str()) {
+        clean.insert(head.len().min(clean.len()), '_');
+    }
+    if clean == stem {
+        return path.to_path_buf();
+    }
+    let mut name = std::ffi::OsString::from(clean);
+    if let Some(extension) = path.extension() {
+        name.push(".");
+        name.push(extension);
+    }
+    path.with_file_name(name)
+}
+
 /// `path`, numbered (`part-2.sc`) when an earlier file already writes there.
 fn unique(path: PathBuf, taken: &mut BTreeSet<String>) -> PathBuf {
+    let path = portable_name(&path);
     let mut candidate = path.clone();
     let mut n = 2;
     // Reserve portable names even on a case-sensitive source filesystem: outputs
-    // may be written to a case-insensitive volume on the same machine.
-    while taken.contains(&candidate.to_string_lossy().to_lowercase()) {
+    // may be written to a case-insensitive volume on the same machine; names that differ only
+    // in Unicode normalisation are one name on macOS.
+    while taken.contains(&dutchman_core::safe_output::portable_path_key(&candidate)) {
         let stem = path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
@@ -949,7 +1411,7 @@ fn unique(path: PathBuf, taken: &mut BTreeSet<String>) -> PathBuf {
         candidate = path.with_file_name(name);
         n += 1;
     }
-    taken.insert(candidate.to_string_lossy().to_lowercase());
+    taken.insert(dutchman_core::safe_output::portable_path_key(&candidate));
     candidate
 }
 
@@ -963,18 +1425,22 @@ pub fn run_each(
     stop: &AtomicBool,
     on_event: impl Fn(Event) + Sync,
 ) {
+    let progress = BatchProgress::new(work.len());
     run_with(
         work,
         workers,
         stop,
         |job, index| {
-            let callback = |event| on_event(Event::Progress(index, event));
-            match writer {
+            let sink = |event| on_event(Event::Progress(index, event));
+            let callback = |event| progress.event(index, event, false, &sink);
+            let result = match writer {
                 crate::OutputWriter::Configured { options, .. } => {
                     convert_options_job_with_progress(job, options, &callback)
                 }
                 _ => convert_job_with_progress(job, writer, &callback),
-            }
+            };
+            progress.finish(index, &sink);
+            result
         },
         &on_event,
     );
@@ -996,28 +1462,33 @@ pub fn run_isolated(
         max_memory: None,
         design: Some(crate::worker::DEFAULT_DESIGN_LIMIT),
     };
+    let progress = BatchProgress::new(work.len());
     run_with(
         work,
         workers,
         stop,
         |job, index| {
-            let callback = |event| on_event(Event::Progress(index, event));
+            let sink = |event| on_event(Event::Progress(index, event));
+            let callback = |event| progress.event(index, event, false, &sink);
             // Explicit Stop ends the process tree without waiting for application shutdown.
-            convert_isolated_job_with_stop(
+            let result = convert_isolated_job_with_stop(
                 program,
                 job,
                 options,
                 &limits,
                 Some(worker::StopSignal::Cancel(stop)),
                 &callback,
-            )
+            );
+            progress.finish(index, &sink);
+            result
         },
         &on_event,
     );
 }
 
 /// Runs `convert` on every job with `workers` threads, as [`run_each`] does, adding each
-/// file's time to its report as `elapsed_ms`.
+/// file's time to its report as `elapsed_ms`. With more than one worker the files start
+/// middle-out: largest first, each only when its predicted memory fits what is free.
 pub(crate) fn run_with(
     work: &[Job],
     workers: usize,
@@ -1025,11 +1496,102 @@ pub(crate) fn run_with(
     convert: impl Fn(&Job, usize) -> Value + Sync,
     on_event: impl Fn(Event) + Sync,
 ) {
-    let next = AtomicUsize::new(0);
+    run_scheduled(
+        work,
+        workers,
+        stop,
+        convert,
+        on_event,
+        &Policy {
+            cost: &|job| crate::schedule::predict(&job.input),
+            free: &dutchman_core::available_memory,
+            ramp: Duration::from_secs(10),
+            poll: Duration::from_millis(500),
+        },
+    );
+}
+
+/// What decides when each file starts: what a file is predicted to cost, how much memory is
+/// free now, how long a started file keeps growing (per GiB it is predicted to reach), and how
+/// often to look again.
+pub(crate) struct Policy<'a> {
+    pub cost: &'a (dyn Fn(&Job) -> crate::schedule::Cost + Sync),
+    pub free: &'a (dyn Fn() -> Option<u64> + Sync),
+    pub ramp: Duration,
+    pub poll: Duration,
+}
+
+/// [`run_with`] with the policy given.
+pub(crate) fn run_scheduled(
+    work: &[Job],
+    workers: usize,
+    stop: &AtomicBool,
+    convert: impl Fn(&Job, usize) -> Value + Sync,
+    on_event: impl Fn(Event) + Sync,
+    policy: &Policy<'_>,
+) {
     let workers = workers.min(work.len()).max(1);
+    let costs: Vec<crate::schedule::Cost> = if workers > 1 {
+        work.iter().map(policy.cost).collect()
+    } else {
+        vec![crate::schedule::Cost::default(); work.len()]
+    };
+    let queue = Mutex::new(if workers > 1 {
+        crate::schedule::Queue::middle_out(&costs, policy.ramp)
+    } else {
+        crate::schedule::Queue::in_order(work.len())
+    });
+    let changed = Condvar::new();
+    // The next file to start, waiting for room when none fits yet.
+    let next = || -> Option<usize> {
+        let mut queue = queue.lock().ok()?;
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            match queue.take(&costs, (policy.free)(), Instant::now()) {
+                Take::Job(index) => return Some(index),
+                Take::Done => return None,
+                Take::Wait => {
+                    queue = changed.wait_timeout(queue, policy.poll).ok()?.0;
+                }
+            }
+        }
+    };
+    // Frees a file's place when its worker is done, also while a panic unwinds, so the
+    // others never wait on a file that is gone.
+    struct Release<'a>(&'a dyn Fn());
+    impl Drop for Release<'_> {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
     let run = |job: &Job, index: usize| {
         let started = Instant::now();
-        let mut report = convert(job, index);
+        // A panic in one file's conversion is that file's failure, with its message, and the
+        // batch carries on.
+        let mut report =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| convert(job, index)))
+                .unwrap_or_else(|payload| {
+                    let said = payload
+                        .downcast_ref::<&str>()
+                        .map(|s| (*s).to_owned())
+                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "no message".to_owned());
+                    let mut failed = report::failure(
+                        report::CONVERT,
+                        report::input(&job.input),
+                        &format!(
+                    "the converter stopped unexpectedly (a bug in Dutchman: it panicked: {said})"
+                ),
+                    );
+                    if let Some(error) = failed.get_mut("error").and_then(Value::as_object_mut) {
+                        error.insert("kind".into(), json!("panic"));
+                        error.insert("code".into(), json!("panic"));
+                    }
+                    failed
+                });
+        report::ensure_reason(&mut report);
         if let Some(fields) = report.as_object_mut() {
             let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             fields.insert("elapsed_ms".to_owned(), json!(elapsed));
@@ -1040,21 +1602,28 @@ pub(crate) fn run_with(
     let stopped = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| loop {
-                if stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                let Some(job) = work.get(index) else { break };
-                on_event(Event::Started(index));
-                let report = run(job, index);
-                if workers > 1 && crate::stop::stopped_for_memory(&report) {
-                    if let Ok(mut stopped) = stopped.lock() {
-                        stopped.push((index, report));
+            scope.spawn(|| {
+                while let Some(index) = next() {
+                    let finish = || {
+                        if let Ok(mut queue) = queue.lock() {
+                            queue.finish(index);
+                        }
+                        changed.notify_all();
+                    };
+                    let _release = Release(&finish);
+                    let Some(job) = work.get(index) else {
                         continue;
+                    };
+                    on_event(Event::Started(index));
+                    let report = run(job, index);
+                    if workers > 1 && crate::stop::stopped_for_memory(&report) {
+                        if let Ok(mut stopped) = stopped.lock() {
+                            stopped.push((index, report));
+                            continue;
+                        }
                     }
+                    on_event(Event::Finished(index, report));
                 }
-                on_event(Event::Finished(index, report));
             });
         }
     });
@@ -1109,6 +1678,10 @@ impl Journal {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => return Err(io(err)),
         }
+        // The journal may sit in the output folder, which this run has not made yet.
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).map_err(io)?;
+        }
         let file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -1121,11 +1694,15 @@ impl Journal {
     /// design, if it converted, is still where the journal says.
     fn recorded(&self, job: &Job) -> Option<Value> {
         let report = self.known.get(&identity(job)?)?;
-        let output = job.output.display().to_string();
         let converted = report.get("ok") == Some(&json!(true));
-        let still_there = report.pointer("/output/path").and_then(Value::as_str)
-            == Some(output.as_str())
-            && job.output.is_file();
+        // The design may have been given a numbered name when its own was taken.
+        let still_there = report
+            .pointer("/output/path")
+            .and_then(Value::as_str)
+            .map(Path::new)
+            .is_some_and(|path| {
+                dutchman_core::safe_output::is_variant_of(path, &job.output) && path.is_file()
+            });
         (!converted || still_there).then(|| report.clone())
     }
 
@@ -1167,25 +1744,50 @@ pub fn convert_job(job: &Job, writer: &(dyn Writer + Sync)) -> Value {
     }
 }
 
+/// Says in the report of `job` that its design was saved under a numbered name because the one
+/// planned held a file Dutchman did not make from this input.
+fn note_numbered(job: &Job, report: &mut Value) {
+    let Some(requested) = &job.requested else {
+        return;
+    };
+    if let Some(output) = report.get_mut("output").and_then(Value::as_object_mut) {
+        output.insert(
+            "requested_path".into(),
+            json!(requested.display().to_string()),
+        );
+        output.insert(
+            "note".into(),
+            json!(crate::mark::numbered_note(requested, &job.output)),
+        );
+    }
+}
+
 fn convert_options_job_with_progress(
     job: &Job,
     options: &ConvertOptions,
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Value {
-    let result = match make_folder(job) {
-        Some(failure) => failure,
-        None => crate::convert_options_with_progress(
-            &job.input,
-            &job.output,
-            options,
-            job.replace,
-            &job.search,
-            on_progress,
-        ),
-    };
-    with_fallback(job, result, |fallback| {
-        convert_options_job_with_progress(fallback, options, on_progress)
-    })
+    crate::telemetry::conversion(
+        &job.input,
+        crate::telemetry::entry(&job.input, options),
+        || {
+            let mut result = match make_folder(job) {
+                Some(failure) => failure,
+                None => crate::convert_options_with_progress(
+                    &job.input,
+                    &job.output,
+                    options,
+                    job.replace,
+                    &job.search,
+                    on_progress,
+                ),
+            };
+            note_numbered(job, &mut result);
+            with_fallback(job, result, |fallback| {
+                convert_options_job_with_progress(fallback, options, on_progress)
+            })
+        },
+    )
 }
 
 fn with_fallback(job: &Job, result: Value, convert: impl FnOnce(&Job) -> Value) -> Value {
@@ -1269,25 +1871,39 @@ fn convert_isolated_job_with_stop(
     stop: Option<worker::StopSignal<'_>>,
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Value {
-    let started = Instant::now();
-    let mut report = make_folder(job).unwrap_or_else(|| {
-        worker::convert_isolated_with_stop(program, job, options, limits, stop, on_progress)
-    });
-    report::conversion_choices(&mut report, &job.input, options);
-    if let Some(fields) = report.as_object_mut() {
-        fields.insert(
-            "elapsed_ms".into(),
-            json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
-        );
-    }
-    // Stop applies to the whole job, including its optional STEP recovery. Starting that
-    // recovery now would restart work the user has cancelled.
-    if stop.is_some_and(worker::StopSignal::requested) {
-        return report;
-    }
-    with_fallback(job, report, |fallback| {
-        convert_isolated_job_with_stop(program, fallback, options, limits, stop, on_progress)
-    })
+    crate::telemetry::conversion(
+        &job.input,
+        crate::telemetry::entry(&job.input, options),
+        || {
+            let started = Instant::now();
+            let mut report = make_folder(job).unwrap_or_else(|| {
+                worker::convert_isolated_with_stop(program, job, options, limits, stop, on_progress)
+            });
+            report::conversion_choices(&mut report, &job.input, options);
+            note_numbered(job, &mut report);
+            if let Some(fields) = report.as_object_mut() {
+                fields.insert(
+                    "elapsed_ms".into(),
+                    json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
+                );
+            }
+            // Stop applies to the whole job, including its optional STEP recovery. Starting that
+            // recovery now would restart work the user has cancelled.
+            if stop.is_some_and(worker::StopSignal::requested) {
+                return report;
+            }
+            with_fallback(job, report, |fallback| {
+                convert_isolated_job_with_stop(
+                    program,
+                    fallback,
+                    options,
+                    limits,
+                    stop,
+                    on_progress,
+                )
+            })
+        },
+    )
 }
 
 /// Makes the folder `job`'s design goes in; a failure report when it cannot be made.
@@ -1307,15 +1923,182 @@ fn make_folder(job: &Job) -> Option<Value> {
 mod tests {
     use super::*;
 
+    fn named_job(name: &str) -> Job {
+        Job {
+            project_files: None,
+            fallback: None,
+            input: PathBuf::from(name),
+            output: PathBuf::from(format!("{name}.sc")),
+            replace: true,
+            requested: None,
+            search: PartSearch::default(),
+        }
+    }
+
+    /// Runs a fake batch; the predicted peak is the digit in each name, in GiB. Returns the
+    /// start order, the finish events in the order they were told, and the most predicted
+    /// memory running at once.
+    fn fake_batch(
+        names: &[&str],
+        workers: usize,
+        free: Option<u64>,
+    ) -> (Vec<usize>, Vec<usize>, u64) {
+        const GIB: u64 = 1 << 30;
+        let jobs: Vec<Job> = names.iter().map(|n| named_job(n)).collect();
+        let peak_of = |job: &Job| -> u64 {
+            let name = job.input.to_string_lossy();
+            u64::from(name.bytes().find(|b| b.is_ascii_digit()).unwrap() - b'0') * GIB
+        };
+        let started = Mutex::new(Vec::new());
+        let finished = Mutex::new(Vec::new());
+        let running = Mutex::new((0u64, 0u64));
+        run_scheduled(
+            &jobs,
+            workers,
+            &AtomicBool::new(false),
+            |job, _| {
+                let peak = peak_of(job);
+                {
+                    let mut running = running.lock().unwrap();
+                    running.0 += peak;
+                    running.1 = running.1.max(running.0);
+                }
+                std::thread::sleep(Duration::from_millis(30));
+                running.lock().unwrap().0 -= peak;
+                json!({"ok": true, "input": job.input})
+            },
+            |event| match event {
+                Event::Started(i) => started.lock().unwrap().push(i),
+                Event::Finished(i, _) => finished.lock().unwrap().push(i),
+                Event::Progress(..) => {}
+            },
+            &Policy {
+                // Larger digit, larger file; names starting "asm" start first.
+                cost: &|job| {
+                    let name = job.input.to_string_lossy();
+                    let peak = peak_of(job);
+                    crate::schedule::Cost {
+                        work: peak,
+                        peak,
+                        first: name.starts_with("asm"),
+                    }
+                },
+                free: &|| free,
+                ramp: Duration::from_secs(60),
+                poll: Duration::from_millis(5),
+            },
+        );
+        let high = running.lock().unwrap().1;
+        (
+            started.into_inner().unwrap(),
+            finished.into_inner().unwrap(),
+            high,
+        )
+    }
+
+    #[test]
+    fn a_panicking_file_does_not_hang_the_others_waiting_for_room() {
+        const GIB: u64 = 1 << 30;
+        // The panic comes first; the big file waits because nothing fits beside it.
+        let jobs = [named_job("a9"), named_job("b1")];
+        let finished = Mutex::new(Vec::new());
+        {
+            run_scheduled(
+                &jobs,
+                2,
+                &AtomicBool::new(false),
+                |job, _| {
+                    if job.input.to_string_lossy() == "a9" {
+                        std::thread::sleep(Duration::from_millis(50));
+                        panic!("forced conversion panic");
+                    }
+                    json!({"ok": true})
+                },
+                |event| {
+                    if let Event::Finished(index, report) = event {
+                        finished.lock().unwrap().push((index, report));
+                    }
+                },
+                &Policy {
+                    cost: &|job| {
+                        let (work, peak) = if job.input.to_string_lossy() == "a9" {
+                            (100, 9)
+                        } else {
+                            (1, 100)
+                        };
+                        crate::schedule::Cost {
+                            work,
+                            peak: peak * GIB,
+                            first: false,
+                        }
+                    },
+                    free: &|| Some(8 * GIB),
+                    ramp: Duration::from_secs(60),
+                    poll: Duration::from_millis(5),
+                },
+            );
+        }
+        let mut finished = finished.into_inner().unwrap();
+        finished.sort_by_key(|(index, _)| *index);
+        assert_eq!(finished.len(), 2);
+        let message = finished[0].1["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("panicked: forced conversion panic"),
+            "{message}"
+        );
+        assert_eq!(finished[0].1["error"]["code"], "panic");
+        assert_eq!(finished[1].1["ok"], true);
+    }
+
+    #[test]
+    fn one_job_converts_in_input_order() {
+        let (started, finished, _) = fake_batch(&["a1", "b9", "asm2", "c5"], 1, Some(1 << 40));
+        assert_eq!(started, [0, 1, 2, 3]);
+        assert_eq!(finished, [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn many_jobs_start_largest_first_and_every_file_finishes_once() {
+        // Two workers, ample memory: assemblies first, then 9, 5, 2, 1 GiB. The queue hands
+        // out the assembly and then the 9 GiB file, but the two workers say they started in
+        // either order; the exact order is the queue's test in `schedule`.
+        let (started, mut finished, _) =
+            fake_batch(&["a1", "b9", "asm2", "c5", "d2"], 2, Some(1 << 40));
+        let mut first = started[..2].to_vec();
+        first.sort_unstable();
+        assert_eq!(first, [1, 2]);
+        assert_eq!(started.len(), 5);
+        finished.sort_unstable();
+        assert_eq!(finished, [0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn a_batch_never_runs_more_than_the_free_memory_less_the_margin_allows() {
+        const GIB: u64 = 1 << 30;
+        // 16 GiB free keeps 4 back: 12 GiB at once, so never all of 5+5+5+5.
+        let (started, _, high) = fake_batch(&["a5", "b5", "c5", "d5"], 4, Some(16 * GIB));
+        assert_eq!(started.len(), 4);
+        assert!(high <= 12 * GIB, "ran {} GiB at once", high / GIB);
+    }
+
+    #[test]
+    fn a_file_bigger_than_free_memory_runs_alone_and_the_batch_completes() {
+        const GIB: u64 = 1 << 30;
+        let (started, finished, high) = fake_batch(&["a9", "b1", "c1"], 3, Some(4 * GIB));
+        assert_eq!(started[0], 0);
+        assert_eq!(started.len(), 3);
+        assert_eq!(finished.len(), 3);
+        assert_eq!(finished[0], 0);
+        assert_eq!(high, 9 * GIB);
+    }
+
     /// Stop must reach the already-running child as well as preventing the next job.
     #[cfg(unix)]
     #[test]
     fn stopping_an_isolated_batch_ends_the_current_file_promptly() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("slow-worker");
-        std::fs::write(&program, "#!/bin/sh\nexec sleep 120\n").unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::worker::spawn_retry_tests::write_script(&program, "#!/bin/sh\nexec sleep 120\n");
         let input = dir.path().join("synthetic.f3d");
         std::fs::write(&input, []).unwrap();
         let fallback = input.with_extension("step");
@@ -1327,6 +2110,7 @@ mod tests {
                 input: input.clone(),
                 output: dir.path().join(format!("synthetic-{index}.sc")),
                 replace: true,
+                requested: None,
                 search: PartSearch::default(),
             })
             .collect();
@@ -1381,6 +2165,130 @@ mod tests {
             finished[0].1
         );
         assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+    }
+
+    /// Runs one isolated conversion with a fake worker script and returns its report.
+    #[cfg(unix)]
+    fn isolated_with_script(script: &str) -> Value {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("fake-worker");
+        crate::worker::spawn_retry_tests::write_script(&program, &format!("#!/bin/sh\n{script}\n"));
+        let input = dir.path().join("synthetic.f3z");
+        std::fs::write(&input, []).unwrap();
+        let job = Job {
+            project_files: None,
+            fallback: None,
+            input,
+            output: dir.path().join("synthetic.sc"),
+            replace: true,
+            requested: None,
+            search: PartSearch::default(),
+        };
+        let limits = Limits {
+            timeout: Duration::from_secs(60),
+            max_memory: None,
+            design: None,
+        };
+        let options = ConvertOptions {
+            no_verify: true,
+            ..Default::default()
+        };
+        let mut report = convert_isolated_job(&program, &job, &options, &limits, None);
+        report::ensure_reason(&mut report);
+        report
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_converter_killed_by_a_signal_is_named() {
+        let report = isolated_with_script("kill -9 $$");
+        let message = report["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("signal 9 SIGKILL: likely out of memory"),
+            "{message}"
+        );
+        assert_eq!(report["error"]["code"], "signal_9");
+        assert_eq!(report["error"]["kind"], "worker_exit");
+        assert!(report["error"]["stage"].is_string());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_converter_that_panics_says_the_panic() {
+        let report = isolated_with_script(
+            "echo \"thread 'main' panicked at src/x.rs:1:1:\" >&2\necho 'boom in the reader' >&2\nexit 101",
+        );
+        let message = report["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("panicked: boom in the reader"),
+            "{message}"
+        );
+        assert_eq!(report["error"]["code"], "panic");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_converter_that_exits_without_output_says_its_exit_code() {
+        let report = isolated_with_script("exit 3");
+        let message = report["error"]["message"].as_str().unwrap();
+        assert!(message.contains("exit code 3, no report"), "{message}");
+        assert_eq!(report["error"]["code"], "exit_3");
+        let report = isolated_with_script("exit 0");
+        assert!(report["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("exited without writing a report"));
+        assert_eq!(report["error"]["code"], "no_report");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_archive_member_that_failed_is_named_when_the_decoder_gave_no_message() {
+        let report = isolated_with_script(
+            "echo '{\"dutchman_member\":\"Part 7\",\"event\":\"fail\"}' >&2\nexit 1",
+        );
+        let message = report["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("a design inside the archive could not be read: Part 7"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_failed_report_without_a_reason_gets_one() {
+        let mut empty = json!({"ok": false, "error": {"message": "cannot read this design: ",
+            "stage": "decode", "kind": "decode"}});
+        report::ensure_reason(&mut empty);
+        let message = empty["error"]["message"].as_str().unwrap();
+        assert!(message.contains("gave no reason") && message.contains("a design inside it"));
+        assert_eq!(empty["error"]["code"], "decode");
+        let mut blank = json!({"ok": false, "error": {"message": "  "}});
+        report::ensure_reason(&mut blank);
+        assert_eq!(blank["error"]["stage"], "input");
+        assert!(!blank["error"]["message"]
+            .as_str()
+            .unwrap()
+            .trim()
+            .is_empty());
+        let mut none = json!({"ok": false, "input": {"path": "a.f3z"}});
+        report::ensure_reason(&mut none);
+        assert!(none["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no reason"));
+        assert_eq!(none["error"]["kind"], "unknown");
+        let mut unplaced = json!({"ok": false, "completeness": {"placed": 47, "placements": 49,
+            "unplaced": {"x": 2}}});
+        report::ensure_reason(&mut unplaced);
+        assert!(unplaced.get("error").is_none());
+        assert_eq!(unplaced["reason"]["code"], "unplaced_parts");
+        assert!(unplaced["reason"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("47 of 49 parts placed: 2 parts couldn't be placed"));
+        let mut fine = json!({"ok": true});
+        report::ensure_reason(&mut fine);
+        assert_eq!(fine, json!({"ok": true}));
     }
 
     fn project_zip(path: &Path, entries: &[(&str, &[u8])]) {
@@ -1440,7 +2348,7 @@ mod tests {
     }
 
     #[test]
-    fn assemblies_group_referenced_parts_and_keep_unused_parts_and_cycles() {
+    fn assemblies_group_referenced_parts_and_keep_unused_parts_and_one_member_of_a_cycle() {
         let dir = tempfile::tempdir().unwrap();
         for name in [
             "root.iam",
@@ -1476,11 +2384,91 @@ mod tests {
             .collect();
         assert_eq!(
             names,
+            BTreeSet::from(["root.iam".into(), "unused.ipt".into(), "cyclea.iam".into()])
+        );
+    }
+
+    fn jobs_for(names: &[&str]) -> (tempfile::TempDir, Vec<Job>) {
+        let dir = tempfile::tempdir().unwrap();
+        for name in names {
+            std::fs::write(dir.path().join(name), b"synthetic placeholder").unwrap();
+        }
+        let planned = plan(&[dir.path().to_path_buf()], &dir.path().join("out"));
+        (dir, planned.jobs)
+    }
+
+    fn input_names(jobs: &[Job]) -> BTreeSet<String> {
+        jobs.iter()
+            .map(|job| {
+                job.input
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_reference_cycle_keeps_its_first_member_as_a_root_and_says_so() {
+        let (dir, mut jobs) = jobs_for(&["a.iam", "b.iam", "c.iam", "leaf.ipt"]);
+        let path = |name: &str| dir.path().join(name).canonicalize().unwrap();
+        // a -> b -> c -> a, and the cycle also places a leaf.
+        let edges = BTreeMap::from([
+            (path("a.iam"), vec![path("b.iam")]),
+            (path("b.iam"), vec![path("c.iam"), path("leaf.ipt")]),
+            (path("c.iam"), vec![path("a.iam")]),
+        ]);
+        let notes = retain_roots(&mut jobs, &edges);
+        assert_eq!(input_names(&jobs), BTreeSet::from(["a.iam".to_owned()]));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].starts_with("a.iam "), "{notes:?}");
+        // The same cycle in another order of discovery keeps the same member.
+        let (dir, mut jobs) = jobs_for(&["a.iam", "b.iam", "c.iam", "leaf.ipt"]);
+        jobs.reverse();
+        let path = |name: &str| dir.path().join(name).canonicalize().unwrap();
+        let edges = BTreeMap::from([
+            (path("c.iam"), vec![path("a.iam")]),
+            (path("b.iam"), vec![path("leaf.ipt"), path("c.iam")]),
+            (path("a.iam"), vec![path("b.iam")]),
+        ]);
+        retain_roots(&mut jobs, &edges);
+        assert_eq!(input_names(&jobs), BTreeSet::from(["a.iam".to_owned()]));
+    }
+
+    #[test]
+    fn a_cycle_below_a_root_adds_no_second_root() {
+        let (dir, mut jobs) = jobs_for(&["root.iam", "a.iam", "b.iam"]);
+        let path = |name: &str| dir.path().join(name).canonicalize().unwrap();
+        let edges = BTreeMap::from([
+            (path("root.iam"), vec![path("a.iam")]),
+            (path("a.iam"), vec![path("b.iam")]),
+            (path("b.iam"), vec![path("a.iam")]),
+        ]);
+        let notes = retain_roots(&mut jobs, &edges);
+        assert_eq!(input_names(&jobs), BTreeSet::from(["root.iam".to_owned()]));
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn a_file_no_placement_covers_stays_a_result_of_its_own() {
+        // The edges hold only the files an assembly actually places (matched to an insertion
+        // and read): the design it lists that matched nothing, and the one that could not be
+        // read, have no edge and so stay.
+        let (dir, mut jobs) =
+            jobs_for(&["asm.iam", "placed.ipt", "unmatched.ipt", "unreadable.ipt"]);
+        let path = |name: &str| dir.path().join(name).canonicalize().unwrap();
+        let notes = retain_roots(
+            &mut jobs,
+            &BTreeMap::from([(path("asm.iam"), vec![path("placed.ipt")])]),
+        );
+        assert!(notes.is_empty());
+        assert_eq!(
+            input_names(&jobs),
             BTreeSet::from([
-                "root.iam".into(),
-                "unused.ipt".into(),
-                "cyclea.iam".into(),
-                "cycleb.iam".into()
+                "asm.iam".to_owned(),
+                "unmatched.ipt".to_owned(),
+                "unreadable.ipt".to_owned()
             ])
         );
     }
@@ -1544,6 +2532,150 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A synthetic export: an assembly that inserts a screw and a plate, a rebuilt archive for
+    /// a second assembly, and a lone design nothing references.
+    fn export_entries() -> Vec<(&'static str, Vec<u8>)> {
+        let entry = |id: &str, name: &str, references: serde_json::Value| {
+            serde_json::json!({"id": id, "name": name, "version": 1, "references": references,
+                "files": [{"path": format!("{name} v1.f3d")}]})
+        };
+        let manifest = serde_json::json!({"schema": 2, "entries": [
+            entry("urn:x:asm", "Asm", serde_json::json!([{"id": "urn:x:screw"}, {"id": "urn:x:plate"}])),
+            entry("urn:x:screw", "Screw", serde_json::json!([])),
+            entry("urn:x:plate", "Plate", serde_json::json!([])),
+            entry("urn:x:big", "Big", serde_json::json!([{"id": "urn:x:screw"}])),
+            entry("urn:x:lone", "Lone", serde_json::json!([])),
+        ]});
+        let mut files = vec![("manifest.json", serde_json::to_vec(&manifest).unwrap())];
+        for name in [
+            "Asm v1.f3d",
+            "Screw v1.f3d",
+            "Plate v1.f3d",
+            "Big v1.f3d",
+            "Lone v1.f3d",
+            "Big v1.f3z",
+        ] {
+            files.push((name, b"placeholder".to_vec()));
+        }
+        files
+    }
+
+    fn converted_names(planned: &Plan) -> Vec<String> {
+        let mut names: Vec<_> = planned
+            .jobs
+            .iter()
+            .map(|job| {
+                job.input
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn an_export_folder_converts_each_top_level_assembly_with_its_inserted_designs() {
+        let dir = tempfile::tempdir().unwrap();
+        let export = dir.path().join("export");
+        std::fs::create_dir(&export).unwrap();
+        for (name, bytes) in export_entries() {
+            std::fs::write(export.join(name), bytes).unwrap();
+        }
+        let planned = plan(std::slice::from_ref(&export), &dir.path().join("out"));
+        assert!(planned.problems.is_empty(), "{:?}", planned.problems);
+        // The placeholder .f3d files cannot be read, so nothing is placed inside them and each
+        // stays a result of its own; the rebuilt archive stands for its design's .f3d and
+        // carries the screw its manifest entry lists.
+        assert_eq!(
+            converted_names(&planned),
+            ["Asm v1.f3d", "Big v1.f3z", "Lone v1.f3d", "Plate v1.f3d"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn zip_detection_routes_only_claimed_boards_to_the_module() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("fab.zip");
+        project_zip(&archive, &[("part.f3d", b"synthetic project member")]);
+        let program = dir.path().join("electronics");
+        let missing = dir.path().join("missing");
+        for (reply, installed, board) in [
+            (
+                r#"echo '{"detection":"yes","format":"gerber_x2"}'"#,
+                true,
+                true,
+            ),
+            (r#"echo '{"detection":"no"}'"#, true, false),
+            ("exit 1", true, false),
+            ("echo unsupported", true, false),
+            ("", false, false),
+        ] {
+            std::fs::write(&program, format!("#!/bin/sh\n{reply}\n")).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let planned = plan_with_zip_detection(
+                std::slice::from_ref(&archive),
+                &dir.path().join("out"),
+                |_| true,
+                MAX_FILES,
+                false,
+                |path| {
+                    dutchman_core::module::zip_is_board_with(
+                        if installed { &program } else { &missing },
+                        path,
+                        &Default::default(),
+                    )
+                },
+            );
+            assert!(planned.problems.is_empty(), "{:?}", planned.problems);
+            assert_eq!(planned.jobs.len(), 1, "{reply}");
+            let job = planned.jobs.first().unwrap();
+            if board {
+                assert_eq!(job.input, archive);
+                assert!(job.project_files.is_none());
+            } else {
+                assert_eq!(job.input.file_name().unwrap(), "part.f3d");
+                assert!(job.project_files.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn an_export_zip_converts_the_same_designs_as_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("export.zip");
+        let entries = export_entries();
+        let borrowed: Vec<(&str, &[u8])> = entries
+            .iter()
+            .map(|(name, bytes)| (*name, bytes.as_slice()))
+            .collect();
+        project_zip(&archive, &borrowed);
+        let planned = plan(&[archive], &dir.path().join("out"));
+        assert!(planned.problems.is_empty(), "{:?}", planned.problems);
+        assert_eq!(
+            converted_names(&planned),
+            ["Asm v1.f3d", "Big v1.f3z", "Lone v1.f3d", "Plate v1.f3d"]
+        );
+    }
+
+    #[test]
+    fn a_folder_without_a_manifest_converts_every_design_and_both_archive_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("plain");
+        std::fs::create_dir(&folder).unwrap();
+        for (name, bytes) in export_entries() {
+            if name != "manifest.json" {
+                std::fs::write(folder.join(name), bytes).unwrap();
+            }
+        }
+        let planned = plan(std::slice::from_ref(&folder), &dir.path().join("out"));
+        assert_eq!(planned.jobs.len(), 6);
     }
 
     #[test]
@@ -1639,6 +2771,74 @@ mod tests {
     }
 
     #[test]
+    fn files_by_name_keep_their_same_stem_step_as_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "hole-1.SLDPRT",
+            "hole-1.STEP",
+            "main.SLDASM",
+            "main.STP",
+            "lone.SLDPRT",
+        ] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        let inputs = [
+            dir.path().join("hole-1.SLDPRT"),
+            dir.path().join("main.SLDASM"),
+            dir.path().join("lone.SLDPRT"),
+        ];
+        let planned = plan(&inputs, &dir.path().join("out"));
+        assert_eq!(planned.jobs.len(), 3, "{:?}", planned.problems);
+        let fallback = |name: &str| {
+            planned
+                .jobs
+                .iter()
+                .find(|job| job.input.file_name().unwrap() == name)
+                .unwrap()
+                .fallback
+                .clone()
+        };
+        assert_eq!(
+            fallback("hole-1.SLDPRT"),
+            Some(dir.path().join("hole-1.STEP"))
+        );
+        assert_eq!(fallback("main.SLDASM"), Some(dir.path().join("main.STP")));
+        assert_eq!(fallback("lone.SLDPRT"), None);
+        assert!(
+            summary(&planned.jobs).contains("2 STEP files"),
+            "{}",
+            summary(&planned.jobs)
+        );
+    }
+
+    #[test]
+    fn a_step_passed_with_its_native_is_not_converted_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("hole-1.SLDPRT"), b"x").unwrap();
+        std::fs::write(dir.path().join("hole-1.STEP"), b"x").unwrap();
+        let inputs = [
+            dir.path().join("hole-1.STEP"),
+            dir.path().join("hole-1.SLDPRT"),
+        ];
+        let planned = plan(&inputs, &dir.path().join("out"));
+        assert_eq!(planned.jobs.len(), 1);
+        assert!(planned.jobs[0].fallback.is_some());
+        let alone = plan(&inputs[..1], &dir.path().join("out"));
+        assert_eq!(alone.jobs.len(), 1);
+        assert!(alone.jobs[0].fallback.is_none());
+    }
+
+    #[test]
+    fn folder_finds_uppercase_step_beside_native() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("hole-1.SLDPRT"), b"x").unwrap();
+        std::fs::write(dir.path().join("hole-1.STEP"), b"x").unwrap();
+        let planned = plan(&[dir.path().to_path_buf()], &dir.path().join("out"));
+        assert_eq!(planned.jobs.len(), 1);
+        assert!(planned.jobs[0].fallback.is_some());
+    }
+
+    #[test]
     fn project_prefers_native_and_preserves_step_for_failure() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("cube.SLDPRT"), b"native").unwrap();
@@ -1678,6 +2878,72 @@ mod tests {
             default_output(&input),
             dir.path().join("project (SolidCraft 2)")
         );
+    }
+
+    #[test]
+    fn a_circuit_json_names_its_output_for_the_board() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            default_output(&dir.path().join("amp.circuit.json")),
+            dir.path().join("amp (SolidCraft)")
+        );
+        assert_eq!(
+            default_output(&dir.path().join("amp.circuit.txt")),
+            dir.path().join("amp.circuit (SolidCraft)")
+        );
+    }
+
+    #[test]
+    fn output_names_are_ones_every_system_can_make() {
+        let mut taken = BTreeSet::new();
+        let name = |path: &str, taken: &mut BTreeSet<String>| {
+            unique(PathBuf::from(path), taken)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        };
+        assert_eq!(name("out/CON.sc", &mut taken), "CON_.sc");
+        assert_eq!(name("out/aux.v2.sc", &mut taken), "aux_.v2.sc");
+        assert_eq!(name("out/part.sc", &mut taken), "part.sc");
+        // Windows drops a trailing dot or space, so these are one file.
+        assert_eq!(name("out/part .sc", &mut taken), "part-2.sc");
+        assert_eq!(name("out/Part..sc", &mut taken), "Part-3.sc");
+    }
+
+    #[test]
+    fn a_taken_slot_gives_the_next_free_name_and_jobs_never_share_one() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.sc"), b"mine").unwrap();
+        std::fs::write(dir.path().join("b.report.json"), b"mine").unwrap();
+        let job = |name: &str| Job {
+            project_files: None,
+            fallback: None,
+            input: PathBuf::from(name),
+            output: dir.path().join(name).with_extension("sc"),
+            replace: false,
+            requested: None,
+            search: PartSearch::default(),
+        };
+        let mut jobs = vec![job("a.f3d"), job("b.f3d"), job("c.f3d"), job("a (2).f3d")];
+        assign_free_names(&mut jobs, &[]);
+        let names: Vec<_> = jobs
+            .iter()
+            .map(|job| {
+                job.output
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names, ["a (3).sc", "b (2).sc", "c.sc", "a (2).sc"]);
+        // A job that replaces, or one a resumed run already has, keeps its name.
+        let mut jobs = vec![job("a.f3d"), job("b.f3d")];
+        jobs[0].replace = true;
+        assign_free_names(&mut jobs, &[1]);
+        assert_eq!(jobs[0].output, dir.path().join("a.sc"));
+        assert_eq!(jobs[1].output, dir.path().join("b.sc"));
     }
 
     #[test]
@@ -1749,15 +3015,23 @@ mod tests {
             .iter()
             .find(|job| job.input.ends_with("bracket.prt.7"))
             .unwrap();
-        assert_eq!(bracket.output, existing);
+        // The design already there is kept: the numbered save is written beside it.
+        assert_eq!(bracket.output, out.join("bracket (2).sc"));
         assert!(!bracket.replace);
-        let report = convert_job(bracket, &ConvertOptions::default().writer());
+        assert_eq!(std::fs::read(existing).unwrap(), b"keep this design");
+        // A job that is not allowed to replace still refuses a name that is taken.
+        let mut taken = bracket.clone();
+        taken.output = out.join("bracket.sc");
+        let report = convert_job(&taken, &ConvertOptions::default().writer());
         assert_eq!(report["ok"], false);
         assert!(report["error"]["message"]
             .as_str()
             .unwrap()
             .contains("already exists"));
-        assert_eq!(std::fs::read(existing).unwrap(), b"keep this design");
+        assert_eq!(
+            std::fs::read(out.join("bracket.sc")).unwrap(),
+            b"keep this design"
+        );
     }
 
     #[test]
@@ -1832,5 +3106,45 @@ mod tests {
                 ]
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod hierarchy_progress_tests {
+    use super::*;
+    #[test]
+    fn planned_roots_aggregate_monotonically_across_workers() {
+        let p = BatchProgress::new(2);
+        let events = Mutex::new(Vec::new());
+        let sink = |event| events.lock().unwrap().push(event);
+        let mut event = dutchman_core::ProgressEvent {
+            stage: dutchman_core::Stage::Map,
+            elapsed_ms: 1,
+            designs_read: 1,
+            designs_total: Some(1),
+            job: Some(Box::new(dutchman_core::WorkProgress {
+                done: 1,
+                total: 3,
+                work_done: 10,
+                work_total: 12,
+            })),
+            assembly: None,
+            heartbeat: false,
+            running: None,
+        };
+        p.event(0, event.clone(), false, &sink);
+        p.event(1, event.clone(), false, &sink);
+        event.job.as_mut().unwrap().work_done = 1;
+        p.event(0, event, false, &sink);
+        p.finish(1, &sink);
+        p.finish(0, &sink);
+        let events = events.into_inner().unwrap();
+        let jobs: Vec<_> = events.iter().filter_map(|e| e.job.as_ref()).collect();
+        assert!(jobs
+            .windows(2)
+            .all(|pair| pair[0].work_done <= pair[1].work_done));
+        let last = jobs.last().unwrap();
+        assert_eq!(last.done, 2);
+        assert_eq!(last.work_done, last.work_total);
     }
 }

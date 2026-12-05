@@ -45,7 +45,7 @@ const OCCURRENCE: u64 = 2;
 pub(crate) const FEATURE: u64 = 3;
 
 /// The identity placement, column-major.
-const IDENTITY: [[f64; 4]; 4] = [
+pub(crate) const IDENTITY: [[f64; 4]; 4] = [
     [1.0, 0.0, 0.0, 0.0],
     [0.0, 1.0, 0.0, 0.0],
     [0.0, 0.0, 1.0, 0.0],
@@ -599,6 +599,9 @@ mod tests {
             source_file: None,
             assembly: None,
             source_step: None,
+            configuration_geometry: Default::default(),
+            merge_bodies: false,
+            openscad: None,
         }
     }
 
@@ -720,6 +723,7 @@ mod history_tests {
 
     fn history() -> History {
         History {
+            sketch_sources: Default::default(),
             default_bodies: Default::default(),
             stored_bodies: Default::default(),
             params: vec![json!({"name": "d1", "expr": "10 mm", "unit": "mm", "model": true})],
@@ -801,7 +805,8 @@ mod history_tests {
         let model = crate::testing::cube();
         for target in [
             "0.29.0", "0.30.0", "0.31.0", "0.40.0", "0.41.0", "0.42.0", "0.43.0", "0.44.0",
-            "0.45.0", "0.46.0",
+            "0.45.0", "0.46.0", "0.47.0", "0.48.0", "0.49.0", "0.50.0", "0.51.0", "0.52.0",
+            "0.53.0", "0.54.0", "0.55.0",
         ] {
             let version = target.parse().unwrap();
             for live in [
@@ -813,10 +818,26 @@ mod history_tests {
             ] {
                 let doc = history_design(&model, &history(), "blobs/x.step", live, version, false);
                 assert_eq!(doc["format"], FORMAT);
-                // The newest targets keep format 23 and the 0.30 representation.
+                // SolidCraft 0.55 saves format 78, but opens our format 23
+                // and the 0.30 representation without a writer change.
                 if matches!(
                     target,
-                    "0.40.0" | "0.41.0" | "0.42.0" | "0.43.0" | "0.44.0" | "0.45.0" | "0.46.0"
+                    "0.40.0"
+                        | "0.41.0"
+                        | "0.42.0"
+                        | "0.43.0"
+                        | "0.44.0"
+                        | "0.45.0"
+                        | "0.46.0"
+                        | "0.47.0"
+                        | "0.48.0"
+                        | "0.49.0"
+                        | "0.50.0"
+                        | "0.51.0"
+                        | "0.52.0"
+                        | "0.53.0"
+                        | "0.54.0"
+                        | "0.55.0"
                 ) {
                     assert_eq!(
                         doc,

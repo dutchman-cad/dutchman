@@ -110,6 +110,9 @@ impl Log {
         };
         log.record(json!({
             "type": "start", "dutchman": crate::BUILD_VERSION,
+            "header": crate::identity::header(&Value::Null),
+            "commit": crate::identity::commit(), "arch": std::env::consts::ARCH,
+            "solidcraft_target": null,
             "cadmpeg": anon::CADMPEG_VERSION,
             "os": {"family": std::env::consts::FAMILY, "name": std::env::consts::OS,
                    "version": os_version()},
@@ -471,7 +474,6 @@ pub(crate) fn member_code(code: &str) -> &'static str {
         "resource_limit" => "resource_limit",
         "unsupported_dialect" => "unsupported_dialect",
         "unsupported_target" => "unsupported_target",
-        "insufficient_depth" => "insufficient_depth",
         "not_implemented" => "not_implemented",
         "io" => "io",
         _ => "other",

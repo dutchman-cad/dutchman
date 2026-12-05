@@ -26,6 +26,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum ErrorKind {
     Url,
     Auth,
+    HostMismatch,
     Budget,
     Approval,
     YearlyLimit,
@@ -45,6 +46,7 @@ impl ErrorKind {
         match self {
             Self::Url => "onshape/url",
             Self::Auth => "onshape/auth",
+            Self::HostMismatch => "onshape/host-mismatch",
             Self::Budget => "onshape/budget",
             Self::Approval => "onshape/approval",
             Self::YearlyLimit => "onshape/yearly-limit",
@@ -64,7 +66,7 @@ impl ErrorKind {
 #[derive(Debug)]
 pub struct Error {
     pub kind: ErrorKind,
-    pub message: &'static str,
+    pub message: String,
     /// The system's own reason, when there is one (an I/O error's text; std's io errors carry no paths).
     pub detail: Option<String>,
     pub calls: u32,
@@ -75,7 +77,7 @@ impl Error {
     pub(crate) fn new(kind: ErrorKind, message: &'static str) -> Self {
         Self {
             kind,
-            message,
+            message: message.into(),
             detail: None,
             calls: 0,
             estimate: None,
@@ -118,21 +120,87 @@ fn id(value: &str) -> Result<String> {
     Ok(value.into())
 }
 
+pub const DEFAULT_HOST: &str = "cad.onshape.com";
+pub const HOST_HELP: &str = "Use cad.onshape.com or your company's <company>.onshape.com address, optionally as an https URL.";
+
+pub fn validate_host(input: &str) -> Result<String> {
+    let fail = || Error::new(ErrorKind::Url, HOST_HELP);
+    let input = input.trim();
+    let text = if input.contains("://") {
+        input.to_owned()
+    } else {
+        format!("https://{input}")
+    };
+    let url = url::Url::parse(&text).map_err(|_| fail())?;
+    let authority = text
+        .split_once("://")
+        .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""))
+        .unwrap_or("");
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let label = host.strip_suffix(".onshape.com").unwrap_or("");
+    let accepted = (1..=63).contains(&label.len())
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !label.starts_with('-')
+        && !label.ends_with('-');
+    if !accepted
+        || url.scheme() != "https"
+        || authority.contains([':', '@'])
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(fail());
+    }
+    Ok(host)
+}
+
+pub fn check_key_host(keys_host: &str, link_host: &str) -> Result<()> {
+    if keys_host != link_host {
+        let mut error = Error::new(ErrorKind::HostMismatch, "");
+        error.message = format!("These API keys are for {keys_host}; this link is on {link_host}. Create API keys on {link_host} (My account > Developer) and connect with them.");
+        return Err(error);
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct DocumentUrl {
+    pub host: String,
     pub document: String,
     pub kind: String,
     pub version: String,
     pub element: String,
 }
 impl DocumentUrl {
+    pub fn api_base(&self) -> String {
+        format!("https://{}", self.host)
+    }
+
+    fn cache_scope(&self, cache: &Path, account: &str) -> PathBuf {
+        let scope = cache.join(account);
+        if self.host == "cad.onshape.com" {
+            scope
+        } else {
+            scope.join(&self.host)
+        }
+    }
+
     pub fn parse(input: &str, version: Option<&str>) -> Result<Self> {
         let fail = || {
-            Error::new(ErrorKind::Url, "Use https://cad.onshape.com/documents/<id>/w/<workspace>/e/<element> or a /v/<version> URL; --version takes a version ID.")
+            Error::new(ErrorKind::Url, "This isn't an Onshape document link.\nUse https://cad.onshape.com/documents/… or your company's https://<company>.onshape.com/documents/…, with /w/<workspace>/e/<element> or /v/<version>/e/<element>.")
         };
         let url = url::Url::parse(input).map_err(|_| fail())?;
+        // URL parsing normalizes explicit :443 away, so inspect the authority too.
+        let authority = input
+            .split_once("://")
+            .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""))
+            .ok_or_else(fail)?;
+        let host = url.host_str().unwrap_or("").to_ascii_lowercase();
         if url.scheme() != "https"
-            || url.host_str() != Some("cad.onshape.com")
+            || validate_host(&host).is_err()
+            || authority.contains([':', '@'])
             || url.port().is_some()
             || !url.username().is_empty()
             || url.password().is_some()
@@ -151,6 +219,7 @@ impl DocumentUrl {
             return Err(fail());
         };
         Ok(Self {
+            host,
             document: id(did)?,
             kind: if version.is_some() {
                 "v".into()
@@ -165,7 +234,7 @@ impl DocumentUrl {
 
 #[derive(clap::Args, Clone)]
 pub struct FetchOptions {
-    /// URL of one of your own Onshape Part Studios or assemblies.
+    /// HTTPS cad.onshape.com or <company>.onshape.com document link to your Part Studio or assembly.
     pub document_url: String,
     /// Bundle file (default: "<document name> - <tab name>.onshape-bundle" in the current
     /// folder, or <element-id>.onshape-bundle when no name is known).
@@ -188,6 +257,9 @@ pub struct FetchOptions {
     /// Print the same structured report as the MCP tool.
     #[arg(long)]
     pub json: bool,
+    /// Also capture an assembly STEP (2 to 22 more API calls, depending on how long Onshape takes).
+    #[arg(long)]
+    pub assembly_step: bool,
 }
 
 /// Everything a fetch needs that does not come from Onshape.
@@ -205,14 +277,25 @@ fn setup(options: &FetchOptions) -> Result<Setup> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).ok_or_else(|| Error::new(ErrorKind::Io, "Set HOME or USERPROFILE so Dutchman can find its private Onshape config and cache."))?;
     let credentials = FetchAuth::find(&Store::system(), options.bearer_token_file.as_deref())?
         .ok_or_else(|| Error::new(ErrorKind::Auth, NOT_CONNECTED))?;
-    let cache = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".cache"))
-        .join("dutchman/onshape");
-    let output = options
-        .out
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(format!("{}.onshape-bundle", source.element)));
+    let cache = dutchman_telemetry::isolated_dir("cache")
+        .unwrap_or_else(|| {
+            std::env::var_os("XDG_CACHE_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".cache"))
+                .join("dutchman")
+        })
+        .join("onshape");
+    let output = options.out.clone().unwrap_or_else(|| {
+        PathBuf::from(format!(
+            "{}{}.onshape-bundle",
+            if source.host == "cad.onshape.com" {
+                String::new()
+            } else {
+                format!("{}-", source.host)
+            },
+            source.element
+        ))
+    });
     Ok(Setup {
         source,
         credentials,
@@ -253,7 +336,7 @@ pub fn bundle_title(document: &str, tab: Option<&str>) -> Option<String> {
 }
 
 /// The document id and root element a bundle's manifest names; `None` for anything else.
-fn bundle_design(path: &Path) -> Option<(String, String)> {
+pub fn bundle_design(path: &Path) -> Option<(String, String)> {
     let file = std::fs::File::open(path).ok()?;
     let mut zip = zip::ZipArchive::new(file).ok()?;
     let entry = zip.by_name("manifest.json").ok()?;
@@ -299,6 +382,20 @@ fn finish(result: Result<FetchReport>, retitle_default: bool) -> Result<FetchRep
         if retitle_default {
             if let Some(title) = &report.title {
                 if let Ok(path) = retitle(&report.output, title) {
+                    if let Some(step) = &report.assembly_step {
+                        let target = path.with_extension("step");
+                        if target != *step {
+                            match read_bounded(step, MAX_RESPONSE).and_then(|bytes| write_attachment(&target, &bytes)) {
+                                Ok(()) => {
+                                    let _ = std::fs::remove_file(step);
+                                    report.assembly_step = Some(target);
+                                }
+                                Err(_) => {
+                                    report.assembly_step_note = Some("The assembly STEP kept its earlier name because the new STEP name could not be saved. Use Save STEP to choose a location.".into());
+                                }
+                            }
+                        }
+                    }
                     report.output = path;
                 }
             }
@@ -332,8 +429,20 @@ pub fn run_with_progress(
             options.max_calls,
             options.yes,
             progress,
+            options.assembly_step,
         );
-        finish(result, setup.retitle)
+        let report = finish(result, setup.retitle)?;
+        dutchman_core::safe_output::write_own(
+            &report.output.with_extension("onshape-source-url"),
+            options.document_url.as_bytes(),
+        )
+        .map_err(|_| {
+            Error::new(
+                ErrorKind::Io,
+                "Could not save the source link. Fetch again to retry.",
+            )
+        })?;
+        Ok(report)
     });
     crate::json::onshape_fetch(&result)
 }
@@ -352,14 +461,35 @@ pub fn estimate(options: &FetchOptions) -> Result<Estimate> {
 
 /// Fetches after the estimate was shown and, if it was above [`ASK_ABOVE_CALLS`], allowed.
 pub fn run_after(options: &FetchOptions, estimate: &Estimate) -> Value {
+    run_after_with_progress(options, estimate, None)
+}
+
+/// [`run_after`], telling `progress` after each call.
+pub fn run_after_with_progress(
+    options: &FetchOptions,
+    estimate: &Estimate,
+    mut progress: Option<&mut dyn FetchProgress>,
+) -> Value {
     let result = setup(options).and_then(|setup| {
-        let result = fetch_approved(
+        let progress = progress
+            .as_mut()
+            .map(|progress| &mut **progress as &mut dyn FetchProgress);
+        let result = fetch_auth(
             &mut NetworkClient::default(),
-            &setup.credentials,
+            setup.credentials.as_auth(),
             &setup.source,
             &setup.output,
             &setup.cache,
-            estimate,
+            http::AUTO_BASE_CALLS.max(
+                estimate
+                    .calls
+                    .saturating_add(if options.assembly_step { 3 } else { 0 })
+                    .min(http::AUTO_CEILING_CALLS),
+            ),
+            true,
+            Some(estimate),
+            progress,
+            options.assembly_step,
         );
         finish(result, setup.retitle)
     });
@@ -421,9 +551,28 @@ impl Estimate {
 }
 
 pub const APPROVAL_NEEDED: &str = "This Onshape document needs more of your yearly API calls than Dutchman spends without asking (Onshape's Free plan allows 2,500 a year), so it stopped before fetching. Ask the user, then allow it with --yes on the command line, or with an explicit --max-calls (MCP: max_calls) that caps the calls it may use.";
-pub const APPROVAL_DECLINED: &str = "Fetch cancelled. No more Onshape API calls were used.";
+/// What a stop at the call limit says on the command line: the calls spent, what the whole
+/// document needs, and the `--max-calls` that finishes it. Cached replies cost none on the
+/// rerun.
+pub fn budget_stop_text(calls: u32, estimate: Option<u32>) -> String {
+    let spent = calls_text(calls);
+    match estimate {
+        Some(needed) => {
+            // A limit that does not exceed the calls already spent would stop at once.
+            let needed = needed.max(calls.saturating_add(1));
+            format!(
+                "Onshape call budget reached after {spent} API calls; this document needs about {}. Rerun with --max-calls {needed} (MCP: max_calls) to finish; replies already fetched cost no calls.",
+                calls_text(needed)
+            )
+        }
+        None => format!(
+            "Onshape call budget reached after {spent} API calls. Rerun with a larger --max-calls (MCP: max_calls) to finish; replies already fetched cost no calls."
+        ),
+    }
+}
+pub const APPROVAL_DECLINED: &str = "Fetch canceled. No more Onshape API calls were used.";
 
-/// Lists the document, which costs at most three calls and is cached, and counts what the
+/// Lists the document, which costs at most four calls and is cached, and counts what the
 /// fetch will read.
 pub fn estimate_calls<C: HttpClient>(
     client: &mut C,
@@ -434,6 +583,8 @@ pub fn estimate_calls<C: HttpClient>(
     let credentials = credentials.as_auth();
     check_source(&credentials, source)?;
     let mut session = Session {
+        assembly_step: false,
+        origin: source.api_base(),
         client,
         credentials,
         calls: 0,
@@ -517,16 +668,34 @@ pub fn fetch_approved<C: HttpClient>(
     cache: &Path,
     estimate: &Estimate,
 ) -> Result<FetchReport> {
+    fetch_approved_watched(client, credentials, source, output, cache, estimate, None)
+}
+
+/// [`fetch_approved`], telling `progress` after each call.
+pub fn fetch_approved_watched<'a, C: HttpClient>(
+    client: &'a mut C,
+    credentials: &'a FetchAuth,
+    source: &DocumentUrl,
+    output: &Path,
+    cache: &Path,
+    estimate: &Estimate,
+    progress: Option<&'a mut dyn FetchProgress>,
+) -> Result<FetchReport> {
     fetch_auth(
         client,
         credentials.as_auth(),
         source,
         output,
         cache,
-        http::AUTO_BASE_CALLS.max(estimate.listing_calls),
+        // The limit fits the estimate the user was shown, so a document that needs a call
+        // more than the starting limit is not stopped at it. It still grows as work is found.
+        http::AUTO_BASE_CALLS
+            .max(estimate.listing_calls)
+            .max(estimate.calls.min(http::AUTO_CEILING_CALLS)),
         true,
         Some(estimate),
-        None,
+        progress,
+        false,
     )
 }
 
@@ -548,7 +717,7 @@ pub fn approval(
         Ok(())
     } else {
         let mut error = estimate.approval_error();
-        error.message = APPROVAL_DECLINED;
+        error.message = APPROVAL_DECLINED.into();
         Err(error)
     }
 }
@@ -575,6 +744,7 @@ pub fn fetch_gated<C: HttpClient>(
         max_calls,
         yes,
         None,
+        false,
     )
 }
 
@@ -589,30 +759,40 @@ fn fetch_gated_watched<'a, C: HttpClient>(
     max_calls: Option<u32>,
     yes: bool,
     progress: Option<&'a mut dyn FetchProgress>,
+    assembly_step: bool,
 ) -> Result<FetchReport> {
-    if max_calls.is_some() || yes {
-        return fetch_watched(
+    if let Some(limit) = max_calls {
+        return fetch_auth(
             client,
-            credentials,
+            credentials.as_auth(),
             source,
             output,
             cache,
-            max_calls,
+            limit,
+            false,
+            None,
             progress,
+            assembly_step,
         );
     }
     let estimate = estimate_calls(client, credentials, source, cache)?;
-    approval(&estimate, false, false, |_| false)?;
+    approval(&estimate, yes, false, |_| false)?;
     fetch_auth(
         client,
         credentials.as_auth(),
         source,
         output,
         cache,
-        http::AUTO_BASE_CALLS.max(estimate.listing_calls),
+        http::AUTO_BASE_CALLS.max(
+            estimate
+                .calls
+                .saturating_add(if assembly_step { 3 } else { 0 })
+                .min(http::AUTO_CEILING_CALLS),
+        ),
         true,
         Some(&estimate),
         progress,
+        assembly_step,
     )
 }
 
@@ -620,6 +800,8 @@ fn fetch_gated_watched<'a, C: HttpClient>(
 /// else about the account is read or kept.
 pub fn session_user<C: HttpClient>(client: &mut C, credentials: &Credentials) -> Result<String> {
     let mut session = Session {
+        assembly_step: false,
+        origin: format!("https://{}", credentials.host()),
         client,
         credentials: Auth::ApiKeys(credentials),
         calls: 0,
@@ -632,7 +814,7 @@ pub fn session_user<C: HttpClient>(client: &mut C, credentials: &Credentials) ->
         .request("GET", &format!("{API}/users/sessioninfo"), "", b"")
         .map_err(|mut error| {
             if error.kind == ErrorKind::Auth {
-                error.message = "Onshape did not accept these keys; copy both in full from Onshape's developer portal, with the read profile and read documents permissions, and retry.";
+                error.message = "Onshape did not accept these keys; copy both in full from Onshape's developer portal, with the read profile and read documents permissions, and retry.".into();
             }
             error
         })?;
@@ -663,10 +845,12 @@ pub enum Connection {
     Connected {
         user: String,
         source: Source,
+        host: String,
     },
     /// Keys are saved, but Onshape could not confirm them now.
     Unchecked {
         source: Source,
+        host: String,
         error: Error,
     },
 }
@@ -677,8 +861,16 @@ pub fn status<C: HttpClient>(store: &Store, client: &mut C) -> Result<Connection
         return Ok(Connection::NotConnected);
     };
     Ok(match session_user(client, &credentials) {
-        Ok(user) => Connection::Connected { user, source },
-        Err(error) => Connection::Unchecked { source, error },
+        Ok(user) => Connection::Connected {
+            user,
+            source,
+            host: credentials.host().into(),
+        },
+        Err(error) => Connection::Unchecked {
+            source,
+            error,
+            host: credentials.host().into(),
+        },
     })
 }
 
@@ -689,14 +881,18 @@ pub fn login<C: HttpClient>(
     client: &mut C,
     access: String,
     secret: String,
+    host: Option<&str>,
 ) -> Result<(String, Source)> {
-    let credentials = Credentials::new(access, secret)?;
+    let credentials = Credentials::new(access, secret)?.with_host(host)?;
     let user = session_user(client, &credentials)?;
     let source = store.save(&credentials)?;
     Ok((user, source))
 }
 
 pub struct FetchReport {
+    pub assembly_step_note: Option<String>,
+    /// Sidecar written by this fetch, if any.
+    pub assembly_step: Option<PathBuf>,
     pub output: PathBuf,
     /// The design's title ([`bundle_title`]), when the document and tab names give one.
     pub title: Option<String>,
@@ -723,6 +919,7 @@ pub fn fetch<C: HttpClient>(
         false,
         None,
         None,
+        false,
     )
 }
 
@@ -745,6 +942,7 @@ pub fn fetch_authenticated<C: HttpClient>(
         false,
         None,
         None,
+        false,
     )
 }
 
@@ -769,6 +967,7 @@ pub fn fetch_with_document_budget<C: HttpClient>(
         true,
         None,
         None,
+        false,
     )
 }
 
@@ -793,6 +992,7 @@ pub fn fetch_watched<'a, C: HttpClient>(
         max_calls.is_none(),
         None,
         progress,
+        false,
     )
 }
 
@@ -807,10 +1007,13 @@ fn fetch_auth<'a, C: HttpClient>(
     auto: bool,
     after: Option<&Estimate>,
     progress: Option<&'a mut dyn FetchProgress>,
+    assembly_step: bool,
 ) -> Result<FetchReport> {
     check_source(&credentials, source)?;
     credentials.check_bytes(output.as_os_str().to_string_lossy().as_bytes())?;
     let mut session = Session {
+        assembly_step,
+        origin: source.api_base(),
         client,
         credentials,
         // Calls the estimate already made count against the same limit.
@@ -818,7 +1021,8 @@ fn fetch_auth<'a, C: HttpClient>(
         max_calls,
         auto,
         progress,
-        needed: None,
+        // Until the fetch counts what is left, the estimate is what it is expected to need.
+        needed: after.map(|estimate| estimate.calls),
     };
     let result = fetch_inner(
         &mut session,
@@ -907,7 +1111,9 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
             return Ok(Some(bytes));
         }
         let response = self.session.request("GET", path, query, &[])?;
-        if optional && response.status == 404 {
+        if optional
+            && (response.status == 404 || (response.status == 400 && path.ends_with("/features")))
+        {
             self.cache_response(&absent, b"")?;
             return Ok(None);
         }
@@ -932,19 +1138,64 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
     }
     fn add(&mut self, name: String, bytes: Vec<u8>) -> Result<()> {
         self.session.credentials.check_bytes(&bytes)?;
-        self.total = self
+        let total = self
             .total
             .checked_add(bytes.len())
             .ok_or_else(response_error)?;
-        if self.total > MAX_TOTAL || self.files.len() >= 10000 {
+        if total > MAX_TOTAL || self.files.len() >= 10000 {
             return Err(Error::new(
                 ErrorKind::Limit,
                 "The Onshape bundle exceeds 512 MiB or 10,000 files; fetch a smaller element.",
             ));
         }
+        self.total = total;
         self.record_source(&name, self.content_kind);
         self.files.insert(name, bytes);
         Ok(())
+    }
+    /// Cache by source as well as endpoint so a source revision never reuses an old result.
+    fn featurescript(&mut self, base: &str, prefix: &str, features: &[Value]) -> Result<Value> {
+        let ids: Vec<_> = features
+            .iter()
+            .filter_map(|f| f.get("featureId").and_then(Value::as_str))
+            .collect();
+        let script = include_str!("snapshot.fs").replace(
+            "__FEATURE_IDS__",
+            &serde_json::to_string(&ids).map_err(|_| response_error())?,
+        );
+        let body = serde_json::to_vec(&serde_json::json!({"script": script}))
+            .map_err(|_| response_error())?;
+        let path = format!("{base}/featurescript");
+        let cache = self.cache_file(&path, &hash(&body));
+        let bytes = if cache.exists() {
+            self.hits += 1;
+            read_bounded(&cache, MAX_RESPONSE)?
+        } else {
+            let response = self.session.request("POST", &path, "", &body)?;
+            if response.status != 200 {
+                return Err(response_error());
+            }
+            response.body
+        };
+        self.session.credentials.check_bytes(&bytes)?;
+        let reply: Value = serde_json::from_slice(&bytes).map_err(|_| response_error())?;
+        self.session.credentials.check_json(&reply)?;
+        privacy(&reply)?;
+        check_microversion(&reply, &self.microversion)?;
+        let snapshot = decode_fs_value(reply.get("result").ok_or_else(response_error)?, 0)?;
+        privacy(&snapshot)?;
+        self.session.credentials.check_json(&snapshot)?;
+        if snapshot.get("schemaVersion").and_then(Value::as_f64) != Some(1.0)
+            || snapshot
+                .get("entityIds")
+                .and_then(Value::as_array)
+                .is_none()
+        {
+            return Err(response_error());
+        }
+        self.cache_response(&cache, &bytes)?;
+        self.add(format!("{prefix}/featurescript.json"), bytes)?;
+        Ok(snapshot)
     }
     fn raw(
         &mut self,
@@ -970,6 +1221,9 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
 }
 
 fn check_source(credentials: &Auth<'_>, source: &DocumentUrl) -> Result<()> {
+    if let Auth::ApiKeys(keys) = credentials {
+        check_key_host(keys.host(), &source.host)?;
+    }
     id(&source.document)?;
     id(&source.version)?;
     id(&source.element)?;
@@ -993,7 +1247,7 @@ fn resolve<C: HttpClient>(
     source: &DocumentUrl,
     cache: &Path,
 ) -> Result<(PathBuf, String)> {
-    let scope = cache.join(session.credentials.scope());
+    let scope = source.cache_scope(cache, &session.credentials.scope());
     private_dir(&scope)?;
     let resolution = scope.join(format!(
         "{}-{}-{}-resolution.json",
@@ -1008,13 +1262,78 @@ fn resolve<C: HttpClient>(
     } else if source.kind == "w" && unfinished.exists() {
         String::from_utf8(read_bounded(&unfinished, 128)?).map_err(|_| response_error())?
     } else {
-        let mid = current_microversion(session, source)?;
+        let mid = resolve_features(session, source, &scope)?;
         if source.kind == "v" {
             private_write(&resolution, mid.as_bytes())?;
         }
         mid
     };
     Ok((scope, id(&mid).map_err(|_| response_error())?))
+}
+
+const FEATURES_QUERY: &str = "rollbackBarIndex=-1&includeGeometryIds=true&noSketchGeometry=false";
+
+// Resolve and save the first feature reply under its immutable identity. A workspace
+// reply must never be reused as a head lookup on a later completed fetch.
+fn resolve_features<C: HttpClient>(
+    session: &mut Session<'_, C>,
+    source: &DocumentUrl,
+    scope: &Path,
+) -> Result<String> {
+    let path = format!(
+        "{API}/partstudios/d/{}/{}/{}/e/{}/features",
+        source.document, source.kind, source.version, source.element
+    );
+    let response = session.request("GET", &path, FEATURES_QUERY, &[])?;
+    if matches!(response.status, 400 | 404) {
+        let mid = current_microversion(session, source)?;
+        let kind = if source.kind == "v" { "v" } else { "m" };
+        let pinned = if source.kind == "v" {
+            source.version.as_str()
+        } else {
+            &mid
+        };
+        let path = format!(
+            "{API}/partstudios/d/{}/{kind}/{pinned}/e/{}/features",
+            source.document, source.element
+        );
+        let mut fetcher = Fetcher::new(session, scope, source, &mid, kind);
+        let absent = fetcher
+            .cache_file(&path, FEATURES_QUERY)
+            .with_extension("absent");
+        fetcher.cache_response(&absent, b"")?;
+        return Ok(mid);
+    }
+    if response.status != 200 {
+        return Err(response_error());
+    }
+    session.credentials.check_bytes(&response.body)?;
+    let value: Value = serde_json::from_slice(&response.body).map_err(|_| response_error())?;
+    session.credentials.check_json(&value)?;
+    privacy(&value)?;
+    let mid = value
+        .get("sourceMicroversion")
+        .and_then(|v| {
+            v.as_str()
+                .or_else(|| v.get("theId").and_then(Value::as_str))
+        })
+        .ok_or_else(response_error)?;
+    let mid = id(mid).map_err(|_| response_error())?;
+    check_microversion(&value, &mid)?;
+    let kind = if source.kind == "v" { "v" } else { "m" };
+    let pinned = if source.kind == "v" {
+        source.version.as_str()
+    } else {
+        &mid
+    };
+    let path = format!(
+        "{API}/partstudios/d/{}/{kind}/{pinned}/e/{}/features",
+        source.document, source.element
+    );
+    let mut fetcher = Fetcher::new(session, scope, source, &mid, kind);
+    let file = fetcher.cache_file(&path, FEATURES_QUERY);
+    fetcher.cache_response(&file, &response.body)?;
+    Ok(mid)
 }
 
 /// Where a workspace fetch records the microversion it started from until it finishes.
@@ -1034,7 +1353,7 @@ fn fetch_inner<C: HttpClient>(
 ) -> Result<FetchReport> {
     let (scope, mid) = match known {
         Some(mid) => {
-            let scope = cache.join(session.credentials.scope());
+            let scope = source.cache_scope(cache, &session.credentials.scope());
             private_dir(&scope)?;
             (scope, mid.to_owned())
         }
@@ -1113,6 +1432,29 @@ fn current_microversion<C: HttpClient>(
     .map_err(|_| response_error())
 }
 
+fn fetch_tabs<C: HttpClient>(
+    fetcher: &mut Fetcher<'_, '_, C>,
+    source: &DocumentUrl,
+    kind: &str,
+    revision: &str,
+) -> Result<Vec<Value>> {
+    let value = fetcher.json(
+        &format!(
+            "{API}/documents/d/{}/{kind}/{revision}/elements",
+            source.document
+        ),
+        "",
+    )?;
+    let tabs = value.as_array().ok_or_else(response_error)?;
+    if tabs.len() > 10000 {
+        return Err(Error::new(
+            ErrorKind::Limit,
+            "The Onshape document has too many tabs; fetch a smaller document.",
+        ));
+    }
+    Ok(tabs.clone())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn capture<C: HttpClient>(
     session: &mut Session<'_, C>,
@@ -1130,23 +1472,21 @@ fn capture<C: HttpClient>(
         mid
     };
     let mut fetcher = Fetcher::new(session, scope, source, mid, content_kind);
+    let root_path = format!(
+        "{API}/partstudios/d/{}/{content_kind}/{content_id}/e/{}/features",
+        source.document, source.element
+    );
+    let root_is_studio = fetcher.get(&root_path, FEATURES_QUERY, true)?.is_some();
     let name = document_name(&mut fetcher, source)?;
-    let tabs = fetcher.json(
-        &format!(
-            "{API}/documents/d/{}/{content_kind}/{content_id}/elements",
-            source.document
-        ),
-        "",
-    )?;
-    let tabs = tabs.as_array().ok_or_else(response_error)?;
-    if tabs.len() > 10000 {
-        return Err(Error::new(
-            ErrorKind::Limit,
-            "The Onshape document has too many tabs; fetch a smaller document.",
-        ));
-    }
+    let mut tabs = if root_is_studio {
+        vec![json!({"id":source.element,"elementType":"PARTSTUDIO","name":""})]
+    } else {
+        fetch_tabs(&mut fetcher, source, content_kind, content_id)?
+    };
     let mut queue = VecDeque::from([source.element.clone()]);
     let mut title = None;
+    let mut assembly_step_note = None;
+    let mut root_is_assembly = false;
     let mut visited = BTreeSet::new();
     let mut elements = Vec::new();
     let mut external = BTreeSet::new();
@@ -1159,6 +1499,12 @@ fn capture<C: HttpClient>(
                 ErrorKind::Limit,
                 "The Onshape assembly references too many elements; fetch a smaller assembly.",
             ));
+        }
+        if !tabs
+            .iter()
+            .any(|t| t.get("id").and_then(Value::as_str) == Some(&eid))
+        {
+            tabs = fetch_tabs(&mut fetcher, source, content_kind, content_id)?;
         }
         let tab = tabs
             .iter()
@@ -1191,7 +1537,7 @@ fn capture<C: HttpClient>(
                 let features = fetcher
                     .raw(
                         &format!("{base}/features"),
-                        "rollbackBarIndex=-1&includeGeometryIds=true&noSketchGeometry=false",
+                        FEATURES_QUERY,
                         file.clone(),
                         false,
                     )?
@@ -1208,60 +1554,40 @@ fn capture<C: HttpClient>(
                     ));
                 }
                 derived::capture_references(&mut fetcher, list, scope, ancestry)?;
+                let snapshot = fetcher.featurescript(&base, &prefix, list)?;
+                paths.insert("featurescript", format!("{prefix}/featurescript.json"));
+                let final_ids: BTreeSet<String> = snapshot
+                    .get("entityIds")
+                    .and_then(Value::as_array)
+                    .ok_or_else(response_error)?
+                    .iter()
+                    .map(|id| id.as_str().map(str::to_owned).ok_or_else(response_error))
+                    .collect::<Result<_>>()?;
                 let mut wanted = BTreeSet::new();
                 for (i, feature) in list.iter().enumerate() {
                     if feature.get("suppressed").and_then(Value::as_bool) != Some(true)
-                        && needs_topology(feature, 0)?
+                        && missing_selection(feature, &final_ids, 0)?
                     {
                         wanted.insert(i);
                     }
                 }
-                // The parts present before and after each part-making feature tell the
-                // reader which part, by its name, that feature made.
-                for i in part_creators(list) {
-                    wanted.insert(i);
-                    wanted.insert(i.saturating_add(1));
-                }
-                // Referenced geometry can omit STEP names. Its final parts snapshot
-                // proves the name when the referenced studio has exactly one solid.
-                if ancestry.len() > 1 {
-                    wanted.insert(list.len());
-                }
                 fetcher
                     .session
                     .allow(u32::try_from(wanted.len()).unwrap_or(u32::MAX));
-                let configuration_path = format!(
-                    "{API}/elements/d/{}/{content_kind}/{content_id}/e/{eid}/configuration",
-                    source.document
-                );
-                let variables_path = format!(
-                    "{API}/variables/d/{}/{}/{}/e/{eid}/variables",
-                    source.document, source.kind, source.version
-                );
-                const VARIABLES_QUERY: &str = "includeValuesAndReferencedVariables=true";
-                if ancestry.len() == 1 && elements.is_empty() {
-                    // Count only the calls not already cached, so a continued fetch
-                    // estimates what it has left, not the whole document again.
-                    let mut rest = wanted
-                        .iter()
-                        .map(|i| {
-                            fetcher.missing(
-                                &format!("{base}/bodydetails"),
-                                &bodydetails_query(*i, list.len()),
-                            )
-                        })
-                        .sum::<u32>();
-                    rest += fetcher.missing(&configuration_path, "");
-                    rest += fetcher.missing(&variables_path, VARIABLES_QUERY);
-                    rest += fetcher.missing(&format!("{base}/sketches"), "");
-                    if !sketch_only(list) {
-                        rest += fetcher.step_calls_missing(source, &eid)?;
-                    }
-                    if source.kind == "w" {
-                        rest += 1;
-                    }
-                    fetcher.session.needed = Some(fetcher.session.calls.saturating_add(rest));
+                // Count only requests still missing from this pinned capture. Export job
+                // state survives a stop, so its remaining poll/download calls count once.
+                let mut remaining = 0u32;
+                for i in &wanted {
+                    remaining = remaining.saturating_add(fetcher.missing(
+                        &format!("{base}/bodydetails"),
+                        &bodydetails_query(*i, list.len()),
+                    ));
                 }
+                if !sketch_only(list) {
+                    remaining = remaining.saturating_add(fetcher.step_calls_missing(source, &eid)?);
+                }
+                remaining = remaining.saturating_add(u32::from(source.kind == "w"));
+                fetcher.session.needed = Some(fetcher.session.calls.saturating_add(remaining));
                 let mut indices = Vec::new();
                 for i in wanted {
                     let file = format!("{prefix}/bodydetails/{i}.json");
@@ -1279,30 +1605,14 @@ fn capture<C: HttpClient>(
                     serde_json::to_vec(&indices).map_err(|_| response_error())?,
                 )?;
                 paths.insert("bodydetails", index);
-                let config = format!("{prefix}/configuration.json");
-                if fetcher
-                    .raw(&configuration_path, "", config.clone(), true)?
-                    .is_some()
-                {
-                    paths.insert("configuration", config);
-                }
-                let variables = format!("{prefix}/variables.json");
-                if fetcher
-                    .raw(&variables_path, VARIABLES_QUERY, variables.clone(), true)?
-                    .is_some()
-                {
-                    paths.insert("variables", variables);
-                }
                 if !sketch_only(list) {
                     let step = format!("{prefix}/export.step");
                     fetcher.export_step(source, &eid, &step)?;
                     paths.insert("step", step);
                 }
-                let sketches = format!("{prefix}/sketches.json");
-                fetcher.raw(&format!("{base}/sketches"), "", sketches.clone(), false)?;
-                paths.insert("sketches", sketches);
             }
             "ASSEMBLY" => {
+                root_is_assembly |= eid == source.element;
                 let base = format!(
                     "{API}/assemblies/d/{}/{content_kind}/{content_id}/e/{eid}",
                     source.document
@@ -1329,7 +1639,21 @@ fn capture<C: HttpClient>(
         }
         elements.push(json!({"id": eid, "name": tab_name, "type": kind, "files": paths}));
     }
-    *hits += fetcher.hits;
+    if root_is_assembly && fetcher.session.assembly_step {
+        // Preserve the final workspace consistency check even when optional polling
+        // reaches the call ceiling.
+        let ceiling = fetcher.session.max_calls;
+        if source.kind == "w" {
+            fetcher.session.max_calls = ceiling.saturating_sub(1);
+        }
+        if let Err(error) = fetcher.export_assembly_step(source, &source.element, "assembly.step") {
+            assembly_step_note = Some(format!(
+                "The assembly STEP could not be fetched: {}. Bundle conversion is still available.",
+                error.message
+            ));
+        }
+        fetcher.session.max_calls = ceiling;
+    }
     if source.kind == "w" {
         let final_mid = current_microversion(fetcher.session, source)?;
         let workspace = fetcher.cache.join("w");
@@ -1341,6 +1665,7 @@ fn capture<C: HttpClient>(
             return Ok(Capture::Changed(final_mid));
         }
     }
+    *hits += fetcher.hits;
     fetcher.record_source("manifest.json", content_kind);
     let manifest = json!({"schema": "dutchman.onshape-bundle/1", "fetched_at": timestamp(fetcher.session.client.now()), "fetcher": format!("dutchman {}", crate::BUILD_VERSION), "api_version": "v17", "document": {"id": source.document, "name": name, "workspace_or_version": source.kind, "wvid": source.version, "microversion": mid}, "root_element": source.element, "elements": elements, "external": external.into_iter().map(|(d,e,m)| json!({"documentId":d,"elementId":e,"microversionId":m})).collect::<Vec<_>>(), "calls": fetcher.session.calls, "consistent": true, "file_sources": fetcher.file_sources});
     privacy(&manifest)?;
@@ -1349,7 +1674,23 @@ fn capture<C: HttpClient>(
         serde_json::to_vec_pretty(&manifest).map_err(|_| response_error())?,
     )?;
     write_bundle(output, &fetcher.files)?;
+    let mut assembly_step = None;
+    if let Some(bytes) = fetcher.files.get("assembly.step") {
+        let target = output.with_extension("step");
+        if target.exists() {
+            assembly_step_note = Some("The assembly STEP was kept in the bundle; the STEP beside it already exists. Use Save STEP to choose where to save it.".into());
+        } else if let Err(error) = write_attachment(&target, bytes) {
+            assembly_step_note = Some(format!(
+                "The assembly STEP was kept in the bundle but could not be saved beside it: {}.",
+                error.message
+            ));
+        } else {
+            assembly_step = Some(target);
+        }
+    }
     Ok(Capture::Complete(FetchReport {
+        assembly_step_note,
+        assembly_step,
         output: output.into(),
         title,
         microversion: mid.into(),
@@ -1465,57 +1806,75 @@ fn sketch_only(features: &[Value]) -> bool {
         })
 }
 
-/// The ordinals of the unsuppressed features that make new parts.
-fn part_creators(features: &[Value]) -> Vec<usize> {
-    features
-        .iter()
-        .enumerate()
-        .filter(|(_, feature)| {
-            feature.get("suppressed").and_then(Value::as_bool) != Some(true)
-                && matches!(
-                    feature.get("featureType").and_then(Value::as_str),
-                    Some("extrude" | "revolve" | "derived" | "importDerived")
-                )
-                && (matches!(
-                    feature.get("featureType").and_then(Value::as_str),
-                    Some("derived" | "importDerived")
-                ) || feature
-                    .get("parameters")
-                    .and_then(Value::as_array)
-                    .is_some_and(|parameters| {
-                        parameters.iter().any(|p| {
-                            p.get("parameterId").and_then(Value::as_str) == Some("operationType")
-                                && p.get("value").and_then(Value::as_str) == Some("NEW")
-                        })
-                    }))
-        })
-        .map(|(i, _)| i)
-        .collect()
+/// FeatureScript REST values carry typed maps as key/value entries.
+fn decode_fs_value(value: &Value, depth: usize) -> Result<Value> {
+    if depth > 100 {
+        return Err(response_error());
+    }
+    let kind = value
+        .get("typeName")
+        .and_then(Value::as_str)
+        .ok_or_else(response_error)?;
+    if kind == "undefined" {
+        return Ok(Value::Null);
+    }
+    let inner = value.get("value").ok_or_else(response_error)?;
+    match kind {
+        "Map" => {
+            let mut map = serde_json::Map::new();
+            for entry in inner.as_array().ok_or_else(response_error)? {
+                let key = decode_fs_value(entry.get("key").ok_or_else(response_error)?, depth + 1)?;
+                map.insert(
+                    key.as_str().ok_or_else(response_error)?.to_owned(),
+                    decode_fs_value(entry.get("value").ok_or_else(response_error)?, depth + 1)?,
+                );
+            }
+            Ok(Value::Object(map))
+        }
+        "Array" => inner
+            .as_array()
+            .ok_or_else(response_error)?
+            .iter()
+            .map(|v| decode_fs_value(v, depth + 1))
+            .collect::<Result<Vec<_>>>()
+            .map(Value::Array),
+        // Geometry and unit-bearing values stay typed in the raw bundle member.
+        _ => Ok(inner.clone()),
+    }
 }
 
-fn needs_topology(value: &Value, depth: usize) -> Result<bool> {
+/// Unknown query forms keep their rollback snapshot; only proven final IDs skip it.
+fn missing_selection(value: &Value, final_ids: &BTreeSet<String>, depth: usize) -> Result<bool> {
     if depth > 100 {
         return Err(response_error());
     }
     match value {
         Value::Object(map) => {
-            let query = map
+            if let Some(ids) = map.get("deterministicIds") {
+                let ids = ids.as_array().ok_or_else(response_error)?;
+                for id in ids {
+                    if !final_ids.contains(id.as_str().ok_or_else(response_error)?) {
+                        return Ok(true);
+                    }
+                }
+                return Ok(false);
+            }
+            let kind = map
                 .get("btType")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            if query.contains("Query") && !query.contains("Parameter") && !query.contains("Sketch")
-            {
+            if kind.contains("Query") && !kind.contains("Parameter") && !kind.contains("Sketch") {
                 return Ok(true);
             }
             for child in map.values() {
-                if needs_topology(child, depth + 1)? {
+                if missing_selection(child, final_ids, depth + 1)? {
                     return Ok(true);
                 }
             }
         }
-        Value::Array(list) => {
-            for child in list {
-                if needs_topology(child, depth + 1)? {
+        Value::Array(values) => {
+            for child in values {
+                if missing_selection(child, final_ids, depth + 1)? {
                     return Ok(true);
                 }
             }
@@ -1700,4 +2059,78 @@ fn timestamp(now: std::time::SystemTime) -> String {
         fields.get(1).unwrap_or(&"01"),
         fields.get(4).unwrap_or(&"00:00:00")
     )
+}
+
+fn write_attachment(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or_else(|| Path::new(".")))
+        .map_err(io_error)?;
+    temp.write_all(bytes).map_err(io_error)?;
+    temp.as_file().sync_all().map_err(io_error)?;
+    temp.persist_noclobber(path)
+        .map_err(|e| io_error(e.error))?;
+    Ok(())
+}
+
+/// Fetch with an explicit optional assembly STEP and the same hard call ceiling.
+#[allow(clippy::too_many_arguments)]
+pub fn fetch_authenticated_with_assembly_step<C: HttpClient>(
+    client: &mut C,
+    credentials: &FetchAuth,
+    source: &DocumentUrl,
+    output: &Path,
+    cache: &Path,
+    max_calls: u32,
+    assembly_step: bool,
+) -> Result<FetchReport> {
+    fetch_auth(
+        client,
+        credentials.as_auth(),
+        source,
+        output,
+        cache,
+        max_calls,
+        false,
+        None,
+        None,
+        assembly_step,
+    )
+}
+
+#[cfg(test)]
+mod optional_step_tests {
+    use super::*;
+
+    #[test]
+    fn rejected_optional_attachment_leaves_capacity_for_the_bundle_manifest() {
+        let credentials =
+            Credentials::new("testACCESS123456".into(), "testSECRET567890".into()).unwrap();
+        let mut client = NetworkClient::default();
+        let mut session = Session {
+            origin: format!("https://{DEFAULT_HOST}"),
+            assembly_step: false,
+            client: &mut client,
+            credentials: Auth::ApiKeys(&credentials),
+            calls: 0,
+            max_calls: 0,
+            auto: false,
+            progress: None,
+            needed: None,
+        };
+        let source = DocumentUrl {
+            host: DEFAULT_HOST.into(),
+            document: "1".repeat(24),
+            kind: "v".into(),
+            version: "2".repeat(24),
+            element: "3".repeat(24),
+        };
+        let mut fetcher = Fetcher::new(&mut session, Path::new("."), &source, "synthetic", "v");
+        // Model a nearly full bundle without allocating its contents.
+        fetcher.total = MAX_TOTAL - 32;
+        assert!(fetcher.add("assembly.step".into(), vec![0; 33]).is_err());
+        assert_eq!(fetcher.total, MAX_TOTAL - 32);
+        assert!(!fetcher.files.contains_key("assembly.step"));
+        fetcher.add("manifest.json".into(), b"{}".to_vec()).unwrap();
+        assert_eq!(fetcher.total, MAX_TOTAL - 30);
+    }
 }

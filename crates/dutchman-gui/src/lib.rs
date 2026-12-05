@@ -5,6 +5,8 @@
 pub mod app;
 mod doctor;
 #[doc(hidden)]
+pub mod fusion_export;
+#[doc(hidden)]
 pub mod native_paste;
 mod onshape;
 #[doc(hidden)]
@@ -13,6 +15,7 @@ pub mod platform;
 pub mod report_consent;
 pub mod report_panel;
 pub mod report_policy;
+pub mod sync_helper;
 pub mod theme;
 pub mod worker;
 
@@ -31,6 +34,12 @@ pub const SUBTITLE: &str = "Converts native CAD designs into SolidCraft designs.
 /// A subtitle that replaces the real one, so a screenshot test can show a long translation.
 #[cfg(feature = "test-support")]
 pub static SUBTITLE_FOR_TEST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// The quiet line at the bottom of the main window.
+pub const FOOTER: &str = "Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case.";
+
+/// The link after the footer line.
+pub const FOOTER_MORE: &str = "More";
 
 /// The version beside the app's name in its top row.
 pub fn version_label() -> String {
@@ -54,7 +63,7 @@ const MIN_INNER_SIZE: [f32; 2] = [520.0, 420.0];
 pub const WIDE_BREAKPOINT: f32 = 1100.0;
 /// The size in points the main screen fits in with nothing scrolled, when the screen is large
 /// enough: wide enough for two columns, tall enough for the Advanced choices.
-pub const FIT_SIZE: [f32; 2] = [1180.0, 800.0];
+pub const FIT_SIZE: [f32; 2] = [1280.0, 800.0];
 /// The share of the monitor the default window may take.
 const MONITOR_SHARE: f32 = 0.9;
 
@@ -76,10 +85,18 @@ pub fn centred_position(monitor: [f32; 2], size: [f32; 2]) -> [f32; 2] {
     ]
 }
 
+/// The key the app saves in eframe's state file to say the window size was saved by a version
+/// that opens at [`FIT_SIZE`]. State files from before it have no such key.
+pub const WINDOW_LAYOUT_KEY: &str = "window_layout";
+/// The value saved under [`WINDOW_LAYOUT_KEY`].
+pub const WINDOW_LAYOUT: &str = "2";
+
 /// The window's options: its size, title and icon.
 pub fn options() -> eframe::NativeOptions {
     if let Some(dir) = eframe::storage_dir(APP_ID) {
-        forget_unusable_window(&dir.join("app.ron"), MIN_INNER_SIZE);
+        let path = dir.join("app.ron");
+        forget_unusable_window(&path, MIN_INNER_SIZE);
+        forget_one_column_window(&path, WIDE_BREAKPOINT);
     }
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title(window_title())
@@ -94,6 +111,18 @@ pub fn options() -> eframe::NativeOptions {
     eframe::NativeOptions {
         viewport,
         ..Default::default()
+    }
+}
+
+/// Writes eframe's state `state` back to `path` without its saved window.
+fn drop_window(
+    state: &mut std::collections::HashMap<String, String>,
+    path: &std::path::Path,
+) -> bool {
+    state.remove("window");
+    match ron::to_string(&state) {
+        Ok(text) => std::fs::write(path, text).is_ok(),
+        Err(_) => false,
     }
 }
 
@@ -131,11 +160,35 @@ pub fn forget_unusable_window(path: &std::path::Path, min: [f32; 2]) -> bool {
     if !unusable {
         return false;
     }
-    state.remove("window");
-    match ron::to_string(&state) {
-        Ok(text) => std::fs::write(path, text).is_ok(),
-        Err(_) => false,
+    drop_window(&mut state, path)
+}
+
+/// Removes a saved window size narrower than `wide` points from the state file at `path`, once.
+/// Earlier versions opened at 760 by 680 points, which shows the main screen in one column
+/// without Results, and eframe restores that saved size on every start. A state file with no
+/// [`WINDOW_LAYOUT_KEY`] was written by such a version, so a width under `wide` there is the old
+/// default and the window opens at the new default instead (fitted and centred on the monitor).
+/// Files that have the key keep any size, so a window narrowed on purpose stays narrow.
+/// Returns whether the file was changed; a missing or unreadable file is left alone.
+pub fn forget_one_column_window(path: &std::path::Path, wide: f32) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(mut state) = ron::from_str::<std::collections::HashMap<String, String>>(&text) else {
+        return false;
+    };
+    if state.contains_key(WINDOW_LAYOUT_KEY) {
+        return false;
     }
+    let narrow = state
+        .get("window")
+        .and_then(|window| ron::from_str::<SavedWindow>(window).ok())
+        .and_then(|window| window.inner_size_points)
+        .is_some_and(|size| size.x < wide);
+    if !narrow {
+        return false;
+    }
+    drop_window(&mut state, path)
 }
 
 /// The window icon: on macOS, which shows it in the Dock while the app runs, the app icon
@@ -172,3 +225,19 @@ fn icon() -> Option<eframe::egui::IconData> {
 pub mod update;
 
 mod diagnose;
+
+mod i18n;
+
+mod module_update;
+
+pub mod send_to_app;
+
+pub mod desktop_instance;
+
+mod privacy;
+
+mod telemetry_send;
+
+mod file_filters;
+#[doc(hidden)]
+pub mod updates;

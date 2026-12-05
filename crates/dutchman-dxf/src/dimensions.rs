@@ -1,40 +1,72 @@
 //! Dimension labels use neutral measurements and replacement text only.
 
-use cadmpeg_ir::semantic_annotations::{DimensionKind, SemanticAnnotation};
+use cadmpeg_ir::semantic_annotations::{AnnotationDimensionKind, SemanticAnnotation};
 
 pub(crate) fn label(annotation: &SemanticAnnotation) -> Option<String> {
     if let Some(text) = &annotation.text_override {
         return Some(text.clone());
     }
-    let value = annotation.value?.get();
-    let (prefix, suffix) = match annotation.dimension_kind.as_ref()? {
-        DimensionKind::Distance {}
-        | DimensionKind::HorizontalDistance {}
-        | DimensionKind::VerticalDistance {} => ("", ""),
-        DimensionKind::Radius {} => ("R", ""),
-        DimensionKind::Diameter {} => ("⌀", ""),
-        DimensionKind::Angle {} | DimensionKind::ThreePointAngle {} => ("", "°"),
-        DimensionKind::Other { .. } => return None,
+    let kind = annotation.dimension_kind.as_ref()?;
+    let display_value = |value: f64| match kind {
+        AnnotationDimensionKind::Angle | AnnotationDimensionKind::ThreePointAngle => {
+            value.to_degrees()
+        }
+        _ => value,
+    };
+    let value = display_value(annotation.value?.get());
+    let (prefix, suffix) = match kind {
+        AnnotationDimensionKind::Distance
+        | AnnotationDimensionKind::HorizontalDistance
+        | AnnotationDimensionKind::VerticalDistance => ("", ""),
+        AnnotationDimensionKind::Radius => ("R", ""),
+        AnnotationDimensionKind::Diameter => ("⌀", ""),
+        AnnotationDimensionKind::Angle | AnnotationDimensionKind::ThreePointAngle => ("", "°"),
+        AnnotationDimensionKind::Area { .. }
+        | AnnotationDimensionKind::Extent { .. }
+        | AnnotationDimensionKind::Other { .. } => return None,
     };
     let mut text = format!("{prefix}{value}{suffix}");
     if annotation.upper_tolerance.is_some() || annotation.lower_tolerance.is_some() {
-        let upper = annotation.upper_tolerance.map_or(0.0, |v| v.get());
-        let lower = annotation.lower_tolerance.map_or(0.0, |v| v.get());
+        let upper = annotation
+            .upper_tolerance
+            .map_or(0.0, |v| display_value(v.get()));
+        let lower = annotation
+            .lower_tolerance
+            .map_or(0.0, |v| display_value(v.get()));
         text.push_str(&format!(" ({upper:+}/{lower:+})"));
     }
     Some(text)
 }
 
+/// A typed page origin takes precedence over the legacy annotation position.
+pub(crate) fn text_position(
+    drawing: &cadmpeg_ir::drawings::Drawing,
+    annotation: &SemanticAnnotation,
+) -> Option<[f64; 2]> {
+    drawing.position.map(|p| p.get()).or_else(|| {
+        annotation.position.map(|p| {
+            let [x, y, _] = p.get();
+            [x, y]
+        })
+    })
+}
+
 /// Generate a conventional presentation from reference points, never a source layout.
 pub(crate) fn lines(
     annotation: &SemanticAnnotation,
+    position: Option<[f64; 2]>,
     entities: &mut Vec<(String, crate::entities::Entity)>,
 ) -> bool {
     use crate::entities::Entity;
     let [a, b] = annotation.reference_anchors.as_slice() else {
         return false;
     };
-    let Some([x, y, _]) = annotation.position.map(|p| p.get()) else {
+    let Some([x, y]) = position.or_else(|| {
+        annotation.position.map(|p| {
+            let [x, y, _] = p.get();
+            [x, y]
+        })
+    }) else {
         return false;
     };
     let a = a.get();
@@ -42,9 +74,9 @@ pub(crate) fn lines(
     let [ax, ay] = a;
     let [bx, by] = b;
     let (start, end, extensions) = match annotation.dimension_kind {
-        Some(DimensionKind::HorizontalDistance {}) => ([ax, y], [bx, y], true),
-        Some(DimensionKind::VerticalDistance {}) => ([x, ay], [x, by], true),
-        Some(DimensionKind::Distance {}) => {
+        Some(AnnotationDimensionKind::HorizontalDistance) => ([ax, y], [bx, y], true),
+        Some(AnnotationDimensionKind::VerticalDistance) => ([x, ay], [x, by], true),
+        Some(AnnotationDimensionKind::Distance) => {
             let dx = bx - ax;
             let dy = by - ay;
             let length = dx.hypot(dy);
@@ -55,7 +87,7 @@ pub(crate) fn lines(
             let [sx, sy] = [-dy * offset / length, dx * offset / length];
             ([ax + sx, ay + sy], [bx + sx, by + sy], true)
         }
-        Some(DimensionKind::Radius {} | DimensionKind::Diameter {}) => (a, b, false),
+        Some(AnnotationDimensionKind::Radius | AnnotationDimensionKind::Diameter) => (a, b, false),
         _ => return false,
     };
     let [sx, sy] = start;
@@ -74,7 +106,12 @@ pub(crate) fn lines(
     line(start, end);
     let size = (length / 4.0).min(2.5);
     for (tip, direction) in [(start, 1.0), (end, -1.0)] {
-        if direction > 0.0 && matches!(annotation.dimension_kind, Some(DimensionKind::Radius {})) {
+        if direction > 0.0
+            && matches!(
+                annotation.dimension_kind,
+                Some(AnnotationDimensionKind::Radius)
+            )
+        {
             continue;
         }
         let [tx, ty] = tip;
@@ -98,16 +135,36 @@ mod tests {
     use cadmpeg_ir::semantic_annotations::{SemanticAnnotationId, SemanticAnnotationKind};
 
     #[test]
+    fn angular_labels_keep_degrees_and_signed_tolerances() {
+        let mut annotation = SemanticAnnotation::new(
+            SemanticAnnotationId::mint("synthetic:test:annotation#angle").unwrap(),
+            cadmpeg_ir::ids::Identity::new("synthetic:test:object#angle").unwrap(),
+            SemanticAnnotationKind::Dimension,
+            Some("Dimension".into()),
+            Some("native".into()),
+        );
+        annotation.value = FiniteReal::new(std::f64::consts::FRAC_PI_2);
+        annotation.upper_tolerance = FiniteReal::new(1.0_f64.to_radians());
+        annotation.lower_tolerance = FiniteReal::new(-0.5_f64.to_radians());
+        for kind in [
+            AnnotationDimensionKind::Angle,
+            AnnotationDimensionKind::ThreePointAngle,
+        ] {
+            annotation.dimension_kind = Some(kind);
+            assert_eq!(label(&annotation).as_deref(), Some("90° (+1/-0.5)"));
+        }
+    }
+
+    #[test]
     fn labels_require_measurements_and_keep_replacements_and_tolerances() {
         let mut annotation = SemanticAnnotation::new(
             SemanticAnnotationId::mint("synthetic:test:annotation#dimension").unwrap(),
-            "dimension".into(),
+            cadmpeg_ir::ids::Identity::new("synthetic:test:object#dimension").unwrap(),
             SemanticAnnotationKind::Dimension,
-            "Dimension".into(),
-            0,
-            "native".into(),
+            Some("Dimension".into()),
+            Some("native".into()),
         );
-        annotation.dimension_kind = Some(DimensionKind::Diameter {});
+        annotation.dimension_kind = Some(AnnotationDimensionKind::Diameter);
         assert_eq!(label(&annotation), None);
         annotation.value = FiniteReal::new(30.0);
         annotation.upper_tolerance = FiniteReal::new(0.2);
@@ -126,23 +183,62 @@ mod anchor_tests {
     use cadmpeg_ir::units::FiniteVector;
 
     #[test]
+    fn dimension_page_position_is_read_without_a_model_position() {
+        let object = cadmpeg_ir::ids::Identity::new("synthetic:test:object#dimension").unwrap();
+        let mut drawing = cadmpeg_ir::drawings::Drawing::new(
+            cadmpeg_ir::drawings::DrawingId::mint("synthetic:test:drawing#dimension").unwrap(),
+            object.clone(),
+            cadmpeg_ir::drawings::DrawingKind::Dimension,
+            None,
+            None,
+        );
+        let mut annotation = SemanticAnnotation::new(
+            SemanticAnnotationId::mint("synthetic:test:annotation#dimension").unwrap(),
+            object,
+            SemanticAnnotationKind::Dimension,
+            None,
+            None,
+        );
+        annotation.dimension_kind = Some(AnnotationDimensionKind::HorizontalDistance);
+        annotation.reference_anchors = vec![
+            FiniteVector::new([0.0, 0.0]).unwrap(),
+            FiniteVector::new([12.0, 0.0]).unwrap(),
+        ];
+        assert_eq!(text_position(&drawing, &annotation), None);
+        drawing.position = Some(FiniteVector::new([6.0, 4.0]).unwrap());
+        let position = text_position(&drawing, &annotation);
+        assert_eq!(position, Some([6.0, 4.0]));
+        let mut entities = Vec::new();
+        assert!(lines(&annotation, position, &mut entities));
+        assert!(matches!(
+            entities[2].1,
+            Entity::Line {
+                start: [0.0, 4.0],
+                end: [12.0, 4.0]
+            }
+        ));
+        assert!(annotation.position.is_none());
+        annotation.position = Some(FiniteVector::new([90.0, 80.0, 70.0]).unwrap());
+        assert_eq!(text_position(&drawing, &annotation), position);
+    }
+
+    #[test]
     fn anchors_generate_page_space_extensions_and_arrows_without_scaling_value() {
         let mut annotation = SemanticAnnotation::new(
             SemanticAnnotationId::mint("synthetic:test:annotation#width").unwrap(),
-            "width".into(),
+            cadmpeg_ir::ids::Identity::new("synthetic:test:object#width").unwrap(),
             SemanticAnnotationKind::Dimension,
-            "Dimension".into(),
-            0,
-            "native".into(),
+            Some("Dimension".into()),
+            Some("native".into()),
         );
-        annotation.dimension_kind = Some(DimensionKind::HorizontalDistance {});
+        annotation.dimension_kind = Some(AnnotationDimensionKind::HorizontalDistance);
         annotation.reference_anchors = vec![
             FiniteVector::new([35.0, 180.0]).unwrap(),
             FiniteVector::new([95.0, 180.0]).unwrap(),
         ];
         annotation.position = Some(FiniteVector::new([65.0, 160.0, 0.0]).unwrap());
         let mut entities = Vec::new();
-        assert!(lines(&annotation, &mut entities));
+        assert!(lines(&annotation, None, &mut entities));
         assert_eq!(entities.len(), 7);
         assert!(matches!(
             entities[0].1,
@@ -158,10 +254,10 @@ mod anchor_tests {
                 end: [95.0, 160.0]
             }
         ));
-        annotation.dimension_kind = Some(DimensionKind::Angle {});
-        assert!(!lines(&annotation, &mut entities));
+        annotation.dimension_kind = Some(AnnotationDimensionKind::Angle);
+        assert!(!lines(&annotation, None, &mut entities));
         assert_eq!(entities.len(), 7);
         annotation.reference_anchors.clear();
-        assert!(!lines(&annotation, &mut entities));
+        assert!(!lines(&annotation, None, &mut entities));
     }
 }

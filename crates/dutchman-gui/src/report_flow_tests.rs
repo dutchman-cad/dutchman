@@ -53,6 +53,8 @@ fn harness_at(cases: &[usize], dark: bool, width: f32) -> Harness<'static, App> 
         .with_size(egui::vec2(width, 800.0))
         .build_eframe(move |cc| {
             let mut app = App::new(cc);
+            // Keep the selected test theme independent of the user's shared settings.
+            app.sync_state_path = None;
             app.rows = cases.into_iter().map(row).collect();
             app.inputs = app.rows.iter().map(|row| row.input.clone()).collect();
             app.size_inputs = Some(app.inputs.clone());
@@ -131,7 +133,7 @@ fn report_question_and_actions_stay_inside_the_wide_window() {
 #[test]
 fn converted_results_with_missing_history_or_degraded_losses_use_warning_colour() {
     for p in [theme::DAY, theme::NIGHT] {
-        let degraded = json!({"ok":true,"mode":"history","losses":[{"level":"Degraded","subject":"body","message":"Colour is missing."}]});
+        let degraded = json!({"ok":true,"mode":"history","losses":[{"level":"Degraded","subject":"body","message":"Color is missing."}]});
         let info = json!({"ok":true,"mode":"history","losses":[{"level":"Info","subject":"body","message":"Converted."}]});
         for (report, expected) in [
             (report(1), p.spectre),
@@ -220,6 +222,8 @@ fn report_panel_release_screenshots() {
                     elapsed_ms: 179_000,
                     designs_read: 0,
                     designs_total: None,
+                    job: None,
+                    assembly: None,
                     heartbeat: true,
                     running: None,
                 });
@@ -369,7 +373,7 @@ fn control_row_screenshots() {
 
 fn assert_separate(rects: &[(String, egui::Rect)]) {
     for (i, (name, rect)) in rects.iter().enumerate() {
-        for (other, other_rect) in &rects[i + 1..] {
+        for (other, other_rect) in rects.iter().skip(i + 1) {
             assert!(
                 !rect.shrink(0.25).intersects(other_rect.shrink(0.25)),
                 "{name} {rect:?} overlaps {other} {other_rect:?}"
@@ -380,7 +384,7 @@ fn assert_separate(rects: &[(String, egui::Rect)]) {
 
 fn assert_control_rows(rects: &[(String, egui::Rect)]) {
     for (i, (name, rect)) in rects.iter().enumerate() {
-        for (other, other_rect) in &rects[i + 1..] {
+        for (other, other_rect) in rects.iter().skip(i + 1) {
             assert!(
                 (rect.height() - other_rect.height()).abs() <= 0.5,
                 "{name} {rect:?} and {other} {other_rect:?} differ in height"
@@ -388,7 +392,7 @@ fn assert_control_rows(rects: &[(String, egui::Rect)]) {
             if rect.y_range().intersects(other_rect.y_range()) {
                 assert!(
                     (rect.center().y - other_rect.center().y).abs() <= 0.5,
-                    "{name} {rect:?} and {other} {other_rect:?} differ in centre line"
+                    "{name} {rect:?} and {other} {other_rect:?} differ in center line"
                 );
             }
         }
@@ -413,7 +417,6 @@ fn main_panel_control_rows_align_without_overlaps() {
                 "Add files…",
                 "Check a folder",
                 "Add folder…",
-                "Clear",
             ];
             let mut controls: Vec<_> = designs
                 .iter()
@@ -447,11 +450,13 @@ fn main_panel_control_rows_align_without_overlaps() {
             // Query widget roles only; exclude containers and their inline text nodes.
             let sections = [
                 (
-                    h.get_by_label("DESIGNS").rect().bottom(),
+                    h.get_by_label("1. ADD YOUR DESIGNS").rect().bottom(),
                     hint_rect.bottom(),
                 ),
                 (
-                    h.get_by_label("OUTPUT FOLDER").rect().bottom(),
+                    h.get_by_label("2. CHOOSE WHERE TO SAVE THEM")
+                        .rect()
+                        .bottom(),
                     h.get_by_label("Change…").rect().bottom(),
                 ),
                 (
@@ -497,4 +502,34 @@ fn main_panel_control_rows_align_without_overlaps() {
             }
         }
     }
+}
+
+#[test]
+fn shared_theme_changes_preserve_explicit_choices_until_a_new_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sync-state.json");
+    dutchman::sync_state::update_at(&path, |state| state.theme = "dark".into()).unwrap();
+    let mut h = harness(&[1], false);
+    assert!(h.state().sync_state_path.is_none());
+    h.state_mut().show_keep_switch_for_test(path.clone());
+    h.run_steps(8);
+    assert_eq!(
+        h.ctx.options(|o| o.theme_preference),
+        egui::ThemePreference::Light
+    );
+    // Folder publications with the same theme must also preserve the local choice.
+    dutchman::sync_state::update_at(&path, |state| state.paused = true).unwrap();
+    h.run_steps(8);
+    assert_eq!(
+        h.ctx.options(|o| o.theme_preference),
+        egui::ThemePreference::Light
+    );
+    dutchman::sync_state::update_at(&path, |state| state.theme = "light".into()).unwrap();
+    h.run_steps(8);
+    dutchman::sync_state::update_at(&path, |state| state.theme = "dark".into()).unwrap();
+    h.run_steps(8);
+    assert_eq!(
+        h.ctx.options(|o| o.theme_preference),
+        egui::ThemePreference::Dark
+    );
 }

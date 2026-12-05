@@ -3,7 +3,7 @@
   <img alt="Dutchman Convert" src="assets/logo/dutchman-lockup-night.png#gh-dark-mode-only" width="252">
 </h1>
 
-Converts Fusion, Inventor, SolidWorks, FreeCAD, CATIA, NX, Rhino, Creo View, ACIS, STEP, and offline Onshape bundles into SolidCraft designs, keeping editable features where they map.
+Converts Fusion, Inventor, SolidWorks, FreeCAD, CATIA, Creo, NX, Rhino, Creo View, Alibre Design, ACIS, STEP, OpenSCAD scripts, and offline Onshape bundles into SolidCraft designs, keeping editable features where they map.
 
 <a href="https://dutchmancad.xyz/view.html?src=https://raw.githubusercontent.com/dutchman-cad/dutchman/main/docs/images/readme-result-day.png&alt=Dutchman%20Convert%20in%20Day%20theme%3A%20a%20CC0%20FreeCAD%20bracket%20converted%2C%20with%20its%20mapped%20feature%20history%20and%20Open%20in%20SolidCraft"><img alt="Dutchman Convert in Day theme: a CC0 FreeCAD bracket converted, with its mapped feature history and Open in SolidCraft" src="docs/images/readme-result-day.png#gh-light-mode-only" width="100%"></a>
 <a href="https://dutchmancad.xyz/view.html?src=https://raw.githubusercontent.com/dutchman-cad/dutchman/main/docs/images/readme-result-night.png&alt=Dutchman%20Convert%20in%20Night%20theme%3A%20the%20same%20CC0%20bracket%20conversion%20and%20its%20result%20card"><img alt="Dutchman Convert in Night theme: the same CC0 bracket conversion and its result card" src="docs/images/readme-result-night.png#gh-dark-mode-only" width="100%"></a>
@@ -19,7 +19,8 @@ See it first: [converted designs in your browser](https://dutchmancad.xyz/demo/)
 - **Linux AppImage** (0.2.10 and later): download `dutchman-<version>-x86_64.AppImage` (or `-aarch64`) from the [latest release](https://github.com/dutchman-cad/dutchman/releases/latest), run `chmod +x` on it, and run it. It works on any distribution and starts the desktop app. A launcher such as Gear Lever adds it to your menu and `PATH`; the command line programs are in it too ([how](docs/install.md#linux-the-appimage)).
 
 The Windows installer is unsigned. If SmartScreen says **Windows protected your PC**, click
-**More info**, then **Run anyway**. See [Windows first run](docs/install.md#windows-first-run).
+**More info**, then **Run anyway**. Windows 11's Smart App Control blocks it with no **Run anyway**
+button; see [Smart App Control](docs/install.md#smart-app-control).
 
 Release packages include local `skills/`, Markdown `docs/`, and an `AGENTS.md` explaining
 commands and saved reports ([locations and omitted images](docs/install.md#included-guidance)).
@@ -62,15 +63,15 @@ Every download holds the desktop app (`dutchman-gui`), the `dutchman` command, a
 
 The [Dutchman add-on for FreeCAD](https://github.com/dutchman-cad/freecad-addon) opens Fusion, Inventor, SolidWorks and the other formats Dutchman reads straight in FreeCAD, with an import report panel that says what came across and what didn't. To install it, open **Tools > Addon Manager > Preferences**, add the custom repository `https://github.com/dutchman-cad/freecad-addon` (branch `main`), reopen the Addon Manager, install **freecad-addon** and restart FreeCAD. The first import offers to download Dutchman itself. See [the FreeCAD add-on](docs/freecad-addon.md).
 
-## What's new in 0.3.0
+## What's new in 0.4.0
 
-- **Dutchman inside SolidCraft:** Install the Dutchman plugin with Preferences > Plugins > Install plugin… in SolidCraft 0.44 or newer (desktop) and approve its memory request (a plugin copied into the plugins folder by hand isn't approved and is refused for memory), then open Fusion, Inventor, SolidWorks and FreeCAD files directly, with editable history.
-- **Onshape support:** Connect your Onshape account from the app or with `dutchman onshape login`, using your own API keys or an OAuth bearer token, then paste a Part Studio link or use `dutchman onshape fetch`.
-- **SolidCraft 0.44 support:** SolidCraft 0.44 is the newest target.
-- **More Fusion history stays editable:** Chamfers with two different distances, contour flanges, Split Body, Copy/Paste Bodies, mirrored-then-removed bodies, symmetric patterns, Base Features that later steps change, clockwise sketch arcs, narrow profile regions such as belt teeth, surface revolves of open curves, and sweep paths made of connected edges all keep their history.
-- **Tell us when something is wrong:** "Is there a problem?
-- **Batch reports, paste, share links and a look first:** After a folder run, Batch report writes `dutchman-batch-report.md` and `.csv` into the output folder: a totals line, then one row per file with its outcome (full history, partial N of M, geometry only, or failed) and the first reason.
-- **More formats, options and fixes:** Siemens NX parts convert their geometry.
+- **Onshape fetches say what they cost:** Before it spends anything, the fetch estimates its API calls (Onshape's Free plan allows 2,500 a year) and asks first above 50.
+- **A partly converted history is now visible:** The features Dutchman can rebuild come first in the timeline, then a Remove of their bodies, then "Rest of the design (from ...)" holding the original shape.
+- **More history stays editable:** Offset Face works when its body has two names, Move Body maps to SolidCraft's body move, and holes that end at a flat face with curved edges, two-sided extrudes on one side of the sketch, extrudes whose sketch lives in another design, and lofts from a face of an earlier model state all rebuild.
+- **Fusion tool libraries to CamCraft:** A `.tools` or `.json` library converts to a CamCraft `.camtools`, lathe tools included; each tool or field CamCraft has no place for is named in the report.
+- **More honest results:** A design whose parts couldn't be placed says "N parts couldn't be placed" instead of calling it verified; `dutchman convert` then exits with status 1 and reports `"ok": false` with the count in `completeness.unplaced` (scripts that treated any written design as success should check this).
+- **The SolidCraft plugin works on a default SolidCraft:** without raising Max plugin fuel; a design too big for it opens in the Dutchman app, and a missing folder grant is named before anything is read.
+- **Smaller fixes:** Fusion designs made of many components read in about a minute instead of hours; hidden editable-history copies no longer double the bodies in a STEP export (RailCore 300ZL: 270 instead of 332); FreeCAD's own errors are reported apart from conversion losses; an empty STEP file says so; `convert-all` creates the folders for `--journal` and `--report-anon`, and its counts-only report says which Inventor release saved each file; "Review and send report" sits beside "File a GitHub issue"; unchanged designs are evaluated once.
 
 [Release notes](https://github.com/dutchman-cad/dutchman/releases/latest) · [Changelog](CHANGELOG.md)
 
@@ -82,8 +83,8 @@ result with the original body, both measured by the same SolidCraft. The numbers
 - **Bodies:** the same count.
 - **Volume:** within 0.01% (1e-4) of the larger volume, or the most SolidCraft's measuring mesh can miss, whichever is more.
 - **Area:** within 0.1% (1e-3) of the larger area.
-- **Position and bounding box:** the box centre and each box corner within the larger of 0.01 mm and 0.02% (2e-4) of the larger box diagonal.
-- **Face count and centre of mass:** not compared. SolidCraft merges faces that share a surface, and the centre used is the box centre.
+- **Position and bounding box:** the box center and each box corner within the larger of 0.01 mm and 0.02% (2e-4) of the larger box diagonal.
+- **Face count and center of mass:** not compared. SolidCraft merges faces that share a surface, and the center used is the box center.
 - **Edges, faces and extrude caps the source names:** an input edge must sit within 1e-6 mm of exactly one rebuilt edge; a profile face within 1e-5 mm, with area within 0.01% (2% when an edge is curved).
 
 Every conversion report states the numbers its check used in `verification_tolerances`. The full
@@ -122,28 +123,42 @@ Early development: **Reads** says whether a format's geometry can be read, and e
 | Fusion multi-document archive | `.f3z` | Reads geometry | L5 | As a Fusion archive, with referenced designs merged in by cadmpeg |
 | Inventor part | `.ipt` | Reads geometry | L3 | Geometry; feature history when every feature maps |
 | Inventor assembly | `.iam` | Reads geometry | L3 | Placed parts and sub-assemblies, read from their files in the project |
-| SolidWorks part | `.sldprt` | Reads geometry | L3 | Geometry; feature history waits on cadmpeg binding sketches and extrude profiles |
+| SolidWorks part | `.sldprt` | Reads geometry | L3 | Geometry; feature history editable up to the first feature that doesn't map yet |
 | SolidWorks assembly | `.sldasm` | Reads geometry | L3 | Placed parts and sub-assemblies, read from their files in the project |
 | FreeCAD document | `.FCStd` | Reads geometry | L5 | Geometry and components; feature history and joints when they map |
 | CATIA part | `.CATPart` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
-| Creo part | `.prt`, `.prt.N` | Opens, no geometry yet | L1 | Not yet |
+| Creo part | `.prt`, `.prt.N` | Reads geometry | L1 | Geometry; solids and surfaces SolidCraft can import |
 | NX part | `.prt` | Reads geometry | L1 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Creo View | `.pvz` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
+| Alibre Design part | `.AD_PRT`, `.AD_SMP` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Rhino | `.3dm` | Reads geometry | L2 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | ACIS | `.sat`, `.sab`, `.smt`, `.smb` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | STEP | `.step`, `.stp` | Reads geometry | L8 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Onshape bundle | `.onshape-bundle` | Reads geometry | – | One offline Part Studio; geometry and editable history where features map |
-| IGES | `.igs`, `.iges` | Recognised, not converted | – | Import it in SolidCraft directly (File > Import) |
-| Unidentified part (Creo or NX) | `.prt` | Recognised, not read yet | – | Not yet |
+| IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
+| OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
+| Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the electronics module (`dutchman-electronics`, included in every Dutchman download; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards) |
+| Unidentified part (Creo or NX) | `.prt` | Recognized, not read yet | – | Not yet |
+| Inventor drawing | `.idw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+| SolidWorks drawing | `.slddrw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+| Fusion drawing | `.f2d` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+| DWG drawing | `.dwg` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+| DXF drawing | `.dxf` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+| Solid Edge drawing | `.dft` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+| Solid Edge part | `.par` | Reads geometry | L2 | Geometry; the feature history isn't read yet, so no history is written |
+| Solid Edge sheet-metal part | `.psm` | Reads geometry | L2 | Geometry; the feature history isn't read yet, so no history is written |
+| Solid Edge assembly | `.asm` | Reads geometry | L2 | The bodies the file holds; component placements aren't read yet, so none are written |
 
-FreeCAD TechDraw drawings also convert to DXF (`--to dxf`): page curves, dimension labels, annotations, and templates, with unsupported content reported as Dropped.
+FreeCAD TechDraw pages are written into the converted SolidCraft design as a drawing (sheets and views), and also convert to DXF (`--to dxf`): page curves, dimension labels, annotations, and templates, with unsupported content reported as Dropped.
 
 Fusion tool libraries (`.tools`, `.json`) also convert to CamCraft's `.camtools` (`dutchman library.tools`): tool geometry, holder and cutting data, with every tool and field CamCraft has no place for named in the report. See docs/camcraft-tools.md.
 
 Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro (`.FCMacro`, `--to freecad`).
 <!-- /formats -->
 
-Designs open in SolidCraft 0.18.2 to 0.46; 0.46 is the newest known target.
+Electronics module updates are available from the [module releases](https://github.com/dutchman-cad/dutchman-electronics/releases).
+
+Designs open in SolidCraft 0.18.2 to 0.55; 0.52 is the default because 0.53's evaluation is slow (0.53 stays supported).
 
 A design Dutchman can't finish reading is stopped after 20 minutes with no progress (60 in all); in a Fusion `.f3z` archive it's left out and named, and the rest converts. Set `DUTCHMAN_DESIGN_TIME_LIMIT` to more minutes to give a large design longer.
 
@@ -216,6 +231,7 @@ For other clients:
 - [The FreeCAD add-on](docs/freecad-addon.md): open other CAD formats in FreeCAD through Dutchman.
 - [The desktop app](docs/desktop.md): presets, estimates, the SolidCraft version pill, and updates.
 - [The command line](docs/command-line.md): options, `inspect`, `contents`, whole folders, and watching a folder.
+- [Keep a converted design up to date](docs/keep-up-to-date.md): `dutchman sync` converts a design again when its source file changes.
 - [Choosing what to keep](docs/presets.md): Fast, Standard, Full, and the memory and time estimate.
 - [Troubleshooting](docs/troubleshooting.md): common problems and diagnostic logs.
 - [Find what breaks in a large private file](docs/diagnose.md): `dutchman diagnose` ranks the failing, slow and large parts by number, and `--part` converts one.
@@ -223,9 +239,9 @@ For other clients:
 
 **Formats and results**
 
-- [Formats](docs/formats.md): how each format is recognised and what converts.
+- [Formats](docs/formats.md): how each format is recognized and what converts.
 - [Fusion tool libraries to CamCraft](docs/camcraft-tools.md): `.tools` and `.json` libraries to `.camtools`, field by field.
-- [Fusion](docs/fusion.md), [Inventor](docs/inventor.md), [SolidWorks](docs/sldprt.md), and [FreeCAD](docs/freecad.md): what converts from each program today, and what stands in the way.
+- [Fusion](docs/fusion.md), [Inventor](docs/inventor.md), [SolidWorks](docs/sldprt.md), [Solid Edge](docs/solidedge.md), [FreeCAD](docs/freecad.md), and [Alibre Design](docs/alibre.md): what converts from each program today, and what stands in the way.
 - [Feature history](docs/history.md): what maps onto SolidCraft, how it is checked, and partial history.
 - [Testing Dutchman on your library](docs/testing-your-library.md): convert your own files and report what broke, without sharing a file.
 - [The anonymous report](docs/report-anon.md): what is safe to share.
@@ -244,7 +260,7 @@ For other clients:
 
 - **Where to start:** [pick a CAD program](CONTRIBUTING.md#pick-a-cad-program) and paste its block
   into your AI agent: [SolidWorks](https://github.com/dutchman-cad/dutchman/issues/866),
-  [Solid Edge](https://github.com/dutchman-cad/dutchman/issues/840), or any issue labelled
+  [Solid Edge](https://github.com/dutchman-cad/dutchman/issues/840), or any issue labeled
   [help wanted](https://github.com/dutchman-cad/dutchman/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
   or [good first issue](https://github.com/dutchman-cad/dutchman/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
   Each one says what is known, what isn't, and how to verify it with public files.
@@ -252,8 +268,27 @@ For other clients:
 - [Architecture](docs/ARCHITECTURE.md), [Releasing](docs/releasing.md), and [Triage](docs/triage.md).
 - Report a file that didn't convert on the [**A file didn't convert**](https://github.com/dutchman-cad/dutchman/issues/new?template=file-did-not-convert.yml) form, with no design file. See [reporting versions and optional steps from report to fix](docs/testing-your-library.md#5-report-what-you-found). Questions: the [Discord](https://discord.gg/yTcseBEdeu).
 
-## Licence
+## License
 
 Dutchman is pure Rust, licensed under the [Apache License, Version 2.0](LICENSE). Native files are read by [cadmpeg](https://github.com/cadmpeg/cadmpeg); Dutchman maps them onto [SolidCraft](https://github.com/tangency-labs/solidcraft).
 
 [Dutchman in SolidCraft](docs/solidcraft-plugin.md): a plugin that opens Fusion, Inventor, SolidWorks, and FreeCAD files in SolidCraft with editable history (SolidCraft 0.44 or newer, desktop only for now); [how it is built](docs/plugin.md).
+
+**Plugin or desktop app?**
+
+The plugin opens one Fusion, Inventor, SolidWorks, FreeCAD or downloaded Onshape file at a time, inside SolidCraft, with no network. The Dutchman app does the rest. When the plugin reaches a limit it says so in one line and points to the app ([download it](https://dutchmancad.xyz/download)).
+
+| What you want | Plugin | Dutchman app |
+|---|---|---|
+| Open one Fusion, Inventor, SolidWorks or FreeCAD file | Yes | Yes |
+| Open an Onshape download (a `.onshape-bundle` file, a saved copy of an Onshape document) | Yes | Yes |
+| Download an Onshape document from its link, with an Onshape API key | No | Yes |
+| Download an Onshape document without an API key (CAD Lifeboat, no keys needed) | No | Yes |
+| Open a Fusion or Google Drive share link | No | Yes |
+| Open a folder, a zip or a batch of files at once | No (one file at a time) | Yes |
+| Keep converted designs up to date when the source changes (Sync) | No | Yes |
+| Electronics boards (KiCad, Altium, tscircuit) | No | Yes |
+| Other formats (STEP, CATIA, Creo, NX, Rhino, Solid Edge, drawings) | No | Yes |
+| An assembly whose linked or missing parts must be found or downloaded | Only parts already in the folder you give it | Yes: folders, zips, share links, export from Fusion |
+| A very large assembly or long history | Up to what SolidCraft allows a plugin ([details](docs/solidcraft-plugin.md#the-memory-ceiling)) | Yes |
+| A full failure report file and the problem-report steps | Report text in the message | Yes |

@@ -9,8 +9,11 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-base64 = { version = "0.22", optional = true }
+semver = "1"
+base64 = { version = "0.23", optional = true }
 flate2 = { version = "1", optional = true }
+dutchman-launcher.workspace = true
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 cadmpeg-core.workspace = true
 cadmpeg-codec-f3d.workspace = true
 cadmpeg-ir.workspace = true
@@ -18,6 +21,7 @@ cadmpeg-registry.workspace = true
 roxmltree.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
+solidcraft-scad.workspace = true
 thiserror.workspace = true
 tempfile.workspace = true
 zip.workspace = true
@@ -28,7 +32,7 @@ zip.workspace = true
 default = ["formats", "source-reader"]
 # Capability-based reader API for sandboxed front ends.
 source-reader = []
-formats = ["fusion", "inventor", "solidworks", "catia", "creo", "nx", "rhino", "step", "iges", "sat", "pvz", "onshape"]
+formats = ["fusion", "inventor", "solidworks", "catia", "creo", "nx", "rhino", "step", "iges", "sat", "pvz", "solidedge", "alibre", "onshape"]
 onshape = ["step", "dep:base64", "dep:flate2"]
 fusion = ["cadmpeg-registry/f3d"]
 inventor = ["cadmpeg-registry/inventor"]
@@ -41,6 +45,8 @@ step = ["cadmpeg-registry/step"]
 iges = ["cadmpeg-registry/iges"]
 sat = ["cadmpeg-registry/sat"]
 pvz = ["cadmpeg-registry/pvz"]
+solidedge = ["cadmpeg-registry/solidedge"]
+alibre = ["cadmpeg-registry/alibre"]
 # FreeCAD documents (.FCStd), through cadmpeg's fcstd codec. `dutchman` and `dutchman-gui`
 # turn it on by default; a build without it says FreeCAD files do not convert in that build.
 freecad = ["cadmpeg-registry/fcstd"]
@@ -49,6 +55,7 @@ freecad = ["cadmpeg-registry/fcstd"]
 sysinfo.workspace = true
 
 [dev-dependencies]
+cadmpeg-ir = { workspace = true }
 zip.workspace = true
 
 [lints]

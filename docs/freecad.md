@@ -11,7 +11,7 @@ Their actual boundary edges still determine shell closure; native face associati
 cannot be carried are reported.
 
 When a feature blocks SolidCraft history conversion, earlier editable features and resolved
-sketches are kept live in the part's own timeline, followed by a **Remove** feature that takes away the bodies they make and one **Import** named "Rest of the design (from <first feature not converted>)" that holds the source's final shape. The visible result is exactly the original shape, with one body per source body. Roll the timeline marker back before **Remove** to see and edit the body the converted features build; to keep modelling from them, delete or suppress the last two features. SolidCraft needs the CLI to name the bodies the features make; without it the kept features stay in a hidden **Editable history (partial)** component beside the visible Import, as before. The report names the blocker and counts retained source features;
+sketches are kept live in the part's own timeline, followed by a **Remove** feature that takes away the bodies they make and one **Import** named "Rest of the design (from <first feature not converted>)" that holds the source's final shape. The visible result is exactly the original shape, with one body per source body. Roll the timeline marker back before **Remove** to see and edit the body the converted features build; to keep modeling from them, delete or suppress the last two features. SolidCraft needs the CLI to name the bodies the features make; without it the kept features stay in a hidden **Editable history (partial)** component beside the visible Import, as before. The report names the blocker and counts retained source features;
 `mode: partial_history` and verification `partial` distinguish this from full verified
 history. The reason says whether retained features replayed or remain unverified. Later
 sketches with unresolved planes or external geometry are reported and left out. A sketch
@@ -25,6 +25,13 @@ its features run without errors. SolidCraft's numerical eval includes hidden bod
 as well as the visible final shape.
 
 ## What converts
+
+The pinned reader lists child occurrences on their product definitions. Dutchman
+walks that structure for component catalogs and linked-part selection, including
+shared definitions inserted more than once. The document root remains separate
+from its placed parts. Hidden-body filtering checks each insertion: a shown
+instance keeps shared geometry even when another instance is under a hidden
+container.
 
 - **Geometry**, written as a SolidCraft import and checked in SolidCraft like any other.
   Only the bodies FreeCAD shows convert: a body cadmpeg marks hidden (`visible: false`, as it
@@ -42,8 +49,18 @@ as well as the visible final shape.
   A missing or unreadable linked file is left out and reported by name; the other components
   still convert. Cyclic links are left out and reported, with nesting limited to 32 levels.
   Links that name only a document identifier, or select subelements, are not supported yet.
+  A PartDesign Body that an Assembly container links from its own document converts once, in
+  the link's component at the link's placement, with its own history (sketches, pads, pockets,
+  revolutions) mapped and checked like a standalone Body's. The document's original Body,
+  which a visible, unsuppressed Assembly link places (also through a link to a link), is not
+  placed again; a Body no such link places, or that a Part container places, stays placed as
+  stored. The report says how many original Bodies were folded into their links. When a
+  feature of a Body cannot be told from another Body's (a Boolean or a sketch used by two
+  Bodies), the report names it as a warning and that Body stays as stored, without its
+  history. Sketches and datums no feature uses are named in the report too.
 - **Grounded joints** hold their part fixed to the design where it is stored, as a rigid
   joint to the design; the assembly's revolute and slider joints keep their motion.
+  Grounding recorded on an occurrence's CADIR v11 design state uses that same mapping.
   Assembly-workbench joints use the same mapping as Fusion joints when cadmpeg resolves
   their operands and frames. Joints that cannot be carried are reported; the parts keep
   their stored placements.
@@ -91,7 +108,7 @@ to geometry, as reported. With verification off or no usable CLI, history remain
 The endpoint mapping does not repair a misdecoded axis or instance set.
 
 Whole-sketch hole placements exclude construction geometry, including reference origin
-points. Explicit entity selections can still use construction points or circle centres.
+points. Explicit entity selections can still use construction points or circle centers.
 
 Fillets and chamfers need resolved named edges of their base feature's stored shape,
 before the blend.
@@ -158,9 +175,9 @@ Constant-radius AdditiveHelix and SubtractiveHelix features keep their sketch pr
 axis, pitch/height/turn law, handedness, reversed direction, and join/cut operation as
 sketch-profile coils when the target is SolidCraft 0.25 patch 1 or newer. Choose a target with
 `--solidcraft-version x.y.z` on `convert`, `convert-all`, or `watch` (at least 0.18.2).
-The default is the found CLI's version, even with `--no-verify`, else the newest release
-known at build time (currently 0.46). The rolling 14-day window is currently
-0.40–0.46. Targets before 0.25 patch 1 block the helix with
+The default is the found CLI's version, even with `--no-verify`, else the default (currently 0.52,
+because 0.53's evaluation is slow). The rolling 14-day window is currently
+0.43–0.55. Targets before 0.25 patch 1 block the helix with
 `needs SolidCraft 0.25 patch 1 or newer` and the target version, preserving the original
 geometry. Resolved feature parameter
 bindings drive the coil dimensions; dimensions without bindings keep their values.
@@ -245,6 +262,39 @@ Headless measurement and saving use the public [topological data scripting](http
 and [FreeCAD scripting basics](https://wiki.freecad.org/FreeCAD_Scripting_Basics) APIs:
 `Shape.Solids`, `Volume`, `BoundBox`, document `recompute()` and `saveAs()`.
 
+## TechDraw pages in the SolidCraft design
+
+Converting a document with TechDraw pages to `.sc` also writes its pages into the design as a
+SolidCraft drawing (SolidCraft 0.47 or newer): each page becomes a sheet with its paper size,
+and each view is drawn from the converted model with its direction, scale and place.
+
+A projection group's views keep their links. The group's front view becomes a base view and
+every other view of the group is projected from it, on the side the page shows it, with the
+drawing set to the group's first- or third-angle projection. A projected view takes its parent's
+scale unless it has one of its own, which is set on it. A view lined up with the front view stays
+lined up; one placed elsewhere keeps its place. Moving or rescaling the front view in SolidCraft
+then carries its projected views with it.
+
+A group view is written as a base view of its own, keeping its direction, place and scale,
+with an Info note `drawing.view.written_as_base` saying why, when:
+
+- it does not look at the model from the left, right, top or bottom of the front view, or is
+  turned on the paper from the way the front view projects it,
+- it is not on the side of the front view that the projection angle puts it, or neither the
+  page nor the views' places say which angle the group uses,
+- the page has groups in both angles, and this group uses the one not set on the drawing (a
+  SolidCraft drawing takes one angle),
+- its front view was not written, or SolidCraft would not project it.
+
+A rotated group view is projected without its rotation, with `drawing.view.rotation_dropped`.
+
+Dimensions and other annotations are still omitted from SolidCraft drawings. Each omitted
+object now has its own loss entry: dimensions distinguish missing semantic records, missing
+model references, ambiguous records, and references whose mapping to saved SolidCraft geometry
+names is not supported yet. A measurement or paper anchor alone is insufficient for an
+associative dimension. Notes, balloons, manufacturing symbols, images and leaders identify
+the unsupported content separately. The model and existing sheet/view output are unchanged.
+
 ## TechDraw to DXF
 
 ```
@@ -260,15 +310,15 @@ to 100 ASCII letters, digits, underscores, and hyphens; other characters become
 underscores and collisions get numeric suffixes, also on case-insensitive systems.
 A selected page with an explicit file path uses that exact path. An unselected
 file path supplies a base: `-o drawing.dxf` writes `drawing-Page.dxf`, etc.
-An output directory must already exist. Defaults need `--force` to overwrite;
-explicit outputs replace unless `--no-clobber` is set. All pages are encoded and
+An output directory must already exist. An existing page file is never replaced:
+the page takes the next free name (`part-Page (2).dxf`) unless `--replace` is set. All pages are encoded and
 existing outputs checked before publication; an I/O failure while publishing
 multiple files can leave earlier pages written. A document without a TechDraw
 page returns a clear error. Pages without a 3D body can be exported.
 
 | Source IR | DXF and report |
 |---|---|
-| Page sheet | Millimetre page limits; page coordinates are written at 1:1. |
+| Page sheet | Millimeter page limits; page coordinates are written at 1:1. |
 | Page `Views`, collection `Group`, and template links | Determine page membership. |
 | View curves | Exact lines, circles, and arcs, scaled and rotated about the view origin. Each view has a layer; hidden curves use a HIDDEN line type, and center lines use CENTER. Cosmetic curves have separate layers. |
 | Dimension measurement, kind, replacement text, tolerances, and reference anchors | Labels on DIMENSIONS, with verified measurements in mm or degrees. Linear and radial anchor pairs generate conventional lines and open arrows; these are not the saved source layout. Angular dimensions and missing anchors keep text only, with a loss; dimensions are not associative DXF DIMENSION entities. |
@@ -276,6 +326,8 @@ page returns a clear error. Pages without a 3D body can be exported.
 | Annotation text, position, and text style | One TEXT or MTEXT entity per nonempty line on ANNOTATIONS; blank line spacing is preserved. Neutral physical height is kept, with 2.5 mm as fallback and line spacing at 1.4 times height. Font family, alignment and rich styling are reported as losses. |
 | Drawing visibility, with agreed `ViewPresentation.visible` as fallback | Hidden objects are left out with Info notes; conflicting flags are Degraded; page UI visibility does not filter selected pages. Curve display visibility is separate from its hidden-line class. |
 | Unsupported objects, resources, parameters, and relationships | Specific losses; unassigned drawing objects are reported at conversion level when exporting every page. |
+
+Dimension text positions from TechDraw are not read yet (cadmpeg#2701), so those dimensions are listed as omitted in DXF output.
 
 The encoder supports LINE, ARC, CIRCLE, LWPOLYLINE, exact polynomial/rational
 SPLINE (degree 1–10 with explicit knots/control points/weights), and TEXT/MTEXT.
@@ -335,7 +387,7 @@ about an axis other than Z, two-direction patterns, and combines across bodies. 
 was not rebuilt. `--import-only` keeps every part as STEP and leaves out joints.
 Assemblies retain placements and rebuild supported joints as described below.
 Pattern counts are limited to 10,000. Solid lines drawn corner to
-corner across a profile taken whole (a centre rectangle's diagonals, when the source does
+corner across a profile taken whole (a center rectangle's diagonals, when the source does
 not mark them construction) are left out of the padded profile, which is the same region.
 Geometry whose STEP uses replicated trimming curves (`CURVE_REPLICA`) is refused, because
 FreeCAD 1.1's STEP reader crashes on it.
@@ -345,8 +397,10 @@ revolute, and slider joints the SolidCraft output writes are written to FreeCAD 
 same resolved parts, connector frames, frame sense, angles, and limits, through
 sub-assemblies as well. Between parts placed directly in the assembly, cylindrical, ball,
 distance, parallel, perpendicular, and angle joints are also written; axis coincidence uses
-a cylindrical joint, and an insert uses a revolute joint with its plane offset. Their
-attachment offsets are kept, angular limits use degrees and linear limits millimetres, and
+a cylindrical joint, and an insert uses a revolute joint with its plane offset. Joint lookup
+between directly placed parts follows the file definition's child order and prototype storage in CADIR,
+independently of the occurrence arena's record order. Their
+attachment offsets are kept, angular limits use degrees and linear limits millimeters, and
 either bound may be enabled alone. FreeCAD's static solve preserves free coordinates; limit
 properties are kept for the workbench rather than used to drive a pose during conversion.
 For a single revolute joint with one of its parts grounded, the macro also provides
@@ -411,3 +465,8 @@ geometry remains in the document, hidden after a successful rebuild. The macro c
 rebuilt geometry with STEP; a rebuild failure or difference restores the original and
 prints a warning in FreeCAD's report view. Temporary execution and STEP files are removed.
 
+
+A clean cadmpeg native decode does not guarantee a lossless STEP restatement. Check the
+`step/` losses as well as the history blocker. SolidCraft import warnings about omitted
+geometry or solids imported as surfaces are also reported by the final opening check,
+even when its timeline reports success.

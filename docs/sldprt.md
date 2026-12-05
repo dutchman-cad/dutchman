@@ -6,13 +6,17 @@ decoding land in cadmpeg and reach Dutchman when the pin is bumped. This page sa
 Dutchman makes of what that codec gives, and which upstream gaps keep SolidWorks history from
 replaying. It drives what is asked of cadmpeg next.
 
-State at the cadmpeg commit pinned in `Cargo.toml` (`a3e6191d`: `f1338aa2`, after cadmpeg 0.6.12, plus cadmpeg#1646).
+State at the cadmpeg commit pinned in `Cargo.toml` (`8460f16016`, fork stack dutchman-pin-2026-12-02k2).
+Assembly decoding completes the document root after projecting the component tree,
+so assemblies retain one root definition and project conversion can group their referenced parts.
+
 `dutchman formats` reports the reader's current reader status alongside what Dutchman converts.
 
 Compact extrusion continuation records now supply their join or cut operation when their
 owning feature and class resolve. An extrusion whose start is not the sketch plane stays
-unresolved and reported. Unresolved profiles and sketch bindings remain the history blockers
-described below.
+unresolved and reported. Sketch features now bind their sketch, so history stays editable
+up to the first feature that doesn't map yet; the [blockers below](#what-still-stops-history)
+name that feature for each kind.
 
 ## Parts (`.sldprt`)
 
@@ -24,7 +28,7 @@ described below.
 | Losses: an unverified SolidWorks version, configurations inferred from geometry, opaque carriers, derived body hierarchy. | Printed as Degraded, with cadmpeg's loss code. |
 | Parameters, with their expressions (`Depth = 12.5mm`). | Mapped to SolidCraft parameters when the history maps. A length the file keeps next to rounded display text (6.35 mm shown as `0.25` in an inch document) is written as its stored value, not the bare display number. |
 | Feature history from the Keywords XML: extrusions with their operation, extent and depth; sketches; suppression state; many features only as `native` records. | Keeps editable features before the first blocker and resolved sketches, hidden beside the imported final shape; the report names the blocker (below). Without a body-building prefix, keeps reference sketches beside the import. |
-| Sketch geometry from the ResolvedFeatures records: lines, arcs, circles, ellipses, splines, coincidences, with a resolved plane. | Read only through a sketch feature that binds it (below). |
+| Sketch geometry from the ResolvedFeatures records: lines, arcs, circles, ellipses, splines, coincidences, with a resolved plane. | Mapped as the sketch feature that binds it, and kept for reference when no feature maps. |
 
 A part saved with several configurations converts in the configuration it was saved in.
 Bodies belonging only to the other configurations are left out, and the report says so.
@@ -44,7 +48,7 @@ seam.
 Stored base features name only regions that STEP can emit: a region with no shells
 contributes no shape and consumes no appearance target. Empty exterior or void regions
 therefore do not discard the editable history. Other shape-count mismatches leave the explicit appearance targets unbound while
-keeping the base geometry and history; colours must never shift onto different bodies.
+keeping the base geometry and history; colors must never shift onto different bodies.
 
 Offset datum planes retain their resolved reference frame and signed distance for later
 plane consumers. A missing support does not block history when every consumer is a sketch
@@ -64,31 +68,38 @@ every target down to SolidCraft 0.18.2. This preserves the geometry without a lo
 and to-face counterbores, countersinks, and chamfered entries retain their point on SolidCraft
 0.22.1 and newer; older targets retain the existing refusal and original geometry.
 
-## Upstream gaps, in the order they block history
+## What still stops history
 
-Found by running Dutchman's history mapper on what the codec decodes from cadmpeg's published
-SolidWorks fixtures (`dutchman inspect --json`).
+History replays in order and keeps every editable feature before the first one that doesn't
+map; the original shape stays visible beside it, and the report names that feature and the
+reason. Each kind of feature that still stops history has its own issue under
+[#866](https://github.com/dutchman-cad/dutchman/issues/866), with the measurements on the public
+SolidWorks set:
 
-1. **Sketch features do not bind their sketch.** A `Sketch` feature in the history arrives
-   without the sketch it owns ("the sketch it binds is not resolved"), and the sketch geometry
-   the codec does recover arrives as a separate feature-input sketch that no feature points
-   at. Dutchman cannot place the sketch in the timeline, so the first sketch stops the history.
-   Needed: the sketch feature's binding set to the CADIR sketch it owns.
-2. **Some profiles remain unresolved.** Extrudes and resolved revolves can use a `feature`
-   profile when it names an earlier active sketch feature with a resolved planar sketch
-   binding. CADIR defines this reference as the complete curve result: Dutchman maps the
-   whole bound sketch, including its existing loop nesting and source geometry checks.
-   A missing, suppressed, later, unresolved, or non-sketch producer is refused with
-   "its feature profile has no earlier active resolved planar sketch mapping;
-   this is not supported yet". The decoder must supply that binding or an explicit neutral
-   selection; Dutchman does not select a nearby sketch or infer contours from final faces.
-   Profiles that arrive as `unresolved` still need a resolved neutral profile upstream.
-3. **Many features are native.** Features the codec does not type (for example
-   `EquationDrivenCurve`) arrive as `native` and stop the history where they come.
-4. **Edge and face selections are native.** Fillet, chamfer and hole carry mostly native edge
-   or face selections. SolidCraft finds edges by points on them and faces by persistent names,
-   so these need typed historical or generated references first. The same gap holds for
-   Fusion and Inventor.
+| Feature | What the report says | Issue |
+|---|---|---|
+| Extrudes | Most map. One whose start is offset from its sketch plane replays out of place, and one whose sketch forms no closed profile has nothing to extrude: both keep the original shape and say why. A profile that arrives unresolved reports "unresolved profiles are not mapped yet"; one with no earlier sketch reports "its feature profile has no earlier active resolved planar sketch mapping; this is not supported yet". | [#788](https://github.com/dutchman-cad/dutchman/issues/788) |
+| Revolves | "its revolve profile is not resolved" (or its axis). | [#787](https://github.com/dutchman-cad/dutchman/issues/787) |
+| Holes | "its face is not resolved". | [#868](https://github.com/dutchman-cad/dutchman/issues/868) |
+| Patterns and mirrors | "it patterns nothing", or "cadmpeg does not decode what it repeats or how yet". | [#789](https://github.com/dutchman-cad/dutchman/issues/789) |
+| Fillets and chamfers | "its generated edge identity has no resolved source geometry, which is not supported yet"; variable fillets also need a proven chain direction (below). | [#869](https://github.com/dutchman-cad/dutchman/issues/869) |
+| Shells | "an unresolved face reference". | [#870](https://github.com/dutchman-cad/dutchman/issues/870) |
+| Sweeps | "it has no path", or "its swept shape is not resolved". | [#871](https://github.com/dutchman-cad/dutchman/issues/871) |
+| Lofts | "a loft needs between two and fifty sections". | [#872](https://github.com/dutchman-cad/dutchman/issues/872) |
+| Helices and spirals | A constant helix maps to a coil; "conical and spiral helical sweeps are not supported yet". | [#908](https://github.com/dutchman-cad/dutchman/issues/908) |
+| Sheet metal | Sheet-Metal, Corner Relief and Hem arrive untyped: "native is not mapped yet". | [#873](https://github.com/dutchman-cad/dutchman/issues/873) |
+| Other untyped features (for example `EquationDrivenCurve`) | "native is not mapped yet". | cadmpeg |
+
+A pattern can arrive with decoded directions and instance counts but no seed operands
+(the features or bodies to repeat). In that case, "it patterns nothing" means the CADIR
+seed list is empty; it does not establish that the source design repeats nothing. The decoder
+needs to resolve those operands before Dutchman can rebuild the pattern. Dutchman keeps the
+original shape and does not substitute the preceding feature as a seed.
+
+Each needs the decoder to supply the missing reference, profile or feature type first; Dutchman
+never selects a nearby sketch, infers contours from final faces, or picks edges and faces by
+guesswork. Geometry fidelity of the imported shape is tracked in
+[#867](https://github.com/dutchman-cad/dutchman/issues/867).
 
 Resolved planar sketches are kept for reference even without matching timeline rows or
 feature history. The original geometry remains visible; unavailable sketch geometry or
@@ -96,30 +107,48 @@ placement is reported.
 
 ## Assemblies (`.sldasm`)
 
+Ordered child occurrences now belong to product definitions, and external file
+paths and configuration names belong to the prototype definition's storage.
+Dutchman follows those references through local sub-assemblies when planning
+folder and ZIP projects, so parts claimed by an assembly are not converted again
+as unused parts.
+
 Assemblies convert as placed parts and nested components. cadmpeg supplies product definitions,
 occurrences and placements; Dutchman resolves external `.sldprt` and `.sldasm` references
 through the shared assembly file finder. Absolute Windows paths are matched by file name,
 case-insensitively, beside the assembly first, then through the project and `--search` folders.
 When none of the assembly's part files can be found or read, and the assembly holds no bodies
-of its own, conversion stops with "none of the assembly's parts could be found or read", and the
-report lists each part file it looked for.
+of its own, conversion stops with "none of the assembly's parts could be found or read", naming
+up to three distinct part file names it looked for, followed by `...` when more are missing.
+Repeated placements of one missing file use one name in that summary. "Beside the assembly"
+also holds for a bare file name such as
+`dutchman convert A01a.SLDASM` run in the assembly's own folder.
 See [finding part files](inventor.md#finding-the-part-files) for the shared search rules.
 
-Local sub-assemblies keep their component tree. Referenced assembly files are read recursively,
-with cycle protection and a depth limit of 32. Repeated references to the saved active
-configuration share one read across the whole assembly tree, including sibling sub-assemblies.
+The file's root component stays around its placed parts, including when CADIR stores
+those occurrences directly on the file definition. Local sub-assemblies keep their
+component tree. Referenced assembly files are read recursively,
+with cycle protection and a depth limit of 32. Repeated references to the same document and
+configuration share a selected model across the whole tree, including sibling sub-assemblies.
+Different configurations share one native read of their document.
 Saved display tessellations are released before building that tree; exact geometry and feature
 history are kept.
 
-Assemblies with many coloured faces retain their body and face colours without long pauses
-while mapping those colours, including with the fast preset.
+Assemblies with many colored faces retain their body and face colors without long pauses
+while mapping those colors, including with the fast preset.
 
 Parts that cannot be found or read are left out and reported for every affected occurrence;
 the remaining parts still convert. Virtual components without readable geometry are reported.
 
-The part reader supplies its saved active configuration. A reference to that configuration
-uses it; when the requested configuration cannot be confirmed or selected, Dutchman places
-the available active configuration and reports a Degraded loss. Mates are not converted yet.
+Assembly occurrences select their requested configuration when CADIR resolves its body membership.
+Different configurations of the same file become distinct components. Alternate configurations
+use their resolved geometry without editable history, with a plain report note: configuration
+feature states and parameter values are not supported yet by the history writer.
+When membership is unresolved, Dutchman places
+the available active configuration and reports a Degraded loss for each occurrence.
+The note names the requested configuration and, when its identity is known, the saved
+configuration used instead. Multiple active records cannot confirm a configuration. Mates are not
+converted yet ([#487](https://github.com/dutchman-cad/dutchman/issues/487)).
 Suppressed components and mirrored placements follow cadmpeg's projection and loss notes:
 Dutchman does not reconstruct components that the reader leaves out. Reader resource limits
 still apply, so an assembly can be refused before any parts are resolved.
@@ -135,7 +164,8 @@ Dutchman never uses customer files. The fixtures (provenance in
 `crates/dutchman-core/tests/fixtures/README.md`):
 
 - `body_history.sldprt`, copied unchanged from cadmpeg's `authored_complete_history.sldprt`
-  golden fixture: a one-triangle body and a history with an extrusion (blocked by gap 2).
+  golden fixture: a one-triangle body and a history with an extrusion whose profile arrives unresolved
+  ("unresolved profiles are not mapped yet").
   Inspect reports the history blocker; the triangle cannot convert to an importable solid
   or surface.
 - `container_metadata.sldprt`, generated with cadmpeg's authored native envelope test helper:
@@ -182,3 +212,27 @@ curve, or duplicate segment does not authorize adding a closing edge. If SolidCr
 no closed profile, or replay differs from the source's position, Dutchman retains the
 original geometry and reports that refusal. The sketch binding does not override these
 checks.
+
+On SolidCraft 0.52 and newer, a through-all cut can also follow a single earlier
+new-body extrude without a decoded body name, provided only sketches intervene.
+Multiple unnamed producers, intervening body operations, and stored result bodies
+that do not resolve to one body retain the named
+`history/through-all-body-unresolved` loss. A face-profile extrude starting from
+the same historical input face with zero offset uses its proven profile plane;
+the existing boundary and outward-normal replay checks still apply. Other
+face-profile object starts and ends retain `history/face-extrude-object`. Older
+targets retain both previous refusals and the original geometry.
+
+Through-next extrudes can use a planar face from the feature's stored input
+geometry on SolidCraft 0.52 or newer. The current search accepts 2 to 64 input
+faces with resolvable planar boundaries and a convex straight-edged end face.
+A conservative enclosure of the sketch's stored lines, arcs, circles, and ellipses
+must reach that face without meeting another input face earlier, including in the
+profile's interior. Ambiguous or overlapping bounds keep the original geometry.
+
+Replay must match every stored input face to a distinct face before the feature
+and account for all faces there. A separate replay must also match the stored
+source result before the feature is kept editable. Missing or incomplete input
+geometry, unsupported curve bounds, and unverified results keep the original
+geometry. Final geometry alone cannot identify the next face in an earlier
+feature's input.

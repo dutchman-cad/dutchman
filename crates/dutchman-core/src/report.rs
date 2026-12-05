@@ -256,6 +256,14 @@ impl fmt::Display for Loss {
     }
 }
 
+/// One file a board was built from: a path relative to the project root (`/` separators, `..`
+/// where the file lies outside it) and the SHA-256 the module took of its bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoardInput {
+    pub path: String,
+    pub sha256: String,
+}
+
 /// The most names one report records: enough for any real design, bounded for a hostile one.
 const MAX_NAMES: usize = 100_000;
 
@@ -263,6 +271,22 @@ const MAX_NAMES: usize = 100_000;
 /// succeeded; the report says how faithfully.
 #[derive(Clone, Debug, Default)]
 pub struct Report {
+    /// Bodies mode used by the electronics module; absent when unsupported or not a board.
+    pub board_bodies: Option<String>,
+    pub board_summary: Option<String>,
+    /// Validated, bounded electronics module model provenance.
+    pub board_model_details: Option<serde_json::Map<String, serde_json::Value>>,
+    pub board_mask: Option<String>,
+    pub board_variant: Option<String>,
+    pub board_variants: Vec<String>,
+    /// Files a board was built from, as the module's manifest lists them (`source_inputs`);
+    /// empty when the module reports none.
+    pub board_source_inputs: Vec<BoardInput>,
+    /// Whether `board_source_inputs` leaves out files the manifest listed (over the cap, or
+    /// not a usable entry).
+    pub board_source_inputs_incomplete: bool,
+    /// The version of the program that saved the input file, as `major.minor.revision`.
+    source_version: Option<String>,
     threads: Option<(usize, usize)>,
     part_positions: Option<(crate::PartPositions, crate::PartPositionCounts)>,
     placement_assumptions: Vec<(String, crate::PlacementAssumption)>,
@@ -280,6 +304,7 @@ pub struct Report {
     /// Linked components the source file places but doesn't contain: how many, and why the
     /// design can't be verified complete.
     missing_links: Option<(u64, String)>,
+    up_axis: Option<crate::UpAxisReport>,
 }
 
 /// How much of an assembly was placed: every placement its file and its placed sub-assemblies'
@@ -436,6 +461,10 @@ pub enum OutputMatch {
 /// What became of one source feature.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FeatureOutcome {
+    /// The feature id in the source model, when available.
+    pub source_id: Option<String>,
+    /// Source face ids that could not be found during face-profile proof.
+    pub selected_face_ids: Vec<String>,
     /// Link to the features retained in the saved design.
     pub output: FeatureOutput,
     /// Its name in the source, when it has one.
@@ -668,6 +697,45 @@ impl Report {
         self.verification_tolerances = Some(tolerances);
     }
 
+    /// The version of the program that saved the input file, as `major.minor.revision`, when
+    /// the file states it as numbers (an Inventor file does). Never read from a name or message.
+    pub fn source_version(&self) -> Option<&str> {
+        self.source_version.as_deref()
+    }
+
+    /// Records the saving program's version once; the first one recorded is kept.
+    pub fn record_source_version(&mut self, version: String) {
+        self.source_version.get_or_insert(version);
+    }
+
+    /// What the source states about its up axis and what the writer did about it.
+    pub fn up_axis(&self) -> Option<&crate::UpAxisReport> {
+        self.up_axis.as_ref()
+    }
+
+    /// Records what the source states about its up axis, with a note when the designs of an
+    /// assembly disagree. The first one recorded is kept.
+    pub fn record_up_axis(&mut self, found: crate::UpAxisFinding, disagreement: Option<String>) {
+        if self.up_axis.is_none() {
+            self.up_axis = Some(crate::UpAxisReport {
+                found,
+                applied: None,
+                disagreement,
+            });
+        }
+    }
+
+    /// Records the orientation a writer applied. A source no reader recorded anything for is
+    /// recorded as unknown.
+    pub fn record_orientation(&mut self, mode: crate::Orientation, stands_up: bool) {
+        let entry = self.up_axis.get_or_insert_with(|| crate::UpAxisReport {
+            found: crate::UpAxisFinding::default(),
+            applied: None,
+            disagreement: None,
+        });
+        entry.applied = Some((mode, stands_up));
+    }
+
     /// Requested and bounded maximum Dutchman part workers, excluding child-process threads.
     pub fn threads(&self) -> Option<(usize, usize)> {
         self.threads
@@ -805,6 +873,13 @@ impl Report {
             None => self.part_positions = Some((mode, counts)),
         }
     }
+    /// Forgets how a part was placed and the notes about it, for a part read on its own whose
+    /// place something else states: a parts package says where each of its parts goes.
+    pub(crate) fn forget_part_positions(&mut self) {
+        self.part_positions = None;
+        self.placement_assumptions.clear();
+        self.losses.retain(|loss| loss.subject != "part positions");
+    }
     /// Records a part placed by an assumption, by the names the design gives it.
     pub(crate) fn assume_placement(&mut self, part: String, why: crate::PlacementAssumption) {
         self.placement_assumptions.push((part, why));
@@ -887,8 +962,36 @@ impl Report {
 
     /// Records every loss of `other`, after this report's own.
     pub fn append(&mut self, other: Report) {
+        if let Some(up) = other.up_axis.clone() {
+            self.record_up_axis(up.found, up.disagreement);
+        }
         for checks in other.verification_checks {
             self.record_verification_checks(checks);
+        }
+        if other.board_model_details.is_some() {
+            self.board_model_details = other.board_model_details.clone();
+        }
+        if other.board_summary.is_some() {
+            self.board_summary = other.board_summary.clone();
+        }
+        if other.board_mask.is_some() {
+            self.board_mask = other.board_mask.clone();
+        }
+        if other.board_variant.is_some() {
+            self.board_variant = other.board_variant.clone();
+        }
+        if !other.board_variants.is_empty() {
+            self.board_variants = other.board_variants.clone();
+        }
+        if !other.board_source_inputs.is_empty() {
+            self.board_source_inputs = other.board_source_inputs.clone();
+            self.board_source_inputs_incomplete = other.board_source_inputs_incomplete;
+        }
+        if other.board_bodies.is_some() {
+            self.board_bodies = other.board_bodies.clone();
+        }
+        if let Some(version) = other.source_version {
+            self.record_source_version(version);
         }
         self.merge_threads(other.threads);
         if let Some((mode, counts)) = other.part_positions {
@@ -908,8 +1011,36 @@ impl Report {
 
     /// Records every loss of `other` under `prefix` (`part.ipt: …`), after this report's own.
     pub fn append_prefixed(&mut self, other: Report, prefix: &str) {
+        if let Some(up) = other.up_axis.clone() {
+            self.record_up_axis(up.found, up.disagreement);
+        }
         for checks in other.verification_checks {
             self.record_verification_checks(checks);
+        }
+        if other.board_model_details.is_some() {
+            self.board_model_details = other.board_model_details.clone();
+        }
+        if other.board_summary.is_some() {
+            self.board_summary = other.board_summary.clone();
+        }
+        if other.board_mask.is_some() {
+            self.board_mask = other.board_mask.clone();
+        }
+        if other.board_variant.is_some() {
+            self.board_variant = other.board_variant.clone();
+        }
+        if !other.board_variants.is_empty() {
+            self.board_variants = other.board_variants.clone();
+        }
+        if !other.board_source_inputs.is_empty() {
+            self.board_source_inputs = other.board_source_inputs.clone();
+            self.board_source_inputs_incomplete = other.board_source_inputs_incomplete;
+        }
+        if other.board_bodies.is_some() {
+            self.board_bodies = other.board_bodies.clone();
+        }
+        if let Some(version) = other.source_version {
+            self.record_source_version(version);
         }
         self.merge_threads(other.threads);
         if let Some((mode, counts)) = other.part_positions {
@@ -961,7 +1092,11 @@ impl Report {
             .as_ref()
             .and_then(Completeness::unplaced_message)
         {
-            outcome.check = Check::Partial(message);
+            // The missing designs are the larger cause: say so first.
+            outcome.check = Check::Partial(match &self.missing_links {
+                Some((_, why)) => format!("{why} {message}"),
+                None => message,
+            });
         }
         self.outcome = Some(outcome);
     }
@@ -969,21 +1104,56 @@ impl Report {
     /// The source places linked components whose designs aren't in the file. The written
     /// design leaves them out, says so, and is not marked verified.
     pub fn record_missing_links(&mut self, names: &[String]) {
+        self.record_missing(names, false);
+    }
+
+    /// A Fusion `.f3d` places components inserted from other Fusion designs that the file
+    /// doesn't contain (cadmpeg states their prototype as unresolved). One Dropped loss names
+    /// each missing design and one summary says what to do; the design is left out and never
+    /// marked verified.
+    pub fn record_missing_inserted_designs(&mut self, names: &[String]) {
+        self.record_missing(names, true);
+    }
+
+    fn record_missing(&mut self, names: &[String], inserted: bool) {
         let count = names.len() as u64;
         if count == 0 {
             return;
         }
-        let named = if names.iter().all(|name| name.is_empty()) {
-            String::new()
+        let plural = count != 1;
+        let why = if inserted {
+            for name in names {
+                let what = if name.is_empty() { "(unnamed)" } else { name };
+                self.push(
+                    Severity::Dropped,
+                    format!("inserted design {what}"),
+                    format!(
+                        "the component {what} is inserted from another Fusion design that this \
+                         .f3d doesn't contain, so it is left out"
+                    ),
+                );
+            }
+            format!(
+                "{count} inserted component{} {} from other Fusion designs that this .f3d \
+                 doesn't contain; convert the whole export folder (or its zip) so the \
+                 inserted designs come along, or export the assembly as a Fusion Archive \
+                 (.f3z) from Fusion's File > Export.",
+                if plural { "s" } else { "" },
+                if plural { "come" } else { "comes" },
+            )
         } else {
-            format!(" ({})", names.join(", "))
+            let named = if names.iter().all(|name| name.is_empty()) {
+                String::new()
+            } else {
+                format!(" ({})", names.join(", "))
+            };
+            format!(
+                "{count} linked component{} {} in this file{named}. In Fusion, export the \
+                 assembly as .f3z, or put the linked designs' .f3d files next to it",
+                if plural { "s" } else { "" },
+                if plural { "aren't" } else { "isn't" },
+            )
         };
-        let why = format!(
-            "{count} linked component{} {} in this file{named}. In Fusion, export the assembly \
-             as .f3z, or put the linked designs' .f3d files next to it",
-            if count == 1 { "" } else { "s" },
-            if count == 1 { "isn't" } else { "aren't" },
-        );
         self.push(Severity::Dropped, "linked components", why.clone());
         self.missing_links = Some((count, why));
         if let Some(completeness) = self.completeness.take() {
@@ -992,6 +1162,19 @@ impl Report {
         if let Some(outcome) = self.outcome.take() {
             self.set_outcome(outcome);
         }
+    }
+
+    /// The sentence saying linked or inserted components are missing from the file, when some are.
+    pub fn missing_links_message(&self) -> Option<&str> {
+        self.missing_links.as_ref().map(|(_, why)| why.as_str())
+    }
+
+    /// How many linked or inserted components the file places but doesn't contain, with the
+    /// sentence saying so, when some are missing.
+    pub fn missing_links(&self) -> Option<(u64, &str)> {
+        self.missing_links
+            .as_ref()
+            .map(|(count, why)| (*count, why.as_str()))
     }
 
     /// What the writer made of the design, when it said.
@@ -1064,6 +1247,57 @@ impl Report {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn missing_inserted_designs_are_named_one_each_with_one_summary() {
+        let mut report = Report::default();
+        report.set_completeness(Completeness {
+            placed: 1,
+            placed_empty: 0,
+            unplaced: [("Local".to_owned(), 1)].into(),
+            left_out: Vec::new(),
+        });
+        report.record_missing_inserted_designs(&["Washer".to_owned(), String::new()]);
+        report.set_outcome(Outcome {
+            mode: Mode::History,
+            check: Check::Verified,
+            features: Vec::new(),
+        });
+        let dropped: Vec<_> = report
+            .losses()
+            .iter()
+            .filter(|loss| loss.severity == Severity::Dropped)
+            .map(|loss| loss.subject.as_str())
+            .collect();
+        assert_eq!(
+            dropped,
+            [
+                "inserted design Washer",
+                "inserted design (unnamed)",
+                "linked components"
+            ]
+        );
+        let summary = "2 inserted components come from other Fusion designs that this .f3d \
+                       doesn't contain; convert the whole export folder (or its zip) so the \
+                       inserted designs come along, or export the assembly as a Fusion Archive \
+                       (.f3z) from Fusion's File > Export.";
+        let left_out = &report.completeness().unwrap().left_out;
+        assert_eq!(
+            (left_out[0].reason.as_str(), left_out[0].count),
+            (summary, 2)
+        );
+        let Some(Check::Partial(why)) = report.outcome().map(|o| &o.check) else {
+            panic!("expected partial");
+        };
+        assert!(why.starts_with(summary), "{why}");
+        let mut one = Report::default();
+        one.record_missing_inserted_designs(&["Washer".to_owned()]);
+        assert!(one.losses().last().unwrap().detail.starts_with(
+            "1 inserted component comes from other Fusion designs that this .f3d doesn't contain; \
+             convert the whole export folder (or its zip) so the inserted designs come along, \
+             or export the assembly as a Fusion Archive (.f3z) from Fusion's File > Export."
+        ));
+    }
 
     #[test]
     fn missing_linked_components_are_left_out_and_never_verified() {

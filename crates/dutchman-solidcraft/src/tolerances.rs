@@ -105,14 +105,14 @@ pub fn report() -> Value {
             "mesh_chord_relative": MESH_CHORD_RELATIVE,
             "mesh_chord_floor_mm": MESH_CHORD_FLOOR_MM,
             "face_count": "not compared: SolidCraft merges faces that share a surface",
-            "centre": "the centre of each body's box, not its centre of mass",
+            "center": "the center of each body's box, not its center of mass",
         },
         "source_comparison": {
             "parameter_relative": PARAMETER_RELATIVE,
             "parameter_scale_floor": 1.0,
             "centroid_min_mm": POSITION_MIN_MM,
             "centroid_diagonal_relative": POSITION_DIAGONAL_RELATIVE,
-            "counts": "raw kernel counts are informational; available merged analytic face and edge counts must match; free-form or mesh totals are not compared; analytic surface-kind counts must match when available",
+            "counts": "raw kernel counts are informational; available merged analytic face counts must match; edge counts are informational; free-form or mesh totals are not compared; analytic surface-kind counts must match when available, or meet source minimums when the source has free-form faces",
             "manifold": "not checked: no explicit evaluator result",
         },
         "stored_bodies": {
@@ -173,6 +173,13 @@ mod tests {
         assert_eq!((FACE_ARC_RADIUS, FACE_TURN_RAD), (1e-3, 2e-3));
         assert_eq!(CAP_AREA, (1.0, 0.03));
         assert_eq!(CAP_PLANE_MM, 1e-4);
+    }
+
+    #[test]
+    fn the_report_spells_the_box_center_field_in_american() {
+        let report = report();
+        assert!(report["replay"]["center"].is_string());
+        assert!(report["replay"].get("centre").is_none());
     }
 
     #[test]

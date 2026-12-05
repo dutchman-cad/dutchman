@@ -24,25 +24,28 @@ pub(crate) fn map(
     report: &mut Report,
 ) -> Vec<Value> {
     let mut out = Vec::new();
-    let mut dropped: BTreeMap<String, usize> = BTreeMap::new();
+    let mut dropped: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut total = 0usize;
+    let mut position = 0usize;
     let mut mapper = Mapper { ctx, builder };
     for row in ctx
         .arena("sketch_constraints")
         .iter()
         .filter(|row| row.get("sketch").and_then(Value::as_str) == Some(sketch_id))
     {
+        position += 1;
         if row.get("active").and_then(Value::as_bool) == Some(false) {
             continue;
         }
         total += 1;
         if row.get("virtual_space").and_then(Value::as_bool) == Some(true) {
-            *dropped
+            dropped
                 .entry(
                     "virtual sketch space: SolidCraft has no separate virtual solver space"
                         .to_owned(),
                 )
-                .or_default() += 1;
+                .or_default()
+                .push(constraint_label(position, row, ctx));
             continue;
         }
         let definition = row.get("definition").unwrap_or(&Value::Null);
@@ -50,6 +53,9 @@ pub(crate) fn map(
             Ok(mapped) => {
                 let driven = row.get("driving").and_then(Value::as_bool) == Some(false);
                 for mut constraint in mapped {
+                    if let Some(note) = mapper.parameter_mismatch(&constraint, definition) {
+                        report.push(Severity::Info, label, note);
+                    }
                     if let Some(fields) = constraint.as_object_mut() {
                         fields.insert("id".to_owned(), json!(format!("k{}", out.len() + 1)));
                         if driven {
@@ -70,23 +76,26 @@ pub(crate) fn map(
                         _ => false,
                     }
                 }
+                let name = constraint_label(position, row, ctx);
                 if names_chain(definition, &mapper.builder.shapes) {
-                    report.push(Severity::Info, label, format!("a constraint on an exact spline chain is not carried ({kind}); its geometry is exact"));
+                    report.push(Severity::Info, label, format!("a constraint on an exact spline chain is not carried ({name}: {kind}); its geometry is exact"));
                 } else {
-                    *dropped.entry(kind).or_default() += 1;
+                    dropped.entry(kind).or_default().push(name);
                 }
             }
         }
     }
     if !dropped.is_empty() {
-        let count: usize = dropped.values().sum();
+        let count: usize = dropped.values().map(Vec::len).sum();
         let kinds: Vec<String> = dropped
             .iter()
-            .map(|(kind, n)| {
-                if *n == 1 {
-                    kind.clone()
+            .map(|(kind, names)| {
+                let n = names.len();
+                let listed = listed_labels(names);
+                if n == 1 {
+                    format!("{kind} [{listed}]")
                 } else {
-                    format!("{kind} ×{n}")
+                    format!("{kind} ×{n} [{listed}]")
                 }
             })
             .collect();
@@ -100,6 +109,48 @@ pub(crate) fn map(
         );
     }
     out
+}
+
+/// How many dropped constraints a reason names before it says how many more there are.
+const LISTED: usize = 8;
+
+/// Names a constraint for a person: `#N`, its position among the sketch's constraints, then
+/// the source's name for it in double quotes when the source gives one (the constraint's own
+/// name, or else the name of the parameter a dimension drives, such as `"d3"`). Quoted, so an
+/// anonymous report hides the name and keeps the position.
+fn constraint_label(position: usize, row: &Value, ctx: &Context) -> String {
+    let nonblank = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+    };
+    let definition = row.get("definition");
+    let name = nonblank(row.get("name")).or_else(|| {
+        ["parameter", "distance_parameter"].iter().find_map(|key| {
+            let id = definition?.get(*key)?.as_str()?;
+            nonblank(ctx.row("parameters", id)?.get("name"))
+        })
+    });
+    match name {
+        Some(name) => format!("#{position} \"{}\"", name.replace('"', "'")),
+        None => format!("#{position}"),
+    }
+}
+
+/// The first [`LISTED`] labels, then how many more were dropped for the same reason.
+fn listed_labels(names: &[String]) -> String {
+    let shown = names
+        .iter()
+        .take(LISTED)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    match names.len().saturating_sub(LISTED) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
 }
 
 /// Maps one constraint definition onto the sketch's points and curves.
@@ -501,20 +552,20 @@ impl Mapper<'_, '_> {
             return None;
         }
         let l = self.carrier(p, q)?;
-        let mut length = json!({"type": "length", "l": l, "value": value});
-        if let Some(param) = definition
-            .get("distance_parameter")
-            .and_then(Value::as_str)
-            .and_then(|id| self.ctx.params.get(id))
-        {
-            length
-                .as_object_mut()?
-                .insert("param".to_owned(), json!(param));
-        }
-        Some(vec![
-            length,
-            json!({"type": "line_angle", "l": l, "value": angle}),
-        ])
+        let mut dimension = definition.clone();
+        dimension.as_object_mut()?.insert(
+            "parameter".to_owned(),
+            definition
+                .get("distance_parameter")
+                .cloned()
+                .unwrap_or(Value::Null),
+        );
+        let mut out = self.dimension(
+            json!({"type": "length", "l": l, "value": value}),
+            &dimension,
+        );
+        out.push(json!({"type": "line_angle", "l": l, "value": angle}));
+        Some(out)
     }
 
     fn equal_distance(&mut self, definition: &Value) -> Option<Vec<Value>> {
@@ -947,9 +998,57 @@ impl Mapper<'_, '_> {
             .cloned()
     }
 
+    /// Compare the named parameter with the dimension measured from the solved sketch.
+    fn parameter_mismatch(&self, constraint: &Value, definition: &Value) -> Option<String> {
+        // Angles already check solved directions in radians in angle/angle_to_axis.
+        // Keep that check separate from this millimeter length comparison.
+        if matches!(
+            constraint.get("type").and_then(Value::as_str),
+            Some("angle" | "line_angle")
+        ) {
+            return None;
+        }
+        let id = definition
+            .get("parameter")
+            .or_else(|| {
+                (constraint.get("type").and_then(Value::as_str) == Some("length"))
+                    .then(|| definition.get("distance_parameter"))
+                    .flatten()
+            })?
+            .as_str()?;
+        let parameter = self.ctx.row("parameters", id)?;
+        if parameter.pointer("/value/kind")?.as_str()? != "length" {
+            return None;
+        }
+        let mut expected = number(parameter.pointer("/value/value"))?;
+        // Axis distances use a positive magnitude parameter in `unsigned_dimensions`.
+        if matches!(
+            constraint.get("type").and_then(Value::as_str),
+            Some("distance_x" | "distance_y")
+        ) {
+            expected = expected.abs();
+        }
+        let measured = number(constraint.get("value"))?;
+        // CADIR lengths and solved sketch coordinates are both mm, regardless of
+        // the expression's display unit. Use the sketch point coincidence tolerance.
+        if (expected - measured).abs() <= super::sketch::COINCIDENT {
+            return None;
+        }
+        let name = parameter.get("name").and_then(Value::as_str).unwrap_or(id);
+        Some(format!(
+            "dimension parameter {name} value {expected} disagrees with the solved sketch dimension {measured}; kept the measured literal value"
+        ))
+    }
+
     fn dimension(&self, mut constraint: Value, definition: &Value) -> Vec<Value> {
-        if let (Some(param), Some(fields)) = (self.param(definition), constraint.as_object_mut()) {
-            fields.insert("param".to_owned(), json!(param));
+        // A parameter without an evaluated value can't be compared, so it keeps its binding
+        // as before; only a measured disagreement drops it (with a note).
+        if self.parameter_mismatch(&constraint, definition).is_none() {
+            if let (Some(param), Some(fields)) =
+                (self.param(definition), constraint.as_object_mut())
+            {
+                fields.insert("param".to_owned(), json!(param));
+            }
         }
         vec![constraint]
     }
@@ -1399,6 +1498,10 @@ mod tests {
     }
 
     fn run(constraints: Vec<Value>) -> (Vec<Value>, Report) {
+        run_at_value(constraints, 30.0)
+    }
+
+    fn run_at_value(constraints: Vec<Value>, value: f64) -> (Vec<Value>, Report) {
         let rows: Vec<Value> = constraints
             .into_iter()
             .enumerate()
@@ -1407,7 +1510,7 @@ mod tests {
                        "definition": definition})
             })
             .collect();
-        let model = json!({"sketch_constraints": rows});
+        let model = json!({"sketch_constraints": rows, "parameters": [{"id":"f3d:model:parameter#1", "value":{"kind":"length", "value":value}}]});
         let mut ctx = Context::testing(&model);
         ctx.params
             .insert("f3d:model:parameter#1".to_owned(), "width".to_owned());
@@ -1477,7 +1580,7 @@ mod tests {
 
     #[test]
     fn construction_and_reference_entities_keep_driven_dimensions() {
-        let model = json!({"sketch_constraints": [{"sketch": SKETCH, "driving": false,
+        let model = json!({"parameters":[{"id":"p", "value":{"kind":"length", "value":5.0}}], "sketch_constraints": [{"sketch": SKETCH, "driving": false,
             "definition": {"kind": "distance", "entities": ["m", "axis"], "parameter": "p"}}]});
         let mut ctx = Context::testing(&model);
         ctx.params.insert("p".to_owned(), "Length".to_owned());
@@ -1608,17 +1711,76 @@ mod tests {
     }
 
     #[test]
+    fn expression_only_dimension_keeps_its_binding_without_a_note() {
+        let model = json!({
+            "parameters": [{"id":"p", "name":"span", "expression":"20 mm * 2"}],
+            "sketch_constraints": [{"sketch":SKETCH, "definition":{
+                "kind":"horizontal_distance", "first":locus("start", "b"),
+                "second":locus("end", "b"), "parameter":"p"}}]
+        });
+        let mut ctx = Context::testing(&model);
+        ctx.params.insert("p".to_owned(), "span".to_owned());
+        let mut builder = Builder::default();
+        let mut report = Report::default();
+        for e in entities() {
+            builder.entity(&e, &mut report).unwrap();
+        }
+        let out = map(SKETCH, "sketch", &ctx, &mut builder, &mut report);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["value"], 40.0);
+        assert_eq!(out[0]["param"], "span");
+        assert!(report.losses().is_empty(), "{:?}", report.losses());
+    }
+
+    #[test]
+    fn dimension_binding_requires_agreement_with_solved_geometry() {
+        for (value, binds) in [(47.0, false), (40.0, true), (40.0000005, true)] {
+            let model = json!({
+                "parameters": [{"id":"p", "name":"span_in", "expression":"1.574803149606299 in", "value":{"kind":"length", "value":value}}],
+                "sketch_constraints": [{"sketch":SKETCH, "definition":{
+                    "kind":"horizontal_distance", "first":locus("start", "b"),
+                    "second":locus("end", "b"), "parameter":"p"}}]
+            });
+            let mut ctx = Context::testing(&model);
+            ctx.params.insert("p".to_owned(), "span_in".to_owned());
+            let mut builder = Builder::default();
+            let mut report = Report::default();
+            for e in entities() {
+                builder.entity(&e, &mut report).unwrap();
+            }
+            let out = map(SKETCH, "sketch", &ctx, &mut builder, &mut report);
+            assert_eq!(out[0]["value"], 40.0);
+            assert_eq!(out[0].get("param").is_some(), binds);
+            let notes = format!("{:?}", report.losses());
+            assert_eq!(
+                notes.contains("disagrees with the solved sketch dimension"),
+                !binds
+            );
+            if !binds {
+                assert!(notes.contains("span"));
+                assert!(report
+                    .losses()
+                    .iter()
+                    .all(|loss| loss.severity == Severity::Info));
+            }
+        }
+    }
+
+    #[test]
     fn dimensions_measure_the_geometry_and_link_their_parameter() {
-        let (out, _) = run(vec![
-            json!({"kind": "distance", "entities": ["b"], "parameter": "f3d:model:parameter#1"}),
-            json!({"kind": "horizontal_distance", "first": locus("start", "b"),
+        let (out, _) = run_at_value(
+            vec![
+                json!({"kind": "distance", "entities": ["b"], "parameter": "f3d:model:parameter#1"}),
+                json!({"kind": "horizontal_distance", "first": locus("start", "b"),
                    "second": locus("center", "c"), "parameter": "f3d:model:parameter#9"}),
-            json!({"kind": "distance_loci", "first": locus("center", "c"),
+                json!({"kind": "distance_loci", "first": locus("center", "c"),
                    "second": locus("entity", "b"), "parameter": "f3d:model:parameter#9"}),
-            json!({"kind": "diameter", "entity": "c", "parameter": "f3d:model:parameter#9"}),
-            json!({"kind": "distance_loci", "first": locus("entity", "b"),
+                json!({"kind": "diameter", "entity": "c", "parameter": "f3d:model:parameter#9"}),
+                json!({"kind": "distance_loci", "first": locus("entity", "b"),
                    "second": locus("center", "c"), "parameter": "f3d:model:parameter#9"}),
-        ]);
+            ],
+            40.0,
+        );
         assert_eq!(
             out[0],
             json!({"id": "k1", "type": "length", "l": 0, "value": 40.0, "param": "width"})
@@ -1664,6 +1826,16 @@ mod tests {
     }
 
     #[test]
+    fn bound_angle_in_radians_survives_the_length_guard() {
+        let out = run_with_params(
+            vec![json!({"kind": "angle", "first": "b", "second": "d", "parameter": "a"})],
+            angle_param(30.0_f64.atan2(40.0).to_degrees()),
+        );
+        assert_eq!(out[0]["param"], "theta");
+        assert!((out[0]["value"].as_f64().unwrap() - 30.0_f64.atan2(40.0)).abs() < 1e-12);
+    }
+
+    #[test]
     fn angles_keep_the_parameter_driving_the_same_angle() {
         // The diagonal `d` runs at atan2(30, 40) ≈ 36.87° from the bottom edge `b`.
         let theta = 30.0_f64.atan2(40.0).to_degrees();
@@ -1678,6 +1850,7 @@ mod tests {
         assert_eq!(acute[0]["b"], 5);
         assert!(acute[0].get("flip").is_none());
         assert_eq!(acute[0]["param"], "theta");
+        assert!((acute[0]["value"].as_f64().unwrap() - theta.to_radians()).abs() < 1e-12);
         // The obtuse angle between the same lines is the reversed direction of one of them.
         let obtuse = shown(180.0 - theta);
         assert_eq!(
@@ -1720,9 +1893,81 @@ mod tests {
         assert_eq!(loss.subject, "sketch \"Base\"");
         assert!(loss.detail.starts_with("4 of 5 constraints not carried ("));
         assert!(loss.detail.contains(
-            "native Linear Dimension-1: its native operands have no resolved neutral relation ×2"
+            "native Linear Dimension-1: its native operands have no resolved neutral relation ×2 [#1, #2]"
         ));
+        assert!(loss.detail.contains("[#4]"), "{}", loss.detail);
         assert!(loss.detail.ends_with("; its geometry is exact"));
+    }
+
+    /// Maps raw constraint rows, as a codec writes them, against the test sketch.
+    fn run_rows(rows: Vec<Value>, parameters: Vec<Value>) -> Report {
+        let model = json!({"sketch_constraints": rows, "parameters": parameters});
+        let ctx = Context::testing(&model);
+        let mut builder = Builder::default();
+        let mut report = Report::default();
+        for e in entities() {
+            builder.entity(&e, &mut report).unwrap();
+        }
+        map(SKETCH, "sketch \"Base\"", &ctx, &mut builder, &mut report);
+        report
+    }
+
+    #[test]
+    fn dropped_constraints_are_named_by_position_and_source_name() {
+        // Inventor gives its constraints no names: a dimension is named by its parameter.
+        let row = |i: usize, definition: Value| {
+            json!({"id": format!("inventor:design:sketch-constraint#7-{i}"), "sketch": SKETCH,
+                   "definition": definition})
+        };
+        let report = run_rows(
+            vec![
+                row(0, json!({"kind": "horizontal", "entity": "b"})),
+                row(
+                    1,
+                    json!({"kind": "angle", "first": "b", "second": "c", "parameter": "inventor:design:parameter#3"}),
+                ),
+                row(2, json!({"kind": "horizontal", "entity": "c"})),
+                json!({"id": "x", "sketch": SKETCH, "active": false,
+                       "definition": {"kind": "horizontal", "entity": "c"}}),
+                json!({"id": "y", "sketch": SKETCH, "virtual_space": true, "name": "Hold",
+                       "definition": {"kind": "horizontal", "entity": "b"}}),
+                json!({"id": "z", "sketch": "elsewhere",
+                       "definition": {"kind": "horizontal", "entity": "c"}}),
+            ],
+            vec![json!({"id": "inventor:design:parameter#3", "name": "d3",
+                        "value": {"kind": "angle", "value": 1.0}})],
+        );
+        let losses = report.losses();
+        assert_eq!(losses.len(), 1, "{losses:?}");
+        let detail = &losses[0].detail;
+        assert!(
+            detail.starts_with("3 of 4 constraints not carried ("),
+            "{detail}"
+        );
+        assert!(detail.contains("[#2 \"d3\"]"), "{detail}");
+        assert!(detail.contains("[#3]"), "{detail}");
+        assert!(
+            detail.contains("virtual sketch space: SolidCraft has no separate virtual solver space [#5 \"Hold\"]"),
+            "{detail}"
+        );
+        assert!(!detail.contains("inventor:design"), "{detail}");
+        assert!(detail.ends_with("; its geometry is exact"));
+    }
+
+    #[test]
+    fn a_long_list_of_dropped_constraints_is_capped() {
+        let rows = (0..11)
+            .map(|i| {
+                json!({"id": format!("c{i}"), "sketch": SKETCH,
+                       "definition": {"kind": "horizontal", "entity": "c"}})
+            })
+            .collect();
+        let report = run_rows(rows, Vec::new());
+        let detail = &report.losses()[0].detail;
+        assert!(
+            detail.contains("×11 [#1, #2, #3, #4, #5, #6, #7, #8 and 3 more]"),
+            "{detail}"
+        );
     }
 
     #[test]

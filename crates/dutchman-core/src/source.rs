@@ -146,7 +146,7 @@ mod tests {
             if format == Format::SolidWorksPart {
                 return Ok(model);
             }
-            let mut wire = serde_json::to_value(&model.ir).unwrap();
+            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
             let nested = path == Path::new("nested.sldasm");
             let member = if nested {
                 "cube.sldprt"
@@ -165,7 +165,7 @@ mod tests {
                 "path":[1,0], "binding":{"state":"bound","occurrence":"synthetic:assembly:occurrence#0"},
                 "transform":[[1,0,0,25],[0,1,0,0],[0,0,1,0],[0,0,0,1]]
             }]});
-            model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+            model.ir = crate::test_products::read(&wire);
             Ok(model)
         };
         fn leaf_x(model: &Model) -> f64 {

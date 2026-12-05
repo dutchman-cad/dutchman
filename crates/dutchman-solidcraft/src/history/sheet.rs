@@ -47,6 +47,12 @@ pub(super) fn base_flange(
     if let (true, Some(fields)) = (flip, out.as_object_mut()) {
         fields.insert("flip".to_owned(), Value::Bool(true));
     }
+    // Name the body the sheet makes so a later through-all cut has something to cut.
+    if let Some(fields) = out.as_object_mut() {
+        if let Some(names) = super::extrude::body_names(feature, ctx, "new_body") {
+            fields.insert("body_names".to_owned(), json!(names));
+        }
+    }
     Ok(out)
 }
 
@@ -156,7 +162,7 @@ pub(super) fn contour_flange(
         "suppressed": false,
         "sketch": sketch,
         "curves": chain,
-        "distance": format!("{} mm", length.abs()),
+        "distance": format!("{} mm", super::helpers::clean(length.abs())),
         "rule": rule,
     });
     if let Some(fields) = out.as_object_mut() {
@@ -316,14 +322,30 @@ pub(super) fn edge_flange(
     }))
 }
 
-/// One proven input edge of the rebuilt base sheet.
+/// One proven input edge of the rebuilt body: a base-sheet perimeter edge or the
+/// tip of an earlier edge flange.
 struct Pick {
     /// The input edge's midpoint.
     point: V3,
-    /// Its index among the rebuilt edges: sketch perimeter, then far perimeter, then thickness.
-    index: usize,
     /// The rebuilt edge's end points.
     ends: (V3, V3),
+    /// The direction the flange rises from the picked edge.
+    rise: V3,
+    /// The reference face the flange height is measured from.
+    outer: V3,
+    /// The in-plane outward direction across the picked edge.
+    outward: V3,
+    /// Which side the picked edge is on: 0 the sketch face, 1 the far face, 2 a flange tip.
+    face: i32,
+}
+
+/// The tip of an earlier edge flange: the far edge a next flange may attach to.
+struct Tip {
+    /// The tip edge's end points.
+    a: V3,
+    b: V3,
+    /// The direction a flange attached here rises: the earlier flange's outward.
+    rise: V3,
 }
 
 /// The input topology row and the selected edge ids of a historical selection.
@@ -378,38 +400,92 @@ fn prove_picks(state: &Value, selected: &[Value], base: &Base) -> Result<Vec<Pic
         let start = v3(row.get("start")).ok_or("its input edge start vertex is missing")?;
         let end = v3(row.get("end")).ok_or("its input edge end vertex is missing")?;
         let tangent = v3(row.get("tangent")).ok_or("its input edge tangent is missing")?;
-        let matches: Vec<_> = base
+        let base_matches: Vec<_> = base
             .edges
             .iter()
             .enumerate()
             .filter(|(_, (a, b))| on_segment(point, *a, *b))
             .collect();
-        let (index, (a, b)) = match matches.as_slice() {
-            [only] => *only,
-            _ => {
-                return Err(
-                    "its input edge midpoint does not identify exactly one rebuilt edge".to_owned(),
-                )
-            }
-        };
-        // The final edges join the two faces through the thickness and cannot grow a flange.
-        if index >= 2 * base.perimeter || taken.contains(&(index % base.perimeter)) {
+        let tip_matches: Vec<_> = base
+            .tips
+            .iter()
+            .enumerate()
+            .filter(|(_, tip)| on_segment(point, tip.a, tip.b))
+            .collect();
+        let (index, (a, b), face, rise, outer, outward) =
+            match (base_matches.as_slice(), tip_matches.as_slice()) {
+                ([(index, (a, b))], []) => {
+                    let index = *index;
+                    let face = i32::from(index >= base.perimeter);
+                    let rise = if face == 1 {
+                        base.growth
+                    } else {
+                        scale(base.growth, -1.0)
+                    };
+                    let outer = if face == 1 {
+                        base.origin
+                    } else {
+                        let [x, y, z] = base.origin;
+                        let [gx, gy, gz] = base.growth;
+                        [
+                            x + base.thickness * gx,
+                            y + base.thickness * gy,
+                            z + base.thickness * gz,
+                        ]
+                    };
+                    let outward = base
+                        .outward
+                        .get(index % base.perimeter.max(1))
+                        .copied()
+                        .ok_or_else(|| "its input edge has no outward direction".to_owned())?;
+                    (index, (*a, *b), face, rise, outer, outward)
+                }
+                ([], [(ti, tip)]) => {
+                    let index = base.edges.len() + *ti;
+                    let outer = [
+                        point[0] - base.thickness * tip.rise[0],
+                        point[1] - base.thickness * tip.rise[1],
+                        point[2] - base.thickness * tip.rise[2],
+                    ];
+                    (index, (tip.a, tip.b), 2, tip.rise, outer, tip.rise)
+                }
+                _ => {
+                    return Err(
+                        "its input edge midpoint does not identify exactly one rebuilt edge"
+                            .to_owned(),
+                    )
+                }
+            };
+        // The base's thickness edges join its two faces and cannot grow a flange.
+        if ((2 * base.perimeter)..(3 * base.perimeter)).contains(&index) || taken.contains(&index) {
             return Err("its input edges repeat a pick or select a thickness edge".to_owned());
         }
-        let direction = difference(*b, *a);
+        let direction = difference(b, a);
         let length = dot(direction, direction).sqrt();
-        if !((near(start, *a) && near(end, *b)) || (near(start, *b) && near(end, *a)))
-            || (dot(tangent, direction).abs() / length - 1.0).abs() > 1e-9
-        {
+        // Where earlier features trimmed the sheet (cuts, corner rounds) the input
+        // edge is the surviving sub-segment of the rebuilt edge, so its endpoints
+        // only need to lie on the rebuilt edge. A tip edge carries the rebuilt
+        // edge's sub-vertex wobble, so its endpoints may sit a hair past the
+        // tip's exact vertices. On an unmodified base they must coincide with it.
+        // Either way the flange spans the input edge's own endpoints.
+        let endpoints_ok = if base.modified || face == 2 {
+            near_edge(start, a, b) && near_edge(end, a, b)
+        } else {
+            (near(start, a) && near(end, b)) || (near(start, b) && near(end, a))
+        };
+        if !endpoints_ok || (dot(tangent, direction).abs() / length - 1.0).abs() > 1e-9 {
             return Err(
                 "its input edge vertices or tangent differ from the rebuilt edge".to_owned(),
             );
         }
-        taken.push(index % base.perimeter);
+        taken.push(index);
         picks.push(Pick {
             point,
-            index,
-            ends: (*a, *b),
+            ends: (start, end),
+            rise,
+            outer,
+            outward,
+            face,
         });
     }
     Ok(picks)
@@ -427,6 +503,11 @@ struct Base {
     perimeter: usize,
     /// Outward unit direction across each sketch perimeter edge.
     outward: Vec<V3>,
+    /// Whether earlier mapped features changed the base sheet, so a flange's
+    /// input edges may be sub-segments of the rebuilt perimeter edges.
+    modified: bool,
+    /// The tips of earlier edge flanges, where a further flange may attach.
+    tips: Vec<Tip>,
 }
 
 /// Enumerates the pre-feature body edges from the mapped base sketch.
@@ -439,7 +520,8 @@ fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base
         .next()
         .filter(|f| f.get("type").and_then(Value::as_str) == Some("sheet_base"))
         .ok_or("an edge flange on a body that is not a base sheet is not supported yet")?;
-    if solids.next().is_some() {
+    let modified = solids.next().is_some();
+    if !attached && modified {
         return Err(
             "an edge flange on a base sheet that earlier features changed is not supported yet"
                 .to_owned(),
@@ -514,14 +596,94 @@ fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base
         edges.push((p, shift(p)));
     }
     let [nx, ny, nz] = sketch.normal;
+    let growth = [sign * nx, sign * ny, sign * nz];
+    let tips = tip_edges(preceding, &edges, &outward, perimeter, growth, thickness);
     Ok(Base {
         edges,
         thickness,
-        growth: [sign * nx, sign * ny, sign * nz],
+        growth,
         origin: sketch.origin,
         perimeter,
         outward,
+        modified,
+        tips,
     })
+}
+
+/// The far edges of the edge flanges earlier mapped features built: a next flange
+/// may attach to one of these tips when the source history stacks flanges.
+fn tip_edges(
+    preceding: &[Value],
+    edges: &[(V3, V3)],
+    outward: &[V3],
+    perimeter: usize,
+    growth: V3,
+    thickness: f64,
+) -> Vec<Tip> {
+    let mut tips = Vec::new();
+    for flange in preceding
+        .iter()
+        .filter(|f| f.get("type").and_then(Value::as_str) == Some("sheet_flange"))
+    {
+        let Some(height) = millimetres(flange.get("height")) else {
+            continue;
+        };
+        let Some(picks) = flange.get("edges").and_then(Value::as_array) else {
+            continue;
+        };
+        for pick in picks {
+            let Some(point) = point3(pick) else {
+                continue;
+            };
+            let matches: Vec<_> = edges
+                .iter()
+                .enumerate()
+                .filter(|(i, (a, b))| on_segment(point, *a, *b) && *i < 2 * perimeter)
+                .collect();
+            let Some(&(edge, (a, b))) = matches.first() else {
+                continue;
+            };
+            let Some(&rise) = outward.get(edge % perimeter.max(1)) else {
+                continue;
+            };
+            let parent_rise = if edge >= perimeter {
+                growth
+            } else {
+                scale(growth, -1.0)
+            };
+            let off = scale(parent_rise, height - thickness);
+            let (a, b) = (*a, *b);
+            tips.push(Tip {
+                a: [a[0] + off[0], a[1] + off[1], a[2] + off[2]],
+                b: [b[0] + off[0], b[1] + off[1], b[2] + off[2]],
+                rise,
+            });
+        }
+    }
+    tips
+}
+
+/// A stored `[x, y, z]` point.
+fn point3(value: &Value) -> Option<V3> {
+    let a = value.as_array()?;
+    Some([
+        a.first()?.as_f64()?,
+        a.get(1)?.as_f64()?,
+        a.get(2)?.as_f64()?,
+    ])
+}
+
+/// A length emitted as a bare number or an `"{x} mm"` string.
+fn millimetres(value: Option<&Value>) -> Option<f64> {
+    let value = value?;
+    if let Some(n) = value.as_f64() {
+        return Some(n);
+    }
+    let text = value.as_str()?;
+    text.strip_suffix(" mm")?
+        .parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite())
 }
 
 /// Preserve the existing rectangular edge-flange proof and edge ordering.
@@ -694,6 +856,12 @@ fn on_segment(p: V3, a: V3, b: V3) -> bool {
     (0.0..=1.0).contains(&t) && near(p, [x + t * dx, y + t * dy, z + t * dz])
 }
 
+/// On the segment, or within vertex noise of either endpoint: rebuilt edges carry
+/// sub-vertex wobble that a source edge's exact vertices can sit a hair past.
+fn near_edge(p: V3, a: V3, b: V3) -> bool {
+    on_segment(p, a, b) || near(p, a) || near(p, b)
+}
+
 /// CADIR hems retain developed lengths; SolidCraft accepts an outer-face length.
 pub(super) fn hem_refusal(definition: &Value) -> String {
     let reason = match definition.get("direction").and_then(Value::as_str) {
@@ -755,9 +923,9 @@ pub(super) fn attached_plate(
         return Err("its thickness differs from the base sheet's".to_owned());
     }
     let picks = prove_picks(state, selected, &base)?;
-    let [pick] = picks.as_slice() else {
-        return Err("a plate attached along several edges is not supported yet".to_owned());
-    };
+    let (pick, others) = picks
+        .split_first()
+        .ok_or("a plate needs at least one attached edge")?;
     let (sketch_id, _) = profile(definition.get("profile"), ctx)?;
     let sketch = ctx
         .sketches
@@ -768,33 +936,33 @@ pub(super) fn attached_plate(
     let (a, b) = pick.ends;
     let along = difference(b, a);
     let length = dot(along, along).sqrt();
+    // Inventor builds the plate once on each attached edge: the same rectangle, standing
+    // square on the same side of the body. A perimeter flange reaches the far edges of a
+    // non-square base, so the further edges only need to stand on the same side.
+    for other in others {
+        if other.face != pick.face {
+            return Err(
+                "a plate attached along edges on both faces of the base sheet is not supported yet"
+                    .to_owned(),
+            );
+        }
+    }
     let e = scale(along, 1.0 / length);
-    let growth = base.growth;
     let normal = sketch.normal;
-    if dot(normal, e).abs() > 1e-6 || dot(normal, growth).abs() > 1e-6 {
+    if dot(normal, e).abs() > 1e-6 || dot(normal, pick.rise).abs() > 1e-6 {
         return Err("a plate not square to the base sheet is not supported yet".to_owned());
     }
     // The profile's winding supplies the local outward direction even at a concave edge.
-    let out = *base
-        .outward
-        .get(pick.index % base.perimeter)
-        .ok_or("its picked edge has no outward direction")?;
+    let out = pick.outward;
     let offset = dot(difference(sketch.origin, a), out);
     if offset.abs() > TOL && (offset + thickness).abs() > TOL {
         return Err(
             "a plate not flush with the end face of the sheet is not supported yet".to_owned(),
         );
     }
-    // The flange rises from the picked face: up from the far face, down from the sketch face.
-    let top = pick.index >= base.perimeter;
-    let rise = if top { growth } else { scale(growth, -1.0) };
-    let outer = if top {
-        base.origin
-    } else {
-        let [x, y, z] = base.origin;
-        let [gx, gy, gz] = growth;
-        [x + thickness * gx, y + thickness * gy, z + thickness * gz]
-    };
+    // The flange rises from the picked side: up or down from a base face, outward from a tip.
+    let rise = pick.rise;
+    let outer = pick.outer;
     let mut near = f64::INFINITY;
     let mut far = f64::NEG_INFINITY;
     for corner in corners {
@@ -824,7 +992,8 @@ pub(super) fn attached_plate(
         "id": id,
         "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Flange{id}")),
         "type": "sheet_flange", "suppressed": false,
-        "edges": [pick.point], "height": format!("{far} mm"),
+        "edges": picks.iter().map(|pick| pick.point).collect::<Vec<_>>(),
+        "height": format!("{} mm", super::helpers::clean(far)),
         "angle": "90 deg", "radius": format!("{radius} mm"), "position": "inside",
     }))
 }
@@ -902,35 +1071,53 @@ pub(super) struct SheetRule {
     pub(super) thickness: f64,
     pub(super) radius: Option<f64>,
     pub(super) k_factor: Option<f64>,
+    /// The source sheet's bend-relief width and gap in mm, where the source gives them.
+    pub(super) relief_width: Option<f64>,
+    pub(super) gap: Option<f64>,
+    /// Set only for a corner whose stored relief form is proved to be a tear. An untouched
+    /// Inventor corner stores the style default, which is not a decoded tear, so it stays a notch.
+    pub(super) tear_corner: bool,
     pub(super) name: String,
 }
 
 impl SheetRule {
     /// The SolidCraft rule.
     pub(super) fn value(&self) -> Value {
-        rule(&self.name, self.thickness, self.radius, self.k_factor)
+        rule(
+            &self.name,
+            self.thickness,
+            self.radius,
+            self.k_factor,
+            self.relief_width,
+            self.gap,
+            self.tear_corner,
+        )
     }
 }
 
 /// A SolidCraft sheet rule of `thickness` mm, named after it, with SolidCraft's own defaults
-/// for everything else but the bend radius and K-factor, where given.
+/// for everything else but the bend radius, K-factor, relief width and gap, where given. The
+/// corner relief is a notch unless `tear_corner` says the source corner is proved to be a tear.
 pub(super) fn rule(
     name: &str,
     thickness: f64,
     radius: Option<f64>,
     k_factor: Option<f64>,
+    relief_width: Option<f64>,
+    gap: Option<f64>,
+    tear_corner: bool,
 ) -> Value {
     json!({
         "name": name,
         "thickness": format!("{thickness} mm"),
         "bend_radius": radius.map_or_else(|| "Thickness".to_owned(), |r| format!("{r} mm")),
         "k_factor": k_factor.map_or_else(|| "0.44".to_owned(), |k| k.to_string()),
-        "relief_width": "Thickness",
+        "relief_width": relief_width.map_or_else(|| "Thickness".to_owned(), |w| format!("{w} mm")),
         "relief_depth": "Thickness * 0.5",
         "corner_relief": "Thickness * 4.0",
-        "corner_relief_shape": "notch",
+        "corner_relief_shape": if tear_corner { "tear" } else { "notch" },
         "hem_gap": "0.01 mm",
-        "gap": "Thickness",
+        "gap": gap.map_or_else(|| "Thickness".to_owned(), |g| format!("{g} mm")),
     })
 }
 
@@ -1125,6 +1312,15 @@ mod tests {
         assert_eq!(base["name"], "Sheet 2 mm");
         assert_eq!(base["bend_radius"], "Thickness");
         assert_eq!(base["k_factor"], "0.44");
+        assert_eq!(base["corner_relief_shape"], "notch");
+    }
+
+    #[test]
+    fn only_a_proved_tear_corner_writes_tear() {
+        let notch = rule("r", 2.0, None, None, None, None, false);
+        assert_eq!(notch["corner_relief_shape"], "notch");
+        let tear = rule("r", 2.0, None, None, None, None, true);
+        assert_eq!(tear["corner_relief_shape"], "tear");
     }
 
     #[test]

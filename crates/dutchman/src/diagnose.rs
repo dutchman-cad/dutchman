@@ -634,8 +634,7 @@ impl State {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        let mut child = command
-            .spawn()
+        let mut child = worker::spawn_retrying(&mut command)
             .map_err(|err| format!("cannot start the converter: {err}"))?;
         let stderr = child.stderr.take();
         let (send, receive) = mpsc::channel::<Message>();
@@ -897,7 +896,7 @@ impl State {
         });
         let mut report = json!({
             "schema": SCHEMA,
-            "versions": {"dutchman": env!("CARGO_PKG_VERSION"), "cadmpeg": crate::anon::CADMPEG_VERSION},
+            "versions": {"dutchman": crate::BUILD_VERSION, "cadmpeg": crate::anon::CADMPEG_VERSION},
             "input": {"format": Format::from_path(&self.input).map(|f| f.id()), "size_class": size_class},
             "status": status,
             "limits": {"time_limit_s": self.settings.time_limit.as_secs_f64(),
@@ -924,6 +923,7 @@ impl State {
             "placement_checks": self.placement_checks,
             "geometry_checks": self.geometry_checks,
         });
+        crate::identity::add(&mut report);
         let advice = advice(&report);
         if let Some(fields) = report.as_object_mut() {
             fields.insert("advice".into(), Value::Array(advice));
@@ -970,24 +970,13 @@ fn killed_by_system(_status: Option<std::process::ExitStatus>) -> bool {
 }
 
 pub(crate) fn write_file(path: &Path, bytes: &[u8], private: bool) -> Result<(), String> {
-    use std::io::Write;
-    let temporary = path.with_extension("tmp");
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    if private {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    #[cfg(not(unix))]
-    let _ = private;
-    let mut file = options
-        .open(&temporary)
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    file.write_all(bytes)
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    drop(file);
-    std::fs::rename(&temporary, path).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    // A temporary file made fresh beside it, never a fixed `.tmp` name that could be a user's file.
+    let written = if private {
+        dutchman_core::safe_output::write_own_private(path, bytes)
+    } else {
+        dutchman_core::safe_output::write_own(path, bytes)
+    };
+    written.map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 /// What to do next, as fixed codes with the part number they are about.
@@ -1127,6 +1116,7 @@ pub fn text(report: &Value) -> String {
         "Dutchman diagnose report. Safe to share: it has part numbers, outcomes and sizes, and no\n\
          names, paths or geometry. Do not share local-key.json or the design itself.\n\n",
     );
+    out.insert_str(0, &format!("{}\n", crate::identity::header(report)));
     if let Some(note) = report.pointer("/bundle/summary").and_then(Value::as_str) {
         out.push_str(note);
         out.push_str("\n\n");

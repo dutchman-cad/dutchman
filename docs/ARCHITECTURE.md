@@ -53,7 +53,7 @@ reserved placeholder for a future library facade.
 ### Why CADIR is the model
 
 CADIR is already a format-neutral, exact B-rep model with feature history, sketches,
-parameters, appearances and assemblies, in millimetres and radians. A second Dutchman-owned
+parameters, appearances and assemblies, in millimeters and radians. A second Dutchman-owned
 model would duplicate it and double the mapping work. `dutchman_core::Model` carries the
 `CadIr` itself, cadmpeg's source-fidelity record (which its encoders take alongside the
 model) and the design's name; if a target ever needs a different shape, the adapter
@@ -71,12 +71,21 @@ geometry or with validation errors is refused. A panic inside cadmpeg is caught 
 returned as a decode error.
 
 Shared `.prt` and numbered `.prt.N` suffixes use cadmpeg's bounded content detector before
-choosing Creo or NX. Inconclusive contents remain recognised without choosing a reader.
+choosing Creo or NX. Inconclusive contents remain recognized without choosing a reader.
 Dutchman's `Format::reads_geometry` records whether the reader supplies geometry. Formats
 without geometry support or a codec in this build are refused before decode. All cadmpeg
 crates come from the same git revision; `scripts/use-cadmpeg-main.sh` updates those pins together.
 IGES is also refused before opening the input: cadmpeg does not yet sew its faces into
 solids, so Dutchman directs users to SolidCraft's own IGES importer (File > Import).
+
+OpenSCAD scripts are the other exception to the cadmpeg rule. `dutchman-core::openscad`
+runs the clean-room `solidcraft-scad` reader (a pinned git dependency with no Dutchman or
+SolidCraft code in it) under Dutchman's limits, on a thread with a large stack, and resolves
+`include` and `use` only inside the script's folder. The evaluated tree travels in
+`Model::openscad` beside an empty `CadIr`; `dutchman-core` does not learn what a writer makes
+of it. `dutchman-solidcraft::openscad` flattens that tree to solids with their placements and
+writes parameters and features directly: it has no B-rep to compare, so its check is the
+SolidCraft replay. See [OpenSCAD](openscad.md).
 
 The pure memory and time cost model lives in `dutchman-core::estimate`. Desktop and CLI
 planners keep their existing archive sizing and choice policy; the SolidCraft plugin
@@ -173,7 +182,7 @@ conversion, history mapping, and component extraction.
   moves; the nightly build takes cadmpeg's `main` instead.
 - `cadmpeg-registry` with `default-features = false`; each crate turns on the codecs it
   needs. `dutchman-core` has a feature per input format (`fusion`, `inventor`, `solidworks`,
-  `catia`, `creo`, `nx`, `rhino`, `step`, `iges`, `sat`, `pvz`), all of them in its default
+  `catia`, `creo`, `nx`, `rhino`, `step`, `iges`, `sat`, `pvz`, `solidedge`, `alibre`), all of them in its default
   `formats` feature, which `dutchman`, `dutchman-gui` and `dutchman-web` turn on; its
   `freecad` feature controls whether FreeCAD inputs are accepted. `dutchman-solidcraft` turns
   on the `step` codec for the STEP its Imports keep. A build that reads only some formats (the
@@ -209,9 +218,9 @@ source. SolidCraft upgrades older formats on open and refuses newer ones, so a p
 format provides the 0.18.2 compatibility floor. This stays `solidcraft/23` for 0.28
 targets too: its format 45 additions (nested Browser groups, point cloud properties and
 filters, and print faces) are not used by Dutchman. Feature mapping also respects the writer's
-target SolidCraft release: the found CLI's version capped at newest known, even with verification off, else
-`NEWEST_SOLIDCRAFT` (currently 0.46), unless an explicit target is supplied.
-`WINDOW_OLDEST` (currently 0.40.0) marks the oldest release in the rolling 14-day window;
+target SolidCraft release: the found CLI's version capped at the default, even with verification off, else
+`DEFAULT_SOLIDCRAFT` (currently 0.52; `NEWEST_SOLIDCRAFT` is 0.55 and stays supported, but its evaluation is slow), unless an explicit target is supplied.
+`WINDOW_OLDEST` (currently 0.43.0) marks the oldest release in the rolling 14-day window;
 older targets down to the floor remain accepted with the existing feature gates. The
 CLI's `--solidcraft-version x.y.z` selects a target on `convert`, `convert-all`, and `watch`.
 Sketch-profile helical sweeps require a target of 0.25 patch 1 or newer; older targets block them
@@ -333,7 +342,7 @@ face_surface`) uses the same point, since a pick of that face ends at the same p
 face, and final-body faces cannot prove the timeline state. A parallel `from_plane` start
 becomes a start offset along the sketch normal. Two-sided extrudes may use a non-blind positive-normal end when
 the negative-normal end is blind.
-Extrudes map as new body, join, cut or intersect (a new body keeps its source name and colour);
+Extrudes map as new body, join, cut or intersect (a new body keeps its source name and color);
 revolves about a line in the sketch plane (a line of the profile's sketch stays that line)
 that are symmetric, equal-angle two-sided or a full turn, including unequal sides that add up
 to one, as solids or, short of a full turn, as surfaces; one-sided partial solid revolves
@@ -347,16 +356,16 @@ the model as it was earlier, rebuilt as a sketch of its boundary and proven on t
 open, smooth (or ruled through two sections without rails), solid or surface (a surface loft
 becomes a new surface body, without point ends), guided by up to two rails of sketch curves or
 one-curve whole sketches (sections can select separate regions of one sketch; resolved point and
-vertex ends become sketch points; closed, centreline and degree-limited lofts, and rails of
+vertex ends become sketch points; closed, centerline and degree-limited lofts, and rails of
 edges or model-space curves, are not mapped); sweeps of one sketch profile along
 sketch curves (whole path, solid or surface, square to it, held as drawn or with a fixed
 binormal, optionally twisted up to four turns and scaled at the end by 0.01–100, or guided by
 one rail without other orientation, twist, or scale options; a whole-sketch path or rail maps
 when it has a single non-construction curve; taper, explicit corner transitions, changing
-sections, tangent-path extension, and post-sweep simplification are not mapped); spheres, tori about the Z axis, and whole cylinders and cones placed by their feature frame (cones on SolidCraft 0.24.1 and newer; boxes whose frame lies along the model axes, placed by their minimum corner as cadmpeg gives it (SolidCraft's box is axis-aligned, so a box turned off the axes stays a blocker)); coils along any axis, travelling up or down it, of round or square section,
+sections, tangent-path extension, and post-sweep simplification are not mapped); spheres, tori about the Z axis, and whole cylinders and cones placed by their feature frame (cones on SolidCraft 0.24.1 and newer; boxes whose frame lies along the model axes, placed by their minimum corner as cadmpeg gives it (SolidCraft's box is axis-aligned, so a box turned off the axes stays a blocker)); coils along any axis, traveling up or down it, of round or square section,
 turning either way (tapered coils, flat spirals and triangular sections are not mapped);
 simple, counterbore and countersink
-holes drilled at the circle centres, arc centres or points of a sketch (including explicit
+holes drilled at the circle centers, arc centers or points of a sketch (including explicit
 entity selections), or at a directed spatial placement, through all or to a depth, flat or
 with a drill point (entry recesses retain the point on targets supporting their tip angle);
 axes placed on proven earlier extrusion caps and holes ending at those caps, including
@@ -368,7 +377,7 @@ series), and the thread's hand, class, and length are reported as Degraded, not 
 exit treatments, taper, and modeled threads are not mapped;
 patterns of earlier features or named bodies, linear in one or
 two directions (a symmetric direction, with instances on both sides of the original, becomes a
-centred SolidCraft direction), circular over a partial span or all the way round, or at fixed spacing along
+centerd SolidCraft direction), circular over a partial span or all the way round, or at fixed spacing along
 planar sketch curves; regular explicit offsets and angles, and pairs of linear composite
 stages; ordered chains of feature-pattern stages containing mirrors (target SolidCraft
 0.25 patch 1 or newer), each repeating the previous instance set (at most 32 stages), with at most
@@ -404,12 +413,12 @@ lie on exactly one rebuilt edge across every body, and that edge must have the s
 either order) and length; a straight one must lie along the input tangent. Arcs SolidCraft
 splits into pieces and other non-circular curves are refused. Closed input circles map for
 targets of SolidCraft 0.44.1 or newer. The selected source edge must reference a
-stored circle with exact centre, axis, radius and full-turn parameter range; historical
+stored circle with exact center, axis, radius and full-turn parameter range; historical
 samples cannot establish circularity. Stored topology must identify one earlier named owning
 body, and only that body supplies replay candidates. Missing carrier or ownership evidence,
 ellipses, and transformed source carriers are refused. Each rebuilt piece must lie on its
 plane and radius, with mesh length between the sample chords and the circular arc. An extra
-`inspect.measure` pass confirms the circular carrier's centre, axis, radius, and analytic
+`inspect.measure` pass confirms the circular carrier's center, axis, radius, and analytic
 length; it cannot certify a circle from its two seam samples alone. Sorted
 angular intervals must cover exactly one turn without gaps or overlaps on exactly one body.
 An overlapping candidate without carrier metadata on the selected body also blocks the proof.
@@ -445,7 +454,7 @@ Native profile picks within a known sketch also map when even-odd nesting identi
 region, with its holes; multiple islands and touching loops remain ambiguous.
 When every active consumer of a sketch selects explicit whole-loop regions, unused lines
 crossing selected whole circles become construction geometry. This keeps layout
-rectangles through hole centres from splitting those holes. Any other selection form keeps
+rectangles through hole centers from splitting those holes. Any other selection form keeps
 the lines solid; a boundary needed by another region consumer stays solid too.
 
 A written history is checked in SolidCraft itself, since Dutchman has no kernel. The writer
@@ -456,8 +465,17 @@ may differ in volume by both their areas times that chord, and never less than 1
 volume is allowed; areas must agree within 1e-3. A mismatch retains the editable
 timeline, then a Remove of its bodies and the original final shape as one Import
 (`partial_history`, verification `partial`). A replay error that identifies a feature shortens the prefix before that
-feature; a final volume or area difference alone cannot identify a bad step, so the
-mapped timeline stays available for correction. Retained features are replayed
+feature. When a retained prefix fails its body comparison and source checkpoints exist,
+replay checkpoints in order with the stored-body comparison's tolerances. A checkpoint
+passes only on a positive match: every replayed body has a measured center and box, and each
+stored center has its own replayed body within tolerance (extra replayed bodies are allowed,
+as the source's list can leave bodies out). Keep the verified prefix and stop before the first
+differing feature, with “body differs from the source after this feature”. Missing
+checkpoints, an unverified replay or a replayed body without a center or box stop
+conservatively, with `history/checkpoint-unverified`.
+The shortened prefix still passes the final-shape guard: matching stored centers alone
+cannot prove that the correct sketch region was chosen. Without checkpoints, retain
+the existing geometry-difference fallback. Retained features are replayed
 separately from the original, without claiming that the unfinished result matches the
 source. If no editable prefix remains, the design falls back to the import with
 reference sketches. When no CLI is found (`--solidcraft PATH`, else `$SOLIDCRAFT_CLI`,
@@ -556,18 +574,18 @@ and synthetic files from cadmpeg's public test suite (provenance in
   maps and checks out as a single part's would: its features are authored in its component,
   their ids moved into the design's, and parameters whose names another part already uses are
   renamed with the component's name (`Second_d1`) wherever they are used; so are bodies whose
-  names another part already uses (`Body (Second)`), so each keeps its own colours. Fusion
+  names another part already uses (`Body (Second)`), so each keeps its own colors. Fusion
   joints become SolidCraft rigid, revolute or slider joints, the parts they join placed where
   the joints put them (see fusion.md); Inventor joints wait on
   cadmpeg reading them.
-- **Appearances**: body and face colours carry across: through STEP for imports; as looks for
-  replayed bodies, with a planar or cylindrical face's own colour placed by a point on the face
-  (other curved faces keep their body's colour). Inside an assembly the point is in the part's own frame,
+- **Appearances**: body and face colors carry across: through STEP for imports; as looks for
+  replayed bodies, with a planar or cylindrical face's own color placed by a point on the face
+  (other curved faces keep their body's color). Inside an assembly the point is in the part's own frame,
   which SolidCraft applies to every occurrence of the part. Materials come next, once cadmpeg
   gives physical materials (CADIR 0.6 carries appearances only).
 - More formats as cadmpeg's codecs mature. The state of each format and the upstream gaps that
   keep its history from replaying are tracked in [fusion.md](fusion.md),
-  [inventor.md](inventor.md) and [sldprt.md](sldprt.md).
+  [inventor.md](inventor.md), [sldprt.md](sldprt.md) and [solidedge.md](solidedge.md).
 - The SolidCraft plugin shim.
 
 ## Decisions
@@ -656,7 +674,7 @@ one Info reason when writing. There is no memory refusal at the map stage.
 Direct low-level writer calls apply presets and switches without a source-specific budget.
 Core assemblies retain transforms from before joint solving so a writer omitting
 joints can restore stored placements without learning the source format. SolidCraft
-controls reference sketches and joints independently; FreeCAD honours history only.
+controls reference sketches and joints independently; FreeCAD honors history only.
 
 The history mapper reads CADIR wire versions 6 through 11. Version 11 includes the
 fragment and reproduction contract; complete documents continue through the same
@@ -703,3 +721,12 @@ verification reference. Writers consume neutral references without reading REST 
 against SolidCraft's `craft:plugin` importer interface (no WASI). Its single ABI adapter
 streams host file capabilities into `dutchman_core::source`, then uses the normal SolidCraft
 writer. See [plugin architecture, contract and sandbox constraints](plugin.md).
+
+## Sync
+
+Sync ships in 0.5.0 with no rollout setting. Every conversion records the source's identity
+before converting and writes a link record beside the design (`--no-link-record` opts out).
+Isolated workers suppress their own records so the parent records the original input. The
+`dutchman sync` command, the app's changed-designs list and the `dutchman-sync` tray helper
+share `dutchman::sync` and the per-user `sync-state.json` (`dutchman::sync_state`). See
+[Keep a converted design up to date](keep-up-to-date.md).

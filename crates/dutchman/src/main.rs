@@ -18,7 +18,7 @@ mod share_scratch;
 #[derive(Parser)]
 #[command(
     name = "dutchman",
-    version,
+    version = dutchman::BUILD_VERSION,
     about,
     allow_external_subcommands = true,
     after_help = "Examples:\n  dutchman part.f3d\n  dutchman part.f3d out.sc\n  dutchman convert part.f3d out.sc"
@@ -41,7 +41,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum OnshapeCommand {
     /// Connect your Onshape account: asks for your API keys, tests them and saves them.
-    Login,
+    Login {
+        /// Company Onshape host or HTTPS address (Enterprise only).
+        #[arg(long)]
+        host: Option<String>,
+    },
     /// Forget the saved Onshape API keys.
     Logout,
     /// Show whether Onshape is connected, and as whom. Never shows keys.
@@ -52,6 +56,8 @@ enum OnshapeCommand {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Open a design received from SolidCraft in the desktop app.
+    FromSolidcraft { file: PathBuf },
     /// Write Markdown and CSV summaries from saved per-file reports in an output folder.
     BatchReport { folder: PathBuf },
     /// Scan and plan within budgets without writing a design.
@@ -215,6 +221,8 @@ enum Command {
     },
     /// Convert files dropped into an inbox, polling until shutdown.
     Watch(dutchman::watch::Command),
+    /// Convert designs again when their source files change, using the link records beside them.
+    Sync(dutchman::sync::Command),
     #[command(external_subcommand)]
     External(Vec<OsString>),
     /// Drive SolidCraft from plain-language requests with Pilot.
@@ -227,13 +235,13 @@ enum Command {
         input: PathBuf,
         /// The output file to write, matching --to; DXF also accepts an existing directory.
         /// Omit to write beside the input (URLs use the current folder); folders and ZIPs get a new (SolidCraft) folder.
-        /// An explicit output is replaced, unless --no-clobber; an existing default needs --force.
+        /// An existing file is never replaced unless --replace: the design gets the next free name, `name (2).sc`.
         #[arg(conflicts_with = "output_flag")]
         output: Option<PathBuf>,
         /// Output path (an alternative to the positional output).
         #[arg(short = 'o', long = "output", value_name = "FILE")]
         output_flag: Option<PathBuf>,
-        /// Replace an existing default output beside the input.
+        /// The same as --replace (the old name for it when the output is the default).
         #[arg(long, conflicts_with = "no_clobber")]
         force: bool,
         #[command(flatten)]
@@ -282,7 +290,7 @@ enum Command {
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
         /// Output folder, keeping each project's layout (default: a new (SolidCraft) folder
-        /// beside the first input). Existing designs are replaced unless --no-clobber.
+        /// beside the first input). Existing designs are never replaced unless --replace; a new design gets the next free name.
         #[arg(long, value_name = "DIR")]
         out_dir: Option<PathBuf>,
         /// How many files to convert at once (default: the machine's cores, at most 8).
@@ -415,6 +423,7 @@ fn quiet_when_stdout_closes() {
         if is_closed_stdout(message) {
             share_scratch::exit(READER_CLOSED);
         }
+        eprintln!("{}", dutchman::identity::header(&serde_json::Value::Null));
         report(info);
     }));
 }
@@ -512,6 +521,31 @@ fn run_cli() -> ExitCode {
         return contents_command(&cli.command, quiet, verbose);
     }
     match cli.command {
+        Command::FromSolidcraft { file } => {
+            let program = dutchman_launcher::find_tool("gui").or_else(|| {
+                let executable = std::env::current_exe().ok()?;
+                if !cfg!(target_os = "macos") {
+                    return None;
+                }
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                dutchman::macos_desktop(&executable, home.as_deref())
+            });
+            let Some(program) = program else {
+                eprintln!("Install the Dutchman desktop app, then try again.");
+                return ExitCode::FAILURE;
+            };
+            match std::process::Command::new(program)
+                .arg("from-solidcraft")
+                .arg(file)
+                .spawn()
+            {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(why) => {
+                    eprintln!("Cannot open Dutchman: {why}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::BatchReport { folder } => match dutchman::batch_report::write_folder(&folder) {
             Ok(count) => {
                 println!("Batch report: {count} files. Written dutchman-batch-report.md and dutchman-batch-report.csv.");
@@ -575,8 +609,8 @@ fn run_cli() -> ExitCode {
         }
 
         Command::Onshape {
-            command: OnshapeCommand::Login,
-        } => onshape_login(),
+            command: OnshapeCommand::Login { host },
+        } => onshape_login(host.as_deref()),
         Command::Onshape {
             command: OnshapeCommand::Logout,
         } => onshape_logout(),
@@ -604,7 +638,21 @@ fn run_cli() -> ExitCode {
                         .pointer("/error/message")
                         .and_then(Value::as_str)
                         .unwrap_or("Onshape fetch could not finish; check the document and retry.");
-                    if calls == 0 {
+                    if report.pointer("/error/code").and_then(Value::as_str)
+                        == Some("onshape/budget")
+                    {
+                        let estimate = report
+                            .get("estimated_calls")
+                            .and_then(Value::as_u64)
+                            .and_then(|calls| u32::try_from(calls).ok());
+                        eprintln!(
+                            "{}",
+                            dutchman::onshape::budget_stop_text(
+                                u32::try_from(calls).unwrap_or(u32::MAX),
+                                estimate
+                            )
+                        );
+                    } else if calls == 0 {
                         eprintln!("{message}");
                     } else {
                         eprintln!("{message} ({calls} API calls)");
@@ -866,6 +914,14 @@ fn run_cli() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Command::Sync(command) => match dutchman::sync::run(&command) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(err) => {
+                eprintln!("dutchman: {err}");
+                ExitCode::FAILURE
+            }
+        },
         Command::External(args) => {
             let mut args = args.into_iter();
             let name = args.next().unwrap_or_default();
@@ -949,6 +1005,7 @@ fn run_cli() -> ExitCode {
             } else {
                 input.clone()
             };
+            options.replace |= force;
             options.part = part.map(|number| dutchman_core::PartSelection {
                 number,
                 children: with_children,
@@ -972,7 +1029,10 @@ fn run_cli() -> ExitCode {
                 Ok(anon) => anon,
                 Err(code) => return code,
             };
-            if input.is_dir() || batch::extension_of(&input) == "zip" {
+            if input.is_dir()
+                || (batch::extension_of(&input) == "zip"
+                    && !dutchman_core::module::zip_is_board(&input))
+            {
                 let out_dir = explicit.unwrap_or_else(|| batch::default_output(&default_input));
                 let settings = match batch::Settings::isolated() {
                     Ok(settings) => settings,
@@ -1005,7 +1065,9 @@ fn run_cli() -> ExitCode {
                     print!("{}", batch::text(&report, verbose));
                 }
                 let log = log.unwrap_or_else(|| out_dir.join(batch::LOG_NAME));
-                if let Err(err) = std::fs::write(&log, batch::full_log(&report)) {
+                if let Err(err) =
+                    dutchman::write_file(&log, batch::full_log(&report).as_bytes(), options.replace)
+                {
                     eprintln!("dutchman: cannot write {}: {err}", log.display());
                 }
                 if let Some(request) = anon.take() {
@@ -1036,13 +1098,15 @@ fn run_cli() -> ExitCode {
                     &input,
                     &output,
                     page.as_deref(),
-                    !options.no_clobber && (!derived || force),
+                    options.replace,
                     &options,
                 );
                 if let Some(log) = log {
-                    if let Err(err) =
-                        std::fs::write(&log, json::full_log(&report, &batch::line(&report)))
-                    {
+                    if let Err(err) = dutchman::write_file(
+                        &log,
+                        json::full_log(&report, &batch::line(&report)).as_bytes(),
+                        options.replace,
+                    ) {
                         eprintln!("dutchman: cannot write {}: {err}", log.display());
                     }
                 }
@@ -1084,21 +1148,23 @@ fn run_cli() -> ExitCode {
                         options.output_extension()
                     })
             });
-            if derived {
-                if input == output
+            let requested = output.clone();
+            if derived
+                && (input == output
                     || std::fs::canonicalize(&input)
                         .ok()
                         .zip(std::fs::canonicalize(&output).ok())
-                        .is_some_and(|(input, output)| input == output)
-                {
-                    eprintln!("dutchman: default output {} is the input file; choose another output with -o PATH", output.display());
-                    return ExitCode::from(2);
-                }
-                if output.try_exists().unwrap_or(true) && !force {
-                    eprintln!("dutchman: {} already exists; choose another output with -o PATH, or replace it with --force", output.display());
-                    return ExitCode::from(2);
-                }
-                options.no_clobber |= !force;
+                        .is_some_and(|(input, output)| input == output))
+            {
+                eprintln!("dutchman: default output {} is the input file; choose another output with -o PATH", output.display());
+                return ExitCode::from(2);
+            }
+            let (output, replaces) = dutchman::mark::place(&input, &output, options.replace);
+            if !json && output != requested {
+                eprintln!(
+                    "dutchman: {}",
+                    dutchman::mark::numbered_note(&requested, &output)
+                );
             }
             if !json {
                 if let Some(status) =
@@ -1114,6 +1180,7 @@ fn run_cli() -> ExitCode {
                 &input,
                 &output,
                 &options,
+                options.replace || replaces,
                 log.as_deref(),
                 anon.as_ref(),
                 Output {
@@ -1231,14 +1298,11 @@ fn run_cli() -> ExitCode {
                 }
             }
             let log = log.unwrap_or_else(|| out_dir.join(batch::LOG_NAME));
-            let written = log
-                .parent()
-                .filter(|folder| !folder.as_os_str().is_empty())
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&log, batch::full_log(&report)));
+            let written =
+                dutchman::write_file(&log, batch::full_log(&report).as_bytes(), options.replace);
             match written {
-                Ok(()) if !json => eprintln!("dutchman: every loss, in full: {}", log.display()),
-                Ok(()) => {}
+                Ok(log) if !json => eprintln!("dutchman: every loss, in full: {}", log.display()),
+                Ok(_) => {}
                 Err(err) => eprintln!("dutchman: cannot write {}: {err}", log.display()),
             }
             if let Some(request) = anon {
@@ -1262,6 +1326,11 @@ fn run_cli() -> ExitCode {
                 part_positions: dutchman_core::PartPositions::Smart,
                 project,
                 also: search,
+                copper: Default::default(),
+                board_bodies: Default::default(),
+                board_mask: Default::default(),
+                board_variant: None,
+                models_dir: None,
             },
             json,
             verbose,
@@ -1588,10 +1657,11 @@ fn anon_request(
         }
     };
     options.diagnostics_salt = Some(salt.clone());
+    let replace = options.replace;
     Ok(Some(anon::Request {
-        path,
+        path: dutchman::resolve_file(path, replace),
         salt: Some(salt),
-        key: report_key,
+        key: report_key.map(|key| dutchman::resolve_file(key, replace)),
         counts,
     }))
 }
@@ -1678,6 +1748,7 @@ fn convert(
     input: &Path,
     output: &Path,
     options: &ConvertOptions,
+    replace: bool,
     log: Option<&Path>,
     anon: Option<&anon::Request>,
     printing: Output,
@@ -1708,14 +1779,14 @@ fn convert(
         input,
         output,
         options,
-        !options.no_clobber,
+        replace,
         &options.part_search(),
         &|event| progress.report(input, event),
     );
     progress.finish();
     if let Some(log) = log {
         let text = json::full_log(&report, &batch::line(&report));
-        if let Err(err) = std::fs::write(log, text) {
+        if let Err(err) = dutchman::write_file(log, text.as_bytes(), options.replace) {
             eprintln!("dutchman: cannot write {}: {err}", log.display());
         }
     }
@@ -1747,12 +1818,13 @@ fn convert(
         for line in json::completeness_lines(&report) {
             println!("{line}");
         }
-        let losses = report
-            .get("losses")
-            .and_then(Value::as_array)
-            .map_or(&[][..], Vec::as_slice);
+        if let Some(meaning) = json::unverified_history(&report, true) {
+            println!("{meaning}");
+        }
+        // Notes that change nothing the person sees wait for --verbose.
+        let losses = json::listed_losses(&report, verbose);
         if verbose || losses.len() <= json::LISTED {
-            print_losses(losses, verbose);
+            print_losses(&losses, verbose);
         } else {
             for line in json::grouped_lines(&report) {
                 eprintln!("dutchman: {line}");
@@ -1872,6 +1944,11 @@ fn contents_command(command: &Command, quiet: bool, verbose: bool) -> ExitCode {
         part_positions: dutchman_core::PartPositions::Smart,
         project: project.clone(),
         also: search.clone(),
+        copper: Default::default(),
+        board_bodies: Default::default(),
+        board_mask: Default::default(),
+        board_variant: None,
+        models_dir: None,
     };
     contents(input, &search, *json, quiet, verbose)
 }
@@ -1991,7 +2068,7 @@ fn onshape_reason(error: &dutchman::onshape::Error) -> String {
     }
 }
 
-fn onshape_login() -> ExitCode {
+fn onshape_login(host: Option<&str>) -> ExitCode {
     use std::io::{BufRead, Write};
     let mut err = std::io::stderr();
     let _ = writeln!(
@@ -2015,6 +2092,7 @@ fn onshape_login() -> ExitCode {
         &mut dutchman::onshape::NetworkClient::default(),
         access.trim().to_owned(),
         secret.trim().to_owned(),
+        host,
     ) {
         Ok((user, source)) => {
             println!("Connected as {user}. Keys saved in {}.", source.label());
@@ -2051,7 +2129,10 @@ fn onshape_status() -> ExitCode {
     use dutchman::onshape::Connection;
     let store = dutchman::onshape::Store::system();
     match dutchman::onshape::status(&store, &mut dutchman::onshape::NetworkClient::default()) {
-        Ok(Connection::Connected { user, source }) => {
+        Ok(Connection::Connected { user, source, host }) => {
+            if host != dutchman::onshape::DEFAULT_HOST {
+                println!("Onshape host: {host}");
+            }
             println!("Connected as {user} (keys from {}).", source.label());
             ExitCode::SUCCESS
         }
@@ -2059,7 +2140,14 @@ fn onshape_status() -> ExitCode {
             println!("Not connected. Run `dutchman onshape login`.");
             ExitCode::FAILURE
         }
-        Ok(Connection::Unchecked { source, error }) => {
+        Ok(Connection::Unchecked {
+            source,
+            error,
+            host,
+        }) => {
+            if host != dutchman::onshape::DEFAULT_HOST {
+                println!("Onshape host: {host}");
+            }
             println!(
                 "Keys are saved in {}, but Onshape could not confirm them: {}",
                 source.label(),
@@ -2077,6 +2165,17 @@ fn onshape_status() -> ExitCode {
 #[cfg(test)]
 mod output_tests {
     use super::*;
+
+    #[test]
+    fn from_solidcraft_parses_one_design_path() {
+        let cli =
+            Cli::try_parse_from(["dutchman", "from-solidcraft", "design with spaces.sc"]).unwrap();
+        assert!(
+            matches!(cli.command, Command::FromSolidcraft { file } if file == Path::new("design with spaces.sc"))
+        );
+        assert!(Cli::try_parse_from(["dutchman", "from-solidcraft"]).is_err());
+        assert!(Cli::try_parse_from(["dutchman", "from-solidcraft", "a.sc", "b.sc"]).is_err());
+    }
 
     #[test]
     fn json_before_the_command_reads_as_the_commands_own_flag() {
@@ -2175,7 +2274,7 @@ mod output_tests {
             if command != "convert" {
                 args.extend(["--out-dir", "out"]);
             }
-            for version in ["0.18.2", "0.25.1", "0.46.2"] {
+            for version in ["0.18.2", "0.25.1", "0.50.0", "0.53.2", "0.54.1", "0.55.0"] {
                 let mut valid = args.clone();
                 valid.extend(["--solidcraft-version", version, "--no-verify"]);
                 let cli = Cli::try_parse_from(valid).unwrap();
@@ -2255,6 +2354,27 @@ mod output_tests {
             assert_eq!(options.to, dutchman::OutputFormat::Freecad);
             assert_eq!(output.or(output_flag), Some(PathBuf::from("out.FCMacro")));
         }
+    }
+
+    #[test]
+    fn models_dir_option_reaches_part_search() {
+        let cli = Cli::try_parse_from([
+            "dutchman",
+            "convert",
+            "board.kicad_pcb",
+            "--models-dir",
+            "/tmp/demo/KiCad models",
+        ])
+        .unwrap();
+        let Command::Convert { options, .. } = cli.command else {
+            panic!("expected convert");
+        };
+        assert_eq!(
+            options.part_search().models_dir,
+            Some(PathBuf::from("/tmp/demo/KiCad models"))
+        );
+        // Owner decision: a CLI invocation without --board-bodies preserves board models.
+        assert_eq!(options.board_bodies, dutchman_core::BoardBodies::File);
     }
 
     #[test]
