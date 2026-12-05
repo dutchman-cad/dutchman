@@ -962,8 +962,10 @@ pub fn repro_members(
 
 /// Whether to read a Fusion archive's designs in parallel. Off by default and not yet a
 /// documented setting: parallel reading holds every design's result until they are put
-/// together. Those results are capped (see [`archive_retained_budget`]), but the cap and
-/// its gain on large archives are still being measured.
+/// together. Those results are capped (see [`archive_retained_budget`]). On synthetic
+/// archives of 16 to 255 placed designs (`tests/archive_parallel.rs`), decoding the designs
+/// is under a fifth of the read, so two workers save 3 to 14% of the wall time for 2 to 10%
+/// more peak memory: not yet worth turning on.
 fn parallel_archive_enabled() -> bool {
     std::env::var("DUTCHMAN_PARALLEL_ARCHIVE").as_deref() == Ok("1")
 }
@@ -1010,7 +1012,10 @@ fn archive_member_peak(largest_estimate: u64) -> u64 {
 
 /// A design result's retained estimate times this covers its in-memory form until
 /// composition, which builds the combined model while the results are still held.
-const ARCHIVE_RETAINED_FACTOR: u64 = 4;
+/// Measured on synthetic archives of 16 to 255 placed designs (`tests/archive_parallel.rs`),
+/// each added byte of estimate took 3.2 to 3.5 resident bytes once held and 5.5 to 6.8 at
+/// composition's peak; eight leaves a margin over the peak.
+const ARCHIVE_RETAINED_FACTOR: u64 = 8;
 
 /// Memory the held design results may take: what free memory leaves after the usual
 /// margin and each worker's peak. `None` when free memory is unknown, so the serial read,
