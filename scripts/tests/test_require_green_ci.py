@@ -31,6 +31,12 @@ class ReleaseCiTests(unittest.TestCase):
             return json.dumps([{"workflow_runs": runs}]).encode()
         return patch.object(ci.subprocess, "check_output", side_effect=check_output)
 
+    def test_pull_request_run_on_the_same_commit_does_not_count(self):
+        run = self.make_run(id=2, event="pull_request", head_branch="feature")
+        with self.fake_gh(run, [self.make_job()]), patch.object(ci.time, "sleep"):
+            with self.assertRaises(SystemExit):
+                ci.wait("owner/repo", "abc", "v1.0.0", timeout=0)
+
     def test_ci_result_success_passes_while_docker_still_runs(self):
         run = self.make_run(status="in_progress", conclusion=None)
         jobs = [self.make_job(), self.make_job("docker", "in_progress", None, id=2)]

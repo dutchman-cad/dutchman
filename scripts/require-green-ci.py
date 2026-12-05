@@ -31,7 +31,9 @@ def wait(repo, sha, tag, timeout=21600):
             "--paginate", "--slurp",
         ]))
         runs = [run for page in pages for run in page["workflow_runs"]
-                if run["head_sha"] == sha]
+                # Full CI on main, its merge queue, or the tag; never a pull request's own run,
+                # whose path filters skip jobs.
+                if run["head_sha"] == sha and run["event"] in ("push", "merge_group")]
         pending = False
         failures = []
         for run in runs:
