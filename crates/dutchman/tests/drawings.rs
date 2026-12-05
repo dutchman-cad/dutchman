@@ -1,6 +1,7 @@
 //! Drawing files: every one is accepted and gets a report; FreeCAD TechDraw pages become a
 //! SolidCraft drawing. Inputs are synthetic or FreeCAD fixtures made for this project.
-
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

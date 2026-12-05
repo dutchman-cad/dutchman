@@ -1053,6 +1053,12 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
                     dutchman_core::OutputMatch::NotWritten => "not_written",
                 },
             });
+            if let (Some(id), Some(fields)) = (&feature.source_id, row.as_object_mut()) {
+                fields.insert("source_id".to_owned(), json!(id));
+            }
+            if let (false, Some(fields)) = (feature.selected_face_ids.is_empty(), row.as_object_mut()) {
+                fields.insert("selected_face_ids".to_owned(), json!(feature.selected_face_ids));
+            }
             if let (true, Some(fields)) = (feature.profile_unverified, row.as_object_mut()) {
                 fields.insert("profile_unverified".to_owned(), json!(true));
             }
@@ -1818,13 +1824,14 @@ mod tests {
     #[test]
     fn installed_version_notices_are_pure_and_non_blocking() {
         for (found, status, notice) in [
-            (Some("0.55.0"), "newer", Some("SolidCraft 0.55 is newer than this Dutchman knows. Designs are written for 0.52 and open fine in 0.55.")),
+            (Some("0.56.0"), "newer", Some("SolidCraft 0.56 is newer than this Dutchman knows. Designs are written for 0.52 and open fine in 0.56.")),
             (Some("0.17.9"), "too_old", Some("SolidCraft 0.17 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
             (Some("0.18.1"), "current", None),
             (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.53.2"), "current", None),
             (Some("0.53.9"), "current", None),
             (Some("0.54.1"), "current", None),
+            (Some("0.55.0"), "current", None),
             (Some("0.24.0"), "older_loses_history", Some("Designs are written for SolidCraft 0.24, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.25.1"), "older_loses_history", Some("Designs are written for SolidCraft 0.25, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.26.0"), "older_loses_history", Some("Designs are written for SolidCraft 0.26, the version you have. A newer SolidCraft keeps more of their history.")),
@@ -1835,7 +1842,7 @@ mod tests {
         ] {
             let mut report = json!({"solidcraft": solidcraft_values(None, found.map(str::to_owned))});
             assert_eq!(report["solidcraft"]["status"], status);
-            assert_eq!(report["solidcraft"]["known_newest"], "0.54");
+            assert_eq!(report["solidcraft"]["known_newest"], "0.55");
             assert_eq!(solidcraft_notice(&report).as_deref(), notice);
             report["error"] = json!({"message": "conversion failed"});
             assert!(solidcraft_notice(&report).is_none());
@@ -1870,7 +1877,7 @@ mod tests {
         conversion_choices(&mut report, Path::new("missing.ipt"), &options);
         assert_eq!(
             report["solidcraft"],
-            json!({"target": "0.25", "found": null, "known_newest": "0.54", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.55", "status": "none_found", "target_reason": "explicit"})
         );
     }
 
@@ -1896,7 +1903,7 @@ mod tests {
         assert_eq!(writer.resolved_version(), target);
         assert_eq!(
             solidcraft_info(&options).unwrap(),
-            json!({"target": "0.25", "found": null, "known_newest": "0.54", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.55", "status": "none_found", "target_reason": "explicit"})
         );
         assert!(options.reported_solidcraft_version().is_none());
         assert!(!dir.path().join("solidcraft-cli.spawned").exists());
@@ -2031,6 +2038,8 @@ mod tests {
             mode: Mode::PartialHistory,
             check: Check::Partial(format!("history stopped at {raw} (2 of 3 features kept)")),
             features: vec![FeatureOutcome {
+                source_id: None,
+                selected_face_ids: Vec::new(),
                 output: Default::default(),
                 name: Some("Fillet3".to_owned()),
                 kind: "fillet".to_owned(),
@@ -2335,6 +2344,8 @@ mod tests {
 
     fn feature(kind: &str, status: FeatureStatus) -> FeatureOutcome {
         FeatureOutcome {
+            source_id: None,
+            selected_face_ids: Vec::new(),
             output: Default::default(),
             name: Some(format!("{kind}1")),
             kind: kind.to_owned(),
@@ -2347,6 +2358,31 @@ mod tests {
             final_body: false,
             inferred: None,
         }
+    }
+
+    #[test]
+    fn history_source_ids_are_present_only_when_available() {
+        let absent = feature("extrude", FeatureStatus::Blocked);
+        let mut present = absent.clone();
+        present.source_id = Some("feature-a".to_owned());
+        present.selected_face_ids = vec!["face-a".to_owned(), "face-b".to_owned()];
+        let fields = Value::Object(outcome_fields(&Outcome {
+            mode: Mode::PartialHistory,
+            check: Check::Partial("face not found".to_owned()),
+            features: vec![present, absent],
+        }));
+        assert_eq!(
+            fields.pointer("/history/features/0/source_id"),
+            Some(&json!("feature-a"))
+        );
+        assert_eq!(
+            fields.pointer("/history/features/0/selected_face_ids"),
+            Some(&json!(["face-a", "face-b"]))
+        );
+        assert!(fields.pointer("/history/features/1/source_id").is_none());
+        assert!(fields
+            .pointer("/history/features/1/selected_face_ids")
+            .is_none());
     }
 
     #[test]
@@ -2806,6 +2842,8 @@ mod output_link_tests {
                 mode: Mode::History,
                 check: Check::Unverified("not checked".into()),
                 features: vec![dutchman_core::FeatureOutcome {
+                    source_id: None,
+                    selected_face_ids: Vec::new(),
                     output: dutchman_core::FeatureOutput { ids, method },
                     name: Some("Feature".into()),
                     kind: "extrude".into(),

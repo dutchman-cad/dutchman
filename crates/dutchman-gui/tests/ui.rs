@@ -10,7 +10,8 @@
 //! and eleven walkthrough frames in the sibling `walkthrough` directory. The ignored
 //! `consent_e2e::consent_e2e_live` test requires `DUTCHMAN_E2E_ENDPOINT` and sends only a
 //! synthetic fixture summary, marked with signature `e2e-test-desktop-consent-summary`.
-
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
@@ -1380,12 +1381,12 @@ fn screenshots() {
         );
         for (found, case, update, width) in [
             (Some("0.50.9"), "current", false, 1120.0),
-            (Some("0.55.0"), "newer", false, 1120.0),
-            (Some("0.55.0"), "newer-update", true, 1120.0),
+            (Some("0.56.0"), "newer", false, 1120.0),
+            (Some("0.56.0"), "newer-update", true, 1120.0),
             (Some("0.17.9"), "too-old", false, 1120.0),
             (Some("0.24.0"), "older-history", false, 1120.0),
             (None, "none-found", false, 1120.0),
-            (Some("0.55.0"), "narrow", true, 760.0),
+            (Some("0.56.0"), "narrow", true, 760.0),
         ] {
             let mut preview = Harness::builder()
                 .with_size(egui::vec2(width, 680.0))
@@ -1839,7 +1840,7 @@ fn solidcraft_status_panel_waits_for_a_click_and_shares_version_notices() {
         return;
     }
     for (found, expected) in [
-        (Some("0.55.0"), "is newer than this Dutchman knows"),
+        (Some("0.56.0"), "is newer than this Dutchman knows"),
         (Some("0.17.9"), "is too old to open Dutchman's designs"),
         (
             Some("0.24.0"),

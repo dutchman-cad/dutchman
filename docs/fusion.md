@@ -364,10 +364,11 @@ SolidCraft region; unavailable or ambiguous boundaries remain history blockers.
 
 Resolved `to_plane` extrude ends map before any body-building feature when the terminating
 plane is parallel to the sketch. The plane origin becomes a fixed SolidCraft To Object point;
-a construction plane or body face need not exist there. After earlier geometry, `to_plane`
-ends are not supported yet: SolidCraft can reinterpret a point on an existing face as a
-different end, and CADIR supplies no input face geometry to prove which face exists then.
-Final-body faces cannot establish that timeline state. Tilted plane ends and native,
+a construction plane or body face need not exist there. After earlier geometry, a `to_plane`
+end on a face's surface maps as a pick of that face; other plane ends (a construction plane
+or point) map as a blind distance from the extrude's start to the plane, on SolidCraft 0.46
+or newer, on either side of a two-sided extrude whose other side is blind. Older targets keep
+the stored geometry and name the release. Tilted plane ends and native,
 generated, or historical vertex selections are not supported yet. Symmetric To Object ends
 remain unsupported. A two-sided extrude whose end against the sketch normal reaches a face or
 plane, with a blind other side, runs against the normal to that end with the blind side as its
@@ -388,7 +389,7 @@ circular arcs and full circles in one plane, chains them into closed loops (a lo
 is a hole) and writes a sketch of them on that plane, ahead of the extrude, taking every
 profile. The extrude runs along the face's outward normal, which only the body knows: after
 SolidCraft has replayed the history before the extrude, Dutchman finds the face among the
-rebuilt faces (same plane, same area, every boundary edge on it and named for it; SolidCraft reports
+rebuilt faces (same plane, same area, every boundary edge on it, whether named for that face, for an earlier feature or the imported body, or not named at all; SolidCraft reports
 a curved edge from its mesh, so an arc counts as found when the pieces it reports, a single chord
 for a small rounded corner, span the arc's whole turn about its center) and mirrors the
 sketch if it was written on the inner side; fillets and chamfers after a mirrored sketch are then
@@ -987,10 +988,11 @@ reason keeps the original refusal first, says the source states no sketch for th
 the later feature that changes the body.
 
 Fusion thread construction records carry a designation, nominal-size text, profile/type,
-physical pitch, and, in extended records, class and hand controls. The pinned codec projects
-the designation, numeric nominal size, profile as `standard`, and pitch into CADIR; it does
-not expose nominal-size text precision, class, hand, an internal/external control, or the
-exact groove profile on the neutral cosmetic-thread operation.
+physical pitch, and, in extended records, class and hand controls. The cosmetic mapper reads
+the designation, numeric `diameter`, string `standard`, pitch and extent from CADIR. It does
+not consume structured ThreadSpec standard/class, hand or major/minor/pitch diameters;
+modeled operations stop before that mapping. Their presence alone does not prove an exact
+target groove profile.
 Dutchman uses only that neutral operation. The table designation supplies the nominal size;
 secondary numeric values are compared at their serialized decimal precision. Unsupported
 class or hand suffixes in a designation are still reported. See [cosmetic threads](history.md)
@@ -1003,8 +1005,8 @@ ambiguous and are refused; native identifiers and final geometry do not establis
 a historical match. A Combine, Mirror, Move or pattern that selects that body by its final
 identity also finds the one body, not two bodies sharing a name.
 
-Modeled thread history remains blocked even on SolidCraft 0.45: the available nominal
-thread data cannot prove an exact helical reconstruction. The final modeled geometry is
+Modeled thread history remains blocked even on SolidCraft 0.45: SolidCraft's nominal
+profile without tolerance allowances cannot prove an exact helical reconstruction. The final modeled geometry is
 retained, with the source designation in a Degraded `history/modeled-thread-retained`
 loss. See [modeled threads](history.md) for the profile and face-selection limits.
 
@@ -1042,6 +1044,13 @@ When decoded Fusion CADIR contains CAM setups, operations or tools, conversion r
 `f3d/cam-not-converted`: CAM setups, toolpaths and the design's tool library were not
 converted. The loss detail includes decoded record counts for each kind; these are
 record counts, not proof of complete toolpath decoding. No new JSON fields are added.
+
+Revolve axes use the decoded CADIR construction's model-space `axis.origin` and
+`axis.direction`. The selected reference may be a sketch line, construction axis,
+straight edge, or origin axis; its resolved placement supplies the sweep direction.
+An unresolved axis remains a stop: Dutchman does not choose a nearby sketch line or
+an origin axis on the source's behalf. A newer decode that resolves the construction
+can therefore move the first stop to a later feature without a mapper change.
 
 When a hole reports that the source decoder did not resolve its termination,
 CADIR contains an unresolved end condition. Dutchman keeps the imported shape;

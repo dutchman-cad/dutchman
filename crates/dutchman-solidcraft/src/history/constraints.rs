@@ -290,6 +290,7 @@ impl Mapper<'_, '_> {
             "radius" | "diameter" => self.radius(kind, definition),
             "angle" => self.angle(definition),
             "angle_to_axis" => self.angle_to_axis(definition),
+            "native" => self.native(definition),
             _ => None,
         };
         mapped.ok_or_else(|| {
@@ -315,6 +316,26 @@ impl Mapper<'_, '_> {
             };
             format!("{}: {reason}", unmapped())
         })
+    }
+
+    /// A native relation the built sketch already proves. Only its kind and entities are read,
+    /// never its raw operands: an Inventor circle center alignment between a circle or arc and
+    /// a point is kept when that point is the curve's own center.
+    fn native(&self, definition: &Value) -> Option<Vec<Value>> {
+        if definition.get("native_kind")?.as_str()? != "circle_center_alignment" {
+            return None;
+        }
+        let [first, second] = definition.get("entities")?.as_array()?.as_slice() else {
+            return None;
+        };
+        match (self.shape(first)?, self.shape(second)?) {
+            (Shape::Curve(c), Shape::Point(p)) | (Shape::Point(p), Shape::Curve(c))
+                if matches!(c.kind, "circle" | "arc") && c.center == Some(*p) =>
+            {
+                Some(Vec::new())
+            }
+            _ => None,
+        }
     }
 
     fn shape_points(&self, entity: &Value) -> Option<Vec<usize>> {
@@ -1897,6 +1918,64 @@ mod tests {
         ));
         assert!(loss.detail.contains("[#4]"), "{}", loss.detail);
         assert!(loss.detail.ends_with("; its geometry is exact"));
+    }
+
+    #[test]
+    fn a_circle_center_alignment_on_the_circles_own_center_is_kept() {
+        let center = |entities: Value| {
+            json!({"kind": "native", "native_kind": "circle_center_alignment",
+                   "entities": entities, "operands": []})
+        };
+        let rows: Vec<Value> = [
+            center(json!(["c", "o"])),
+            center(json!(["o", "c"])),
+            center(json!(["c", "m"])),
+            center(json!(["b", "o"])),
+            center(json!(["c"])),
+            center(json!(["c", "o", "m"])),
+            json!({"kind": "native", "native_kind": "spline_point", "entities": ["c", "o"],
+                   "operands": []}),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, definition)| {
+            json!({"id": format!("inventor:design:sketch-constraint#{i}"), "sketch": SKETCH,
+                   "definition": definition})
+        })
+        .collect();
+        let model = json!({"sketch_constraints": rows});
+        let ctx = Context::testing(&model);
+        let mut builder = Builder::default();
+        let mut report = Report::default();
+        // The circle's center is also a sketch point, as Inventor writes a hole center.
+        let mut sketch = entities();
+        sketch.push(entity(
+            "o",
+            json!({"kind": "point", "position": {"u": 20.0, "v": 15.0}}),
+        ));
+        for e in sketch {
+            builder.entity(&e, &mut report).unwrap();
+        }
+        let out = map(SKETCH, "sketch \"Base\"", &ctx, &mut builder, &mut report);
+        assert!(out.is_empty(), "{out:?}");
+        let loss = report.losses().first().unwrap();
+        assert!(
+            loss.detail.starts_with("5 of 7 constraints not carried ("),
+            "{}",
+            loss.detail
+        );
+        assert!(
+            loss.detail.contains(
+                "native circle_center_alignment: its native operands have no resolved neutral relation ×4 [#3, #4, #5, #6]"
+            ),
+            "{}",
+            loss.detail
+        );
+        assert!(
+            loss.detail.contains("native spline_point"),
+            "{}",
+            loss.detail
+        );
     }
 
     /// Maps raw constraint rows, as a codec writes them, against the test sketch.

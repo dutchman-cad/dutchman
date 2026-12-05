@@ -2,7 +2,8 @@
 //! placed twice.
 //!
 //! The SolidCraft check runs when `SOLIDCRAFT_CLI` names a SolidCraft CLI.
-
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -284,7 +285,7 @@ fn an_assembly_parts_unverified_history_can_be_kept_hidden_beside_its_original()
     assembly.placements[1].part = 1;
     for target in [
         "0.29.0", "0.30.0", "0.40.0", "0.41.0", "0.42.0", "0.43.0", "0.44.0", "0.45.0", "0.46.0",
-        "0.47.0", "0.48.0", "0.49.0", "0.50.0", "0.51.0", "0.53.0", "0.54.0",
+        "0.47.0", "0.48.0", "0.49.0", "0.50.0", "0.51.0", "0.53.0", "0.54.0", "0.55.0",
     ] {
         let mut report = Report::default();
         let mut bytes = Vec::new();

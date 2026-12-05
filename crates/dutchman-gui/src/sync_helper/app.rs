@@ -1,7 +1,7 @@
 //! Dutchman Sync as a program: the tray process, and the window it opens.
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Child;
 use std::sync::mpsc::channel;
 use std::sync::Arc;
 
@@ -67,7 +67,8 @@ impl Shell for TrayShell {
                 return;
             }
         }
-        self.window = Command::new(&self.exe)
+        // visible: Open the app, file, folder or installer requested by the user.
+        self.window = dutchman_launcher::visible_command(&self.exe)
             .arg(WINDOW_ARG)
             .spawn()
             .map_err(|e| eprintln!("dutchman-sync: cannot open the window: {e}"))
@@ -76,9 +77,11 @@ impl Shell for TrayShell {
 
     fn open_app(&mut self) {
         let started = if let Some(app) = dutchman_app(&self.exe) {
-            Command::new(app).spawn().map(|_| ())
+            // visible: Open the app, file, folder or installer requested by the user.
+            dutchman_launcher::visible_command(app).spawn().map(|_| ())
         } else if cfg!(target_os = "macos") {
-            Command::new("open")
+            // visible: Open the app, file, folder or installer requested by the user.
+            dutchman_launcher::visible_command("open")
                 .args(["-a", "Dutchman Convert"])
                 .spawn()
                 .map(|_| ())
@@ -168,7 +171,10 @@ mod tests {
     use super::*;
     #[test]
     fn quitting_reaps_the_window_child() {
-        let child = Command::new("sleep").arg("60").spawn().unwrap();
+        let child = dutchman_core::background_command("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
         let mut window = Some(child);
         close_window(&mut window);
         assert!(window.is_none());
