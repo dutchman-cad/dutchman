@@ -173,7 +173,7 @@ A compressed sketch-region query carries topology disambiguation naming its sour
 sketch curves through `derivedFrom`, `sketchEntityId`, and the sketch's `wireOp` and
 `imprint` operations. The reader resolves each selected region to directed source
 boundaries, including separate regions and holes. It does not infer region order
-from `deterministicIds` or expand a subset to the whole sketch. The same ellipse can supply several boundary pieces: nested `INTERSECT`/`ORDER`
+from `deterministicIds` or expand a subset to the whole sketch. A plain region query whose text is exactly `qSketchRegion(id + "<its own sketch>", <inner loops>)` names the whole sketch even when Onshape stores the resolved region ids beside it, so it maps as the whole sketch; any other query with ids is still refused as a subset. The same ellipse can supply several boundary pieces: nested `INTERSECT`/`ORDER`
 records identify their endpoints on solved chords in the source angular chart.
 The chords retain their own start/end parameters; neither input order nor nearest
 intersections supply an interval. An outside-face query using those intersections may list only witnesses,
