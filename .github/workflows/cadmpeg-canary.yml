@@ -16,7 +16,7 @@ permissions:
   issues: write
 
 concurrency:
-  group: cadmpeg-canary
+  group: cadmpeg-canary-${{ github.event_name == 'schedule' && 'schedule' || 'run' }}
   cancel-in-progress: false
 
 env:

@@ -25,7 +25,7 @@ permissions:
 # Main commits have separate groups so a stuck run cannot hold up newer commits,
 # and every commit still finishes. PRs and merge groups keep their ref-based groups.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || 'run' }}
   # Every commit on main finishes its run; a newer push cancels an older one elsewhere.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
@@ -71,6 +71,9 @@ jobs:
       # hold flyer slots the queue and main need. FLYER=off sends everything to GitHub.
       flyer: ${{ vars.FLYER != 'off' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.runners.outputs.flyer == 'true' }}
     steps:
+      - name: Warn about an unrecognized release window value
+        if: github.event_name == 'schedule' && vars.RELEASE_WINDOW != '' && vars.RELEASE_WINDOW != '1'
+        run: echo '::warning::RELEASE_WINDOW is ignored. Set it to 1 to pause schedules, or delete it to resume.'
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0

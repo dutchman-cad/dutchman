@@ -24,6 +24,10 @@ permissions:
 env:
   REPO_URL: https://github.com/dutchman-cad/dutchman
 
+concurrency:
+  group: first-run-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || 'run' }}
+  cancel-in-progress: false
+
 jobs:
   resolve:
     if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'

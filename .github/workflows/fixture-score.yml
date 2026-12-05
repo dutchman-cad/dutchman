@@ -17,6 +17,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: fixture-score-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || 'run' }}
+  cancel-in-progress: false
+
 jobs:
   build:
     if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'

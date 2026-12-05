@@ -22,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: doc-links-${{ github.ref }}
+  group: doc-links-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || 'run' }}
   cancel-in-progress: true
 
 jobs:

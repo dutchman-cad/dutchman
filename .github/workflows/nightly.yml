@@ -25,7 +25,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: nightly
+  group: nightly-${{ github.event_name == 'schedule' && 'schedule' || 'run' }}
   cancel-in-progress: false
 
 env:

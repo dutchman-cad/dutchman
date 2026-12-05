@@ -18,7 +18,10 @@ gh variable set RELEASE_WINDOW --body 1 -R dutchman-cad/dutchman
 While it is `1`, scheduled workflow runs skip all jobs, including result and issue
 reporting jobs. Manual (`workflow_dispatch`), push (including tags), pull request
 and merge group runs keep their usual behavior. This does not stop runs already
-in progress. An unset variable or any value other than `1` allows schedules as usual.
+in progress. Only `1` pauses schedules. An unset variable or any other value allows schedules as usual;
+CI warns on scheduled runs when a nonempty value other than `1` is set. An
+organization-level variable named `RELEASE_WINDOW` applies to every repository
+with access to that variable.
 
 After the final release ships, restore schedules:
 

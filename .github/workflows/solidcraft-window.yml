@@ -15,7 +15,7 @@ permissions:
   actions: write
 
 concurrency:
-  group: solidcraft-window
+  group: solidcraft-window-${{ github.event_name == 'schedule' && 'schedule' || 'run' }}
   cancel-in-progress: false
 
 jobs:

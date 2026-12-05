@@ -18,7 +18,7 @@ permissions:
 
 # A newer push to the same branch or pull request cancels the run it supersedes.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || 'run' }}
   cancel-in-progress: true
 
 jobs:
