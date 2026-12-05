@@ -148,12 +148,42 @@ Private Function CutEnds(ByVal Sketch As Object, ByVal Title As String, ByVal En
 End Function
 "#;
 
+/// Sketches on the template's Top and Right planes, found by their order among its reference
+/// planes rather than by name, which SolidWorks translates. Kept separate so macros with only
+/// XY sketches retain their text.
+const PLANES_PRELUDE: &str = r#"
+' The part template's reference planes in order: 1 Front (XY), 2 Top (XZ), 3 Right (YZ).
+Private Function OriginPlane(ByVal Index As Long) As Object
+    Dim Feat As Object
+    Dim Found As Long
+    Set Feat = Part.FirstFeature
+    Do While Not Feat Is Nothing
+        If Feat.GetTypeName2 = "RefPlane" Then
+            Found = Found + 1
+            If Found = Index Then
+                Set OriginPlane = Feat
+                Exit Function
+            End If
+        End If
+        Set Feat = Feat.GetNextFeature
+    Loop
+    Fail "the new part has fewer than three reference planes to sketch on"
+End Function
+
+Private Sub OpenSketchOn(ByVal Index As Long)
+    Part.ClearSelection2 True
+    If Not OriginPlane(Index).Select2(False, 0) Then Fail "a reference plane could not be selected"
+    Part.SketchManager.InsertSketch True
+End Sub
+"#;
+
 /// The optional helper procedures a macro's features call.
 #[derive(Default)]
 struct Helpers {
     cut: bool,
     extrude_ends: bool,
     cut_ends: bool,
+    planes: bool,
 }
 
 /// The macro for a part's mapped rows, or why they cannot be written yet. Also returns notes for
@@ -192,7 +222,7 @@ pub(crate) fn macro_text(
         let id = row.get("id").cloned().unwrap_or(Value::Null);
         let kind = text(row, "type").unwrap_or("unknown");
         let body = match kind {
-            "sketch" => sketch(row, name, slot, &mut notes),
+            "sketch" => sketch(row, name, slot, &mut notes, &mut helpers),
             "extrude" => extrude(row, name, slot, &made, parameters, &mut solid, &mut helpers),
             other => Err(format!(
                 "{other} features are not supported yet in SolidWorks output"
@@ -226,6 +256,7 @@ pub(crate) fn macro_text(
         (helpers.cut, CUT_PRELUDE),
         (helpers.extrude_ends, EXTRUDE_ENDS_PRELUDE),
         (helpers.cut_ends, CUT_ENDS_PRELUDE),
+        (helpers.planes, PLANES_PRELUDE),
     ] {
         if used {
             out.push_str(prelude);
@@ -278,8 +309,9 @@ fn sketch(
     name: &str,
     slot: usize,
     notes: &mut Vec<(String, String)>,
+    helpers: &mut Helpers,
 ) -> Result<Procedure, String> {
-    on_front_plane(row.get("plane"))?;
+    let plane = origin_plane(row.get("plane"))?;
     let geometry = row.get("sketch").ok_or("the sketch has no geometry")?;
     let points: Vec<(f64, f64)> = geometry
         .get("points")
@@ -292,7 +324,7 @@ fn sketch(
             let coordinate =
                 |index: usize| pos.and_then(|pos| pos.get(index)).and_then(Value::as_f64);
             match (coordinate(0), coordinate(1)) {
-                (Some(u), Some(v)) => Ok((u, v)),
+                (Some(u), Some(v)) => Ok(plane.sketch_point(u, v)),
                 _ => Err("a sketch point has no position".to_owned()),
             }
         })
@@ -372,7 +404,12 @@ fn sketch(
                 .to_owned(),
         ));
     }
-    let mut head = vec!["    OpenSketch\n".to_owned()];
+    let mut head = vec![match plane {
+        Plane::Front => "    OpenSketch\n".to_owned(),
+        Plane::Top => "    OpenSketchOn 2\n".to_owned(),
+        Plane::Right => "    OpenSketchOn 3\n".to_owned(),
+    }];
+    helpers.planes |= plane != Plane::Front;
     let mut helpers = Vec::new();
     if lines.len() <= ENTITIES_PER_SUB {
         head.extend(lines);
@@ -404,16 +441,45 @@ fn radius_mm(curve: &Value, points: &[(f64, f64)]) -> Result<f64, String> {
     Ok((start.0 - center.0).hypot(start.1 - center.1))
 }
 
-/// Slice one rebuilds sketches on the XY plane only, which is the template's Front plane.
-fn on_front_plane(plane: Option<&Value>) -> Result<(), String> {
-    let unsupported = || "sketches off the XY plane are not supported yet in SolidWorks output";
+/// The template plane a sketch is drawn on. Each has the same normal as the origin plane it
+/// stands for, so extrusion directions carry over unchanged.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Plane {
+    /// XY, normal +Z; its sketch axes are +X and +Y.
+    Front,
+    /// XZ, normal +Y; its sketch axes are +X and -Z, as the history's XZ plane.
+    Top,
+    /// YZ, normal +X; its sketch axes are -Z and +Y, where the history's are +Y and +Z.
+    Right,
+}
+
+impl Plane {
+    /// A point of the history's sketch, in this plane's sketch axes.
+    fn sketch_point(self, u: f64, v: f64) -> (f64, f64) {
+        match self {
+            Self::Front | Self::Top => (u, v),
+            // A quarter turn about the shared normal: history u (+Y) is sketch y, and
+            // history v (+Z) is sketch -x.
+            Self::Right => (-v, u),
+        }
+    }
+}
+
+/// The origin plane a sketch is on: XY, XZ or YZ, by name or as an explicit frame equal to one.
+fn origin_plane(plane: Option<&Value>) -> Result<Plane, String> {
+    let unsupported = || {
+        "sketches off the origin planes (XY, XZ and YZ) are not supported yet in SolidWorks output"
+            .to_owned()
+    };
+    let named = |name: Option<&str>| match name {
+        Some("XY") => Some(Plane::Front),
+        Some("XZ") => Some(Plane::Top),
+        Some("YZ") => Some(Plane::Right),
+        _ => None,
+    };
     let plane = plane.ok_or_else(unsupported)?;
     if text(plane, "type") == Some("origin") {
-        return if text(plane, "name") == Some("XY") {
-            Ok(())
-        } else {
-            Err(unsupported().to_owned())
-        };
+        return named(text(plane, "name")).ok_or_else(unsupported);
     }
     let frame = plane.get("plane").ok_or_else(unsupported)?;
     let is = |key: &str, expected: [f64; 3]| {
@@ -427,11 +493,19 @@ fn on_front_plane(plane: Option<&Value>) -> Result<(), String> {
                 })
             })
     };
-    if is("origin", [0.0; 3]) && is("x_dir", [1.0, 0.0, 0.0]) && is("y_dir", [0.0, 1.0, 0.0]) {
-        Ok(())
-    } else {
-        Err(unsupported().to_owned())
+    if !is("origin", [0.0; 3]) {
+        return Err(unsupported());
     }
+    // Each origin plane's axes, as the history mapper writes them.
+    [
+        ("XY", [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        ("XZ", [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
+        ("YZ", [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+    ]
+    .into_iter()
+    .find(|(_, x, y)| is("x_dir", *x) && is("y_dir", *y))
+    .and_then(|(name, _, _)| named(Some(name)))
+    .ok_or_else(unsupported)
 }
 
 fn extrude(

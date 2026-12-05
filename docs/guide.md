@@ -714,7 +714,7 @@ are kept and reported as a conflict. Single-file output paths are unchanged.
 
 ### Feature history and the SolidCraft check
 
-Body moves require SolidCraft 0.45 or newer, and fixed-plane drafts 0.46 or newer. These
+Body moves require SolidCraft 0.45 or newer, and fixed-plane drafts 0.46.1 or newer. These
 requirements apply only to designs with a body move or a draft; it does not trigger a general history-loss notice
 for older targets.
 Dutchman keeps resolved translations
