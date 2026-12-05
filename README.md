@@ -8,7 +8,7 @@ Converts Fusion, Inventor, SolidWorks, FreeCAD, CATIA, Creo, NX, Solid Edge, Rhi
 <a href="https://dutchmancad.xyz/view.html?src=https://raw.githubusercontent.com/dutchman-cad/dutchman/main/docs/images/readme-result-day.png&alt=Dutchman%20Convert%20in%20Day%20theme%3A%20a%20CC0%20FreeCAD%20bracket%20converted%2C%20with%20its%20mapped%20feature%20history%20and%20Open%20in%20SolidCraft"><img alt="Dutchman Convert in Day theme: a CC0 FreeCAD bracket converted, with its mapped feature history and Open in SolidCraft" src="docs/images/readme-result-day.png#gh-light-mode-only" width="100%"></a>
 <a href="https://dutchmancad.xyz/view.html?src=https://raw.githubusercontent.com/dutchman-cad/dutchman/main/docs/images/readme-result-night.png&alt=Dutchman%20Convert%20in%20Night%20theme%3A%20the%20same%20CC0%20bracket%20conversion%20and%20its%20result%20card"><img alt="Dutchman Convert in Night theme: the same CC0 bracket conversion and its result card" src="docs/images/readme-result-night.png#gh-dark-mode-only" width="100%"></a>
 
-See it first: [converted designs in your browser](https://dutchmancad.xyz/demo/), including two complete 3D printers. The [robot arm example from Adriaeik/fusion2URDF](https://github.com/Adriaeik/fusion2URDF) (`examples/Assem1_description/Assem1.f3z`), under the MIT license, is the suite's reference assembly: 41 parts and 36 joints drivable in SolidCraft. Its parts are geometry only, with no part history or constraints yet.
+See it first: [converted designs in your browser](https://dutchmancad.xyz/demo/), including two complete 3D printers. It also has a robot arm, the MIT-licensed [fusion2URDF example](https://github.com/Adriaeik/fusion2URDF) (`examples/Assem1_description/Assem1.f3z`): 41 parts and 36 joints you can drive in SolidCraft. Its parts are geometry only, without part history or constraints yet.
 
 ## Download
 
@@ -156,7 +156,7 @@ Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro
 
 Electronics module updates are available from the [module releases](https://github.com/dutchman-cad/dutchman-electronics/releases).
 
-v0.5.0 defaults to SolidCraft 0.52; 0.53 stays supported. Development builds on main document a validation window of 0.43–0.55, including post-v0.5.0 support for 0.55. Older conversion targets remain accepted down to 0.18.2, with original geometry retained and a named reason when a feature needs a newer target.
+Designs open in SolidCraft 0.18.2 to 0.55 (0.55 support is newer than v0.5.0). v0.5.0 targets 0.52 by default because 0.53's evaluation is slow; 0.53 stays supported. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
 
 A design Dutchman can't finish reading is stopped after 20 minutes with no progress (60 in all); in a Fusion `.f3z` archive it's left out and named, and the rest converts. Set `DUTCHMAN_DESIGN_TIME_LIMIT` to more minutes to give a large design longer.
 

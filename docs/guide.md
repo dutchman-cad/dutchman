@@ -235,12 +235,12 @@ A design stores its geometry compressed, so a large assembly stays small: SolidC
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. v0.5.0 defaults to SolidCraft 0.52; 0.53 stays supported. Development builds on main document a supported validation window of 0.43–0.55; 0.55 support is post-v0.5.0. This window is separate from older conversion targets, which remain accepted down to 0.18.2. Features that need a newer target retain the original geometry with a named reason. Use `--solidcraft-version x.y.z` to choose a target.
+converted history. Each history is checked on SolidCraft 0.43 to 0.55 (0.55 support is newer than v0.5.0), and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. v0.5.0 targets 0.52 by default; 0.53 stays supported. Use `--solidcraft-version x.y.z` to choose a target.
 
 ## Your first conversion
 
 You need a native CAD file: your own, or one of the small test files below. To see converted
-designs first, open the [browser demo](https://dutchmancad.xyz/demo/). The [robot arm example from Adriaeik/fusion2URDF](https://github.com/Adriaeik/fusion2URDF) (`examples/Assem1_description/Assem1.f3z`), under the MIT license, is the suite's reference assembly: 41 parts and 36 joints drivable in SolidCraft. Its parts are geometry only, with no part history or constraints yet. Dutchman's tests use
+designs first, open the [browser demo](https://dutchmancad.xyz/demo/). It also has a robot arm, the MIT-licensed [fusion2URDF example](https://github.com/Adriaeik/fusion2URDF) (`examples/Assem1_description/Assem1.f3z`): 41 parts and 36 joints you can drive in SolidCraft. Its parts are geometry only, without part history or constraints yet. Dutchman's tests use
 small synthetic files that are fine to try: they are in
 [`crates/dutchman-core/tests/fixtures/`](../crates/dutchman-core/tests/fixtures/), with
 where each came from in that folder's README. None is a real design. `solidworks_cube.sldprt`
