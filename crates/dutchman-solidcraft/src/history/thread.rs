@@ -124,8 +124,9 @@ pub(super) fn map(
     // A face read from the thread's input state is the cylinder before the thread, whatever
     // made it (a sketch, a revolve or an imported body). Fusion resizes it to the class
     // diameter, so the resize is proven from those two radii alone.
-    let input_resize = (definition.pointer("/face/kind").and_then(Value::as_str)
+    let input_resize = ((definition.pointer("/face/kind").and_then(Value::as_str)
         == Some("historical")
+        || input_witness(definition.get("face").unwrap_or(&Value::Null), ctx).is_some())
         && ctx.target_version >= crate::SolidCraftVersion::V0_54_1)
         .then(|| number(definition.get(target_key)))
         .flatten()
@@ -401,6 +402,31 @@ fn numbered_size(text: &str) -> Option<f64> {
     Some(0.060 + 0.013 * f64::from(gauge))
 }
 
+/// An unresolved named input pick can still prove the pre-thread cylinder.
+/// Resolved face picks continue through the existing identity-based path.
+fn input_witness<'a>(selection: &'a Value, ctx: &Context) -> Option<&'a Value> {
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+    {
+        return None;
+    }
+    let picks = selection.pointer("/picks/value")?.as_array()?;
+    let [pick] = picks.as_slice() else {
+        return None;
+    };
+    if pick.pointer("/target/kind").and_then(Value::as_str) == Some("face")
+        && pick
+            .pointer("/target/value")
+            .and_then(Value::as_str)
+            .and_then(|id| ctx.row("faces", id))
+            .is_some()
+    {
+        return None;
+    }
+    let surface = pick.pointer("/witness/surface")?;
+    (surface.get("kind").and_then(Value::as_str) == Some("cylinder")).then_some(surface)
+}
+
 /// A cosmetic annotation does not change topology. Its final face can therefore supply a
 /// pick, unlike a cut or blend. Require a complete cylindrical band between two circular
 /// rims, so the midpoint is proven inside the selected face, away from its boundaries.
@@ -411,6 +437,50 @@ fn cylinder_point(
 ) -> Result<(V3, f64, V3, V3), String> {
     if selection.get("kind").and_then(Value::as_str) == Some("historical") {
         return historical_cylinder_point(feature, ctx, selection);
+    }
+    if let Some(witness) = input_witness(selection, ctx) {
+        let missing = "its thread requires exactly one resolved cylindrical face";
+        let origin = v3(witness.get("origin")).ok_or(missing)?;
+        let axis = v3(witness.get("axis")).and_then(unit).ok_or(missing)?;
+        let radius = number(witness.get("radius"))
+            .filter(|r| *r > 0.0)
+            .ok_or(missing)?;
+        let faces = ctx.arena("faces");
+        if faces.len() > 10_000 {
+            return Err(missing.to_owned());
+        }
+        let mut matches = faces.iter().filter_map(|face| {
+            let geometry = face
+                .get("surface")
+                .and_then(Value::as_str)
+                .and_then(|id| ctx.row("surfaces", id))?
+                .pointer("/geometry/value")?;
+            if geometry.get("kind").and_then(Value::as_str) != Some("cylinder") {
+                return None;
+            }
+            let direction = v3(geometry.get("axis")).and_then(unit)?;
+            let center = v3(geometry.get("origin"))?;
+            let delta = std::array::from_fn(|i| {
+                center.get(i).copied().unwrap_or_default()
+                    - origin.get(i).copied().unwrap_or_default()
+            });
+            let along = dot(delta, axis);
+            if dot(direction, axis).abs() < 1.0 - 1e-9
+                || dot(delta, delta) - along * along > 1e-8
+                || (number(geometry.get("radius"))? - radius).abs() > 1e-6 * radius
+            {
+                return None;
+            }
+            Some((face, geometry))
+        });
+        let (face, geometry) = matches.next().ok_or(missing)?;
+        if matches.next().is_some() {
+            return Err(missing.to_owned());
+        }
+        let (point, _, axis, radial) = band_point(ctx, face, geometry).ok_or(
+            "its thread face needs two resolved complete circular rims on the same cylinder",
+        )?;
+        return Ok((point, radius, axis, radial));
     }
     let ids = match selection.get("kind").and_then(Value::as_str) {
         Some("faces") => selection.get("value"),
@@ -1256,6 +1326,77 @@ mod tests {
         model["feature_input_topologies"][0]["input_of"] = json!("thread");
         model["feature_input_topologies"][0]["face_geometry"][0]["surface"]["radius"] = json!(-1.0);
         assert!(run(&model).is_err());
+    }
+
+    fn input_witness_thread() -> (Value, Value) {
+        let mut model = model();
+        model["surfaces"][0]["geometry"]["value"]["radius"] = json!(3.9625);
+        for curve in model["curves"].as_array_mut().unwrap() {
+            curve["geometry"]["value"]["radius"] = json!(3.9625);
+        }
+        let mut d = definition();
+        d["face"] = json!({"at": {"kind": "input", "anchor": "evaluation#before-thread"},
+            "picks": {"kind": "named", "value": [{
+                "target": {"kind": "face", "value": "unresolved-face"},
+                "witness": {"surface": model["surfaces"][0]["geometry"]["value"]}
+            }]}});
+        d["designation"] = json!("M8x1.25");
+        d["diameter"] = json!(8.0);
+        d["pitch"] = json!(1.25);
+        d["major_diameter"] = json!(7.866);
+        (model, d)
+    }
+
+    #[test]
+    fn input_pick_witness_resizes_the_unique_cylinder() {
+        let (model, d) = input_witness_thread();
+        for target in ["0.54.1", "0.53.0"] {
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = target.parse().unwrap();
+            let mut report = Report::default();
+            let out = map(&json!({"id": "thread"}), &d, &mut ctx, &mut report).unwrap();
+            if target == "0.54.1" {
+                assert_eq!(ctx.extra.len(), 1);
+                assert_eq!(ctx.extra[0]["type"], "offset_face");
+                assert_eq!(ctx.extra[0]["distance"], "-0.0295 mm");
+                assert_eq!(ctx.extra[0]["faces"][0], json!([3.9625, 0.0, 4.0]));
+                assert!((out["face"][0].as_f64().unwrap() - 3.933).abs() < 1e-9);
+                assert!(ctx.topological_replay_required);
+            } else {
+                assert!(ctx.extra.is_empty());
+                assert!(format!("{report:?}").contains("thread-face-resize-unproven"));
+            }
+        }
+    }
+
+    #[test]
+    fn input_pick_witness_refuses_two_matching_cylinders() {
+        let (mut model, d) = input_witness_thread();
+        let mut other = model["faces"][0].clone();
+        other["id"] = json!("other");
+        model["faces"].as_array_mut().unwrap().push(other);
+        let ctx = Context::testing(&model);
+        assert_eq!(
+            cylinder_point(&json!({"id": "thread"}), &ctx, &d["face"]).unwrap_err(),
+            "its thread requires exactly one resolved cylindrical face"
+        );
+    }
+
+    #[test]
+    fn input_pick_witness_refuses_a_non_cylinder_and_no_match() {
+        let (mut model, mut d) = input_witness_thread();
+        model["faces"] = json!([]);
+        for kind in ["cylinder", "plane"] {
+            if kind == "plane" {
+                model = input_witness_thread().0;
+            }
+            let ctx = Context::testing(&model);
+            d["face"]["picks"]["value"][0]["witness"]["surface"]["kind"] = json!(kind);
+            assert_eq!(
+                cylinder_point(&json!({"id": "thread"}), &ctx, &d["face"]).unwrap_err(),
+                "its thread requires exactly one resolved cylindrical face"
+            );
+        }
     }
 
     #[test]
