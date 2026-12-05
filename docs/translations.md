@@ -18,6 +18,11 @@ The errors shown when a pasted or dropped download link can't be fetched, such a
 can't be reached or a file over the 2 GB limit, use the catalogs too. Errors from Onshape links
 stay English for now.
 
+The run log line on result cards and in the problem report review, its **Show this run's log**
+and **Copy log to…** buttons, their hover notes, the copy dialog's title and the errors when the
+log can't be copied use the catalogs too. The system's reason inside such an error and the
+note about the log's version stay English for now.
+
 The **Dutchman Sync** window uses the catalogs for its folder list, status words, buttons, the
 add-folder page and the reasons it gives when a folder can't be added or saved. The Onshape
 status, program names and errors from the system, such as one from the start-at-login setting,

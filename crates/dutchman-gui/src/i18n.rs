@@ -365,6 +365,22 @@ texts! {
     ReportConsentSendFilePrivately => "report_consent.send_file_privately",
     ReportConsentSendBundlePrivately => "report_consent.send_bundle_privately",
     ReportConsentDiscordUpdates => "report_consent.discord_updates",
+    // The run log line and buttons on result cards and in the problem report review.
+    /// `{path}` is the log's path, shortened to fit.
+    RunLogPath => "run_log.path" [path],
+    RunLogShow => "run_log.show",
+    /// The hover text of the disabled Show button while the run goes on.
+    RunLogShowWaiting => "run_log.show_waiting",
+    RunLogCopy => "run_log.copy",
+    /// The hover text of the disabled Copy button while the run goes on.
+    RunLogCopyWaiting => "run_log.copy_waiting",
+    /// The title of the save dialog that copies the log.
+    RunLogCopyDialog => "run_log.copy_dialog",
+    /// The title of the message shown when the copy did not work.
+    RunLogCopyErrorTitle => "run_log.copy_error_title",
+    /// `{error}` is the system's reason, in English.
+    RunLogReadFailed => "run_log.read_failed" [error],
+    RunLogCopyFailed => "run_log.copy_failed" [error],
     // The link download errors, from paste.rs.
     DownloadCannotOpen => "download.cannot_open",
     DownloadUnreachable => "download.unreachable",
