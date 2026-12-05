@@ -290,6 +290,8 @@ pub struct App {
     replace_confirm: Option<Vec<dutchman::batch::Collision>>,
     /// The answer to that question for the run about to start.
     replace_choice: Option<Vec<dutchman::batch::Collision>>,
+    /// The language of that window's own text; each file's reason stays English for now.
+    replace_locale: crate::i18n::Locale,
     /// Keep an explicit UI preview independent of the installed CLI.
     solidcraft_preview: bool,
     /// Where the search for `solidcraft-cli` looked, when it found none.
@@ -737,6 +739,7 @@ impl App {
             written: std::collections::BTreeMap::new(),
             replace_confirm: None,
             replace_choice: None,
+            replace_locale: crate::i18n::Locale::default(),
             solidcraft_preview: false,
             search_note,
             header_bottom: 72.0,
@@ -3157,43 +3160,83 @@ impl App {
         let Some(files) = self.replace_confirm.as_mut() else {
             return;
         };
+        let locale = self.replace_locale;
+        let t = |text| crate::i18n::text(locale, text);
         let mut answer = None;
-        egui::Modal::new(egui::Id::new("existing-outputs"))
-            .show(ctx, |ui| {
-                ui.set_width(560.0_f32.min(ctx.content_rect().width() - 48.0));
-                ui.heading("These files already exist");
-                ui.label("Choose what happens to each before the conversion starts. Nothing will be asked while it runs.");
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Replace all").clicked() {
-                        for file in files.iter_mut() { file.replace = true; }
+        egui::Modal::new(egui::Id::new("existing-outputs")).show(ctx, |ui| {
+            ui.set_width(560.0_f32.min(ctx.content_rect().width() - 48.0));
+            ui.heading(t(crate::i18n::Text::ReplaceWindowHeading));
+            ui.label(t(crate::i18n::Text::ReplaceWindowExplain));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .button(t(crate::i18n::Text::ReplaceWindowReplaceAll))
+                    .clicked()
+                {
+                    for file in files.iter_mut() {
+                        file.replace = true;
                     }
-                    if ui.button("Keep all").clicked() {
-                        for file in files.iter_mut() { file.replace = false; }
+                }
+                if ui
+                    .button(t(crate::i18n::Text::ReplaceWindowKeepAll))
+                    .clicked()
+                {
+                    for file in files.iter_mut() {
+                        file.replace = false;
                     }
-                });
-                egui::ScrollArea::vertical()
-                    .max_height(256.0)
-                    .show(ui, |ui| {
-                        for file in files.iter_mut() {
-                            ui.horizontal(|ui| {
-                                ui.add_sized([125.0, 24.0], egui::Label::new(
-                                    file.output.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned())
-                                ).truncate());
-                                ui.add_sized([240.0, 24.0], egui::Label::new(egui::RichText::new(file.reason).weak()).truncate());
-                                ui.radio_value(&mut file.replace, true, "Replace");
-                                ui.radio_value(&mut file.replace, false, "Keep both");
-                            });
-                        }
-                    });
-                ui.separator();
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(egui::Button::new("Start").fill(ui.visuals().selection.bg_fill)).clicked() {
-                        answer = Some(true);
-                    }
-                    if ui.button("Cancel").clicked() { answer = Some(false); }
-                });
+                }
             });
+            egui::ScrollArea::vertical()
+                .max_height(256.0)
+                .show(ui, |ui| {
+                    for file in files.iter_mut() {
+                        ui.horizontal(|ui| {
+                            ui.add_sized(
+                                [125.0, 24.0],
+                                egui::Label::new(
+                                    file.output.file_name().map_or_else(String::new, |name| {
+                                        name.to_string_lossy().into_owned()
+                                    }),
+                                )
+                                .truncate(),
+                            );
+                            ui.add_sized(
+                                [240.0, 24.0],
+                                egui::Label::new(egui::RichText::new(file.reason).weak())
+                                    .truncate(),
+                            );
+                            ui.radio_value(
+                                &mut file.replace,
+                                true,
+                                t(crate::i18n::Text::ReplaceWindowReplace),
+                            );
+                            ui.radio_value(
+                                &mut file.replace,
+                                false,
+                                t(crate::i18n::Text::ReplaceWindowKeepBoth),
+                            );
+                        });
+                    }
+                });
+            ui.separator();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(
+                        egui::Button::new(t(crate::i18n::Text::ReplaceWindowStart))
+                            .fill(ui.visuals().selection.bg_fill),
+                    )
+                    .clicked()
+                {
+                    answer = Some(true);
+                }
+                if ui
+                    .button(t(crate::i18n::Text::ReplaceWindowCancel))
+                    .clicked()
+                {
+                    answer = Some(false);
+                }
+            });
+        });
         if let Some(start) = answer {
             let choices = self.replace_confirm.take();
             if start {
@@ -8284,6 +8327,62 @@ mod tests {
                 .unwrap()
                 .save(dir.join(format!("onshape-assembly-option-{tag}.png")))
                 .unwrap();
+        }
+    }
+
+    /// Each string of the "These files already exist" window with the English it had before it
+    /// moved to the catalogs.
+    const REPLACE_WINDOW_PLAIN: &[(crate::i18n::Text, &str)] = &[
+        (crate::i18n::Text::ReplaceWindowHeading, "These files already exist"),
+        (
+            crate::i18n::Text::ReplaceWindowExplain,
+            "Choose what happens to each before the conversion starts. Nothing will be asked while it runs.",
+        ),
+        (crate::i18n::Text::ReplaceWindowReplaceAll, "Replace all"),
+        (crate::i18n::Text::ReplaceWindowKeepAll, "Keep all"),
+        (crate::i18n::Text::ReplaceWindowReplace, "Replace"),
+        (crate::i18n::Text::ReplaceWindowKeepBoth, "Keep both"),
+        (crate::i18n::Text::ReplaceWindowStart, "Start"),
+        (crate::i18n::Text::ReplaceWindowCancel, "Cancel"),
+    ];
+
+    #[test]
+    fn the_replace_window_reads_as_before_in_a_language_with_every_string_pending() {
+        for locale in [crate::i18n::Locale::En, crate::i18n::Locale::De] {
+            for (text, english) in REPLACE_WINDOW_PLAIN {
+                assert_eq!(crate::i18n::text(locale, *text), *english, "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_replace_window_draws_its_text_from_the_catalog() {
+        use egui_kittest::kittest::Queryable;
+        for locale in [crate::i18n::Locale::En, crate::i18n::Locale::De] {
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1280.0, 800.0))
+                .build_eframe(move |cc| {
+                    let mut app = App::new(cc);
+                    app.sync_state_path = None;
+                    app.replace_locale = locale;
+                    app.replace_confirm = Some(vec![dutchman::batch::Collision {
+                        output: PathBuf::from("/tmp/demo/Converted/bracket.sc"),
+                        reason: "not made by Dutchman",
+                        replace: false,
+                    }]);
+                    app
+                });
+            h.run_steps(4);
+            for (text, _) in REPLACE_WINDOW_PLAIN {
+                assert!(
+                    h.query_all_by_label(crate::i18n::text(locale, *text))
+                        .next()
+                        .is_some(),
+                    "{text:?}"
+                );
+            }
+            // The reason comes from the core crate and stays English.
+            h.get_by_label("not made by Dutchman");
         }
     }
 }

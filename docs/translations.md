@@ -23,6 +23,10 @@ add-folder page and the reasons it gives when a folder can't be added or saved. 
 status, program names and errors from the system, such as one from the start-at-login setting,
 stay English for now.
 
+The **These files already exist** window, shown before a conversion that would replace files in
+the output folder, uses the catalogs for its heading, note and buttons. The reason given for each
+file, such as "not made by Dutchman", stays English for now.
+
 ## The files
 
 All catalogs are in `crates/dutchman-gui/locales/`:

@@ -378,6 +378,15 @@ texts! {
     DownloadStopped => "download.stopped",
     DownloadNoFolder => "download.no_folder",
     DownloadFetchStopped => "download.fetch_stopped",
+    // The "These files already exist" window before a conversion that would replace files.
+    ReplaceWindowHeading => "replace_window.heading",
+    ReplaceWindowExplain => "replace_window.explain",
+    ReplaceWindowReplaceAll => "replace_window.replace_all",
+    ReplaceWindowKeepAll => "replace_window.keep_all",
+    ReplaceWindowReplace => "replace_window.replace",
+    ReplaceWindowKeepBoth => "replace_window.keep_both",
+    ReplaceWindowStart => "replace_window.start",
+    ReplaceWindowCancel => "replace_window.cancel",
     /// The Electronics module's line in Settings when no module is found.
     ModuleUpdateNotFound => "module_update.not_found",
     ModuleUpdateIncluded => "module_update.included" [version],
