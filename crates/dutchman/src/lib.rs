@@ -771,6 +771,11 @@ fn move_to_trash(path: &Path) -> bool {
     use std::process::{Command, Stdio};
     let mut command = if cfg!(windows) {
         let mut command = Command::new("powershell");
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
         command.args([
             "-NoProfile",
             "-NonInteractive",

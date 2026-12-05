@@ -444,7 +444,13 @@ pub fn convert_with(
     let output = folder.join("design.sc");
     let stdout = folder.join("report.json");
     let file = std::fs::File::create(&stdout).map_err(|e| format!("{}: {e}", stdout.display()))?;
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command
         .arg("convert")
         .arg(input)
         .arg("-o")

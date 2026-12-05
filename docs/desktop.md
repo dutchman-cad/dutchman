@@ -510,7 +510,8 @@ the Linux package open in Finder or your software installer for you to finish.
 ### Export from Fusion and CAD Lifeboat
 
 **Export from Fusion…** works through the Fusion exporter, an add-in inside Fusion that the CAD
-Lifeboat app sets up. While no exporter is running, the window says so and offers:
+Lifeboat app sets up. While waiting, Dutchman checks for CAD Lifeboat at most every 30 seconds
+and reads the Add-Ins folder every three seconds. While no exporter is running, the window says so and offers:
 
 - **Install CAD Lifeboat** when the app is not installed. It downloads the installer for your
   computer from CAD Lifeboat's latest release, checks it against the release's `SHA256SUMS`,

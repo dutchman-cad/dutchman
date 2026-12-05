@@ -131,7 +131,13 @@ impl Engine for RealEngine {
                     return;
                 }
             }
-            let mut child = match std::process::Command::new(&self.settings.program)
+            let mut command = std::process::Command::new(&self.settings.program);
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x0800_0000);
+            }
+            let mut child = match command
                 .arg("convert")
                 .arg(&job.input)
                 .arg(&job.output)

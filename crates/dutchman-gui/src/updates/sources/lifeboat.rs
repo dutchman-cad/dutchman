@@ -232,8 +232,11 @@ pub(crate) fn newest_appimage(folder: &Path) -> Option<Found> {
 
 #[cfg(target_os = "windows")]
 fn detect() -> Option<Found> {
+    use std::os::windows::process::CommandExt;
+
     let script = r#"$k='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'; Get-ItemProperty -Path $k -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq 'CAD Lifeboat' } | Select-Object -First 1 | ForEach-Object { "$($_.DisplayVersion)|$($_.WindowsInstaller)" }"#;
     let output = std::process::Command::new("powershell.exe")
+        .creation_flags(0x0800_0000)
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .output()
         .ok()?;

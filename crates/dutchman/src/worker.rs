@@ -819,10 +819,17 @@ fn convert_once(
         command.process_group(0);
     }
     #[cfg(windows)]
-    if shutdown.is_some() {
+    {
         use std::os::windows::process::CommandExt;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        command.creation_flags(
+            0x0800_0000
+                | if shutdown.is_some() {
+                    CREATE_NEW_PROCESS_GROUP
+                } else {
+                    0
+                },
+        );
     }
     // Design events always: they time each design for the stuck-design limit. Names stay in
     // this process; only a diagnostics log, when asked for, records them (hashed).

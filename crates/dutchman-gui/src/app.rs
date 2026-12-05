@@ -61,7 +61,13 @@ fn launch_sync() -> Result<(), String> {
         &app,
         std::env::var_os("PATH").as_deref(),
         |program, args| {
-            std::process::Command::new(program)
+            let mut command = std::process::Command::new(program);
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x0800_0000);
+            }
+            command
                 .args(args)
                 .spawn()
                 .map(|_| ())

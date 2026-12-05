@@ -607,6 +607,11 @@ impl State {
         on_event: &(dyn Fn(Event) + Sync),
     ) -> Result<Ended, String> {
         let mut command = Command::new(program);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
         command.arg(WORKER_ARG).arg(&self.input);
         if !skip.is_empty() {
             command.arg("--skip").arg(

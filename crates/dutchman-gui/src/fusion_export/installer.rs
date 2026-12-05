@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
 
@@ -18,8 +18,28 @@ use crate::i18n::{self, Locale, Text};
 use crate::onshape::lifeboat::LIFEBOAT_DOWNLOAD_URL;
 use crate::theme;
 
-/// How often the add-ins folder and the app are looked for while the window is open.
+/// How often the add-ins folder is read while the window is open.
 const POLL: Duration = Duration::from_secs(3);
+const APP_POLL: Duration = Duration::from_secs(30);
+
+/// The app lookup can start a system helper; reuse its answer between folder reads.
+#[derive(Default)]
+struct AppCheck {
+    last: Option<(Instant, bool)>,
+}
+
+impl AppCheck {
+    fn poll(&mut self, now: Instant, installed: fn() -> bool) -> bool {
+        if let Some((checked, answer)) = self.last {
+            if now.saturating_duration_since(checked) < APP_POLL {
+                return answer;
+            }
+        }
+        let answer = installed();
+        self.last = Some((now, answer));
+        answer
+    }
+}
 
 /// What the install button has done.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,10 +132,11 @@ impl Installer {
         self.stop = Some(stop.clone());
         let (sender, ctx2, hooks) = (self.sender.clone(), ctx.clone(), self.hooks);
         std::thread::spawn(move || {
+            let mut app_check = AppCheck::default();
             while !stop.load(Ordering::Relaxed) {
                 let installed =
                     install::addins_dir().and_then(|dir| install::installed_version(&dir));
-                let app = (hooks.app_installed)();
+                let app = app_check.poll(Instant::now(), hooks.app_installed);
                 if sender.send(Message::Installed(installed)).is_err()
                     || sender.send(Message::App(app)).is_err()
                 {
@@ -385,6 +406,24 @@ mod tests {
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn app_lookup_is_cached_between_folder_polls() {
+        static CHECKS: AtomicUsize = AtomicUsize::new(0);
+        fn installed() -> bool {
+            CHECKS.fetch_add(1, Ordering::SeqCst) != 0
+        }
+        let mut cache = AppCheck::default();
+        let now = Instant::now();
+        for seconds in (0..30).step_by(3) {
+            assert!(!cache.poll(now + Duration::from_secs(seconds), installed));
+        }
+        assert_eq!(CHECKS.load(Ordering::SeqCst), 1);
+        assert!(cache.poll(now + APP_POLL, installed));
+        assert_eq!(CHECKS.load(Ordering::SeqCst), 2);
+        assert!(cache.poll(now + APP_POLL + POLL, installed));
+        assert_eq!(CHECKS.load(Ordering::SeqCst), 2);
+    }
 
     /// The installer drawn as the window's content, with the state the panel would hand it.
     struct State {
