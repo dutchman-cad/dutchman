@@ -1048,3 +1048,11 @@ missing box does not discard a measured center, and a missing center does not
 discard measured bounds. A differing placement keeps the stored geometry visible
 instead of promoting the rebuilt result. This does not infer a missing component
 frame or establish that every offset reported in issue #924 is resolved.
+
+Current stored states in Fusion history can supply a base feature's original body
+before later features change it, including a state immediately before the first
+change. The stored state's base and deltas are composed within resource limits.
+Stale, failed, missing, or unresolvable states keep the existing fallback.
+A face extrude on an imported base can also use its current stored after-state
+as a checkpoint: the replay must match its bodies, area, volume, and surfaces
+before the feature is retained in editable history.
