@@ -845,6 +845,37 @@ fn waiting_export(
 }
 
 #[test]
+fn waiting_hint_appears_after_fifteen_seconds_until_claimed() {
+    for listing in [false, true] {
+        let (dir, addin) = setup();
+        let mut panel = if listing {
+            let (mut panel, ctx) = panel_for(dir.path());
+            wait_for(&mut panel, &ctx, "the list job", |p| p.running.is_some());
+            panel.open = true;
+            panel
+        } else {
+            waiting_export(dir.path(), &addin, |_| {}).0
+        };
+        let hint = crate::i18n::text(
+            crate::i18n::Locale::default(),
+            crate::i18n::Text::FusionWindowWaitingHint,
+        );
+        panel.running.as_mut().unwrap().since = Instant::now() - Duration::from_secs(14);
+        let mut h = window_of(panel);
+        assert!(h.query_by_label(hint).is_none());
+        h.state_mut().running.as_mut().unwrap().since = Instant::now() - Duration::from_secs(15);
+        h.run_steps(2);
+        h.get_by_label(hint);
+        h.state_mut().running.as_mut().unwrap().status = Some(job::Status {
+            state: "running".into(),
+            ..job::Status::default()
+        });
+        h.run_steps(2);
+        assert!(h.query_by_label(hint).is_none());
+    }
+}
+
+#[test]
 fn an_exporter_that_is_gone_for_a_minute_ends_the_wait_with_a_plain_message() {
     let (dir, addin) = setup();
     let (mut panel, ctx) = waiting_export(dir.path(), &addin, |env| {

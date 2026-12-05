@@ -44,6 +44,8 @@ pub struct Env {
     pub give_up: Duration,
     /// How long a written job may wait for its first status before Dutchman gives up.
     pub no_answer: Duration,
+    /// How long to wait before offering help for an unacknowledged job.
+    pub waiting_hint: Duration,
 }
 
 impl Env {
@@ -62,6 +64,7 @@ impl Env {
             pid_alive: agent::pid_alive_system,
             give_up: Duration::from_secs(60),
             no_answer: Duration::from_secs(120),
+            waiting_hint: Duration::from_secs(15),
         }
     }
 
@@ -507,6 +510,15 @@ impl Panel {
         if !self.open {
             self.notice = Some(text.to_owned());
         }
+    }
+
+    /// Offer help only while no exporter has acknowledged the written job.
+    fn show_waiting_hint(&self) -> bool {
+        self.running.as_ref().is_some_and(|running| {
+            let waited = running.since.elapsed();
+            let first_status_missing = running.status.is_none();
+            first_status_missing && waited >= self.env.waiting_hint
+        })
     }
 
     /// While a job waits: the heartbeat and process rule for the exporter, and the time the
