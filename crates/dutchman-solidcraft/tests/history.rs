@@ -26193,3 +26193,177 @@ fn solid_edge_holes_keep_metric_threads_and_refuse_unresolved_entries() {
         assert!(format!("{report:?}").contains(reason), "{report:?}");
     }
 }
+
+// Synthetic Solid Edge design-layer spans; no native file or source geometry is decoded.
+#[test]
+fn solid_edge_two_sided_revolve_extents_keep_both_ends() {
+    for (first, second, expected) in [
+        (
+            std::f64::consts::FRAC_PI_4,
+            std::f64::consts::FRAC_PI_4,
+            Some(90.0),
+        ),
+        (
+            std::f64::consts::FRAC_PI_2,
+            3.0 * std::f64::consts::FRAC_PI_2,
+            Some(360.0),
+        ),
+        (0.4, 0.8, None),
+    ] {
+        let mut operation = design_revolve(1, 1.0);
+        operation["value"]["span"] = design_span(design_amount(first), design_amount(second));
+        let mut model = design_cube(
+            vec![design_feature(1, "Protrusion", operation)],
+            &[(1, 1)],
+            None,
+        );
+        let mut projection = Report::default();
+        dutchman_core::design_history::project(&mut model.ir, &mut projection);
+        for target in ["0.18.2", "0.45.0", "0.52.0"] {
+            let (document, report) = convert(
+                &model,
+                &SolidCraftWriter::new()
+                    .verification(Verification::Off)
+                    .target_version(Some(target.parse().unwrap())),
+            );
+            if let Some(expected) = expected {
+                let feature = &document["features"][1];
+                assert_eq!(feature["type"], "revolve", "{report:?}");
+                assert_eq!(
+                    feature
+                        .get("symmetric")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    first == second
+                );
+                let degrees: f64 = feature["angle"]
+                    .as_str()
+                    .unwrap()
+                    .trim_end_matches(" deg")
+                    .parse()
+                    .unwrap();
+                assert!((degrees.abs() - expected).abs() < 1e-6);
+            } else {
+                assert!(
+                    history_line(&report).contains("unequal two-sided revolves"),
+                    "{report:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn solid_edge_revolve_material_search_keeps_a_precise_refusal() {
+    let mut operation = design_revolve(1, 1.0);
+    operation["value"]["span"] =
+        design_span(json!({"kind": "at_origin"}), json!({"kind": "through_all"}));
+    let (_, report) = projected(design_cube(
+        vec![design_feature(1, "Cutout", operation)],
+        &[(1, 1)],
+        None,
+    ));
+    assert!(
+        history_line(&report).contains("no material-search termination option"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn solid_edge_protrusions_and_cutouts_keep_through_all_extents() {
+    for op in ["join", "cut"] {
+        let mut model = design_cube(
+            vec![
+                design_feature(
+                    1,
+                    "Base",
+                    design_extrude(
+                        1,
+                        design_span(json!({"kind": "at_origin"}), design_amount(10.0)),
+                        json!({"kind": "new_body"}),
+                    ),
+                ),
+                design_feature(
+                    2,
+                    "Through",
+                    design_extrude(
+                        2,
+                        design_span(json!({"kind": "at_origin"}), json!({"kind": "through_all"})),
+                        json!({"kind": "apply", "op": {"kind": op}}),
+                    ),
+                ),
+            ],
+            &[(1, 1), (2, 2)],
+            None,
+        );
+        let mut report = Report::default();
+        dutchman_core::design_history::project(&mut model.ir, &mut report);
+        // Projection does not infer body outputs or capture intermediate topology.
+        // Record the synthetic base's cube at its producer, so naming remains
+        // provable even when replay planning omits the final geometry arenas.
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let mut topology = wire["geometry"].clone();
+        let body = topology.as_object_mut().unwrap().remove("bodies").unwrap()[0].clone();
+        let base = wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|feature| feature["name"] == "Base")
+            .unwrap();
+        base["outputs"] = json!([body["id"]]);
+        let producer = base["id"].clone();
+        topology["body"] = body;
+        topology.as_object_mut().unwrap().retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "body"
+                    | "regions"
+                    | "shells"
+                    | "faces"
+                    | "loops"
+                    | "coedges"
+                    | "edges"
+                    | "vertices"
+                    | "surfaces"
+                    | "curves"
+                    | "pcurves"
+                    | "points"
+            )
+        });
+        wire["model"]["history_bodies"] = json!([{
+            "id": "test:history-body:base#0",
+            "produced_by": producer,
+            "state": {"ordinal": 1, "identifier": 1},
+            "topology": topology,
+        }]);
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        for target in ["0.18.2", "0.52.0"] {
+            let (document, report) = convert(
+                &model,
+                &SolidCraftWriter::new()
+                    .verification(Verification::Off)
+                    .target_version(Some(target.parse().unwrap())),
+            );
+            assert_eq!(document["features"][1]["type"], "extrude", "{report:?}");
+            // Body names need scoped bodies (SolidCraft 0.44).
+            if target != "0.18.2" {
+                assert!(
+                    document["features"][1]["body_names"].is_array(),
+                    "{target}: {report:?}"
+                );
+            }
+            assert_eq!(document["features"][3]["type"], "extrude", "{report:?}");
+            assert_eq!(document["features"][3]["operation"], op);
+            assert_eq!(document["features"][3]["extent"]["through_all"], true);
+            // A cut with the only body in scope may leave targets out (it cuts every body);
+            // when it names them, they are the base body's.
+            let targets = &document["features"][3]["targets"];
+            if op == "cut" && target == "0.52.0" && !targets.is_null() {
+                assert_eq!(
+                    targets, &document["features"][1]["body_names"],
+                    "{target}: {report:?}"
+                );
+            }
+        }
+    }
+}
