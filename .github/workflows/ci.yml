@@ -41,9 +41,10 @@ jobs:
   # The daily run checks main against outside changes (runner images, SolidCraft releases).
   # When a push to main started a run for this same commit within the last day, that run
   # already covers it, so this one cancels itself instead of holding runners twice. Its own job,
-  # with no checkout, so only it holds the right to cancel.
+  # with no checkout, so only it holds the right to cancel; the other jobs start beside it and
+  # stop when it cancels the run.
   schedule-skip:
-    if: github.event_name == 'schedule'
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (github.event_name == 'schedule')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -65,8 +66,7 @@ jobs:
   # Pull requests add selected platform checks; queue groups keep Linux coverage. Other runs
   # always exercise the full matrix after merge.
   changes:
-    needs: [schedule-skip]
-    if: always() && !cancelled() && (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1')
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
