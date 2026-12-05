@@ -24996,16 +24996,6 @@ fn solid_edge_two_sided_revolve_extents_keep_both_ends() {
                     .verification(Verification::Off)
                     .target_version(Some(target.parse().unwrap())),
             );
-            if expected.is_some() && target == "0.18.2" {
-                let reason = "profiles from sketch features require SolidCraft 0.45";
-                assert!(history_line(&report).contains(reason), "{report:?}");
-                assert!(!document["features"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|f| f["type"] == "revolve"));
-                continue;
-            }
             if let Some(expected) = expected {
                 let feature = &document["features"][1];
                 assert_eq!(feature["type"], "revolve", "{report:?}");
@@ -25078,35 +25068,68 @@ fn solid_edge_protrusions_and_cutouts_keep_through_all_extents() {
         );
         let mut report = Report::default();
         dutchman_core::design_history::project(&mut model.ir, &mut report);
-        // Projection does not infer body outputs. This synthetic base produces the
-        // cube body, which the through-all cut needs as its earlier named scope.
+        // Projection does not infer body outputs or capture intermediate topology.
+        // Record the synthetic base's cube at its producer, so naming remains
+        // provable even when replay planning omits the final geometry arenas.
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        let body = wire["geometry"]["bodies"][0]["id"].clone();
-        wire["model"]["features"][1]["outputs"] = json!([body]);
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-        let (older, report) = convert(
-            &model,
-            &SolidCraftWriter::new()
-                .verification(Verification::Off)
-                .target_version(Some("0.18.2".parse().unwrap())),
-        );
-        let reason = "profiles from sketch features require SolidCraft 0.45";
-        assert!(history_line(&report).contains(reason), "{report:?}");
-        assert!(!older["features"]
-            .as_array()
+        let mut topology = wire["geometry"].clone();
+        let body = topology.as_object_mut().unwrap().remove("bodies").unwrap()[0].clone();
+        let base = wire["model"]["features"]
+            .as_array_mut()
             .unwrap()
-            .iter()
-            .any(|f| f["type"] == "extrude"));
-        let (document, report) = convert(
-            &model,
-            &SolidCraftWriter::new()
-                .verification(Verification::Off)
-                .target_version(Some("0.52.0".parse().unwrap())),
-        );
-        assert_eq!(document["features"][1]["type"], "extrude", "{report:?}");
-        assert!(document["features"][1]["body_names"].is_array());
-        assert_eq!(document["features"][3]["type"], "extrude", "{report:?}");
-        assert_eq!(document["features"][3]["operation"], op);
-        assert_eq!(document["features"][3]["extent"]["through_all"], true);
+            .iter_mut()
+            .find(|feature| feature["name"] == "Base")
+            .unwrap();
+        base["outputs"] = json!([body["id"]]);
+        let producer = base["id"].clone();
+        topology["body"] = body;
+        topology.as_object_mut().unwrap().retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "body"
+                    | "regions"
+                    | "shells"
+                    | "faces"
+                    | "loops"
+                    | "coedges"
+                    | "edges"
+                    | "vertices"
+                    | "surfaces"
+                    | "curves"
+                    | "pcurves"
+                    | "points"
+            )
+        });
+        wire["model"]["history_bodies"] = json!([{
+            "id": "test:history-body:base#0",
+            "produced_by": producer,
+            "state": {"ordinal": 1, "identifier": 1},
+            "topology": topology,
+        }]);
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        for target in ["0.18.2", "0.52.0"] {
+            let (document, report) = convert(
+                &model,
+                &SolidCraftWriter::new()
+                    .verification(Verification::Off)
+                    .target_version(Some(target.parse().unwrap())),
+            );
+            assert_eq!(document["features"][1]["type"], "extrude", "{report:?}");
+            // Body names need scoped bodies (SolidCraft 0.44); 0.18.2 has one unnamed body.
+            assert_eq!(
+                document["features"][1]["body_names"].is_array(),
+                target != "0.18.2",
+                "{target}: {report:?}"
+            );
+            assert_eq!(document["features"][3]["type"], "extrude", "{report:?}");
+            assert_eq!(document["features"][3]["operation"], op);
+            assert_eq!(document["features"][3]["extent"]["through_all"], true);
+            if op == "cut" && target == "0.52.0" {
+                assert_eq!(
+                    document["features"][3]["targets"], document["features"][1]["body_names"],
+                    "{target}: {report:?}"
+                );
+            }
+        }
     }
 }
