@@ -650,7 +650,7 @@ the helix with `needs SolidCraft 0.25 patch 1 or newer` and the target version, 
 original geometry. The CLI equivalent is `--solidcraft-version x.y.z` on `convert`,
 `convert-all`, and `watch` (default: found CLI version, even with `--no-verify`, else
 the default, currently 0.52 because 0.53's evaluation is slow). The rolling 14-day window
-is currently 0.43–0.54; older targets down to 0.18.2 get simplified features.
+is currently 0.43–0.55; older targets down to 0.18.2 get simplified features.
 Pitch/height/turn laws, handedness, axis, reversed travel, and Boolean operation carry across. Feature parameter
 bindings are retained when available, otherwise dimensions use resolved values. Conical
 and spiral sweeps report the missing SolidCraft cone-angle/radial-growth option.
@@ -1070,7 +1070,7 @@ fields require no network check. See [JSON reports](json.md).
 SolidCraft version presentation uses minors: `solidcraft.target` and
 `solidcraft.known_newest` now contain `x.y` strings (for example, `"0.50"`), changing their
 previous `x.y.z` representation. `solidcraft.found` keeps the full CLI release (for example,
-`"0.44.0"`). Status comparisons use minors, so all 0.54 patches are current; 0.55 is newer
+`"0.44.0"`). Status comparisons use minors, so all 0.55 patches are current; 0.56 is newer
 and 0.17 is too old. Patch-sensitive writer gates and the internal 0.18.2 verification
 floor remain unchanged. Explicit `solidcraft_version` inputs still accept `x.y.z` for
 precise gate control.
@@ -1523,6 +1523,16 @@ For project-local models, place a `3dmodels` folder beside the `.kicad_pcb`, con
 links this also captures a placed assembly STEP, costing 2 to 22 more API calls including
 polls. `assembly_step_note` in the fetch report explains an optional export/save failure;
 the bundle still converts. The STEP is an attachment, not a conversion input.
+
+On SolidCraft 0.52 and newer, a through-all cut can also follow a single earlier
+new-body extrude without a decoded body name, provided only sketches intervene.
+Multiple unnamed producers, intervening body operations, and stored result bodies
+that do not resolve to one body retain the named
+`history/through-all-body-unresolved` loss. A face-profile extrude starting from
+the same historical input face with zero offset uses its proven profile plane;
+the existing boundary and outward-normal replay checks still apply. Other
+face-profile object starts and ends retain `history/face-extrude-object`. Older
+targets retain both previous refusals and the original geometry.
 
 Alibre `.AD_PRT` and `.AD_SMP` conversion keeps embedded STEP geometry and
 reports `alibre/history.not-supported` for feature history, sketches and parameters.

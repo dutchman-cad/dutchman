@@ -7,6 +7,30 @@ Candidate and stable tags also run the full CI matrix and release builds; the st
 rebuild does not replace the promoted candidate files. PRs run fast Linux checks, and the
 merge queue runs the full matrix once per group. Pushes to `main` keep their existing checks.
 
+## Pause scheduled runs during a release
+
+Before tagging, set the repository variable `RELEASE_WINDOW` to `1`:
+
+```sh
+gh variable set RELEASE_WINDOW --body 1 -R dutchman-cad/dutchman
+```
+
+While it is `1`, scheduled workflow runs skip all jobs, including result and issue
+reporting jobs. Manual (`workflow_dispatch`), push (including tags), pull request
+and merge group runs keep their usual behavior. This does not stop runs already
+in progress. Only `1` pauses schedules. An unset variable or any other value allows schedules as usual;
+CI warns on scheduled runs when a nonempty value other than `1` is set. An
+organization-level variable named `RELEASE_WINDOW` applies to every repository
+with access to that variable.
+
+After the final release ships, restore schedules:
+
+```sh
+gh variable delete RELEASE_WINDOW -R dutchman-cad/dutchman
+```
+
+These steps are manual for now; the release tool will manage the variable later.
+
 ## Links that must resolve before a release
 
 - The CAD Lifeboat download link, `LIFEBOAT_DOWNLOAD_URL` in
@@ -202,6 +226,18 @@ checks that checksum, attaches the zip and adds the version-less `dutchman-plugi
 candidate builds (`release-build.yml`) don't build the plugin yet. A change to
 `crates/dutchman-plugin/plugin.json` or `.cargo/config.toml` starts the full build on a pull
 request. See [the plugin notes](plugin.md).
+
+CI's `plugin-size` job builds and packages the shipping plugin for code changes in the
+merge queue and on main, and for pull requests that change the plugin, its packaging or
+the cadmpeg pin, or carry the `plugin-size` label (it counts from the next push; adding a
+label does not start a run). Other code pull requests skip it.
+The nightly workflow repeats the check before publishing, providing a daily backstop,
+using the same `scripts/build-shipping-plugin.sh` commands as the release job. It warns
+at 58 MiB (60,817,408 bytes) and fails above the package budget (67,000,000 bytes by
+default, controlled by `PLUGIN_WASM_MAX_BYTES`). The job summary reports component bytes
+and headroom to the warning threshold, package budget and SolidCraft's 67,108,864-byte
+component cap, including when packaging rejects an oversized component. The separate
+`plugin-host` test build uses a larger budget and does not check shipping size.
 
 For just the Linux x86_64 tarball and its checksum, dispatch with `targets: linux-x86_64`: `gh workflow run release-build.yml --ref <branch> -f targets=linux-x86_64`.
 

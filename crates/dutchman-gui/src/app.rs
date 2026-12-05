@@ -3281,11 +3281,14 @@ impl App {
             if self.inputs.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(theme::SPACE_4);
-                    ui.label(RichText::new("Drop design files, folders, ZIPs or link shortcuts here").heading());
                     ui.label(
-                        RichText::new("Fusion, Inventor, SolidWorks, FreeCAD, CATIA, Creo, NX, Creo View, Alibre Design, Rhino, ACIS, STEP and IGES")
-                        .small()
-                        .color(p.tide),
+                        RichText::new("Drop design files, folders, ZIPs or link shortcuts here")
+                            .heading(),
+                    );
+                    ui.label(
+                        RichText::new(crate::file_filters::drop_zone_formats())
+                            .small()
+                            .color(p.tide),
                     );
                     ui.add_space(theme::SPACE_4);
                 });

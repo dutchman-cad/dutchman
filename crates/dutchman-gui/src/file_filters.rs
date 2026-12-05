@@ -3,6 +3,38 @@ use std::collections::BTreeSet;
 
 use dutchman_core::{module, Format};
 
+/// The programs and formats whose designs Dutchman converts, from the format registry in its
+/// order, each named once: drawings, IGES and the ambiguous `.prt` (recognized, not converted)
+/// are left out, and a shared name such as "Creo or NX" counts as its programs.
+pub(crate) fn drop_zone_families() -> Vec<String> {
+    let mut families: Vec<String> = Vec::new();
+    for format in Format::ALL {
+        if format.is_drawing() || !(format.reads_geometry() || format.needs_module()) {
+            continue;
+        }
+        let family = if format.needs_module() {
+            "circuit boards"
+        } else {
+            format.family()
+        };
+        for name in family.split(" or ") {
+            if !families.iter().any(|known| known == name) {
+                families.push(name.to_owned());
+            }
+        }
+    }
+    families
+}
+
+/// The drop zone's list of what it converts, generated from the format registry.
+pub(crate) fn drop_zone_formats() -> String {
+    let families = drop_zone_families();
+    match families.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => families.concat(),
+    }
+}
+
 fn add(extensions: &mut BTreeSet<String>, extension: &str) {
     extensions.insert(extension.to_owned());
     extensions.insert(extension.to_ascii_lowercase());
@@ -54,6 +86,35 @@ pub(crate) fn drawings() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drop_zone_names_every_converted_family_once() {
+        let families = drop_zone_families();
+        for (i, name) in families.iter().enumerate() {
+            assert!(!families[..i].contains(name), "{name} twice");
+            assert!(!name.contains(" or "), "{name}");
+        }
+        for format in Format::ALL {
+            if format.is_drawing() || !(format.reads_geometry() || format.needs_module()) {
+                continue;
+            }
+            let family = if format.needs_module() {
+                "circuit boards"
+            } else {
+                format.family()
+            };
+            for name in family.split(" or ") {
+                assert!(families.iter().any(|known| known == name), "{name} missing");
+            }
+        }
+        for name in ["Solid Edge", "OpenSCAD", "circuit boards", "Fusion", "STEP"] {
+            assert!(families.iter().any(|known| known == name), "{name}");
+        }
+        assert!(!families
+            .iter()
+            .any(|known| known == "IGES" || known == "AutoCAD"));
+        assert!(drop_zone_formats().ends_with(&format!(" and {}", families[families.len() - 1])));
+    }
 
     #[test]
     fn solid_edge_designs_are_selectable() {
