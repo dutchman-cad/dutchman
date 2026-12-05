@@ -1,3 +1,2 @@
-### Fixed
-
-- Let you retry choosing SolidCraft’s command-line tool immediately when its first start takes too long, with a message explaining the wait.
+### Desktop app
+- Choosing SolidCraft's command-line tool again works right away when its first start was too slow, and the message now says it took too long instead of that it did not answer.
