@@ -88,3 +88,40 @@ conversion shows which two edges SolidCraft attributes to the face. If they leav
 out, compare all `model.edges` rows of that body on y=-196.5 with their names: edges present under
 other names point to the name filter in `prove_selected` or to SolidCraft's edge naming; edges
 absent or different point to SolidCraft's rebuild. Nothing here points to the cadmpeg reader.
+
+## Boundary collection fix
+
+The replay reader in `verify.rs::edge_fields` retains every `model.edges` row, including
+rows without a name (stored as an empty string). The loss happens in
+`face_profile.rs::prove_selected`: it selected only edges whose pipe-separated name
+contained the candidate face name. Names do not establish complete face adjacency.
+The refusal diagnostic repeated the same filter.
+
+Planar proofs and their diagnostics now include every body edge whose start, midpoint,
+and end lie on the candidate plane, regardless of its name, together with all previously
+named edges. The exact boundary comparison and collinear partition joining remain.
+Extra coplanar edges cause a conservative refusal; without an adjacency report they
+cannot safely be discarded. Cylindrical proofs keep their existing name and seam rules.
+A synthetic split-square regression assigns its rebuilt sides to the face, an imported
+base feature, no name, and a chamfer; the old selection is open and the new proof succeeds.
+Removing a side or adding an interior coplanar edge is still refused.
+
+Validation and before/after rows: the single buildq job is recorded in
+`.lane/validation.log`. Before: row 830 is refused with six rebuilt edges despite equal
+1124.0581 mm2 area; rows 834 and 837 are refused downstream as described above.
+
+
+### Validation result
+
+Buildq job 1796450556.051456-d15dd604 ran on aurora and exited 137 after 366 seconds.
+Clippy passed (`EXIT_CLIPPY=0`); all 26 face-profile unit tests passed
+(`EXIT_TEST=0`), including the inherited/unnamed edge regression.
+The format check reported only a wrapping difference in the new test
+(`EXIT_FMT=1`); the exact suggested wrapping was applied locally afterward.
+The release build was killed by systemd-oomd because all builds on the worker
+together were short of memory, not because this job hit its own 36G cap.
+There was no `EXIT_BUILD`: the worker terminated the job before the shell could
+print it. Conversion therefore did not run; after rows 826–838 and mapped/total
+counts are unavailable. No second job was queued. The RailCore outcome remains
+unverified, including whether extra coplanar edges trigger the conservative refusal.
+A release build, conversion, and final formatting check remain to be run.

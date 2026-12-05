@@ -1749,6 +1749,18 @@ fn prove_covered(
     prove_selected(proof, replay, selected).map(|(mirrored, _)| mirrored)
 }
 
+/// Names describe provenance and can omit inherited edges. For a planar face, include
+/// every edge on its plane as well as named edges. Extra coplanar edges deliberately
+/// fail the exact boundary proof: without adjacency we cannot safely discard them.
+fn boundary_edge(face: &ReplayedFace, edge: &ReplayedEdge) -> bool {
+    edge.name.split('|').any(|name| name == face.name)
+        || face.normal.and_then(unit).is_some_and(|normal| {
+            [edge.start, edge.mid, edge.end].iter().all(|point| {
+                dot(sub(*point, face.point), normal).abs() <= crate::tolerances::FACE_PLANE_MM
+            })
+        })
+}
+
 fn prove_selected(
     proof: &Proof,
     replay: &Replay,
@@ -1817,7 +1829,7 @@ fn prove_selected(
                 // Its edges are the face's, no more and no fewer.
                 let named: Vec<&ReplayedEdge> = edges
                     .iter()
-                    .filter(|rebuilt| rebuilt.name.split('|').any(|name| name == candidate.name))
+                    .filter(|rebuilt| boundary_edge(candidate, rebuilt))
                     .collect();
                 let bounded = if let Some(source) = &cylindrical {
                     // A whole cylinder has no physical axial boundary. Kernels may
@@ -1893,7 +1905,7 @@ fn not_found(face: &Boundary, nearest: Option<(f64, &ReplayedFace, &[ReplayedEdg
     };
     let named: Vec<&ReplayedEdge> = edges
         .iter()
-        .filter(|rebuilt| rebuilt.name.split('|').any(|name| name == candidate.name))
+        .filter(|rebuilt| boundary_edge(candidate, rebuilt))
         .collect();
     // A source piece of a line SolidCraft keeps whole is not the difference to report.
     let runs = straight_runs(
@@ -2749,6 +2761,51 @@ mod tests {
         let reason = not_found(&boundary, Some((0.0, &face, edges.as_slice())));
         assert!(!reason.contains("its edge 0 of"), "{reason}");
         assert!(reason.contains("(20.000, 4.000, 0.000)"), "{reason}");
+    }
+
+    #[test]
+    fn inherited_and_unnamed_planar_edges_complete_the_replayed_boundary() {
+        let boundary = square_boundary(true);
+        let mut edges = replay_lines(&square_boundary(false));
+        for (edge, name) in edges
+            .iter_mut()
+            .zip(["face", "Base Feature1", "", "Chamfer1"])
+        {
+            edge.name = name.to_owned();
+        }
+        let candidate = ReplayedFace {
+            name: "face".to_owned(),
+            area: 100.0,
+            normal: Some([0.0, 0.0, 1.0]),
+            cylinder: None,
+            point: [0.0; 3],
+        };
+        let proof = Proof {
+            sketch: 0,
+            name: String::new(),
+            origin: [0.0; 3],
+            x: [1.0, 0.0, 0.0],
+            y: [0.0, 1.0, 0.0],
+            faces: vec![boundary],
+            entry: None,
+            cylindrical_terminal: false,
+            transform_refusal: None,
+            input_faces: Vec::new(),
+        };
+        let named: Vec<_> = edges.iter().filter(|edge| edge.name == "face").collect();
+        assert!(!bounds(&proof.faces[0], &named));
+        let mut replay = Replay {
+            bodies: vec![("body".to_owned(), edges)],
+            faces: vec![vec![candidate]],
+        };
+        assert!(prove_selected(&proof, &replay, &mut Vec::new()).is_ok());
+        replay.bodies[0].1.pop();
+        assert!(prove_selected(&proof, &replay, &mut Vec::new()).is_err());
+        replay.bodies[0].1 = replay_lines(&square_boundary(false));
+        replay.bodies[0]
+            .1
+            .push(rebuilt((2.0, 2.0), (3.0, 2.0), (4.0, 2.0)));
+        assert!(prove_selected(&proof, &replay, &mut Vec::new()).is_err());
     }
 
     fn rebuilt(start: (f64, f64), mid: (f64, f64), end: (f64, f64)) -> ReplayedEdge {
