@@ -201,7 +201,8 @@ request. See [the plugin notes](plugin.md).
 
 CI's `plugin-size` job builds and packages the shipping plugin for code changes in the
 merge queue and on main, and for pull requests that change the plugin, its packaging or
-the cadmpeg pin, or carry the `plugin-size` label. Other code pull requests skip it.
+the cadmpeg pin, or carry the `plugin-size` label (it counts from the next push; adding a
+label does not start a run). Other code pull requests skip it.
 The nightly workflow repeats the check before publishing, providing a daily backstop,
 using the same `scripts/build-shipping-plugin.sh` commands as the release job. It warns
 at 58 MiB (60,817,408 bytes) and fails above the package budget (67,000,000 bytes by
