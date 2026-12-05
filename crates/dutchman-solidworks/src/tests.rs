@@ -238,6 +238,11 @@ fn synthetic_histories_match_macro_goldens() {
             include_str!("../tests/golden/extents.swb"),
         ),
         (
+            "planes",
+            generated(&plane_rows()).unwrap(),
+            include_str!("../tests/golden/planes.swb"),
+        ),
+        (
             "pockets",
             generated(&pocket_rows()).unwrap(),
             include_str!("../tests/golden/pockets.swb"),
@@ -345,8 +350,16 @@ fn forms_beyond_the_first_slice_are_refused_by_name() {
             "selected sketch regions",
         ),
         (
-            with(0, "plane", json!({"type": "origin", "name": "XZ"})),
-            "off the XY plane",
+            with(
+                0,
+                "plane",
+                json!({"type": "offset", "base": {"type": "origin", "name": "XZ"}, "distance": "5 mm"}),
+            ),
+            "off the origin planes",
+        ),
+        (
+            with(0, "plane", json!({"type": "origin", "name": "ZX"})),
+            "off the origin planes",
         ),
         (with(0, "type", json!("revolve")), "revolve features"),
         (
@@ -376,7 +389,112 @@ fn a_frame_plane_equal_to_xy_is_the_front_plane() {
     rows[0]["plane"] = json!({"plane": {"origin": [0.0, 0.0, 0.0], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0]}});
     assert_eq!(generated(&rows).unwrap(), generated(&slot_rows()).unwrap());
     rows[0]["plane"]["plane"]["origin"] = json!([0.0, 0.0, 3.0]);
-    assert!(generated(&rows).unwrap_err().contains("off the XY plane"));
+    assert!(generated(&rows)
+        .unwrap_err()
+        .contains("off the origin planes"));
+    // XZ and YZ frames are the Top and Right planes; the same plane with its axes turned
+    // or flipped is not one of them.
+    for (x_dir, y_dir, named) in [
+        ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0], Some("XZ")),
+        ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some("YZ")),
+        ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], None),
+        ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0], None),
+    ] {
+        let mut rows = slot_rows();
+        rows[0]["plane"] =
+            json!({"plane": {"origin": [0.0, 0.0, 0.0], "x_dir": x_dir, "y_dir": y_dir}});
+        let result = generated(&rows);
+        match named {
+            Some(name) => {
+                rows[0]["plane"] = json!({"type": "origin", "name": name});
+                assert_eq!(result.unwrap(), generated(&rows).unwrap());
+            }
+            None => assert!(result.unwrap_err().contains("off the origin planes")),
+        }
+    }
+}
+
+/// A 20 x 10 mm block 6 mm tall standing on XY, a 4 x 3 mm boss sketched on XZ off center
+/// and run 15 mm up +Y, and a 2 x 2 mm notch sketched on YZ and cut 5 mm along +X. No profile
+/// is symmetric about any axis, so a turned or mirrored plane changes the volume.
+fn plane_rows() -> Vec<Value> {
+    let rectangle = |id: u64, name: &str, plane: &str, low: [f64; 2], high: [f64; 2]| {
+        let mut row = sketch_row(
+            id,
+            name,
+            json!([
+                {"type": "line", "id": "c1", "a": 0, "b": 1, "construction": false},
+                {"type": "line", "id": "c2", "a": 1, "b": 2, "construction": false},
+                {"type": "line", "id": "c3", "a": 2, "b": 3, "construction": false},
+                {"type": "line", "id": "c4", "a": 3, "b": 0, "construction": false}
+            ]),
+            points(&[
+                [low[0], low[1]],
+                [high[0], low[1]],
+                [high[0], high[1]],
+                [low[0], high[1]],
+            ]),
+        );
+        row["plane"] = json!({"type": "origin", "name": plane});
+        row
+    };
+    let blind = |distance: &str| json!({"direction": "positive", "distance": distance});
+    vec![
+        rectangle(1, "Block sketch", "XY", [0.0, 0.0], [20.0, 10.0]),
+        extrude_row(2, 1, "Block", "new_body", blind("6 mm")),
+        // XZ's v axis is -Z: this is X 2 to 6, Z 2 to 5.
+        rectangle(3, "Boss sketch", "XZ", [2.0, -5.0], [6.0, -2.0]),
+        extrude_row(4, 3, "Boss", "join", blind("15 mm")),
+        // YZ's axes are +Y and +Z: this is Y 8 to 12, Z 1 to 3.
+        rectangle(5, "Notch sketch", "YZ", [8.0, 1.0], [12.0, 3.0]),
+        extrude_row(6, 5, "Notch", "cut", blind("5 mm")),
+    ]
+}
+
+#[test]
+fn origin_plane_sketches_open_on_the_template_planes() {
+    let script = generated(&plane_rows()).unwrap();
+    for line in [
+        "    OpenSketch\n    AddLine 0, 0, 0.02, 0, False\n",
+        "    OpenSketchOn 2\n    AddLine 0.002, -0.005, 0.006, -0.005, False\n",
+        // On the Right plane, history (u, v) is sketch (-v, u).
+        "    OpenSketchOn 3\n    AddLine -0.001, 0.008, -0.001, 0.012, False\n",
+        "Private Function OriginPlane(ByVal Index As Long) As Object\n",
+    ] {
+        assert!(script.contains(line), "{line}");
+    }
+    // Macros with only XY sketches leave the plane helpers out.
+    assert!(!generated(&slot_rows()).unwrap().contains("OriginPlane"));
+}
+
+#[test]
+fn cadir_sketches_on_xz_and_yz_reach_the_macro() {
+    for (normal, u_axis, opened, circle) in [
+        (
+            json!({"x": 0.0, "y": 1.0, "z": 0.0}),
+            json!({"x": 1.0, "y": 0.0, "z": 0.0}),
+            "    OpenSketchOn 2\n",
+            "    AddCircle 0.005, 0, 0.002, False\n",
+        ),
+        (
+            json!({"x": 1.0, "y": 0.0, "z": 0.0}),
+            json!({"x": 0.0, "y": 1.0, "z": 0.0}),
+            "    OpenSketchOn 3\n",
+            "    AddCircle 0, 0.005, 0.002, False\n",
+        ),
+    ] {
+        let mut wire = dutchman_core::ir_wire::to_value(&pad().ir).unwrap();
+        let frame = &mut wire["model"]["sketches"][0]["placement"]["frame"];
+        frame["normal"] = normal;
+        frame["u_axis"] = u_axis;
+        let (script, _) = written(&model(&wire)).unwrap();
+        assert!(script.contains(opened), "{script}");
+        assert!(script.contains(circle), "{script}");
+        assert!(
+            script.contains("Set Made(1) = Extrude(Made(0), Title, 0.005, False, False)\n"),
+            "{script}"
+        );
+    }
 }
 
 #[test]

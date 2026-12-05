@@ -638,14 +638,36 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
                         }
                         text
                     });
-                    if drawing.rotation.is_some_and(|r| r.get().abs() > 1e-9) {
-                        report.push_coded(
-                            Severity::Dropped,
-                            name(drawing),
-                            code::VIEW_ROTATION_DROPPED,
-                            "the view's rotation on the page is not carried",
-                        );
-                    }
+                    let member = drawing.kind == DrawingKind::Projection && group.is_some();
+                    let rotation = drawing
+                        .rotation
+                        .map(|r| r.get())
+                        .filter(|r| r.is_finite() && r.abs() > 1e-9);
+                    let up = match rotation {
+                        // A view of its own turns on the page: its image turns counterclockwise
+                        // by the rotation, so the model direction now shown as up is the old up
+                        // turned toward the paper's right.
+                        Some(angle) if !member => {
+                            let right = cross(direction, up);
+                            let (sin, cos) = angle.sin_cos();
+                            unit([
+                                cos * up[0] + sin * right[0],
+                                cos * up[1] + sin * right[1],
+                                cos * up[2] + sin * right[2],
+                            ])
+                            .unwrap_or(up)
+                        }
+                        Some(_) => {
+                            report.push_coded(
+                                Severity::Dropped,
+                                name(drawing),
+                                code::VIEW_ROTATION_DROPPED,
+                                "the view's rotation on the page is not carried",
+                            );
+                            up
+                        }
+                        None => up,
+                    };
                     if !source_noted {
                         source_noted = true;
                         report.push_coded(
@@ -1308,6 +1330,45 @@ mod tests {
             Some(Side::Right)
         );
         assert!(codes(&report, "Right").contains(&code::VIEW_ROTATION_DROPPED));
+    }
+
+    /// A page holding one view of its own, `Front`, turned on the page by `turn` radians.
+    fn turned_front(turn: f64) -> (Plan, Report) {
+        let mut model = group_model(None, vec![]);
+        let drawings = &mut model.ir.model.drawings;
+        drawings.retain(|d| d.kind == DrawingKind::Page);
+        if let Some(page) = drawings.first_mut() {
+            hold(page, &["Front"]);
+        }
+        let mut front = member("Front", FRONT.0, FRONT.1, [100.0, 100.0]);
+        front.kind = DrawingKind::View;
+        front.rotation = Some(cadmpeg_ir::scalar::Angle::new(turn).unwrap());
+        drawings.push(front);
+        let mut report = Report::default();
+        let plan = plan(&model, &mut report);
+        (plan, report)
+    }
+
+    fn close(a: [f64; 3], b: [f64; 3]) -> bool {
+        a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9)
+    }
+
+    #[test]
+    fn a_view_of_its_own_carries_its_rotation_in_its_up_direction() {
+        // Turned a quarter turn counterclockwise, the front view's model X (the paper's right)
+        // now points up the page.
+        let (plan, report) = turned_front(std::f64::consts::FRAC_PI_2);
+        let front = view(&plan, "Front");
+        assert!(close(front.direction, [0.0, 1.0, 0.0]));
+        assert!(close(front.up, [1.0, 0.0, 0.0]), "{:?}", front.up);
+        assert!(!codes(&report, "Front").contains(&code::VIEW_ROTATION_DROPPED));
+        // Turned 30 degrees clockwise, up leans toward the paper's left.
+        let (plan, _) = turned_front(-std::f64::consts::FRAC_PI_6);
+        let up = view(&plan, "Front").up;
+        assert!(close(up, [-0.5, 0.0, 3f64.sqrt() / 2.0]), "{up:?}");
+        // No rotation keeps the model's Z up.
+        let (plan, _) = turned_front(0.0);
+        assert!(close(view(&plan, "Front").up, [0.0, 0.0, 1.0]));
     }
 
     #[test]

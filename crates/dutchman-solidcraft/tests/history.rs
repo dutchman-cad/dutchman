@@ -15640,6 +15640,117 @@ fn solidcraft_blends_same_size_groups_that_run_on_smoothly_as_one() {
     assert_eq!(actual["faces"], expected["faces"]);
 }
 
+/// [`smooth_groups_blend`]'s top edges, front, corner arc and left, chamfered 1 mm at 45
+/// degrees in one group instead of filleted.
+fn arc_angle_chamfer() -> Model {
+    let base = smooth_groups_blend();
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let feature = wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    let mut group = feature["definition"]["value"]["value"]["groups"][1].clone();
+    group["edges"]["value"]["edges"] = json!(["front", "arc", "left"]);
+    group.as_object_mut().unwrap().remove("radius");
+    group["spec"] = json!({"kind": "distance_angle", "distance": 1.0,
+        "angle": std::f64::consts::FRAC_PI_4});
+    feature["definition"]["value"] = json!({"kind": "chamfer",
+        "value": {"groups": [group], "flip_direction": false}});
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..base
+    }
+}
+
+/// A 45-degree chamfer along a line, a rounded corner's arc and a line maps as a 1 mm
+/// equal-distance chamfer of all three: SolidCraft's replay shows the arc between the top
+/// plane and the corner's coaxial cylinder, and each line between two square planes.
+#[test]
+fn solidcraft_chamfers_lines_and_an_arc_at_45_degrees() {
+    let Some(cli) = solidcraft() else { return };
+    let model = arc_angle_chamfer();
+    let (document, report) = convert(&model, &replaying(&cli));
+    let chamfers: Vec<_> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["type"] == "chamfer")
+        .collect();
+    if !dutchman_solidcraft::VersionGate::SquareFaceChamfer.supported(
+        dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone())),
+    ) {
+        // Older releases keep the original geometry and name the release the chamfer needs.
+        assert!(chamfers.is_empty(), "{report:?}");
+        assert!(
+            history_line(&report).contains(
+                "45-degree distance-and-angle chamfers on open circular arcs need SolidCraft 0.46.1 or newer"
+            ),
+            "{report:?}"
+        );
+        return;
+    }
+    assert_eq!(chamfers.len(), 1, "{report:?}");
+    assert_eq!(chamfers[0]["distance"], "1 mm", "{report:?}");
+    assert_eq!(chamfers[0]["edges"].as_array().unwrap().len(), 3);
+    let (bytes, _) = written_with(&model, &replaying(&cli));
+    let dir = tempfile::tempdir().unwrap();
+    let actual_path = dir.path().join("actual.sc");
+    std::fs::write(&actual_path, bytes).unwrap();
+    let actual = blend_measurement(&cli, &actual_path, &dir.path().join("actual.json"));
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let script = json!([
+        {"command": "solid.box", "params": {"length": "10 mm", "width": "10 mm", "height": "10 mm", "body_name": "Reference"}},
+        {"command": "solid.fillet", "params": {"edges": [[0,0,5]], "radius": "2 mm", "body": "Reference"}},
+        {"command": "solid.chamfer", "params": {"edges": [[6,0,10],[2.0 - 2.0 * h, 2.0 - 2.0 * h, 10],[0,6,10]], "distance": "1 mm", "body": "Reference"}}
+    ]);
+    let expected_path = dir.path().join("expected.json");
+    std::fs::write(&expected_path, script.to_string()).unwrap();
+    let expected = blend_measurement(
+        &cli,
+        &expected_path,
+        &dir.path().join("expected-measured.json"),
+    );
+    assert!(
+        (actual["volume_mm3"].as_f64().unwrap() - expected["volume_mm3"].as_f64().unwrap()).abs()
+            < 1e-5,
+        "{actual} {expected}"
+    );
+    assert_eq!(actual["faces"], expected["faces"]);
+}
+
+/// Targets older than the support window keep the original geometry for a 45-degree chamfer
+/// along an open arc, and name the release it needs.
+#[test]
+fn arc_angle_chamfers_keep_older_targets() {
+    let older = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.45.0".parse().unwrap()));
+    let (document, report) = convert(&arc_angle_chamfer(), &older);
+    let chamfer = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.kind == "chamfer")
+        .unwrap();
+    assert_eq!(
+        chamfer.reason.as_deref(),
+        Some(
+            "45-degree distance-and-angle chamfers on open circular arcs need SolidCraft 0.46.1 or newer (target 0.45)"
+        ),
+        "{report:?}"
+    );
+    assert!(
+        !document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "chamfer"),
+        "{document}"
+    );
+}
+
 /// Synthetic prisms on opposite sides of one sketch, kept as separate bodies. Their
 /// stored example B-rep is deliberately unchanged, as in `input_blend`: the input
 /// topology and SolidCraft's replay, never that final B-rep, select the blend edges.
@@ -19942,6 +20053,70 @@ fn an_inventor_parts_hole_center_alignments_are_carried() {
             circle["id"]
         );
     }
+}
+
+/// Inventor writes every sketch angle dimension as a native `angle_dimension` between two
+/// lines, bound to its `d` parameter. Both a driving and a driven one are carried, each
+/// stating the angle its parameter's value shows.
+#[test]
+fn an_inventor_angle_dimension_drives_its_angle_parameter() {
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let m = &mut wire["model"];
+    let mut diagonal = line(9, [0.0, 0.0], [10.0, 5.0]);
+    diagonal["construction"] = json!(true);
+    m["sketch_entities"].as_array_mut().unwrap().push(diagonal);
+    let theta = 5.0_f64.atan2(10.0);
+    let angle = |key: u32, parameter: u32| {
+        json!({"id": format!("inventor:design:sketch-constraint#{key}"), "sketch": SKETCH,
+               "definition": {"kind": "native", "native_kind": "angle_dimension",
+                              "native_state": 0, "native_flags": 0, "native_properties": {},
+                              "entities": ["f3d:model:sketch-entity#1", "f3d:model:sketch-entity#9"],
+                              "parameter": format!("f3d:model:parameter#{parameter}"),
+                              "operands": []}})
+    };
+    let mut driven = angle(21, 4);
+    driven["driving"] = json!(false);
+    m["sketch_constraints"] = json!([angle(20, 3), driven]);
+    let parameters = m["parameters"].as_array_mut().unwrap();
+    for (ordinal, (key, name, value)) in [(3, "d7", theta), (4, "d8", std::f64::consts::PI - theta)]
+        .into_iter()
+        .enumerate()
+    {
+        parameters.push(
+            json!({"id": format!("f3d:model:parameter#{key}"), "owner": "f3d:model:feature#1",
+            "name": name, "expression": format!("{} deg", value.to_degrees()),
+            "value": {"kind": "angle", "value": value}, "ordinal": ordinal + 2,
+            "dependencies": [], "properties": {}}),
+        );
+    }
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        !report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("constraints not carried")),
+        "{:?}",
+        report.losses()
+    );
+    let angles: Vec<&Value> = document["features"][0]["sketch"]["constraints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|k| k["type"] == "angle")
+        .collect();
+    assert_eq!(angles.len(), 2, "{angles:?}");
+    assert_eq!(angles[0]["param"], "d7");
+    assert!(angles[0].get("flip").is_none());
+    assert!(angles[0].get("driven").is_none());
+    assert!((angles[0]["value"].as_f64().unwrap() - theta).abs() < 1e-12);
+    assert_eq!(angles[1]["param"], "d8");
+    assert_eq!(angles[1]["flip"], true);
+    assert_eq!(angles[1]["driven"], true);
 }
 
 #[test]
@@ -25833,7 +26008,7 @@ fn whole_sketch_sheet_extrudes_keep_open_curves() {
 fn draft_writer() -> SolidCraftWriter {
     SolidCraftWriter::new()
         .verification(Verification::Off)
-        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_46_0))
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_46_1))
 }
 
 /// The example 10 mm cube with a fixed-plane draft of its +X side face about the top face. The
@@ -25982,8 +26157,8 @@ fn solidcraft_drafts_the_side_face_out_or_in_below_the_top_face() {
     let Some(cli) = solidcraft() else { return };
     let version =
         dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()));
-    if version < dutchman_solidcraft::SolidCraftVersion::V0_46_0 {
-        eprintln!("skipped: drafts need SolidCraft 0.46 or newer");
+    if version < dutchman_solidcraft::SolidCraftVersion::V0_46_1 {
+        eprintln!("skipped: drafts need SolidCraft 0.46.1 or newer");
         return;
     }
     // Turned about its top edge, the face's foot moves by 10 tan 5°: out along the top face's
@@ -26098,7 +26273,7 @@ fn drafts_below_the_release_window_keep_the_original_geometry_with_a_named_reaso
             .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_45_0)),
     );
     assert!(
-        history_line(&report).contains("drafts require SolidCraft 0.46 or newer"),
+        history_line(&report).contains("drafts require SolidCraft 0.46.1 or newer"),
         "{}",
         history_line(&report)
     );

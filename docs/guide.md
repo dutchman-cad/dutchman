@@ -714,7 +714,7 @@ are kept and reported as a conflict. Single-file output paths are unchanged.
 
 ### Feature history and the SolidCraft check
 
-Body moves require SolidCraft 0.45 or newer, and fixed-plane drafts 0.46 or newer. These
+Body moves require SolidCraft 0.45 or newer, and fixed-plane drafts 0.46.1 or newer. These
 requirements apply only to designs with a body move or a draft; it does not trigger a general history-loss notice
 for older targets.
 Dutchman keeps resolved translations
@@ -1423,7 +1423,7 @@ On macOS, `dutchman from-solidcraft` also finds Dutchman Convert in
 `~/Applications`, as well as `/Applications` and the command's own app bundle.
 Sync's **Open Sync** restores and focuses its existing window. Progress refreshes
 throughout an update; notification delivery runs separately from scanning.
-Circuit boards offer **Part bodies** under **Advanced › Circuit boards**: **From file** (default) keeps the board’s own models and fills only missing models with stand-in bodies, per part. **Standard (realistic part bodies)** selects Dutchman’s packages. Explicit saved Standard choices are preserved. The CLI equivalent is `--board-bodies standard|file`.
+Circuit boards offer **Part bodies** under **Advanced › Circuit boards**: **From file** (default) keeps the board’s own models and fills only missing models with stand-in bodies, per part. **Standard (realistic part bodies)** selects Dutchman’s packages. Explicit saved Standard choices are preserved. The CLI equivalent is `--board-bodies standard|file|none`.
 
 Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`) selects a solder mask that follows copper (default), or a flat sheet. Advanced › Circuit boards offers Solder mask when the module advertises it. Older modules use their default if the option is rejected.
 
@@ -1488,7 +1488,10 @@ Historical blend edges may match a complete, non-overlapping chain of straight r
 edges on one body, including source edges split across rebuilt faces. Fillets,
 equal-distance chamfers and distance-and-angle chamfers at proven right-angle corners
 can use these partitions. Open circular arcs may also match by both ends, measured
-circular carrier and analytic length when display midpoint samples differ. Missing
+circular carrier and analytic length when display midpoint samples differ. A 45-degree
+distance-and-angle chamfer may also run along open circular arcs and the lines beside
+them when SolidCraft's replay shows each edge's faces meeting square (SolidCraft 0.46.1 or
+newer). Missing
 measurements, gaps, overlaps, edges merged beyond the source endpoints and ambiguous
 picks retain the original geometry with a named history loss. Position checks use the
 existing millimeter tolerance; they do not grow with model coordinates.
@@ -1523,3 +1526,5 @@ evaluation so that sketch failures remain visible. Older and unidentified releas
 the existing evaluation path.
 
 Saved conversion logs and batch reports begin with the Dutchman version, build commit, SolidCraft target, and OS/architecture; diagnostic JSONL start records carry the same identity in `header`, and copies saved from the app begin with that plain header.
+
+For circuit boards, we also offer `none` (app: **None (placed parts only)**) for part bodies when the installed electronics module advertises `bodies.values` containing `none` in `info --json`. This places components without 3D bodies or missing-model notes. We keep `file` as the default. Older modules receive no `--bodies none` flag; the report explains an unsupported selection. Saved settings and worker commands retain the selected mode.

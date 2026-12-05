@@ -484,6 +484,11 @@ pub enum VersionGate {
     /// Fillets and chamfers that blend only their listed edges (`tangent_chain: false`). Only
     /// Onshape blends need it, so it does not count towards an installed release's history notice.
     BlendListedEdges,
+    /// 45-degree distance-and-angle chamfers proven square from SolidCraft's replayed faces: on
+    /// open circular arcs and the straight edges beside a curved one. The gate starts at the
+    /// oldest release of the support window; older targets keep the original geometry. Every
+    /// target before it already loses split-face history, so it adds no history notice.
+    SquareFaceChamfer,
     /// Extrude From and To Object on a flat face at a slant to the sketch.
     SlantedFaceExtent,
     /// Planar extrude face picks evaluated from circular or classified trims.
@@ -524,7 +529,7 @@ impl VersionGate {
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
             Self::MoveBody => SolidCraftVersion::V0_45_0,
-            Self::Draft => SolidCraftVersion::V0_46_0,
+            Self::Draft => SolidCraftVersion::V0_46_1,
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,
             Self::LinkedDesign => SolidCraftVersion::V0_44_0,
             Self::ThinExtrude => SolidCraftVersion::V0_44_0,
@@ -536,6 +541,7 @@ impl VersionGate {
             Self::HoleThreadDepth => SolidCraftVersion::V0_40_0,
             Self::HoleThreadClass => SolidCraftVersion::V0_43_0,
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
+            Self::SquareFaceChamfer => SolidCraftVersion::V0_46_1,
             Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
             Self::CircularFaceExtent | Self::CurvedTerminalFace => SolidCraftVersion::V0_52_0,
@@ -636,6 +642,10 @@ impl SolidCraftVersion {
     /// First release with inch Unified (UNC, UNF) thread designations.
     pub const V0_51_2: Self = Self([0, 51, 2]);
     pub const V0_50_0: Self = Self([0, 50, 0]);
+    /// Oldest release in the window when 45-degree chamfers on open arcs were proven from
+    /// SolidCraft's replayed faces.
+    pub const V0_46_1: Self = Self([0, 46, 1]);
+
     /// Oldest release in the window when fixed-plane draft history and work-plane extrude ends
     /// were mapped.
     pub const V0_46_0: Self = Self([0, 46, 0]);
@@ -4854,7 +4864,8 @@ mod version_tests {
         assert!(!VersionGate::MoveBody.supported(previous));
         assert!(VersionGate::MoveBody.supported(target));
         assert!(!VersionGate::Draft.supported(target));
-        assert!(VersionGate::Draft.supported(SolidCraftVersion::V0_46_0));
+        assert!(!VersionGate::Draft.supported(SolidCraftVersion::V0_46_0));
+        assert!(VersionGate::Draft.supported(SolidCraftVersion::V0_46_1));
         assert!(!loses_history_before_split_faces(previous));
         assert!(!loses_history_before_split_faces(target));
     }
@@ -4890,7 +4901,7 @@ mod version_tests {
         }
         assert_eq!(target.extension(), previous.extension());
         assert!(!loses_history_before_split_faces(target));
-        // Draft history starts at 0.46, the oldest release in the window when it was added.
+        // Draft history starts at 0.46.1, the oldest release in the window when it was gated.
         assert!(!VersionGate::Draft.supported(previous));
         assert!(VersionGate::Draft.supported(target));
     }

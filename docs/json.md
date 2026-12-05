@@ -1213,7 +1213,7 @@ bodies) can keep editable history; their bodies must be named by earlier mapped 
 whether cadmpeg lists them alone or keeps a native reference for each one.
 Shells and fixed-plane drafts keep editable history when their faces are faces of the
 feature's own input topology. Faces known only on the final body, where the feature has
-already removed or tilted them, are refused. Drafts need SolidCraft 0.46 or newer.
+already removed or tilted them, are refused. Drafts need SolidCraft 0.46.1 or newer.
 Replacing a source shape with its mirror is not supported yet: SolidCraft's mirror keeps
 the original. Cosmetic threads lack a resolved standard and pitch in CADIR, so assigning
 SolidCraft's ISO metric designation would invent thread data; these stop the editable prefix.
@@ -2368,7 +2368,7 @@ The report uses `up_axis.found: "y"` and `up_axis.origin: "format_convention"`
 for this fallback. This adds an origin value within the existing JSON schema;
 `mode` and `applied` retain their existing meanings. Inventor defaults are unchanged:
 the available fixtures do not establish an up direction.
-`board_bodies`, when present, names the electronics module bodies mode used (`"standard"` or `"file"`). It is omitted for non-board conversions and when the module rejects the selected mode; a report note explains that the module default was used.
+`board_bodies`, when present, names the electronics module bodies mode used (`"standard"`, `"file"` or `"none"`). It is omitted for non-board conversions and when the module rejects the selected mode; a report note explains that the module default was used.
 
 Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`) selects a solder mask that follows copper (default), or a flat sheet. Advanced › Circuit boards offers Solder mask when the module advertises it. Older modules use their default if the option is rejected.
 

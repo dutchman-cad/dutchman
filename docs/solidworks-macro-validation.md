@@ -1,9 +1,10 @@
 # SolidWorks rebuild macro volunteer checks
 
 The experimental macro writer remains off by default. This developer checklist covers
-its blind cut extrusions and its symmetric, two-sided and through-all extrusion ends; it
-does not enable a new public output option.
-The writer accepts boss and cut extrusions of all closed sketch regions, on XY: one-sided
+its blind cut extrusions, its symmetric, two-sided and through-all extrusion ends, and
+its sketches on the XZ and YZ origin planes; it does not enable a new public output option.
+The writer accepts boss and cut extrusions of all closed sketch regions, on the XY, XZ or
+YZ origin plane (offset and custom sketch planes remain not supported yet): one-sided
 blind, symmetric blind (measured by total distance), and two-sided blind whose first side
 follows the sketch normal. Cuts may also run through all: one way, both ways, or through
 all with a blind second side. A cut requires an earlier solid. Selected regions,
@@ -27,6 +28,7 @@ template's origin and planes). Check each feature remains editable.
 | `slot.swb` | 1920 + 192π ≈ 2523.185789 | 3: sketch, two bosses |
 | `pockets.swb` | 1920 + 188π ≈ 2510.619419 | 6: two sketches, two bosses, two cuts |
 | `extents.swb` | 2000 − 2π ≈ 1993.716815 | 10: five sketches, two bosses, three cuts |
+| `planes.swb` | 1240 | 6: three sketches, two bosses, one cut |
 
 The slot is a 20 × 8 mm rectangle with radius-4 semicircular ends, extending from
 Z = −2 to +10 mm. The pockets use a radius-1 circle at the origin on XY. The first cut
@@ -59,3 +61,25 @@ mismatch against them:
 - With both directions on, direction 2 runs opposite direction 1, and the cut helper's
   reversal for the positive normal applies to direction 1 only.
 - A symmetric through-all cut is written as through all in both directions.
+
+`planes.swb` checks sketches on the other origin planes, with lengths in mm:
+
+| Feature | Sketch | Expected result | Volume after it (mm³) |
+| --- | --- | --- | --- |
+| Block, 6 mm | XY (Front): rectangle X 0 to 20, Y 0 to 10 | box X 0 to 20, Y 0 to 10, Z 0 to 6 | 1200 |
+| Boss, 15 mm | XZ (Top): rectangle X 2 to 6, Z 2 to 5 | prism X 2 to 6, Y 0 to 15, Z 2 to 5; part box Y 0 to 15 | 1260 |
+| Notch, cut 5 mm | YZ (Right): rectangle Y 8 to 12, Z 1 to 3 | removes X 0 to 5, Y 8 to 10, Z 1 to 3 | 1240 |
+
+A boss outside Y 0 to 15 or Z 2 to 5 means the Top plane's axes or normal differ from the
+assumptions below. A volume of 1260 after the notch means the cut ran toward −X or the
+Right plane's axes differ.
+
+These plane assumptions are unverified too:
+
+- A new part's first three reference planes are Front, Top and Right, in that order; the
+  macro picks them by order, not by name.
+- On the Top plane, sketch x is model +X and sketch y is model −Z; its normal is +Y.
+- On the Right plane, sketch x is model −Z and sketch y is model +Y; its normal is +X. The
+  macro writes a point at model (Y, Z) as sketch (−Z, Y).
+- `SketchManager` create calls take sketch-space coordinates on every plane.
+- Extrusion and cut directions follow the plane normal the same way as on the Front plane.

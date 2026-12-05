@@ -318,16 +318,22 @@ impl Mapper<'_, '_> {
         })
     }
 
-    /// A native relation the built sketch already proves. Only its kind and entities are read,
-    /// never its raw operands: an Inventor circle center alignment between a circle or arc and
-    /// a point is kept when that point is the curve's own center.
+    /// A native relation the built sketch proves. Only its kind, entities and parameter are
+    /// read, never its raw operands, flags or state: an Inventor circle center alignment
+    /// between a circle or arc and a point is kept when that point is the curve's own center,
+    /// and an Inventor angle dimension between two lines when its parameter's value names
+    /// exactly one of the angles the solved lines make.
     fn native(&self, definition: &Value) -> Option<Vec<Value>> {
-        if definition.get("native_kind")?.as_str()? != "circle_center_alignment" {
-            return None;
-        }
+        let kind = definition.get("native_kind")?.as_str()?;
         let [first, second] = definition.get("entities")?.as_array()?.as_slice() else {
             return None;
         };
+        if kind == "angle_dimension" {
+            return self.native_angle(first, second, definition.get("parameter")?);
+        }
+        if kind != "circle_center_alignment" {
+            return None;
+        }
         match (self.shape(first)?, self.shape(second)?) {
             (Shape::Curve(c), Shape::Point(p)) | (Shape::Point(p), Shape::Curve(c))
                 if matches!(c.kind, "circle" | "arc") && c.center == Some(*p) =>
@@ -336,6 +342,23 @@ impl Mapper<'_, '_> {
             }
             _ => None,
         }
+    }
+
+    /// An Inventor angle dimension between two lines. The source keeps which of the angles
+    /// between the lines it shows in native flags Dutchman does not read, so the parameter's
+    /// value must name exactly one way to state the angle the solved lines make. An angle
+    /// with no value, or a multiple of a right angle (where an angle and its supplement both
+    /// fit), is not carried, so the parameter never drives the other angle.
+    fn native_angle(&self, first: &Value, second: &Value, parameter: &Value) -> Option<Vec<Value>> {
+        let definition = json!({"first": first, "second": second, "parameter": parameter});
+        let a = self.curve(first, &["line"])?;
+        let b = self.curve(second, &["line"])?;
+        let measured = signed_angle(self.direction(a)?, self.direction(b)?)?;
+        let value = self.angle_value(&definition)?;
+        if angle_statements(measured, value).count() != 1 {
+            return None;
+        }
+        self.angle(&definition)
     }
 
     fn shape_points(&self, entity: &Value) -> Option<Vec<usize>> {
@@ -1323,17 +1346,8 @@ impl Mapper<'_, '_> {
         let measured = signed_angle(self.direction(a)?, self.direction(b)?)?;
         let constraint = match self.angle_value(definition) {
             Some(value) => {
-                let (x, y, flip) = [(a, b, false), (a, b, true), (b, a, false), (b, a, true)]
-                    .into_iter()
-                    .find(|(x, _, flip)| {
-                        let turn = if x.index == a.index {
-                            measured
-                        } else {
-                            -measured
-                        };
-                        let target = value + if *flip { PI } else { 0.0 };
-                        wrap(turn - target).abs() <= ANGLE_TOLERANCE
-                    })?;
+                let (reverse, flip) = angle_statements(measured, value).next()?;
+                let (x, y) = if reverse { (b, a) } else { (a, b) };
                 let mut constraint =
                     json!({"type": "angle", "a": x.index, "b": y.index, "value": value});
                 if let (true, Some(fields)) = (flip, constraint.as_object_mut()) {
@@ -1415,6 +1429,19 @@ impl Mapper<'_, '_> {
 
 /// How far apart (radians) two angles may be and still be the same.
 const ANGLE_TOLERANCE: f64 = 1e-6;
+
+/// The ways an angle of `value` can be stated between two lines whose signed
+/// counter-clockwise angle is `measured`, in order of preference: whether the lines are taken
+/// in reverse order, and whether a half turn is added (SolidCraft's `flip`).
+fn angle_statements(measured: f64, value: f64) -> impl Iterator<Item = (bool, bool)> {
+    [(false, false), (false, true), (true, false), (true, true)]
+        .into_iter()
+        .filter(move |(reverse, flip)| {
+            let turn = if *reverse { -measured } else { measured };
+            let target = value + if *flip { PI } else { 0.0 };
+            wrap(turn - target).abs() <= ANGLE_TOLERANCE
+        })
+}
 
 /// The signed angle from `a` to `b`, counter-clockwise.
 fn signed_angle(a: P2, b: P2) -> Option<f64> {
@@ -1880,6 +1907,74 @@ mod tests {
         );
         // An angle the geometry does not have is not written.
         assert!(shown(50.0).is_empty());
+    }
+
+    #[test]
+    fn an_inventor_angle_dimension_keeps_the_angle_its_parameter_shows() {
+        // The diagonal `d` runs at atan2(30, 40) ≈ 36.87° from the bottom edge `b`.
+        let theta = 30.0_f64.atan2(40.0).to_degrees();
+        let native = |entities: Value, degrees: f64| {
+            run_with_params(
+                vec![json!({"kind": "native", "native_kind": "angle_dimension",
+                           "entities": entities, "parameter": "a", "native_flags": 1,
+                           "operands": []})],
+                angle_param(degrees),
+            )
+        };
+        let acute = native(json!(["b", "d"]), theta);
+        assert_eq!(acute.len(), 1, "{acute:?}");
+        assert_eq!(acute[0]["type"], "angle");
+        assert_eq!(
+            (acute[0]["a"].clone(), acute[0]["b"].clone()),
+            (json!(0), json!(5))
+        );
+        assert!(acute[0].get("flip").is_none());
+        assert_eq!(acute[0]["param"], "theta");
+        assert!((acute[0]["value"].as_f64().unwrap() - theta.to_radians()).abs() < 1e-12);
+        // The supplement between the same lines keeps its own parameter value.
+        let obtuse = native(json!(["b", "d"]), 180.0 - theta);
+        assert_eq!(
+            (obtuse[0]["a"].clone(), obtuse[0]["flip"].clone()),
+            (json!(5), json!(true))
+        );
+        assert_eq!(obtuse[0]["param"], "theta");
+        // Either order of the lines states the same angle.
+        assert_eq!(native(json!(["d", "b"]), theta).len(), 1);
+        // A right angle is its own supplement: which one the parameter drives is unknown.
+        assert!(native(json!(["b", "r"]), 90.0).is_empty());
+        // An angle the lines don't make, a circle, and a wrong entity count are not carried.
+        assert!(native(json!(["b", "d"]), 50.0).is_empty());
+        assert!(native(json!(["b", "c"]), theta).is_empty());
+        assert!(native(json!(["b"]), theta).is_empty());
+        assert!(native(json!(["b", "d", "t"]), theta).is_empty());
+        // Without a parameter value there is no way to tell which angle it shows.
+        assert!(run_with_params(
+            vec![json!({"kind": "native", "native_kind": "angle_dimension",
+                        "entities": ["b", "d"], "parameter": "a", "operands": []})],
+            json!([]),
+        )
+        .is_empty());
+        assert!(run_with_params(
+            vec![json!({"kind": "native", "native_kind": "angle_dimension",
+                        "entities": ["b", "d"], "operands": []})],
+            angle_param(theta),
+        )
+        .is_empty());
+        // A dropped one keeps the reason the report gave before.
+        let report = run_rows(
+            vec![
+                json!({"id": "inventor:design:sketch-constraint#7-1", "sketch": SKETCH,
+                        "definition": {"kind": "native", "native_kind": "angle_dimension",
+                                       "entities": ["b", "r"], "parameter": "a",
+                                       "operands": []}}),
+            ],
+            vec![json!({"id": "a", "name": "d4", "value": {"kind": "angle", "value": PI / 2.0}})],
+        );
+        let loss = report.losses().first().unwrap();
+        assert_eq!(
+            loss.detail,
+            "1 of 1 constraints not carried (native angle_dimension: its native operands have no resolved neutral relation [#1 \"d4\"]); its geometry is exact"
+        );
     }
 
     #[test]
