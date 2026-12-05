@@ -4,6 +4,7 @@
   "ci.yml:ci-result": "always()",
   "ci.yml:docker": "always() && !cancelled() && needs.changes.outputs.full == 'true' && needs.changes.outputs.docker == 'true' && (needs.changes.outputs.full != 'true' || needs.placements.result == 'success')",
   "ci.yml:main-ci-signal": "always() && github.event_name == 'push' && github.ref == 'refs/heads/main'",
+  "ci.yml:plugin-size": "needs.changes.outputs.plugin_size == 'true'",
   "ci.yml:release-build": "github.event_name == 'workflow_dispatch' && inputs.release-builds",
   "ci.yml:release-notes": "true",
   "ci.yml:test-arm-again": "always() && !cancelled() && needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true' && (needs.test-arm.result == 'failure' || needs.test-arm.result == 'cancelled')",

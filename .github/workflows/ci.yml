@@ -64,6 +64,9 @@ jobs:
       # A pull request that touches the plugin, its packaging or the cadmpeg pin also builds the
       # plugin component and imports the Fusion fixtures through it (the plugin-host job).
       plugin: ${{ steps.diff.outputs.plugin }}
+      # The shipping plugin size check: code changes in the merge queue and on main; a pull request
+      # only when it touches the plugin, its packaging or the cadmpeg pin, or has the plugin-size label.
+      plugin_size: ${{ steps.diff.outputs.code == 'true' && (github.event_name != 'pull_request' || steps.diff.outputs.plugin == 'true' || contains(github.event.pull_request.labels.*.name, 'plugin-size')) }}
       platform: ${{ steps.platform.outputs.platform }}
       floor: ${{ steps.platform.outputs.floor }}
       # Self-hosted 'flyer' runners: the merge queue and pushes to main only. Every pull request
@@ -270,6 +273,39 @@ jobs:
   # The plugin's wasm build, run: the component host test imports every Fusion fixture through the
   # real component, so code that only fails on wasm32-unknown-unknown (a thread that cannot start)
   # stops here as a trap instead of in SolidCraft. Needs the wasm32 target, so GitHub-hosted.
+  plugin-size:
+    needs: changes
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (needs.changes.outputs.plugin_size == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@v7
+      - name: Add swap for the plugin build
+        run: |
+          sudo fallocate -l 20G /plugin-swap
+          sudo chmod 600 /plugin-swap
+          sudo mkswap /plugin-swap
+          sudo swapon /plugin-swap
+          free -h
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install wasm-tools
+        run: cargo install --locked wasm-tools --version 1.263.0
+      - name: Build and package the shipping plugin
+        run: |
+          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          export VERSION
+          # CI's workflow-wide RUSTFLAGS would replace the wasm size settings in .cargo/config.toml
+          # (opt-level z, fat LTO, stripped symbols); build exactly as release.yml does.
+          env -u RUSTFLAGS bash scripts/build-shipping-plugin.sh
+      # Packaging leaves the component in place even when it exceeds its budget.
+      - name: Report shipping component size
+        if: always()
+        run: python3 scripts/check-plugin-size.py plugin-out/dutchman.wasm
+
   plugin-host:
     needs: changes
     if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.full == 'true' || needs.changes.outputs.plugin == 'true')
@@ -326,8 +362,9 @@ jobs:
     # 'off' to send these runs back to GitHub.
     runs-on: ${{ (matrix.os == 'ubuntu-latest' && needs.changes.outputs.flyer == 'true') && fromJSON('["self-hosted", "flyer"]') || matrix.os }}
     # 35 on flyer while a new cadmpeg revision builds cold (about 27 min); back to 25 once the
-    # cadmpeg decode slowdown in debug builds is fixed.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || (needs.changes.outputs.flyer == 'true' && 35 || 45) }}
+    # cadmpeg decode slowdown in debug builds is fixed. Windows gets 60: GitHub's Windows runner
+    # now passes 40 minutes on a cold build, and a cancelled run reads as a failed pull request.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || (needs.changes.outputs.flyer == 'true' && 35 || 45) }}
     env:
       # Debug info is most of a cold Windows build's time and is not needed to run the tests.
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -840,7 +877,7 @@ jobs:
   # published image, and a cold build must not hold merges or releases. Accept skips only for the event and path filters above;
   # an unexpectedly skipped dependency must never turn a partial run green.
   ci-result:
-    needs: [changes, fmt, release-notes, clippy, wasm, test, test-arm, test-arm-again, docs, test-macos, msrv, solidcraft-roundtrip, placements, release-build]
+    needs: [changes, fmt, release-notes, clippy, wasm, plugin-size, test, test-arm, test-arm-again, docs, test-macos, msrv, solidcraft-roundtrip, placements, release-build]
     if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always())
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -849,6 +886,7 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
+          PLUGIN_SIZE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'plugin-size') }}
           RELEASE_BUILDS: ${{ inputs.release-builds }}
         run: |
           echo "$RESULTS" | python3 -c '
@@ -858,10 +896,11 @@ jobs:
           outputs = needs["changes"]["outputs"]
           full = outputs.get("full") == "true"
           code = outputs.get("code") == "true"
+          plugin_size = code and (event != "pull_request" or outputs.get("plugin") == "true" or os.environ["PLUGIN_SIZE_LABEL"] == "true")
           native = full and code
           required = {
               "changes": True, "release-notes": True,
-              "fmt": code, "clippy": code,
+              "fmt": code, "clippy": code, "plugin-size": plugin_size,
               "test": code or (event == "pull_request" and outputs.get("platform") == "true"), "docs": not code,
               "wasm": native, "msrv": native or outputs.get("lockfile") == "true",
               "solidcraft-roundtrip": native or (event == "merge_group" and code) or (event == "pull_request" and outputs.get("floor") == "true"),
