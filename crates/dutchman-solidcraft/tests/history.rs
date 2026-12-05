@@ -19718,6 +19718,70 @@ fn an_inventor_parts_hole_center_alignments_are_carried() {
     }
 }
 
+/// Inventor writes every sketch angle dimension as a native `angle_dimension` between two
+/// lines, bound to its `d` parameter. Both a driving and a driven one are carried, each
+/// stating the angle its parameter's value shows.
+#[test]
+fn an_inventor_angle_dimension_drives_its_angle_parameter() {
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let m = &mut wire["model"];
+    let mut diagonal = line(9, [0.0, 0.0], [10.0, 5.0]);
+    diagonal["construction"] = json!(true);
+    m["sketch_entities"].as_array_mut().unwrap().push(diagonal);
+    let theta = 5.0_f64.atan2(10.0);
+    let angle = |key: u32, parameter: u32| {
+        json!({"id": format!("inventor:design:sketch-constraint#{key}"), "sketch": SKETCH,
+               "definition": {"kind": "native", "native_kind": "angle_dimension",
+                              "native_state": 0, "native_flags": 0, "native_properties": {},
+                              "entities": ["f3d:model:sketch-entity#1", "f3d:model:sketch-entity#9"],
+                              "parameter": format!("f3d:model:parameter#{parameter}"),
+                              "operands": []}})
+    };
+    let mut driven = angle(21, 4);
+    driven["driving"] = json!(false);
+    m["sketch_constraints"] = json!([angle(20, 3), driven]);
+    let parameters = m["parameters"].as_array_mut().unwrap();
+    for (ordinal, (key, name, value)) in [(3, "d7", theta), (4, "d8", std::f64::consts::PI - theta)]
+        .into_iter()
+        .enumerate()
+    {
+        parameters.push(
+            json!({"id": format!("f3d:model:parameter#{key}"), "owner": "f3d:model:feature#1",
+            "name": name, "expression": format!("{} deg", value.to_degrees()),
+            "value": {"kind": "angle", "value": value}, "ordinal": ordinal + 2,
+            "dependencies": [], "properties": {}}),
+        );
+    }
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        !report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("constraints not carried")),
+        "{:?}",
+        report.losses()
+    );
+    let angles: Vec<&Value> = document["features"][0]["sketch"]["constraints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|k| k["type"] == "angle")
+        .collect();
+    assert_eq!(angles.len(), 2, "{angles:?}");
+    assert_eq!(angles[0]["param"], "d7");
+    assert!(angles[0].get("flip").is_none());
+    assert!(angles[0].get("driven").is_none());
+    assert!((angles[0]["value"].as_f64().unwrap() - theta).abs() < 1e-12);
+    assert_eq!(angles[1]["param"], "d8");
+    assert_eq!(angles[1]["flip"], true);
+    assert_eq!(angles[1]["driven"], true);
+}
+
 #[test]
 fn an_inventor_part_keeps_its_parameter_expressions() {
     let input = Path::new(env!("CARGO_MANIFEST_DIR"))
