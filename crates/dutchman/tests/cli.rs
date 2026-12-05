@@ -1,5 +1,6 @@
 //! End-to-end checks of the `dutchman` binary.
-
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 

@@ -869,8 +869,9 @@ why; body-seeded composite mirrors and unresolved planes remain unsupported.
 
 Body mirror patterns and join/cut/intersect body combines (optionally keeping the tool
 bodies) can keep editable history; their bodies must be named by earlier mapped features.
-Shells and drafts are refused, since their faces are known only on the final body, where
-the feature has already removed or tilted them; they wait on input face geometry.
+Shells and fixed-plane drafts keep editable history when their faces are faces of the
+feature's own input topology. Faces known only on the final body, where the feature has
+already removed or tilted them, are refused. Drafts need SolidCraft 0.46 or newer.
 Replacing a source shape with its mirror is not supported yet: SolidCraft's mirror keeps
 the original. Cosmetic threads lack a resolved standard and pitch in CADIR, so assigning
 SolidCraft's ISO metric designation would invent thread data; these stop the editable prefix.
@@ -1350,6 +1351,13 @@ usual refusal. The Degraded loss `history/body-fallback-imported` explains the
 absent input. Recover the original external design to recover the editable recipe.
 Cuts and joins cannot use this fallback.
 
+A new-body extrude that ends on a curved face Dutchman cannot rebuild for the target (a
+surface kind other than a cylinder, cone, sphere or torus, a target older than SolidCraft
+0.52, or a face it cannot pin down) is also written as its stored result: the source's
+history body for that feature, or its final body when no later feature changes it. The
+Degraded loss `history/curved-end-imported` keeps the refusal reason, and later features
+continue. Joins, cuts and extrudes with no stored result still stop there.
+
 A loft section reported as a native profile with no resolved boundary or point
 cannot supply an editable section. Keep the reported loss; do not infer a face or
 point from the final body or interpret its native identifier. Resolved terminal
@@ -1473,7 +1481,7 @@ file. Markdown totals beneath the heading keep all four outcome categories,
 including zeros; CSV contains only the header and one row per file. These local
 summaries contain names and paths; review before sharing.
 
-For circuit boards, `--board-bodies standard|file` (MCP `board_bodies`) selects board models (`file`, default), filling only missing models with stand-ins per part, or Dutchman packages (`standard`). The app offers Part bodies under Advanced › Circuit boards. Check the report for a fallback note with older modules.
+For circuit boards, `--board-bodies standard|file|none` (MCP `board_bodies`) selects board models (`file`, default), filling only missing models with stand-ins per part, or Dutchman packages (`standard`). The app offers Part bodies under Advanced › Circuit boards. Check the report for a fallback note with older modules.
 
 Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`) selects a solder mask that follows copper (default), or a flat sheet. Advanced › Circuit boards offers Solder mask when the module advertises it. Older modules use their default if the option is rejected.
 
@@ -1518,3 +1526,5 @@ Alibre `.AD_PRT` and `.AD_SMP` conversion keeps embedded STEP geometry and
 reports `alibre/history.not-supported` for feature history, sketches and parameters.
 If no usable geometry can be read, export STEP from Alibre Design and convert that
 file instead. See `docs/alibre.md`.
+
+For circuit boards, we also offer `none` (app: **None (placed parts only)**) for part bodies when the installed electronics module advertises `bodies.values` containing `none` in `info --json`. This places components without 3D bodies or missing-model notes. We keep `file` as the default. Older modules receive no `--bodies none` flag; the report explains an unsupported selection. Saved settings and worker commands retain the selected mode.

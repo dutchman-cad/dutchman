@@ -3,7 +3,7 @@
 use super::*;
 use std::io::{BufRead, Read, Write};
 use std::net::TcpListener;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 const HELPER: &str = "share_scratch::tests::share_scratch_subprocess";
@@ -107,7 +107,7 @@ fn check(scenario: &str) {
         let _ = blocked.recv_timeout(Duration::from_secs(10));
         let _ = socket.write_all(b"xxxx");
     });
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let mut child = dutchman_core::background_command(std::env::current_exe().unwrap())
         .args(["--exact", HELPER, "--nocapture"])
         .env(SCENARIO, scenario)
         .env("DUTCHMAN_TEST_SHARE_MOCK", address)
@@ -151,7 +151,7 @@ fn check(scenario: &str) {
     };
     if scenario == "interrupt" {
         #[cfg(unix)]
-        assert!(Command::new("kill")
+        assert!(dutchman_core::background_command("kill")
             .args(["-INT", &child.id().to_string()])
             .status()
             .unwrap()

@@ -852,12 +852,19 @@ fn side(
                     } else {
                         why
                     };
-                    let value = selection
+                    let Some(value) = selection
                         .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
                         .and_then(|s| s.get("value"))
                         .filter(|value| super::face_profile::is_cylinder_end(feature, value, ctx))
-                        .ok_or(why)?;
-                    super::face_profile::cylinder_end(feature, value, ctx, travel)?
+                    else {
+                        ctx.curved_end = super::faces::curved(ctx, selection);
+                        return Err(why);
+                    };
+                    super::face_profile::cylinder_end(feature, value, ctx, travel).inspect_err(
+                        |_| {
+                            ctx.curved_end = true;
+                        },
+                    )?
                 }
             };
             // ToShape carries only a face selection in CADIR; it has no offset or flip.

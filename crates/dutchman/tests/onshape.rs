@@ -1,4 +1,6 @@
 //! No test in this file opens a socket. Responses are synthetic OpenAPI-shaped records.
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

@@ -341,7 +341,8 @@ impl Window {
                                                         } else {
                                                             "dutchman-gui"
                                                         });
-                                                    std::process::Command::new(app)
+                                                    // visible: Open the app, file, folder or installer requested by the user.
+                                                    dutchman_launcher::visible_command(app)
                                                         .arg("--fetch-again")
                                                         .arg(dutchman::link::path_for(
                                                             &design.design,

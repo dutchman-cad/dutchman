@@ -671,7 +671,7 @@ fn os_version() -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn command_value(program: &str, args: &[&str]) -> Option<String> {
-    let mut command = std::process::Command::new(program);
+    let mut command = dutchman_core::background_command(program);
     command.args(args).stdin(std::process::Stdio::null());
     let output = command.output().ok()?;
     output
@@ -710,7 +710,7 @@ fn clock_ticks() -> Option<u64> {
     {
         static TICKS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
         *TICKS.get_or_init(|| {
-            let output = std::process::Command::new("getconf")
+            let output = dutchman_core::background_command("getconf")
                 .arg("CLK_TCK")
                 .output()
                 .ok()?;

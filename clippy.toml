@@ -3,3 +3,10 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
+
+# A process Dutchman starts on Windows must not open a console window (it steals focus):
+# build it with dutchman_launcher::background_command, or visible_command for something the
+# person asked to see. crates/dutchman/tests/background_commands.rs checks the same thing.
+disallowed-methods = [
+    { path = "std::process::Command::new", reason = "use dutchman_launcher::background_command (no console window on Windows) or visible_command (opens what the person asked for)" },
+]

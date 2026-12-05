@@ -83,7 +83,7 @@ only its suffix.
 
 | Drawing | Files | Level today |
 |---|---|---|
-| FreeCAD TechDraw | pages inside `.FCStd` | Sheets (paper size) and views (direction, scale, place) are written as a SolidCraft drawing inside the converted `.sc`, drawn from that model. Projection groups are written as projected views of their front view, with the drawing's first- or third-angle projection. Dimensions, notes, balloons, section and detail views are reported as not written. |
+| FreeCAD TechDraw | pages inside `.FCStd` | Sheets (paper size) and views (direction, scale, place) are written as a SolidCraft drawing inside the converted `.sc`, drawn from that model. Projection groups are written as projected views of their front view, with the drawing's first- or third-angle projection. Free text annotations are written as notes on their sheet. Dimensions, rich text annotations, balloons, section and detail views are reported as not written. |
 | Inventor | `.idw` | Accepted and identified; sheets and views are not decoded yet (`drawing.format.not_decoded`). |
 | SolidWorks | `.slddrw` | Accepted and identified; not decoded yet. |
 | Fusion | `.f2d`, and drawings inside `.f3z` | Accepted and identified; not decoded yet. |
@@ -123,7 +123,7 @@ After the results, a refused conversion (except IGES and circuit boards) or a hi
 didn't fully map prints one invitation to make [test files](https://dutchmancad.xyz/fixtures/) or type
 `/volunteer` in [Discord](https://discord.gg/yTcseBEdeu); `--quiet` hides it, and with
 `--json` stdout holds only the report. The desktop app shows the same under its results.
-Got a file that converts wrong? Please send it, with a STEP export of the exact same design, to Dutchy in a Discord DM.
+Got a file that converts wrong? Please send it to Dutchy in a Discord DM; a STEP export of the exact same design helps too, if you have one. For Onshape, download one of your own designs that converts badly with the Dutchman app and send that file: Onshape test files are no longer made from recipes.
 
 ## Per program
 

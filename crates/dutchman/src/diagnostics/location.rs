@@ -448,7 +448,7 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let status = dutchman_core::background_command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "diagnostics::location::tests::running_log_is_found_at_launch_in_an_isolated_home",

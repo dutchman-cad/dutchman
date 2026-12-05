@@ -1,6 +1,7 @@
 //! `dutchman sync`: converting again only the sources that changed, and keeping the previous
 //! design when that fails.
-
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::io::{BufRead, Read, Write};

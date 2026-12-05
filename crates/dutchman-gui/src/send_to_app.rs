@@ -338,13 +338,13 @@ fn local_time(value: &str) -> Option<String> {
     #[cfg(target_os = "windows")]
     let output = {
         // Values come from a sidecar: pass as an environment value, never as script code.
-        let mut command = std::process::Command::new("powershell.exe");
+        let mut command = dutchman_core::background_command("powershell.exe");
         command.env("DUTCHMAN_DATE", value).args(["-NoProfile", "-Command", "$v=$env:DUTCHMAN_DATE; if ($v.StartsWith('@')) { $d=[DateTimeOffset]::FromUnixTimeSeconds([long]$v.Substring(1)) } else { $d=[DateTimeOffset]::Parse($v) }; $d.LocalDateTime.ToString('MMM d HH:mm', [Globalization.CultureInfo]::InvariantCulture)"]);
         command.output().ok()?
     };
     #[cfg(target_os = "macos")]
     let output = {
-        let mut command = std::process::Command::new("date");
+        let mut command = dutchman_core::background_command("date");
         command.env("LC_ALL", "C");
         if let Some(seconds) = value.strip_prefix('@') {
             command.args(["-r", seconds]);
@@ -359,7 +359,7 @@ fn local_time(value: &str) -> Option<String> {
         command.arg("+%b %e %H:%M").output().ok()?
     };
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let output = std::process::Command::new("date")
+    let output = dutchman_core::background_command("date")
         .env("LC_ALL", "C")
         .args(["-d", value, "+%b %-d %H:%M"])
         .output()
