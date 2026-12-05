@@ -3759,9 +3759,17 @@ impl App {
                     })
                     .response
                     .labelled_by(bodies_label.id);
-                ui.small(crate::i18n::board_text(
-                    "From file keeps the board’s models; only missing models get stand-in bodies.",
-                ));
+                ui.small(match self.options.board_bodies {
+                    dutchman_core::BoardBodies::File => crate::i18n::board_text(
+                        "From file keeps the board’s models; only missing models get stand-in bodies.",
+                    ),
+                    dutchman_core::BoardBodies::Standard => {
+                        "Standard gives every part a realistic package body.".to_owned()
+                    }
+                    dutchman_core::BoardBodies::None => {
+                        "Placed parts only; no part bodies are added.".to_owned()
+                    }
+                });
             });
         });
         ui.end_row();

@@ -384,9 +384,7 @@ fn board_bodies_screenshots() {
             .unwrap()
             .click();
         harness.run_steps(8);
-        assert!(harness
-            .query_by_label("None (placed parts only)")
-            .is_some());
+        assert!(harness.query_by_label("None (placed parts only)").is_some());
         shot(
             &mut harness,
             &dir,
@@ -394,6 +392,19 @@ fn board_bodies_screenshots() {
             "board-bodies-open",
             name,
             "Circuit board Part bodies list open, with None (placed parts only).",
+        );
+        harness.get_by_label("None (placed parts only)").click();
+        harness.run_steps(8);
+        assert!(harness
+            .query_by_label("Placed parts only; no part bodies are added.")
+            .is_some());
+        shot(
+            &mut harness,
+            &dir,
+            &mut index,
+            "board-bodies-none",
+            name,
+            "None picked: the hint says what it does.",
         );
     }
     std::fs::write(dir.join("board-bodies.md"), index).unwrap();
