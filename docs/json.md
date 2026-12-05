@@ -2368,7 +2368,7 @@ The report uses `up_axis.found: "y"` and `up_axis.origin: "format_convention"`
 for this fallback. This adds an origin value within the existing JSON schema;
 `mode` and `applied` retain their existing meanings. Inventor defaults are unchanged:
 the available fixtures do not establish an up direction.
-`board_bodies`, when present, names the electronics module bodies mode used (`"standard"` or `"file"`). It is omitted for non-board conversions and when the module rejects the selected mode; a report note explains that the module default was used.
+`board_bodies`, when present, names the electronics module bodies mode used (`"standard"`, `"file"` or `"none"`). It is omitted for non-board conversions and when the module rejects the selected mode; a report note explains that the module default was used.
 
 Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`) selects a solder mask that follows copper (default), or a flat sheet. Advanced › Circuit boards offers Solder mask when the module advertises it. Older modules use their default if the option is rejected.
 

@@ -480,7 +480,7 @@ pub fn reads_file(path: &Path) -> bool {
 }
 
 /// Read a known option's advertised values; older modules accept the original options.
-fn read_option_accepts(options: Option<&Value>, name: &str, value: &str) -> bool {
+pub fn read_option_accepts(options: Option<&Value>, name: &str, value: &str) -> bool {
     match options {
         None => matches!(
             (name, value),
@@ -537,12 +537,15 @@ pub enum BoardBodies {
     /// Keep the board models and fill only missing models with stand-ins.
     #[default]
     File,
+    /// Place components without 3D bodies. Requires an advertised module option.
+    None,
 }
 impl BoardBodies {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Standard => "standard",
             Self::File => "file",
+            Self::None => "none",
         }
     }
 }
@@ -557,7 +560,8 @@ impl std::str::FromStr for BoardBodies {
         match value {
             "standard" => Ok(Self::Standard),
             "file" => Ok(Self::File),
-            _ => Err("board bodies must be standard or file".to_owned()),
+            "none" => Ok(Self::None),
+            _ => Err("board bodies must be standard, file or none".to_owned()),
         }
     }
 }
@@ -1564,6 +1568,52 @@ cat "$out/manifest.json""#
         assert!(read_option_accepts(Some(&options), "bodies", "file"));
         assert!(!read_option_accepts(Some(&options), "bodies", "standard"));
         assert!(!read_option_accepts(Some(&options), "copper", "all"));
+    }
+
+    #[test]
+    fn no_bodies_requires_advertisement() {
+        let _scripts = scripts();
+        assert!(!read_option_accepts(None, "bodies", "none"));
+        for values in [
+            None,
+            Some(r#"["standard","file"]"#),
+            Some(r#"["standard","file","none"]"#),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("args");
+            let body = format!("echo \"$*\" >> '{}'\n{}", log.display(), ok_read());
+            let program = fake(dir.path(), 1, &body);
+            if let Some(values) = values {
+                let script = std::fs::read_to_string(&program).unwrap().replace(
+                    "\"interface\":1",
+                    &format!(
+                        "\"read_options\":{{\"bodies\":{{\"values\":{values}}}}},\"interface\":1"
+                    ),
+                );
+                std::fs::write(&program, script).unwrap();
+            }
+            let advertised = values.is_some_and(|v| v.contains("none"));
+            let info = info(&program, &Limits::default()).unwrap();
+            assert_eq!(
+                read_option_accepts(info.read_options.as_ref(), "bodies", "none"),
+                advertised
+            );
+            let mut report = Report::default();
+            // The dummy STEP is intentionally unreadable; these assertions cover the runner.
+            let _ = read_with(
+                &program,
+                &board(dir.path()),
+                CopperLayers::Outer,
+                BoardBodies::None,
+                &Limits::default(),
+                &mut report,
+            );
+            let args = std::fs::read_to_string(log).unwrap();
+            assert_eq!(args.contains("--bodies none"), advertised);
+            assert_eq!(report.board_bodies.as_deref(), advertised.then_some("none"));
+        }
+        assert_eq!("none".parse::<BoardBodies>().unwrap().name(), "none");
+        assert_eq!(BoardBodies::default(), BoardBodies::File);
     }
 
     #[test]

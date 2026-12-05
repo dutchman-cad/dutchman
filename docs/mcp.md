@@ -1545,3 +1545,5 @@ Alibre `.AD_PRT` and `.AD_SMP` conversion keeps embedded STEP geometry and
 reports `alibre/history.not-supported` for feature history, sketches and parameters.
 If no usable geometry can be read, export STEP from Alibre Design and convert that
 file instead. See [Alibre Design](alibre.md).
+
+For circuit boards, we accept `board_bodies: "none"` to place parts without 3D bodies or missing-model notes. We send it only when the installed module advertises that value in `info --json`; older modules keep their behavior and the report explains the unsupported selection.
