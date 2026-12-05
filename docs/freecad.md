@@ -266,7 +266,9 @@ and [FreeCAD scripting basics](https://wiki.freecad.org/FreeCAD_Scripting_Basics
 
 Converting a document with TechDraw pages to `.sc` also writes its pages into the design as a
 SolidCraft drawing (SolidCraft 0.47 or newer): each page becomes a sheet with its paper size,
-and each view is drawn from the converted model with its direction, scale and place.
+and each view is drawn from the converted model with its direction, scale and place. A view
+that is not in a projection group keeps its rotation on the page: it is written turned by the
+same angle.
 
 A projection group's views keep their links. The group's front view becomes a base view and
 every other view of the group is projected from it, on the side the page shows it, with the

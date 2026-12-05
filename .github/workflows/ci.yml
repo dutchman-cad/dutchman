@@ -38,6 +38,31 @@ env:
 # runs started by hand on main) save, so pull requests and merge queue groups never evict each other's or main's cache.
 
 jobs:
+  # The daily run checks main against outside changes (runner images, SolidCraft releases).
+  # When a push to main started a run for this same commit within the last day, that run
+  # already covers it, so this one cancels itself instead of holding runners twice. Its own job,
+  # with no checkout, so only it holds the right to cancel; the other jobs start beside it and
+  # stop when it cancels the run.
+  schedule-skip:
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (github.event_name == 'schedule')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Skip a scheduled run a push run already covers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          covered=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&head_sha=$GITHUB_SHA&per_page=20" \
+            --jq "[.workflow_runs[] | select(.created_at >= \"$since\") | select(.conclusion != \"cancelled\")] | length")
+          if [ "$covered" -gt 0 ]; then
+            echo "A push run for $GITHUB_SHA started since $since covers this commit; cancelling this scheduled run."
+            # The cancel stops this job; should it fail, the run simply goes on.
+            gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" && sleep 120 || true
+          fi
+
   # Pull requests add selected platform checks; queue groups keep Linux coverage. Other runs
   # always exercise the full matrix after merge.
   changes:
@@ -93,7 +118,15 @@ jobs:
           if [ "${{ github.event_name }}" != pull_request ] && [ "${{ github.event_name }}" != merge_group ]; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
             echo "code=true" >> "$GITHUB_OUTPUT"
-            echo "docker=true" >> "$GITHUB_OUTPUT"
+            # The image build takes 70-95 minutes and only reports. A push to main builds it when
+            # the image's own inputs change; the daily run, runs started by hand and tags always do.
+            if [ "${{ github.event_name }}" = push ] && [ "${{ github.ref }}" = refs/heads/main ] \
+              && git cat-file -e "$BASE^{commit}" 2>/dev/null \
+              && ! git diff --name-only "$BASE" HEAD | grep -qE '^(Dockerfile$|\.dockerignore$|docker/|crates/dutchman-web/|docs/docker\.md$|\.github/workflows/ci\.yml$)'; then
+              echo "docker=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "docker=true" >> "$GITHUB_OUTPUT"
+            fi
             echo "placements=true" >> "$GITHUB_OUTPUT"
             echo "lockfile=true" >> "$GITHUB_OUTPUT"
             echo "plugin=true" >> "$GITHUB_OUTPUT"
@@ -628,7 +661,7 @@ jobs:
     needs: [changes, placements]
     if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && !cancelled() && needs.changes.outputs.full == 'true' && needs.changes.outputs.docker == 'true' && (needs.changes.outputs.full != 'true' || needs.placements.result == 'success'))
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 110
     # Reports, never blocks: a slow or failed image build here doesn't fail CI or hold a release.
     # The published image is checked before it is pushed (release-image.yml).
     continue-on-error: true
@@ -841,7 +874,7 @@ jobs:
       - name: Replay histories in SolidCraft
         run: |
           export SOLIDCRAFT_CLI="$PWD/solidcraft-${SOLIDCRAFT_VERSION}-linux-x86_64/bin/solidcraft-cli"
-          cargo test --locked -p dutchman-solidcraft --test history --test assembly --test topological_edges --test drawing
+          cargo test --locked -p dutchman-solidcraft --test history --test assembly --test topological_edges --test drawing --test drawing_rotation
       - name: Test written-design comparison in SolidCraft
         if: matrix.solidcraft.version == 'newest'
         env:
@@ -922,7 +955,7 @@ jobs:
           if any(outputs.get(key) not in ("true", "false") for key in ("full", "code", "rust", "docker", "platform", "floor")):
               bad["changes"] = "missing or unexpected filter outputs"
           if event not in ("pull_request", "merge_group"):
-              if not full or not code or outputs.get("rust") != "true" or outputs.get("docker") != "true":
+              if not full or not code or outputs.get("rust") != "true" or (event != "push" and outputs.get("docker") != "true"):
                   bad["changes"] = "full matrix filters must all be true"
           if event in ("pull_request", "merge_group") and full:
               bad["changes"] = "pre-merge checks must use selective coverage"

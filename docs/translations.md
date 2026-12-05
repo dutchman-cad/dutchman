@@ -14,14 +14,29 @@ message the panel copies for the Discord DM stays English, because the team's bo
 Text that comes from the converter, the report service or the module updater, such as an error
 message, a folder plan or the answer to a send, stays English for now.
 
+The **Dutchman update** window's headings, notes and buttons use the catalogs too: checking for
+updates, the offered release, and the download, install and restart steps. The install button's
+label, the reason an update failed, the release notes, the fixed-reports notice and the output of
+the update command or package manager stay English for now, as does the header's update
+button.
+
 The errors shown when a pasted or dropped download link can't be fetched, such as a host that
 can't be reached or a file over the 2 GB limit, use the catalogs too. Errors from Onshape links
 stay English for now.
+
+The run log line on result cards and in the problem report review, its **Show this run's log**
+and **Copy log to…** buttons, their hover notes, the copy dialog's title and the errors when the
+log can't be copied use the catalogs too. The system's reason inside such an error and the
+note about the log's version stay English for now.
 
 The **Dutchman Sync** window uses the catalogs for its folder list, status words, buttons, the
 add-folder page and the reasons it gives when a folder can't be added or saved. The Onshape
 status, program names and errors from the system, such as one from the start-at-login setting,
 stay English for now.
+
+The **These files already exist** window, shown before a conversion that would replace files in
+the output folder, uses the catalogs for its heading, note and buttons. The reason given for each
+file, such as "not made by Dutchman", stays English for now.
 
 ## The files
 

@@ -133,8 +133,21 @@ pub fn fixtures_pitch<'a>(reports: impl IntoIterator<Item = &'a Value>) -> Optio
     if programs.is_empty() {
         return None;
     }
-    let programs = programs.into_iter().collect::<Vec<_>>().join(", ");
-    Some(format!("Want to help Dutchman read {programs} better? If you have {programs}, you can make a few small test files from short recipes: {FIXTURES_URL} or type /volunteer in our Discord ({DISCORD_URL}). Got a file that converts wrong? Please drop it, with a STEP export of the exact same design, in a DM to Dutchy in our Discord."))
+    // Onshape test files are no longer made from recipes: an Onshape user helps most with a
+    // download of one of their own designs that converts badly.
+    let onshape = programs.remove("Onshape");
+    let mut pitch = String::new();
+    if !programs.is_empty() {
+        let programs = programs.into_iter().collect::<Vec<_>>().join(", ");
+        pitch.push_str(&format!("Want to help Dutchman read {programs} better? If you have {programs}, you can make a few small test files from short recipes: {FIXTURES_URL} or type /volunteer in our Discord ({DISCORD_URL}). "));
+    } else if onshape {
+        pitch.push_str(&format!("Want to help Dutchman read Onshape better? Download one of your own Onshape designs that converts badly with the Dutchman app and send that file to Dutchy by DM in our Discord ({DISCORD_URL}). "));
+    }
+    if onshape && !pitch.starts_with("Want to help Dutchman read Onshape") {
+        pitch.push_str("Using Onshape? Download one of your own Onshape designs that converts badly with the Dutchman app and send that file to Dutchy by DM. ");
+    }
+    pitch.push_str("Got a file that converts wrong? Please drop it in a DM to Dutchy in our Discord; a STEP export of the exact same design helps too, if you have one.");
+    Some(pitch)
 }
 
 /// What "unverified" means for an editable history, said next to the word in the app: not a
@@ -2087,7 +2100,7 @@ mod tests {
                 && !pitch.contains("read STEP")
                 && !pitch.contains("have STEP")
         );
-        assert!(pitch.ends_with("Got a file that converts wrong? Please drop it, with a STEP export of the exact same design, in a DM to Dutchy in our Discord."));
+        assert!(pitch.ends_with("Got a file that converts wrong? Please drop it in a DM to Dutchy in our Discord; a STEP export of the exact same design helps too, if you have one."));
         let refused = json!({"ok": false, "input": {"program": "STEP"}});
         assert!(fixtures_pitch([&refused])
             .unwrap()
@@ -2100,6 +2113,22 @@ mod tests {
         assert!(fixtures_pitch([&incomplete])
             .unwrap()
             .contains("read Inventor better?"));
+    }
+
+    #[test]
+    fn onshape_is_asked_for_its_own_designs_not_recipes() {
+        let onshape = json!({"ok": true, "input": {"program": "Onshape"},
+            "verification": {"status": "flattened"}, "history": {"mapped": 1, "total": 2}});
+        let pitch = fixtures_pitch([&onshape]).unwrap();
+        assert!(pitch.starts_with(
+            "Want to help Dutchman read Onshape better? Download one of your own Onshape designs"
+        ));
+        assert!(!pitch.contains("recipes") && !pitch.contains("/volunteer"));
+        let fusion = json!({"ok": false, "input": {"program": "Fusion"}});
+        let both = fixtures_pitch([&onshape, &fusion]).unwrap();
+        assert!(both.starts_with("Want to help Dutchman read Fusion better?"));
+        assert!(!both.contains("read Fusion, Onshape") && !both.contains("have Fusion, Onshape"));
+        assert_eq!(both.matches("Using Onshape?").count(), 1);
     }
 
     #[test]
