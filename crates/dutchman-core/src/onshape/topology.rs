@@ -66,9 +66,33 @@ pub(super) struct State {
     complete_vertices: bool,
 }
 
-type StoredSketches<'a> = Mapping<Option<BTreeMap<&'a str, Mapping<&'a Value>>>>;
+type StoredSketches = Mapping<Option<BTreeMap<String, Mapping<Value>>>>;
 
-fn sketch_information<'a>(bundle: &'a Bundle, prefix: &str) -> StoredSketches<'a> {
+fn sketch_information(bundle: &Bundle, prefix: &str) -> StoredSketches {
+    let snapshot_path = format!("{prefix}/featurescript.json");
+    if bundle.contains(&snapshot_path) {
+        let response = bundle
+            .json(&snapshot_path)
+            .map_err(|_| "featurescript.json is unreadable")?;
+        let snapshot = decode_snapshot(
+            response
+                .get("result")
+                .ok_or("the stored snapshot result is missing")?,
+            0,
+        )?;
+        if let Some(planes) = snapshot.get("sketchPlanes") {
+            let planes = planes
+                .as_object()
+                .filter(|p| p.len() <= super::ROWS)
+                .ok_or("the stored sketch planes are missing or exceed the row limit")?;
+            return Ok(Some(
+                planes
+                    .iter()
+                    .map(|(id, plane)| (id.clone(), Ok(plane.clone())))
+                    .collect(),
+            ));
+        }
+    }
     let path = format!("{prefix}/sketches.json");
     if !bundle.contains(&path) {
         return Ok(None);
@@ -81,14 +105,61 @@ fn sketch_information<'a>(bundle: &'a Bundle, prefix: &str) -> StoredSketches<'a
         let Ok(native) = text(sketch, "featureId") else {
             continue;
         };
-        if sketches.insert(native, Ok(sketch)).is_some() {
+        if sketches
+            .insert(native.to_owned(), Ok(sketch.clone()))
+            .is_some()
+        {
             sketches.insert(
-                native,
+                native.to_owned(),
                 Err("the stored sketch attachment information repeats a feature id".into()),
             );
         }
     }
     Ok(Some(sketches))
+}
+
+// FeatureScript replies wrap maps and arrays in typed values. Bound both nesting
+// and row counts before retaining optional sketch attachment data.
+fn decode_snapshot(value: &Value, depth: usize) -> Mapping<Value> {
+    if depth > 100 {
+        return Err("the stored snapshot exceeds the nesting limit".into());
+    }
+    let kind = text(value, "typeName")?;
+    if kind == "undefined" {
+        return Ok(Value::Null);
+    }
+    let inner = value
+        .get("value")
+        .ok_or("the stored snapshot value is missing")?;
+    match kind {
+        "Map" => {
+            let mut map = serde_json::Map::new();
+            for entry in rows(value, "value")? {
+                let key = decode_snapshot(
+                    entry.get("key").ok_or("the snapshot key is missing")?,
+                    depth + 1,
+                )?;
+                let key = key
+                    .as_str()
+                    .ok_or("the snapshot key is not text")?
+                    .to_owned();
+                let child = decode_snapshot(
+                    entry.get("value").ok_or("the snapshot entry is missing")?,
+                    depth + 1,
+                )?;
+                if map.insert(key, child).is_some() {
+                    return Err("the snapshot repeats a key".into());
+                }
+            }
+            Ok(Value::Object(map))
+        }
+        "Array" => rows(value, "value")?
+            .iter()
+            .map(|v| decode_snapshot(v, depth + 1))
+            .collect::<Mapping<Vec<_>>>()
+            .map(Value::Array),
+        _ => Ok(inner.clone()),
+    }
 }
 
 pub(super) struct Inputs<'a> {
@@ -99,7 +170,7 @@ pub(super) struct Inputs<'a> {
     features: &'a [Value],
     body_features: Vec<usize>,
     provenance: std::cell::RefCell<Provenance<'a>>,
-    sketches: StoredSketches<'a>,
+    sketches: StoredSketches,
     pub(super) regions: std::cell::RefCell<super::regions::Recovery>,
 }
 
@@ -166,7 +237,12 @@ impl<'a> Inputs<'a> {
         let Some(sketches) = self.sketches.as_ref().map_err(Clone::clone)? else {
             return Ok(None);
         };
-        sketches.get(native).ok_or("the stored sketch attachment frame is missing from sketches.json; fetch a new bundle")?.as_ref().copied().map(Some).map_err(Clone::clone)
+        sketches
+            .get(native)
+            .ok_or("the stored sketch attachment frame is missing; fetch a new bundle")?
+            .as_ref()
+            .map(Some)
+            .map_err(Clone::clone)
     }
 
     pub(super) fn unique_feature(&self, native: &str, ordinal: usize) -> Mapping<()> {

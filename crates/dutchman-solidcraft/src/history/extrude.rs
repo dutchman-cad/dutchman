@@ -26,6 +26,16 @@ pub(crate) fn map(
     if surface && ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
         return Err("sheet extrudes require SolidCraft 0.52 or newer; choose a newer target to keep this feature editable".to_owned());
     }
+    // Starting on the very face used as the profile is exactly the profile plane.
+    // Keep the boundary/outward-normal replay proof; no independent object pick is needed.
+    let mut normalized = definition.clone();
+    if ctx.target_version >= crate::SolidCraftVersion::V0_52_0 && coincident_face_start(definition)
+    {
+        if let Some(fields) = normalized.as_object_mut() {
+            fields.insert("start".to_owned(), json!({"kind":"profile_plane"}));
+        }
+    }
+    let definition = &normalized;
     let thin = super::thin::map(feature, definition, ctx)?;
     let reference = definition.get("profile").map(super::profile::planar);
     let face_profile = reference
@@ -101,6 +111,43 @@ pub(crate) fn map(
     let forward = forward(definition.get("direction"), sketch.normal)?;
     let mut reduced_definition = definition.clone();
     let mut reduced = false;
+    let through_next = definition
+        .pointer("/extent/side/termination/kind")
+        .and_then(Value::as_str)
+        == Some("through_next");
+    if through_next {
+        if ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
+            return Err("through-next extrudes require SolidCraft 0.52 or newer; choose a newer target to keep this feature editable".to_owned());
+        }
+        // A final body cannot identify the first face in the feature's input. Use only
+        // the uniquely owned historical input state, then run the same face and
+        // source-result proofs as a reduced to-shape sweep below.
+        let states = ctx.arena("feature_input_topologies");
+        if states.len() > 10_000 {
+            return Err("through-next input topology exceeds the resolution limit".to_owned());
+        }
+        let mut states = states
+            .iter()
+            .filter(|state| state.get("input_of") == feature.get("id"));
+        let state = states.next().ok_or("through-next extrude is not supported yet without stored input face geometry; cadmpeg must supply the feature's input topology")?;
+        if states.next().is_some() {
+            return Err("through-next extrude input topology is not uniquely resolved".to_owned());
+        }
+        let faces = state
+            .get("faces")
+            .and_then(Value::as_array)
+            .filter(|faces| faces.len() > 1 && faces.len() <= 64)
+            .ok_or(
+                "through-next extrude is not supported yet without an input set of 2 to 64 faces",
+            )?;
+        if let Some(termination) = reduced_definition.pointer_mut("/extent/side/termination") {
+            *termination = json!({"kind":"to_shape", "target":{"kind":"historical", "value":{
+                "state":state.get("id"), "faces":faces, "native":"through-next input faces"
+            }}});
+        }
+    }
+    let next_definition = reduced_definition.clone();
+    let definition = &next_definition;
     if let Some(target) = definition
         .pointer("/extent/side/termination/target")
         .filter(|_| {
@@ -130,8 +177,12 @@ pub(crate) fn map(
                     "a to-shape sweep from this profile or start is not supported yet".to_owned(),
                 );
             }
-            let samples = super::profile::sweep_samples(reference, ctx)
-                .ok_or("a to-shape sweep needs resolved profile boundary samples")?;
+            let samples = if through_next {
+                super::profile::sweep_enclosure(reference, ctx).ok_or("through-next extrude is not supported yet without a finite enclosure of its stored primitive sketch curves")?
+            } else {
+                super::profile::sweep_samples(reference, ctx)
+                    .ok_or("a to-shape sweep needs resolved profile boundary samples")?
+            };
             let offset = start_offset(definition.get("start"))?.unwrap_or(0.0);
             let origins = samples
                 .into_iter()
@@ -153,6 +204,7 @@ pub(crate) fn map(
                 ctx,
                 &origins,
                 travel,
+                through_next,
             )?;
             if let Some(fields) = reduced_definition
                 .pointer_mut("/extent/side/termination")
@@ -327,8 +379,19 @@ pub(crate) fn map(
     if operation == "cut"
         && extent.get("through_all").and_then(Value::as_bool) == Some(true)
         && ctx.named_bodies.is_empty()
+        && (ctx.target_version < crate::SolidCraftVersion::V0_50_0
+            || ctx.generated_bodies.is_empty())
     {
-        return Err("its through-all cut has no earlier named body; resolve its body-producing feature first".to_owned());
+        // Keep the generated-body gate above independent of the newer exception:
+        // a sole unnamed seed has no captured result identity to bind. Stored result
+        // bodies that did not resolve to one generated body (for example two bodies
+        // from the seed) leave the target ambiguous, so the refusal stays.
+        if !(ctx.target_version >= crate::SolidCraftVersion::V0_52_0
+            && ctx.arena("feature_result_topologies").is_empty()
+            && sole_unnamed_seed(preceding))
+        {
+            return Err("its through-all cut has no earlier named body; resolve its body-producing feature first".to_owned());
+        }
     }
     let end = end_of_sweep(definition, &extent, &sketch, start_height, forward)
         .filter(|_| !slanted_start);
@@ -423,6 +486,49 @@ pub(crate) fn map(
         fields.insert("body_names".to_owned(), json!(names));
     }
     Ok(out)
+}
+
+/// With just one body producer and no intervening operation, Through All cuts that
+/// body's geometry regardless of whether the source supplied a persistent body name.
+fn sole_unnamed_seed(preceding: &[Value]) -> bool {
+    let mut producers = preceding
+        .iter()
+        .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"));
+    let Some(seed) = producers.next() else {
+        return false;
+    };
+    producers.next().is_none()
+        && seed.get("type").and_then(Value::as_str) == Some("extrude")
+        && seed.get("operation").and_then(Value::as_str) == Some("new_body")
+}
+
+fn coincident_face_start(definition: &Value) -> bool {
+    if definition.pointer("/start/kind").and_then(Value::as_str) != Some("from_face")
+        || definition
+            .pointer("/start/offset")
+            .is_some_and(|offset| number(Some(offset)) != Some(0.0))
+    {
+        return false;
+    }
+    let profile = definition.get("profile").map(super::profile::planar);
+    let Some(profile) = profile
+        .filter(|profile| profile.get("kind").and_then(Value::as_str) == Some("historical_faces"))
+    else {
+        return false;
+    };
+    let Some(start) = definition
+        .pointer("/start/face")
+        .filter(|face| face.get("kind").and_then(Value::as_str) == Some("historical"))
+    else {
+        return false;
+    };
+    let same = |key: &str| {
+        profile
+            .get("value")
+            .and_then(|value| value.get(key))
+            .is_some_and(|value| Some(value) == start.get("value").and_then(|value| value.get(key)))
+    };
+    same("state") && same("faces")
 }
 
 /// Where a one-sided blind sweep of `definition` ends, for the cap proof. `None` for every
@@ -973,6 +1079,16 @@ mod tests {
 
     fn blind(length: f64) -> Value {
         json!({"termination": {"kind": "blind", "length": length}})
+    }
+
+    #[test]
+    fn unnamed_seed_requires_one_unmodified_body_producer() {
+        let seed = json!({"type":"extrude", "operation":"new_body"});
+        let sketch = json!({"type":"sketch"});
+        assert!(sole_unnamed_seed(&[sketch.clone(), seed.clone(), sketch]));
+        assert!(!sole_unnamed_seed(&[]));
+        assert!(!sole_unnamed_seed(&[seed.clone(), seed.clone()]));
+        assert!(!sole_unnamed_seed(&[seed, json!({"type":"remove"})]));
     }
 
     #[test]

@@ -25,7 +25,7 @@ permissions:
 # Main commits have separate groups so a stuck run cannot hold up newer commits,
 # and every commit still finishes. PRs and merge groups keep their ref-based groups.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || 'run' }}
   # Every commit on main finishes its run; a newer push cancels an older one elsewhere.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
@@ -41,6 +41,7 @@ jobs:
   # Pull requests add selected platform checks; queue groups keep Linux coverage. Other runs
   # always exercise the full matrix after merge.
   changes:
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -70,6 +71,9 @@ jobs:
       # hold flyer slots the queue and main need. FLYER=off sends everything to GitHub.
       flyer: ${{ vars.FLYER != 'off' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.runners.outputs.flyer == 'true' }}
     steps:
+      - name: Warn about an unrecognized release window value
+        if: github.event_name == 'schedule' && vars.RELEASE_WINDOW != '' && vars.RELEASE_WINDOW != '1'
+        run: echo '::warning::RELEASE_WINDOW is ignored. Set it to 1 to pause schedules, or delete it to resume.'
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -163,6 +167,7 @@ jobs:
       - run: cargo fmt --all --check
 
   release-notes:
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -243,8 +248,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true'
     # Stays on GitHub-hosted runners: it needs the wasm32-wasip2 target, which the shared runners do not carry,
-    # and a job must not install targets on a shared box.
-    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
+    # and a job must not install targets on a shared box. rust-cache's cleanup of a runner's cargo bin
+    # directory also removed the rustup the shared runners use.
+    runs-on: ubuntu-latest
     # A cold wasm32 build of the plugin takes longer than 5 minutes; the tight limit cancelled it
     # on release-candidate runs.
     timeout-minutes: 20
@@ -442,7 +448,7 @@ jobs:
   # Retry test-arm after a timeout or runner shutdown; never retry a cancelled workflow or test failure.
   test-arm-again:
     needs: [changes, test-arm]
-    if: always() && !cancelled() && needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true' && (needs.test-arm.result == 'failure' || needs.test-arm.result == 'cancelled')
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && !cancelled() && needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true' && (needs.test-arm.result == 'failure' || needs.test-arm.result == 'cancelled'))
     name: test (ubuntu-24.04-arm, again)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 230
@@ -583,7 +589,7 @@ jobs:
   # and converts a fixture through its web server (docs/web.md).
   docker:
     needs: [changes, placements]
-    if: always() && !cancelled() && needs.changes.outputs.full == 'true' && needs.changes.outputs.docker == 'true' && (needs.changes.outputs.full != 'true' || needs.placements.result == 'success')
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && !cancelled() && needs.changes.outputs.full == 'true' && needs.changes.outputs.docker == 'true' && (needs.changes.outputs.full != 'true' || needs.placements.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 180
     # Reports, never blocks: a slow or failed image build here doesn't fail CI or hold a release.
@@ -684,10 +690,11 @@ jobs:
   msrv:
     needs: changes
     if: (needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true') || needs.changes.outputs.lockfile == 'true'
-    # Stays on GitHub-hosted runners: it needs the pinned older toolchain (1.88), and a job must not
-    # install a toolchain on a shared box.
-    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
-    timeout-minutes: 5
+    # Stays on GitHub-hosted runners: it needs the pinned older toolchain (1.88), and installing it
+    # on a shared box changes that box's default toolchain for every later job.
+    runs-on: ubuntu-latest
+    # The check itself takes about 2 min; saving the cache on a busy hosted runner can take as long.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.88
@@ -776,7 +783,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SOLIDCRAFT_CACHE: solidcraft-cache
         run: |
-          # "newest" follows NEWEST_SOLIDCRAFT (0.54); retain the separate 0.18.2 floor job.
+          # "newest" follows NEWEST_SOLIDCRAFT (0.55); retain the separate 0.18.2 floor job.
           if [ "$SOLIDCRAFT_VERSION" = newest ]; then
             SOLIDCRAFT_VERSION=$(sed -n 's/^pub const NEWEST_SOLIDCRAFT: \[u64; 2\] = \[0, \([0-9]*\)\];$/0.\1/p' crates/dutchman-solidcraft/src/verify.rs)
             [[ $SOLIDCRAFT_VERSION =~ ^0\.[0-9]+$ ]] || { echo "NEWEST_SOLIDCRAFT not found" >&2; exit 1; }
@@ -821,7 +828,7 @@ jobs:
   release-build:
     # Tags build directly in release-build.yml; main has the nightly builds. Queue groups
     # check every platform above, without building release archives and installers again.
-    if: github.event_name == 'workflow_dispatch' && inputs.release-builds
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (github.event_name == 'workflow_dispatch' && inputs.release-builds)
     # A called workflow can't hold more than its caller grants: release-build.yml asks for actions: read.
     permissions:
       contents: read
@@ -832,7 +839,7 @@ jobs:
   # an unexpectedly skipped dependency must never turn a partial run green.
   ci-result:
     needs: [changes, fmt, release-notes, clippy, wasm, test, test-arm, test-arm-again, docs, test-macos, docker, msrv, solidcraft-roundtrip, placements, release-build]
-    if: always()
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always())
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -888,7 +895,7 @@ jobs:
 
   main-ci-signal:
     needs: [test, test-arm, test-arm-again, test-macos, wasm, msrv, solidcraft-roundtrip, placements, docker]
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

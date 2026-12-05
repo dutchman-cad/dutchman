@@ -13,10 +13,10 @@ pub(super) fn map(
     report: &mut Report,
 ) -> Result<Value, String> {
     if definition.get("modeled").and_then(Value::as_bool) == Some(true) {
-        // A nominal designation is not a helical construction recipe. In particular,
-        // CADIR's CosmeticThread does not carry hand, class or the actual groove profile.
-        // SolidCraft's modeled option cannot recover those facts. Do not turn this into
-        // an annotation on the unthreaded prefix: that would discard real geometry.
+        // A nominal designation is not a helical construction recipe. Hand, class
+        // and diameters alone do not establish the exact groove profile. The nominal
+        // target profile omits tolerance allowances. An annotation on the unthreaded
+        // prefix would discard real geometry.
         let designation = definition
             .get("designation")
             .and_then(Value::as_str)
@@ -28,10 +28,10 @@ pub(super) fn map(
             describe(feature),
             "history/modeled-thread-retained",
             format!(
-                "Modeled thread{designation} kept in the imported final geometry; its hand, tolerance class and exact groove profile are not resolved in CADIR, so an exact editable thread is not supported yet"
+                "Modeled thread{designation} kept in the imported final geometry; an exact groove profile with tolerance allowances cannot be reproduced by the target modeled thread, so an exact editable thread is not supported yet"
             ),
         );
-        return Err("a modeled thread's hand, tolerance class and exact groove profile are not resolved; an exact editable thread is not supported yet".to_owned());
+        return Err("a modeled thread requires an exact groove profile with tolerance allowances; an exact editable thread is not supported yet".to_owned());
     }
     let diameter = number(definition.get("diameter")).filter(|v| *v > 0.0);
     let pitch = number(definition.get("pitch")).filter(|v| *v > 0.0);
@@ -967,6 +967,35 @@ mod tests {
             assert!(loss.detail.contains("imported final geometry"));
             if let Some(designation) = designation {
                 assert!(loss.detail.contains(designation));
+            }
+        }
+    }
+
+    #[test]
+    fn modeled_thread_with_resolved_spec_still_requires_an_exact_target_profile() {
+        let model = json!({});
+        for hand in ["left", "right"] {
+            for class in [Some("6g"), None] {
+                let mut d = definition();
+                d["modeled"] = json!(true);
+                d["hand"] = json!(hand);
+                d["standard"] =
+                    json!({"standard": "ISO metric", "size": "M8x1.25", "class": class});
+                d["major_diameter"] = json!(8.0);
+                d["minor_diameter"] = json!(6.5);
+                d["pitch_diameter"] = json!(7.2);
+                d["pitch"] = json!(1.25);
+                let mut report = Report::default();
+                let mut ctx = Context::testing(&model);
+                let reason = map(&json!({}), &d, &mut ctx, &mut report).unwrap_err();
+                assert!(reason.contains("exact groove profile"));
+                assert!(reason.contains("tolerance allowances"));
+                assert!(!reason.contains("hand"));
+                assert!(ctx.extra.is_empty());
+                assert_eq!(
+                    report.losses()[0].code.as_deref(),
+                    Some("history/modeled-thread-retained")
+                );
             }
         }
     }

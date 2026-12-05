@@ -387,7 +387,11 @@ fn pick(ctx: &Context, face: &Value, geometry: &Value, phase: f64) -> Option<V3>
     let periodic_ray = torus_band
         || matches!(
             surface.solved(),
-            Some(SolvedSurfaceGeometry::Cylinder(_) | SolvedSurfaceGeometry::Cone(_))
+            Some(
+                SolvedSurfaceGeometry::Cylinder(_)
+                    | SolvedSurfaceGeometry::Cone(_)
+                    | SolvedSurfaceGeometry::Sphere(_)
+            )
         );
     let mut scale = [max[0] - min[0], max[1] - min[1]];
     // A local toroidal band must also prove which side of its winding trims

@@ -655,7 +655,7 @@ fn run_fixtures() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 reason.starts_with("This design is too large to open inside SolidCraft"),
                 "{reason}"
             );
-            assert!(reason.contains("https://github.com/dutchman-cad/dutchman/releases/latest"));
+            assert!(reason.contains("https://dutchmancad.xyz/download"));
         }
         other => return Err(format!("Expected early size refusal, got {other:?}").into()),
     }
