@@ -20,6 +20,7 @@ need earlier mapped body names; feature-local body selections remain unsupported
 | Planar sketches: points, lines, circles, ellipses, polygons, with typed and native constraints. | Mapped, ellipses as whole ellipses; typed constraints mapped, native ones reported as not carried. The report names each constraint it drops by its position in the sketch and, for a dimension, its parameter (`#4 "d3"`). |
 | Periodic (closed) sketch B-splines, with a full knot vector and polynomial or equal-weight poles. | Mapped exactly by endpoint knot insertion into a clamped SolidCraft control spline. Nonuniform spacing and repeated interior knots become chains of exact spline pieces with shared endpoints, up to 200 pieces; uniform splines stay one spline. Unequal weights remain unsupported because SolidCraft control splines have no weights. |
 | Extrude, hole, constant-radius fillet, equal-distance chamfer, when every property, dimension and selection resolves. | Extrude: mapped when cadmpeg resolves its profile to sketch profiles or regions, blind, through all, or to a resolved plane parallel to the sketch before any body-building feature (including a placed work plane); resolved parallel planar faces on earlier named bodies also map. Native face selections, tilted terminating planes, vertex selections, and to-next-face ends are not mapped yet. Holes map where their placement resolves, drilled the way the hole points; constant-radius fillets and equal-setback chamfers map with proven feature input edge geometry (see guide.md). |
+| A through-all cut after a body named by its unique captured feature result, even when that body has no final-model output ID. | Mapped on SolidCraft 0.45 or newer. Missing or ambiguous captured result identities keep the existing refusal. |
 | Resolved revolve with a sketch profile, axis, and fixed angle. | Maps full turns and one-sided partial solid sweeps when selected profile bounds prove the sweep side about the oriented axis; see [revolve coverage](guide.md). |
 | Mirror of features about a work plane. | Mapped as a SolidCraft mirror pattern of those features about that plane. |
 | Rectangular pattern of features with fixed spacing, in one or two directions. | Mapped as a SolidCraft rectangular pattern of those features. |
@@ -149,8 +150,11 @@ as Inventor does, so a project can be converted where it lies:
    folder, with all its subfolders. Of several files with that name, Dutchman takes the one in
    the most of the stored path's folders (`Parts\Brackets\pin.ipt` matches
    `…/Parts/Brackets/pin.ipt` before `…/Assemblies/pin.ipt`), then the one nearest the
-   assembly; the report says which it used. Inventor's `OldVersions` backups, hidden folders
-   and symbolic links are not searched, and the search stops after 200,000 files and folders.
+   assembly; the report says which it used. Current files are preferred over `OldVersions` backups. If no current copy exists,
+   Dutchman also searches `OldVersions` folders and numbered copies such as `Name.0003.ipt`,
+   matching their original name (`Name.ipt`). The report marks backup use as Info. Stored
+   relative folders break ties before proximity and name alone. Hidden folders and symbolic
+   links are not searched, and the search stops after 200,000 files and folders.
 
 If the file is not under the project folder, the folders its Inventor project file names are
 searched the same way, in order: the workspace, workgroup and library folders in the `.ipj`,
@@ -207,3 +211,32 @@ shells splits its solids from its sheets. Dutchman retains the encoder's solid-p
 STEP representation and reconciles the body grouping during verification. It compares
 the lumps' combined volume, surface area and bounds, and still rejects missing lumps; see
 [How a history is checked](history.md#how-a-history-is-checked).
+
+When no placement survives, the error includes counts for the leading lookup, read, or
+transform reasons. Supply the project folder with `--search DIR` and check these reasons.
+
+Decoded CADIR joint drives are reported individually as not supported yet, by joint
+and drive position and by name or id when supplied. Static joints still convert where
+their connectors resolve. A retained revolute or slider joint does not preserve a
+motion law; set its positions in SolidCraft. Drives the codec does not expose cannot
+yet be named in this report.
+
+When no placement survives, the error includes counts for the leading lookup, read, or
+transform reasons. Supply the project folder with `--search DIR` and check these reasons.
+
+For loft volume differences, see the [synthetic loft settings audit](loft-volume-audit.md).
+It checks section order and two-section interpolation and provides exportable
+SolidCraft controls; it does not establish native end continuity or reproduce
+the reported Inventor volume discrepancy.
+
+When no placement survives, the error includes counts for the leading lookup, read, or
+transform reasons. Supply the project folder with `--search DIR` and check these reasons.
+
+When an unmapped feature carries a retained `InventorClass:` record, its history
+reason includes the eight-digit record class. Include that class and the feature
+ID from the report when reporting a history stop. This identifies the retained
+record, not a decoded cut or corner: a feature name alone does not establish its
+construction. The original geometry remains the fallback.
+
+When no placement survives, the error includes counts for the leading lookup, read, or
+transform reasons. Supply the project folder with `--search DIR` and check these reasons.

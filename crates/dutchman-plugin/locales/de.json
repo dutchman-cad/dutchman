@@ -1,5 +1,5 @@
 {
-  "description": "Öffnen Sie Fusion-, Inventor-, SolidWorks- oder FreeCAD-Dateien sowie heruntergeladene Onshape-Bundles über Datei > Öffnen. Dutchman wird aktiv entwickelt und ohne Gewähr bereitgestellt. Bewahren Sie vorsichtshalber eine Kopie Ihrer Modelle an einem anderen Ort auf.",
+  "description": "Öffnen Sie Fusion-, Inventor-, SolidWorks-, Solid-Edge- und FreeCAD-Dateien sowie mit der Dutchman-App oder CAD Lifeboat aus Onshape exportierte Modelle über Datei > Öffnen. In aktiver Entwicklung, ohne Gewähr: Bewahren Sie eine Kopie Ihrer Modelle auf.",
   "fields": {
     "editable_history": {
       "title": "Bearbeitbaren Verlauf beibehalten",

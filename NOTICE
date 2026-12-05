@@ -20,3 +20,8 @@ to read a secret key without showing it, on its own command line (MIT OR Apache-
 keyring, which Dutchman uses under the Apache License, Version 2.0; Apache-2.0 for rpassword):
 - keyring, Copyright (c) Walther Chen and Daniel Brotsky.
 - rpassword, Copyright (c) Conrad Kleinespel.
+
+Dutchman reads OpenSCAD scripts with solidcraft-scad (MIT OR Apache-2.0; used under the Apache
+License, Version 2.0), a reader written from the OpenSCAD language manual alone, from
+https://github.com/raykholo/solidcraft:
+- solidcraft-scad, by the SolidCraft project.

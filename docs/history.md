@@ -384,8 +384,9 @@ the conical height. Unresolved or unproven targets remain specific history block
 
 A hole placed on a face of the model as it stood before the hole maps when that face is a plane
 the source's own extrusion just before the hole proves (its cap), or a whole cylinder drilled
-along a radius toward its axis (a radial hole in a round part): the hole starts where the source
-places it on the cylinder. A hole on part of a cylinder, or on any other surface, is not mapped
+with an explicit entry point and inward drilling direction, including oblique directions:
+the hole starts where the source places it on the cylinder. An unsigned axis still needs a
+radial intersection whose nearer end uniquely identifies the entry. A hole on part of a cylinder, or on any other surface, is not mapped
 yet, and the report says which.
 
 
@@ -693,11 +694,16 @@ circular boundaries or mixed line and circular boundaries. Dutchman evaluates th
 trim to choose an interior SolidCraft face pick and retains the source checkpoint
 comparison during replay.
 Analytic cylindrical, conical, spherical and toroidal terminating faces can also
-use a resolved interior trim pick on SolidCraft 0.52 or newer. Curved starting
+use a resolved interior trim pick on SolidCraft 0.52 or newer. Exact circular
+bands on cones, spheres and tori are covered by synthetic carrier and trim checks.
+The selected curved face must belong to exactly one earlier named body; shared
+placed faces need an unambiguous body selection before they can be mapped. Curved starting
 faces, unresolved trims, planar faces with holes and other surface kinds retain
 a named unsupported reason. SolidCraft 0.52 starts at a level on a curved starting
 face rather than following its surface. Straight polygon selections retain their
 existing picks.
+An extrusion parallel to its terminal cylinder axis has no unique intersection depth; it
+retains the original geometry with `history/terminal-cylinder-axis`.
 Older targets preserve the original geometry with a named version reason.
 
 For a final new-body blind extrude starting from a circular planar face, a decoded
@@ -721,3 +727,11 @@ face or changing the recorded distance.
 SolidCraft 0.53.0 saves design format 76 and drawing format 13. Dutchman keeps
 writing format 23 for every target, with all existing writer checks. Linked
 subassemblies and the new surface and sheet-metal tools do not change this output.
+
+SolidCraft 0.54 (tested with the 0.54.1 patch) saves design format 77 and drawing
+format 14. Dutchman still writes design format 23; drawings are created through
+SolidCraft's drawing commands, so SolidCraft writes its own drawing format.
+0.54.1 fixes 0.54.0's failure to reopen Custom threads from 0.53. The new
+Certify Geometry setting defaults off, including for older designs; STEP export
+and explicit validation prove unchecked faces on demand. The default Dutchman
+target remains 0.52 pending performance measurements on representative designs.
