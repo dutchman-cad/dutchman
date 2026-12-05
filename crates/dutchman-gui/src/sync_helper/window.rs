@@ -281,6 +281,7 @@ impl Window {
                                         if design.status == "onshape" && ui.button(t("Fetch again")).clicked() {
                                             let launched = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| {
                                                 let app = exe.with_file_name(if cfg!(windows) { "dutchman-gui.exe" } else { "dutchman-gui" });
+                                                // visible: Open the app, file, folder or installer requested by the user.
                                                 std::process::Command::new(app).arg("--fetch-again").arg(dutchman::link::path_for(&design.design)).spawn().map(|_| ()).map_err(|e| format!("Could not open Dutchman: {e}. Open the app and fetch the Onshape link again."))
                                             });
                                             if let Err(why) = launched { self.error = Some(why); }

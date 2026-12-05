@@ -534,6 +534,7 @@ fn run_cli() -> ExitCode {
                 eprintln!("Install the Dutchman desktop app, then try again.");
                 return ExitCode::FAILURE;
             };
+            // visible: Open the app, file, folder or installer requested by the user.
             match std::process::Command::new(program)
                 .arg("from-solidcraft")
                 .arg(file)

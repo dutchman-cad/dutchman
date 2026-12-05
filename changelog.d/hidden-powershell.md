@@ -1,2 +1,3 @@
 ### Desktop app
-- On Windows, Export from Fusion no longer flashes a PowerShell window every few seconds while it waits for the exporter.
+- Export from Fusion no longer flashes PowerShell on Windows.
+- Converting a folder and other background work no longer opens a console window per design on Windows.

@@ -849,25 +849,18 @@ fn registered() -> Option<PathBuf> {
 fn reg_query(key: &str, name: &str, view: &str) -> Option<String> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         // No console window flashing up from the desktop app.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let reg = std::env::var_os("SystemRoot")
             .map(|root| Path::new(&root).join("System32").join("reg.exe"))
             .unwrap_or_else(|| PathBuf::from("reg"));
-        let mut command = Command::new(reg);
+        let mut command = dutchman_core::background_command(reg);
         command.arg("query").arg(key);
         if name == "(Default)" {
             command.arg("/ve");
         } else {
             command.arg("/v").arg(name);
         }
-        let output = command
-            .arg(view)
-            .stdin(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .ok()?;
+        let output = command.arg(view).stdin(Stdio::null()).output().ok()?;
         output
             .status
             .success()
@@ -1125,7 +1118,7 @@ fn blocked_failure(cli: &Path) -> Option<String> {
     {
         let resolved = std::fs::canonicalize(cli).ok();
         let app = enclosing_app(resolved.as_deref().unwrap_or(cli))?;
-        let output = Command::new("/usr/bin/xattr")
+        let output = dutchman_core::background_command("/usr/bin/xattr")
             .arg("-p")
             .arg("com.apple.quarantine")
             .arg(app)
@@ -2822,8 +2815,7 @@ pub(crate) fn spawn(
 ) -> std::io::Result<std::process::Child> {
     let mut tries = 0;
     loop {
-        let mut command = Command::new(cli);
-        hide_console(&mut command);
+        let mut command = dutchman_core::background_command(cli);
         configure(&mut command);
         match command.spawn() {
             Err(err)

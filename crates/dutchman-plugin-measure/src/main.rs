@@ -7,6 +7,7 @@ fn main() -> ExitCode {
         eprintln!("Cannot find the workspace; run this helper from the Dutchman checkout");
         return ExitCode::FAILURE;
     };
+    // not windows: Unix build measurement script.
     match Command::new("bash")
         .arg(root.join("scripts/measure-plugin-build.sh"))
         .current_dir(root)

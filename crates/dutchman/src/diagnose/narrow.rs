@@ -1087,12 +1087,7 @@ impl<'a> Children<'a> {
 
     fn start(&self, memory: Option<u64>) -> Result<Child, String> {
         let options = &self.settings.rank.options;
-        let mut command = Command::new(&self.program);
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000);
-        }
+        let mut command = dutchman_core::background_command(&self.program);
         let mut process = command
             .arg(WORKER_ARG)
             .arg(self.input)

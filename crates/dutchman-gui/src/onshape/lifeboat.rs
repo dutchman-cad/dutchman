@@ -520,6 +520,7 @@ pub(crate) fn start() -> std::io::Result<()> {
         // `open` waits only for the launch request and exits non-zero when no such app is
         // installed, so the next name is tried.
         for args in mac_open_args() {
+            // visible: Open the app, file, folder or installer requested by the user.
             if std::process::Command::new("open")
                 .args(args)
                 .status()
@@ -540,11 +541,13 @@ pub(crate) fn start() -> std::io::Result<()> {
             .into_iter()
             .find(|exe| exe.is_file())
             .ok_or_else(|| std::io::Error::other("CAD Lifeboat is not installed"))?;
+        // visible: Open the app, file, folder or installer requested by the user.
         std::process::Command::new(exe).spawn().map(|_| ())
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         // The binary keeps its name `lifeboat` under both app names.
+        // visible: Open the app, file, folder or installer requested by the user.
         std::process::Command::new("lifeboat").spawn().map(|_| ())
     }
 }

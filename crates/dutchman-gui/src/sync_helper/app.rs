@@ -67,6 +67,7 @@ impl Shell for TrayShell {
                 return;
             }
         }
+        // visible: Open the app, file, folder or installer requested by the user.
         self.window = Command::new(&self.exe)
             .arg(WINDOW_ARG)
             .spawn()
@@ -76,8 +77,10 @@ impl Shell for TrayShell {
 
     fn open_app(&mut self) {
         let started = if let Some(app) = dutchman_app(&self.exe) {
+            // visible: Open the app, file, folder or installer requested by the user.
             Command::new(app).spawn().map(|_| ())
         } else if cfg!(target_os = "macos") {
+            // visible: Open the app, file, folder or installer requested by the user.
             Command::new("open")
                 .args(["-a", "Dutchman Convert"])
                 .spawn()
@@ -168,7 +171,10 @@ mod tests {
     use super::*;
     #[test]
     fn quitting_reaps_the_window_child() {
-        let child = Command::new("sleep").arg("60").spawn().unwrap();
+        let child = dutchman_core::background_command("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
         let mut window = Some(child);
         close_window(&mut window);
         assert!(window.is_none());

@@ -768,14 +768,9 @@ fn move_to_trash(path: &Path) -> bool {
 /// Paths are passed as arguments or environment data, never interpolated into scripts.
 #[cfg(not(target_os = "macos"))]
 fn move_to_trash(path: &Path) -> bool {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let mut command = if cfg!(windows) {
-        let mut command = Command::new("powershell");
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000);
-        }
+        let mut command = dutchman_core::background_command("powershell");
         command.args([
             "-NoProfile",
             "-NonInteractive",
@@ -784,7 +779,7 @@ fn move_to_trash(path: &Path) -> bool {
         ]);
         command
     } else {
-        let mut command = Command::new("gio");
+        let mut command = dutchman_core::background_command("gio");
         command.args(["trash", "--"]).arg(path);
         command
     };

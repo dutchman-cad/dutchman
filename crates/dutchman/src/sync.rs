@@ -620,12 +620,7 @@ fn convert_part(
             message,
         )
     };
-    let mut command = std::process::Command::new(program);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
+    let mut command = dutchman_core::background_command(program);
     command.env("DUTCHMAN_INTERNAL_TELEMETRY_PARENT", "1");
     command.args(["convert", "--json"]);
     command.args(options.to_args());

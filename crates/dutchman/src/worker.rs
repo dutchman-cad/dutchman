@@ -49,21 +49,6 @@ pub struct Limits {
     pub design: Option<Duration>,
 }
 
-/// Short helper programs have no window to show.
-#[cfg(windows)]
-trait HideConsoleWindow {
-    fn hide_console_window(&mut self) -> &mut Self;
-}
-
-#[cfg(windows)]
-impl HideConsoleWindow for Command {
-    fn hide_console_window(&mut self) -> &mut Self {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        self.creation_flags(CREATE_NO_WINDOW)
-    }
-}
-
 /// Stops every process this one started, so a conversion can end without leaving them running.
 pub(crate) fn stop_own_children() {
     let own = std::process::id();
@@ -73,15 +58,14 @@ pub(crate) fn stop_own_children() {
             continue;
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let _ = Command::new("kill")
+        let _ = dutchman_core::background_command("kill")
             .args(["-KILL", &pid.to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
         #[cfg(windows)]
-        let _ = Command::new("taskkill")
-            .hide_console_window()
+        let _ = dutchman_core::background_command("taskkill")
             .args(["/PID", &pid.to_string(), "/F"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -812,24 +796,15 @@ fn convert_once(
     // This process writes the link record, naming the file the job was asked to convert and not
     // a private copy with a stuck design left out.
     options.no_link_record = true;
-    let mut command = Command::new(program);
+    // CREATE_NEW_PROCESS_GROUP lets cancellation reach the worker's children.
+    let mut command = dutchman_core::background_command_with_flags(
+        program,
+        if shutdown.is_some() { 0x0000_0200 } else { 0 },
+    );
     #[cfg(unix)]
     if shutdown.is_some() {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        command.creation_flags(
-            0x0800_0000
-                | if shutdown.is_some() {
-                    CREATE_NEW_PROCESS_GROUP
-                } else {
-                    0
-                },
-        );
     }
     // Design events always: they time each design for the stuck-design limit. Names stay in
     // this process; only a diagnostics log, when asked for, records them (hashed).
@@ -1416,7 +1391,7 @@ pub(crate) fn stop(child: &mut Child) {
     // Include kernels started by a worker, retaining the parent's normal signal group.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(processes) = process_tree(child.id()) {
-        let _ = Command::new("kill")
+        let _ = dutchman_core::background_command("kill")
             .arg("-KILL")
             .args(processes.into_iter().map(|(pid, _)| pid.to_string()))
             .stdin(Stdio::null())
@@ -1425,8 +1400,7 @@ pub(crate) fn stop(child: &mut Child) {
             .status();
     }
     #[cfg(windows)]
-    let _ = Command::new("taskkill")
-        .hide_console_window()
+    let _ = dutchman_core::background_command("taskkill")
         .args(["/PID", &child.id().to_string(), "/T", "/F"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1574,7 +1548,7 @@ pub(crate) fn resident_bytes(pid: u32) -> Option<u64> {
 /// The memory process `pid` holds, in bytes, when it can be measured.
 #[cfg(all(unix, not(target_os = "linux")))]
 pub(crate) fn resident_bytes(pid: u32) -> Option<u64> {
-    let out = Command::new("ps")
+    let out = dutchman_core::background_command("ps")
         .args(["-o", "rss=", "-p", &pid.to_string()])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -1588,8 +1562,7 @@ pub(crate) fn resident_bytes(pid: u32) -> Option<u64> {
 #[cfg(windows)]
 pub(crate) fn resident_bytes(pid: u32) -> Option<u64> {
     // `"name","pid","session","#","12,345 K"`
-    let out = Command::new("tasklist")
-        .hide_console_window()
+    let out = dutchman_core::background_command("tasklist")
         .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -1618,7 +1591,7 @@ mod tree_tests {
     #[test]
     fn a_worker_limit_counts_and_stops_its_kernel_children() {
         use std::os::unix::process::CommandExt;
-        let mut command = Command::new("bash");
+        let mut command = dutchman_core::background_command("bash");
         command.args(["-c", "sleep 30 & wait"]).process_group(0);
         let mut child = command.spawn().unwrap();
         // The child appears, and then gains memory, some time after the spawn.
@@ -1950,7 +1923,7 @@ pub(crate) mod spawn_retry_tests {
             std::thread::sleep(Duration::from_millis(15));
             drop(writer);
         });
-        let mut child = spawn_retrying(&mut Command::new(&program)).unwrap();
+        let mut child = spawn_retrying(&mut dutchman_core::background_command(&program)).unwrap();
         assert!(child.wait().unwrap().success());
         release.join().unwrap();
     }
@@ -1958,7 +1931,10 @@ pub(crate) mod spawn_retry_tests {
     /// Any other failure is reported at once, without retrying.
     #[test]
     fn a_missing_program_fails_at_once() {
-        let err = spawn_retrying(&mut Command::new("/nonexistent/dutchman-worker")).unwrap_err();
+        let err = spawn_retrying(&mut dutchman_core::background_command(
+            "/nonexistent/dutchman-worker",
+        ))
+        .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
     }
 }

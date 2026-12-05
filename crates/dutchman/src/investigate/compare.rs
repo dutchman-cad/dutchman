@@ -10,7 +10,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -444,12 +444,7 @@ pub fn convert_with(
     let output = folder.join("design.sc");
     let stdout = folder.join("report.json");
     let file = std::fs::File::create(&stdout).map_err(|e| format!("{}: {e}", stdout.display()))?;
-    let mut command = Command::new(program);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
+    let mut command = dutchman_core::background_command(program);
     let mut child = command
         .arg("convert")
         .arg(input)

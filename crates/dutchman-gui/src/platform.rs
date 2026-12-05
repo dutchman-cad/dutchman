@@ -120,12 +120,14 @@ pub fn open_in_solidcraft(design: &Path, chosen_cli: Option<&Path>) -> Result<Op
     if let Some(cli) = chosen_cli {
         return match launch_for(Os::current(), cli, design, &|p| p.is_file()) {
             Launch::Run(program, args) => {
+                // visible: Open the app, file, folder or installer requested by the user.
                 spawn(Command::new(program).args(args)).map(|()| Opened::SolidCraft)
             }
             Launch::CliOnly(message) => Err(message),
         };
     }
     match solidcraft_app() {
+        // visible: Open the app, file, folder or installer requested by the user.
         Some(app) => spawn(Command::new(app).arg(design)).map(|()| Opened::SolidCraft),
         None => open(design).map(|()| Opened::SystemDefault),
     }
@@ -161,10 +163,12 @@ fn on_path(name: &OsString) -> Option<PathBuf> {
 /// Opens `path` with the system's default app for it.
 pub fn open(path: &Path) -> Result<(), String> {
     if cfg!(target_os = "macos") {
+        // visible: Open the app, file, folder or installer requested by the user.
         spawn(Command::new("open").arg(path))
     } else if cfg!(windows) {
         explorer(path, false)
     } else {
+        // visible: Open the app, file, folder or installer requested by the user.
         spawn(Command::new("xdg-open").arg(path))
     }
 }
@@ -183,6 +187,7 @@ pub fn reveal(path: &Path) -> Result<(), String> {
 
 // Keep paths as single arguments, including spaces and shell metacharacters.
 fn unix_reveal_command(path: &Path, macos: bool) -> Command {
+    // visible: Open the app, file, folder or installer requested by the user.
     let mut command = Command::new(if macos { "open" } else { "xdg-open" });
     if macos {
         command.arg("-R").arg(path);
@@ -225,6 +230,7 @@ pub fn explorer_argument(path: &str, select: bool) -> String {
 }
 
 fn explorer(path: &Path, select: bool) -> Result<(), String> {
+    // visible: Open the app, file, folder or installer requested by the user.
     let mut command = Command::new("explorer");
     #[cfg(windows)]
     {
@@ -490,6 +496,7 @@ mod tests {
     #[test]
     fn explorer_raw_selection_is_not_requoted_by_command() {
         use std::os::windows::process::CommandExt;
+        // visible: Open the app, file, folder or installer requested by the user.
         let mut command = Command::new("explorer");
         command.raw_arg(explorer_argument(
             r"C:\Users\A B/Dutchman/diagnostics\run.jsonl",
@@ -499,7 +506,7 @@ mod tests {
         assert!(format!("{command:?}").contains("/select,"));
         assert_eq!(command.get_args().count(), 1);
         let argument = explorer_argument(r"C:\Users\A B/Dutchman/diagnostics\run.jsonl", true);
-        let output = Command::new("cmd.exe")
+        let output = dutchman_core::background_command("cmd.exe")
             .args(["/D", "/C", "echo"])
             .raw_arg(&argument)
             .output()

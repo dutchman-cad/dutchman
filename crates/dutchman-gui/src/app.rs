@@ -61,12 +61,7 @@ fn launch_sync() -> Result<(), String> {
         &app,
         std::env::var_os("PATH").as_deref(),
         |program, args| {
-            let mut command = std::process::Command::new(program);
-            #[cfg(target_os = "windows")]
-            {
-                use std::os::windows::process::CommandExt;
-                command.creation_flags(0x0800_0000);
-            }
+            let mut command = dutchman_core::background_command(program);
             command
                 .args(args)
                 .spawn()
