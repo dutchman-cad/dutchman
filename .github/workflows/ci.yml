@@ -298,7 +298,9 @@ jobs:
         run: |
           VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           export VERSION
-          bash scripts/build-shipping-plugin.sh
+          # CI's workflow-wide RUSTFLAGS would replace the wasm size settings in .cargo/config.toml
+          # (opt-level z, fat LTO, stripped symbols); build exactly as release.yml does.
+          env -u RUSTFLAGS bash scripts/build-shipping-plugin.sh
       # Packaging leaves the component in place even when it exceeds its budget.
       - name: Report shipping component size
         if: always()
