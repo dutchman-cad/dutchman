@@ -27,7 +27,8 @@ pub(crate) fn cad_designs() -> Vec<String> {
 
 fn designs_with_module(installed: Option<&module::Info>) -> Vec<String> {
     let mut result: BTreeSet<_> = extensions(Format::ALL).into_iter().collect();
-    // Project archives are unpacked by the batch reader rather than format detection.
+    // A ZIP may be a Gerber set read by the electronics module, or a project archive
+    // unpacked by the batch reader.
     add(&mut result, "zip");
     if let Some(info) = installed {
         for extension in info.extensions.iter().chain(&info.advertised_extensions) {
@@ -53,6 +54,14 @@ pub(crate) fn drawings() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn solid_edge_designs_are_selectable() {
+        let filter = designs_with_module(None);
+        for extension in ["par", "psm", "asm", "PAR", "PSM", "ASM"] {
+            assert!(filter.iter().any(|found| found == extension));
+        }
+    }
 
     #[test]
     fn every_table_and_module_extension_is_selectable() {

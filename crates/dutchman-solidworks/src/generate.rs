@@ -96,6 +96,21 @@ Private Function Extrude(ByVal Sketch As Object, ByVal Title As String, ByVal De
 End Function
 "#;
 
+/// Public IFeatureManager::FeatureCut3 API, with blind ends and automatic body scope.
+/// Keep this separate so macros without cuts retain their existing text.
+const CUT_PRELUDE: &str = r#"
+' Cut's default direction is into the sketch plane; invert it to follow the profile normal.
+Private Function Cut(ByVal Sketch As Object, ByVal Title As String, ByVal Depth As Double, ByVal Reverse As Boolean) As Object
+    Part.ClearSelection2 True
+    If Not Sketch.Select2(False, 0) Then Fail "the sketch for " & Title & " could not be selected"
+    Dim Feat As Object
+    Set Feat = Part.FeatureManager.FeatureCut3(True, False, Not Reverse, 0, 0, Depth, 0, False, False, False, False, 0, 0, False, False, False, False, False, True, True, False, False, False, 0, 0, False)
+    If Feat Is Nothing Then Fail "cut " & Title & " could not be created"
+    Feat.Name = Title
+    Set Cut = Feat
+End Function
+"#;
+
 /// The macro for a part's mapped rows, or why they cannot be written yet. Also returns notes for
 /// the report: what the macro writes differently from the source.
 pub(crate) fn macro_text(
@@ -161,6 +176,13 @@ pub(crate) fn macro_text(
         procedures.len().saturating_sub(1)
     );
     out.push_str(PRELUDE);
+    if rows.iter().any(|row| {
+        text(row, "type") == Some("extrude")
+            && text(row, "operation") == Some("cut")
+            && row.get("suppressed").and_then(Value::as_bool) != Some(true)
+    }) {
+        out.push_str(CUT_PRELUDE);
+    }
     out.push_str("\nSub main()\n    StartPart\n");
     for index in 0..procedures.len() {
         let _ = writeln!(out, "    Feature{}", index + 1);
@@ -383,11 +405,13 @@ fn extrude(
         Some(profiles) if text(profiles, "type") == Some("all") => {}
         Some(_) => return Err(unsupported("extrusions of selected sketch regions")),
     }
+    let cut = text(row, "operation") == Some("cut");
     let merge = match text(row, "operation").unwrap_or("unknown") {
         "join" => "True",
         "new_body" if !*solid => "False",
         "new_body" => return Err(unsupported("extrusions that start a second body")),
-        "cut" => return Err(unsupported("cut extrusions")),
+        "cut" if *solid => "False",
+        "cut" => return Err(unsupported("cut extrusions before a solid")),
         "intersect" => return Err(unsupported("intersecting extrusions")),
         other => return Err(unsupported(&format!("{other} extrusions"))),
     };
@@ -423,16 +447,19 @@ fn extrude(
     if depth <= 0.0 {
         return Err(unsupported("extrusions without a positive depth"));
     }
+    let depth = meters(depth)?;
+    let call = if cut {
+        format!("Cut(Made({sketch}), Title, {depth}, {reverse})")
+    } else {
+        format!("Extrude(Made({sketch}), Title, {depth}, {reverse}, {merge})")
+    };
     *solid = true;
     Ok(Procedure {
         head: Vec::new(),
         helpers: Vec::new(),
         tail: vec![
             string_variable("Title", name),
-            format!(
-                "    Set Made({slot}) = Extrude(Made({sketch}), Title, {}, {reverse}, {merge})\n",
-                meters(depth)?
-            ),
+            format!("    Set Made({slot}) = {call}\n"),
         ],
     })
 }

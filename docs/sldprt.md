@@ -6,7 +6,7 @@ decoding land in cadmpeg and reach Dutchman when the pin is bumped. This page sa
 Dutchman makes of what that codec gives, and which upstream gaps keep SolidWorks history from
 replaying. It drives what is asked of cadmpeg next.
 
-State at the cadmpeg commit pinned in `Cargo.toml` (`e97cbf476e`, fork stack dutchman-pin-2026-11-30e).
+State at the cadmpeg commit pinned in `Cargo.toml` (`8460f16016`, fork stack dutchman-pin-2026-12-02k2).
 Assembly decoding completes the document root after projecting the component tree,
 so assemblies retain one root definition and project conversion can group their referenced parts.
 
@@ -90,6 +90,12 @@ SolidWorks set:
 | Sheet metal | Sheet-Metal, Corner Relief and Hem arrive untyped: "native is not mapped yet". | [#873](https://github.com/dutchman-cad/dutchman/issues/873) |
 | Other untyped features (for example `EquationDrivenCurve`) | "native is not mapped yet". | cadmpeg |
 
+A pattern can arrive with decoded directions and instance counts but no seed operands
+(the features or bodies to repeat). In that case, "it patterns nothing" means the CADIR
+seed list is empty; it does not establish that the source design repeats nothing. The decoder
+needs to resolve those operands before Dutchman can rebuild the pattern. Dutchman keeps the
+original shape and does not substitute the preceding feature as a seed.
+
 Each needs the decoder to supply the missing reference, profile or feature type first; Dutchman
 never selects a nearby sketch, infers contours from final faces, or picks edges and faces by
 guesswork. Geometry fidelity of the imported shape is tracked in
@@ -113,7 +119,9 @@ through the shared assembly file finder. Absolute Windows paths are matched by f
 case-insensitively, beside the assembly first, then through the project and `--search` folders.
 When none of the assembly's part files can be found or read, and the assembly holds no bodies
 of its own, conversion stops with "none of the assembly's parts could be found or read", naming
-the first part files it looked for. "Beside the assembly" also holds for a bare file name such as
+up to three distinct part file names it looked for, followed by `...` when more are missing.
+Repeated placements of one missing file use one name in that summary. "Beside the assembly"
+also holds for a bare file name such as
 `dutchman convert A01a.SLDASM` run in the assembly's own folder.
 See [finding part files](inventor.md#finding-the-part-files) for the shared search rules.
 

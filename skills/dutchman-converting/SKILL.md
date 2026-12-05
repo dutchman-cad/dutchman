@@ -1,6 +1,6 @@
 ---
 name: dutchman-converting
-description: Use when someone wants a CAD file (Fusion, Inventor, SolidWorks, FreeCAD, CATIA, NX, Creo View, Alibre Design, Rhino, ACIS, STEP or offline Onshape bundle) turned into a SolidCraft design (.sc) with Dutchman, through the dutchman-mcp tools or the dutchman command. Covers inspecting first, reader status and refusals (including IGES and Creo), converting one file or a folder, checking the result in SolidCraft, explaining losses in plain words, and making private minimum reproductions of failures.
+description: Use when someone wants a CAD file (Fusion, Inventor, SolidWorks, FreeCAD, CATIA, NX, Creo View, Alibre Design, Rhino, ACIS, STEP, OpenSCAD scripts or offline Onshape bundle) turned into a SolidCraft design (.sc) with Dutchman, through the dutchman-mcp tools or the dutchman command. Covers inspecting first, reader status and refusals (including IGES and Creo), converting one file or a folder, checking the result in SolidCraft, explaining losses in plain words, and making private minimum reproductions of failures.
 ---
 
 Onshape history dependencies follow consumed operands in their stored order. Deterministic
@@ -359,13 +359,22 @@ workers, reduced for dense parts or a large retained preparation queue.
 Call `formats` for the installed build's formats, status `words` and `converts`.
 Its `level` adds cadmpeg's published headline (`L0`–`L9`), or `null` when none is
 published; reader status still determines whether conversion can be attempted.
-Fusion, Inventor, SolidWorks parts, FreeCAD, CATIA, NX, Creo View, Alibre Design, Rhino, ACIS, STEP and offline Onshape bundles
+Fusion, Inventor, SolidWorks parts, FreeCAD, CATIA, NX, Creo View, Alibre Design, Rhino, ACIS, STEP, OpenSCAD scripts and offline Onshape bundles
 can convert geometry. Creo and NX parts are identified by contents
 (they share `.prt`); both convert their geometry, without feature history. SolidWorks
 assemblies are recognized without a reader. `input.words` appears on
 conversion successes and failures. Reader status describes capability; the actual
 history and verification report says what the file kept. CLI `--quiet` hides the volunteer
 invitation; JSON and MCP reports never include it.
+
+OpenSCAD scripts (`.scad`) also convert: variables become design parameters and the solids
+become editable features with true circles; a dimension, translation, polygon point or loop
+count that depends on a variable is written as an expression over the parameters, so editing
+the parameter rebuilds the feature (what SolidCraft cannot take keeps its value and is named
+as `openscad/parameter-expression`). Constructs SolidCraft has no feature for (`hull`,
+`minkowski`, `polyhedron`, `projection`, libraries that are not in the script's folder) come
+back as losses with codes starting `openscad/`; read them from the report. `include` and `use`
+read only files inside the script's folder. See `docs/openscad.md`.
 
 Directory conversion keeps the highest numbered `.prt.N` revision per part, reports older
 saves as skipped, and uses the part's base output name without replacing an existing file.
@@ -390,7 +399,9 @@ For anything else, don't try workarounds such as renaming the file. Tell the use
   refusal; do not invite the user to make IGES test files.
 - **SolidWorks assemblies (`.sldasm`)** convert placed parts and sub-assemblies. Keep part
   files beside the assembly, or use `project` / `search` (`--project` / `--search`). Missing
-  and unreadable occurrences are left out and reported. Resolved configuration body memberships
+  and unreadable occurrences are left out and reported. If none can be read, the stop message
+  names up to three distinct part files to find, with `...` when more are missing.
+  Resolved configuration body memberships
   select each occurrence’s geometry as separate components. Alternate states omit history with
   an explanatory note until configuration overrides are supported by the writer. Unavailable referenced configurations
   fall back to the saved active configuration with a Degraded loss per occurrence, naming
@@ -459,8 +470,8 @@ imply separate Thread support.
 
 Separate modeled Thread features keep their helical shape in the imported final geometry
 and stop editable history. When reached in the timeline, a Degraded `history/modeled-thread-retained` loss
-preserves the designation when available and explains that CADIR does not resolve hand, tolerance class or the exact
-groove profile. SolidCraft 0.45's modeled option does not recover those missing facts.
+preserves the designation when available and explains that an exact groove profile with tolerance allowances cannot be reproduced by
+the target modeled thread. Resolved hand, class and diameters alone do not establish an exact mapping.
 The designation remains in the report; no cosmetic face selection is guessed on the
 threaded final body. See [thread history](../../docs/history.md).
 
@@ -531,7 +542,7 @@ A bend without its mapped attached plate remains blocked.
   0.18.2. The default is the found CLI's version capped at the default, else the default
   (currently 0.52, because 0.53's evaluation is slow), even with CLI `--no-verify` or MCP `verify: false`.
   Dutchman targets the current SolidCraft with a rolling 14-day window (currently
-  0.43–0.53); older targets get simplified features with a named reason.
+  0.43–0.54); older targets get simplified features with a named reason.
 - `preset: "fast"` when the user wants only the shape. `history: false` (also
   `import_only: true`) removes history while keeping the preset's reference sketches and
   joints. Leave `verify` at its default.
@@ -1339,6 +1350,11 @@ usual refusal. The Degraded loss `history/body-fallback-imported` explains the
 absent input. Recover the original external design to recover the editable recipe.
 Cuts and joins cannot use this fallback.
 
+A loft section reported as a native profile with no resolved boundary or point
+cannot supply an editable section. Keep the reported loss; do not infer a face or
+point from the final body or interpret its native identifier. Resolved terminal
+points and historical planar face boundaries have exact sketch representations.
+
 Each history row in `dutchman.convert/1` and `dutchman.inspect/1` now includes
 `output_ids` and `output_match`, linking it to features in the saved design. A split
 can have several ids; dropped or merged rows have none. Inspection returns empty ids
@@ -1492,3 +1508,13 @@ An `assembly_step_note` is a non-fatal optional export/save note.
 On desktop result cards, **Save STEP** saves the captured attachment without API
 calls and confirms replacement in the save dialog. The desktop also keeps a
 matching STEP beside fetched bundles, preserving any existing STEP file.
+
+Review final SolidCraft opening losses even when every timeline feature succeeds.
+Warnings that imported geometry was omitted or a solid became surfaces appear as geometry
+losses at the `solidcraft` stage. A partial history can also import STEP that cadmpeg already
+reported as incomplete: a clean native decode does not establish a lossless STEP write.
+
+Alibre `.AD_PRT` and `.AD_SMP` conversion keeps embedded STEP geometry and
+reports `alibre/history.not-supported` for feature history, sketches and parameters.
+If no usable geometry can be read, export STEP from Alibre Design and convert that
+file instead. See `docs/alibre.md`.

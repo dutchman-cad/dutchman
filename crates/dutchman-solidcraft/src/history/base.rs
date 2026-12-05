@@ -86,6 +86,31 @@ pub(super) fn insert(
 /// feature changes them in a way that would apply twice.
 fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, String> {
     let later = later_changes(feature, ids, ctx);
+    let checkpoint = ctx.source.and_then(|model| {
+        let after = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| super::stored_state(model, id));
+        after.or_else(|| {
+            // The state immediately before the first modifying feature is also a
+            // usable base: intervening features have not changed these bodies.
+            let next = later.first()?.get("ordinal")?.as_u64()?;
+            let previous = ctx
+                .arena("features")
+                .iter()
+                .filter(|row| row.get("suppressed").and_then(Value::as_bool) != Some(true))
+                .filter(|row| {
+                    row.get("ordinal")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|ordinal| ordinal < next)
+                })
+                .max_by_key(|row| row.get("ordinal").and_then(Value::as_u64))?;
+            super::stored_state(model, previous.get("id")?.as_str()?)
+        })
+    });
+    if let Some(model) = checkpoint.as_ref() {
+        return import_from(feature, ids, model, ctx);
+    }
     if let Some(twice) = later.iter().find(|row| !reapplies(row)) {
         return Err(format!(
             "its body is stored only as the design ends, and the later feature \"{}\" \
@@ -104,6 +129,30 @@ fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Stri
         );
     }
     Ok(mapped)
+}
+
+/// The reason an extrude cannot be written when the source keeps its wall thickness outside
+/// CADIR: the decoder's loss names this exact feature. Written as a solid it would fill the wall.
+pub(super) fn undecoded_wall(feature: &Value, losses: &[dutchman_core::Loss]) -> Option<String> {
+    if super::operation_kind(feature) != Some("extrude") {
+        return None;
+    }
+    let id = feature.get("id").and_then(Value::as_str)?;
+    losses
+        .iter()
+        .any(|loss| {
+            loss.code
+                .as_deref()
+                .is_some_and(|code| code.ends_with("/feature.extrude-wall-thickness-native"))
+                && (loss.subject == id
+                    || loss.detail.split_whitespace().any(|word| {
+                        word.trim_end_matches(|c: char| c.is_ascii_punctuation()) == id
+                    }))
+        })
+        .then(|| {
+            "its wall thickness is not decoded yet, so this thin extrude is not supported yet"
+                .to_owned()
+        })
 }
 
 /// Whether CADIR or a loss attributed to this feature proves a required input absent.
@@ -379,6 +428,7 @@ fn nested_model(
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
     }
 }
 
@@ -481,11 +531,19 @@ pub(super) fn import_consumed(
     require_history_version(ctx)?;
     // A body an earlier feature (a Base Feature) made and this split consumes was imported when
     // that feature mapped: the split works on that body, which is not imported a second time.
-    if nest.produced_by.is_some() {
+    // A nest with no producer is the earlier state of a model body (`state_of`): when that
+    // body is already named, the split works on it, not on a duplicate import of its state.
+    let earlier = nest
+        .state_of
+        .as_ref()
+        .map(|body| body.as_str().to_owned())
+        .filter(|body| ctx.named_bodies.iter().any(|(known, _)| known == body));
+    if nest.produced_by.is_some() || earlier.is_some() {
+        let key = earlier.unwrap_or_else(|| nest.body.id.as_str().to_owned());
         let made = ctx
             .named_bodies
             .iter()
-            .find(|(known, _)| known == nest.body.id.as_str())
+            .find(|(known, _)| *known == key)
             .map(|(_, body)| body.clone());
         if let Some(body) = made {
             if !target.is_empty() {
@@ -587,6 +645,16 @@ pub(super) fn stored(
 }
 
 fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, String> {
+    let model = ctx.source.ok_or("its source geometry is not available")?;
+    import_from(feature, ids, model, ctx)
+}
+
+fn import_from(
+    feature: &Value,
+    ids: &[&str],
+    model: &Model,
+    ctx: &mut Context,
+) -> Result<Value, String> {
     if ids.is_empty() {
         return Err("it holds no bodies".to_owned());
     }
@@ -597,7 +665,6 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
         .unwrap_or_else(|| format!("Base Feature{id}"));
     // Validate the emitted sequence before committing body names to later selections
     // or colours. A colour correspondence gap must not discard usable history.
-    let model = ctx.source.ok_or("its source geometry is not available")?;
     let part = dutchman_core::with_bodies(model, ids, name.clone())
         .map_err(|why| format!("base feature \"{name}\": {why}"))?;
     let text = step::restate(&part, &mut Report::default())
@@ -715,6 +782,41 @@ mod tests {
 
     fn base(ordinal: u64) -> Value {
         json!({"id": "b", "name": "Base Feature 1", "ordinal": ordinal, "outputs": ["body#1"]})
+    }
+
+    #[test]
+    fn an_extrude_whose_wall_stays_native_is_refused_only_by_its_own_loss() {
+        let extrude = |id: &str| {
+            json!({"id": id, "name": "Wall", "definition": {"kind": "operation", "value": {
+                "kind": "extrude", "value": {"profile": {"kind": "planar", "value": {
+                    "kind": "native", "value": "synthetic:profile#1"}}}}}})
+        };
+        let mut report = Report::default();
+        report.push_coded(
+            Severity::Degraded,
+            "source",
+            "f3d/feature.extrude-wall-thickness-native",
+            "Extrude synthetic:feature#5 retains its wall-thickness inputs in the native scope.",
+        );
+        assert!(
+            undecoded_wall(&extrude("synthetic:feature#5"), report.losses())
+                .is_some_and(|reason| reason.contains("thin extrude is not supported yet"))
+        );
+        // Another feature, even one whose id the named one starts with, keeps its mapping.
+        assert!(undecoded_wall(&extrude("synthetic:feature#5x"), report.losses()).is_none());
+        assert!(undecoded_wall(&extrude("synthetic:feature#6"), report.losses()).is_none());
+        // The detail may close the sentence right after the id.
+        let mut closed = Report::default();
+        closed.push_coded(
+            Severity::Degraded,
+            "source",
+            "f3d/feature.extrude-wall-thickness-native",
+            "The wall of Extrude synthetic:feature#7.",
+        );
+        assert!(undecoded_wall(&extrude("synthetic:feature#7"), closed.losses()).is_some());
+        let mut revolve = extrude("synthetic:feature#5");
+        revolve["definition"]["value"]["kind"] = json!("revolve");
+        assert!(undecoded_wall(&revolve, report.losses()).is_none());
     }
 
     #[test]
@@ -857,6 +959,61 @@ mod tests {
             "its body is stored only as the design ends, and the later feature \"Move 1\" changes it"
         );
         assert!(ctx.reapplied.is_empty());
+    }
+
+    #[test]
+    fn current_evaluation_supplies_the_base_before_a_move() {
+        use cadmpeg_ir::design::evaluation::{
+            Evaluation, EvaluationStatus, StateBase, StateContent, StateDelta,
+        };
+        use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+        let mut source = crate::testing::cube();
+        source.ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let body = source.ir.geometry.bodies[0].id.as_str().to_owned();
+        let mut feature = base(1);
+        feature["id"] = json!("f3d:model:feature#1");
+        feature["outputs"] = json!([body]);
+        let id = serde_json::from_value(feature["id"].clone()).unwrap();
+        let evaluation = Evaluation {
+            id: serde_json::from_value(json!("f3d:model:evaluation#1")).unwrap(),
+            scope: source.ir.model.product_definitions[0].id.clone(),
+            configuration: None,
+            of: Evaluated::State(Position::After(Member::Feature(id))),
+            status: EvaluationStatus::Current,
+            content: Some(StateContent {
+                base: StateBase::Empty,
+                delta: StateDelta {
+                    records: source.ir.geometry.clone(),
+                    ..Default::default()
+                },
+            }),
+            native_ref: None,
+        };
+        let model = json!({"features": [feature, {
+            "id": "move", "name": "Move 1", "ordinal": 2, "outputs": [body],
+            "definition": {"kind": "operation", "value": {"kind": "move_body", "value": {}}}
+        }]});
+        let definition = json!({"bodies": {"kind": "resolved", "value": {"bodies": [body]}}});
+        for status in [
+            EvaluationStatus::Current,
+            EvaluationStatus::Stale,
+            EvaluationStatus::Failed,
+        ] {
+            let mut evaluation = evaluation.clone();
+            evaluation.status = status;
+            source.ir.design.evaluations = vec![evaluation];
+            let mut ctx = Context::testing(&model);
+            ctx.source = Some(&source);
+            let result = map(&feature, &definition, &mut ctx);
+            if status == EvaluationStatus::Current {
+                let mapped = result.unwrap();
+                assert!(mapped[STEP].as_str().unwrap().contains("ISO-10303-21"));
+                assert!(!ctx.final_body);
+                assert!(ctx.reapplied.is_empty());
+            } else {
+                assert_eq!(result.unwrap_err(), "its body is stored only as the design ends, and the later feature \"Move 1\" changes it");
+            }
+        }
     }
 
     #[test]

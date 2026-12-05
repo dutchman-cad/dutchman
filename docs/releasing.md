@@ -100,14 +100,18 @@ Release notes get a "Breaking changes" section whenever there is a breaking chan
    `vX.Y.Z-rc.2` on the new `main` commit; a newer candidate cancels a candidate build still
    running. Candidates install over each other (the MSI allows same-version upgrades).
 5. Cut the release: tag the candidate commit that passed with `vX.Y.Z` (no `-rc`) and push the
-   tag: `git tag vX.Y.Z <commit> && git push origin vX.Y.Z`. The `Release` workflow
-   (`release.yml`) does not build. It finds the successful candidate run for exactly that
-   commit, downloads its release files, checks every SHA-256, the exact file set and that
-   `dutchman --version` from the Linux archive reports `X.Y.Z`, adds the version-less copies,
+   tag: `git tag vX.Y.Z <commit> && git push origin vX.Y.Z`. Pushing it starts two runs: the
+   tag's own full build (`release-build.yml`, about 1.5 hours), whose programs carry no
+   candidate label and so report `X.Y.Z`, and the `Release` workflow (`release.yml`). The
+   release ships that build, not the candidate's: a candidate's programs call themselves
+   `X.Y.Z-rc.N`, which sorts below `X.Y.Z`, so a release made from them would offer itself as
+   an update forever. `release.yml` waits up to four hours for the tag's build, downloads its
+   release files, checks every SHA-256, the exact file set and that `dutchman --version` from
+   the Linux archive prints exactly `dutchman X.Y.Z`, adds the version-less copies,
    and creates the draft GitHub release from `release-notes/X.Y.Z.md` with the files attached.
-   That takes about five minutes. It fails if a release for that tag already exists, if the tag
-   does not match the `Cargo.toml` version, or if no successful candidate run exists for the
-   commit (it says so; tag a candidate on that commit and wait for it). A maintainer verifies
+   It fails if a release for that tag already exists, if the tag
+   does not match the `Cargo.toml` version, or if the tag's own build did not succeed (re-run
+   its failed jobs, then `gh workflow run release.yml -f tag=vX.Y.Z`). A maintainer verifies
    the body and downloads, then publishes the release. Before publishing, check that the draft
    shows tag `vX.Y.Z`, not `untagged-…`.
    Publishing the release (not the tag or the draft) runs `Release image`
@@ -286,20 +290,29 @@ still mounts, retains all three items and passes `hdiutil verify`.
 
 Every binary that is published (release archives, the AppImage, the Windows installer, the
 plugin zip, the container image) is built on GitHub's hosted runners, which start clean for
-each job. The self-hosted `flyer` runners run CI checks only (`ci.yml`: clippy, wasm, msrv,
+each job. The self-hosted `flyer` runners run CI checks only (`ci.yml`: clippy,
 docs, the Linux tests and the SolidCraft round-trip; `placements.yml`: the two small placement
 checks), never anything that ships. A job uses them only when the run is a merge queue group, a
 push to `main`, or a pull request from this repository (not a fork) whose author is not a bot
 (Dependabot stays on GitHub, because it runs new dependencies' build scripts); everything else,
 and every run while the repository variable `FLYER` is `off`, uses GitHub's runners. ARM, Windows,
-macOS, Docker and root-needing jobs stay on GitHub. Moving a release
+Docker, root-needing jobs, `msrv` and `wasm` (which install an older toolchain or extra targets)
+stay on GitHub.
+
+Our self-hosted runners supplement GitHub's; they never make a run wait. At the start of each run,
+`scripts/pick-runners.sh` reads the repository's queued and running jobs: a macOS job (tests, the
+first-run check, the nightly Mac builds) uses our Mac runner only when no other job is running on
+it or waiting for it, and a `flyer` job uses `flyer` only while fewer jobs than `FLYER_SLOTS`
+(repository variable, default 6) hold or wait for it. Otherwise, and whenever the check fails, the
+job runs on GitHub's hosted runners (`macos-latest`, `ubuntu-latest`). Pull requests from forks
+always use GitHub's runners. Moving a release
 build to a self-hosted runner needs a GitHub build and a self-hosted build of the same commit
 to match bit for bit first.
 
 ## Stable and nightly
 
 The current pin candidate uses cadmpeg main revision
-`d731d422bbb5cc4177192091aba1223b3c2770b9`, mirrored at `raykholo/cadmpeg`.
+`1ac40ad55ca0eeeb8f16c799a4c5ed34d20bf6d1`, mirrored at `raykholo/cadmpeg`.
 The four direct cadmpeg dependencies and all transitive cadmpeg lockfile entries
 use this revision. The design-model API migration and its validation are tracked
 in `PORT-NOTES.md`. The mirror URL remains an exception to the stable-release
@@ -318,6 +331,13 @@ each day from Dutchman's `main` against cadmpeg's `main` (`scripts/use-cadmpeg-m
 `.github/workflows/nightly.yml`). Each build publishes the pre-release anew, so its date on the
 releases page is the build's. The stable release after the pin moves carries it.
 
+While the pin is a commit of the `raykholo/cadmpeg` fork, every commit the fork carries beyond cadmpeg's
+`main` should say where it stands: `Upstream: cadmpeg/cadmpeg#NNNN` (an open or merged pull request) or
+`Upstream: none: <reason>` in its message; a cherry pick may rely on the line of the commit it was picked from.
+`scripts/check-cadmpeg-upstream.py` lists the commits that don't. The "cadmpeg pin" check runs it on pull
+requests that change `Cargo.toml` and only warns; `--strict` refuses, and `--override "<reason>"` prints the
+line to record in the pin tag's message.
+
 If cadmpeg's `main` does not resolve or build with Dutchman's `main` (a probe job runs
 `cargo check --workspace --tests` on it first), the nightly is built on the cadmpeg commit
 `Cargo.toml` pins instead. Its release notes name that commit, say that cadmpeg's `main` doesn't
@@ -326,7 +346,9 @@ trip still have to pass; a build whose tests failed is never published. The work
 issue, titled "Nightly build problem" with the label `nightly`: it opens or updates it when the
 fallback was used or no nightly could be published, and closes it when a nightly on cadmpeg's
 `main` succeeds again. The decisions live in `scripts/nightly-cadmpeg.py`, tested by
-`scripts/tests/test_nightly_cadmpeg.py`.
+`scripts/tests/test_nightly_cadmpeg.py`. Probe diagnostics strip Cargo terminal colors before
+selecting the first error, so downloads of crates such as `thiserror` do not hide it.
+The tracking issue distinguishes a published pinned build from a failed or skipped publication.
 
 Nightly and release macOS builds use the same release profile, target triples, packages, and
 default features. The nightly saves their Rust cache per target (`release-<target>`) on `main`, on pinned-cadmpeg nights;
@@ -442,7 +464,7 @@ the shared archive, AppImage, MSI and disk image packagers fetch and verify the 
 including it beside Dutchman's programs. The app includes it in both MacOS and Helpers before
 ad hoc deep signing. Notices go in THIRD-PARTY/dutchman-electronics (in the app's Resources
 or the AppImage's license folder). The container images inherit the module and notices from
-the Linux archives. Final release promotion reuses the candidate archives unchanged.
+the Linux archives. A final release ships its own tag's build of the same commit, made the same way.
 `packaging/arch/update.sh` reads the same lock when updating PKGBUILD and .SRCINFO; run it
 after filling the lock and before publishing the Arch package.
 

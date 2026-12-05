@@ -110,6 +110,9 @@ impl Log {
         };
         log.record(json!({
             "type": "start", "dutchman": crate::BUILD_VERSION,
+            "header": crate::identity::header(&Value::Null),
+            "commit": crate::identity::commit(), "arch": std::env::consts::ARCH,
+            "solidcraft_target": null,
             "cadmpeg": anon::CADMPEG_VERSION,
             "os": {"family": std::env::consts::FAMILY, "name": std::env::consts::OS,
                    "version": os_version()},

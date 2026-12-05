@@ -337,6 +337,7 @@ pub(crate) fn onshape_step(
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
     })
 }
 
@@ -362,10 +363,27 @@ fn solid_edge_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut 
     report.push_at(Stage::Decode, Severity::Degraded, "feature history", detail);
 }
 
+/// Name the history Dutchman does not write when converting an Alibre body.
+fn alibre_history_note(format: Format, report: &mut Report) {
+    if format == Format::AlibrePart {
+        report.push_coded(
+            Severity::Degraded,
+            "feature history",
+            "alibre/history.not-supported",
+            "the part's ACIS body is written as geometry; writing the Alibre feature model as editable history, sketches and parameters is not supported yet. Edit the geometry in SolidCraft or keep the original Alibre file for history edits",
+        );
+    }
+}
+
 /// What to say when cadmpeg read a file but found no body in it. Creo parts keep much of their
 /// geometry in features cadmpeg does not resolve yet, so they point to a STEP export.
 pub(crate) fn no_geometry_message(format: Format) -> String {
     let mut message = format!("no geometry could be read from this {} file", format.name());
+    if format == Format::AlibrePart {
+        message.push_str(
+            "; no usable ACIS body was found. Export a STEP file from Alibre Design and convert that instead",
+        );
+    }
     if format == Format::CreoPart {
         message.push_str(
             "; Dutchman reads only the Creo features it can resolve to a solid. Export a STEP file from Creo and convert that instead",
@@ -462,6 +480,9 @@ fn decode_unguarded(
 ) -> Result<Model, Error> {
     if let Some(planning) = planning {
         planning.check_time()?;
+    }
+    if format == Format::OpenScad {
+        return crate::openscad::read(path, bytes, report);
     }
     #[cfg(feature = "onshape")]
     if !drawings && format == Format::OnshapeBundle {
@@ -594,6 +615,7 @@ fn decode_unguarded(
     report.extend_from_cadmpeg(&decode_report.losses);
     crate::cam_note::record(&ir, report);
     solid_edge_history_note(format, &ir, report);
+    alibre_history_note(format, report);
     if format == Format::FreeCadDocument {
         crate::source_errors::record(&ir, report);
     }
@@ -644,6 +666,7 @@ fn decode_unguarded(
             .flatten(),
         configuration_geometry,
         merge_bodies: false,
+        openscad: None,
     };
     if let Some(sink) = progress.and_then(|p| p.members.as_ref()) {
         sink.model(&model);
@@ -916,6 +939,7 @@ pub fn repro_members(
                         source_step: None,
                         configuration_geometry: Default::default(),
                         merge_bodies: false,
+                        openscad: None,
                     })
                 }
                 Some(Err(error)) => Err(Error::Decode(error.to_string())),
@@ -1877,6 +1901,11 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
         DecodeFailure::Codec(err) => err.to_string(),
         other => other.to_string(),
     };
+    if format == Format::AlibrePart {
+        return Error::Decode(format!(
+            "{cause}. The ACIS body could not be read from this Alibre file; export a STEP file from Alibre Design and convert that instead"
+        ));
+    }
     if recovery {
         Error::Decode(format!(
             "{cause}. The file may be incomplete or not a {} file; download or copy it again, \
@@ -1977,6 +2006,25 @@ pub(crate) fn preflight_codec(prefix: &[u8]) -> Option<&'static str> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    #[test]
+    fn alibre_geometry_names_history_loss() {
+        let mut report = crate::Report::default();
+        super::alibre_history_note(crate::Format::AlibrePart, &mut report);
+        let loss = report
+            .losses()
+            .iter()
+            .find(|loss| loss.code.as_deref() == Some("alibre/history.not-supported"))
+            .unwrap();
+        assert_eq!(loss.severity, crate::Severity::Degraded);
+        assert!(loss.detail.contains("ACIS body"));
+        assert!(loss
+            .detail
+            .contains("editable history, sketches and parameters"));
+        let refusal = super::no_geometry_message(crate::Format::AlibrePart);
+        assert!(refusal.contains("ACIS body"));
+        assert!(refusal.contains("Export a STEP file from Alibre Design"));
+    }
+
     use super::*;
 
     #[test]

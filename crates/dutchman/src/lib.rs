@@ -20,6 +20,7 @@ pub mod drawings;
 pub mod dxf;
 pub mod features;
 pub mod formats;
+pub mod identity;
 pub mod inputs;
 pub mod investigate;
 pub mod issue;
@@ -365,7 +366,7 @@ impl ConvertOptions {
             .solidcraft
             .as_ref()
             .map_or(Verification::Auto, |path| Verification::With(path.clone()));
-        if self.no_verify && self.solidcraft_version.is_some() {
+        if self.solidcraft_version.is_some() {
             dutchman_solidcraft::cached_solidcraft_version(&detection)
         } else {
             dutchman_solidcraft::solidcraft_version(&detection)
@@ -1298,6 +1299,7 @@ mod option_tests {
             source_step: None,
             configuration_geometry: Default::default(),
             merge_bodies: false,
+            openscad: None,
             assembly: None,
         };
         let writer = ConvertOptions {

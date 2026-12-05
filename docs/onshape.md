@@ -41,9 +41,9 @@ SolidCraft.
 The ZIP follows `dutchman.onshape-bundle/1`: `manifest.json`,
 `partstudios/<eid>/features.json`, `bodydetails/index.json` and the required
 `bodydetails/<i>.json` responses, plus `export.step` when the Part Studio has bodies.
-Sketch-only bundles omit STEP. Fresh bundles also include `sketches.json`, the raw
-Part Studio sketch-information response. These are additive v1 members; older
-bundles keep their existing behavior. Features and bodydetails are raw REST responses.
+Sketch-only bundles omit STEP. Older fetchers also wrote `sketches.json`, the raw
+Part Studio sketch-information response. New fetches use the shared FeatureScript
+snapshot described below. Features and bodydetails remain raw REST responses.
 The reader accepts stored and deflated members, without
 extracting them to disk. Assemblies are not supported yet. A manifest with several Part Studio elements must
 name its root with `root_element`; conversion starts with that studio.
@@ -334,13 +334,12 @@ output is replaced only after a successful fetch.
   EDU Student, Free and Standard, 5,000 per user on Professional, and 10,000 per full user on
   Enterprise ([Onshape API limits](https://onshape-public.github.io/docs/auth/limits/)). Onshape
   counts only calls that succeed. My account > Developer shows how many you have used.
-- **A small Part Studio costs about 11 calls.** From a version link: three to list the document
-  (microversion, name, tabs), the feature list, one body-detail state, the configuration, the
-  variables, the sketches, and the STEP export (request, one poll, download). A workspace link
-  adds one final check. Each feature whose faces or parts the conversion needs adds one
-  body-detail call, and a Derived Part Studio or an assembly adds the studios it reads. Before
-  fetching, Dutchman estimates 30 calls for each Part Studio or assembly and asks above 50; see
-  [Calls and cache](#calls-and-cache). Fetching the same version again is read from the cache and usually costs no calls.
+- **A small solid Part Studio costs about six calls.** Its feature reply supplies the
+  pinned microversion, followed by the document name, one FeatureScript snapshot,
+  and STEP translation, poll and download. Consumed selections, workspace consistency
+  checks and extra export polls add calls. The tab list is fetched only when the
+  element is not a Part Studio or another element's type is needed.
+  Fetching the same version again usually costs no calls.
 - **Cap a fetch with `--max-calls N`** (`max_calls` in the MCP tool). The fetch stops before
   call N+1, and `--max-calls 0` reads only the cache. A stopped fetch picks up later with only
   the calls it is missing ([Continue a stopped fetch](#continue-a-stopped-fetch)).
@@ -503,7 +502,8 @@ A version URL uses `/v/<version>` for every API endpoint with a workspace/versio
 microversion parameter. Dutchman also resolves and records the version's microversion.
 Versions are immutable, so no final head check is needed.
 
-For a workspace URL, Dutchman reads the current microversion at the start. Endpoints
+For a workspace Part Studio URL, Dutchman reads features first and pins subsequent
+requests to the reply’s `sourceMicroversion`. Endpoints
 that support microversions use `/m/<microversion>`; STEP export and variables use
 `/w/<workspace>`, as required by Onshape's API. After fetching everything, Dutchman
 reads the workspace microversion again. If it changed, it deletes that microversion's
@@ -552,7 +552,8 @@ assembly may use every Part Studio of the document; a Part Studio is read alone)
 listing calls already made. Replies already in the cache cost no call and are not counted,
 in the estimate or in any limit.
 
-- **Up to 50 estimated calls:** it prints the estimate and fetches.
+- **Up to 50 estimated calls:** it prints the estimate and fetches. The desktop app shows
+  "This download uses about N of your Onshape API calls." as the fetch starts.
 - **Above 50:** it asks first. On a terminal the command line prints the estimate and asks
   `y/N`. Off a terminal (a script, a pipe, `--json`) it stops before fetching and says to
   pass `--yes`; nothing beyond the listing is spent. `--yes` allows the fetch.
@@ -656,8 +657,10 @@ prompts. This uses the existing attachment without contacting Onshape.
 
 ## Without an API key: CAD Lifeboat
 
-Install and open the CAD Lifeboat app on the same computer. In Dutchman's Onshape panel,
-paste a document link and choose **Open with CAD Lifeboat (no API key)**. Company Onshape
+This is the first choice in Dutchman's Onshape panel, because it uses no Onshape API calls
+and needs no keys. Install and open the CAD Lifeboat app on the same computer. In the panel,
+paste a document link and choose **Open with CAD Lifeboat (no API key)**; pressing Enter in the
+link field does the same. Company Onshape
 links work too. Sign in inside CAD Lifeboat. Dutchman saves the export in its output folder,
 as an API fetch does, in a folder named after the document; when no output folder is
 set yet, it asks for one. Dutchman sends the request through local files and does not
@@ -668,5 +671,26 @@ Dutchman shows progress and offers **Stop**. If Onshape asks CAD Lifeboat to slo
 Dutchman shows the time on this computer when it carries on by itself. When finished,
 Dutchman opens the saved bundle that matches the tab in your link, or the first saved
 bundle. Any other saved bundles get their own **Open** buttons. Saved files stay on your
-computer even when you stop an export. With saved API keys, the API fetch stays the
-default and the CAD Lifeboat button is a small secondary choice.
+computer even when you stop an export. The panel lists the API-key route second, under **Or
+use your own API keys**, whether or not keys are saved.
+
+Fetch now captures `partstudios/<eid>/featurescript.json` with one pinned
+FeatureScript evaluation, replacing the separate configuration, variables and
+sketch-information requests and part-creation rollback snapshots. It retains the
+raw typed REST result (snapshot schema 1): final entity IDs and geometry,
+`createdBy` IDs for each feature, variable values and sketch planes. The checked-in
+source is `crates/dutchman/src/onshape/snapshot.fs`. Only selections whose IDs
+are absent from the final state, or query forms that cannot be proven there,
+request rollback bodydetails. Older bundles retain their existing member layout.
+The Part Studio content takes five calls with one STEP poll; initial document
+title adds one call; the feature reply also resolves the microversion. Workspace consistency
+checks, consumed selections and extra STEP polls add calls. Offline support for
+the new member requires the corresponding cadmpeg reader update.
+
+Fetch call estimates include the initial Part Studio feature probe and any assembly
+fallback. Progress and resumed fetches count only missing rollback requests and the
+remaining STEP job requests. A direct Part Studio fetch uses the document title;
+it does not spend a tab-list request solely to obtain the tab name.
+
+Offline conversion uses sketch planes from the stored FeatureScript snapshot when present,
+with legacy `sketches.json` attachment information as a fallback for older bundles.

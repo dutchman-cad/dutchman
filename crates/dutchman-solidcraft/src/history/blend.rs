@@ -18,7 +18,10 @@
 //!   on exactly one body (a history edge id names no body, so two bodies with the same rim are
 //!   refused). Their geometry, not their seams, identifies the circle. Picks use
 //!   each proven piece's midpoint.
-//! - An open edge's midpoint must lie on exactly one rebuilt edge across every body: within the segment
+//! - A straight edge may match a complete non-overlapping rebuilt partition on one body.
+//!   A measured open circular arc may match both ends, carrier and analytic length even
+//!   when its display midpoint differs. Otherwise an open edge's midpoint must lie on
+//!   exactly one rebuilt edge across every body: within the segment
 //!   of a straight one (a length equal to its chord proves it straight), or at the midpoint of
 //!   a curved one. Anything else, including two rebuilt edges through it, is refused.
 //! - That edge must have the input edge's ends, in either order, and its length. A line's is
@@ -108,7 +111,7 @@ pub(crate) struct Pending {
 impl Pending {
     pub(crate) fn needs_circle_carriers(&self) -> bool {
         self.edges.iter().any(|edge| near(edge.ends.0, edge.ends.1))
-            || (self.path && self.edges.iter().any(|edge| !edge.straight))
+            || self.edges.iter().any(|edge| !edge.straight)
     }
 
     /// Whether proving it needs SolidCraft's faces of the bodies before it: a chamfer that
@@ -1025,13 +1028,47 @@ pub(crate) fn prove(
             }
             continue;
         }
+        if input.straight && !pending.path && !pending.trimmed && pending.unequal.is_none() {
+            if let Some(chain) = straight_chain(input, bodies)? {
+                for (b, e) in chain {
+                    let edges = &bodies.get(b).ok_or(INPUT)?.1;
+                    let edge = edges.get(e).ok_or(INPUT)?;
+                    if chosen.len() >= LIMIT || chosen.contains(&(b, e)) {
+                        return Err(
+                            "its rebuilt edge path exceeds the blend limit or repeats an edge"
+                                .to_owned(),
+                        );
+                    }
+                    if pending.angle_chamfer && !right_angle(edge, edges) {
+                        return Err("distance-and-angle chamfers on non-perpendicular input faces are not supported yet".to_owned());
+                    }
+                    let hits = bodies
+                        .iter()
+                        .flat_map(|(_, edges)| edges)
+                        .filter(|other| {
+                            if straight(other) {
+                                on_segment(edge.mid, (other.start, other.end))
+                            } else {
+                                near(edge.mid, other.mid)
+                            }
+                        })
+                        .count();
+                    if hits != 1 {
+                        return Err(INPUT_MANY.to_owned());
+                    }
+                    chosen.push((b, e));
+                    picks.push(edge.mid);
+                }
+                continue;
+            }
+        }
         let mut on = Vec::new();
         for (b, (_, edges)) in bodies.iter().enumerate() {
             for (e, edge) in edges.iter().enumerate() {
                 let hit = if straight(edge) {
                     on_segment(input.point, (edge.start, edge.end))
                 } else {
-                    near(input.point, edge.mid)
+                    near(input.point, edge.mid) || measured_open_arc(input, edge)
                 };
                 if hit {
                     on.push((b, e));
@@ -1095,7 +1132,11 @@ pub(crate) fn prove(
             return Err("its input edge selection repeats a rebuilt edge".to_owned());
         }
         chosen.push((*b, *e));
-        picks.push(input.point);
+        picks.push(if measured_open_arc(input, edge) {
+            edge.mid
+        } else {
+            input.point
+        });
     }
     if chosen.is_empty() {
         return Err(INPUT.to_owned());
@@ -1123,6 +1164,102 @@ pub(crate) fn prove(
         }
     }
     Ok(selections)
+}
+
+/// A measured carrier can prove an arc even when its display samples use another parameter.
+fn measured_open_arc(input: &Input, edge: &ReplayedEdge) -> bool {
+    if input.straight || !same(input.ends, (edge.start, edge.end)) {
+        return false;
+    }
+    let Some(carrier) = edge.circle.as_ref() else {
+        return false;
+    };
+    let center = carrier.center;
+    let Some(normal) = unit(carrier.axis) else {
+        return false;
+    };
+    let Some(x) = unit(sub(input.ends.0, center)) else {
+        return false;
+    };
+    let Some(y) = unit(cross(normal, x)) else {
+        return false;
+    };
+    let circle = Circle {
+        center,
+        radius: carrier.radius,
+        normal,
+        x,
+        y,
+    };
+    circle.interval(edge).is_some_and(|(start, end)| {
+        circle.angle(input.point).is_some_and(|angle| {
+            (angle - start).rem_euclid(std::f64::consts::TAU) <= end - start + ANGLE
+        })
+    }) && measured_arc_length(edge).is_some_and(|length| same_length(length, input.length))
+}
+
+/// Accept only a complete, non-overlapping partition on exactly one body. Never extend a
+/// source edge to a longer rebuilt edge or bridge a gap with a tolerance scaled by position.
+fn straight_chain(
+    input: &Input,
+    bodies: &ReplayedBodies,
+) -> Result<Option<Vec<(usize, usize)>>, String> {
+    let direction = unit(sub(input.ends.1, input.ends.0)).ok_or(INPUT_SOURCE)?;
+    let mut chains = Vec::new();
+    for (b, (_, edges)) in bodies.iter().enumerate() {
+        let mut pieces = Vec::new();
+        for (e, edge) in edges.iter().enumerate() {
+            if straight(edge)
+                && on_segment_tolerant(edge.start, input.ends)
+                && on_segment_tolerant(edge.end, input.ends)
+                && on_segment(edge.mid, (edge.start, edge.end))
+                && parallel(sub(edge.end, edge.start), input.tangent)
+            {
+                let a = dot(sub(edge.start, input.ends.0), direction);
+                let z = dot(sub(edge.end, input.ends.0), direction);
+                pieces.push((a.min(z), a.max(z), e));
+            }
+        }
+        if pieces.len() < 2 {
+            continue;
+        }
+        if pieces.len() > LIMIT {
+            return Err(INPUT_MANY.to_owned());
+        }
+        pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut end = 0.0;
+        let mut chain = Vec::new();
+        for (a, z, e) in pieces {
+            if (a - end).abs() > TOLERANCE {
+                chain.clear();
+                break;
+            }
+            end = z;
+            chain.push((b, e));
+        }
+        if !chain.is_empty() && (end - input.length).abs() <= TOLERANCE {
+            chains.push(chain);
+        }
+    }
+    if chains.len() > 1 {
+        return Err(INPUT_MANY.to_owned());
+    }
+    // A coincident edge on another body still makes the selection ambiguous.
+    if let Some(chain) = chains.first() {
+        if bodies.iter().enumerate().any(|(b, (_, edges))| {
+            b != chain.first().map_or(usize::MAX, |p| p.0)
+                && edges.iter().any(|edge| {
+                    if straight(edge) {
+                        on_segment(input.point, (edge.start, edge.end))
+                    } else {
+                        near(input.point, edge.mid)
+                    }
+                })
+        }) {
+            return Err(INPUT_MANY.to_owned());
+        }
+    }
+    Ok(chains.pop())
 }
 
 /// Which face of each input edge an unequal chamfer takes its distance on. Of the two faces on
@@ -1985,6 +2122,17 @@ fn near(a: V3, b: V3) -> bool {
     a.iter().zip(b).all(|(a, b)| (a - b).abs() <= TOLERANCE)
 }
 
+// Clamp only the projection used for the distance test, retaining the fixed position tolerance.
+fn on_segment_tolerant(point: V3, (a, b): Segment) -> bool {
+    let direction = sub(b, a);
+    let length2 = dot(direction, direction);
+    if !length2.is_finite() || length2 <= 0.0 {
+        return false;
+    }
+    let t = (dot(sub(point, a), direction) / length2).clamp(0.0, 1.0);
+    near(point, add(a, scale(direction, t)))
+}
+
 fn on_segment(point: V3, (a, b): Segment) -> bool {
     let direction = sub(b, a);
     let length2 = dot(direction, direction);
@@ -2112,6 +2260,45 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn split_straight_blend_edges_require_one_complete_unambiguous_partition() {
+        let input = straight_input(0.0);
+        let mut a = rebuilt(&input);
+        a.end[2] = 5.0;
+        a.mid[2] = 2.5;
+        a.length = 5.0;
+        let mut b = a.clone();
+        b.start[2] = 5.0;
+        b.end[2] = 10.0;
+        b.mid[2] = 7.5;
+        let pending = proof(vec![input]);
+        let bodies = vec![("A".to_owned(), vec![a.clone(), b.clone()])];
+        let picks = super::prove(&pending, &bodies, &[]).unwrap();
+        assert_eq!(picks[0].points, vec![a.mid, b.mid]);
+        // Gaps, overlaps, and pieces on separate bodies cannot prove a partition.
+        for start in [4.0, 6.0] {
+            let mut changed = b.clone();
+            changed.start[2] = start;
+            changed.length = 10.0 - start;
+            changed.mid[2] = (10.0 + start) / 2.0;
+            assert!(
+                super::prove(&pending, &vec![("A".into(), vec![a.clone(), changed])], &[]).is_err()
+            );
+        }
+        assert!(super::prove(
+            &pending,
+            &vec![("A".into(), vec![a.clone()]), ("B".into(), vec![b.clone()])],
+            &[]
+        )
+        .is_err());
+        assert!(super::prove(
+            &pending,
+            &vec![("A".into(), vec![a.clone(), b.clone(), b])],
+            &[]
+        )
+        .is_err());
     }
 
     #[test]
@@ -2560,6 +2747,224 @@ mod tests {
                 .count();
             assert_eq!(hits, 1, "{pick:?} must lie on exactly one edge");
         }
+    }
+
+    #[test]
+    fn split_straight_edges_require_complete_unique_coverage() {
+        let input = straight_input(0.0);
+        let mut a = rebuilt(&input);
+        a.end[2] = 4.0;
+        a.mid[2] = 2.0;
+        a.length = 4.0;
+        let mut b = rebuilt(&input);
+        b.start[2] = 4.0;
+        b.mid[2] = 7.0;
+        b.length = 6.0;
+        let pending = proof(vec![input]);
+        let bodies = vec![("B".to_owned(), vec![a.clone(), b.clone()])];
+        let selected = super::prove(&pending, &bodies, &[]).unwrap();
+        assert_eq!(selected[0].points, vec![a.mid, b.mid]);
+        b.start[2] += 0.1;
+        b.length -= 0.1;
+        assert!(super::prove(&pending, &vec![("B".to_owned(), vec![a, b])], &[]).is_err());
+        let mut duplicate = bodies.clone();
+        duplicate.push(("Other".to_owned(), bodies[0].1.clone()));
+        assert!(super::prove(&pending, &duplicate, &[]).is_err());
+    }
+
+    #[test]
+    fn measured_arc_matches_ends_and_carrier_without_matching_display_midpoint() {
+        let mut input = circle_input();
+        input.ends = ([5.0, 0.0, 10.0], [-5.0, 0.0, 10.0]);
+        input.point = [0.0, 5.0, 10.0];
+        input.tangent = [-1.0, 0.0, 0.0];
+        input.length = 5.0 * std::f64::consts::PI;
+        input.circle = None;
+        let mut edge = circle_pieces(2).remove(0);
+        edge.start = input.ends.0;
+        edge.end = input.ends.1;
+        edge.mid = [3.0, 4.0, 10.0];
+        edge.length = 14.0;
+        let carrier = edge.circle.as_mut().unwrap();
+        carrier.whole = false;
+        carrier.length = input.length;
+        let pending = proof(vec![input]);
+        assert!(super::measured_open_arc(&pending.edges[0], &edge));
+        assert_eq!(
+            super::prove(&pending, &vec![("B".to_owned(), vec![edge.clone()])], &[]).unwrap()[0]
+                .points,
+            vec![edge.mid]
+        );
+        edge.mid[1] = -4.0;
+        assert!(!super::measured_open_arc(&pending.edges[0], &edge));
+    }
+
+    #[test]
+    fn split_chain_handles_noise_reversal_and_rejects_ambiguous_coverage() {
+        let input = straight_input(0.0);
+        let piece = |a: f64, b: f64| {
+            let mut edge = rebuilt(&input);
+            edge.start[2] = a;
+            edge.end[2] = b;
+            edge.mid[2] = (a + b) / 2.0;
+            edge.length = (b - a).abs();
+            edge
+        };
+        let edges = vec![piece(3.0, -1e-9), piece(7.0, 3.0), piece(10.0 + 1e-9, 7.0)];
+        let bodies = vec![("B".to_owned(), edges.clone())];
+        let mut pending = proof(vec![input.clone()]);
+        assert_eq!(
+            super::prove(&pending, &bodies, &[]).unwrap()[0].points,
+            edges.iter().map(|e| e.mid).collect::<Vec<_>>()
+        );
+        for pieces in [
+            vec![piece(0.0, 6.0), piece(4.0, 10.0)],
+            vec![piece(0.0, 10.0), piece(2.0, 4.0)],
+            vec![piece(-0.01, 3.0), piece(3.0, 10.0)],
+        ] {
+            assert!(
+                super::straight_chain(&input, &vec![("B".to_owned(), pieces)])
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let mut ambiguous = bodies.clone();
+        ambiguous.push(("Other".to_owned(), vec![rebuilt(&input)]));
+        assert!(super::straight_chain(&input, &ambiguous).is_err());
+        let many = (0..=super::LIMIT)
+            .map(|i| {
+                let n = (super::LIMIT + 1) as f64;
+                piece(10.0 * i as f64 / n, 10.0 * (i + 1) as f64 / n)
+            })
+            .collect();
+        assert!(super::straight_chain(&input, &vec![("B".to_owned(), many)]).is_err());
+        pending.path = true;
+        assert!(super::prove(&pending, &bodies, &[]).is_err());
+        pending.path = false;
+        pending.trimmed = true;
+        let selected = super::prove(&pending, &bodies, &[]).unwrap();
+        assert_eq!(selected[0].points, vec![input.point]);
+        pending.trimmed = false;
+        pending.unequal = Some(unequal(super::Second::Distance(2.0), Vec::new()));
+        assert!(super::prove(&pending, &bodies, &[]).is_err());
+        pending.unequal = None;
+        pending.angle_chamfer = true;
+        assert!(super::prove(&pending, &bodies, &[]).is_err());
+    }
+
+    #[test]
+    fn measured_arcs_reject_noisy_complements_and_keep_the_correct_half() {
+        let mut input = circle_input();
+        input.ends = ([5.0, 0.0, 10.0], [-5.0, 0.0, 10.0]);
+        input.point = [0.0, 5.0, 10.0];
+        input.length = 5.0 * std::f64::consts::PI;
+        input.circle = None;
+        let mut edge = circle_pieces(2).remove(0);
+        edge.start = input.ends.0;
+        edge.end = input.ends.1;
+        edge.mid = [3.0, 4.0, 10.0];
+        edge.length = 15.0;
+        edge.circle.as_mut().unwrap().whole = false;
+        edge.circle.as_mut().unwrap().length = input.length;
+        let mut wrong = edge.clone();
+        wrong.start[1] = 1e-8;
+        wrong.mid = [0.0, -5.0, 10.0];
+        assert!(!super::measured_open_arc(&input, &wrong));
+        let pending = proof(vec![input.clone()]);
+        assert!(pending.needs_circle_carriers());
+        assert_eq!(
+            super::prove(
+                &pending,
+                &vec![("B".to_owned(), vec![wrong, edge.clone()])],
+                &[]
+            )
+            .unwrap()[0]
+                .points,
+            vec![edge.mid]
+        );
+        std::mem::swap(&mut edge.start, &mut edge.end);
+        assert!(super::measured_open_arc(&input, &edge));
+        edge.circle = None;
+        assert!(!super::measured_open_arc(&input, &edge));
+        assert!(super::prove(&pending, &vec![("B".to_owned(), vec![edge.clone()])], &[]).is_err());
+        edge.mid = input.point;
+        assert!(super::prove(&pending, &vec![("B".to_owned(), vec![edge])], &[]).is_ok());
+    }
+
+    #[test]
+    fn measured_arcs_accept_major_and_shallow_arcs() {
+        for (radius, sweep) in [
+            (5.0, 1.5 * std::f64::consts::PI),
+            (1000.0, 5.0_f64.to_radians()),
+        ] {
+            let at = |a: f64| [radius * a.cos(), radius * a.sin(), 10.0];
+            let mut input = circle_input();
+            input.ends = (at(0.0), at(sweep));
+            input.point = at(sweep / 2.0);
+            input.point[0] += 1e-9;
+            input.length = radius * sweep;
+            input.circle = None;
+            let mut edge = circle_pieces(2).remove(0);
+            edge.start = input.ends.0;
+            edge.end = input.ends.1;
+            edge.mid = at(sweep * 0.4);
+            edge.length = input.length;
+            let carrier = edge.circle.as_mut().unwrap();
+            carrier.radius = radius;
+            carrier.whole = false;
+            carrier.length = input.length;
+            assert!(super::measured_open_arc(&input, &edge));
+        }
+    }
+
+    #[test]
+    fn main_split_straight_edges_require_complete_unique_coverage() {
+        let input = straight_input(0.0);
+        let mut a = rebuilt(&input);
+        a.end[2] = 4.0;
+        a.mid[2] = 2.0;
+        a.length = 4.0;
+        let mut b = rebuilt(&input);
+        b.start[2] = 4.0;
+        b.mid[2] = 7.0;
+        b.length = 6.0;
+        let pending = proof(vec![input]);
+        let bodies = vec![("B".to_owned(), vec![a.clone(), b.clone()])];
+        let selected = super::prove(&pending, &bodies, &[]).unwrap();
+        assert_eq!(selected[0].points, vec![a.mid, b.mid]);
+        b.start[2] += 0.1;
+        b.length -= 0.1;
+        assert!(super::prove(&pending, &vec![("B".to_owned(), vec![a, b])], &[]).is_err());
+        let mut duplicate = bodies.clone();
+        duplicate.push(("Other".to_owned(), bodies[0].1.clone()));
+        assert!(super::prove(&pending, &duplicate, &[]).is_err());
+    }
+
+    #[test]
+    fn main_measured_arc_matches_ends_and_carrier_without_matching_display_midpoint() {
+        let mut input = circle_input();
+        input.ends = ([5.0, 0.0, 10.0], [-5.0, 0.0, 10.0]);
+        input.point = [0.0, 5.0, 10.0];
+        input.tangent = [-1.0, 0.0, 0.0];
+        input.length = 5.0 * std::f64::consts::PI;
+        input.circle = None;
+        let mut edge = circle_pieces(2).remove(0);
+        edge.start = input.ends.0;
+        edge.end = input.ends.1;
+        edge.mid = [3.0, 4.0, 10.0];
+        edge.length = 14.0;
+        let carrier = edge.circle.as_mut().unwrap();
+        carrier.whole = false;
+        carrier.length = input.length;
+        let pending = proof(vec![input]);
+        assert!(super::measured_open_arc(&pending.edges[0], &edge));
+        assert_eq!(
+            super::prove(&pending, &vec![("B".to_owned(), vec![edge.clone()])], &[]).unwrap()[0]
+                .points,
+            vec![edge.mid]
+        );
+        edge.mid[1] = -4.0;
+        assert!(!super::measured_open_arc(&pending.edges[0], &edge));
     }
 
     #[test]

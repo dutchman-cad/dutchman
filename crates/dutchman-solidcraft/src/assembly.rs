@@ -1983,6 +1983,8 @@ fn independent_sketch_outcomes(
                 return None;
             }
             Some(FeatureOutcome {
+                source_id: Some(source.id.as_str().to_owned()),
+                selected_face_ids: Vec::new(),
                 output: dutchman_core::FeatureOutput {
                     ids: ids.clone(),
                     method: dutchman_core::OutputMatch::Emitted,
@@ -2115,6 +2117,7 @@ fn sketch_owner_lists_override_feature_owners_and_unresolved_sketches_have_none(
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
     };
     assert_eq!(
         sketch_owners(&model),

@@ -1,0 +1,81 @@
+//! Synthetic Alibre envelopes; native decoding stays in cadmpeg.
+#![cfg(feature = "alibre")]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use std::path::Path;
+
+use dutchman_core::{read_bytes, Format, Report};
+
+// An authored CFB v3 envelope with a regular (not mini-FAT) STEP stream.
+fn envelope(step: &[u8]) -> Vec<u8> {
+    let size = step.len().max(4096);
+    let sectors = size.div_ceil(512);
+    assert!(sectors < 125);
+    let mut bytes = vec![0; (sectors + 3) * 512];
+    bytes[..8].copy_from_slice(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1");
+    let put16 = |bytes: &mut [u8], at, value: u16| {
+        bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    };
+    let put32 = |bytes: &mut [u8], at, value: u32| {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    };
+    put16(&mut bytes, 24, 0x3e);
+    put16(&mut bytes, 26, 3);
+    put16(&mut bytes, 28, 0xfffe);
+    put16(&mut bytes, 30, 9);
+    put16(&mut bytes, 32, 6);
+    put32(&mut bytes, 44, 1); // FAT sector count
+    put32(&mut bytes, 48, 1); // directory
+    put32(&mut bytes, 56, 4096);
+    put32(&mut bytes, 60, 0xfffffffe);
+    put32(&mut bytes, 68, 0xfffffffe);
+    for at in (76..512).step_by(4) {
+        put32(&mut bytes, at, 0xffffffff);
+    }
+    put32(&mut bytes, 76, 0);
+    for at in (512..1024).step_by(4) {
+        put32(&mut bytes, at, 0xffffffff);
+    }
+    put32(&mut bytes, 512, 0xfffffffd);
+    put32(&mut bytes, 516, 0xfffffffe);
+    for index in 0..sectors {
+        let next = if index + 1 == sectors {
+            0xfffffffe
+        } else {
+            (index + 3) as u32
+        };
+        put32(&mut bytes, 512 + (index + 2) * 4, next);
+    }
+    for (offset, name, kind) in [(1024, "Root Entry", 5), (1152, "STEP", 2)] {
+        for (i, unit) in name.encode_utf16().enumerate() {
+            put16(&mut bytes, offset + i * 2, unit);
+        }
+        put16(&mut bytes, offset + 64, ((name.len() + 1) * 2) as u16);
+        bytes[offset + 66] = kind;
+        bytes[offset + 67] = 1;
+        for at in [68, 72, 76] {
+            put32(&mut bytes, offset + at, 0xffffffff);
+        }
+        put32(&mut bytes, offset + 116, 0xfffffffe);
+    }
+    put32(&mut bytes, 1024 + 76, 1);
+    put32(&mut bytes, 1152 + 116, 2);
+    bytes[1152 + 120..1152 + 128].copy_from_slice(&(size as u64).to_le_bytes());
+    bytes[1536..1536 + step.len()].copy_from_slice(step);
+    bytes
+}
+
+#[test]
+fn alibre_without_required_streams_explains_next_step() {
+    let error = read_bytes(
+        Format::AlibrePart,
+        Path::new("synthetic.AD_PRT"),
+        &envelope(b"no geometry"),
+        &mut Report::default(),
+    )
+    .unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("SAB_DATA and STEP_DATA"), "{error}");
+    assert!(message.contains("ACIS body"), "{error}");
+    assert!(message.contains("export a STEP file"), "{error}");
+}
