@@ -400,7 +400,18 @@ pub fn chosen_cli(chosen: &Path) -> Result<PathBuf, String> {
     } else {
         chosen.to_path_buf()
     };
-    let says_solidcraft = version_of(&cli)?.filter(|line| {
+    #[cfg(not(target_family = "wasm"))]
+    let version = version_cache::chosen_version(&cli)?;
+    #[cfg(target_family = "wasm")]
+    let version = version_of(&cli)?;
+    #[cfg(not(target_family = "wasm"))]
+    if version.is_none() && version_cache::timed_out(&cli) {
+        return Err(format!(
+            "{} took too long to answer. SolidCraft's command-line tool can be slow the first time it runs while the system checks it; choose it again in a moment.",
+            cli.display()
+        ));
+    }
+    let says_solidcraft = version.filter(|line| {
         line.to_ascii_lowercase().contains("solidcraft") && parse_version(line).is_some()
     });
     if let Some(line) = says_solidcraft.as_deref() {
@@ -443,6 +454,8 @@ pub enum VersionGate {
     /// Rigid moves of resolved earlier bodies. This feature-specific gate does not
     /// count towards an installed release's general history notice.
     MoveBody,
+    /// Fixed-plane drafts of faces of the feature's own input topology.
+    Draft,
     /// Planar face translation and rotation with a replay proof.
     TransformFace,
     /// Linked Insert Design with cached bodies and a source file.
@@ -499,6 +512,10 @@ pub enum VersionGate {
     /// (solidcraft#20136). No release carries it yet, so it has no minimum version and no
     /// known target supports it. When a release does, give it that release here.
     UnifiedThread,
+    /// Extrude ends at a work plane or point after earlier geometry, written as a blind
+    /// distance from the extrude's start to the plane. Blind extents predate the window; the
+    /// gate starts at the oldest release of the support window.
+    WorkPlaneExtent,
 }
 
 impl VersionGate {
@@ -509,6 +526,7 @@ impl VersionGate {
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
             Self::MoveBody => SolidCraftVersion::V0_45_0,
+            Self::Draft => SolidCraftVersion::V0_46_0,
             Self::LinkedDesign => SolidCraftVersion::V0_44_0,
             Self::ThinExtrude => SolidCraftVersion::V0_44_0,
             Self::TopologicalEdges => SolidCraftVersion::V0_44_0,
@@ -519,13 +537,14 @@ impl VersionGate {
             Self::HoleThreadDepth => SolidCraftVersion::V0_40_0,
             Self::HoleThreadClass => SolidCraftVersion::V0_43_0,
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
-            Self::SquareFaceChamfer => SolidCraftVersion::V0_46_0,
+            Self::SquareFaceChamfer => SolidCraftVersion::V0_46_1,
             Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
             Self::CircularFaceExtent | Self::CurvedTerminalFace => SolidCraftVersion::V0_52_0,
             Self::RemoveBody => SolidCraftVersion::V0_40_0,
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
+            Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
         }
     }
 
@@ -616,13 +635,16 @@ impl SolidCraftVersion {
     /// First release with inch Unified (UNC, UNF) thread designations.
     pub const V0_51_2: Self = Self([0, 51, 2]);
     pub const V0_50_0: Self = Self([0, 50, 0]);
+    /// Oldest release in the window when 45-degree chamfers on open arcs were proven from
+    /// SolidCraft's replayed faces.
+    pub const V0_46_1: Self = Self([0, 46, 1]);
+
+    /// Oldest release in the window when fixed-plane draft history and work-plane extrude ends
+    /// were mapped.
+    pub const V0_46_0: Self = Self([0, 46, 0]);
 
     /// Release used to prove profiles from resolved sketch features.
     pub const V0_45_0: Self = Self([0, 45, 0]);
-
-    /// Oldest release in the window when 45-degree chamfers on open arcs were proven from
-    /// SolidCraft's replayed faces.
-    pub const V0_46_0: Self = Self([0, 46, 0]);
 
     /// Release used for body-edge sweep paths.
     /// Also the first release with dimensional 3D sketch wire constraints and scoped extrude booleans.
@@ -859,25 +881,18 @@ fn registered() -> Option<PathBuf> {
 fn reg_query(key: &str, name: &str, view: &str) -> Option<String> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         // No console window flashing up from the desktop app.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let reg = std::env::var_os("SystemRoot")
             .map(|root| Path::new(&root).join("System32").join("reg.exe"))
             .unwrap_or_else(|| PathBuf::from("reg"));
-        let mut command = Command::new(reg);
+        let mut command = dutchman_core::background_command(reg);
         command.arg("query").arg(key);
         if name == "(Default)" {
             command.arg("/ve");
         } else {
             command.arg("/v").arg(name);
         }
-        let output = command
-            .arg(view)
-            .stdin(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .ok()?;
+        let output = command.arg(view).stdin(Stdio::null()).output().ok()?;
         output
             .status
             .success()
@@ -1135,7 +1150,7 @@ fn blocked_failure(cli: &Path) -> Option<String> {
     {
         let resolved = std::fs::canonicalize(cli).ok();
         let app = enclosing_app(resolved.as_deref().unwrap_or(cli))?;
-        let output = Command::new("/usr/bin/xattr")
+        let output = dutchman_core::background_command("/usr/bin/xattr")
             .arg("-p")
             .arg("com.apple.quarantine")
             .arg(app)
@@ -2832,8 +2847,7 @@ pub(crate) fn spawn(
 ) -> std::io::Result<std::process::Child> {
     let mut tries = 0;
     loop {
-        let mut command = Command::new(cli);
-        hide_console(&mut command);
+        let mut command = dutchman_core::background_command(cli);
         configure(&mut command);
         match command.spawn() {
             Err(err)
@@ -4097,6 +4111,40 @@ mod cli_tests {
     }
 
     #[test]
+    fn a_chosen_cli_timeout_can_be_retried_immediately() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let cli = version_script(dir.path(), "solidcraft-cli", "unused");
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\nif [ ! -f \"$0.ready\" ]; then exec sleep 30; fi\necho 'solidcraft-cli 0.48.0'\n",
+        )
+        .unwrap();
+        struct ResetWaits;
+        impl Drop for ResetWaits {
+            fn drop(&mut self) {
+                version_cache::TEST_WAITS.with(|waits| waits.set(None));
+            }
+        }
+        let _reset = ResetWaits;
+        version_cache::TEST_WAITS.with(|waits| {
+            waits.set(Some((Duration::from_millis(30), Duration::from_millis(80))));
+        });
+        let why = chosen_cli(&cli).unwrap_err();
+        assert!(why.contains("took too long"), "{why}");
+        assert!(!why.contains("did not answer"), "{why}");
+        assert!(version_cache::timed_out(&cli));
+        std::fs::write(cli.with_extension("ready"), "").unwrap();
+        // Automatic discovery keeps the timeout memo, even though the CLI is now ready.
+        assert_eq!(version_of(&cli), Ok(None));
+        version_cache::TEST_WAITS.with(|waits| {
+            waits.set(Some((Duration::from_secs(2), Duration::from_secs(2))));
+        });
+        assert_eq!(chosen_cli(&cli), Ok(cli.clone()));
+        assert!(!version_cache::timed_out(&cli));
+    }
+
+    #[test]
     fn a_chosen_cli_older_than_the_oldest_supported_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let cli = version_script(dir.path(), "solidcraft-cli", "solidcraft-cli 0.17.0");
@@ -4808,6 +4856,8 @@ mod version_tests {
         assert_eq!(target.extension(), previous.extension());
         assert!(!VersionGate::MoveBody.supported(previous));
         assert!(VersionGate::MoveBody.supported(target));
+        assert!(!VersionGate::Draft.supported(target));
+        assert!(VersionGate::Draft.supported(SolidCraftVersion::V0_46_0));
         assert!(!loses_history_before_split_faces(previous));
         assert!(!loses_history_before_split_faces(target));
     }
@@ -4843,6 +4893,9 @@ mod version_tests {
         }
         assert_eq!(target.extension(), previous.extension());
         assert!(!loses_history_before_split_faces(target));
+        // Draft history starts at 0.46, the oldest release in the window when it was added.
+        assert!(!VersionGate::Draft.supported(previous));
+        assert!(VersionGate::Draft.supported(target));
     }
 
     #[test]
@@ -4859,6 +4912,7 @@ mod version_tests {
             VersionGate::ScopedBodies,
             VersionGate::ClosedCircleBlend,
             VersionGate::MoveBody,
+            VersionGate::Draft,
         ] {
             assert_eq!(gate.supported(target), gate.supported(previous));
         }
@@ -4880,6 +4934,7 @@ mod version_tests {
             VersionGate::ScopedBodies,
             VersionGate::ClosedCircleBlend,
             VersionGate::MoveBody,
+            VersionGate::Draft,
         ] {
             assert_eq!(gate.supported(target), gate.supported(previous));
         }
@@ -4901,6 +4956,7 @@ mod version_tests {
             VersionGate::ScopedBodies,
             VersionGate::ClosedCircleBlend,
             VersionGate::MoveBody,
+            VersionGate::Draft,
         ] {
             assert_eq!(gate.supported(target), gate.supported(previous));
         }
@@ -4922,6 +4978,7 @@ mod version_tests {
             VersionGate::ScopedBodies,
             VersionGate::ClosedCircleBlend,
             VersionGate::MoveBody,
+            VersionGate::Draft,
         ] {
             assert_eq!(gate.supported(target), gate.supported(previous));
         }
@@ -4943,6 +5000,7 @@ mod version_tests {
             VersionGate::ScopedBodies,
             VersionGate::ClosedCircleBlend,
             VersionGate::MoveBody,
+            VersionGate::Draft,
             VersionGate::UnifiedThread,
         ] {
             assert_eq!(gate.supported(target), gate.supported(previous));
@@ -4975,6 +5033,7 @@ mod version_tests {
             VersionGate::ScopedBodies,
             VersionGate::ClosedCircleBlend,
             VersionGate::MoveBody,
+            VersionGate::Draft,
             VersionGate::UnifiedThread,
         ] {
             assert_eq!(gate.supported(target), gate.supported(previous));
@@ -5000,6 +5059,7 @@ mod version_tests {
             VersionGate::ScopedBodies,
             VersionGate::ClosedCircleBlend,
             VersionGate::MoveBody,
+            VersionGate::Draft,
             VersionGate::UnifiedThread,
         ] {
             assert_eq!(gate.supported(target), gate.supported(previous));

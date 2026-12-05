@@ -3,17 +3,24 @@
 The desktop app's text moves into catalogs one window at a time. The diagnosis window
 (**Diagnose this file**), the folder check page (**Check a folder**), the problem report
 review (**Send a problem report**), Onshape controls, the Electronics module's version line and
-buttons in Settings, the **Export from Fusion** window's CAD Lifeboat install and open step, design list, progress, buttons and the
+buttons in Settings, the **Export from Fusion** window's CAD Lifeboat install and open step,
+the Fusion exporter's status and switch-on steps (a problem with the exporter's agent file or a
+failed install still shows in English), design list, progress, buttons and the
 reasons it gives when an export or design list stops, the combined update prompt and result
 rows, and the **Is there a problem? Is something missing?** panel's headings, notes and buttons
-use them so far; the rest of the app is still written in its code, including the Fusion
-exporter's switch-on steps and the titles and buttons of the report panel's step cards. The
+use them so far; the rest of the app is still written in its code, including the titles and
+buttons of the report panel's step cards. The
 message the panel copies for the Discord DM stays English, because the team's bot reads it.
 Text that comes from the converter, the report service or the module updater, such as an error
 message, a folder plan or the answer to a send, stays English for now.
 
 The errors shown when a pasted or dropped download link can't be fetched, such as a host that
 can't be reached or a file over the 2 GB limit, use the catalogs too. Errors from Onshape links
+stay English for now.
+
+The **Dutchman Sync** window uses the catalogs for its folder list, status words, buttons, the
+add-folder page and the reasons it gives when a folder can't be added or saved. The Onshape
+status, program names and errors from the system, such as one from the start-at-login setting,
 stay English for now.
 
 ## The files

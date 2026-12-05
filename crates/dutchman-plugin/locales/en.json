@@ -1,0 +1,35 @@
+{
+  "description": "Open Fusion, Inventor, SolidWorks, Solid Edge and FreeCAD files, and designs exported from Onshape with the Dutchman app or CAD Lifeboat, with File > Open. In active development, provided as is: keep a copy of your designs.",
+  "fields": {
+    "editable_history": {
+      "title": "Keep editable history",
+      "description": "Keep mapped body-building features beside the visible original geometry. Reference sketches are retained in either mode."
+    },
+    "up_axis": {
+      "title": "Up axis",
+      "oneOf": [
+        {
+          "const": "auto",
+          "title": "Automatic (stand up when the source says Y-up)"
+        },
+        {
+          "const": "as_is",
+          "title": "As in the file"
+        },
+        {
+          "const": "stand_up",
+          "title": "Stand up (Y-up to Z-up)"
+        }
+      ],
+      "description": "Automatic stands a design up only when its source states that it is Y-up, and keeps the file's axes when it is Z-up or says nothing. As in the file never rotates. Stand up always changes Y-up to Z-up."
+    },
+    "include_hidden_bodies": {
+      "title": "Include hidden bodies",
+      "description": "Also include hidden intermediate or consumed shapes that normal conversion leaves out."
+    },
+    "parts_folder": {
+      "title": "Folder with the parts",
+      "description": "Optional. For an assembly whose parts are not beside it, such as a Fusion export folder: pick the folder that holds them. Dutchman reads that folder for this file only and never writes. Leave it empty to read the folder that holds the file."
+    }
+  }
+}

@@ -120,6 +120,9 @@ fn id(value: &str) -> Result<String> {
     Ok(value.into())
 }
 
+/// Guidance shared by link parsing and desktop feedback for links without a Part Studio.
+pub const LINK_HELP: &str = "Dutchman needs the Part Studio’s own address: open that tab in Onshape and copy the address from your browser (it contains /e/ followed by the tab’s ID).";
+
 pub const DEFAULT_HOST: &str = "cad.onshape.com";
 pub const HOST_HELP: &str = "Use cad.onshape.com or your company's <company>.onshape.com address, optionally as an https URL.";
 
@@ -204,8 +207,6 @@ impl DocumentUrl {
             || url.port().is_some()
             || !url.username().is_empty()
             || url.password().is_some()
-            || url.fragment().is_some()
-            || url.query().is_some()
         {
             return Err(fail());
         }
@@ -216,7 +217,7 @@ impl DocumentUrl {
             .filter(|s| !s.is_empty())
             .collect();
         let ["documents", did, kind @ ("w" | "v"), vid, "e", eid] = segments.as_slice() else {
-            return Err(fail());
+            return Err(Error::new(ErrorKind::Url, LINK_HELP));
         };
         Ok(Self {
             host,

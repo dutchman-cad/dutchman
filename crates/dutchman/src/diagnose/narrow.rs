@@ -1087,7 +1087,8 @@ impl<'a> Children<'a> {
 
     fn start(&self, memory: Option<u64>) -> Result<Child, String> {
         let options = &self.settings.rank.options;
-        let mut process = Command::new(&self.program)
+        let mut command = dutchman_core::background_command(&self.program);
+        let mut process = command
             .arg(WORKER_ARG)
             .arg(self.input)
             .arg("--serve")

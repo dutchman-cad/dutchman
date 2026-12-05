@@ -1751,6 +1751,18 @@ fn prove_covered(
     prove_selected(proof, replay, selected).map(|(mirrored, _)| mirrored)
 }
 
+/// Names describe provenance and can omit inherited edges. For a planar face, include
+/// every edge on its plane as well as named edges. Extra coplanar edges deliberately
+/// fail the exact boundary proof: without adjacency we cannot safely discard them.
+fn boundary_edge(face: &ReplayedFace, edge: &ReplayedEdge) -> bool {
+    edge.name.split('|').any(|name| name == face.name)
+        || face.normal.and_then(unit).is_some_and(|normal| {
+            [edge.start, edge.mid, edge.end].iter().all(|point| {
+                dot(sub(*point, face.point), normal).abs() <= crate::tolerances::FACE_PLANE_MM
+            })
+        })
+}
+
 fn prove_selected(
     proof: &Proof,
     replay: &Replay,
@@ -1819,7 +1831,7 @@ fn prove_selected(
                 // Its edges are the face's, no more and no fewer.
                 let named: Vec<&ReplayedEdge> = edges
                     .iter()
-                    .filter(|rebuilt| rebuilt.name.split('|').any(|name| name == candidate.name))
+                    .filter(|rebuilt| boundary_edge(candidate, rebuilt))
                     .collect();
                 let bounded = if let Some(source) = &cylindrical {
                     // A whole cylinder has no physical axial boundary. Kernels may
@@ -1895,12 +1907,21 @@ fn not_found(face: &Boundary, nearest: Option<(f64, &ReplayedFace, &[ReplayedEdg
     };
     let named: Vec<&ReplayedEdge> = edges
         .iter()
-        .filter(|rebuilt| rebuilt.name.split('|').any(|name| name == candidate.name))
+        .filter(|rebuilt| boundary_edge(candidate, rebuilt))
         .collect();
-    let unmatched = face
-        .edges
-        .iter()
-        .position(|edge| !named.iter().any(|rebuilt| lies_on(edge, rebuilt)));
+    // A source piece of a line SolidCraft keeps whole is not the difference to report.
+    let runs = straight_runs(
+        named
+            .iter()
+            .filter(|rebuilt| is_straight(rebuilt))
+            .map(|rebuilt| (rebuilt.start, rebuilt.end))
+            .collect(),
+    );
+    let unmatched = face.edges.iter().position(|edge| {
+        !named.iter().any(|rebuilt| lies_on(edge, rebuilt))
+            && !matches!(edge, Edge::Line { start, end }
+                if runs.iter().any(|(a, b)| on_segment(*start, *a, *b) && on_segment(*end, *a, *b)))
+    });
     let detail = match unmatched {
         Some(k) => {
             let shown = |p: V3| format!("({:.3}, {:.3}, {:.3})", p[0], p[1], p[2]);
@@ -1913,9 +1934,9 @@ fn not_found(face: &Boundary, nearest: Option<(f64, &ReplayedFace, &[ReplayedEdg
                 };
                 format!("{kind} {}-{} long {:.4}", shown(a), shown(b), edge.length())
             });
-            let theirs: Vec<String> = named
+            let mut theirs: Vec<String> = named
                 .iter()
-                .take(4)
+                .take(SHOWN_EDGES)
                 .map(|rebuilt| {
                     format!(
                         "{}-{} long {:.4}",
@@ -1925,6 +1946,10 @@ fn not_found(face: &Boundary, nearest: Option<(f64, &ReplayedFace, &[ReplayedEdg
                     )
                 })
                 .collect();
+            let more = named.len().saturating_sub(SHOWN_EDGES);
+            if more > 0 {
+                theirs.push(format!("{more} more"));
+            }
             format!(
                 "its edge {k} of {} ({mine}) has no match among [{}]",
                 face.edges.len(),
@@ -1938,6 +1963,28 @@ fn not_found(face: &Boundary, nearest: Option<(f64, &ReplayedFace, &[ReplayedEdg
         candidate.area,
         named.len()
     )
+}
+
+/// How many of a rebuilt face's edges a refusal lists.
+const SHOWN_EDGES: usize = 16;
+
+/// Whether SolidCraft's edge is a straight line: not a measured circle, its midpoint on its
+/// chord between the ends, and no longer than the chord.
+fn is_straight(edge: &ReplayedEdge) -> bool {
+    let chord = sub(edge.end, edge.start);
+    let length = norm(chord);
+    edge.circle.is_none()
+        && length > NEAR
+        && norm(cross(sub(edge.mid, edge.start), chord)) / length <= NEAR
+        && dot(sub(edge.mid, edge.start), sub(edge.end, edge.mid)) >= 0.0
+        && (edge.length - length).abs() <= NEAR
+}
+
+/// Whether `p` lies on the segment from `start` to `end`.
+fn on_segment(p: V3, start: V3, end: V3) -> bool {
+    let along = sub(end, start);
+    let t = dot(sub(p, start), along) / dot(along, along);
+    (-1e-6..=1.0 + 1e-6).contains(&t) && norm(sub(p, add(start, scale(along, t)))) <= 1e-4
 }
 
 /// Join only endpoint-connected, forward-running pieces of the same straight carrier.
@@ -1999,19 +2046,10 @@ fn bounds(face: &Boundary, named: &[&ReplayedEdge]) -> bool {
             })
             .collect(),
     );
-    let is_line = |edge: &ReplayedEdge| {
-        let chord = sub(edge.end, edge.start);
-        let length = norm(chord);
-        edge.circle.is_none()
-            && length > NEAR
-            && norm(cross(sub(edge.mid, edge.start), chord)) / length <= NEAR
-            && dot(sub(edge.mid, edge.start), sub(edge.end, edge.mid)) >= 0.0
-            && (edge.length - length).abs() <= NEAR
-    };
     let mut line_pieces = Vec::new();
     let mut curved = Vec::new();
     for rebuilt in named {
-        if is_line(rebuilt)
+        if is_straight(rebuilt)
             && source_lines.iter().any(|(a, b)| {
                 let direction = sub(*b, *a);
                 [rebuilt.start, rebuilt.end]
@@ -2103,16 +2141,9 @@ fn piece_turn(edge: &Edge, rebuilt: &ReplayedEdge) -> Option<f64> {
 /// lies between that chord's and the arc's.
 fn lies_on(edge: &Edge, rebuilt: &ReplayedEdge) -> bool {
     match edge {
-        Edge::Line { start, end } => {
-            [rebuilt.start, rebuilt.mid, rebuilt.end]
-                .into_iter()
-                .all(|p| {
-                    let along = sub(*end, *start);
-                    let t = dot(sub(p, *start), along) / dot(along, along);
-                    (-1e-6..=1.0 + 1e-6).contains(&t)
-                        && norm(sub(p, add(*start, scale(along, t)))) <= 1e-4
-                })
-        }
+        Edge::Line { start, end } => [rebuilt.start, rebuilt.mid, rebuilt.end]
+            .into_iter()
+            .all(|p| on_segment(p, *start, *end)),
         Edge::Arc { .. } | Edge::Circle { .. } => {
             let Some((center, radius, axis)) = carrier(edge) else {
                 return false;
@@ -2707,6 +2738,76 @@ mod tests {
             );
             assert!((top.length() - std::f64::consts::PI * 10.0).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn a_refusal_skips_pieces_of_a_whole_line_and_lists_every_rebuilt_edge() {
+        let boundary = square_boundary(true);
+        let corners = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        // The bottom side whole, then a short stub of each other side but the last.
+        let mut edges = vec![rebuilt(corners[0], (5.0, 0.0), corners[1])];
+        for y in 1..=4 {
+            let at = f64::from(y);
+            edges.push(rebuilt((20.0, at), (20.5, at), (21.0, at)));
+        }
+        for edge in &mut edges {
+            edge.name = "face".to_owned();
+        }
+        let face = ReplayedFace {
+            name: "face".to_owned(),
+            area: 100.0,
+            normal: Some([0.0, 0.0, 1.0]),
+            cylinder: None,
+            point: [0.0; 3],
+        };
+        let reason = not_found(&boundary, Some((0.0, &face, edges.as_slice())));
+        assert!(!reason.contains("its edge 0 of"), "{reason}");
+        assert!(reason.contains("(20.000, 4.000, 0.000)"), "{reason}");
+    }
+
+    #[test]
+    fn inherited_and_unnamed_planar_edges_complete_the_replayed_boundary() {
+        let boundary = square_boundary(true);
+        let mut edges = replay_lines(&square_boundary(false));
+        for (edge, name) in edges
+            .iter_mut()
+            .zip(["face", "Base Feature1", "", "Chamfer1"])
+        {
+            edge.name = name.to_owned();
+        }
+        let candidate = ReplayedFace {
+            name: "face".to_owned(),
+            area: 100.0,
+            normal: Some([0.0, 0.0, 1.0]),
+            cylinder: None,
+            point: [0.0; 3],
+        };
+        let proof = Proof {
+            sketch: 0,
+            name: String::new(),
+            origin: [0.0; 3],
+            x: [1.0, 0.0, 0.0],
+            y: [0.0, 1.0, 0.0],
+            faces: vec![boundary],
+            entry: None,
+            cylindrical_terminal: false,
+            transform_refusal: None,
+            input_faces: Vec::new(),
+        };
+        let named: Vec<_> = edges.iter().filter(|edge| edge.name == "face").collect();
+        assert!(!bounds(&proof.faces[0], &named));
+        let mut replay = Replay {
+            bodies: vec![("body".to_owned(), edges)],
+            faces: vec![vec![candidate]],
+        };
+        assert!(prove_selected(&proof, &replay, &mut Vec::new()).is_ok());
+        replay.bodies[0].1.pop();
+        assert!(prove_selected(&proof, &replay, &mut Vec::new()).is_err());
+        replay.bodies[0].1 = replay_lines(&square_boundary(false));
+        replay.bodies[0]
+            .1
+            .push(rebuilt((2.0, 2.0), (3.0, 2.0), (4.0, 2.0)));
+        assert!(prove_selected(&proof, &replay, &mut Vec::new()).is_err());
     }
 
     fn rebuilt(start: (f64, f64), mid: (f64, f64), end: (f64, f64)) -> ReplayedEdge {

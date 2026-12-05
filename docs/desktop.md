@@ -297,7 +297,9 @@ opens the update window, when the update check already knows a newer Dutchman. T
 
 **Choose solidcraft-cli…** in the panel picks the command-line tool that checks histories and
 remembers it; **Find automatically** goes back to searching. A file that does not answer as
-SolidCraft, or answers as a release older than 0.18.2, is refused with a message saying so. Choosing the SolidCraft app uses the
+SolidCraft, or answers as a release older than 0.18.2, is refused with a message saying so. A
+tool that is too slow to answer, as SolidCraft's can be the first time it runs, is refused with
+"took too long to answer"; choose it again in a moment and it is asked again. Choosing the SolidCraft app uses the
 `solidcraft-cli` beside it. Without one, the panel says so: on Windows, the single-file SolidCraft
 download leaves it out, and the portable ZIP and the MSI installer include it.
 
@@ -510,7 +512,8 @@ the Linux package open in Finder or your software installer for you to finish.
 ### Export from Fusion and CAD Lifeboat
 
 **Export from Fusion…** works through the Fusion exporter, an add-in inside Fusion that the CAD
-Lifeboat app sets up. While no exporter is running, the window says so and offers:
+Lifeboat app sets up. While waiting, Dutchman checks for CAD Lifeboat at most every 30 seconds
+and reads the Add-Ins folder every three seconds. While no exporter is running, the window says so and offers:
 
 - **Install CAD Lifeboat** when the app is not installed. It downloads the installer for your
   computer from CAD Lifeboat's latest release, checks it against the release's `SHA256SUMS`,
@@ -518,6 +521,9 @@ Lifeboat app sets up. While no exporter is running, the window says so and offer
   Applications. The window shows progress and any failure, with a link to CAD Lifeboat's
   download page.
 - **Open CAD Lifeboat** when it is installed. Its Fusion section sets up the add-in.
+
+If Fusion has not taken the job after a few seconds, the window says how to switch the add-in on in
+Fusion (Shift+S, FusionBulkExport, Run) and reminds you to close any open Fusion dialog.
 
 Dutchman no longer downloads or installs the exporter, and Settings > Updates has no exporter
 row. An exporter you put in Fusion's Add-Ins folder by hand still works for exports. See

@@ -111,6 +111,51 @@ Private Function Cut(ByVal Sketch As Object, ByVal Title As String, ByVal Depth 
 End Function
 "#;
 
+/// Extrusions with other end conditions, through the same IFeatureManager::FeatureExtrusion2
+/// call. Kept separate so macros with only one-sided blind extrusions retain their text.
+const EXTRUDE_ENDS_PRELUDE: &str = r#"
+' End conditions passed to the API: 0 blind, 1 through all, 6 mid plane (Depth1 is then the
+' total depth). End2 -1 extrudes one way; otherwise direction 2 runs opposite direction 1.
+Private Function ExtrudeEnds(ByVal Sketch As Object, ByVal Title As String, ByVal End1 As Long, ByVal Depth1 As Double, ByVal End2 As Long, ByVal Depth2 As Double, ByVal Reverse As Boolean, ByVal Merge As Boolean) As Object
+    Part.ClearSelection2 True
+    If Not Sketch.Select2(False, 0) Then Fail "the sketch for " & Title & " could not be selected"
+    Dim OneWay As Boolean
+    OneWay = End2 < 0
+    If OneWay Then End2 = 0
+    Dim Feat As Object
+    Set Feat = Part.FeatureManager.FeatureExtrusion2(OneWay, False, Reverse, End1, End2, Depth1, Depth2, False, False, False, False, 0, 0, False, False, False, False, Merge, True, True, 0, 0, False)
+    If Feat Is Nothing Then Fail "extrusion " & Title & " could not be created"
+    Feat.Name = Title
+    Set ExtrudeEnds = Feat
+End Function
+"#;
+
+/// Cuts with other end conditions, through the same IFeatureManager::FeatureCut3 call. Kept
+/// separate so macros with only one-sided blind cuts retain their text.
+const CUT_ENDS_PRELUDE: &str = r#"
+' End conditions as for ExtrudeEnds. Direction 1 follows the profile normal unless reversed.
+Private Function CutEnds(ByVal Sketch As Object, ByVal Title As String, ByVal End1 As Long, ByVal Depth1 As Double, ByVal End2 As Long, ByVal Depth2 As Double, ByVal Reverse As Boolean) As Object
+    Part.ClearSelection2 True
+    If Not Sketch.Select2(False, 0) Then Fail "the sketch for " & Title & " could not be selected"
+    Dim OneWay As Boolean
+    OneWay = End2 < 0
+    If OneWay Then End2 = 0
+    Dim Feat As Object
+    Set Feat = Part.FeatureManager.FeatureCut3(OneWay, False, Not Reverse, End1, End2, Depth1, Depth2, False, False, False, False, 0, 0, False, False, False, False, False, True, True, False, False, False, 0, 0, False)
+    If Feat Is Nothing Then Fail "cut " & Title & " could not be created"
+    Feat.Name = Title
+    Set CutEnds = Feat
+End Function
+"#;
+
+/// The optional helper procedures a macro's features call.
+#[derive(Default)]
+struct Helpers {
+    cut: bool,
+    extrude_ends: bool,
+    cut_ends: bool,
+}
+
 /// The macro for a part's mapped rows, or why they cannot be written yet. Also returns notes for
 /// the report: what the macro writes differently from the source.
 pub(crate) fn macro_text(
@@ -128,6 +173,7 @@ pub(crate) fn macro_text(
     let mut procedures = Vec::new();
     let mut notes = Vec::new();
     let mut solid = false;
+    let mut helpers = Helpers::default();
     for row in rows {
         let name = text(row, "name").unwrap_or("unnamed");
         if row.get("suppressed").and_then(Value::as_bool) == Some(true) {
@@ -147,7 +193,7 @@ pub(crate) fn macro_text(
         let kind = text(row, "type").unwrap_or("unknown");
         let body = match kind {
             "sketch" => sketch(row, name, slot, &mut notes),
-            "extrude" => extrude(row, name, slot, &made, parameters, &mut solid),
+            "extrude" => extrude(row, name, slot, &made, parameters, &mut solid, &mut helpers),
             other => Err(format!(
                 "{other} features are not supported yet in SolidWorks output"
             )),
@@ -176,12 +222,14 @@ pub(crate) fn macro_text(
         procedures.len().saturating_sub(1)
     );
     out.push_str(PRELUDE);
-    if rows.iter().any(|row| {
-        text(row, "type") == Some("extrude")
-            && text(row, "operation") == Some("cut")
-            && row.get("suppressed").and_then(Value::as_bool) != Some(true)
-    }) {
-        out.push_str(CUT_PRELUDE);
+    for (used, prelude) in [
+        (helpers.cut, CUT_PRELUDE),
+        (helpers.extrude_ends, EXTRUDE_ENDS_PRELUDE),
+        (helpers.cut_ends, CUT_ENDS_PRELUDE),
+    ] {
+        if used {
+            out.push_str(prelude);
+        }
     }
     out.push_str("\nSub main()\n    StartPart\n");
     for index in 0..procedures.len() {
@@ -393,6 +441,7 @@ fn extrude(
     made: &HashMap<String, usize>,
     parameters: &BTreeMap<String, String>,
     solid: &mut bool,
+    helpers: &mut Helpers,
 ) -> Result<Procedure, String> {
     let unsupported = |what: &str| format!("{what} are not supported yet in SolidWorks output");
     let sketch = row
@@ -419,39 +468,94 @@ fn extrude(
         .get("extent")
         .and_then(Value::as_object)
         .ok_or("the extrusion has no extent")?;
-    if let Some(key) = extent
-        .keys()
-        .find(|key| !matches!(key.as_str(), "direction" | "distance"))
-    {
+    if let Some(key) = extent.keys().find(|key| {
+        !matches!(
+            key.as_str(),
+            "direction" | "distance" | "distance2" | "through_all" | "convention"
+        )
+    }) {
         let what = match key.as_str() {
-            "distance2" => "two-sided extrusions",
-            "through_all" => "through-all extrusions",
-            "taper" => "tapered extrusions",
+            "taper" | "taper2" => "tapered extrusions",
             "start_offset" | "from" => "extrusions that start off the sketch plane",
             "to" | "to_offset" => "extrusions up to a face or plane",
             _ => "these extrusion extents",
         };
         return Err(unsupported(what));
     }
-    let reverse = match extent.get("direction").and_then(Value::as_str) {
-        None | Some("positive") => "False",
+    let direction = extent.get("direction").and_then(Value::as_str);
+    let symmetric = direction == Some("symmetric");
+    let convention = extent.get("convention").and_then(Value::as_str);
+    if symmetric && convention != Some("total_distance") {
+        return Err(unsupported(
+            "symmetric extrusions not measured by their total distance",
+        ));
+    }
+    if !symmetric && extent.contains_key("convention") {
+        return Err(unsupported("these extrusion extents"));
+    }
+    let reverse = match direction {
+        None | Some("positive" | "symmetric") => "False",
         Some("negative") => "True",
-        Some("symmetric") => return Err(unsupported("symmetric extrusions")),
         Some(other) => return Err(unsupported(&format!("{other} extrusion directions"))),
     };
-    let distance = extent
-        .get("distance")
-        .and_then(Value::as_str)
-        .ok_or("the extrusion has no distance")?;
-    let depth = quantity(distance, parameters, 0)?;
-    if depth <= 0.0 {
-        return Err(unsupported("extrusions without a positive depth"));
+    let through_all = extent.get("through_all").and_then(Value::as_bool) == Some(true);
+    if through_all && !cut {
+        return Err(unsupported("through-all boss extrusions"));
     }
-    let depth = meters(depth)?;
-    let call = if cut {
-        format!("Cut(Made({sketch}), Title, {depth}, {reverse})")
+    let positive_depth = |key: &str, what: &str| -> Result<String, String> {
+        let distance = extent
+            .get(key)
+            .and_then(Value::as_str)
+            .ok_or("the extrusion has no distance")?;
+        let depth = quantity(distance, parameters, 0)?;
+        if depth <= 0.0 {
+            return Err(unsupported(what));
+        }
+        meters(depth)
+    };
+    // End conditions as the macro's helpers take them: 0 blind, 1 through all, 6 mid plane,
+    // and -1 for no second direction.
+    let (end1, depth1) = if through_all {
+        ("1", "0".to_owned())
     } else {
-        format!("Extrude(Made({sketch}), Title, {depth}, {reverse}, {merge})")
+        let depth = positive_depth("distance", "extrusions without a positive depth")?;
+        (if symmetric { "6" } else { "0" }, depth)
+    };
+    let (end1, end2, depth2) = match (extent.contains_key("distance2"), symmetric, through_all) {
+        (true, true, _) => return Err(unsupported("symmetric extrusions with a second distance")),
+        (true, false, _) if direction == Some("negative") => {
+            return Err(unsupported(
+                "two-sided extrusions whose first side runs against the sketch normal",
+            ))
+        }
+        (true, false, _) => (
+            end1,
+            "0",
+            positive_depth(
+                "distance2",
+                "two-sided extrusions without a positive second depth",
+            )?,
+        ),
+        // Through all both ways; the API's mid plane end takes a depth.
+        (false, true, true) => ("1", "1", "0".to_owned()),
+        (false, _, _) => (end1, "-1", "0".to_owned()),
+    };
+    let call = match (cut, end1 == "0" && end2 == "-1") {
+        (true, true) => {
+            helpers.cut = true;
+            format!("Cut(Made({sketch}), Title, {depth1}, {reverse})")
+        }
+        (false, true) => format!("Extrude(Made({sketch}), Title, {depth1}, {reverse}, {merge})"),
+        (true, false) => {
+            helpers.cut_ends = true;
+            format!("CutEnds(Made({sketch}), Title, {end1}, {depth1}, {end2}, {depth2}, {reverse})")
+        }
+        (false, false) => {
+            helpers.extrude_ends = true;
+            format!(
+                "ExtrudeEnds(Made({sketch}), Title, {end1}, {depth1}, {end2}, {depth2}, {reverse}, {merge})"
+            )
+        }
     };
     *solid = true;
     Ok(Procedure {

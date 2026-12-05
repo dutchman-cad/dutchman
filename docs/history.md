@@ -305,10 +305,10 @@ curves retain a named refusal; older targets keep the original geometry. A refus
 proof failed: no rebuilt edge through the midpoint (with how far the nearest rebuilt edge is, which
 tells a rebuilt body that differs from the source from a rounding gap), more than one, or one with
 other ends, another length, another kind of curve or another direction. Equal two-distance chamfers also map; distance-and-angle chamfers map at
-45 degrees on perpendicular faces: at a full circle, or an open circular arc on SolidCraft 0.46 or
+45 degrees on perpendicular faces: at a full circle, or an open circular arc on SolidCraft 0.46.1 or
 newer, a plane square to its axis and a coaxial cylinder of its radius; at a straight edge of a
 chamfer that also runs along a curve,
-on 0.46 or newer, two square planes; as SolidCraft's replay reports them. Unequal distances and other angles
+on 0.46.1 or newer, two square planes; as SolidCraft's replay reports them. Unequal distances and other angles
 map on straight edges when the source's final body still has the chamfer's face: the face order
 that puts it there, between that face's own boundary edges along the input edge, is taken. On a
 full circle between such a plane and cylinder, the order is taken that puts both of the
@@ -321,7 +321,12 @@ chain direction. Their radius positions need a binding to an ordered, directed i
 carrier sample order alone does not establish that binding. A fillet with several radius
 groups becomes one SolidCraft blend per group,
 in the source's order; a later group's straight edge may be shorter than the source edge where
-an earlier group rounded its end. Final-body edge selections never stand in for input geometry.
+an earlier group rounded its end. Final-body edge selections never stand in for input geometry. A fillet whose decoder
+loss says it picked one of its edges as the likeliest of several possible edges
+(`history.fillet-edge-ambiguous`, named with that fillet's id) is refused before mapping with the
+Degraded loss `history/fillet-edge-ambiguous`: a mirror-image edge rounds to the same volume, area
+and bounds, so the final comparison cannot always catch a wrong pick. An edge inferred from its only
+candidate still maps and is proven as usual.
 
 For targets 0.44 and newer, a sweep path can name connected topological edges from its
 own input state. Resolved edges are preserved only from one hidden earlier dependency
@@ -626,6 +631,13 @@ this fallback: replacing them would discard earlier body history. No geometry is
 reconstructed from an unavailable sketch. The feature is `mapped`, written as an Import, and
 `history/body-fallback-imported` reports the lost recipe as Degraded. Later features
 and verification use the imported body as usual.
+
+A new-body extrude that ends on a curved face Dutchman cannot rebuild for the target (a
+surface kind other than a cylinder, cone, sphere or torus, a target older than SolidCraft
+0.52, or a face it cannot pin down) is also written as its stored result: the source's
+history body for that feature, or its final body when no later feature changes it. The
+Degraded loss `history/curved-end-imported` keeps the refusal reason, and later features
+continue. Joins, cuts and extrudes with no stored result still stop there.
 
 A sketch whose plane or 3D curves the source does not state (a Fusion sketch on a non-planar
 face can read this way) is left out with the Degraded loss `history/sketch-unresolved` instead

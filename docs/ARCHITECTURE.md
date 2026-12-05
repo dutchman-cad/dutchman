@@ -338,8 +338,9 @@ parallel plane. Before any body-building feature, a plane end uses its origin as
 To Object point (SolidCraft accepts a free point without a construction plane or body face).
 After earlier geometry, a `to_plane` end whose plane is a face's surface (`source:
 face_surface`) uses the same point, since a pick of that face ends at the same plane; other
-`to_plane` ends wait on input face geometry: SolidCraft may reinterpret a point as a body
-face, and final-body faces cannot prove the timeline state. A parallel `from_plane` start
+`to_plane` ends (a work plane or point) become a blind distance from the extrude's start to
+the plane (`VersionGate::WorkPlaneExtent`, 0.46): a To Object point there could be
+reinterpreted as a body face, and datum planes build no SolidCraft reference to end at. A parallel `from_plane` start
 becomes a start offset along the sketch normal. Two-sided extrudes may use a non-blind positive-normal end when
 the negative-normal end is blind.
 Extrudes map as new body, join, cut or intersect (a new body keeps its source name and color);
@@ -424,10 +425,10 @@ angular intervals must cover exactly one turn without gaps or overlaps on exactl
 An overlapping candidate without carrier metadata on the selected body also blocks the proof.
 Picks use the proven pieces' midpoints, independently of the source seam. Other closed
 curves retain a named refusal; older targets keep the original geometry. Equal two-distance chamfers also map; distance-and-angle chamfers map at
-45 degrees on perpendicular faces: at a full circle, or an open circular arc on SolidCraft 0.46 or
+45 degrees on perpendicular faces: at a full circle, or an open circular arc on SolidCraft 0.46.1 or
 newer, a plane square to its axis and a coaxial cylinder of its radius; at a straight edge of a
 chamfer that also runs along a curve,
-on 0.46 or newer, two square planes; as SolidCraft's replay reports them. Unequal distances and other angles
+on 0.46.1 or newer, two square planes; as SolidCraft's replay reports them. Unequal distances and other angles
 map on straight edges when the source's final body still has the chamfer's face: the face order
 that puts it there, between that face's own boundary edges along the input edge, is taken. On a
 full circle between such a plane and cylinder, the order is taken that puts both of the

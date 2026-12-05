@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{ExitStatus, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -1043,7 +1043,7 @@ fn drain(mut pipe: impl Read + Send + 'static, keep: u64) -> std::thread::JoinHa
 
 /// Runs `program`, keeping a bounded part of its output, and stops it at `timeout`.
 fn run(program: &Path, args: &[&OsStr], timeout: Duration) -> std::io::Result<Run> {
-    let mut child = Command::new(program)
+    let mut child = crate::background_command(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -2124,7 +2124,7 @@ mod selection_tests {
                 |_| format!("println!(\"{{}}\", {json:?});"),
             );
             std::fs::write(&source, format!("fn main() {{ {body} }}")).unwrap();
-            assert!(Command::new("rustc")
+            assert!(crate::background_command("rustc")
                 .arg(&source)
                 .arg("-o")
                 .arg(&path)

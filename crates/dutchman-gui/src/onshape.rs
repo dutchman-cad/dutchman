@@ -374,6 +374,13 @@ impl Panel {
             ui.small(KEYCHAIN_NOTE);
         }
         // The document link comes first: both routes use it.
+        if !self.connected && dutchman::onshape::DocumentUrl::parse(self.link.trim(), None).is_ok()
+        {
+            ui.label(crate::i18n::text(
+                self.locale,
+                crate::i18n::Text::OnshapeLinkKeys,
+            ));
+        }
         let focus = std::mem::take(&mut self.focus_link);
         let field = if keyed {
             link_field_ui(
@@ -389,7 +396,7 @@ impl Panel {
                 &mut self.link,
                 "Paste your Onshape document link",
                 focus,
-                false,
+                true,
             )
         };
         // The route that needs no key comes first, and Enter in the link field takes it.
@@ -616,7 +623,10 @@ impl Panel {
 }
 
 pub(crate) fn looks_like_link(text: &str) -> bool {
-    dutchman::onshape::DocumentUrl::parse(text.trim(), None).is_ok()
+    url::Url::parse(text.trim()).ok().is_some_and(|url| {
+        url.host_str()
+            .is_some_and(|host| host == "onshape.com" || host.ends_with(".onshape.com"))
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1388,5 +1398,27 @@ mod step_tests {
             }
         }
         assert!(super::step_bytes(&dir.path().join("missing")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod link_feedback_tests {
+    #[test]
+    fn missing_element_says_which_address_to_copy() {
+        let root = "https://cad.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa";
+        for link in [
+            root.to_owned(),
+            format!("{root}/w/bbbbbbbbbbbbbbbbbbbbbbbb"),
+        ] {
+            assert!(super::looks_like_link(&link));
+            let error = dutchman::onshape::DocumentUrl::parse(&link, None).unwrap_err();
+            assert_eq!(error.message, dutchman::onshape::LINK_HELP);
+            assert!(error.message.contains("Part Studio’s own address"));
+            assert!(error.message.contains("/e/ followed by the tab’s ID"));
+        }
+        for kind in ["w", "v"] {
+            let link = format!("{root}/{kind}/bbbbbbbbbbbbbbbbbbbbbbbb/e/cccccccccccccccccccccccc?renderMode=0#tab");
+            assert!(dutchman::onshape::DocumentUrl::parse(&link, None).is_ok());
+        }
     }
 }

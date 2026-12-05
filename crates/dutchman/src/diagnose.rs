@@ -28,7 +28,7 @@
 use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{ExitCode, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -606,7 +606,7 @@ impl State {
         skip: &[usize],
         on_event: &(dyn Fn(Event) + Sync),
     ) -> Result<Ended, String> {
-        let mut command = Command::new(program);
+        let mut command = dutchman_core::background_command(program);
         command.arg(WORKER_ARG).arg(&self.input);
         if !skip.is_empty() {
             command.arg("--skip").arg(

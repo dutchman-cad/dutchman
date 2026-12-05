@@ -10,7 +10,8 @@
 //! and eleven walkthrough frames in the sibling `walkthrough` directory. The ignored
 //! `consent_e2e::consent_e2e_live` test requires `DUTCHMAN_E2E_ENDPOINT` and sends only a
 //! synthetic fixture summary, marked with signature `e2e-test-desktop-consent-summary`.
-
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 

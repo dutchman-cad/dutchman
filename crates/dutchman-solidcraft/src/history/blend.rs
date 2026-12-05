@@ -32,7 +32,7 @@
 //!   for a tangent SolidCraft does not report.
 //! - A 45-degree chamfer has equal setbacks only where its faces meet square ([`square`]). A
 //!   straight edge's neighbors must be straight and square, or, in a chamfer that also runs
-//!   along a curve on SolidCraft 0.46 or newer, SolidCraft's replay must name two square planes
+//!   along a curve on SolidCraft 0.46.1 or newer, SolidCraft's replay must name two square planes
 //!   as its faces. A curved edge's faces must be a plane square to its circle's axis and a
 //!   coaxial cylinder of its radius.
 //!
@@ -592,7 +592,7 @@ fn group(
             .any(|input| !input.straight && input.circle.is_none())
     {
         return Err(format!(
-            "45-degree distance-and-angle chamfers on open circular arcs need SolidCraft 0.46 or newer (target {})",
+            "45-degree distance-and-angle chamfers on open circular arcs need SolidCraft 0.46.1 or newer (target {})",
             ctx.target_version.minor()
         ));
     }

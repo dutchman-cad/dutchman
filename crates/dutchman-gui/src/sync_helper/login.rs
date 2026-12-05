@@ -202,16 +202,11 @@ pub fn apply(entry: &Entry, on: bool) -> Result<(), String> {
         }
         Entry::Registry { command, .. } => {
             let args = registry_args(on.then_some(command.as_str()));
-            let mut reg = std::process::Command::new("reg");
+            let mut reg = dutchman_core::background_command("reg");
             reg.args(&args)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
-            #[cfg(windows)]
-            {
-                // No console window flashing up behind the app.
-                std::os::windows::process::CommandExt::creation_flags(&mut reg, 0x0800_0000);
-            }
             match reg.status() {
                 Ok(status) if status.success() || !on => Ok(()),
                 Ok(status) => Err(format!("reg failed: {status}")),

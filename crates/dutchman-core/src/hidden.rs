@@ -135,6 +135,64 @@ pub(crate) fn shown(model: &Model) -> Result<Option<(Model, usize)>, String> {
 }
 
 fn filtered(model: &Model, fusion: bool) -> Result<Option<(Model, usize)>, String> {
+    // The wire document is several times the model's size: `plan` drops it before the model
+    // is copied, so the document and the copy are never held together.
+    let Some(Plan {
+        concealed,
+        hidden_ids,
+        edges,
+        unreached,
+    }) = plan(model, fusion)?
+    else {
+        return Ok(None);
+    };
+    let hidden = hidden_ids.len();
+    let ir = {
+        let keep = |id: &str| !unreached.contains(id);
+        let mut ir = model.ir.clone();
+        for occurrence in &mut ir.model.occurrences {
+            if concealed.contains(occurrence.id.as_str()) {
+                occurrence.visible = Some(false);
+            }
+        }
+        crate::input_edges::apply(&mut ir, edges)?;
+        ir.geometry
+            .bodies
+            .retain(|body| !hidden_ids.contains(body.id.as_str()));
+        crate::ir_retain::retain_geometry(&mut ir.geometry, &keep);
+        ir.model.tessellations.retain(|row| {
+            !unreached.contains(cadmpeg_ir::schema::ArenaRecord::record_identity(row))
+        });
+        ir
+    };
+    Ok(Some((
+        Model {
+            ir,
+            fidelity: model.fidelity.clone(),
+            name: model.name.clone(),
+            source_file: model.source_file.clone(),
+            assembly: model.assembly.clone(),
+            // The shown bodies are a subset of the file's: restate them.
+            source_step: None,
+            configuration_geometry: model.configuration_geometry.clone(),
+            merge_bodies: model.merge_bodies,
+            openscad: model.openscad.clone(),
+        },
+        hidden,
+    )))
+}
+
+/// What `filtered` changes: the occurrences to hide, the hidden bodies, the input edges to
+/// store and the geometry only the hidden bodies reach.
+struct Plan {
+    concealed: BTreeSet<String>,
+    hidden_ids: BTreeSet<String>,
+    edges: Vec<crate::input_edges::Change>,
+    unreached: BTreeSet<String>,
+}
+
+/// `None` when `filtered` leaves the model as it is.
+fn plan(model: &Model, fusion: bool) -> Result<Option<Plan>, String> {
     let bodies = &model.ir.geometry.bodies;
     let mut document = crate::ir_wire::to_value(&model.ir).map_err(|err| err.to_string())?;
     // FreeCAD hides what a hidden container holds. Other formats say each body's and each
@@ -251,39 +309,12 @@ fn filtered(model: &Model, fusion: bool) -> Result<Option<(Model, usize)>, Strin
         .filter(|id| !reached.contains(**id))
         .map(|id| (*id).to_owned())
         .collect();
-    let ir = {
-        let keep = |id: &str| !unreached.contains(id);
-        let mut ir = model.ir.clone();
-        for occurrence in &mut ir.model.occurrences {
-            if concealed.contains(occurrence.id.as_str()) {
-                occurrence.visible = Some(false);
-            }
-        }
-        crate::input_edges::apply(&mut ir, edges)?;
-        ir.geometry
-            .bodies
-            .retain(|body| !hidden_ids.contains(body.id.as_str()));
-        crate::ir_retain::retain_geometry(&mut ir.geometry, &keep);
-        ir.model.tessellations.retain(|row| {
-            !unreached.contains(cadmpeg_ir::schema::ArenaRecord::record_identity(row))
-        });
-        ir
-    };
-    Ok(Some((
-        Model {
-            ir,
-            fidelity: model.fidelity.clone(),
-            name: model.name.clone(),
-            source_file: model.source_file.clone(),
-            assembly: model.assembly.clone(),
-            // The shown bodies are a subset of the file's: restate them.
-            source_step: None,
-            configuration_geometry: model.configuration_geometry.clone(),
-            merge_bodies: model.merge_bodies,
-            openscad: model.openscad.clone(),
-        },
-        hidden,
-    )))
+    Ok(Some(Plan {
+        concealed,
+        hidden_ids,
+        edges,
+        unreached,
+    }))
 }
 
 /// A definition used in any shown occurrence remains available. A hidden occurrence hides

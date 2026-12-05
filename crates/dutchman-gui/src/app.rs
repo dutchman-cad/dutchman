@@ -61,7 +61,8 @@ fn launch_sync() -> Result<(), String> {
         &app,
         std::env::var_os("PATH").as_deref(),
         |program, args| {
-            std::process::Command::new(program)
+            let mut command = dutchman_core::background_command(program);
+            command
                 .args(args)
                 .spawn()
                 .map(|_| ())
@@ -1052,7 +1053,17 @@ impl App {
 
     fn queue_link(&mut self, source: crate::paste::Source, ctx: &egui::Context) {
         if let crate::paste::Source::Onshape(link) = &source {
+            // The panel shows why the link can't be used, under its link field.
+            if dutchman::onshape::DocumentUrl::parse(link, None).is_err() {
+                self.onshape.link = link.clone();
+                self.onshape.open = true;
+                return;
+            }
             if !self.onshape.connected() {
+                self.notice = Some(
+                    crate::i18n::text(self.onshape_locale, crate::i18n::Text::OnshapeLinkKeys)
+                        .into(),
+                );
                 self.onshape.keep_link(link.clone(), ctx);
                 return;
             }
@@ -1359,6 +1370,30 @@ impl App {
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.starts_with('#'))
         {
+            if crate::onshape::looks_like_link(link) {
+                self.onshape.link = link.to_owned();
+                self.onshape.open = true;
+                match dutchman::onshape::DocumentUrl::parse(link, None) {
+                    // The panel shows why, under its link field.
+                    Err(_) => {}
+                    Ok(_) if !self.onshape.connected() => {
+                        self.notice = Some(
+                            crate::i18n::text(
+                                self.onshape_locale,
+                                crate::i18n::Text::OnshapeLinkKeys,
+                            )
+                            .into(),
+                        );
+                    }
+                    Ok(_) => {
+                        let source = crate::paste::Source::Onshape(link.to_owned());
+                        if !self.intake.queue.contains(&source) {
+                            self.intake.queue.push_back(source);
+                        }
+                    }
+                }
+                continue;
+            }
             if self.pending_links.len() >= 16 {
                 self.notice = Some("Add at most 16 share links at a time.".into());
                 break;
@@ -3281,11 +3316,14 @@ impl App {
             if self.inputs.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(theme::SPACE_4);
-                    ui.label(RichText::new("Drop design files, folders, ZIPs or link shortcuts here").heading());
                     ui.label(
-                        RichText::new("Fusion, Inventor, SolidWorks, FreeCAD, CATIA, Creo, NX, Creo View, Alibre Design, Rhino, ACIS, STEP and IGES")
-                        .small()
-                        .color(p.tide),
+                        RichText::new("Drop design files, folders, ZIPs or link shortcuts here")
+                            .heading(),
+                    );
+                    ui.label(
+                        RichText::new(crate::file_filters::drop_zone_formats())
+                            .small()
+                            .color(p.tide),
                     );
                     ui.add_space(theme::SPACE_4);
                 });
@@ -3438,20 +3476,22 @@ impl App {
                     self.doctor = Some(crate::doctor::Page::new(None));
                 }
             });
-            group_row(ui, &p, "From a link", |ui| {
+            group_row_labelled(ui, &p, "From a link", |ui, label_id| {
                 let enabled = !self.running();
                 let height = theme::control_height(ui);
                 // The field takes what the button leaves, so field and button share one row.
                 let button_room = 80.0;
-                let field = ui.add_enabled(
-                    enabled,
-                    egui::TextEdit::singleline(&mut self.share_link)
-                        .hint_text("Public Fusion or Google Drive file link")
-                        .char_limit(8192)
-                        .desired_width((ui.available_width() - button_room).clamp(120.0, 360.0))
-                        .min_size(egui::vec2(0.0, height))
-                        .vertical_align(Align::Center),
-                );
+                let field = ui
+                    .add_enabled(
+                        enabled,
+                        egui::TextEdit::singleline(&mut self.share_link)
+                            .hint_text("Onshape, public Fusion or Google Drive file link")
+                            .char_limit(8192)
+                            .desired_width((ui.available_width() - button_room).clamp(120.0, 360.0))
+                            .min_size(egui::vec2(0.0, height))
+                            .vertical_align(Align::Center),
+                    )
+                    .labelled_by(label_id);
                 if ui
                     .add_enabled(enabled, egui::Button::new("Add link"))
                     .clicked()
@@ -6006,22 +6046,29 @@ fn middle_ellipsis(ui: &egui::Ui, text: &str, max_width: f32) -> String {
 /// One group of controls inside a panel, under a small heading. Where the window is wide the
 /// heading stands in the label column, left of its controls, to save a line.
 fn group_row(ui: &mut egui::Ui, p: &Palette, heading: &str, body: impl FnOnce(&mut egui::Ui)) {
+    group_row_labelled(ui, p, heading, |ui, _| body(ui));
+}
+
+fn group_row_labelled(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    heading: &str,
+    body: impl FnOnce(&mut egui::Ui, egui::Id),
+) {
     let text = RichText::new(heading).small().strong().color(p.tide);
     if is_wide(ui) {
         theme::control_row(ui, |ui| {
             let height = theme::control_height(ui);
-            ui.allocate_ui_with_layout(
+            let label = ui.allocate_ui_with_layout(
                 egui::vec2(LABEL_COLUMN, height),
                 Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.label(text);
-                },
+                |ui| ui.label(text).id,
             );
-            body(ui);
+            body(ui, label.inner);
         });
     } else {
-        ui.label(text);
-        theme::control_row(ui, body);
+        let label = ui.label(text);
+        theme::control_row(ui, |ui| body(ui, label.id));
     }
 }
 
@@ -6582,6 +6629,26 @@ mod tests {
             drop(harness);
             assert!(!scratch.exists());
         }
+    }
+
+    #[test]
+    fn onshape_root_in_share_field_explains_the_browser_address() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| App::new(cc));
+        h.run_steps(4);
+        h.get_by_label("From a link").click();
+        h.get_by_label("From a link")
+            .type_text("https://cad.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa");
+        h.run_steps(2);
+        h.get_by_label("Add link").click();
+        h.run_steps(4);
+        assert!(h.state().pending_links.is_empty());
+        assert!(h.state().onshape.open);
+        // Shown once, in the panel under its link field; no footer notice repeats it.
+        assert_eq!(h.state().notice, None);
+        h.get_by_label(dutchman::onshape::LINK_HELP);
     }
 
     #[test]

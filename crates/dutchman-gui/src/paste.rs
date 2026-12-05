@@ -636,6 +636,21 @@ mod tests {
     }
 
     #[test]
+    fn onshape_browser_link_variants_stay_onshape() {
+        let root = "https://cad.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa";
+        for link in [
+            root.to_owned(),
+            format!("{root}/w/bbbbbbbbbbbbbbbbbbbbbbbb"),
+            ONSHAPE.into(),
+            ONSHAPE.replace("/w/", "/v/"),
+            format!("{ONSHAPE}?renderMode=0&uiState=test#tab"),
+            ONSHAPE.replace("cad.onshape", "company.onshape"),
+        ] {
+            assert_eq!(classify(vec![], &link), Input::Onshape(link));
+        }
+    }
+
+    #[test]
     fn rewrites_github_blob_links_and_decodes_the_filename() {
         let Input::Download(link) = classify(
             vec![],

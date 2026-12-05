@@ -29,8 +29,7 @@ impl FreeCadCommand {
     /// The process to run, before its `-c` script. Arguments are passed as a vector; no shell
     /// sees them. A Flatpak sandbox is given `share` (the macro's folder) and nothing else new.
     pub(crate) fn process(&self, share: &Path) -> Command {
-        let mut process = Command::new(&self.program);
-        dutchman_solidcraft::hide_console(&mut process);
+        let mut process = dutchman_core::background_command(&self.program);
         process.args(&self.args);
         if let Some(app) = &self.flatpak {
             let mut option = OsString::from("--filesystem=");
@@ -373,7 +372,7 @@ fn stop(child: &mut std::process::Child) {
     // Include descendants such as the FreeCAD process started by Flatpak or a wrapper.
     #[cfg(unix)]
     {
-        let _ = Command::new("kill")
+        let _ = dutchman_core::background_command("kill")
             .args(["-KILL", "--", &format!("-{}", child.id())])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -382,10 +381,7 @@ fn stop(child: &mut std::process::Child) {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = Command::new("taskkill")
-            .creation_flags(CREATE_NO_WINDOW)
+        let _ = dutchman_core::background_command("taskkill")
             .args(["/F", "/T", "/PID", &child.id().to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())

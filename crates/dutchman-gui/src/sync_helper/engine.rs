@@ -131,7 +131,8 @@ impl Engine for RealEngine {
                     return;
                 }
             }
-            let mut child = match std::process::Command::new(&self.settings.program)
+            let mut command = dutchman_core::background_command(&self.settings.program);
+            let mut child = match command
                 .arg("convert")
                 .arg(&job.input)
                 .arg(&job.output)
