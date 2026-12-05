@@ -215,7 +215,7 @@ Dutchman Convert turns native CAD files into [SolidCraft](https://github.com/tan
 designs (`.sc`). This page takes you from install to an open design in four steps: install, convert, read the report, and open the result; the
 [docs list](../README.md#docs) has everything else.
 
-What changed in each release: the [0.2.6 release notes](../release-notes/0.2.6.md) and the
+The current release is v0.5.0. See the [v0.5.0 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.0) and the
 [changelog](../CHANGELOG.md).
 
 A design stores its geometry compressed, so a large assembly stays small: SolidCraft refuses design files over its limit (256 MB by default).
@@ -227,18 +227,20 @@ A design stores its geometry compressed, so a large assembly stays small: SolidC
 - **Windows:** the [per-user installer](install.md#windows-the-installer) adds the app to Start
   and the commands to your user PATH without administrator rights. Or `scoop bucket add dutchman-cad https://github.com/dutchman-cad/scoop-bucket`,
   then `scoop install dutchman-cad/dutchman`.
+- **Linux:** [AppImages for x86_64 and ARM64](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.0), with [install instructions](install.md#linux-the-appimage).
+- **SolidCraft plugin:** Install from the SolidCraft Workshop or download the [current plugin ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip). The current plugin requires SolidCraft 0.52 or newer; see [the plugin guide](solidcraft-plugin.md).
 - **Any system:** a [release archive](install.md#from-a-release-archive), [Docker](docker.md),
   or [from source](install.md#from-source).
 
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. The supported SolidCraft window is currently 0.43–0.55.
+converted history. v0.5.0 defaults to SolidCraft 0.52; 0.53 stays supported. Development builds on main document a supported validation window of 0.43–0.55; 0.55 support is post-v0.5.0. This window is separate from older conversion targets, which remain accepted down to 0.18.2. Features that need a newer target retain the original geometry with a named reason. Use `--solidcraft-version x.y.z` to choose a target.
 
 ## Your first conversion
 
 You need a native CAD file: your own, or one of the small test files below. To see converted
-designs first, open the [browser demo](https://dutchmancad.xyz/demo/). Dutchman's tests use
+designs first, open the [browser demo](https://dutchmancad.xyz/demo/). The [robot arm example from Adriaeik/fusion2URDF](https://github.com/Adriaeik/fusion2URDF) (`examples/Assem1_description/Assem1.f3z`), under the MIT license, is the suite's reference assembly: 41 parts and 36 joints drivable in SolidCraft. Its parts are geometry only, with no part history or constraints yet. Dutchman's tests use
 small synthetic files that are fine to try: they are in
 [`crates/dutchman-core/tests/fixtures/`](../crates/dutchman-core/tests/fixtures/), with
 where each came from in that folder's README. None is a real design. `solidworks_cube.sldprt`
