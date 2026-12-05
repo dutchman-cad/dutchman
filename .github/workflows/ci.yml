@@ -38,17 +38,41 @@ env:
 # runs started by hand on main) save, so pull requests and merge queue groups never evict each other's or main's cache.
 
 jobs:
+  # The daily run checks main against outside changes (runner images, SolidCraft releases).
+  # When a push to main started a run for this same commit within the last day, that run
+  # already covers it, so this one cancels itself instead of holding runners twice. Its own job,
+  # with no checkout, so only it holds the right to cancel.
+  schedule-skip:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Skip a scheduled run a push run already covers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          covered=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&head_sha=$GITHUB_SHA&per_page=20" \
+            --jq "[.workflow_runs[] | select(.created_at >= \"$since\") | select(.conclusion != \"cancelled\")] | length")
+          if [ "$covered" -gt 0 ]; then
+            echo "A push run for $GITHUB_SHA started since $since covers this commit; cancelling this scheduled run."
+            # The cancel stops this job; should it fail, the run simply goes on.
+            gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" && sleep 120 || true
+          fi
+
   # Pull requests add selected platform checks; queue groups keep Linux coverage. Other runs
   # always exercise the full matrix after merge.
   changes:
-    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
+    needs: [schedule-skip]
+    if: always() && !cancelled() && (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
-      # pick-runners.sh reads the repository's queued and running jobs; a scheduled run that a
-      # push run already covers cancels itself.
-      actions: write
+      # pick-runners.sh reads the repository's queued and running jobs.
+      actions: read
     outputs:
       # 'true' when our Mac runner is idle (scripts/pick-runners.sh); otherwise macOS jobs use GitHub's.
       mac: ${{ steps.runners.outputs.mac }}
@@ -78,22 +102,6 @@ jobs:
       - name: Warn about an unrecognized release window value
         if: github.event_name == 'schedule' && vars.RELEASE_WINDOW != '' && vars.RELEASE_WINDOW != '1'
         run: echo '::warning::RELEASE_WINDOW is ignored. Set it to 1 to pause schedules, or delete it to resume.'
-      # The daily run checks main against outside changes (runner images, SolidCraft releases).
-      # When a push to main started a run for this same commit within the last day, that run
-      # already covers it, so this one cancels itself instead of holding runners twice.
-      - name: Skip a scheduled run a push run already covers
-        if: github.event_name == 'schedule'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
-          covered=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&head_sha=$GITHUB_SHA&per_page=20" \
-            --jq "[.workflow_runs[] | select(.created_at >= \"$since\") | select(.conclusion != \"cancelled\")] | length")
-          if [ "$covered" -gt 0 ]; then
-            echo "A push run for $GITHUB_SHA started since $since covers this commit; cancelling this scheduled run."
-            # The cancel stops this job; should it fail, the run simply goes on.
-            gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" && sleep 120 || true
-          fi
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
