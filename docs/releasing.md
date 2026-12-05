@@ -199,7 +199,10 @@ candidate builds (`release-build.yml`) don't build the plugin yet. A change to
 `crates/dutchman-plugin/plugin.json` or `.cargo/config.toml` starts the full build on a pull
 request. See [the plugin notes](plugin.md).
 
-CI's `plugin-size` job builds and packages the shipping plugin for every code change,
+CI's `plugin-size` job builds and packages the shipping plugin for code changes in the
+merge queue and on main, and for pull requests that change the plugin, its packaging or
+the cadmpeg pin, or carry the `plugin-size` label. Other code pull requests skip it.
+The nightly workflow repeats the check before publishing, providing a daily backstop,
 using the same `scripts/build-shipping-plugin.sh` commands as the release job. It warns
 at 58 MiB (60,817,408 bytes) and fails above the package budget (67,000,000 bytes by
 default, controlled by `PLUGIN_WASM_MAX_BYTES`). The job summary reports component bytes

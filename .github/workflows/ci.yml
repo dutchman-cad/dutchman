@@ -5,6 +5,7 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   schedule:
     - cron: "0 6 * * *"
   # The merge queue runs Linux checks; selected PRs add platform coverage.
@@ -266,7 +267,7 @@ jobs:
   # stops here as a trap instead of in SolidCraft. Needs the wasm32 target, so GitHub-hosted.
   plugin-size:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.plugin == 'true' || contains(github.event.pull_request.labels.*.name, 'plugin-size'))
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -871,6 +872,7 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
+          PLUGIN_SIZE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'plugin-size') }}
           RELEASE_BUILDS: ${{ inputs.release-builds }}
         run: |
           echo "$RESULTS" | python3 -c '
@@ -880,10 +882,11 @@ jobs:
           outputs = needs["changes"]["outputs"]
           full = outputs.get("full") == "true"
           code = outputs.get("code") == "true"
+          plugin_size = code and (event != "pull_request" or outputs.get("plugin") == "true" or os.environ["PLUGIN_SIZE_LABEL"] == "true")
           native = full and code
           required = {
               "changes": True, "release-notes": True,
-              "fmt": code, "clippy": code, "plugin-size": code,
+              "fmt": code, "clippy": code, "plugin-size": plugin_size,
               "test": code or (event == "pull_request" and outputs.get("platform") == "true"), "docs": not code,
               "wasm": native, "msrv": native or outputs.get("lockfile") == "true",
               "solidcraft-roundtrip": native or (event == "merge_group" and code) or (event == "pull_request" and outputs.get("floor") == "true"),
