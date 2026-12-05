@@ -1,4 +1,5 @@
 # File	allowed direct write/rename/delete calls	why. Counts may only go down: see scripts/check-safe-output.py.
+crates/dutchman-core/src/activity.rs	2	the activity log Dutchman owns: lines appended, moved to one older file at its size cap
 crates/dutchman-core/src/companion.rs	1	companion staging: exclusive create, never over an edited file
 crates/dutchman-core/src/module.rs	5	module cache Dutchman owns
 crates/dutchman-core/src/module.rs	6	module cache Dutchman owns; fake module programs its tests write
