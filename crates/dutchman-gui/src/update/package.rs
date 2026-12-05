@@ -335,19 +335,14 @@ impl Spec {
         }
     }
     fn command(&self) -> Command {
-        let mut command = Command::new(&self.program);
+        // DETACHED_PROCESS keeps the installer independent of the updater.
+        let mut command = dutchman_core::background_command_with_flags(
+            &self.program,
+            if self.detached { 0x0000_0008 } else { 0 },
+        );
         command.args(&self.args).stdin(Stdio::null());
         if self.detached {
             command.stdout(Stdio::null()).stderr(Stdio::null());
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            const DETACHED_PROCESS: u32 = 0x0000_0008;
-            command.creation_flags(
-                CREATE_NO_WINDOW | if self.detached { DETACHED_PROCESS } else { 0 },
-            );
         }
         if self.no_auto_update {
             command.env("HOMEBREW_NO_AUTO_UPDATE", "1");

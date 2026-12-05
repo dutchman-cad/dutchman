@@ -14,7 +14,11 @@ Linux command, MCP and web programs in Bookworm and check the small railcore and
 assemblies. They do not build Docker images or run Voron.
 
 Windows, ARM64, macOS, MSRV, WebAssembly, SolidCraft round trips (including the 0.18.2 floor),
-full placements and Docker run on main after merge, nightly, on tags and by hand. Platform-only
+full placements run on main after merge, nightly, on tags and by hand. The Docker image build
+(reported only, 70 to 95 minutes) runs on a main merge only when the image's own inputs change
+(`Dockerfile`, `docker/`, `crates/dutchman-web/`, `docs/docker.md`, `ci.yml`), and always in
+the daily run, on tags and by hand. The daily run cancels itself when a push to main already
+started a run for the same commit within the last day. Platform-only
 breaks are caught on main right after merge instead of before. Main failures open or update
 one CI issue, closed when current main is green. Tag packaging and release creation wait for
 successful full CI on the exact tag and commit.

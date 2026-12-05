@@ -1,5 +1,6 @@
 //! The link record written beside a converted design, and the names a repeated conversion keeps.
-
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::io::Read;

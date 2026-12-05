@@ -61,7 +61,8 @@ fn launch_sync() -> Result<(), String> {
         &app,
         std::env::var_os("PATH").as_deref(),
         |program, args| {
-            std::process::Command::new(program)
+            let mut command = dutchman_core::background_command(program);
+            command
                 .args(args)
                 .spawn()
                 .map(|_| ())

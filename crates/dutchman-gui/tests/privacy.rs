@@ -5,6 +5,8 @@
 //! `privacy_screenshots` renders the three screens at 1280x800 (it needs a GPU, so it is ignored
 //! by default): `DUTCHMAN_GUI_SCREENSHOTS=<dir> cargo test -p dutchman-gui --features
 //! test-support --test privacy -- --ignored privacy_screenshots`.
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![cfg(feature = "test-support")]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 

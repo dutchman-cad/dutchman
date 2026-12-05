@@ -54,7 +54,8 @@ fn install_with(offer: &Offer, fetch: &Fetch) -> Result<(), String> {
     drop(file);
     crate::update::package::verify(&path, sha256)?;
     let hand_over = |program: &str| -> Result<(), String> {
-        Command::new(program)
+        // visible: Open the app, file, folder or installer requested by the user.
+        dutchman_launcher::visible_command(program)
             .arg(&path)
             .spawn()
             .map(|_| ())
@@ -63,12 +64,14 @@ fn install_with(offer: &Offer, fetch: &Fetch) -> Result<(), String> {
             })
     };
     if name.ends_with(".msi") {
-        run(Command::new("msiexec")
+        // visible: Open the app, file, folder or installer requested by the user.
+        run(dutchman_launcher::visible_command("msiexec")
             .arg("/i")
             .arg(&path)
             .args(["/passive", "/norestart"]))
     } else if name.ends_with("-setup.exe") {
-        run(Command::new(&path).arg("/S"))
+        // visible: Open the app, file, folder or installer requested by the user.
+        run(dutchman_launcher::visible_command(&path).arg("/S"))
     } else if name.ends_with(".dmg") {
         // The disk image opens in Finder; its installer is dragging the app to Applications.
         hand_over("open")?;

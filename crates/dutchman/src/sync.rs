@@ -620,7 +620,7 @@ fn convert_part(
             message,
         )
     };
-    let mut command = std::process::Command::new(program);
+    let mut command = dutchman_core::background_command(program);
     command.env("DUTCHMAN_INTERNAL_TELEMETRY_PARENT", "1");
     command.args(["convert", "--json"]);
     command.args(options.to_args());

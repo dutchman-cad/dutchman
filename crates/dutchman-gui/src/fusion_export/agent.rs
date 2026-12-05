@@ -99,20 +99,15 @@ pub fn pid_alive_system(pid: u32) -> bool {
     }
     let mut command;
     if cfg!(windows) {
-        command = std::process::Command::new("tasklist");
+        command = dutchman_core::background_command("tasklist");
         command.args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]);
     } else {
-        command = std::process::Command::new("kill");
+        command = dutchman_core::background_command("kill");
         command.args(["-0", &pid.to_string()]);
     }
     command
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // no console window
-    }
     let Ok(output) = command.output() else {
         return true;
     };

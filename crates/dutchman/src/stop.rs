@@ -80,7 +80,7 @@ fn os_says_critical() -> bool {
             return critical;
         }
     }
-    let pressure = std::process::Command::new("/usr/sbin/sysctl")
+    let pressure = dutchman_core::background_command("/usr/sbin/sysctl")
         .args(["-n", "kern.memorystatus_vm_pressure_level"])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

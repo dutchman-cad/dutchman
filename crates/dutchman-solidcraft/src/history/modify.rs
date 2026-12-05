@@ -726,7 +726,8 @@ fn consumed_target(
     super::base::import_consumed(source, target, ctx)
 }
 
-/// Partition historical input faces by an earlier datum plane without removing material.
+/// Partition historical input faces by an earlier datum plane, or by the plane of flat input
+/// faces with the tool surface extended, without removing material.
 /// A single named body scopes the picks; final-body selections cannot stand in for input faces.
 pub(super) fn split_face(
     source: &Value,
@@ -763,20 +764,29 @@ pub(super) fn split_face(
         _ => return Err("its split faces are not on a unique earlier named body".to_owned()),
     };
     let tool = definition.get("tool").unwrap_or(&Value::Null);
-    if tool.get("kind").and_then(Value::as_str) != Some("plane") {
-        return Err(
-            "splitting input faces by tools other than one datum plane is not supported yet"
-                .to_owned(),
-        );
-    }
-    let datum = tool
-        .pointer("/value/plane")
-        .and_then(Value::as_str)
-        .and_then(|id| ctx.planes.get(id))
-        .ok_or("its face splitting plane is not an earlier resolved datum plane")?;
-    let frame = super::datum::value(datum);
-    let origin = v3(frame.get("origin")).ok_or("its face splitting plane is not placed")?;
-    let normal = v3(frame.get("normal")).ok_or("its face splitting plane is not placed")?;
+    let (origin, normal) = match tool.get("kind").and_then(Value::as_str) {
+        Some("plane") => {
+            let datum = tool
+                .pointer("/value/plane")
+                .and_then(Value::as_str)
+                .and_then(|id| ctx.planes.get(id))
+                .ok_or("its face splitting plane is not an earlier resolved datum plane")?;
+            let frame = super::datum::value(datum);
+            let origin =
+                v3(frame.get("origin")).ok_or("its face splitting plane is not placed")?;
+            let normal =
+                v3(frame.get("normal")).ok_or("its face splitting plane is not placed")?;
+            (origin, normal)
+        }
+        // The tool surface, extended, is the plane its flat faces lie on.
+        Some("faces") => face_tool(
+            source,
+            tool.get("value").unwrap_or(&Value::Null),
+            ctx,
+            "input faces",
+        )?,
+        _ => return Err("splitting input faces by tools other than one datum plane or flat faces is not supported yet".to_owned()),
+    };
     let plane = plane(origin, normal)?;
     let id = ctx.id();
     Ok(
@@ -810,7 +820,13 @@ pub(super) fn split(
 /// body but not which body holds them, so only a planar face, whose surface extended is the
 /// plane, is mapped. Faces that are not coplanar and selections the source does not resolve
 /// to input faces are refused.
-fn face_tool(source: &Value, value: &Value, ctx: &Context) -> Result<([f64; 3], [f64; 3]), String> {
+/// `split` names what the tool splits, for the messages.
+fn face_tool(
+    source: &Value,
+    value: &Value,
+    ctx: &Context,
+    split: &str,
+) -> Result<([f64; 3], [f64; 3]), String> {
     let found = value.get("kind").and_then(Value::as_str);
     let selection = match found {
         Some("historical") => value.get("value").unwrap_or(&Value::Null),
@@ -837,8 +853,7 @@ fn face_tool(source: &Value, value: &Value, ctx: &Context) -> Result<([f64; 3], 
         let (origin, normal) = super::face_profile::coplanar_faces(source, selection, ctx)
             .map_err(|why| {
                 if why.contains("not planar") {
-                    "splitting a body by faces that do not lie on one plane is not supported yet"
-                        .to_owned()
+                    format!("splitting {split} by faces that do not lie on one plane is not supported yet")
                 } else {
                     why
                 }
@@ -848,7 +863,7 @@ fn face_tool(source: &Value, value: &Value, ctx: &Context) -> Result<([f64; 3], 
     }
     let (origin, normal) = super::face_profile::planar_face(source, selection, ctx).map_err(|why| {
         if why.contains("not planar") {
-            "splitting a body by a face that is not flat is not supported yet: the source does not say which body holds the face".to_owned()
+            format!("splitting {split} by a face that is not flat is not supported yet: the source does not say which body holds the face")
         } else {
             why
         }
@@ -882,7 +897,12 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
                 .ok_or("its splitting plane is not placed")?;
             (origin, normal)
         }
-        Some("faces") => face_tool(source, tool.get("value").unwrap_or(&Value::Null), ctx)?,
+        Some("faces") => face_tool(
+            source,
+            tool.get("value").unwrap_or(&Value::Null),
+            ctx,
+            "a body",
+        )?,
         _ => return Err("its splitting tool is not resolved".to_owned()),
     };
     let plane = plane(origin, normal)?;
