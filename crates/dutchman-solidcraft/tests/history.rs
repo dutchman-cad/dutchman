@@ -15613,6 +15613,93 @@ fn solidcraft_chamfers_lines_and_an_arc_at_45_degrees() {
     assert_eq!(actual["faces"], expected["faces"]);
 }
 
+/// [`arc_angle_chamfer`] with only the front edge selected: a straight edge whose neighbor at
+/// one end is the corner round's arc.
+fn front_angle_chamfer() -> Model {
+    let base = arc_angle_chamfer();
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let feature = wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    feature["definition"]["value"]["value"]["groups"][0]["edges"]["value"]["edges"] =
+        json!(["front"]);
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..base
+    }
+}
+
+/// A 45-degree chamfer of a straight edge beside a rounded corner maps as a 1 mm
+/// equal-distance chamfer: SolidCraft's replay shows the edge between two square planes, and
+/// the arc and line its tangent chain carries the chamfer on to as square too, so it cuts what
+/// a chamfer of all three does.
+#[test]
+fn solidcraft_chamfers_a_line_beside_an_arc_at_45_degrees() {
+    let Some(cli) = solidcraft() else { return };
+    let model = front_angle_chamfer();
+    let (document, report) = convert(&model, &replaying(&cli));
+    let chamfers: Vec<_> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["type"] == "chamfer")
+        .collect();
+    if !dutchman_solidcraft::VersionGate::SquareFaceChamfer.supported(
+        dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone())),
+    ) {
+        // Older releases keep the original geometry and name the release the chamfer needs.
+        assert!(chamfers.is_empty(), "{report:?}");
+        assert!(
+            history_line(&report).contains(
+                "45-degree distance-and-angle chamfers on straight edges beside curved edges need SolidCraft 0.46.1 or newer"
+            ),
+            "{report:?}"
+        );
+        return;
+    }
+    assert_eq!(chamfers.len(), 1, "{report:?}");
+    assert_eq!(chamfers[0]["distance"], "1 mm", "{report:?}");
+    // The pick comes from SolidCraft's replay, so compare it within a tolerance.
+    let picks = chamfers[0]["edges"].as_array().unwrap();
+    assert_eq!(picks.len(), 1, "{report:?}");
+    let pick: Vec<f64> = picks[0]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_f64().unwrap())
+        .collect();
+    assert_eq!(pick.len(), 3, "{report:?}");
+    for (g, w) in pick.iter().zip([6.0, 0.0, 10.0]) {
+        assert!((g - w).abs() < 1e-6, "{pick:?} {report:?}");
+    }
+    let (bytes, _) = written_with(&model, &replaying(&cli));
+    let dir = tempfile::tempdir().unwrap();
+    let actual_path = dir.path().join("actual.sc");
+    std::fs::write(&actual_path, bytes).unwrap();
+    let actual = blend_measurement(&cli, &actual_path, &dir.path().join("actual.json"));
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let script = json!([
+        {"command": "solid.box", "params": {"length": "10 mm", "width": "10 mm", "height": "10 mm", "body_name": "Reference"}},
+        {"command": "solid.fillet", "params": {"edges": [[0,0,5]], "radius": "2 mm", "body": "Reference"}},
+        {"command": "solid.chamfer", "params": {"edges": [[6,0,10],[2.0 - 2.0 * h, 2.0 - 2.0 * h, 10],[0,6,10]], "distance": "1 mm", "body": "Reference"}}
+    ]);
+    let expected_path = dir.path().join("expected.json");
+    std::fs::write(&expected_path, script.to_string()).unwrap();
+    let expected = blend_measurement(
+        &cli,
+        &expected_path,
+        &dir.path().join("expected-measured.json"),
+    );
+    assert!(
+        (actual["volume_mm3"].as_f64().unwrap() - expected["volume_mm3"].as_f64().unwrap()).abs()
+            < 1e-5,
+        "{actual} {expected}"
+    );
+    assert_eq!(actual["faces"], expected["faces"]);
+}
+
 /// Targets older than the support window keep the original geometry for a 45-degree chamfer
 /// along an open arc, and name the release it needs.
 #[test]

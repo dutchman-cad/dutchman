@@ -482,9 +482,11 @@ pub enum VersionGate {
     /// Onshape blends need it, so it does not count towards an installed release's history notice.
     BlendListedEdges,
     /// 45-degree distance-and-angle chamfers proven square from SolidCraft's replayed faces: on
-    /// open circular arcs and the straight edges beside a curved one. The gate starts at the
-    /// oldest release of the support window; older targets keep the original geometry. Every
-    /// target before it already loses split-face history, so it adds no history notice.
+    /// open circular arcs and straight edges beside a curved one, with or without the curve in
+    /// the selection, and every edge the tangent chain carries the chamfer on to. The gate
+    /// starts at the oldest release of the support window; older targets keep the original
+    /// geometry. Every target before it already loses split-face history, so it adds no history
+    /// notice.
     SquareFaceChamfer,
     /// Extrude From and To Object on a flat face at a slant to the sketch.
     SlantedFaceExtent,

@@ -1487,8 +1487,9 @@ equal-distance chamfers and distance-and-angle chamfers at proven right-angle co
 can use these partitions. Open circular arcs may also match by both ends, measured
 circular carrier and analytic length when display midpoint samples differ. A 45-degree
 distance-and-angle chamfer may also run along open circular arcs and the lines beside
-them when SolidCraft's replay shows each edge's faces meeting square (SolidCraft 0.46.1 or
-newer). Missing
+them, or along only those lines, when SolidCraft's replay shows each edge's faces meeting
+square, and those of every edge SolidCraft carries the chamfer on to along a smooth run
+(SolidCraft 0.46.1 or newer; older targets say so). Missing
 measurements, gaps, overlaps, edges merged beyond the source endpoints and ambiguous
 picks retain the original geometry with a named history loss. Position checks use the
 existing millimeter tolerance; they do not grow with model coordinates.

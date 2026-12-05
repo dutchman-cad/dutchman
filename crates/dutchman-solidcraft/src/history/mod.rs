@@ -2411,6 +2411,26 @@ enum Proven {
     Hole(sketch::V3),
 }
 
+/// `replay` of the history at `steps` for proving `blends`, with SolidCraft's faces when one of
+/// them needs or may use them. When faces only may help ([`blend::Pending::may_use_faces`]) and
+/// the replay with them fails, it is replayed without, so blends their edges prove still map.
+fn replay_for(
+    replay: &mut impl FnMut(&History, &[u64], bool) -> Replayed,
+    history: &History,
+    steps: &[u64],
+    blends: &[blend::Pending],
+) -> Replayed {
+    let needed = blends
+        .iter()
+        .any(|pending| pending.face.is_some() || pending.needs_faces());
+    let optional = !needed && blends.iter().any(blend::Pending::may_use_faces);
+    let replayed = replay(history, steps, needed || optional);
+    if optional && replayed.is_err() {
+        return replay(history, steps, false);
+    }
+    replayed
+}
+
 /// Proves the input edges of every blend of a history that maps, on the bodies `replay`
 /// gives for the history before each blend (`replay(history, after)` with the ids of the
 /// features each blend follows), and names its body. A blend that cannot be proven blocks
@@ -2443,11 +2463,7 @@ pub(crate) fn prove_blends(
     let mut replayed = if steps.is_empty() {
         Ok(Vec::new())
     } else {
-        let faces = history
-            .blends
-            .iter()
-            .any(|pending| pending.face.is_some() || pending.needs_faces());
-        replay(history, &steps, faces)
+        replay_for(&mut replay, history, &steps, &history.blends)
     };
     let blends = std::mem::take(&mut history.blends);
     let mut step = 0usize;
@@ -2596,11 +2612,8 @@ pub(crate) fn prove_blends(
                         .flatten()
                         .copied()
                         .collect();
-                    let faces = blends
-                        .iter()
-                        .skip(index.saturating_add(1))
-                        .any(|p| p.face.is_some() || p.needs_faces());
-                    replayed = replay(history, &remaining, faces);
+                    let later = blends.get(index.saturating_add(1)..).unwrap_or_default();
+                    replayed = replay_for(&mut replay, history, &remaining, later);
                     step = 0;
                 }
             }
@@ -2640,11 +2653,8 @@ pub(crate) fn prove_blends(
                             .flatten()
                             .copied()
                             .collect();
-                        let faces = blends
-                            .iter()
-                            .skip(index.saturating_add(1))
-                            .any(|pending| pending.face.is_some() || pending.needs_faces());
-                        replayed = replay(history, &remaining, faces);
+                        let later = blends.get(index.saturating_add(1)..).unwrap_or_default();
+                        replayed = replay_for(&mut replay, history, &remaining, later);
                         step = 0;
                     }
                 }
@@ -2664,11 +2674,8 @@ pub(crate) fn prove_blends(
                             .flatten()
                             .copied()
                             .collect();
-                        let faces = blends
-                            .iter()
-                            .skip(index.saturating_add(1))
-                            .any(|p| p.face.is_some() || p.needs_faces());
-                        replayed = replay(history, &remaining, faces);
+                        let later = blends.get(index.saturating_add(1)..).unwrap_or_default();
+                        replayed = replay_for(&mut replay, history, &remaining, later);
                         step = 0;
                     }
                 }
