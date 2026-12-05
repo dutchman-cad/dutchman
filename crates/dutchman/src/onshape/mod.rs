@@ -120,6 +120,7 @@ fn id(value: &str) -> Result<String> {
     Ok(value.into())
 }
 
+/// Guidance shared by link parsing and desktop feedback for links without a Part Studio.
 pub const LINK_HELP: &str = "Open the Part Studio tab in Onshape and copy the address from your browser’s address bar; Dutchman needs a link that ends in /e/<element>.";
 
 pub const DEFAULT_HOST: &str = "cad.onshape.com";

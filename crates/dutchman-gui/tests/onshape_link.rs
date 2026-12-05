@@ -9,7 +9,8 @@ fn root_link(theme: egui::ThemePreference) -> Harness<'static, dutchman_gui::App
         .build_eframe(|cc| dutchman_gui::App::new(cc));
     h.ctx.set_theme(theme);
     h.run_steps(4);
-    h.get_by_label("Link address")
+    h.get_by_label("From a link").click();
+    h.get_by_label("From a link")
         .type_text("https://cad.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa");
     h.run_steps(2);
     h.get_by_label("Add link").click();

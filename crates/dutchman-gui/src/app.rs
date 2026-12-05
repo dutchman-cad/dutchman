@@ -3471,12 +3471,11 @@ impl App {
                     self.doctor = Some(crate::doctor::Page::new(None));
                 }
             });
-            group_row(ui, &p, "From a link", |ui| {
+            group_row_labelled(ui, &p, "From a link", |ui, label_id| {
                 let enabled = !self.running();
                 let height = theme::control_height(ui);
                 // The field takes what the button leaves, so field and button share one row.
                 let button_room = 80.0;
-                let link_label = ui.label("Link address");
                 let field = ui
                     .add_enabled(
                         enabled,
@@ -3487,7 +3486,7 @@ impl App {
                             .min_size(egui::vec2(0.0, height))
                             .vertical_align(Align::Center),
                     )
-                    .labelled_by(link_label.id);
+                    .labelled_by(label_id);
                 if ui
                     .add_enabled(enabled, egui::Button::new("Add link"))
                     .clicked()
@@ -6042,22 +6041,29 @@ fn middle_ellipsis(ui: &egui::Ui, text: &str, max_width: f32) -> String {
 /// One group of controls inside a panel, under a small heading. Where the window is wide the
 /// heading stands in the label column, left of its controls, to save a line.
 fn group_row(ui: &mut egui::Ui, p: &Palette, heading: &str, body: impl FnOnce(&mut egui::Ui)) {
+    group_row_labelled(ui, p, heading, |ui, _| body(ui));
+}
+
+fn group_row_labelled(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    heading: &str,
+    body: impl FnOnce(&mut egui::Ui, egui::Id),
+) {
     let text = RichText::new(heading).small().strong().color(p.tide);
     if is_wide(ui) {
         theme::control_row(ui, |ui| {
             let height = theme::control_height(ui);
-            ui.allocate_ui_with_layout(
+            let label = ui.allocate_ui_with_layout(
                 egui::vec2(LABEL_COLUMN, height),
                 Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.label(text);
-                },
+                |ui| ui.label(text).id,
             );
-            body(ui);
+            body(ui, label.inner);
         });
     } else {
-        ui.label(text);
-        theme::control_row(ui, body);
+        let label = ui.label(text);
+        theme::control_row(ui, |ui| body(ui, label.id));
     }
 }
 
@@ -6627,7 +6633,8 @@ mod tests {
             .with_size(egui::vec2(1280.0, 800.0))
             .build_eframe(|cc| App::new(cc));
         h.run_steps(4);
-        h.get_by_label("Link address")
+        h.get_by_label("From a link").click();
+        h.get_by_label("From a link")
             .type_text("https://cad.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa");
         h.run_steps(2);
         h.get_by_label("Add link").click();
