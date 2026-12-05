@@ -15534,6 +15534,117 @@ fn solidcraft_blends_same_size_groups_that_run_on_smoothly_as_one() {
     assert_eq!(actual["faces"], expected["faces"]);
 }
 
+/// [`smooth_groups_blend`]'s top edges, front, corner arc and left, chamfered 1 mm at 45
+/// degrees in one group instead of filleted.
+fn arc_angle_chamfer() -> Model {
+    let base = smooth_groups_blend();
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let feature = wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    let mut group = feature["definition"]["value"]["value"]["groups"][1].clone();
+    group["edges"]["value"]["edges"] = json!(["front", "arc", "left"]);
+    group.as_object_mut().unwrap().remove("radius");
+    group["spec"] = json!({"kind": "distance_angle", "distance": 1.0,
+        "angle": std::f64::consts::FRAC_PI_4});
+    feature["definition"]["value"] = json!({"kind": "chamfer",
+        "value": {"groups": [group], "flip_direction": false}});
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..base
+    }
+}
+
+/// A 45-degree chamfer along a line, a rounded corner's arc and a line maps as a 1 mm
+/// equal-distance chamfer of all three: SolidCraft's replay shows the arc between the top
+/// plane and the corner's coaxial cylinder, and each line between two square planes.
+#[test]
+fn solidcraft_chamfers_lines_and_an_arc_at_45_degrees() {
+    let Some(cli) = solidcraft() else { return };
+    let model = arc_angle_chamfer();
+    let (document, report) = convert(&model, &replaying(&cli));
+    let chamfers: Vec<_> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["type"] == "chamfer")
+        .collect();
+    if !dutchman_solidcraft::VersionGate::SquareFaceChamfer.supported(
+        dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone())),
+    ) {
+        // Older releases keep the original geometry and name the release the chamfer needs.
+        assert!(chamfers.is_empty(), "{report:?}");
+        assert!(
+            history_line(&report).contains(
+                "45-degree distance-and-angle chamfers on open circular arcs need SolidCraft 0.46.1 or newer"
+            ),
+            "{report:?}"
+        );
+        return;
+    }
+    assert_eq!(chamfers.len(), 1, "{report:?}");
+    assert_eq!(chamfers[0]["distance"], "1 mm", "{report:?}");
+    assert_eq!(chamfers[0]["edges"].as_array().unwrap().len(), 3);
+    let (bytes, _) = written_with(&model, &replaying(&cli));
+    let dir = tempfile::tempdir().unwrap();
+    let actual_path = dir.path().join("actual.sc");
+    std::fs::write(&actual_path, bytes).unwrap();
+    let actual = blend_measurement(&cli, &actual_path, &dir.path().join("actual.json"));
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let script = json!([
+        {"command": "solid.box", "params": {"length": "10 mm", "width": "10 mm", "height": "10 mm", "body_name": "Reference"}},
+        {"command": "solid.fillet", "params": {"edges": [[0,0,5]], "radius": "2 mm", "body": "Reference"}},
+        {"command": "solid.chamfer", "params": {"edges": [[6,0,10],[2.0 - 2.0 * h, 2.0 - 2.0 * h, 10],[0,6,10]], "distance": "1 mm", "body": "Reference"}}
+    ]);
+    let expected_path = dir.path().join("expected.json");
+    std::fs::write(&expected_path, script.to_string()).unwrap();
+    let expected = blend_measurement(
+        &cli,
+        &expected_path,
+        &dir.path().join("expected-measured.json"),
+    );
+    assert!(
+        (actual["volume_mm3"].as_f64().unwrap() - expected["volume_mm3"].as_f64().unwrap()).abs()
+            < 1e-5,
+        "{actual} {expected}"
+    );
+    assert_eq!(actual["faces"], expected["faces"]);
+}
+
+/// Targets older than the support window keep the original geometry for a 45-degree chamfer
+/// along an open arc, and name the release it needs.
+#[test]
+fn arc_angle_chamfers_keep_older_targets() {
+    let older = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.45.0".parse().unwrap()));
+    let (document, report) = convert(&arc_angle_chamfer(), &older);
+    let chamfer = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.kind == "chamfer")
+        .unwrap();
+    assert_eq!(
+        chamfer.reason.as_deref(),
+        Some(
+            "45-degree distance-and-angle chamfers on open circular arcs need SolidCraft 0.46.1 or newer (target 0.45)"
+        ),
+        "{report:?}"
+    );
+    assert!(
+        !document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "chamfer"),
+        "{document}"
+    );
+}
+
 /// Synthetic prisms on opposite sides of one sketch, kept as separate bodies. Their
 /// stored example B-rep is deliberately unchanged, as in `input_blend`: the input
 /// topology and SolidCraft's replay, never that final B-rep, select the blend edges.

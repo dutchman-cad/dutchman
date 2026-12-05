@@ -425,8 +425,10 @@ angular intervals must cover exactly one turn without gaps or overlaps on exactl
 An overlapping candidate without carrier metadata on the selected body also blocks the proof.
 Picks use the proven pieces' midpoints, independently of the source seam. Other closed
 curves retain a named refusal; older targets keep the original geometry. Equal two-distance chamfers also map; distance-and-angle chamfers map at
-45 degrees on perpendicular faces: at a full circle, a plane square to its axis and a coaxial
-cylinder of its radius, as SolidCraft's replay reports them. Unequal distances and other angles
+45 degrees on perpendicular faces: at a full circle, or an open circular arc on SolidCraft 0.46.1 or
+newer, a plane square to its axis and a coaxial cylinder of its radius; at a straight edge of a
+chamfer that also runs along a curve,
+on 0.46.1 or newer, two square planes; as SolidCraft's replay reports them. Unequal distances and other angles
 map on straight edges when the source's final body still has the chamfer's face: the face order
 that puts it there, between that face's own boundary edges along the input edge, is taken. On a
 full circle between such a plane and cylinder, the order is taken that puts both of the

@@ -1485,7 +1485,10 @@ Historical blend edges may match a complete, non-overlapping chain of straight r
 edges on one body, including source edges split across rebuilt faces. Fillets,
 equal-distance chamfers and distance-and-angle chamfers at proven right-angle corners
 can use these partitions. Open circular arcs may also match by both ends, measured
-circular carrier and analytic length when display midpoint samples differ. Missing
+circular carrier and analytic length when display midpoint samples differ. A 45-degree
+distance-and-angle chamfer may also run along open circular arcs and the lines beside
+them when SolidCraft's replay shows each edge's faces meeting square (SolidCraft 0.46.1 or
+newer). Missing
 measurements, gaps, overlaps, edges merged beyond the source endpoints and ambiguous
 picks retain the original geometry with a named history loss. Position checks use the
 existing millimeter tolerance; they do not grow with model coordinates.
