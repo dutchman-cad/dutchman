@@ -174,6 +174,7 @@ texts! {
     FusionWindowDone => "fusion_window.done" [count],
     FusionWindowFailedSoFar => "fusion_window.failed_so_far" [count],
     FusionWindowWaiting => "fusion_window.waiting",
+    FusionWindowWaitingHint => "fusion_window.waiting_hint",
     FusionWindowStoppingAfter => "fusion_window.stopping_after",
     FusionWindowSomeFailed => "fusion_window.some_failed" [failed, exported],
     FusionWindowTryFailedAgain => "fusion_window.try_failed_again",

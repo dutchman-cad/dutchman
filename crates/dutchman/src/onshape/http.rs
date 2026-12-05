@@ -497,23 +497,32 @@ mod bearer_tests {
     fn bearer_fetch_success_and_cache_never_store_token() {
         let dir = tempfile::tempdir().unwrap();
         let replies = [
-            json!({"microversion": MID}),
-            json!({"name": "Synthetic assembly"}),
-            json!([{"id": EID, "elementType": "ASSEMBLY", "name": "Synthetic tab"}]),
-            json!({"rootAssembly": {"instances": [], "occurrences": []}}),
-            json!({"features": []}),
+            // Assembly tabs do not have Part Studio features. The initial probe
+            // must fall back to resolving the microversion and listing tabs.
+            (404, json!({})),
+            (200, json!({"microversion": MID})),
+            (200, json!({"name": "Synthetic assembly"})),
+            (
+                200,
+                json!([{"id": EID, "elementType": "ASSEMBLY", "name": "Synthetic tab"}]),
+            ),
+            (
+                200,
+                json!({"rootAssembly": {"instances": [], "occurrences": []}}),
+            ),
+            (200, json!({"features": []})),
         ];
         let (mut client, server) = server(
             replies
                 .into_iter()
-                .map(|body| (200, body.to_string()))
+                .map(|(status, body)| (status, body.to_string()))
                 .collect(),
         );
         let output = dir.path().join("output.onshape-bundle");
         let cache = dir.path().join("cache");
-        let result = fetch_authenticated(&mut client, &auth(), &source(), &output, &cache, 5);
+        let result = fetch_authenticated(&mut client, &auth(), &source(), &output, &cache, 6);
         server.join().unwrap();
-        assert_eq!(result.as_ref().unwrap().calls, 5);
+        assert_eq!(result.as_ref().unwrap().calls, 6);
         assert!(!crate::json::onshape_fetch(&result)
             .to_string()
             .contains(TOKEN));

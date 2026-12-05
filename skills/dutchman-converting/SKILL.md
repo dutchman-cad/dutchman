@@ -470,8 +470,8 @@ imply separate Thread support.
 
 Separate modeled Thread features keep their helical shape in the imported final geometry
 and stop editable history. When reached in the timeline, a Degraded `history/modeled-thread-retained` loss
-preserves the designation when available and explains that CADIR does not resolve hand, tolerance class or the exact
-groove profile. SolidCraft 0.45's modeled option does not recover those missing facts.
+preserves the designation when available and explains that an exact groove profile with tolerance allowances cannot be reproduced by
+the target modeled thread. Resolved hand, class and diameters alone do not establish an exact mapping.
 The designation remains in the report; no cosmetic face selection is guessed on the
 threaded final body. See [thread history](../../docs/history.md).
 
@@ -542,7 +542,7 @@ A bend without its mapped attached plate remains blocked.
   0.18.2. The default is the found CLI's version capped at the default, else the default
   (currently 0.52, because 0.53's evaluation is slow), even with CLI `--no-verify` or MCP `verify: false`.
   Dutchman targets the current SolidCraft with a rolling 14-day window (currently
-  0.43–0.54); older targets get simplified features with a named reason.
+  0.43–0.55); older targets get simplified features with a named reason.
 - `preset: "fast"` when the user wants only the shape. `history: false` (also
   `import_only: true`) removes history while keeping the preset's reference sketches and
   joints. Leave `verify` at its default.
@@ -1508,6 +1508,11 @@ An `assembly_step_note` is a non-fatal optional export/save note.
 On desktop result cards, **Save STEP** saves the captured attachment without API
 calls and confirms replacement in the save dialog. The desktop also keeps a
 matching STEP beside fetched bundles, preserving any existing STEP file.
+
+Review final SolidCraft opening losses even when every timeline feature succeeds.
+Warnings that imported geometry was omitted or a solid became surfaces appear as geometry
+losses at the `solidcraft` stage. A partial history can also import STEP that cadmpeg already
+reported as incomplete: a clean native decode does not establish a lossless STEP write.
 
 Alibre `.AD_PRT` and `.AD_SMP` conversion keeps embedded STEP geometry and
 reports `alibre/history.not-supported` for feature history, sketches and parameters.

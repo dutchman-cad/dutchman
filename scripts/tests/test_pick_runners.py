@@ -23,10 +23,13 @@ FAKE_GH = textwrap.dedent(
     jq = sys.argv[sys.argv.index("--jq") + 1]
     m = re.search(r"runs/(\\d+)/jobs", path)
     if m:
-        doc = {"jobs": data["jobs"].get(m.group(1), [])}
+        jobs = data["jobs"].get(m.group(1), [])
+        doc = {"jobs": jobs, "total_count": data.get("job_count", len(jobs))}
     else:
         status = re.search(r"status=(\\w+)", path).group(1)
-        doc = {"workflow_runs": [{"id": i} for i in data["runs"].get(status, [])]}
+        runs = data["runs"].get(status, [])
+        doc = {"total_count": data.get("run_count", len(runs)), "workflow_runs": [
+            {"id": i, "path": data.get("workflow", ".github/workflows/ci.yml")} for i in runs]}
     out = subprocess.run(["jq", "-r", jq], input=json.dumps(doc), capture_output=True, text=True)
     sys.stdout.write(out.stdout)
     sys.exit(out.returncode)
@@ -34,8 +37,8 @@ FAKE_GH = textwrap.dedent(
 )
 
 
-def job(status, *labels):
-    return {"status": status, "labels": list(labels)}
+def job(status, *labels, name=""):
+    return {"status": status, "labels": list(labels), "name": name}
 
 
 class PickRunners(unittest.TestCase):
@@ -79,6 +82,41 @@ class PickRunners(unittest.TestCase):
             "jobs": {"2": [job("completed", "self-hosted", "macOS")]},
         }
         self.assertEqual(self.pick(data)["mac"], "true")
+
+    def test_completed_picker_reserves_mac_before_job_exists(self):
+        for workflow, picker in (("ci", "changes"), ("nightly", "changes"),
+                                 ("first-run", "resolve")):
+            data = {
+                "workflow": f".github/workflows/{workflow}.yml",
+                "runs": {"in_progress": [2]},
+                "jobs": {"2": [job("completed", name=picker)]},
+            }
+            self.assertEqual(self.pick(data), {"mac": "false", "flyer": "true"})
+
+    def test_placements_picker_does_not_reserve_mac(self):
+        data = {
+            "workflow": ".github/workflows/placements.yml",
+            "runs": {"in_progress": [2]},
+            "jobs": {"2": [job("completed", name="changes")]},
+        }
+        self.assertEqual(self.pick(data)["mac"], "true")
+
+    def test_mac_job_names_count_without_labels_until_finished(self):
+        for name in ("test (macos-latest)", "macos-build (aarch64-apple-darwin)",
+                     "macos-build (x86_64-apple-darwin)", "macOS (nightly)", "macos"):
+            for status in ("queued", "waiting", "pending", "in_progress", "completed"):
+                data = {
+                    "runs": {"in_progress": [2]},
+                    "jobs": {"2": [job("completed", name="changes"), job(status, name=name)]},
+                }
+                self.assertEqual(self.pick(data)["mac"],
+                                 "true" if status == "completed" else "false",
+                                 (name, status))
+
+    def test_full_pages_fail_safe(self):
+        for field in ("run_count", "job_count"):
+            data = {"runs": {"in_progress": [2]}, "jobs": {"2": []}, field: 100}
+            self.assertEqual(self.pick(data), {"mac": "false", "flyer": "false"})
 
     def test_flyer_is_busy_only_when_every_slot_is_taken(self):
         flyer = job("in_progress", "self-hosted", "flyer")

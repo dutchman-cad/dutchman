@@ -426,6 +426,74 @@ pub(super) fn sweep_samples(
     super::sketch::source_points(row, &points)
 }
 
+/// An enclosure of every primitive curve in the source sketch. Whole carriers
+/// deliberately overbound selected or trimmed regions; they never underbound an
+/// arc bulge between samples. The caller uses this only as a conservative proof.
+pub(super) fn sweep_enclosure(
+    profile: Option<&Value>,
+    ctx: &Context,
+) -> Option<Vec<super::sketch::V3>> {
+    let profile = profile?;
+    let value = profile.get("value")?;
+    let sketch = match profile.get("kind")?.as_str()? {
+        "sketch" => value.as_str()?,
+        "sketch_profiles" => value.get("sketch")?.as_str()?,
+        _ => return None,
+    };
+    let row = ctx.row("sketches", sketch)?;
+    let entities = sketch_entities(ctx, sketch);
+    if entities.is_empty() || entities.len() > 10_000 {
+        return None;
+    }
+    let (mut low_u, mut low_v) = (f64::INFINITY, f64::INFINITY);
+    let (mut high_u, mut high_v) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let mut include = |[u, v]: P2| {
+        if !u.is_finite() || !v.is_finite() {
+            return None;
+        }
+        low_u = low_u.min(u);
+        low_v = low_v.min(v);
+        high_u = high_u.max(u);
+        high_v = high_v.max(v);
+        Some(())
+    };
+    for entity in entities {
+        let geometry = entity.get("geometry")?;
+        match geometry.get("kind")?.as_str()? {
+            "line" => {
+                include(super::sketch::p2(geometry.get("start"))?)?;
+                include(super::sketch::p2(geometry.get("end"))?)?;
+            }
+            kind @ ("arc" | "circle" | "ellipse") => {
+                let [u, v] = super::sketch::p2(geometry.get("center"))?;
+                let radius = if kind == "ellipse" {
+                    let major = super::sketch::number(geometry.get("major_radius"))?;
+                    let minor = super::sketch::number(geometry.get("minor_radius"))?;
+                    if major <= 0.0 || minor <= 0.0 {
+                        return None;
+                    }
+                    major.max(minor)
+                } else {
+                    super::sketch::number(geometry.get("radius"))?
+                };
+                if radius <= 0.0 {
+                    return None;
+                }
+                include([u - radius, v - radius])?;
+                include([u + radius, v + radius])?;
+            }
+            _ => return None,
+        }
+    }
+    let points = [
+        [low_u, low_v],
+        [high_u, low_v],
+        [high_u, high_v],
+        [low_u, high_v],
+    ];
+    super::sketch::source_points(row, &points)
+}
+
 /// The selected source loops as whole boundaries when some lie inside others: a loop inside
 /// one selected loop is its hole, as Fusion's even-odd profile nesting has it, so concentric
 /// circles are a ring, not a disc. `None` when nothing nests, a loop is not followed whole, or

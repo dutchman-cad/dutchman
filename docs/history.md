@@ -255,11 +255,10 @@ Modeled threads retain their original helical geometry and stop the editable his
 The Degraded loss `history/modeled-thread-retained` keeps the source designation when
 available and names the missing construction data. SolidCraft 0.45 can cut a modeled
 thread, but its documented design profiles use flat crests and roots and omit tolerance
-allowances. CADIR's cosmetic-thread operation supplies face selections, standard,
-designation, diameter, pitch, a modeled flag, and blind length or full extent; it supplies
-no hand, tolerance class, internal/external control, or exact groove profile. A designation
-alone cannot prove that SolidCraft will rebuild the same shape. Equal volumes also cannot distinguish right- and left-hand grooves. A helix and sweep would
-need that same missing profile and placement. No editable modeled thread is claimed.
+allowances. Even when CADIR supplies hand, standard/class, major/minor/pitch diameters
+and pitch, those values do not establish an exact mapping to that nominal profile.
+Equal volumes also cannot distinguish right- and left-hand grooves. A helix and sweep
+would need the exact profile and placement too. No editable modeled thread is claimed.
 
 Replacing the thread with a cosmetic feature on the earlier body would lose the groove.
 Attaching a cosmetic feature to the imported final body also needs a proven cylindrical
@@ -706,6 +705,11 @@ An extrusion parallel to its terminal cylinder axis has no unique intersection d
 retains the original geometry with `history/terminal-cylinder-axis`.
 Older targets preserve the original geometry with a named version reason.
 
+A planar face profile is matched to a rebuilt face by its outline, not by how its
+edges are split: consecutive collinear straight pieces are joined on both sides
+before comparing, so a source edge split where another feature once touched it
+matches the same edge rebuilt whole. A real turn, a gap or an overlap still fails.
+
 For a final new-body blind extrude starting from a circular planar face, a decoded
 start reference can disagree with the source checkpoint. Dutchman then measures
 at most eight parallel faces of the same earlier body. A replacement is accepted
@@ -735,3 +739,12 @@ SolidCraft's drawing commands, so SolidCraft writes its own drawing format.
 Certify Geometry setting defaults off, including for older designs; STEP export
 and explicit validation prove unchecked faces on demand. The default Dutchman
 target remains 0.52 pending performance measurements on representative designs.
+
+SolidCraft 0.55.0 saves design format 78 and drawing format 15. Dutchman still
+writes design format 23; drawings are created through SolidCraft's drawing
+commands, so SolidCraft writes its own drawing format. None of Dutchman's written
+features change shape in this release. Its STEP import merges a revolved face
+split into thirds back into one face and names rational B-spline cones as cones,
+so face counts in Dutchman's reports can be lower on 0.55 for the same design.
+The default Dutchman target remains 0.52 pending performance measurements on
+representative designs.

@@ -1983,6 +1983,8 @@ fn independent_sketch_outcomes(
                 return None;
             }
             Some(FeatureOutcome {
+                source_id: Some(source.id.as_str().to_owned()),
+                selected_face_ids: Vec::new(),
                 output: dutchman_core::FeatureOutput {
                     ids: ids.clone(),
                     method: dutchman_core::OutputMatch::Emitted,
