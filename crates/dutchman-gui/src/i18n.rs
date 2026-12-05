@@ -588,6 +588,34 @@ texts! {
     FusionExportUnexpectedError => "fusion_export.unexpected_error",
     /// The same, with the error name the exporter gave (never a design or path).
     FusionExportUnexpectedErrorNamed => "fusion_export.unexpected_error_named" [message],
+    // The Fusion export window's stop-waiting lines, the notices it leaves when closed, and why a
+    // request can't be written or the design list can't be shown.
+    /// "Stop waiting" while Fusion lists your designs.
+    FusionExportStoppedWaitingList => "fusion_export.stopped_waiting_list",
+    /// "Stop waiting" during an export.
+    FusionExportStoppedWaitingExport => "fusion_export.stopped_waiting_export",
+    FusionExportListCanceled => "fusion_export.list_canceled",
+    FusionExportNoList => "fusion_export.no_list",
+    /// Shown outside the window, when it was closed, as an export stops or ends.
+    FusionExportClosedGone => "fusion_export.closed_gone",
+    FusionExportClosedProblems => "fusion_export.closed_problems",
+    /// `{reason}` is the system's message, in English. When listing designs.
+    FusionExportListFolder => "fusion_export.list_folder" [reason],
+    /// The same, when an export starts.
+    FusionExportExportFolder => "fusion_export.export_folder" [reason],
+    /// `{feature}` is the code name of the exporter feature that is missing.
+    FusionExportTooOld => "fusion_export.too_old" [feature],
+    FusionExportJobsFolder => "fusion_export.jobs_folder" [reason],
+    FusionExportWriteJob => "fusion_export.write_job" [reason],
+    FusionExportRequestGone => "fusion_export.request_gone",
+    /// Why the list of designs the exporter wrote can't be shown.
+    FusionExportListUnread => "fusion_export.list_unread" [reason],
+    FusionExportListMissing => "fusion_export.list_missing",
+    FusionExportListUnreadable => "fusion_export.list_unreadable",
+    FusionExportListNewer => "fusion_export.list_newer",
+    FusionExportListNoHubs => "fusion_export.list_no_hubs",
+    FusionExportListTooMany => "fusion_export.list_too_many" [limit],
+    FusionExportListTooDeep => "fusion_export.list_too_deep" [limit],
     // The From SolidCraft dialog, shown when SolidCraft sends a design to Dutchman.
     SendToAppTitle => "send_to_app.title",
     /// The hover text of the dialog's × button.

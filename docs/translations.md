@@ -14,6 +14,11 @@ message the panel copies for the Discord DM stays English, because the team's bo
 Text that comes from the converter, the report service or the module updater, such as an error
 message, a folder plan or the answer to a send, stays English for now.
 
+The **Export from Fusion** window's **Stop waiting** lines, the notices it leaves when it was
+closed as an export stops or ends, and the errors when an export request can't be written or the
+design list the exporter wrote can't be read use the catalogs too. The system's reason inside such
+an error stays English for now.
+
 The **Dutchman update** window's headings, notes and buttons use the catalogs too: checking for
 updates, the offered release, and the download, install and restart steps. The install button's
 label, the reason an update failed, the release notes, the fixed-reports notice and the output of
