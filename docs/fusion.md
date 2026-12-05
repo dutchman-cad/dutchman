@@ -414,7 +414,7 @@ angle's size is written. This was checked against Fusion's own results for flipp
 negative and slanted drafts. A neutral plane given as more than one face or as anything other
 than a face of the input, and an angle of 0 or of 90 degrees or more, are refused with that
 reason, and the original geometry is kept. A pattern or mirror that repeats a draft stops
-the history there for now. Drafts need SolidCraft 0.46 or newer; older
+the history there for now. Drafts need SolidCraft 0.46.1 or newer; older
 targets keep the original geometry with a named version reason.
 
 ### Split Body history

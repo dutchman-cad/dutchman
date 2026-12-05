@@ -112,7 +112,7 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     check_face_owners(feature, selection, body, ctx)?;
     // Checked last, so a draft that is not supported for another reason says so on any target.
     if !crate::VersionGate::Draft.supported(ctx.target_version) {
-        return Err("drafts require SolidCraft 0.46 or newer; choose a newer target to keep this feature editable".to_owned());
+        return Err("drafts require SolidCraft 0.46.1 or newer; choose a newer target to keep this feature editable".to_owned());
     }
     let helper = if pull[0].abs() < 0.9 {
         [1.0, 0.0, 0.0]

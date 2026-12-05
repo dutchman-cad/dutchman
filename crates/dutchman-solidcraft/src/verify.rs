@@ -521,7 +521,7 @@ impl VersionGate {
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
             Self::MoveBody => SolidCraftVersion::V0_45_0,
-            Self::Draft => SolidCraftVersion::V0_46_0,
+            Self::Draft => SolidCraftVersion::V0_46_1,
             Self::LinkedDesign => SolidCraftVersion::V0_44_0,
             Self::ThinExtrude => SolidCraftVersion::V0_44_0,
             Self::TopologicalEdges => SolidCraftVersion::V0_44_0,
@@ -629,6 +629,10 @@ impl SolidCraftVersion {
     /// First release with inch Unified (UNC, UNF) thread designations.
     pub const V0_51_2: Self = Self([0, 51, 2]);
     pub const V0_50_0: Self = Self([0, 50, 0]);
+    /// Oldest release in the window when 45-degree chamfers on open arcs were proven from
+    /// SolidCraft's replayed faces.
+    pub const V0_46_1: Self = Self([0, 46, 1]);
+
     /// Oldest release in the window when fixed-plane draft history and work-plane extrude ends
     /// were mapped.
     pub const V0_46_0: Self = Self([0, 46, 0]);
@@ -4847,7 +4851,8 @@ mod version_tests {
         assert!(!VersionGate::MoveBody.supported(previous));
         assert!(VersionGate::MoveBody.supported(target));
         assert!(!VersionGate::Draft.supported(target));
-        assert!(VersionGate::Draft.supported(SolidCraftVersion::V0_46_0));
+        assert!(!VersionGate::Draft.supported(SolidCraftVersion::V0_46_0));
+        assert!(VersionGate::Draft.supported(SolidCraftVersion::V0_46_1));
         assert!(!loses_history_before_split_faces(previous));
         assert!(!loses_history_before_split_faces(target));
     }
@@ -4883,7 +4888,7 @@ mod version_tests {
         }
         assert_eq!(target.extension(), previous.extension());
         assert!(!loses_history_before_split_faces(target));
-        // Draft history starts at 0.46, the oldest release in the window when it was added.
+        // Draft history starts at 0.46.1, the oldest release in the window when it was gated.
         assert!(!VersionGate::Draft.supported(previous));
         assert!(VersionGate::Draft.supported(target));
     }
