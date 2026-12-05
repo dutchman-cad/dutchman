@@ -297,7 +297,9 @@ opens the update window, when the update check already knows a newer Dutchman. T
 
 **Choose solidcraft-cli…** in the panel picks the command-line tool that checks histories and
 remembers it; **Find automatically** goes back to searching. A file that does not answer as
-SolidCraft, or answers as a release older than 0.18.2, is refused with a message saying so. Choosing the SolidCraft app uses the
+SolidCraft, or answers as a release older than 0.18.2, is refused with a message saying so. A
+tool that is too slow to answer, as SolidCraft's can be the first time it runs, is refused with
+"took too long to answer"; choose it again in a moment and it is asked again. Choosing the SolidCraft app uses the
 `solidcraft-cli` beside it. Without one, the panel says so: on Windows, the single-file SolidCraft
 download leaves it out, and the portable ZIP and the MSI installer include it.
 
