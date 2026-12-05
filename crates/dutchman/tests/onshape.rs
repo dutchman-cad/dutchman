@@ -1214,21 +1214,9 @@ fn assembly_fetch_rejects_external_reference_without_document_version() {
 
 #[test]
 fn assembly_fetch_ignores_external_parts_rows_without_document_version() {
-    const OTHER: &str = "777777777777777777777777";
-    const OTHER_ELEMENT: &str = "999999999999999999999999";
+    const OTHER: &str = "999999999999999999999999";
     let dir = tempfile::tempdir().unwrap();
     let mut mock = assembly_mock();
-    mock.replies.get_mut(3).unwrap().body = serde_json::to_vec(&json!({
-        "rootAssembly": {
-            "documentId": DID,
-            "elementId": AS,
-            "documentMicroversion": MID,
-            "instances": []
-        },
-        "subAssemblies": [],
-        "parts": [{"documentId": OTHER, "elementId": OTHER_ELEMENT}]
-    }))
-    .unwrap();
 
     run(&mut mock, &dir, AS, 50).unwrap();
     let mut archive = open_bundle(&dir);

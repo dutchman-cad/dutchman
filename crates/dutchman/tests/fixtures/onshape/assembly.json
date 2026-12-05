@@ -8,5 +8,18 @@
     "features": [{"id":"hinge","featureType":"mate","featureData":{"mateType":"REVOLUTE"}}]
   },
   "subAssemblies": [],
-  "parts": []
+  "parts": [
+    {
+      "documentId": "999999999999999999999999",
+      "elementId": "666666666666666666666666",
+      "documentMicroversion": "777777777777777777777777",
+      "partId": "partA"
+    },
+    {
+      "documentId": "999999999999999999999999",
+      "elementId": "666666666666666666666666",
+      "documentMicroversion": "777777777777777777777777",
+      "partId": "partB"
+    }
+  ]
 }
