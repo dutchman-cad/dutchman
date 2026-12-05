@@ -20013,6 +20013,61 @@ fn an_inventor_angle_dimension_drives_its_angle_parameter() {
     assert_eq!(angles[1]["driven"], true);
 }
 
+/// Inventor writes a sketch distance dimension measured to an axis line as a native
+/// `axis_distance_dimension` whose parameter is twice the distance. The distance is carried,
+/// driven by a parameter that holds half of the source one.
+#[test]
+fn an_inventor_axis_distance_dimension_drives_half_its_parameter() {
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let m = &mut wire["model"];
+    // A construction axis 5 below the square's bottom edge.
+    let mut axis = line(9, [0.0, -5.0], [10.0, -5.0]);
+    axis["construction"] = json!(true);
+    m["sketch_entities"].as_array_mut().unwrap().push(axis);
+    m["sketch_constraints"] = json!([
+        {"id": "inventor:design:sketch-constraint#20", "sketch": SKETCH,
+         "definition": {"kind": "native", "native_kind": "axis_distance_dimension",
+                        "native_state": 0, "native_flags": 0, "native_properties": {},
+                        "entities": ["f3d:model:sketch-entity#1", "f3d:model:sketch-entity#9"],
+                        "parameter": "f3d:model:parameter#3", "operands": []}}
+    ]);
+    m["parameters"].as_array_mut().unwrap().push(
+        json!({"id": "f3d:model:parameter#3", "owner": "f3d:model:feature#1",
+        "name": "d7", "expression": "10 mm", "value": {"kind": "length", "value": 10.0},
+        "ordinal": 2, "dependencies": [], "properties": {}}),
+    );
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        !report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("constraints not carried")
+                || loss.detail.contains("disagrees")),
+        "{:?}",
+        report.losses()
+    );
+    let constraints = document["features"][0]["sketch"]["constraints"]
+        .as_array()
+        .unwrap();
+    let distance = constraints
+        .iter()
+        .find(|k| k["type"] == "point_line_distance")
+        .unwrap_or_else(|| panic!("{constraints:?}"));
+    assert_eq!(distance["param"], "d7_half");
+    assert!((distance["value"].as_f64().unwrap() - 5.0).abs() < 1e-9);
+    assert!(constraints.iter().any(|k| k["type"] == "parallel"));
+    assert!(!document.to_string().contains("half_of"));
+    let params = document["params"].as_array().unwrap();
+    let half = params.iter().find(|p| p["name"] == "d7_half").unwrap();
+    assert_eq!(half["expr"], "(d7) / 2");
+    assert!(params.iter().any(|p| p["name"] == "d7"));
+}
+
 #[test]
 fn an_inventor_part_keeps_its_parameter_expressions() {
     let input = Path::new(env!("CARGO_MANIFEST_DIR"))

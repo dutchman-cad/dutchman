@@ -321,8 +321,9 @@ impl Mapper<'_, '_> {
     /// A native relation the built sketch proves. Only its kind, entities and parameter are
     /// read, never its raw operands, flags or state: an Inventor circle center alignment
     /// between a circle or arc and a point is kept when that point is the curve's own center,
-    /// and an Inventor angle dimension between two lines when its parameter's value names
-    /// exactly one of the angles the solved lines make.
+    /// an Inventor angle dimension between two lines when its parameter's value names
+    /// exactly one of the angles the solved lines make, and an Inventor distance dimension
+    /// measured to an axis line when its parameter is twice the solved distance.
     fn native(&self, definition: &Value) -> Option<Vec<Value>> {
         let kind = definition.get("native_kind")?.as_str()?;
         let [first, second] = definition.get("entities")?.as_array()?.as_slice() else {
@@ -330,6 +331,9 @@ impl Mapper<'_, '_> {
         };
         if kind == "angle_dimension" {
             return self.native_angle(first, second, definition.get("parameter")?);
+        }
+        if kind == "axis_distance_dimension" {
+            return self.native_axis_distance(first, second, definition);
         }
         if kind != "circle_center_alignment" {
             return None;
@@ -359,6 +363,58 @@ impl Mapper<'_, '_> {
             return None;
         }
         self.angle(&definition)
+    }
+
+    /// An Inventor distance dimension measured to an axis line, whose parameter is twice the
+    /// distance between its operands. It is kept as that distance, driven by half the
+    /// parameter, only when the parameter's value is exactly twice the nonzero perpendicular
+    /// distance the solved sketch shows between a point and a line, or between two parallel
+    /// lines. `half_of` names the source parameter until `params::unsigned_dimensions` gives
+    /// the half a parameter of its own, so the constraint never names the source itself.
+    fn native_axis_distance(
+        &self,
+        first: &Value,
+        second: &Value,
+        definition: &Value,
+    ) -> Option<Vec<Value>> {
+        let source = self.param(definition)?;
+        let expected = self.distance_value(definition)?;
+        let (mut out, p, line) = match (self.shape(first)?, self.shape(second)?) {
+            (Shape::Point(p), Shape::Curve(c)) | (Shape::Curve(c), Shape::Point(p))
+                if c.kind == "line" =>
+            {
+                (Vec::new(), *p, c)
+            }
+            _ => {
+                let a = self.curve(first, &["line"])?;
+                let b = self.curve(second, &["line"])?;
+                let u = self.direction(a)?;
+                let v = self.direction(b)?;
+                let scale = u[0].hypot(u[1]) * v[0].hypot(v[1]);
+                if scale <= 1e-12 || (u[0] * v[1] - u[1] * v[0]).abs() > scale * 1e-9 {
+                    return None;
+                }
+                let parallel = json!({"type": "parallel", "a": a.index, "b": b.index});
+                (vec![parallel], a.start?, b)
+            }
+        };
+        let value = point_line(
+            self.position(p)?,
+            self.position(line.start?)?,
+            self.position(line.end?)?,
+        )?;
+        let coincident = super::sketch::COINCIDENT;
+        if value <= coincident || (expected - 2.0 * value).abs() > coincident {
+            return None;
+        }
+        out.push(json!({
+            "type": "point_line_distance",
+            "p": p,
+            "l": line.index,
+            "value": value,
+            "half_of": source,
+        }));
+        Some(out)
     }
 
     fn shape_points(&self, entity: &Value) -> Option<Vec<usize>> {
@@ -1065,6 +1121,10 @@ impl Mapper<'_, '_> {
             return None;
         }
         let mut expected = number(parameter.pointer("/value/value"))?;
+        // An axis distance dimension's parameter is twice the distance it drives.
+        if constraint.get("half_of").is_some() {
+            expected /= 2.0;
+        }
         // Axis distances use a positive magnitude parameter in `unsigned_dimensions`.
         if matches!(
             constraint.get("type").and_then(Value::as_str),
@@ -1974,6 +2034,80 @@ mod tests {
         assert_eq!(
             loss.detail,
             "1 of 1 constraints not carried (native angle_dimension: its native operands have no resolved neutral relation [#1 \"d4\"]); its geometry is exact"
+        );
+    }
+
+    #[test]
+    fn an_inventor_axis_distance_dimension_keeps_half_its_parameter() {
+        let native = |entities: Value, value: f64| {
+            run_at_value(
+                vec![
+                    json!({"kind": "native", "native_kind": "axis_distance_dimension",
+                           "entities": entities, "parameter": "f3d:model:parameter#1",
+                           "native_flags": 0, "operands": []}),
+                ],
+                value,
+            )
+        };
+        // The point `m` at (20, 0) is 20 from the left edge `l`; the parameter is twice that.
+        for entities in [json!(["m", "l"]), json!(["l", "m"])] {
+            let (out, report) = native(entities, 40.0);
+            assert_eq!(out.len(), 1, "{out:?}");
+            assert_eq!(out[0]["type"], "point_line_distance");
+            assert_eq!(out[0]["l"], 3);
+            assert_eq!(out[0]["value"], 20.0);
+            assert_eq!(out[0]["half_of"], "width");
+            // The constraint never names the source parameter, whose value is the double.
+            assert!(out[0].get("param").is_none());
+            assert!(report.losses().is_empty(), "{:?}", report.losses());
+        }
+        // Two parallel lines 30 apart stay parallel at half the parameter.
+        let (out, report) = native(json!(["b", "t"]), 60.0);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(
+            (
+                out[0]["type"].clone(),
+                out[0]["a"].clone(),
+                out[0]["b"].clone()
+            ),
+            (json!("parallel"), json!(0), json!(2))
+        );
+        assert_eq!(out[1]["type"], "point_line_distance");
+        assert_eq!(out[1]["l"], 2);
+        assert_eq!(out[1]["value"], 30.0);
+        assert_eq!(out[1]["half_of"], "width");
+        assert!(report.losses().is_empty(), "{:?}", report.losses());
+        // A parameter equal to the distance itself, or to neither, is not carried.
+        assert!(native(json!(["m", "l"]), 20.0).0.is_empty());
+        assert!(native(json!(["m", "l"]), 41.0).0.is_empty());
+        // Lines that are not parallel, a circle, a point on the line and a wrong count are not.
+        assert!(native(json!(["b", "d"]), 40.0).0.is_empty());
+        assert!(native(json!(["c", "l"]), 40.0).0.is_empty());
+        assert!(native(json!(["m", "b"]), 0.0).0.is_empty());
+        assert!(native(json!(["m"]), 40.0).0.is_empty());
+        assert!(native(json!(["m", "l", "b"]), 40.0).0.is_empty());
+        // Without a parameter value the doubled distance can't be checked.
+        assert!(run_with_params(
+            vec![
+                json!({"kind": "native", "native_kind": "axis_distance_dimension",
+                        "entities": ["m", "l"], "parameter": "a", "operands": []})
+            ],
+            json!([]),
+        )
+        .is_empty());
+        // A dropped one keeps the reason the report gave before.
+        let report = run_rows(
+            vec![
+                json!({"id": "inventor:design:sketch-constraint#7-1", "sketch": SKETCH,
+                        "definition": {"kind": "native", "native_kind": "axis_distance_dimension",
+                                       "entities": ["m", "l"], "operands": []}}),
+            ],
+            Vec::new(),
+        );
+        let loss = report.losses().first().unwrap();
+        assert_eq!(
+            loss.detail,
+            "1 of 1 constraints not carried (native axis_distance_dimension: its native operands have no resolved neutral relation [#1]); its geometry is exact"
         );
     }
 
