@@ -71,6 +71,9 @@ impl Panel {
             };
             ui.label(text);
         });
+        if self.show_waiting_hint() {
+            ui.label(tr(Text::FusionWindowWaitingHint));
+        }
         if self.running.is_some() {
             self.stop_buttons(ui);
         }
@@ -204,6 +207,9 @@ impl Panel {
                     ui.label(status.message);
                 }
             }
+        }
+        if self.show_waiting_hint() {
+            ui.label(tr(Text::FusionWindowWaitingHint));
         }
         if stopping {
             ui.label(tr(Text::FusionWindowStoppingAfter));
@@ -520,6 +526,10 @@ mod tests {
         (
             Text::FusionWindowWaiting,
             "Waiting for Fusion to take your export…",
+        ),
+        (
+            Text::FusionWindowWaitingHint,
+            "Nothing yet? In Fusion, open Utilities > Add-Ins and check that the Dutchman exporter is running, and close any open Fusion dialog: the exporter cannot take a job while one is open.",
         ),
         (
             Text::FusionWindowStoppingAfter,

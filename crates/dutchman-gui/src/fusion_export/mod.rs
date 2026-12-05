@@ -509,6 +509,15 @@ impl Panel {
         }
     }
 
+    /// Offer help only while no exporter has acknowledged the written job.
+    fn show_waiting_hint(&self) -> bool {
+        self.running.as_ref().is_some_and(|running| {
+            let waited = running.since.elapsed();
+            let first_status_missing = running.status.is_none();
+            first_status_missing && waited >= Duration::from_secs(15)
+        })
+    }
+
     /// While a job waits: the heartbeat and process rule for the exporter, and the time the
     /// first status has taken.
     fn watch(&mut self) {
