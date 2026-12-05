@@ -116,6 +116,21 @@ fn cap_frame(_query: &Value, _model: &Model) -> Mapping<Value> {
 // Onshape's sketchMatrix is a row-major homogeneous sketch-to-world transform.
 // Its translation is in metres; the columns give the stored x, y and normal axes.
 fn information_plane(sketch: &Value) -> Mapping<Value> {
+    if sketch.get("sketchMatrix").is_none() {
+        let mut plane = sketch.clone();
+        for key in ["origin", "normal", "x"] {
+            if let Some(values) = sketch.get(key).and_then(Value::as_array) {
+                let [x, y, z] = values.as_slice() else {
+                    return Err("the stored sketch plane vector must contain three values".into());
+                };
+                plane
+                    .as_object_mut()
+                    .ok_or("the stored sketch plane is missing")?
+                    .insert(key.to_owned(), json!({"x":x,"y":y,"z":z}));
+            }
+        }
+        return Ok(plane);
+    }
     let matrix = rows(sketch, "sketchMatrix")?;
     let [xx, yx, nx, ox, xy, yy, ny, oy, xz, yz, nz, oz, a, b, c, d] = matrix else {
         return Err("the stored sketch attachment matrix must contain sixteen values".into());

@@ -1,14 +1,14 @@
 name: Release
 
-# Cuts a draft release from a tag `vX.Y.Z`. Nothing is built here: the release was already built
-# once, as its final release candidate (`vX.Y.Z-rc.N` on the same commit, release-build.yml).
-# This finds the successful candidate run for the tagged commit, downloads its release files,
-# checks every SHA-256, the exact file set and that the programs report the version, and creates
-# the draft release from them. That takes about five minutes.
+# Cuts a draft release from a tag `vX.Y.Z`. Nothing is built here: pushing the tag also starts
+# the tag's own full build (release-build.yml), whose programs carry no candidate label and so
+# report X.Y.Z. This waits for that build, downloads its release files, checks every SHA-256,
+# the exact file set and that the programs print exactly that version, and creates the draft
+# release from them. A candidate's build (vX.Y.Z-rc.N) is never shipped: its programs call
+# themselves X.Y.Z-rc.N, which sorts below X.Y.Z, so the release would offer itself as an update.
 #
-# If no successful candidate run exists for the exact commit, this fails and says so: tag a
-# candidate on that commit, wait for it to pass, then run this again by hand
-# (gh workflow run release.yml -f tag=vX.Y.Z). It never builds anything itself.
+# If the tag's build failed, re-run its failed jobs, then run this again by hand
+# (gh workflow run release.yml -f tag=vX.Y.Z).
 #
 # A tag named v0.0.0-dryrun<anything> is a dry run: it accepts a v0.0.0-rc.dryrun<anything>
 # candidate run for its commit, does everything except create the release, checks the version
@@ -91,12 +91,34 @@ jobs:
           DRY: ${{ steps.version.outputs.dry }}
         run: |
           set -uo pipefail
-          # The candidate tags whose run may be used: vX.Y.Z-rc.N for this version.
-          prefix="v$VERSION-rc."
-          [[ "$DRY" == true ]] && prefix="v0.0.0-rc.dryrun"
+          if [[ "$DRY" != true ]]; then
+            # A release ships its own tag's build: candidate builds call themselves X.Y.Z-rc.N,
+            # and a release whose programs said that would offer itself as an update forever.
+            # Pushing the tag starts that build (release-build.yml); wait for it, up to 4 hours.
+            for _ in $(seq 240); do
+              if id=$(.release-tools/scripts/find-release-run.sh "$SHA" "$VERSION" "$TAG" 2>/dev/null); then
+                echo "run_id=$id" >> "$GITHUB_OUTPUT"
+                echo "Using the release files of $TAG's own build, run $id: https://github.com/$GITHUB_REPOSITORY/actions/runs/$id"
+                exit 0
+              fi
+              state=$(gh api "repos/$REPO/actions/workflows/release-build.yml/runs?head_sha=$SHA&event=push&per_page=100" \
+                --jq "[.workflow_runs[] | select(.head_branch == \"$TAG\")] | sort_by(.created_at) | last | (.status + \" \" + (.conclusion // \"\"))")
+              state=${state% }
+              case "$state" in
+                completed*|"") break ;;
+              esac
+              sleep 60
+            done
+            .release-tools/scripts/find-release-run.sh "$SHA" "$VERSION" "$TAG" || true
+            echo "::error title=No release build for $TAG::No successful release-build.yml run of $TAG exists for commit $SHA (state: ${state:-none}). Re-run its failed jobs, or push the tag's build again, then: gh workflow run release.yml -f tag=$TAG."
+            exit 1
+          fi
+          # A dry run reuses candidate builds: v0.0.0-rc.dryrun* for this commit, else the real
+          # candidate's, proving the release path without another full build.
+          prefix="v0.0.0-rc.dryrun"
           # A dry run creates nothing, so it may also reuse the real candidate's builds of the
           # same commit, proving the release path without another full candidate build.
-          if [[ "$DRY" == true ]] && ! .release-tools/scripts/find-release-run.sh "$SHA" "$VERSION" "$prefix" >/dev/null 2>&1; then
+          if ! .release-tools/scripts/find-release-run.sh "$SHA" "$VERSION" "$prefix" >/dev/null 2>&1; then
             prefix="v$VERSION-rc."
           fi
           if id=$(.release-tools/scripts/find-release-run.sh "$SHA" "$VERSION" "$prefix"); then
@@ -242,7 +264,12 @@ jobs:
           tar xzf "dutchman-$VERSION-x86_64-unknown-linux-gnu.tar.gz" -C ../check
           reported=$("../check/dutchman-$VERSION-x86_64-unknown-linux-gnu/dutchman" --version)
           echo "dutchman --version: $reported"
-          grep -qF -- "$VERSION" <<<"$reported" || { echo "dutchman reports a different version than $VERSION." >&2; exit 1; }
+          # Exactly the version: a candidate build reports X.Y.Z-rc.N and must not ship as X.Y.Z.
+          # (A dry run may reuse a real candidate's build, so it also accepts that label.)
+          if [[ "$reported" != "dutchman $VERSION" ]] && ! [[ "$DRY" == true && "$reported" == "dutchman $VERSION-rc."* ]]; then
+            echo "dutchman reports \"$reported\", not \"dutchman $VERSION\"." >&2
+            exit 1
+          fi
           # Version-less copies, so the README's releases/latest/download links always name the
           # latest published release (dutchman-<version>-<target> -> dutchman-<target>).
           for file in dutchman-"$VERSION"-*; do
@@ -307,7 +334,7 @@ jobs:
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D /tmp/release \
             -p "dutchman-$VERSION-*-unknown-linux-gnu.tar.gz*"
           packaging/arch/update.sh "$VERSION" /tmp/release
-          cp packaging/arch/PKGBUILD packaging/arch/dutchman.desktop packaging/arch/dutchman.svg /tmp/pkg/
+          cp packaging/arch/PKGBUILD packaging/arch/dutchman.desktop packaging/arch/dutchman.svg packaging/arch/dutchman-sync.svg /tmp/pkg/
           # makepkg uses the archive beside the PKGBUILD instead of downloading it.
           cp "/tmp/release/dutchman-$VERSION-x86_64-unknown-linux-gnu.tar.gz" /tmp/pkg/
           useradd --create-home builder

@@ -177,7 +177,7 @@ sketch-profile coils when the target is SolidCraft 0.25 patch 1 or newer. Choose
 `--solidcraft-version x.y.z` on `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The default is the found CLI's version, even with `--no-verify`, else the default (currently 0.52,
 because 0.53's evaluation is slow). The rolling 14-day window is currently
-0.43–0.54. Targets before 0.25 patch 1 block the helix with
+0.43–0.55. Targets before 0.25 patch 1 block the helix with
 `needs SolidCraft 0.25 patch 1 or newer` and the target version, preserving the original
 geometry. Resolved feature parameter
 bindings drive the coil dimensions; dimensions without bindings keep their values.
@@ -465,3 +465,8 @@ geometry remains in the document, hidden after a successful rebuild. The macro c
 rebuilt geometry with STEP; a rebuild failure or difference restores the original and
 prints a warning in FreeCAD's report view. Temporary execution and STEP files are removed.
 
+
+A clean cadmpeg native decode does not guarantee a lossless STEP restatement. Check the
+`step/` losses as well as the history blocker. SolidCraft import warnings about omitted
+geometry or solids imported as surfaces are also reported by the final opening check,
+even when its timeline reports success.

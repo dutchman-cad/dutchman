@@ -71,8 +71,13 @@ class CiResultTests(unittest.TestCase):
     def test_size_job_matches_required_selection(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         block = workflow.split("  plugin-size:\n", 1)[1]
-        condition = next(line.strip()[4:] for line in block.splitlines()
-                         if line.startswith("    if: "))
+        job_if = next(line.strip()[4:] for line in block.splitlines()
+                      if line.startswith("    if: "))
+        self.assertEqual(job_if, "(github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1')"
+                         " && (needs.changes.outputs.plugin_size == 'true')")
+        condition = next(line.strip()[len("plugin_size: ${{ "):-len(" }}")]
+                         for line in workflow.splitlines()
+                         if line.strip().startswith("plugin_size: ${{ "))
         for event in ("pull_request", "merge_group", "push"):
             for code in (False, True):
                 for plugin, label in ((False, False), (True, False), (False, True)):
@@ -81,8 +86,8 @@ class CiResultTests(unittest.TestCase):
                         values = {
                             "contains(github.event.pull_request.labels.*.name, 'plugin-size')": label,
                             "github.event_name": event,
-                            "needs.changes.outputs.code": str(code).lower(),
-                            "needs.changes.outputs.plugin": str(plugin).lower(),
+                            "steps.diff.outputs.code": str(code).lower(),
+                            "steps.diff.outputs.plugin": str(plugin).lower(),
                         }
                         for key, value in values.items():
                             expression = expression.replace(key, repr(value))

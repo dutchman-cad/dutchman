@@ -1622,6 +1622,8 @@ fn map_into(
             return Err("planning time budget reached".to_owned());
         }
         let outcome = |status, reason: Option<String>| FeatureOutcome {
+            source_id: feature.get("id").and_then(Value::as_str).map(str::to_owned),
+            selected_face_ids: Vec::new(),
             output: Default::default(),
             name: name(feature).map(str::to_owned),
             kind: kind(feature),
@@ -1723,17 +1725,20 @@ fn map_into(
         let before = history.features.len();
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
-        let inferred = infer::map(
-            feature,
-            &mut ctx,
-            report,
-            &mut history,
-            &params,
-            last_builder == Some(position),
-            check,
-        );
-        let mapped = inferred
-            .unwrap_or_else(|| map_feature(feature, &mut ctx, report, &mut history.features));
+        let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses) {
+            Err(reason)
+        } else {
+            infer::map(
+                feature,
+                &mut ctx,
+                report,
+                &mut history,
+                &params,
+                last_builder == Some(position),
+                check,
+            )
+            .unwrap_or_else(|| map_feature(feature, &mut ctx, report, &mut history.features))
+        };
         // A cut or intersection with no body before it: SolidCraft has nothing to cut and
         // refuses the feature when it replays.
         let mapped = mapped.and_then(|mapped| match &mapped {
@@ -2478,7 +2483,12 @@ pub(crate) fn prove_blends(
                                 Ok(Proven::Bodies { added, flipped })
                             },
                         ),
-                        Some(face) => face_profile::prove(face, before).and_then(|mirrored| {
+                        Some(face) => face_profile::prove_for_outcome(
+                            face,
+                            before,
+                            mapping.features.get_mut(pending.outcome),
+                        )
+                        .and_then(|mirrored| {
                             if let Some(direction) = face.entry_direction(mirrored)? {
                                 Ok(Proven::Hole(direction))
                             } else if mirrored && face.transform_refusal.is_none() {
@@ -3334,6 +3344,8 @@ mod tests {
         assert_eq!(history.sources.get(&2), Some(&1));
         let mut rows: Vec<FeatureOutcome> = (0..3)
             .map(|_| FeatureOutcome {
+                source_id: None,
+                selected_face_ids: Vec::new(),
                 output: Default::default(),
                 name: None,
                 kind: "fillet".to_owned(),
@@ -4333,6 +4345,8 @@ mod tests {
         let feature = json!({"name": "Base Feature 1",
             "source_properties": {"body_centers": "1:0,0,10"}});
         let outcome = |final_body: bool| FeatureOutcome {
+            source_id: None,
+            selected_face_ids: Vec::new(),
             output: Default::default(),
             name: Some("Base Feature 1".to_owned()),
             kind: "base_feature".to_owned(),

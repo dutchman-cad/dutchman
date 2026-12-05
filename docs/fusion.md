@@ -284,6 +284,7 @@ Fusion's own STEP export leaves hidden bodies out, so a STEP you export from Fus
 | A design saved while Fusion was offline, which records no cloud lineage. | Reads it like any other design. |
 | A Base Feature that holds a stored solid (no recipe), typed as a base body. | Writes it as a SolidCraft Import at its place in the timeline; later features keep their history. When cadmpeg keeps the Base Feature's own body (a history body, as it stood when the Base Feature ended, kept when a later feature changes it), that body is imported and the later features rebuild on it; the replay right after it is compared with the bodies the source stores there. Otherwise cadmpeg gives a base body only as the design ends: later joins and cuts on it re-apply without changing the shape, so they are kept but counted as re-applied, not rebuilt; a Base Feature whose body any other later feature changes (a Move, a blend, a deleted face) is refused, naming that feature. A Base Feature proven to hold no bodies is not needed. |
 | A Copy/Paste Bodies that pastes copies into another component (`insert_bodies`). | Writes the copies as a SolidCraft Import at the paste's place in the timeline, using their final bodies. Later joins and cuts re-apply without changing the shape and are counted as re-applied; other later changes are refused, naming the feature. |
+| A thin extrude whose wall thickness cadmpeg keeps in the native record (its loss `f3d/feature.extrude-wall-thickness-native` names the extrude). | Stops the history at that extrude with "its wall thickness is not decoded yet, so this thin extrude is not supported yet", rather than writing it as a solid extrude that fills the wall. |
 | A Canvas: a reference image placed in the design. | Needs no feature: it builds no geometry, so it is counted as not needed and doesn't stop the history. |
 | Stored geometry from any format (`stored_geometry`) with output bodies, solids and sheets. | The same Import, holding exactly the bodies it outputs. |
 | A mesh body whose container cadmpeg cannot decode. | Leaves it out and reports it as an undecoded mesh body. |
@@ -408,6 +409,8 @@ A body kept only earlier in the timeline is imported from the source's history b
 the Split. When a Base Feature already imported that same body, or the history already names the
 body that earlier state belongs to, the Split reuses it. The body check after a Split compares the
 source's bodies with the result of the Split itself, not with the import placed ahead of it.
+Each piece keeps its name by which side of the plane its vertices lie on. A piece whose body
+has a placement of its own is placed by it first, so a piece of a moved body is named too.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
@@ -970,10 +973,11 @@ reason keeps the original refusal first, says the source states no sketch for th
 the later feature that changes the body.
 
 Fusion thread construction records carry a designation, nominal-size text, profile/type,
-physical pitch, and, in extended records, class and hand controls. The pinned codec projects
-the designation, numeric nominal size, profile as `standard`, and pitch into CADIR; it does
-not expose nominal-size text precision, class, hand, an internal/external control, or the
-exact groove profile on the neutral cosmetic-thread operation.
+physical pitch, and, in extended records, class and hand controls. The cosmetic mapper reads
+the designation, numeric `diameter`, string `standard`, pitch and extent from CADIR. It does
+not consume structured ThreadSpec standard/class, hand or major/minor/pitch diameters;
+modeled operations stop before that mapping. Their presence alone does not prove an exact
+target groove profile.
 Dutchman uses only that neutral operation. The table designation supplies the nominal size;
 secondary numeric values are compared at their serialized decimal precision. Unsupported
 class or hand suffixes in a designation are still reported. See [cosmetic threads](history.md)
@@ -986,8 +990,8 @@ ambiguous and are refused; native identifiers and final geometry do not establis
 a historical match. A Combine, Mirror, Move or pattern that selects that body by its final
 identity also finds the one body, not two bodies sharing a name.
 
-Modeled thread history remains blocked even on SolidCraft 0.45: the available nominal
-thread data cannot prove an exact helical reconstruction. The final modeled geometry is
+Modeled thread history remains blocked even on SolidCraft 0.45: SolidCraft's nominal
+profile without tolerance allowances cannot prove an exact helical reconstruction. The final modeled geometry is
 retained, with the source designation in a Degraded `history/modeled-thread-retained`
 loss. See [modeled threads](history.md) for the profile and face-selection limits.
 
@@ -1025,6 +1029,13 @@ When decoded Fusion CADIR contains CAM setups, operations or tools, conversion r
 `f3d/cam-not-converted`: CAM setups, toolpaths and the design's tool library were not
 converted. The loss detail includes decoded record counts for each kind; these are
 record counts, not proof of complete toolpath decoding. No new JSON fields are added.
+
+Revolve axes use the decoded CADIR construction's model-space `axis.origin` and
+`axis.direction`. The selected reference may be a sketch line, construction axis,
+straight edge, or origin axis; its resolved placement supplies the sweep direction.
+An unresolved axis remains a stop: Dutchman does not choose a nearby sketch line or
+an origin axis on the source's behalf. A newer decode that resolves the construction
+can therefore move the first stop to a later feature without a mapper change.
 
 When a hole reports that the source decoder did not resolve its termination,
 CADIR contains an unresolved end condition. Dutchman keeps the imported shape;
