@@ -30,6 +30,14 @@ pub(super) fn version(cli: &Path, live: bool) -> Answer {
     version_at(cli, live, cache_path())
 }
 
+/// An explicit choice is a fresh probe, including after a remembered timeout.
+pub(super) fn chosen_version(cli: &Path) -> Answer {
+    let waits = (super::VERSION_TIMEOUT, std::time::Duration::from_secs(15));
+    #[cfg(test)]
+    let waits = TEST_WAITS.with(std::cell::Cell::get).unwrap_or(waits);
+    probe_at_with_waits(cli, true, cache_path(), waits.0, waits.1, true)
+}
+
 fn version_at(cli: &Path, live: bool, cache: Option<PathBuf>) -> Answer {
     #[cfg(test)]
     if let Some((first, retry)) = TEST_WAITS.with(std::cell::Cell::get) {
@@ -71,22 +79,39 @@ fn version_at_with_waits(
     first: std::time::Duration,
     retry: std::time::Duration,
 ) -> Answer {
+    probe_at_with_waits(cli, live, cache, first, retry, false)
+}
+
+fn probe_at_with_waits(
+    cli: &Path,
+    live: bool,
+    cache: Option<PathBuf>,
+    first: std::time::Duration,
+    retry: std::time::Duration,
+    explicit: bool,
+) -> Answer {
     let cli = resolve(cli);
     // Hold the lock through discovery so concurrent conversions share one probe too.
     let mut versions = VERSIONS
         .get_or_init(Mutex::default)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(answer) = versions.get(&cli) {
-        return answer.clone();
+    if !explicit {
+        if let Some(answer) = versions.get(&cli) {
+            return answer.clone();
+        }
     }
     let key = identity(&cli);
-    if let Some(line) = cache.as_deref().and_then(|path| disk_version(path, &key)) {
+    if let Some(line) = cache
+        .as_deref()
+        .filter(|_| !explicit)
+        .and_then(|path| disk_version(path, &key))
+    {
         let answer = Ok(Some(line));
         versions.insert(cli, answer.clone());
         return answer;
     }
-    if !live || recently_timed_out(&cli) {
+    if !live || (!explicit && recently_timed_out(&cli)) {
         return Ok(None);
     }
     let started = std::time::Instant::now();
@@ -111,7 +136,9 @@ fn version_at_with_waits(
             slow.remove(&cli);
         }
     }
-    if !timed_out {
+    if timed_out {
+        versions.remove(&cli);
+    } else {
         versions.insert(cli, answer.clone());
     }
     answer
@@ -333,6 +360,10 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
+        // Each probe is killed after a few milliseconds, so on a loaded machine the script may
+        // not have written its line yet: compare counts before and after rather than exact ones.
+        let runs = || std::fs::read_to_string(cli.with_extension("count")).unwrap_or_default();
+        let after_first = runs();
         assert_eq!(
             version_at_with_waits(
                 &cli,
@@ -343,19 +374,18 @@ mod tests {
             ),
             Ok(None)
         );
-        // Asked again within the window: no second wait, and still nothing remembered on disk.
-        assert_eq!(
-            std::fs::read_to_string(cli.with_extension("count")).unwrap(),
-            "run\nrun\n"
-        );
+        // Asked again within the window: no second probe, and still nothing remembered on disk.
+        assert_eq!(runs(), after_first);
         assert!(timed_out(&cli));
-        // Once the window has passed, the CLI is asked again.
+        // Once the window has passed, the CLI is asked again: the probe runs out of time anew
+        // and records a fresh timeout in place of the expired one.
+        let expired = std::time::Instant::now() - TIMEOUT_MEMORY;
         TIMED_OUT
             .get()
             .unwrap()
             .lock()
             .unwrap()
-            .insert(resolve(&cli), std::time::Instant::now() - TIMEOUT_MEMORY);
+            .insert(resolve(&cli), expired);
         assert_eq!(
             version_at_with_waits(
                 &cli,
@@ -367,10 +397,15 @@ mod tests {
             Ok(None)
         );
         assert!(!cache.exists());
-        assert_eq!(
-            std::fs::read_to_string(cli.with_extension("count")).unwrap(),
-            "run\nrun\nrun\nrun\n"
-        );
+        let recorded = *TIMED_OUT
+            .get()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .get(&resolve(&cli))
+            .unwrap();
+        assert!(recorded > expired, "the CLI was not asked again");
+        assert!(timed_out(&cli));
     }
 
     #[cfg(unix)]

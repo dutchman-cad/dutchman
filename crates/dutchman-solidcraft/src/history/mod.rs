@@ -1622,6 +1622,8 @@ fn map_into(
             return Err("planning time budget reached".to_owned());
         }
         let outcome = |status, reason: Option<String>| FeatureOutcome {
+            source_id: feature.get("id").and_then(Value::as_str).map(str::to_owned),
+            selected_face_ids: Vec::new(),
             output: Default::default(),
             name: name(feature).map(str::to_owned),
             kind: kind(feature),
@@ -2481,9 +2483,16 @@ pub(crate) fn prove_blends(
                                 Ok(Proven::Bodies { added, flipped })
                             },
                         ),
-                        Some(face) => face_profile::prove(face, before).and_then(|mirrored| {
+                        Some(face) => face_profile::prove_for_outcome(
+                            face,
+                            before,
+                            mapping.features.get_mut(pending.outcome),
+                        )
+                        .and_then(|mirrored| {
                             if let Some(feature) = history.features.get(pending.feature.saturating_add(inserted)) {
-                                if feature.get("type").and_then(Value::as_str) == Some("extrude") {
+                                if face.sketch != 0
+                                    && feature.get("type").and_then(Value::as_str) == Some("extrude")
+                                {
                                     let (_, sketch) = face.sketch(mirrored)?;
                                     extrude::check_face_object(feature, sketch.origin, sketch.normal)?;
                                 }
@@ -3343,6 +3352,8 @@ mod tests {
         assert_eq!(history.sources.get(&2), Some(&1));
         let mut rows: Vec<FeatureOutcome> = (0..3)
             .map(|_| FeatureOutcome {
+                source_id: None,
+                selected_face_ids: Vec::new(),
                 output: Default::default(),
                 name: None,
                 kind: "fillet".to_owned(),
@@ -4342,6 +4353,8 @@ mod tests {
         let feature = json!({"name": "Base Feature 1",
             "source_properties": {"body_centers": "1:0,0,10"}});
         let outcome = |final_body: bool| FeatureOutcome {
+            source_id: None,
+            selected_face_ids: Vec::new(),
             output: Default::default(),
             name: Some("Base Feature 1".to_owned()),
             kind: "base_feature".to_owned(),
