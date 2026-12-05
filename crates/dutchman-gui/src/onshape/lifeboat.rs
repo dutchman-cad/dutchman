@@ -1,6 +1,7 @@
 //! Local requester for CAD Lifeboat job protocol 1. No Onshape requests are made here: Dutchman
 //! writes a job file, reads the status file CAD Lifeboat keeps, and may start the CAD Lifeboat program.
 use crate::fusion_export::{agent, job};
+use crate::i18n::{self, Locale, Text};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -71,16 +72,30 @@ fn uuid_v4() -> Result<String, String> {
 
 /// How long until `at` (Unix time) from `now`, in plain words: "in under a minute",
 /// "in about 6 minutes", "in about 2 hours".
-fn wait_words(at: i64, now: i64) -> String {
+fn wait_words(locale: Locale, at: i64, now: i64) -> String {
     let left = at.saturating_sub(now);
     if left < 60 {
-        "in under a minute".into()
+        i18n::text(locale, Text::OnshapeLifeboatWaitUnderMinute).to_owned()
     } else if left < 90 * 60 {
         let m = (left + 59) / 60;
-        format!("in about {m} minute{}", if m == 1 { "" } else { "s" })
+        if m == 1 {
+            i18n::text(locale, Text::OnshapeLifeboatWaitOneMinute).to_owned()
+        } else {
+            let minutes = m.to_string();
+            i18n::format(
+                locale,
+                Text::OnshapeLifeboatWaitMinutes,
+                &[("minutes", &minutes)],
+            )
+        }
     } else {
         let h = (left + 1800) / 3600;
-        format!("in about {h} hour{}", if h == 1 { "" } else { "s" })
+        if h == 1 {
+            i18n::text(locale, Text::OnshapeLifeboatWaitOneHour).to_owned()
+        } else {
+            let hours = h.to_string();
+            i18n::format(locale, Text::OnshapeLifeboatWaitHours, &[("hours", &hours)])
+        }
     }
 }
 
@@ -121,16 +136,17 @@ impl Reason {
         }
     }
 
-    fn words(self) -> &'static str {
-        match self {
-            Self::InvalidJob => "CAD Lifeboat could not use this link.",
-            Self::UnsupportedProtocol => {
-                "This CAD Lifeboat is too old or too new. Update both apps."
-            }
-            Self::OutputUnwritable => "CAD Lifeboat could not save into that folder.",
-            Self::Error => "The export did not finish.",
-            Self::Canceled => "The export was stopped.",
-        }
+    fn words(self, locale: Locale) -> &'static str {
+        i18n::text(
+            locale,
+            match self {
+                Self::InvalidJob => Text::OnshapeLifeboatReasonInvalidJob,
+                Self::UnsupportedProtocol => Text::OnshapeLifeboatReasonUnsupportedProtocol,
+                Self::OutputUnwritable => Text::OnshapeLifeboatReasonOutputUnwritable,
+                Self::Error => Text::OnshapeLifeboatReasonError,
+                Self::Canceled => Text::OnshapeLifeboatReasonCanceled,
+            },
+        )
     }
 }
 
@@ -149,28 +165,21 @@ pub struct Status {
 }
 
 impl Status {
-    fn parse(v: &Value, id: &str) -> Result<Self, String> {
+    fn parse(v: &Value, id: &str, locale: Locale) -> Result<Self, String> {
         if v.get("protocol").and_then(Value::as_u64) != Some(1)
             || v.get("id").and_then(Value::as_str) != Some(id)
         {
-            return Err(
-                "CAD Lifeboat returned an unsupported status. Update CAD Lifeboat and try again."
-                    .into(),
-            );
+            return Err(i18n::text(locale, Text::OnshapeLifeboatStatusUnsupported).into());
         }
-        let state =
-            match v.get("state").and_then(Value::as_str) {
-                Some("queued") => State::Queued,
-                Some("running") => State::Running,
-                Some("paused") => State::Paused,
-                Some("done") => State::Done,
-                Some("failed") => State::Failed,
-                Some("canceled") => State::Canceled,
-                _ => return Err(
-                    "CAD Lifeboat returned an unknown state. Update CAD Lifeboat and try again."
-                        .into(),
-                ),
-            };
+        let state = match v.get("state").and_then(Value::as_str) {
+            Some("queued") => State::Queued,
+            Some("running") => State::Running,
+            Some("paused") => State::Paused,
+            Some("done") => State::Done,
+            Some("failed") => State::Failed,
+            Some("canceled") => State::Canceled,
+            _ => return Err(i18n::text(locale, Text::OnshapeLifeboatStatusUnknownState).into()),
+        };
         let reason = if state == State::Canceled && v.get("reason").is_none_or(Value::is_null) {
             Reason::Canceled
         } else {
@@ -213,29 +222,41 @@ impl Status {
 
     /// The headline for the person, in plain words.
     pub fn headline(&self) -> String {
-        let progress = match self.total {
-            Some(total) => format!("{} of {total}", self.done),
-            None => format!("{}", self.done),
-        };
+        self.headline_in(Locale::default(), unix_now())
+    }
+
+    /// The headline in `locale`, with a paused export's wait counted from `now` (Unix time).
+    /// CAD Lifeboat's own message stays as it wrote it.
+    fn headline_in(&self, locale: Locale, now: i64) -> String {
+        let done = self.done.to_string();
+        let text = |text| i18n::text(locale, text).to_owned();
         match self.state {
-            State::Queued => "Waiting for CAD Lifeboat to start your export.".into(),
-            State::Running => format!("Exporting: {progress} Part Studios done."),
-            State::Paused => match self.resumes {
-                Some(at) => format!(
-                    "Onshape asked CAD Lifeboat to slow down. It carries on by itself {}.",
-                    wait_words(at, unix_now())
+            State::Queued => text(Text::OnshapeLifeboatQueued),
+            State::Running => match self.total {
+                Some(total) => i18n::format(
+                    locale,
+                    Text::OnshapeLifeboatRunningOf,
+                    &[("done", &done), ("total", &total.to_string())],
                 ),
-                None => "Onshape asked CAD Lifeboat to slow down. It carries on by itself.".into(),
+                None => i18n::format(locale, Text::OnshapeLifeboatRunning, &[("done", &done)]),
             },
-            State::Done => "Done. Your export is saved.".into(),
+            State::Paused => match self.resumes {
+                Some(at) => i18n::format(
+                    locale,
+                    Text::OnshapeLifeboatPausedUntil,
+                    &[("wait", &wait_words(locale, at, now))],
+                ),
+                None => text(Text::OnshapeLifeboatPaused),
+            },
+            State::Done => text(Text::OnshapeLifeboatDone),
             State::Failed => {
                 if self.message.is_empty() {
-                    self.reason.words().into()
+                    self.reason.words(locale).into()
                 } else {
-                    format!("{} {}", self.reason.words(), self.message)
+                    format!("{} {}", self.reason.words(locale), self.message)
                 }
             }
-            State::Canceled => "Stopped. The files saved so far are kept.".into(),
+            State::Canceled => text(Text::OnshapeLifeboatCanceled),
         }
     }
 }
@@ -415,7 +436,7 @@ impl Request {
             None => Ok(None),
             Some(text) => serde_json::from_str::<Value>(&text)
                 .map_err(|e| e.to_string())
-                .and_then(|v| Status::parse(&v, id))
+                .and_then(|v| Status::parse(&v, id, Locale::default()))
                 .map(Some),
         });
         match read {
@@ -450,12 +471,14 @@ impl Request {
     }
 
     pub fn ui(&mut self, ui: &mut eframe::egui::Ui) {
+        let locale = Locale::default();
+        let tr = |text| i18n::text(locale, text);
         if self.id.is_some() && self.status.is_none() && !self.lifeboat_open() && !self.finished {
-            ui.label("Waiting for CAD Lifeboat to open.");
+            ui.label(tr(Text::OnshapeLifeboatWaitingToOpen));
         }
         if self.launch_failed {
-            ui.label("CAD Lifeboat could not be started. Is it installed?");
-            ui.hyperlink_to("Download CAD Lifeboat", LIFEBOAT_DOWNLOAD_URL);
+            ui.label(tr(Text::OnshapeLifeboatNotStarted));
+            ui.hyperlink_to(tr(Text::OnshapeLifeboatDownload), LIFEBOAT_DOWNLOAD_URL);
         }
         if let Some(status) = &self.status {
             ui.label(status.headline());
@@ -463,17 +486,17 @@ impl Request {
                 ui.small(&status.message);
             }
         }
-        if self.stoppable() && ui.button("Stop").clicked() {
+        if self.stoppable() && ui.button(tr(Text::OnshapeLifeboatStop)).clicked() {
             self.stop();
         }
         let others: Vec<PathBuf> = self.others().cloned().collect();
         if !others.is_empty() {
-            ui.label("More bundles were saved:");
+            ui.label(tr(Text::OnshapeLifeboatMoreSaved));
         }
         for path in others {
             ui.horizontal(|ui| {
                 ui.label(path.file_name().unwrap_or_default().to_string_lossy());
-                if ui.button("Open").clicked() {
+                if ui.button(tr(Text::OnshapeLifeboatOpen)).clicked() {
                     self.pending = Some(path.clone());
                 }
             });
@@ -692,11 +715,14 @@ mod tests {
     #[test]
     fn paused_until_shows_as_the_wait_left() {
         let at = agent::parse_time("2026-11-29T09:38:00Z").unwrap();
-        assert_eq!(wait_words(at, at - 20), "in under a minute");
-        assert_eq!(wait_words(at, at - 60), "in about 1 minute");
-        assert_eq!(wait_words(at, at - 330), "in about 6 minutes");
-        assert_eq!(wait_words(at, at - 3 * 3600), "in about 3 hours");
-        assert_eq!(wait_words(at, at + 100), "in under a minute");
+        assert_eq!(wait_words(Locale::En, at, at - 20), "in under a minute");
+        assert_eq!(wait_words(Locale::En, at, at - 60), "in about 1 minute");
+        assert_eq!(wait_words(Locale::En, at, at - 330), "in about 6 minutes");
+        assert_eq!(
+            wait_words(Locale::En, at, at - 3 * 3600),
+            "in about 3 hours"
+        );
+        assert_eq!(wait_words(Locale::En, at, at + 100), "in under a minute");
         let temp = tempfile::tempdir().unwrap();
         let mut r = request(temp.path(), LINK);
         let status = json!({"protocol":1,"id":r.id,"state":"paused","paused_until":"2026-11-29T09:38:00Z","progress":{"done":3,"total":7}});
@@ -881,5 +907,151 @@ mod tests {
                 base.join("Lifeboat").join("lifeboat.exe")
             ]
         );
+    }
+
+    /// Each fixed line and button of the export with the English it had before it moved to the
+    /// catalogs.
+    const PLAIN: &[(Text, &str)] = &[
+        (
+            Text::OnshapeLifeboatWaitingToOpen,
+            "Waiting for CAD Lifeboat to open.",
+        ),
+        (
+            Text::OnshapeLifeboatNotStarted,
+            "CAD Lifeboat could not be started. Is it installed?",
+        ),
+        (Text::OnshapeLifeboatDownload, "Download CAD Lifeboat"),
+        (
+            Text::OnshapeLifeboatStatusUnsupported,
+            "CAD Lifeboat returned an unsupported status. Update CAD Lifeboat and try again.",
+        ),
+        (
+            Text::OnshapeLifeboatStatusUnknownState,
+            "CAD Lifeboat returned an unknown state. Update CAD Lifeboat and try again.",
+        ),
+        (Text::OnshapeLifeboatStop, "Stop"),
+        (Text::OnshapeLifeboatMoreSaved, "More bundles were saved:"),
+        (Text::OnshapeLifeboatOpen, "Open"),
+    ];
+
+    fn status(state: State) -> Status {
+        Status {
+            state,
+            reason: Reason::Error,
+            message: String::new(),
+            done: 3,
+            total: Some(7),
+            resumes: None,
+            saved: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_export_reads_as_before_in_a_language_with_every_string_pending() {
+        let now = 1_000_000;
+        for locale in [Locale::En, Locale::De] {
+            for (text, english) in PLAIN {
+                assert_eq!(i18n::text(locale, *text), *english, "{text:?}");
+            }
+            let line = |s: &Status| s.headline_in(locale, now);
+            assert_eq!(
+                line(&status(State::Queued)),
+                "Waiting for CAD Lifeboat to start your export."
+            );
+            let mut running = status(State::Running);
+            assert_eq!(line(&running), "Exporting: 3 of 7 Part Studios done.");
+            running.total = None;
+            assert_eq!(line(&running), "Exporting: 3 Part Studios done.");
+            let mut paused = status(State::Paused);
+            assert_eq!(
+                line(&paused),
+                "Onshape asked CAD Lifeboat to slow down. It carries on by itself."
+            );
+            paused.resumes = Some(now + 330);
+            assert_eq!(
+                line(&paused),
+                "Onshape asked CAD Lifeboat to slow down. It carries on by itself in about 6 \
+                 minutes."
+            );
+            assert_eq!(line(&status(State::Done)), "Done. Your export is saved.");
+            assert_eq!(
+                line(&status(State::Canceled)),
+                "Stopped. The files saved so far are kept."
+            );
+            let mut failed = status(State::Failed);
+            for (reason, words) in [
+                (Reason::InvalidJob, "CAD Lifeboat could not use this link."),
+                (
+                    Reason::UnsupportedProtocol,
+                    "This CAD Lifeboat is too old or too new. Update both apps.",
+                ),
+                (
+                    Reason::OutputUnwritable,
+                    "CAD Lifeboat could not save into that folder.",
+                ),
+                (Reason::Error, "The export did not finish."),
+                (Reason::Canceled, "The export was stopped."),
+            ] {
+                failed.reason = reason;
+                failed.message = String::new();
+                assert_eq!(line(&failed), words);
+                failed.message = "Because.".into();
+                assert_eq!(line(&failed), format!("{words} Because."));
+            }
+            for (left, words) in [
+                (20, "in under a minute"),
+                (60, "in about 1 minute"),
+                (330, "in about 6 minutes"),
+                (3 * 3600, "in about 3 hours"),
+            ] {
+                assert_eq!(wait_words(locale, now + left, now), words);
+            }
+            // An hour rounds to two or more, but its singular stays in the catalog.
+            assert_eq!(
+                i18n::text(locale, Text::OnshapeLifeboatWaitOneHour),
+                "in about 1 hour"
+            );
+            assert_eq!(
+                Status::parse(&json!({"protocol": 2, "id": "a"}), "a", locale),
+                Err(PLAIN[3].1.to_owned())
+            );
+            assert_eq!(
+                Status::parse(
+                    &json!({"protocol": 1, "id": "a", "state": "x"}),
+                    "a",
+                    locale
+                ),
+                Err(PLAIN[4].1.to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn the_export_draws_its_lines_and_buttons_from_the_catalog() {
+        use egui_kittest::kittest::Queryable;
+        let temp = tempfile::tempdir().unwrap();
+        let request = Request {
+            cad: Some(temp.path().to_path_buf()),
+            id: Some("job".into()),
+            status: Some(status(State::Running)),
+            saved: vec!["one.onshape-bundle".into(), "two.onshape-bundle".into()],
+            chosen: Some(0),
+            launch_failed: true,
+            ..Request::default()
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(eframe::egui::vec2(600.0, 400.0))
+            .build_ui_state(|ui, request: &mut Request| request.ui(ui), request);
+        h.run_steps(2);
+        let tr = |text| i18n::text(Locale::En, text);
+        h.get_by_label(tr(Text::OnshapeLifeboatNotStarted));
+        h.get_by_label(tr(Text::OnshapeLifeboatDownload));
+        h.get_by_label("Exporting: 3 of 7 Part Studios done.");
+        h.get_by_label(tr(Text::OnshapeLifeboatStop));
+        h.get_by_label(tr(Text::OnshapeLifeboatMoreSaved));
+        h.get_by_label("two.onshape-bundle");
+        h.get_by_label(tr(Text::OnshapeLifeboatOpen)).click();
+        h.run_steps(2);
+        assert_eq!(h.state().pending, Some(PathBuf::from("two.onshape-bundle")));
     }
 }
