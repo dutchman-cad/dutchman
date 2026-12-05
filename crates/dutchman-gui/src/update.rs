@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::mpsc::channel;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::i18n::{self, Text};
 use eframe::egui;
 use serde_json::Value;
 
@@ -956,11 +957,16 @@ impl Updater {
                 self.privacy.settings_ui(ui, updates_on);
             });
         self.settings = settings;
+        let locale = self.combined.locale;
+        let t = |text: Text| i18n::text(locale, text);
+        // The window keeps its English id in every language, so its place is kept.
+        let window_id = egui::Id::new("Dutchman update");
         let mut open = self.open;
         if self.click != Click::None && self.open {
             let click = self.click.clone();
             let mut retry = false;
-            egui::Window::new("Dutchman update")
+            egui::Window::new(t(Text::UpdateWindowTitle))
+                .id(window_id)
                 .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-24.0, top + 8.0))
                 .open(&mut open)
                 .collapsible(false)
@@ -970,19 +976,20 @@ impl Updater {
                     Click::Checking => {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label("Checking for updates…");
+                            ui.label(t(Text::UpdateWindowChecking));
                         });
                     }
                     Click::Failed(text) => {
-                        ui.heading("Could not check for updates");
+                        ui.heading(t(Text::UpdateWindowCheckFailed));
                         ui.label(text);
                         ui.horizontal(|ui| {
                             retry = ui
                                 .add(
-                                    egui::Button::new("Retry").fill(ui.visuals().selection.bg_fill),
+                                    egui::Button::new(t(Text::UpdateWindowRetry))
+                                        .fill(ui.visuals().selection.bg_fill),
                                 )
                                 .clicked();
-                            ui.hyperlink_to("Download page", DOWNLOAD_PAGE);
+                            ui.hyperlink_to(t(Text::UpdateWindowDownloadPage), DOWNLOAD_PAGE);
                         });
                     }
                     Click::None => {}
@@ -991,7 +998,8 @@ impl Updater {
                 self.press(ctx);
             }
         } else if let Some(release) = self.release.clone() {
-            egui::Window::new("Dutchman update")
+            egui::Window::new(t(Text::UpdateWindowTitle))
+                .id(window_id)
                 // Under the header, at its right.
                 .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-24.0, top + 8.0))
                 .open(&mut open)
@@ -1001,21 +1009,38 @@ impl Updater {
                 .show(ctx, |ui| {
                     // After a successful package update only the result and Restart apply.
                     let installed = self.job.snapshot().phase == Phase::Installed
-                        || (self.job.snapshot().phase == Phase::Restarted && self.install.action() != Action::Msi);
+                        || (self.job.snapshot().phase == Phase::Restarted
+                            && self.install.action() != Action::Msi);
                     if installed {
-                        ui.heading(format!("Dutchman {} is installed", self.job.tag.trim_start_matches('v')));
+                        ui.heading(i18n::format(
+                            locale,
+                            Text::UpdateWindowInstalled,
+                            &[("version", self.job.tag.trim_start_matches('v'))],
+                        ));
                         self.package_ui(ui, &release, can_restart);
                         return;
                     }
-                    ui.heading(format!("Dutchman {} is available", release.tag.trim_start_matches('v')));
-                    if let Some(notice) = dutchman::report_send::fixed_notice(&self.report_ids, &release.fixes_reports) { ui.label(notice); }
+                    ui.heading(i18n::format(
+                        locale,
+                        Text::UpdateWindowAvailable,
+                        &[("version", release.tag.trim_start_matches('v'))],
+                    ));
+                    if let Some(notice) = dutchman::report_send::fixed_notice(
+                        &self.report_ids,
+                        &release.fixes_reports,
+                    ) {
+                        ui.label(notice);
+                    }
                     egui::ScrollArea::vertical()
                         .id_salt(("update-notes", release.tag.clone(), self.notes_epoch))
                         .max_height(320.0)
                         .show(ui, |ui| {
                             if release.notes.is_empty() {
-                                ui.label("Release notes could not be read. Open the release page to read them.");
-                                ui.hyperlink_to("Release page", format!("{RELEASES}/tag/{}", release.tag));
+                                ui.label(t(Text::UpdateWindowNotesUnread));
+                                ui.hyperlink_to(
+                                    t(Text::UpdateWindowReleasePage),
+                                    format!("{RELEASES}/tag/{}", release.tag),
+                                );
                             } else {
                                 notes::show(ui, notes_body(&release.notes, &release.tag));
                             }
@@ -1024,21 +1049,47 @@ impl Updater {
                     ui.horizontal(|ui| {
                         if self.install.action() == Action::Download
                             && ui
-                                .add(egui::Button::new("Download").fill(ui.visuals().selection.bg_fill))
+                                .add(
+                                    egui::Button::new(t(Text::UpdateWindowDownload))
+                                        .fill(ui.visuals().selection.bg_fill),
+                                )
                                 .clicked()
                         {
-                            let url = if cfg!(windows) { format!("{RELEASES}/tag/{}", release.tag) } else { release.download.clone() };
+                            let url = if cfg!(windows) {
+                                format!("{RELEASES}/tag/{}", release.tag)
+                            } else {
+                                release.download.clone()
+                            };
                             ctx.open_url(egui::OpenUrl::new_tab(url));
                         }
-                        if ui.add_enabled(!self.job.busy(), egui::Button::new("Skip this version")).clicked() {
+                        if ui
+                            .add_enabled(
+                                !self.job.busy(),
+                                egui::Button::new(t(Text::UpdateWindowSkipVersion)),
+                            )
+                            .clicked()
+                        {
                             self.skipped = release.tag.clone();
-                            self.combined.scheduler.preferences.skip("app", &release.tag);
+                            self.combined
+                                .scheduler
+                                .preferences
+                                .skip("app", &release.tag);
                             self.combined.persist();
                             self.open = false;
                         }
-                        if ui.add_enabled(!self.job.busy(), egui::Button::new("Remind me later")).on_hover_text("Hide updates for three days").clicked() {
+                        if ui
+                            .add_enabled(
+                                !self.job.busy(),
+                                egui::Button::new(t(Text::UpdateWindowRemindLater)),
+                            )
+                            .on_hover_text(t(Text::UpdateWindowRemindLaterHint))
+                            .clicked()
+                        {
                             self.remind_at = now().saturating_add(THREE_DAYS);
-                            self.combined.scheduler.preferences.remind("app", &release.tag, now());
+                            self.combined
+                                .scheduler
+                                .preferences
+                                .remind("app", &release.tag, now());
                             self.combined.prompt.allow_reminder("app", &release.tag);
                             self.combined.persist();
                             self.open = false;
@@ -1053,6 +1104,8 @@ impl Updater {
     }
     fn package_ui(&mut self, ui: &mut egui::Ui, release: &Release, can_restart: bool) {
         let can_restart = can_restart && !crate::updates::desktop::fusion_busy();
+        let locale = self.combined.locale;
+        let t = |text: Text| i18n::text(locale, text);
         if matches!(
             self.install.action(),
             Action::Msi | Action::Zip | Action::AppImage
@@ -1068,10 +1121,13 @@ impl Updater {
             Phase::Idle => {
                 if self.install.action() == Action::Scoop {
                     if self.scoop_confirm {
-                        ui.label("Dutchman closes, Scoop updates it, and Dutchman opens again.");
+                        ui.label(t(Text::UpdateWindowScoopConfirm));
                         ui.horizontal(|ui| {
                             if ui
-                                .add_enabled(can_restart, egui::Button::new("Update and restart"))
+                                .add_enabled(
+                                    can_restart,
+                                    egui::Button::new(t(Text::UpdateWindowUpdateAndRestart)),
+                                )
                                 .clicked()
                             {
                                 self.skipped.clear();
@@ -1083,12 +1139,12 @@ impl Updater {
                                     ui.ctx(),
                                 );
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(t(Text::UpdateWindowCancel)).clicked() {
                                 self.scoop_confirm = false;
                             }
                         });
                         if !can_restart {
-                            ui.label("Finish the current conversion before updating.");
+                            ui.label(t(Text::UpdateWindowFinishBeforeUpdating));
                         }
                     } else if ui
                         .add_enabled(can_restart, egui::Button::new(self.install.label()))
@@ -1109,21 +1165,21 @@ impl Updater {
             Phase::Running | Phase::Ready | Phase::Restarting => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(if progress.phase == Phase::Restarting {
-                        "Restarting Dutchman…"
+                    ui.label(t(if progress.phase == Phase::Restarting {
+                        Text::UpdateWindowRestarting
                     } else {
-                        "Updating Dutchman…"
-                    });
+                        Text::UpdateWindowUpdating
+                    }));
                 });
-                ui.label("You can close this update window; the update will keep running.");
+                ui.label(t(Text::UpdateWindowCloseWindowHint));
                 if self.closing {
-                    ui.label("Finish updating before closing Dutchman.");
+                    ui.label(t(Text::UpdateWindowFinishBeforeClosing));
                 }
             }
             Phase::Installed | Phase::Restarted => {
-                ui.label("The update finished.");
+                ui.label(t(Text::UpdateWindowFinished));
                 if !progress.tail.is_empty() {
-                    egui::CollapsingHeader::new("Update output")
+                    egui::CollapsingHeader::new(t(Text::UpdateWindowOutput))
                         .id_salt("package-output-done")
                         .default_open(false)
                         .show(ui, |ui| {
@@ -1135,14 +1191,15 @@ impl Updater {
                 if ui
                     .add_enabled(
                         can_restart,
-                        egui::Button::new("Restart Dutchman").fill(ui.visuals().selection.bg_fill),
+                        egui::Button::new(t(Text::UpdateWindowRestartDutchman))
+                            .fill(ui.visuals().selection.bg_fill),
                     )
                     .clicked()
                 {
                     self.job.restart(self.install.clone(), ui.ctx());
                 }
                 if !can_restart {
-                    ui.label("Finish the current conversion before restarting.");
+                    ui.label(t(Text::UpdateWindowFinishBeforeRestarting));
                 }
                 return;
             }
@@ -1164,25 +1221,27 @@ impl Updater {
             return;
         }
         ui.separator();
-        ui.label("Or run this command yourself:");
+        ui.label(t(Text::UpdateWindowRunYourself));
         if matches!(self.install, Install::Scoop(_)) {
-            ui.label("Close Dutchman before running this command in PowerShell.");
+            ui.label(t(Text::UpdateWindowPowerShell));
         }
         ui.code(command);
-        if ui.button("Copy command").clicked() {
+        if ui.button(t(Text::UpdateWindowCopyCommand)).clicked() {
             ui.ctx().copy_text(command.into());
         }
     }
 
     fn windows_ui(&mut self, ui: &mut egui::Ui, release: &Release, can_restart: bool) {
+        let locale = self.combined.locale;
+        let t = |text: Text| i18n::text(locale, text);
         match self.job.snapshot().phase {
             Phase::Idle => {
                 if self.install.action() == Action::Msi {
-                    ui.label("Download and verify the installer, then close Dutchman, install, and open it again.");
+                    ui.label(t(Text::UpdateWindowInstallerSteps));
                 } else if self.install.action() == Action::AppImage {
-                    ui.label("Download and verify the new AppImage, replace this file, then restart when you are ready.");
+                    ui.label(t(Text::UpdateWindowAppImageSteps));
                 } else {
-                    ui.label("Download and verify the ZIP, replace the programs, then restart when you are ready.");
+                    ui.label(t(Text::UpdateWindowZipSteps));
                 }
                 if ui
                     .add_enabled(can_restart, egui::Button::new(self.install.label()))
@@ -1199,7 +1258,7 @@ impl Updater {
             Phase::Running | Phase::Restarting => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Preparing the update…");
+                    ui.label(t(Text::UpdateWindowPreparing));
                 });
             }
             Phase::Ready => {
@@ -1208,21 +1267,21 @@ impl Updater {
                         .handoff_windows(self.install.clone(), release.tag.clone(), ui.ctx());
                 } else {
                     if self.msi_finish_confirmed {
-                        ui.label("Finishing the current files before closing and installing. New files will not start. Close any diagnosis window when it finishes.");
+                        ui.label(t(Text::UpdateWindowFinishingFiles));
                     } else {
-                        ui.label("The installer is verified. Finish the current files, then close Dutchman and install?");
+                        ui.label(t(Text::UpdateWindowInstallerVerified));
                         if ui
-                            .button(if can_restart {
-                                "Close and install"
+                            .button(t(if can_restart {
+                                Text::UpdateWindowCloseAndInstall
                             } else {
-                                "Finish files and install"
-                            })
+                                Text::UpdateWindowFinishFilesAndInstall
+                            }))
                             .clicked()
                         {
                             self.msi_finish_confirmed = true;
                         }
                     }
-                    if ui.button("Cancel install").clicked() {
+                    if ui.button(t(Text::UpdateWindowCancelInstall)).clicked() {
                         self.msi_needs_confirm = false;
                         self.msi_finish_confirmed = false;
                         self.job = Job::new();
@@ -1230,35 +1289,41 @@ impl Updater {
                 }
             }
             Phase::Installed => {
-                ui.label("The new programs are ready. Restart Dutchman to use them.");
+                ui.label(t(Text::UpdateWindowProgramsReady));
                 if ui
-                    .add_enabled(can_restart, egui::Button::new("Restart now"))
+                    .add_enabled(
+                        can_restart,
+                        egui::Button::new(t(Text::UpdateWindowRestartNow)),
+                    )
                     .clicked()
                 {
                     self.job.restart(self.install.clone(), ui.ctx());
                 }
                 if !can_restart {
-                    ui.label("Finish the current conversion before restarting.");
+                    ui.label(t(Text::UpdateWindowProgramsRestartWait));
                 }
             }
             Phase::Restarted => {
-                ui.label("Restarting Dutchman…");
+                ui.label(t(Text::UpdateWindowProgramsRestarting));
             }
             Phase::Failed(error) => {
                 ui.label(error);
                 ui.horizontal(|ui| {
-                    if ui.button("Try again").clicked() {
+                    if ui.button(t(Text::UpdateWindowTryAgain)).clicked() {
                         self.job = Job::new();
                     }
                     ui.hyperlink_to(
-                        "Download manually",
+                        t(Text::UpdateWindowDownloadManually),
                         format!("{RELEASES}/tag/{}", release.tag),
                     );
                 });
                 return;
             }
         }
-        ui.hyperlink_to("Download", format!("{RELEASES}/tag/{}", release.tag));
+        ui.hyperlink_to(
+            t(Text::UpdateWindowDownloadLink),
+            format!("{RELEASES}/tag/{}", release.tag),
+        );
     }
 
     /// Supplies a Homebrew job without starting any processes, for GPU screenshots.

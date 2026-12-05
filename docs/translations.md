@@ -14,6 +14,12 @@ message the panel copies for the Discord DM stays English, because the team's bo
 Text that comes from the converter, the report service or the module updater, such as an error
 message, a folder plan or the answer to a send, stays English for now.
 
+The **Dutchman update** window's headings, notes and buttons use the catalogs too: checking for
+updates, the offered release, and the download, install and restart steps. The install button's
+label, the reason an update failed, the release notes, the fixed-reports notice and the output of
+the update command or package manager stay English for now, as does the header's update
+button.
+
 The errors shown when a pasted or dropped download link can't be fetched, such as a host that
 can't be reached or a file over the 2 GB limit, use the catalogs too. Errors from Onshape links
 stay English for now.

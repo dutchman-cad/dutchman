@@ -97,6 +97,71 @@ texts! {
     UpdatesCurrentRecommended => "updates.current_recommended" [version],
     UpdatesUnchecked => "updates.unchecked",
     UpdatesSkipped => "updates.skipped" [version],
+    // The Dutchman update window: checking, the offered release and installing it.
+    /// The update window's title bar, while it checks and once a release is offered.
+    UpdateWindowTitle => "update_window.title",
+    UpdateWindowChecking => "update_window.checking",
+    /// The heading when the check for a new release failed; the reason follows, in English.
+    UpdateWindowCheckFailed => "update_window.check_failed",
+    /// Checks for a new release again after a failed check.
+    UpdateWindowRetry => "update_window.retry",
+    /// A link to the download page after a failed check.
+    UpdateWindowDownloadPage => "update_window.download_page",
+    UpdateWindowInstalled => "update_window.installed" [version],
+    UpdateWindowAvailable => "update_window.available" [version],
+    UpdateWindowNotesUnread => "update_window.notes_unread",
+    /// A link to the release's page when its notes could not be read.
+    UpdateWindowReleasePage => "update_window.release_page",
+    /// The button that opens the release's download, beside Skip and Remind.
+    UpdateWindowDownload => "update_window.download",
+    UpdateWindowSkipVersion => "update_window.skip_version",
+    UpdateWindowRemindLater => "update_window.remind_later",
+    /// The tooltip of Remind me later.
+    UpdateWindowRemindLaterHint => "update_window.remind_later_hint",
+    UpdateWindowScoopConfirm => "update_window.scoop_confirm",
+    UpdateWindowUpdateAndRestart => "update_window.update_and_restart",
+    /// Leaves the Scoop confirmation without updating.
+    UpdateWindowCancel => "update_window.cancel",
+    UpdateWindowFinishBeforeUpdating => "update_window.finish_before_updating",
+    /// While a package manager updates Dutchman.
+    UpdateWindowUpdating => "update_window.updating",
+    /// While Dutchman restarts after a package manager updated it.
+    UpdateWindowRestarting => "update_window.restarting",
+    UpdateWindowCloseWindowHint => "update_window.close_window_hint",
+    /// Shown when Dutchman is asked to close while a package manager updates it.
+    UpdateWindowFinishBeforeClosing => "update_window.finish_before_closing",
+    UpdateWindowFinished => "update_window.finished",
+    /// The folded section with the package manager's output, in English.
+    UpdateWindowOutput => "update_window.output",
+    UpdateWindowRestartDutchman => "update_window.restart_dutchman",
+    /// Under Restart Dutchman, after a package manager's update.
+    UpdateWindowFinishBeforeRestarting => "update_window.finish_before_restarting",
+    /// Before the package manager's command, shown in code.
+    UpdateWindowRunYourself => "update_window.run_yourself",
+    UpdateWindowPowerShell => "update_window.powershell",
+    UpdateWindowCopyCommand => "update_window.copy_command",
+    /// What happens before the Windows installer runs.
+    UpdateWindowInstallerSteps => "update_window.installer_steps",
+    UpdateWindowAppImageSteps => "update_window.appimage_steps",
+    UpdateWindowZipSteps => "update_window.zip_steps",
+    UpdateWindowPreparing => "update_window.preparing",
+    UpdateWindowFinishingFiles => "update_window.finishing_files",
+    UpdateWindowInstallerVerified => "update_window.installer_verified",
+    UpdateWindowCloseAndInstall => "update_window.close_and_install",
+    /// Instead of Close and install while files are still converting.
+    UpdateWindowFinishFilesAndInstall => "update_window.finish_files_and_install",
+    UpdateWindowCancelInstall => "update_window.cancel_install",
+    UpdateWindowProgramsReady => "update_window.programs_ready",
+    UpdateWindowRestartNow => "update_window.restart_now",
+    /// Under Restart now, once new programs are ready.
+    UpdateWindowProgramsRestartWait => "update_window.programs_restart_wait",
+    /// After Restart now, once new programs are ready.
+    UpdateWindowProgramsRestarting => "update_window.programs_restarting",
+    /// Starts a failed download and install over; the reason it failed is in English.
+    UpdateWindowTryAgain => "update_window.try_again",
+    UpdateWindowDownloadManually => "update_window.download_manually",
+    /// The link to the release under the Windows, ZIP and AppImage steps.
+    UpdateWindowDownloadLink => "update_window.download_link",
     BoardLeftOutMany => "board_models.left_out_many",
     BoardLeftOutOne => "board_models.left_out_one",
     BoardFromFile => "board_models.from_file",
