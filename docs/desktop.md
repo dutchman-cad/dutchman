@@ -520,7 +520,7 @@ Lifeboat app sets up. While no exporter is running, the window says so and offer
 - **Open CAD Lifeboat** when it is installed. Its Fusion section sets up the add-in.
 
 If Fusion has not taken the job after a few seconds, the window points to Utilities > Add-Ins
-to check that the exporter is running and reminds you to close any open Fusion dialog.
+to check that FusionBulkExport is running and reminds you to close any open Fusion dialog.
 
 Dutchman no longer downloads or installs the exporter, and Settings > Updates has no exporter
 row. An exporter you put in Fusion's Add-Ins folder by hand still works for exports. See

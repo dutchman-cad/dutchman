@@ -3,6 +3,22 @@ use std::collections::BTreeSet;
 
 use dutchman_core::{module, Format};
 
+/// The Formats menu shows every registry entry, including recognized-only formats.
+/// Preserve that order while showing each program/format family only once.
+pub(crate) fn drop_zone_formats() -> String {
+    let mut families = Vec::new();
+    for format in Format::ALL {
+        let family = format.family();
+        if !families.contains(&family) {
+            families.push(family);
+        }
+    }
+    match families.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => families.concat(),
+    }
+}
+
 fn add(extensions: &mut BTreeSet<String>, extension: &str) {
     extensions.insert(extension.to_owned());
     extensions.insert(extension.to_ascii_lowercase());
@@ -54,6 +70,27 @@ pub(crate) fn drawings() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drop_zone_names_every_registry_family_once_in_order() {
+        let text = drop_zone_formats();
+        let families: Vec<_> = text
+            .replace(" and ", ", ")
+            .split(", ")
+            .map(str::to_owned)
+            .collect();
+        let mut expected = Vec::new();
+        for format in Format::ALL {
+            let family = format.family().to_owned();
+            if !expected.contains(&family) {
+                expected.push(family);
+            }
+        }
+        assert_eq!(families, expected);
+        for family in ["Solid Edge", "OpenSCAD", "Circuit board"] {
+            assert!(families.iter().any(|name| name == family), "{family}");
+        }
+    }
 
     #[test]
     fn solid_edge_designs_are_selectable() {

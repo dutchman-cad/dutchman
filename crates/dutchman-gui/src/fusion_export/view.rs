@@ -529,7 +529,7 @@ mod tests {
         ),
         (
             Text::FusionWindowWaitingHint,
-            "Nothing yet? In Fusion, open Utilities > Add-Ins and check that the Dutchman exporter is running, and close any open Fusion dialog: the exporter cannot take a job while one is open.",
+            "Nothing yet? In Fusion, open Utilities > Add-Ins, check that FusionBulkExport is running, and close any open Fusion dialog: it cannot take a job while one is open.",
         ),
         (
             Text::FusionWindowStoppingAfter,

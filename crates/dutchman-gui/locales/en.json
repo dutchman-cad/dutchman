@@ -181,7 +181,7 @@
   "fusion_window.done": "{count} done",
   "fusion_window.failed_so_far": "{count} failed so far",
   "fusion_window.waiting": "Waiting for Fusion to take your export…",
-  "fusion_window.waiting_hint": "Nothing yet? In Fusion, open Utilities > Add-Ins and check that the Dutchman exporter is running, and close any open Fusion dialog: the exporter cannot take a job while one is open.",
+  "fusion_window.waiting_hint": "Nothing yet? In Fusion, open Utilities > Add-Ins, check that FusionBulkExport is running, and close any open Fusion dialog: it cannot take a job while one is open.",
   "fusion_window.stopping_after": "Stopping after the design in progress. What is finished is kept.",
   "fusion_window.some_failed": "{failed} of your designs failed to export; {exported} exported.",
   "fusion_window.try_failed_again": "Try again to export the failed ones; the rest are kept.",
