@@ -1,43 +1,90 @@
-# RailCore base-body face investigation
+# RailCore II 300ZL: why rows 830-837 are refused
 
-Status: blocked on buildq worker availability. No geometry conclusion is established.
+Component `aea10a2b-f9ef-4afa-8aff-f4f3f27c8473` (report rows 826-838). Measurements are in mm, read
+from the saved Fusion BREPs in the public RailCore II 300ZL f3z (CC BY-SA 4.0) and from a
+`dutchman convert --json` report.
 
-The required build/conversion job, `1796426196.746273-f7c1cc39`, was submitted but was not placed on a host. The client reported:
+## The saved STEP is from another component
 
-```
-cl-buildq: job 1796426196.746273-f7c1cc39 not placed on any host after 602s; released slot 4 (the job stays queued in buildq)
-```
+`b0.step`, taken as this component's Base Feature1, is not: its body spans 15 x 37.2 x 15 mm
+(14 faces, total area 1691 mm2). The faces here lie at x 140..185, y -196.5, z -207.7..-162.7.
+The report has many features named Base Feature1, and the extraction took the first. So the
+imported STEP, and the rebuilt bodies after Chamfer1 and Extrude1, have not been measured.
 
-The queue's worker explanation is preserved in `.lane/job1.log`. A separate light CLI-help job, `1796426663.588423-a0c689c3`, is also queued; its client log is `.lane/help-job.log`.
+## Row 830: the source face
 
-## Commands submitted
+Blob `BREP.3a4fa685-eff9-413c-8652-71b0c1275bdc.smb`, a one-face body, plane y=-196.5, area
+1124.058082 (the report's figure), 10 edges:
 
-From this worktree:
+| # | edge | from (x, z) | to (x, z) | length |
+|---|---|---|---|---|
+| a | arc r7.5, center (177.5, -200.179) | 185, -200.179 | 177.5, -207.679 | 11.781 |
+| b | line | 185, -200.179 | 185, -162.679 | 37.5 |
+| c | line | 177.5, -162.679 | 185, -162.679 | 7.5 |
+| d | line | 169.808, -162.679 | 177.5, -162.679 | 7.692 |
+| e | line | 169.808, -162.679 | 169.808, -187.679 | 25 |
+| f | arc r5, center (164.808, -187.679) | 164.808, -192.679 | 169.808, -187.679 | 7.854 |
+| g | line | 164.808, -192.679 | 140, -192.679 | 24.808 |
+| h | line | 140, -200.179 | 140, -192.679 | 7.5 |
+| i | line (report's "edge 0") | 140, -207.679 | 140, -200.179 | 7.5 |
+| j | line | 140, -207.679 | 177.5, -207.679 | 37.5 |
 
-```sh
-/var/home/ray/builds/convert-lead/cl-buildq run dutchman /var/home/ray/builds/worktrees/rc830-basebody --work --output out --max-runtime 90min --needs /var/home/ray/builds/solidcraft-releases/0.54.1 --needs /var/home/ray/Documents/GitHub/railcore-f3z -- bash .lane/job1.sh
-```
+The same blob holds the same outline with 8 edges (c+d one 15.192 line, h+i one 15 line), also at
+1124.058082, both as a one-face body and on larger bodies. The two extra vertices are where r5
+circles on that plane, centers (135, -200.179) and (177.5, -157.679), touch the outline.
 
-`.lane/job1.sh` contains the requested build and conversion:
+## Row 830: the rebuilt face
 
-```sh
-cargo build --locked -j 3 --release -p dutchman
-F="$HOME/Documents/GitHub/railcore-f3z/RailCore II 300ZL - Nov 2019.f3z"
-"${CARGO_TARGET_DIR:-target}/release/dutchman" convert "$F" -o out/rc.sc --json --quiet --yes > out/rc.json
-```
+Area 1124.0581, 6 edges named after it. The report printed only four:
 
-It then locates the release's `solidcraft-cli`, captures help, unpacks `out/rc.sc` to `out/unpacked`, and extracts the report history to `out/history.json`.
+| edge | from (x, z) | to (x, z) | reported length | source |
+|---|---|---|---|---|
+| line | 185, -200.179 | 185, -162.679 | 37.5 | b |
+| curve | 185, -200.179 | 177.5, -207.679 | 11.7051 | a (measured below the exact 11.781) |
+| line | 140, -207.679 | 177.5, -207.679 | 37.5 | j |
+| line | 169.808, -162.679 | 169.808, -187.679 | 25 | e |
 
-The independent help job was submitted with:
+The other two are in no output. `not_found` in
+`crates/dutchman-solidcraft/src/history/face_profile.rs` held the full list (`named`) and cut it
+to four.
 
-```sh
-/var/home/ray/builds/convert-lead/cl-buildq run dutchman /var/home/ray/builds/worktrees/rc830-basebody --work --light --output .lane/help --max-runtime 10min --needs /var/home/ray/builds/solidcraft-releases/0.54.1 -- bash .lane/help.sh
-```
+## What that shows
 
-## Evidence still required
+- The outline needs 8 separate carriers (6 straight runs, 2 arcs). Four are listed; the 2
+  remaining named edges cannot cover the other 4 (c+d, f, g, h+i). The refusal is therefore not
+  caused by the split at edge i alone.
+- "Edge 0 has no match" can be an artifact: the search compared each source piece with each
+  rebuilt edge, so a 7.5 piece never matched an unsplit 15 line. The proof itself (`bounds`) joins
+  straight runs first.
+- No mirrored corner: the arc at x 177.5..185 is source edge a and matches. The 7.5 at x=140 is
+  only a split vertex on a straight side, not a 7.5 x 7.5 corner.
+- The equal area (equal to the exact source area) points to the same outline, with two of its
+  edges not carrying the face's name in `model.edges`, so the name filter in `prove_selected`
+  drops them. This is an inference: it has not been observed.
 
-No `out/` conversion or measurement evidence was returned before this report. The component and report ordinals have not been identified from generated output. The imported STEP, post-Chamfer1, and post-Extrude1 faces have not been measured. No face areas, edge lists, or tangent-cut behavior are asserted here.
+| hypothesis | verdict |
+|---|---|
+| (a) imported STEP face already differs | not tested: the saved STEP is the wrong one |
+| (b) Chamfer1 or Extrude1 rebuilds another boundary | not tested; the equal area argues against it |
+| (c) matcher treats equal edges as different | true for the reported edge i if h+i is among the unlisted edges; does not by itself explain 6 edges |
 
-To resolve the question, obtain the queued conversion output, identify the component and its Base Feature1 blob, then evaluate the base, Chamfer1, Extrude1, and pre-830 states with the release CLI. Record the planar face area and each boundary edge's kind and endpoints at every stage. Repository replay code uses `timeline.roll_to`, `document.inspect`, `model.faces`, and `model.edges`; CLI help must confirm their supported invocation. Only those observations can distinguish STEP import/healing from chamfer or tangent-cut behavior.
+## Rows 834 and 837: consequences of row 830
 
-No production code was changed. No cargo or conversions ran directly on this host. No tests ran, and no commits, pushes, or GitHub operations were performed.
+- Row 837: 1084.788174, 10 edges: plane y=-221.5; the 8-edge outline plus circles r2.5 at
+  (150, -200.179) and (177.5, -172.679).
+- Row 834: 19.635, 1 edge: a circle r2.5 on plane y=-216.5, at one of those two centers, 5 mm in
+  from y=-221.5.
+- The saved bodies show a 25 mm block from y=-196.5 to y=-221.5 on this outline, which is where
+  plane y=-221.5 comes from. Extrude2 is blocked, so nothing rebuilt before rows 834 and 837 is
+  expected to lie on either plane.
+
+## Cause and owner
+
+The cause is not yet established. What is established: rows 834 and 837 follow from row 830; the
+source outline is read consistently with the saved BREP; and the rebuilt face reports too few
+edges to bound its outline although its area is exact. The next owner is the Dutchman matcher:
+`not_found` now lists up to 16 rebuilt edges and skips source pieces of a whole line, so the next
+conversion shows which two edges SolidCraft attributes to the face. If they leave outline edges
+out, compare all `model.edges` rows of that body on y=-196.5 with their names: edges present under
+other names point to the name filter in `prove_selected` or to SolidCraft's edge naming; edges
+absent or different point to SolidCraft's rebuild. Nothing here points to the cadmpeg reader.
