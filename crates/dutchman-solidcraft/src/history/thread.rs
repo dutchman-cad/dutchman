@@ -467,7 +467,7 @@ fn cylinder_point(
             let along = dot(delta, axis);
             if dot(direction, axis).abs() < 1.0 - 1e-9
                 || dot(delta, delta) - along * along > 1e-8
-                || (number(geometry.get("radius"))? - radius).abs() > 1e-6 * radius
+                || (number(geometry.get("radius"))? - radius).abs() > 0.03 * radius
             {
                 return None;
             }
@@ -477,9 +477,14 @@ fn cylinder_point(
         if matches.next().is_some() {
             return Err(missing.to_owned());
         }
-        let (point, _, axis, radial) = band_point(ctx, face, geometry).ok_or(
+        // The final face is the cylinder after the thread, which a thread class may have
+        // resized by up to 3 %. The pick lies on the witness cylinder, the face before it.
+        let (mut point, after, axis, radial) = band_point(ctx, face, geometry).ok_or(
             "its thread face needs two resolved complete circular rims on the same cylinder",
         )?;
+        for (coordinate, direction) in point.iter_mut().zip(radial) {
+            *coordinate += direction * (radius - after);
+        }
         return Ok((point, radius, axis, radial));
     }
     let ids = match selection.get("kind").and_then(Value::as_str) {
@@ -1336,10 +1341,10 @@ mod tests {
         }
         let mut d = definition();
         d["face"] = json!({"at": {"kind": "input", "anchor": "evaluation#before-thread"},
-            "picks": {"kind": "named", "value": [{
-                "target": {"kind": "face", "value": "unresolved-face"},
-                "witness": {"surface": model["surfaces"][0]["geometry"]["value"]}
-            }]}});
+        "picks": {"kind": "named", "value": [{
+            "target": {"kind": "face", "value": "unresolved-face"},
+            "witness": {"surface": model["surfaces"][0]["geometry"]["value"]}
+        }]}});
         d["designation"] = json!("M8x1.25");
         d["diameter"] = json!(8.0);
         d["pitch"] = json!(1.25);
@@ -1367,6 +1372,23 @@ mod tests {
                 assert!(format!("{report:?}").contains("thread-face-resize-unproven"));
             }
         }
+    }
+
+    #[test]
+    fn input_pick_witness_finds_the_cylinder_the_thread_resized() {
+        let (mut model, d) = input_witness_thread();
+        model["surfaces"][0]["geometry"]["value"]["radius"] = json!(3.933);
+        for curve in model["curves"].as_array_mut().unwrap() {
+            curve["geometry"]["value"]["radius"] = json!(3.933);
+        }
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = "0.54.1".parse().unwrap();
+        let mut report = Report::default();
+        map(&json!({"id": "thread"}), &d, &mut ctx, &mut report).unwrap();
+        assert_eq!(ctx.extra.len(), 1);
+        assert_eq!(ctx.extra[0]["distance"], "-0.0295 mm");
+        let pick = ctx.extra[0]["faces"][0].as_array().unwrap();
+        assert!((pick[0].as_f64().unwrap() - 3.9625).abs() < 1e-9);
     }
 
     #[test]
