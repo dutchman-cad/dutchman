@@ -137,8 +137,13 @@ fn parses_urls_and_version_override_without_echoing_input() {
     let url = format!("https://cad.onshape.com/documents/{DID}/w/{VID}/e/{PS}");
     let parsed = DocumentUrl::parse(&url, Some(MID)).unwrap();
     assert_eq!((parsed.kind.as_str(), parsed.version.as_str()), ("v", MID));
+    // Browser addresses carry query strings and fragments: accepted, and never kept.
+    for extra in [format!("?secret={SECRET}"), format!("#{SECRET}")] {
+        let parsed = DocumentUrl::parse(&format!("{url}{extra}"), None).unwrap();
+        assert_eq!(parsed.api_base(), "https://cad.onshape.com");
+        assert_eq!(parsed.element, PS);
+    }
     for url in [
-        format!("{url}?secret={SECRET}"),
         format!("https://{ACCESS}:{SECRET}@cad.onshape.com/documents/{DID}/w/{VID}/e/{PS}"),
         url.replace("cad.onshape.com", "evil.example"),
         url.replace("https:", "http:"),
