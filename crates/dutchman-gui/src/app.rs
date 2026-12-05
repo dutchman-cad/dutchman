@@ -474,7 +474,7 @@ fn restore_choices(options: &mut ConvertOptions, settings: &Value) -> bool {
     options.board_bodies_explicit = settings
         .get("board_bodies")
         .and_then(Value::as_str)
-        .is_some_and(|s| matches!(s, "file" | "standard"));
+        .is_some_and(|s| matches!(s, "file" | "standard" | "none"));
     options.board_bodies = settings
         .get("board_bodies")
         .and_then(|v| v.as_str())
@@ -3722,8 +3722,20 @@ impl App {
                             "Standard (realistic part bodies)".to_owned()
                         }
                         dutchman_core::BoardBodies::File => crate::i18n::board_text("From file"),
+                        dutchman_core::BoardBodies::None => "None (placed parts only)".to_owned(),
                     })
                     .show_ui(ui, |ui| {
+                        if board_no_bodies_supported()
+                            && ui
+                                .selectable_value(
+                                    &mut self.options.board_bodies,
+                                    dutchman_core::BoardBodies::None,
+                                    "None (placed parts only)",
+                                )
+                                .changed()
+                        {
+                            self.options.board_bodies_explicit = true;
+                        }
                         if ui
                             .selectable_value(
                                 &mut self.options.board_bodies,
@@ -6143,6 +6155,21 @@ fn preset_help(response: &egui::Response, description: &str) {
     });
 }
 
+fn board_no_bodies_supported() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        dutchman_core::module::find()
+            .and_then(|p| dutchman_core::module::info(&p, &Default::default()).ok())
+            .is_some_and(|info| {
+                dutchman_core::module::read_option_accepts(
+                    info.read_options.as_ref(),
+                    "bodies",
+                    "none",
+                )
+            })
+    })
+}
+
 fn board_mask_supported() -> bool {
     static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *SUPPORTED.get_or_init(|| {
@@ -6159,6 +6186,15 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn no_bodies_choice_survives_saved_settings() {
+        let mut restored = ConvertOptions::default();
+        restore_choices(&mut restored, &serde_json::json!({"board_bodies":"none"}));
+        assert_eq!(restored.board_bodies, dutchman_core::BoardBodies::None);
+        assert!(restored.board_bodies_explicit);
+        assert_eq!(saved_choices(&restored, false)["board_bodies"], "none");
+    }
 
     #[test]
     fn ai_buttons_keep_their_targets_when_labels_expire() {

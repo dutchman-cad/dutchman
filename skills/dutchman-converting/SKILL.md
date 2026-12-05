@@ -1473,7 +1473,7 @@ file. Markdown totals beneath the heading keep all four outcome categories,
 including zeros; CSV contains only the header and one row per file. These local
 summaries contain names and paths; review before sharing.
 
-For circuit boards, `--board-bodies standard|file` (MCP `board_bodies`) selects board models (`file`, default), filling only missing models with stand-ins per part, or Dutchman packages (`standard`). The app offers Part bodies under Advanced › Circuit boards. Check the report for a fallback note with older modules.
+For circuit boards, `--board-bodies standard|file|none` (MCP `board_bodies`) selects board models (`file`, default), filling only missing models with stand-ins per part, or Dutchman packages (`standard`). The app offers Part bodies under Advanced › Circuit boards. Check the report for a fallback note with older modules.
 
 Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`) selects a solder mask that follows copper (default), or a flat sheet. Advanced › Circuit boards offers Solder mask when the module advertises it. Older modules use their default if the option is rejected.
 
@@ -1518,3 +1518,5 @@ Alibre `.AD_PRT` and `.AD_SMP` conversion keeps embedded STEP geometry and
 reports `alibre/history.not-supported` for feature history, sketches and parameters.
 If no usable geometry can be read, export STEP from Alibre Design and convert that
 file instead. See `docs/alibre.md`.
+
+For circuit boards, we also offer `none` (app: **None (placed parts only)**) for part bodies when the installed electronics module advertises `bodies.values` containing `none` in `info --json`. This places components without 3D bodies or missing-model notes. We keep `file` as the default. Older modules receive no `--bodies none` flag; the report explains an unsupported selection. Saved settings and worker commands retain the selected mode.
