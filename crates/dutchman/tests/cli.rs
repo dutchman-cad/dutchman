@@ -1,5 +1,6 @@
 //! End-to-end checks of the `dutchman` binary.
-
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -4604,4 +4605,65 @@ fn models_supplied_module_conversion() {
     assert_eq!(report["board_model_sources"]["standard"], 0);
     assert_eq!(report["board_model_sources"]["missing"], 0);
     assert!(output.join("user-like.solidcraft").is_file());
+}
+
+#[test]
+fn a_folder_run_keeps_its_activity_log_beside_dutchman_log_only_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let design = project.join("cube.f3d");
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &design).unwrap();
+    let run = |out_dir: &std::path::Path, asked: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman"));
+        command
+            .env("DUTCHMAN_NO_TRASH", "1")
+            .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+            .env_remove("DUTCHMAN_ACTIVITY_LOG")
+            .env_remove("DUTCHMAN_FEATURE_ACTIVITY_LOG");
+        if asked {
+            command.env("DUTCHMAN_FEATURE_ACTIVITY_LOG", "1");
+        }
+        let out = command
+            .args(["convert-all", "--json", "--no-verify", "--out-dir"])
+            .arg(out_dir)
+            .arg(&project)
+            .test_output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+    };
+
+    let off = dir.path().join("off");
+    run(&off, false);
+    assert!(off.join("dutchman.log").is_file());
+    assert!(!off.join("activity.log").exists());
+
+    let on = dir.path().join("on");
+    run(&on, true);
+    let activity = std::fs::read_to_string(on.join("activity.log")).unwrap();
+    let has = |kind: &str, ending: &str| {
+        activity
+            .lines()
+            .any(|line| line.contains(&format!(" {kind}: ")) && line.ends_with(ending))
+    };
+    assert!(
+        has("process start", ") to convert the design"),
+        "{activity}"
+    );
+    assert!(
+        has("process end", ") to convert the design: exit code 0"),
+        "{activity}"
+    );
+    assert!(
+        has("file read", &design.display().to_string()),
+        "{activity}"
+    );
+    assert!(
+        has("file write", &on.join("cube.sc").display().to_string()),
+        "{activity}"
+    );
+    assert!(
+        has("file write", &on.join("dutchman.log").display().to_string()),
+        "{activity}"
+    );
 }

@@ -3,18 +3,94 @@
 The desktop app's text moves into catalogs one window at a time. The diagnosis window
 (**Diagnose this file**), the folder check page (**Check a folder**), the problem report
 review (**Send a problem report**), Onshape controls, the Electronics module's version line and
-buttons in Settings, the **Export from Fusion** window's CAD Lifeboat install and open step, design list, progress, buttons and the
+buttons in Settings, the **Export from Fusion** window's CAD Lifeboat install and open step,
+the Fusion exporter's status and switch-on steps (a failed download still shows in English),
+design list, progress, buttons and the
 reasons it gives when an export or design list stops, the combined update prompt and result
 rows, and the **Is there a problem? Is something missing?** panel's headings, notes and buttons
-use them so far; the rest of the app is still written in its code, including the Fusion
-exporter's switch-on steps and the titles and buttons of the report panel's step cards. The
+use them so far; the rest of the app is still written in its code, including the titles and
+buttons of the report panel's step cards. The
 message the panel copies for the Discord DM stays English, because the team's bot reads it.
-Text that comes from the converter, the report service or the module updater, such as an error
-message, a folder plan or the answer to a send, stays English for now.
+Text that comes from the converter or the report service, such as an error message, a folder
+plan or the answer to a send, stays English for now.
+
+The **Export from Fusion** window's **Stop waiting** lines, the notices it leaves when it was
+closed as an export stops or ends, and the errors when an export request can't be written or the
+design list the exporter wrote can't be read use the catalogs too. So do the reasons the
+exporter's agent file can't be used (a jobs folder outside the `.cad-export` folder, or a file
+that is a link, too large or unreadable), the note that the exporter is not running, and the
+names the design list gives a hub, project or design that has none. The system's reason inside
+such an error stays English for now.
+
+The **Dutchman update** window's headings, notes and buttons use the catalogs too: checking for
+updates, the offered release, and the download, install and restart steps. Why a download or a
+file replacement failed, the release notes, the fixed-reports notice and the output of
+the update command or package manager stay English for now, as does the header's update
+button.
+
+The reasons an Electronics module update can't be offered or installed use the catalogs too,
+such as a release that needs another version of Dutchman, a module that is already up to date,
+a download that ended early or a modules folder that can't be created. The system's reason
+inside such an error, a failed download or checksum and "no update for this platform" stay
+English for now.
 
 The errors shown when a pasted or dropped download link can't be fetched, such as a host that
 can't be reached or a file over the 2 GB limit, use the catalogs too. Errors from Onshape links
 stay English for now.
+
+The Onshape window's CAD Lifeboat export lines use the catalogs too: waiting for CAD Lifeboat,
+progress, the pause and how long it lasts, done or stopped, and the reason an export stopped,
+with the **Stop**, **Open** and **Download CAD Lifeboat** buttons. The message CAD Lifeboat adds
+itself and the errors when the export job can't be written stay English for now.
+
+The **Connect Onshape** window uses the catalogs too: its title, the Keychain note, the link
+field's label and hint, the API keys form with its **Test connection** and **Save** buttons,
+the connected line with **Change keys** and **Disconnect**, the saved keys' host, the API
+route's **Open** button, **Use bearer token file** and **Clear token file**, and the titles of
+the folder and token file dialogs. The header's **Connect Onshape** button, the errors about a
+link, a company address or keys made for another host, the reasons Onshape or the credential
+store give, and the API call confirmation and limit lines stay English for now.
+
+The run log line on result cards and in the problem report review, its **Show this run's log**
+and **Copy log to…** buttons, their hover notes, the copy dialog's title and the errors when the
+log can't be copied use the catalogs too. The system's reason inside such an error and the
+note about the log's version stay English for now.
+
+The reasons an update check gives for one app or module use the catalogs too: release details
+that can't be read, Electronics updates on a platform they don't support yet, and a CAD Lifeboat
+release that isn't supported, has no installer for this computer or whose checksum list doesn't
+name it. So does the note on a SolidCraft update offer. The update request's own errors, such as
+a check that was replaced by a newer one, a server with no saved copy or a response that is too
+large, stay English for now.
+
+The **Dutchman Sync** window uses the catalogs for its folder list, status words, buttons, the
+add-folder page and the reasons it gives when a folder can't be added or saved. The Onshape
+status, program names and errors from the system, such as one from the start-at-login setting,
+stay English for now.
+
+The **These files already exist** window, shown before a conversion that would replace files in
+the output folder, uses the catalogs for its heading, note and buttons. The reason given for each
+file, such as "not made by Dutchman", stays English for now.
+
+The **From SolidCraft** dialog, shown when SolidCraft sends a design to Dutchman, uses the
+catalogs for its title, status, the line with the save and conversion dates, and its buttons.
+The dates themselves, the Onshape status and errors from the sync engine or the system, such as
+a failed update, stay English for now.
+
+The reasons the update check gives when it can't finish, times out or can't save its state, and
+the reasons a CAD Lifeboat update can't be installed, use the catalogs too. They are written in
+the app's language when they happen, so a reason kept from an earlier start shows in the language
+it was made in. The system's reason inside such an error and the errors when a download fails or
+doesn't match its checksum stay English for now.
+
+The **Dutchman update** window's install button (**Update with Homebrew**, **Update with
+Scoop**, **Install (closes Dutchman)** or **Update now**) and the reasons an update through
+Homebrew or Scoop, the Windows installer's hand-off or a restart can't start or finish use the
+catalogs too, such as Homebrew or Scoop not being found, unreadable package metadata, an update
+that timed out or a package manager that exited with an error. They are written in the app's
+language when they happen. The package manager's output, the system's reason inside such an
+error and the errors from the Windows installer, Scoop helper and AppImage steps themselves stay
+English for now.
 
 ## The files
 

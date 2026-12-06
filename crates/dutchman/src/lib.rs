@@ -287,7 +287,7 @@ pub struct ConvertOptions {
     /// (inner copper layers too, when the electronics module supports `--copper all`).
     #[arg(long, value_name = "LAYERS", default_value_t = dutchman_core::CopperLayers::Outer)]
     pub copper: dutchman_core::CopperLayers,
-    /// Circuit board part bodies: board models (default) or Dutchman standard packages.
+    /// Circuit board part bodies: file (default), standard packages, or none (needs module support).
     #[arg(long, value_name = "MODE", default_value_t = dutchman_core::BoardBodies::File)]
     pub board_bodies: dutchman_core::BoardBodies,
     /// Whether the desktop user explicitly selected a bodies mode.
@@ -768,9 +768,9 @@ fn move_to_trash(path: &Path) -> bool {
 /// Paths are passed as arguments or environment data, never interpolated into scripts.
 #[cfg(not(target_os = "macos"))]
 fn move_to_trash(path: &Path) -> bool {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let mut command = if cfg!(windows) {
-        let mut command = Command::new("powershell");
+        let mut command = dutchman_core::background_command("powershell");
         command.args([
             "-NoProfile",
             "-NonInteractive",
@@ -779,10 +779,11 @@ fn move_to_trash(path: &Path) -> bool {
         ]);
         command
     } else {
-        let mut command = Command::new("gio");
+        let mut command = dutchman_core::background_command("gio");
         command.args(["trash", "--"]).arg(path);
         command
     };
+    dutchman_core::activity::start(&command, "move a replaced file to the trash");
     command
         .env("DUTCHMAN_TRASH_PATH", path)
         .stdin(Stdio::null())
@@ -845,6 +846,7 @@ pub(crate) fn convert_options_with_observer(
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
     observer: Option<std::sync::Arc<dyn dutchman_core::MemberObserver>>,
 ) -> Value {
+    dutchman_core::activity::record(&dutchman_core::activity::Event::Read { path: input });
     if tool_library::is_library(input) {
         return tool_library::convert(input, output, replace);
     }

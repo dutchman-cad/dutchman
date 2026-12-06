@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
 
@@ -18,8 +18,28 @@ use crate::i18n::{self, Locale, Text};
 use crate::onshape::lifeboat::LIFEBOAT_DOWNLOAD_URL;
 use crate::theme;
 
-/// How often the add-ins folder and the app are looked for while the window is open.
+/// How often the add-ins folder is read while the window is open.
 const POLL: Duration = Duration::from_secs(3);
+const APP_POLL: Duration = Duration::from_secs(30);
+
+/// The app lookup can start a system helper; reuse its answer between folder reads.
+#[derive(Default)]
+struct AppCheck {
+    last: Option<(Instant, bool)>,
+}
+
+impl AppCheck {
+    fn poll(&mut self, now: Instant, installed: fn() -> bool) -> bool {
+        if let Some((checked, answer)) = self.last {
+            if now.saturating_duration_since(checked) < APP_POLL {
+                return answer;
+            }
+        }
+        let answer = installed();
+        self.last = Some((now, answer));
+        answer
+    }
+}
 
 /// What the install button has done.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,10 +132,11 @@ impl Installer {
         self.stop = Some(stop.clone());
         let (sender, ctx2, hooks) = (self.sender.clone(), ctx.clone(), self.hooks);
         std::thread::spawn(move || {
+            let mut app_check = AppCheck::default();
             while !stop.load(Ordering::Relaxed) {
                 let installed =
                     install::addins_dir().and_then(|dir| install::installed_version(&dir));
-                let app = (hooks.app_installed)();
+                let app = app_check.poll(Instant::now(), hooks.app_installed);
                 if sender.send(Message::Installed(installed)).is_err()
                     || sender.send(Message::App(app)).is_err()
                 {
@@ -183,21 +204,21 @@ impl Installer {
         match presence {
             Presence::Running(agent) => {
                 ui.label(
-                    RichText::new("The Fusion exporter is running")
+                    RichText::new(tr(Text::FusionWindowExporterRunning))
                         .strong()
                         .color(palette.spectre),
                 );
-                ui.label(running_line(agent));
+                ui.label(running_line(Locale::default(), agent));
             }
             Presence::Unresponsive(agent) => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(RichText::new("Fusion is busy").strong());
+                    ui.label(RichText::new(tr(Text::FusionWindowBusyTitle)).strong());
                 });
-                ui.label(format!(
-                    "The Fusion exporter {} is in Fusion, which is busy. Fusion can take a few \
-                     minutes while it opens a large design. Waiting for it to answer.",
-                    agent.version
+                ui.label(i18n::format(
+                    Locale::default(),
+                    Text::FusionWindowBusyBody,
+                    &[("version", &agent.version)],
                 ));
             }
             Presence::Invalid(why) => {
@@ -217,10 +238,7 @@ impl Installer {
     fn not_found(&mut self, ui: &mut egui::Ui, offered: bool) {
         let palette = theme::palette(ui);
         if !offered {
-            ui.label(
-                "Export from Fusion needs Fusion, which runs on Windows and macOS. \
-                 Use it from one of those computers.",
-            );
+            ui.label(tr(Text::FusionWindowNeedsFusion));
             return;
         }
         match self.install.clone() {
@@ -252,11 +270,11 @@ impl Installer {
         }
         // An exporter put there by hand is used as it is; it only needs switching on.
         if let Some(have) = self.installed.clone() {
-            ui.label(
-                RichText::new("The Fusion exporter is installed, but not switched on").strong(),
-            );
-            ui.label(format!(
-                "Version {have} is in Fusion's Add-Ins folder; Fusion has not started it."
+            ui.label(RichText::new(tr(Text::FusionWindowSwitchedOffTitle)).strong());
+            ui.label(i18n::format(
+                Locale::default(),
+                Text::FusionWindowSwitchedOffBody,
+                &[("version", &have)],
             ));
             switch_on_steps(ui);
             return;
@@ -348,34 +366,46 @@ fn tr(text: Text) -> &'static str {
 }
 
 /// "Version 0.4.0, in Fusion 2.0.21508."
-fn running_line(agent: &Agent) -> String {
-    let mut line = format!("Version {}", agent.version);
-    if let Some(fusion) = &agent.fusion_version {
-        line.push_str(&format!(", in Fusion {fusion}"));
+fn running_line(locale: Locale, agent: &Agent) -> String {
+    match &agent.fusion_version {
+        Some(fusion) => i18n::format(
+            locale,
+            Text::FusionWindowExporterVersionIn,
+            &[("version", &agent.version), ("fusion", fusion)],
+        ),
+        None => i18n::format(
+            locale,
+            Text::FusionWindowExporterVersion,
+            &[("version", &agent.version)],
+        ),
     }
-    line + "."
+}
+
+/// The steps to switch the exporter on in Fusion, in order.
+const SWITCH_ON_STEPS: [Text; 4] = [
+    Text::FusionWindowSwitchOnStep1,
+    Text::FusionWindowSwitchOnStep2,
+    Text::FusionWindowSwitchOnStep3,
+    Text::FusionWindowSwitchOnStep4,
+];
+
+/// One numbered switch-on step: "1. Tick Run on Startup."
+fn switch_on_step(locale: Locale, number: usize, step: Text) -> String {
+    format!("{number}. {}", i18n::text(locale, step))
 }
 
 /// The one thing the person has to do themselves, in plain words.
 fn switch_on_steps(ui: &mut egui::Ui) {
     ui.add_space(theme::SPACE_2);
-    ui.label(RichText::new("Switch it on once in Fusion").strong());
-    for step in [
-        "Open Fusion and press Shift+S (Utilities, Add-Ins, Scripts and Add-Ins).",
-        "Open the Add-Ins tab and find FusionBulkExport.",
-        "Tick Run on Startup.",
-        "Switch Run on.",
-    ]
-    .iter()
-    .enumerate()
-    {
-        ui.label(format!("{}. {}", step.0 + 1, step.1));
+    ui.label(RichText::new(tr(Text::FusionWindowSwitchOnTitle)).strong());
+    for (number, step) in (1..).zip(SWITCH_ON_STEPS) {
+        ui.label(switch_on_step(Locale::default(), number, step));
     }
     ui.add_space(theme::SPACE_2);
-    ui.label("Dutchman cannot do this for you. This window keeps waiting and updates when the exporter starts.");
+    ui.label(tr(Text::FusionWindowSwitchOnManual));
     ui.horizontal(|ui| {
         ui.spinner();
-        ui.label("Waiting for the Fusion exporter…");
+        ui.label(tr(Text::FusionWindowSwitchOnWaiting));
     });
 }
 
@@ -385,6 +415,24 @@ mod tests {
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn app_lookup_is_cached_between_folder_polls() {
+        static CHECKS: AtomicUsize = AtomicUsize::new(0);
+        fn installed() -> bool {
+            CHECKS.fetch_add(1, Ordering::SeqCst) != 0
+        }
+        let mut cache = AppCheck::default();
+        let now = Instant::now();
+        for seconds in (0..30).step_by(3) {
+            assert!(!cache.poll(now + Duration::from_secs(seconds), installed));
+        }
+        assert_eq!(CHECKS.load(Ordering::SeqCst), 1);
+        assert!(cache.poll(now + APP_POLL, installed));
+        assert_eq!(CHECKS.load(Ordering::SeqCst), 2);
+        assert!(cache.poll(now + APP_POLL + POLL, installed));
+        assert_eq!(CHECKS.load(Ordering::SeqCst), 2);
+    }
 
     /// The installer drawn as the window's content, with the state the panel would hand it.
     struct State {
@@ -665,5 +713,100 @@ mod tests {
         let mut h = harness(s);
         click_install(&mut h);
         h.get_by_label(WAITING);
+    }
+
+    /// Each string of the exporter's set-up steps with the English it had before it moved to
+    /// the catalogs.
+    const PLAIN: &[(Text, &str)] = &[
+        (
+            Text::FusionWindowExporterRunning,
+            "The Fusion exporter is running",
+        ),
+        (Text::FusionWindowBusyTitle, "Fusion is busy"),
+        (
+            Text::FusionWindowNeedsFusion,
+            "Export from Fusion needs Fusion, which runs on Windows and macOS. Use it from one of those computers.",
+        ),
+        (
+            Text::FusionWindowSwitchedOffTitle,
+            "The Fusion exporter is installed, but not switched on",
+        ),
+        (Text::FusionWindowSwitchOnTitle, "Switch it on once in Fusion"),
+        (
+            Text::FusionWindowSwitchOnManual,
+            "Dutchman cannot do this for you. This window keeps waiting and updates when the exporter starts.",
+        ),
+        (
+            Text::FusionWindowSwitchOnWaiting,
+            "Waiting for the Fusion exporter…",
+        ),
+    ];
+
+    #[test]
+    fn the_set_up_steps_read_as_before_in_a_language_with_every_string_pending() {
+        for locale in [Locale::En, Locale::De] {
+            for (text, english) in PLAIN {
+                assert_eq!(i18n::text(locale, *text), *english, "{text:?}");
+            }
+            let mut agent = found();
+            assert_eq!(
+                running_line(locale, &agent),
+                "Version 0.4.0, in Fusion 2.0.21508."
+            );
+            agent.fusion_version = None;
+            assert_eq!(running_line(locale, &agent), "Version 0.4.0.");
+            assert_eq!(
+                i18n::format(locale, Text::FusionWindowBusyBody, &[("version", "0.4.0")]),
+                "The Fusion exporter 0.4.0 is in Fusion, which is busy. Fusion can take a few \
+                 minutes while it opens a large design. Waiting for it to answer."
+            );
+            assert_eq!(
+                i18n::format(
+                    locale,
+                    Text::FusionWindowSwitchedOffBody,
+                    &[("version", "0.4.0")]
+                ),
+                "Version 0.4.0 is in Fusion's Add-Ins folder; Fusion has not started it."
+            );
+            let steps: Vec<String> = (1..)
+                .zip(SWITCH_ON_STEPS)
+                .map(|(number, step)| switch_on_step(locale, number, step))
+                .collect();
+            assert_eq!(
+                steps,
+                [
+                    "1. Open Fusion and press Shift+S (Utilities, Add-Ins, Scripts and Add-Ins).",
+                    "2. Open the Add-Ins tab and find FusionBulkExport.",
+                    "3. Tick Run on Startup.",
+                    "4. Switch Run on.",
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_running_or_switched_off_exporter_draws_its_lines_from_the_catalog() {
+        let mut h = harness(state(
+            true,
+            Presence::Running(found()),
+            None,
+            true,
+            Install::Idle,
+        ));
+        h.run_steps(4);
+        h.get_by_label(tr(Text::FusionWindowExporterRunning));
+        h.get_by_label("Version 0.4.0, in Fusion 2.0.21508.");
+
+        let mut h = harness(state(
+            true,
+            Presence::Absent,
+            Some("0.4.0"),
+            true,
+            Install::Idle,
+        ));
+        h.run_steps(4);
+        h.get_by_label(tr(Text::FusionWindowSwitchOnTitle));
+        h.get_by_label("3. Tick Run on Startup.");
+        h.get_by_label(tr(Text::FusionWindowSwitchOnWaiting));
     }
 }

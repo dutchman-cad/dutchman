@@ -51,7 +51,7 @@ pub(super) fn spawn(install: &Install, tag: &str) -> Result<(), String> {
     std::fs::write(folder.join(LOG), "Scoop update is starting.\n")
         .map_err(|e| format!("Could not create the Scoop update log: {e}"))?;
     let result = handoff(std::process::id(), &scoop, shims, &folder, tag)
-        .command()
+        .command("start the Scoop update helper")
         .spawn();
     match result {
         Ok(_) => Ok(()),

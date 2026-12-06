@@ -2,8 +2,10 @@
 //! SolidWorks' public API. No SolidWorks code is linked or run.
 //!
 //! Not supported yet: this writer is behind an off-by-default setting while it grows. It
-//! rebuilds sketches on the XY plane and one-sided blind extrusions, and refuses anything else
-//! rather than writing a macro that rebuilds a different shape.
+//! rebuilds sketches on the XY, XZ and YZ origin planes and their extrusions (blind,
+//! symmetric and two-sided, and through-all cuts) and full-turn or symmetric revolves about
+//! an in-plane line, and refuses anything else rather than
+//! writing a macro that rebuilds a different shape.
 mod generate;
 
 use dutchman_core::{Check, Error, Mode, Model, Outcome, Report, Severity, Writer};

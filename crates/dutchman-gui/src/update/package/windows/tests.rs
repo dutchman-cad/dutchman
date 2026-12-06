@@ -246,7 +246,7 @@ fn urls_and_checksums_require_the_stable_release_and_allowed_https_hosts() {
 #[test]
 #[ignore = "Needs the packaged release ZIP; run by the Windows installer job"]
 fn windows_portable_swap_while_gui_is_running() {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let archive = PathBuf::from(
         std::env::var_os("DUTCHMAN_PORTABLE_TEST_ARCHIVE").expect("Release ZIP path"),
     );
@@ -259,7 +259,7 @@ fn windows_portable_swap_while_gui_is_running() {
         installed.join("dutchman-gui.exe"),
     )
     .unwrap();
-    let mut child = Command::new(installed.join("dutchman-gui.exe"))
+    let mut child = dutchman_core::background_command(installed.join("dutchman-gui.exe"))
         .args(["/c", "set /p hold="])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -283,7 +283,7 @@ fn windows_portable_swap_while_gui_is_running() {
     ] {
         assert!(installed.join(guide).is_file());
     }
-    let version = Command::new(installed.join("dutchman.exe"))
+    let version = dutchman_core::background_command(installed.join("dutchman.exe"))
         .arg("--version")
         .output()
         .unwrap();

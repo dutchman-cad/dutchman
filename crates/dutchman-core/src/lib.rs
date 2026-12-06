@@ -5,6 +5,9 @@
 //! file and the decoder never sees the target; the [`Report`] carries everything that could
 //! not be carried across. See `docs/ARCHITECTURE.md`.
 
+pub use dutchman_launcher::{background_command, background_command_with_flags};
+
+pub mod activity;
 mod assembly;
 /// The file name of a bulk export's manifest.
 pub const EXPORT_MANIFEST: &str = export_folder::MANIFEST;
@@ -23,6 +26,8 @@ mod format;
 mod fusion_archive;
 mod hidden;
 mod input_edges;
+#[allow(dead_code)] // Internal port boundary; converters retain their existing readers.
+mod ir_read;
 mod ir_retain;
 pub mod ir_wire;
 mod locate;

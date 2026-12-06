@@ -10,7 +10,8 @@
 //! and eleven walkthrough frames in the sibling `walkthrough` directory. The ignored
 //! `consent_e2e::consent_e2e_live` test requires `DUTCHMAN_E2E_ENDPOINT` and sends only a
 //! synthetic fixture summary, marked with signature `e2e-test-desktop-consent-summary`.
-
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
@@ -338,6 +339,76 @@ fn app_layout_screenshots() {
         }
     }
     std::fs::write(dir.join("layout.md"), index).unwrap();
+}
+
+/// The circuit board Part bodies list open, day and night, with an electronics module on PATH
+/// that advertises `none`:
+/// `DUTCHMAN_GUI_SCREENSHOTS=<dir> PATH=<module dir>:$PATH cargo test -p dutchman-gui
+/// --features test-support --test ui -- --ignored --exact board_bodies_screenshots`.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS and put a module on PATH"]
+fn board_bodies_screenshots() {
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut index = String::new();
+    for (theme, name) in [
+        (ThemePreference::Light, "day"),
+        (ThemePreference::Dark, "night"),
+    ] {
+        let work = tempfile::tempdir().unwrap();
+        let input = work.path().join("controller-board.PcbDoc");
+        std::fs::copy(fixture("synthetic_cube.ipt"), &input).unwrap();
+        let out = work.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| test_app(cc));
+        harness.ctx.set_theme(theme);
+        harness.state_mut().add_inputs([input]);
+        harness.state_mut().set_out_dir(out);
+        harness.state_mut().set_verify(false);
+        harness.state_mut().set_checker_for_test(true);
+        harness.state_mut().preview_solidcraft(Some("0.50.0"));
+        harness.run_steps(8);
+        harness.get_by_label("Advanced").click_accesskit();
+        harness.run_steps(8);
+        let combo = harness
+            .query_all_by_label("Part bodies")
+            .find(|node| node.accesskit_node().role() == egui::accesskit::Role::ComboBox)
+            .unwrap();
+        combo.scroll_to_me();
+        harness.run_steps(8);
+        harness
+            .query_all_by_label("Part bodies")
+            .find(|node| node.accesskit_node().role() == egui::accesskit::Role::ComboBox)
+            .unwrap()
+            .click();
+        harness.run_steps(8);
+        assert!(harness.query_by_label("None (placed parts only)").is_some());
+        shot(
+            &mut harness,
+            &dir,
+            &mut index,
+            "board-bodies-open",
+            name,
+            "Circuit board Part bodies list open, with None (placed parts only).",
+        );
+        harness.get_by_label("None (placed parts only)").click();
+        harness.run_steps(8);
+        assert!(harness
+            .query_by_label("Placed parts only; no part bodies are added.")
+            .is_some());
+        shot(
+            &mut harness,
+            &dir,
+            &mut index,
+            "board-bodies-none",
+            name,
+            "None picked: the hint says what it does.",
+        );
+    }
+    std::fs::write(dir.join("board-bodies.md"), index).unwrap();
 }
 
 #[test]
@@ -1380,12 +1451,12 @@ fn screenshots() {
         );
         for (found, case, update, width) in [
             (Some("0.50.9"), "current", false, 1120.0),
-            (Some("0.56.0"), "newer", false, 1120.0),
-            (Some("0.56.0"), "newer-update", true, 1120.0),
+            (Some("0.57.0"), "newer", false, 1120.0),
+            (Some("0.57.0"), "newer-update", true, 1120.0),
             (Some("0.17.9"), "too-old", false, 1120.0),
             (Some("0.24.0"), "older-history", false, 1120.0),
             (None, "none-found", false, 1120.0),
-            (Some("0.56.0"), "narrow", true, 760.0),
+            (Some("0.57.0"), "narrow", true, 760.0),
         ] {
             let mut preview = Harness::builder()
                 .with_size(egui::vec2(width, 680.0))
@@ -1839,7 +1910,7 @@ fn solidcraft_status_panel_waits_for_a_click_and_shares_version_notices() {
         return;
     }
     for (found, expected) in [
-        (Some("0.56.0"), "is newer than this Dutchman knows"),
+        (Some("0.57.0"), "is newer than this Dutchman knows"),
         (Some("0.17.9"), "is too old to open Dutchman's designs"),
         (
             Some("0.24.0"),

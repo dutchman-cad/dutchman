@@ -13,6 +13,7 @@ use super::fake::{sample_inventory, Ending, FakeAddin, Service, FEATURES};
 use super::inventory::Inventory;
 use super::job::{self, Kind, Next, Update};
 use super::{Env, Panel, Stage};
+use crate::i18n::{self, Locale, Text};
 
 const FAST: Duration = Duration::from_millis(10);
 
@@ -1182,4 +1183,216 @@ fn both_spellings_of_canceled_are_read_from_a_status_file() {
         assert!(status.is_final(), "{word}");
         assert_eq!(job::reason_info(word, "x").1, Next::Nothing, "{word}");
     }
+}
+
+/// The window's own messages, with the English they read as before they moved into the
+/// catalogs, and the values each one is filled in with.
+/// A message, the values it is filled in with, and the English it reads as.
+type Message = (Text, &'static [(&'static str, &'static str)], &'static str);
+
+const MESSAGES: &[Message] = &[
+    (
+        Text::FusionExportStoppedWaitingList,
+        &[],
+        "Stopped waiting for the list of your designs.",
+    ),
+    (
+        Text::FusionExportStoppedWaitingExport,
+        &[],
+        "Stopped waiting. If Fusion is still exporting, it carries on; choose the same designs again to follow on where it stops.",
+    ),
+    (
+        Text::FusionExportListCanceled,
+        &[],
+        "Listing your designs was stopped.",
+    ),
+    (
+        Text::FusionExportNoList,
+        &[],
+        "There is no list of your designs yet.",
+    ),
+    (
+        Text::FusionExportClosedGone,
+        &[],
+        "The export from Fusion stopped: Fusion went away. Open Export from Fusion to carry on.",
+    ),
+    (
+        Text::FusionExportClosedProblems,
+        &[],
+        "The export from Fusion ended with problems. Open Export from Fusion to see them.",
+    ),
+    (
+        Text::FusionExportListFolder,
+        &[("reason", "Permission denied (os error 13)")],
+        "Cannot use Dutchman's folder for Fusion exports: Permission denied (os error 13)",
+    ),
+    (
+        Text::FusionExportExportFolder,
+        &[("reason", "Permission denied (os error 13)")],
+        "Cannot use Dutchman's folder for Fusion exports: Permission denied (os error 13)",
+    ),
+    (
+        Text::FusionExportTooOld,
+        &[("feature", "designs_by_id")],
+        "This Fusion exporter is too old for this: it lacks designs_by_id. Update the Fusion exporter.",
+    ),
+    (
+        Text::FusionExportJobsFolder,
+        &[("reason", "Permission denied (os error 13)")],
+        "Cannot use the exporter's jobs folder: Permission denied (os error 13)",
+    ),
+    (
+        Text::FusionExportWriteJob,
+        &[("reason", "No space left on device (os error 28)")],
+        "Cannot write the export job: No space left on device (os error 28)",
+    ),
+    (
+        Text::FusionExportRequestGone,
+        &[],
+        "The export request disappeared before the Fusion exporter took it.",
+    ),
+    (
+        Text::FusionExportListUnread,
+        &[("reason", "the file is too large")],
+        "Cannot read the list of your Fusion designs: the file is too large.",
+    ),
+    (
+        Text::FusionExportListMissing,
+        &[],
+        "The Fusion exporter did not write the list of your designs.",
+    ),
+    (
+        Text::FusionExportListUnreadable,
+        &[],
+        "The list of your Fusion designs is not readable.",
+    ),
+    (
+        Text::FusionExportListNewer,
+        &[],
+        "This Fusion exporter lists your designs in a newer form than this version of Dutchman understands. Update Dutchman, then try again.",
+    ),
+    (
+        Text::FusionExportListNoHubs,
+        &[],
+        "The list of your Fusion designs has no hubs.",
+    ),
+    (
+        Text::FusionExportListTooMany,
+        &[("limit", "100000")],
+        "Your Fusion account lists more than 100000 designs, more than Dutchman can show. Export part of it from Fusion instead.",
+    ),
+    (
+        Text::FusionExportListTooDeep,
+        &[("limit", "32")],
+        "A design in your Fusion account sits more than 32 folders deep, which Dutchman cannot show.",
+    ),
+    (
+        Text::FusionExportAgentUnusable,
+        &[("reason", "a file of the Fusion exporter is too large")],
+        "The Fusion exporter's agent file cannot be used: a file of the Fusion exporter is too large.",
+    ),
+    (
+        Text::FusionExportAgentJobsOutside,
+        &[],
+        "The Fusion exporter's agent file names a jobs folder outside your .cad-export folder, so Dutchman will not use it.",
+    ),
+    (
+        Text::FusionExportFileUnread,
+        &[("reason", "Permission denied (os error 13)")],
+        "cannot read a file of the Fusion exporter: Permission denied (os error 13)",
+    ),
+    (
+        Text::FusionExportFileNotPlain,
+        &[],
+        "a file of the Fusion exporter is a link or not a plain file",
+    ),
+    (
+        Text::FusionExportFileTooLarge,
+        &[],
+        "a file of the Fusion exporter is too large",
+    ),
+    (
+        Text::FusionExportNotRunning,
+        &[],
+        "The Fusion exporter is not running. Open Fusion with the exporter switched on, then try again.",
+    ),
+    (Text::FusionExportUntitledHub, &[], "Untitled hub"),
+    (Text::FusionExportUntitledProject, &[], "Untitled project"),
+    (Text::FusionExportUntitledDesign, &[], "Untitled"),
+];
+
+#[test]
+fn the_window_messages_read_as_before_in_a_language_with_every_string_pending() {
+    for locale in [Locale::En, Locale::De] {
+        for (text, values, english) in MESSAGES {
+            assert_eq!(i18n::format(locale, *text, values), *english, "{text:?}");
+        }
+    }
+    for (text, values, english) in MESSAGES {
+        assert_eq!(super::say(*text, values), *english, "{text:?}");
+    }
+}
+
+#[test]
+fn the_messages_reach_the_window_as_before() {
+    let (dir, addin) = setup();
+    addin.announce(&["export", "cancel"], None);
+    let (_, request) = export_job(dir.path());
+    assert_eq!(
+        job::submit(&addin.agent(), Kind::Export, &request).unwrap_err(),
+        "This Fusion exporter is too old for this: it lacks designs_by_id. Update the Fusion exporter."
+    );
+    assert_eq!(
+        Inventory::from_value(&json!({"schema_id": "cad-export-inventory/1"})).unwrap_err(),
+        "The list of your Fusion designs has no hubs."
+    );
+    assert_eq!(
+        Inventory::read(&dir.path().join("missing.json")).unwrap_err(),
+        "The Fusion exporter did not write the list of your designs."
+    );
+}
+
+#[test]
+fn the_agent_file_problems_read_as_before() {
+    let (_dir, addin) = setup();
+    let file = agent::agent_file(&addin.cad);
+    let mut agent: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    agent["jobs_dir"] = json!(addin
+        .cad
+        .parent()
+        .unwrap()
+        .join("elsewhere")
+        .to_string_lossy());
+    std::fs::write(&file, agent.to_string()).unwrap();
+    match agent::read(&file) {
+        Found::Invalid(why) => assert_eq!(
+            why,
+            "The Fusion exporter's agent file names a jobs folder outside your .cad-export folder, so Dutchman will not use it."
+        ),
+        _ => panic!("a jobs folder elsewhere was taken"),
+    }
+    let big = vec![b' '; agent::SMALL_FILE as usize + 1];
+    std::fs::write(&file, &big).unwrap();
+    match agent::read(&file) {
+        Found::Invalid(why) => assert_eq!(
+            why,
+            "The Fusion exporter's agent file cannot be used: a file of the Fusion exporter is too large."
+        ),
+        _ => panic!("an oversized agent file was taken"),
+    }
+}
+
+#[test]
+fn places_without_a_name_read_as_before() {
+    let listing = json!({
+        "schema_id": "cad-export-inventory/1",
+        "hubs": {"hub-1": {"projects": {"project-1": {"files": [
+            {"id": "urn:adsk.wipprod:dm.lineage:a1", "path": [], "extension": "f3d", "version": 1},
+        ]}}}},
+    });
+    let inventory = Inventory::from_value(&listing).unwrap();
+    let hub = &inventory.hubs[0];
+    assert_eq!(hub.name, "Untitled hub");
+    assert_eq!(hub.projects[0].name, "Untitled project");
+    assert_eq!(hub.projects[0].root.designs[0].name, "Untitled");
 }

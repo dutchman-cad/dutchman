@@ -52,6 +52,8 @@ and uses the newer copy; equal versions use the bundled copy (build metadata doe
 A Dutchman release candidate may bundle a release candidate of the module (for example 0.2.0-rc.2);
 a final Dutchman release bundles a final module. A candidate module sorts below its final version,
 so the final module replaces it when it is published.
+The version a download bundles is pinned in `packaging/electronics.lock`; from Dutchman 0.5.2 it is
+the final electronics module 0.2.0.
 A copy whose info fails or whose version is not SemVer is skipped with a report note, allowing the
 other copy to run. PATH is used only when neither copy exists, even if both copies fail info.
 Non-module companion programs keep the order: beside the program, per-user folder, then PATH.
@@ -75,7 +77,7 @@ Dutchman talks to a module with three commands, each with `--json`:
    for that file. Dutchman runs it for a file whose extension `info` lists, and treats `no` as
    "not a board" with a note. Detection needs the extension as well as the contents, so a board
    renamed to another extension is not read.
-3. `read <file> --out <folder> [--bodies standard|file] [--copper all] [--accept-overlay <kind>]... --json` writes a placed-parts package (below) into a temporary
+3. `read <file> --out <folder> [--bodies standard|file|none] [--copper all] [--accept-overlay <kind>]... --json` writes a placed-parts package (below) into a temporary
    folder and prints the manifest. Dutchman reads the package and deletes the folder.
 
    Dutchman adds `--copper all` only when the person asks for inner copper layers (`--copper all` on the
@@ -248,7 +250,7 @@ schema, more than 1,000 models, 100,000 parts or 64 overlays, or any model `file
 leaves the folder through a link. A STEP file that is missing, over 1 GiB, or that does not decode is a `Dropped`
 note naming the model, and every part that uses it is left out; the rest converts.
 
-Dutchman explicitly sends `--bodies standard|file` (default `file`) on each board read so results do not depend on the module version. File preserves the board models and fills only missing models with stand-ins per part. Standard selects Dutchman packages. Module 0.1.0/0.1.1 accept these values but default to file; 0.1.2 defaults to standard. Optional top-level `read_options` advertises options as objects with `values` arrays and optional `default` values. Dutchman consults known bodies, copper and accept_overlay values and ignores unknown options. When absent, the original bodies, copper and laminate values are accepted. A rejection of `--bodies` retries without that flag and records a note.
+Dutchman explicitly sends `--bodies standard|file|none` (default `file`) on each board read so results do not depend on the module version. File preserves the board models and fills only missing models with stand-ins per part. Standard selects Dutchman packages. Module 0.1.0/0.1.1 accept these values but default to file; 0.1.2 defaults to standard. Optional top-level `read_options` advertises options as objects with `values` arrays and optional `default` values. Dutchman consults known bodies, copper and accept_overlay values and ignores unknown options. When absent, the original bodies, copper and laminate values are accepted. A rejection of `--bodies` retries without that flag and records a note.
 
 Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`) selects a solder mask that follows copper (default), or a flat sheet. Advanced › Circuit boards offers Solder mask when the module advertises it. Older modules use their default if the option is rejected.
 
@@ -279,3 +281,5 @@ are not requested. SAT remains supported by the package reader but is not offere
 the electronics module does not send it yet. Models use the same guarded decode, byte limits and placements
 as STEP; an unknown format or unreadable model produces named losses for its parts
 while the rest of the board remains readable.
+
+For circuit boards, we also offer `none` (app: **None (placed parts only)**) for part bodies when the installed electronics module advertises `bodies.values` containing `none` in `info --json`. This places components without 3D bodies or missing-model notes. We keep `file` as the default. Older modules receive no `--bodies none` flag; the report explains an unsupported selection. Saved settings and worker commands retain the selected mode.
