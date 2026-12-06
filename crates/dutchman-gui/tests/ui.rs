@@ -8928,3 +8928,70 @@ fn board_layers_dialog_picks_role() {
         std::fs::write(dir.join("board-layers.md"), index).unwrap();
     }
 }
+
+/// A Gerber set's drill file whose plating is unknown takes only the hole roles in the Layers
+/// table; its artwork files keep the artwork roles. The listing has the shape the electronics
+/// module gives a plain set: artwork rows with a role source, a drill row of kind `drill`.
+#[test]
+fn board_layers_dialog_maps_drill_file() {
+    let layers = serde_json::json!({
+        "format": "gerber_x2",
+        "layers": [
+            {"name": "board-F_Cu.gtl", "drawn_as": "copper-1", "side": "top", "kind": null,
+             "role_source": "file name", "pair": null, "user_name": null, "purpose": null,
+             "counts": {"lines": 0, "arcs": 0, "areas": 0, "texts": 0, "pads": 0}},
+            {"name": "board.drl", "drawn_as": "left-out", "side": null, "kind": "drill",
+             "role_source": null, "pair": null, "user_name": null, "purpose": null,
+             "counts": {"lines": 0, "arcs": 0, "areas": 0, "texts": 0, "pads": 0}}
+        ]
+    });
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_eframe(|cc| test_app(cc));
+    harness
+        .state_mut()
+        .add_inputs([PathBuf::from("plain-set.zip")]);
+    harness.run_steps(8);
+    harness.get_by_label("Advanced").click_accesskit();
+    harness.run_steps(8);
+    harness.get_by_label("Layers…").scroll_to_me();
+    harness.run_steps(8);
+    harness.get_by_label("Layers…").click_accesskit();
+    harness.run_steps(8);
+    harness.state_mut().offer_layers_for_test(layers);
+    harness.run_steps(8);
+    assert!(harness.query_all_by_label("Drill file").next().is_some());
+    let combo = |node: &egui_kittest::Node<'_>| {
+        node.accesskit_node().role() == egui::accesskit::Role::ComboBox
+    };
+    harness
+        .query_all_by_label("board.drl")
+        .find(combo)
+        .unwrap()
+        .click();
+    harness.run_steps(8);
+    // The drill file's list holds the hole roles and none of the artwork roles.
+    assert!(harness.query_all_by_label("Unplated holes").next().is_some());
+    assert!(harness.query_all_by_label("Paste top").next().is_none());
+    harness.get_by_label("Plated holes").click();
+    harness.run_steps(8);
+    assert_eq!(
+        harness
+            .state()
+            .layer_choices_for_test(Path::new("plain-set.zip")),
+        &["board.drl=plated-holes"
+            .parse::<dutchman_core::module::LayerMapping>()
+            .unwrap()]
+    );
+    // An artwork file's list never offers the hole roles.
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(8);
+    harness
+        .query_all_by_label("board-F_Cu.gtl")
+        .find(combo)
+        .unwrap()
+        .click();
+    harness.run_steps(8);
+    assert!(harness.query_all_by_label("Paste top").next().is_some());
+    assert!(harness.query_all_by_label("Unplated holes").next().is_none());
+}

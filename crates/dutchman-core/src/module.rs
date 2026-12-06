@@ -18,16 +18,26 @@ use serde_json::Value;
 use crate::package::read_package;
 use crate::{Error, Format, Model, Report, Severity, Stage};
 
-/// A layer's type in plain words: `courtyard` is "Courtyard", `3D body` stays "3D body".
+/// A layer's type in plain words: `courtyard` is "Courtyard", `3D body` stays "3D body", and a
+/// Gerber set's `drill` file is a "Drill file".
 pub fn layer_kind_label(kind: Option<&str>) -> String {
     let Some(kind) = kind.filter(|k| !k.is_empty()) else {
         return "—".to_owned();
     };
+    if kind == "drill" {
+        return "Drill file".to_owned();
+    }
     let mut chars = kind.chars();
     chars
         .next()
         .map(|first| first.to_uppercase().chain(chars).collect())
         .unwrap_or_default()
+}
+
+/// Whether a `layers` row is a Gerber set's drill file, which takes `plated-holes` or
+/// `unplated-holes` instead of an artwork role.
+pub fn layer_is_drill(row: &Value) -> bool {
+    row.get("kind").and_then(Value::as_str) == Some("drill")
 }
 
 /// A drawing role in the plain words used by the desktop and command line.
@@ -42,6 +52,8 @@ pub fn layer_role_label(role: &str) -> String {
         "paste-top" => "Paste top".to_owned(),
         "paste-bottom" => "Paste bottom".to_owned(),
         "mechanical" => "Mechanical".to_owned(),
+        "plated-holes" => "Plated holes".to_owned(),
+        "unplated-holes" => "Unplated holes".to_owned(),
         "outline" => "Board outline".to_owned(),
         "copper-all" => "Copper, every layer".to_owned(),
         other => match other.strip_prefix("copper-") {
@@ -565,6 +577,8 @@ pub fn layer_role_supported(role: &str) -> bool {
             | "paste-top"
             | "paste-bottom"
             | "mechanical"
+            | "plated-holes"
+            | "unplated-holes"
             | "none"
     ) || role.strip_prefix("copper-").is_some_and(|s| !s.is_empty())
 }
@@ -2588,5 +2602,8 @@ mod module_layer_label_tests {
         assert_eq!(layer_role_label("left-out"), "Left out");
         assert_eq!(layer_role_label("copper-1"), "Copper (1)");
         assert_eq!(layer_role_label("future-role"), "future-role");
+        assert_eq!(layer_kind_label(Some("drill")), "Drill file");
+        assert_eq!(layer_role_label("plated-holes"), "Plated holes");
+        assert_eq!(layer_role_label("unplated-holes"), "Unplated holes");
     }
 }
