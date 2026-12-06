@@ -1,4 +1,6 @@
 //! Onshape uses the same history writer and source-geometry verifier as native files.
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::io::{Cursor, Read, Write};

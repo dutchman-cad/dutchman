@@ -177,7 +177,7 @@ sketch-profile coils when the target is SolidCraft 0.25 patch 1 or newer. Choose
 `--solidcraft-version x.y.z` on `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The default is the found CLI's version, even with `--no-verify`, else the default (currently 0.52,
 because 0.53's evaluation is slow). The rolling 14-day window is currently
-0.43–0.55. Targets before 0.25 patch 1 block the helix with
+0.43–0.56. Targets before 0.25 patch 1 block the helix with
 `needs SolidCraft 0.25 patch 1 or newer` and the target version, preserving the original
 geometry. Resolved feature parameter
 bindings drive the coil dimensions; dimensions without bindings keep their values.
@@ -266,7 +266,9 @@ and [FreeCAD scripting basics](https://wiki.freecad.org/FreeCAD_Scripting_Basics
 
 Converting a document with TechDraw pages to `.sc` also writes its pages into the design as a
 SolidCraft drawing (SolidCraft 0.47 or newer): each page becomes a sheet with its paper size,
-and each view is drawn from the converted model with its direction, scale and place.
+and each view is drawn from the converted model with its direction, scale and place. A view
+that is not in a projection group keeps its rotation on the page: it is written turned by the
+same angle.
 
 A projection group's views keep their links. The group's front view becomes a base view and
 every other view of the group is projected from it, on the side the page shows it, with the
@@ -288,12 +290,22 @@ with an Info note `drawing.view.written_as_base` saying why, when:
 
 A rotated group view is projected without its rotation, with `drawing.view.rotation_dropped`.
 
-Dimensions and other annotations are still omitted from SolidCraft drawings. Each omitted
-object now has its own loss entry: dimensions distinguish missing semantic records, missing
+A free text annotation (`DrawViewAnnotation`) is written as a note on its sheet, centered on
+its place on the page, one line per line of its `Text`. Its text size becomes the note's
+capital letter height (0.7 of the text size, kept between 0.5 and 100 millimeters); its font,
+color, line spacing and style are not carried, and SolidCraft's drawing font is used, which
+one Info `drawing.note.style_not_carried` says. A rotated note is written level, with
+`drawing.note.rotation_dropped`. A note whose text or place was not read, that has no text,
+or that is longer than 10000 characters is left out with `drawing.note.not_written`, and a
+note SolidCraft refuses is left out with `drawing.write.refused`; the other notes are still
+written.
+
+Dimensions and the other annotations are still omitted from SolidCraft drawings. Each omitted
+object has its own loss entry: dimensions distinguish missing semantic records, missing
 model references, ambiguous records, and references whose mapping to saved SolidCraft geometry
 names is not supported yet. A measurement or paper anchor alone is insufficient for an
-associative dimension. Notes, balloons, manufacturing symbols, images and leaders identify
-the unsupported content separately. The model and existing sheet/view output are unchanged.
+associative dimension. Rich text annotations, balloons, manufacturing symbols, images and
+leaders identify the unsupported content separately with `drawing.annotation.unsupported`.
 
 ## TechDraw to DXF
 

@@ -962,7 +962,10 @@ pub fn repro_members(
 
 /// Whether to read a Fusion archive's designs in parallel. Off by default and not yet a
 /// documented setting: parallel reading holds every design's result until they are put
-/// together, and its memory use on large archives is still being measured.
+/// together. Those results are capped (see [`archive_retained_budget`]). On synthetic
+/// archives of 16 to 255 placed designs (`tests/archive_parallel.rs`), decoding the designs
+/// is under a fifth of the read, so two workers save 3 to 14% of the wall time for 2 to 10%
+/// more peak memory: not yet worth turning on.
 fn parallel_archive_enabled() -> bool {
     std::env::var("DUTCHMAN_PARALLEL_ARCHIVE").as_deref() == Ok("1")
 }
@@ -997,30 +1000,97 @@ fn archive_workers(
             )
         })
         .count();
-    let peak = largest
-        .saturating_mul(ARCHIVE_MEMBER_PEAK_FACTOR)
-        .max(ARCHIVE_MEMBER_PEAK_FLOOR);
-    crate::parallel::workers_with_memory(0, designs, peak, available)
+    crate::parallel::workers_with_memory(0, designs, archive_member_peak(largest), available)
 }
+
+/// Memory set aside for one design worker whose largest design has this working estimate.
+fn archive_member_peak(largest_estimate: u64) -> u64 {
+    largest_estimate
+        .saturating_mul(ARCHIVE_MEMBER_PEAK_FACTOR)
+        .max(ARCHIVE_MEMBER_PEAK_FLOOR)
+}
+
+/// A design result's retained estimate times this covers its in-memory form until
+/// composition, which builds the combined model while the results are still held.
+/// Measured on synthetic archives of 16 to 255 placed designs (`tests/archive_parallel.rs`),
+/// each added byte of estimate took 3.2 to 3.5 resident bytes once held and 5.5 to 6.8 at
+/// composition's peak; eight leaves a margin over the peak.
+const ARCHIVE_RETAINED_FACTOR: u64 = 8;
+
+/// Memory the held design results may take: what free memory leaves after the usual
+/// margin and each worker's peak. `None` when free memory is unknown, so the serial read,
+/// which holds no results, takes the archive.
+fn archive_retained_budget(available: Option<u64>, workers: usize, peak: u64) -> Option<u64> {
+    let workers = u64::try_from(workers).unwrap_or(u64::MAX);
+    available.map(|bytes| {
+        crate::parallel::shared_memory(bytes).saturating_sub(workers.saturating_mul(peak))
+    })
+}
+
+/// Whether the serial read would decode every design: each one is reachable from the root
+/// (listed first) through readable references. A parallel read decodes every design before
+/// composing, so a design the root never uses would only cost time and memory there.
+fn archive_designs_all_used(members: &[cadmpeg_codec_f3d::F3zMember]) -> bool {
+    use cadmpeg_codec_f3d::F3zMemberKind;
+    let mut used = std::collections::BTreeSet::new();
+    let mut pending: Vec<&str> = members
+        .first()
+        .map(cadmpeg_codec_f3d::F3zMember::id)
+        .into_iter()
+        .collect();
+    while let Some(id) = pending.pop() {
+        if !used.insert(id) {
+            continue;
+        }
+        let Some(member) = members.iter().find(|member| member.id() == id) else {
+            continue;
+        };
+        if member.reference_error().is_some() {
+            return false;
+        }
+        pending.extend(member.references().iter().map(String::as_str));
+    }
+    members.iter().all(|member| {
+        !matches!(
+            member.kind(),
+            F3zMemberKind::Design | F3zMemberKind::PlacementOnly
+        ) || used.contains(member.id())
+    })
+}
+
+/// Explicit worker count and held-result budget for a parallel archive read, in place of
+/// the automatic ones.
+#[derive(Debug, Clone, Copy)]
+struct ArchiveLimits {
+    workers: usize,
+    retained: u64,
+}
+
+/// A design a worker left for the serial read: it failed, or the held results would pass
+/// the budget.
+struct LeftForSerial;
 
 /// Reads a Fusion archive's designs on several workers, then puts them together on this
 /// thread in the archive's own order, giving the same result as cadmpeg's serial read.
 /// `None` asks for the serial read: the bytes are not an archive session, one worker is
-/// all that fits, or a design's worker panicked or could not start (the serial read then
-/// decides whether that design matters to the result). `workers` overrides the automatic
-/// count.
+/// all that fits, free memory is unknown, the root does not use every design, the held
+/// results would pass their budget, or a design's worker failed, panicked or could not
+/// start (the serial read then decides whether that design matters to the result).
+/// `limits` overrides the automatic worker count and budget.
 fn decode_archive_parallel(
     bytes: &[u8],
     options: &DecodeOptions,
-    workers: Option<usize>,
+    limits: Option<ArchiveLimits>,
     members: Option<&std::rc::Rc<Members>>,
 ) -> Option<Result<cadmpeg_ir::codec::DecodeResult, DecodeFailure>> {
     use cadmpeg_codec_f3d::observe_f3z_members;
+    use std::sync::atomic::{AtomicBool, Ordering};
     let available = crate::available_memory();
     // Without room for two workers at the smallest peak, skip opening the archive here:
     // the serial read would only open it again.
-    if workers.is_none()
-        && crate::parallel::workers_with_memory(0, 2, ARCHIVE_MEMBER_PEAK_FLOOR, available) < 2
+    if limits.is_none()
+        && (available.is_none()
+            || crate::parallel::workers_with_memory(0, 2, ARCHIVE_MEMBER_PEAK_FLOOR, available) < 2)
     {
         return None;
     }
@@ -1042,20 +1112,39 @@ fn decode_archive_parallel(
         Err(CodecError::WrongFormat(_)) => return None,
         Err(error) => return Some(Err(error.into())),
     };
-    let workers = match workers {
-        Some(workers) => workers.max(1),
+    let ArchiveLimits { workers, retained } = match limits {
+        Some(limits) => ArchiveLimits {
+            workers: limits.workers.max(1),
+            ..limits
+        },
         None => {
-            let workers = archive_workers(
-                session.members(),
-                session.largest_member_working_bytes_estimate(),
-                available,
-            );
+            if !archive_designs_all_used(session.members()) {
+                return None;
+            }
+            let largest = session.largest_member_working_bytes_estimate();
+            let workers = archive_workers(session.members(), largest, available);
             if workers < 2 {
                 return None;
             }
-            workers
+            ArchiveLimits {
+                workers,
+                retained: archive_retained_budget(
+                    available,
+                    workers,
+                    archive_member_peak(largest?),
+                )?,
+            }
         }
     };
+    // Each result holds at least its design's own bytes: when even those pass the budget,
+    // leave the archive to the serial read before decoding anything.
+    let member_bytes = session
+        .members()
+        .iter()
+        .fold(0_u64, |sum, member| sum.saturating_add(member.byte_size()));
+    if member_bytes > retained {
+        return None;
+    }
     let ids: Vec<&str> = session
         .members()
         .iter()
@@ -1066,26 +1155,35 @@ fn decode_archive_parallel(
     }
     let sink = members.map(|observer| observer.sink.clone());
     let source_bytes = bytes.len() as u64;
+    // The held results' running total. Once it passes the budget, every worker stops
+    // taking designs and the serial read, which holds none, takes the archive.
+    let held = std::sync::Mutex::new(0_u64);
+    let over_budget = AtomicBool::new(false);
     let decoded = crate::parallel::prepare_ordered_on_stack(
         &ids,
         workers,
         Some(ARCHIVE_WORKER_STACK),
         |id| {
-            let decode = || session.decode_member(id);
-            match &sink {
-                // The member observer is per thread, so each worker reports through its own.
-                Some(sink) => observe_f3z_members(
-                    std::rc::Rc::new(Members {
-                        phase: Default::default(),
-                        step: Default::default(),
-                        bytes: source_bytes,
-                        sink: sink.clone(),
-                        started: Default::default(),
-                        compose: false,
-                    }),
-                    decode,
-                ),
-                None => decode(),
+            if over_budget.load(Ordering::Relaxed) {
+                return Err(LeftForSerial);
+            }
+            let decoded = decode_archive_member(&session, id, sink.as_ref(), source_bytes)
+                .map_err(|_| LeftForSerial)?;
+            let cost = decoded
+                .retained_bytes_estimate()
+                .ok()
+                .map(|bytes| bytes.saturating_mul(ARCHIVE_RETAINED_FACTOR));
+            let total = cost.and_then(|cost| {
+                let mut total = held.lock().ok()?;
+                *total = total.saturating_add(cost);
+                Some(*total)
+            });
+            match total {
+                Some(total) if total <= retained => Ok(decoded),
+                _ => {
+                    over_budget.store(true, Ordering::Relaxed);
+                    Err(LeftForSerial)
+                }
             }
         },
     );
@@ -1103,6 +1201,32 @@ fn decode_archive_parallel(
         }
         None => compose(),
     })
+}
+
+/// Decodes one archive design on a worker, reporting through that worker's own member
+/// observer when progress is wanted.
+fn decode_archive_member(
+    session: &cadmpeg_codec_f3d::F3zSession<'_>,
+    id: &str,
+    sink: Option<&std::sync::Arc<dyn crate::MemberObserver>>,
+    source_bytes: u64,
+) -> Result<cadmpeg_codec_f3d::F3zDecodedMember, CodecError> {
+    let decode = || session.decode_member(id);
+    match sink {
+        // The member observer is per thread, so each worker reports through its own.
+        Some(sink) => cadmpeg_codec_f3d::observe_f3z_members(
+            std::rc::Rc::new(Members {
+                phase: Default::default(),
+                step: Default::default(),
+                bytes: source_bytes,
+                sink: sink.clone(),
+                started: Default::default(),
+                compose: false,
+            }),
+            decode,
+        ),
+        None => decode(),
+    }
 }
 
 /// Scoped phase records survive error returns and caught decoder panics.
@@ -2797,6 +2921,8 @@ mod tests {
                 false,
                 archive("Unreadable.f3d", &spares, zip::CompressionMethod::Deflated),
             ),
+            // A root that places two designs, beside one it never uses.
+            (true, referencing_archive(true)),
         ];
         let options = DecodeOptions {
             depth: DecodeDepth::Design,
@@ -2808,14 +2934,89 @@ mod tests {
             assert_eq!(serial.is_ok(), *reads, "{serial:?}");
             for workers in [1, 2, 4] {
                 for _ in 0..2 {
-                    let parallel = decode_archive_parallel(bytes, &options, Some(workers), None)
+                    let parallel = decode_archive_parallel(bytes, &options, limits(workers), None)
                         .expect("an archive session");
                     assert_same_read(&serial, &parallel);
                 }
             }
         }
+        // The placed designs really are merged, so the comparison covers composition.
+        let serial = cadmpeg_codec_f3d::F3dCodec
+            .decode(&mut Cursor::new(referencing_archive(true)), &options)
+            .unwrap();
+        assert!(
+            serial
+                .report()
+                .notes
+                .iter()
+                .any(|note| note == "merged 2 external occurrence(s) from the f3z archive"),
+            "{:?}",
+            serial.report().notes
+        );
         // A single design is not an archive session; the serial read takes it.
-        assert!(decode_archive_parallel(&cube, &options, Some(2), None).is_none());
+        assert!(decode_archive_parallel(&cube, &options, limits(2), None).is_none());
+    }
+
+    /// An explicit worker count with no budget for held results.
+    fn limits(workers: usize) -> Option<ArchiveLimits> {
+        Some(ArchiveLimits {
+            workers,
+            retained: u64::MAX,
+        })
+    }
+
+    /// A copy of the unit cube design whose redirections stream places `targets`, written
+    /// as cadmpeg's public F3Z test recipe writes one.
+    fn with_references(design: &[u8], own: &str, targets: &[&str]) -> Vec<u8> {
+        use std::io::{Read, Write};
+        let mut source = zip::ZipArchive::new(Cursor::new(design)).unwrap();
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for index in 0..source.len() {
+            let mut entry = source.by_index(index).unwrap();
+            let name = entry.name().unwrap().into_owned();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            zip.start_file(name, options).unwrap();
+            zip.write_all(&bytes).unwrap();
+        }
+        let mut designs = vec![format!(
+            r#"{{"file-version":1,"targetFileName":"{own}","displayName":"root","lineageUrn":"urn:x:lineage:Root","versionUrn":"urn:x:file:Root?version=1"}}"#
+        )];
+        let mut references = Vec::new();
+        for (n, target) in targets.iter().enumerate() {
+            designs.push(format!(
+                r#"{{"file-version":1,"targetFileName":"{target}","displayName":"c{n}","lineageUrn":"urn:x:lineage:K{n}","versionUrn":"urn:x:file:K{n}?version=1"}}"#
+            ));
+            references.push(format!(
+                r#"{{"from":"{own}","relativePath":"{target}","type":"XREF","properties":[{{"neutronRole":{{"value":"aaaabbbb-cccc-dddd-eeee-ffff0000111{n}","dataType":"STRING"}}}},{{"neutronData":{{"value":"aaaabbbb-cccc-dddd-eeee-ffff0000111{n}","dataType":"STRING"}}}}]}}"#
+            ));
+        }
+        let json = format!(
+            r#"{{"name":"RedirectionsStream","schema-version":0,"designs":[{}],"references":[{}]}}"#,
+            designs.join(","),
+            references.join(",")
+        );
+        zip.start_file("RedirectionsStream.dat", options).unwrap();
+        zip.write_all(json.as_bytes()).unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// An archive whose root places two leaf designs, with an unused spare design when
+    /// `spare` is set.
+    fn referencing_archive(spare: bool) -> Vec<u8> {
+        let cube = unit_cube();
+        let root = with_references(&cube, "Root.f3d", &["Leaf A.f3d", "Leaf B.f3d"]);
+        let mut members: Vec<(&str, &[u8])> = vec![
+            ("Root.f3d", &root),
+            ("Leaf A.f3d", &cube),
+            ("Leaf B.f3d", &cube),
+        ];
+        if spare {
+            members.push(("Spare.f3d", &cube));
+        }
+        archive("Root.f3d", &members, zip::CompressionMethod::Deflated)
     }
 
     #[test]
@@ -2874,7 +3075,7 @@ mod tests {
             policy: policy(),
             strictness: cadmpeg_ir::report::strictness::Strictness::default(),
         };
-        let read = decode_archive_parallel(&bytes, &options, Some(3), Some(&members));
+        let read = decode_archive_parallel(&bytes, &options, limits(3), Some(&members));
         assert!(matches!(read, Some(Ok(_))), "{read:?}");
         drop(members);
         let events = events.0.lock().unwrap();
@@ -2937,5 +3138,143 @@ mod tests {
         assert_eq!(archive_workers(members, None, Some(64 * GIB)), 1);
         assert_eq!(archive_workers(members, Some(GIB), Some(16 * GIB)), 1);
         assert_eq!(archive_workers(&members[..1], Some(1), Some(64 * GIB)), 1);
+    }
+
+    #[test]
+    fn parallel_archive_reading_keeps_held_results_within_their_budget() {
+        use crate::{MemberEvent, MemberObserver};
+        use std::sync::{Arc, Mutex};
+        #[derive(Default)]
+        struct Started(Mutex<Vec<String>>);
+        impl MemberObserver for Started {
+            fn member_event(
+                &self,
+                path: &str,
+                event: MemberEvent,
+                _: u64,
+                _: Option<&'static str>,
+            ) {
+                if event == MemberEvent::Start {
+                    self.0.lock().unwrap().push(path.into());
+                }
+            }
+        }
+        let bytes = referencing_archive(false);
+        let options = DecodeOptions {
+            depth: DecodeDepth::Design,
+            policy: policy(),
+            strictness: cadmpeg_ir::report::strictness::Strictness::default(),
+        };
+        let arena = DecodeArena::new();
+        let (ctx, root) = DecodeContext::from_root_bytes(&bytes, &arena, &options.policy).unwrap();
+        let session = cadmpeg_codec_f3d::F3dCodec
+            .open_archive(&ctx, root)
+            .unwrap();
+        let member_bytes: u64 = session
+            .members()
+            .iter()
+            .map(cadmpeg_codec_f3d::F3zMember::byte_size)
+            .sum();
+        let held: Vec<u64> = session
+            .members()
+            .iter()
+            .map(|member| {
+                session
+                    .decode_member(member.id())
+                    .unwrap()
+                    .retained_bytes_estimate()
+                    .unwrap()
+                    * ARCHIVE_RETAINED_FACTOR
+            })
+            .collect();
+        let all_held: u64 = held.iter().sum();
+        // Only designs report a start; the archive's other entries are read silently.
+        let designs = session
+            .members()
+            .iter()
+            .filter(|member| *member.kind() == cadmpeg_codec_f3d::F3zMemberKind::Design)
+            .count();
+        assert_eq!(designs, 3);
+        // The root's held result alone passes a budget that fits every design's bytes.
+        assert!(held[0] > member_bytes, "{held:?} {member_bytes}");
+        let read = |workers: usize, retained: u64| {
+            let started = Arc::new(Started::default());
+            let members = std::rc::Rc::new(Members {
+                phase: std::cell::RefCell::new(Some(Phase::new(
+                    Some(started.clone()),
+                    "container_prepare",
+                    bytes.len() as u64,
+                ))),
+                step: Default::default(),
+                bytes: bytes.len() as u64,
+                sink: started.clone(),
+                started: Default::default(),
+                compose: true,
+            });
+            let read = decode_archive_parallel(
+                &bytes,
+                &options,
+                Some(ArchiveLimits { workers, retained }),
+                Some(&members),
+            );
+            let started = started.0.lock().unwrap().clone();
+            (read, started)
+        };
+        // Designs whose own bytes pass the budget are left to the serial read undecoded.
+        let (parallel, started) = read(2, member_bytes - 1);
+        assert!(parallel.is_none());
+        assert!(started.is_empty(), "{started:?}");
+        // Once the held results pass the budget, the workers stop taking designs.
+        let (parallel, started) = read(1, member_bytes);
+        assert!(parallel.is_none());
+        assert_eq!(started.len(), 1, "{started:?}");
+        for workers in [1, 2, 4] {
+            let (parallel, _) = read(workers, all_held - 1);
+            assert!(parallel.is_none());
+        }
+        // A budget that holds every result reads in parallel, the same as the serial read.
+        let serial = cadmpeg_codec_f3d::F3dCodec.decode(&mut Cursor::new(&bytes), &options);
+        for workers in [1, 2, 4] {
+            let (parallel, started) = read(workers, all_held);
+            assert_same_read(&serial, &parallel.expect("a parallel read"));
+            assert_eq!(started.len(), designs, "{started:?}");
+        }
+    }
+
+    #[test]
+    fn parallel_archive_reading_needs_every_design_used() {
+        let used = |bytes: &[u8]| {
+            let arena = DecodeArena::new();
+            let policy = policy();
+            let (ctx, root) = DecodeContext::from_root_bytes(bytes, &arena, &policy).unwrap();
+            let session = cadmpeg_codec_f3d::F3dCodec
+                .open_archive(&ctx, root)
+                .unwrap();
+            archive_designs_all_used(session.members())
+        };
+        assert!(used(&referencing_archive(false)));
+        // The serial read never decodes a design the root does not reach.
+        assert!(!used(&referencing_archive(true)));
+        let cube = unit_cube();
+        let lone = archive(
+            "Root.f3d",
+            &[("Root.f3d", &cube), ("Notes.txt", b"text")],
+            zip::CompressionMethod::Stored,
+        );
+        assert!(used(&lone));
+    }
+
+    #[test]
+    fn archive_retained_budget_keeps_the_margin_and_worker_peaks() {
+        const GIB: u64 = 1 << 30;
+        assert_eq!(archive_retained_budget(None, 2, GIB), None);
+        // 64 GiB keeps a 16 GiB margin and two 1 GiB peaks.
+        assert_eq!(
+            archive_retained_budget(Some(64 * GIB), 2, GIB),
+            Some(46 * GIB)
+        );
+        assert_eq!(archive_retained_budget(Some(2 * GIB), 2, GIB), Some(0));
+        assert_eq!(archive_member_peak(1), ARCHIVE_MEMBER_PEAK_FLOOR);
+        assert_eq!(archive_member_peak(u64::MAX), u64::MAX);
     }
 }

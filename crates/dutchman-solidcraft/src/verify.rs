@@ -8,6 +8,8 @@ use crate::SolidCraftEvaluator;
 pub(crate) mod checkpoints;
 mod evidence;
 mod regions;
+#[cfg(not(target_family = "wasm"))]
+use dutchman_core::activity::Process;
 use dutchman_core::time::Instant;
 pub(crate) use evidence::{compare_report, record_unavailable};
 use std::path::{Path, PathBuf};
@@ -436,7 +438,7 @@ pub fn chosen_cli(chosen: &Path) -> Result<PathBuf, String> {
 pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 
 /// The newest minor known at build time. Patch releases need no constant update.
-pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 55];
+pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 56];
 
 /// The minor targeted when no CLI or explicit target says otherwise. It trails the newest
 /// minor while that release's evaluation is too slow for routine verification.
@@ -454,6 +456,11 @@ pub enum VersionGate {
     /// Rigid moves of resolved earlier bodies. This feature-specific gate does not
     /// count towards an installed release's general history notice.
     MoveBody,
+    /// Fixed-plane drafts of faces of the feature's own input topology.
+    Draft,
+    /// Trimmed regions whose boundary is pinched where a hole touches the outer boundary from
+    /// inside, named by one interior point; older releases pick a different region there.
+    PinchedRegion,
     /// Planar face translation and rotation with a replay proof.
     TransformFace,
     /// Linked Insert Design with cached bodies and a source file.
@@ -479,6 +486,13 @@ pub enum VersionGate {
     /// Fillets and chamfers that blend only their listed edges (`tangent_chain: false`). Only
     /// Onshape blends need it, so it does not count towards an installed release's history notice.
     BlendListedEdges,
+    /// 45-degree distance-and-angle chamfers proven square from SolidCraft's replayed faces: on
+    /// open circular arcs and straight edges beside a curved one, with or without the curve in
+    /// the selection, and every edge the tangent chain carries the chamfer on to. The gate
+    /// starts at the oldest release of the support window; older targets keep the original
+    /// geometry. Every target before it already loses split-face history, so it adds no history
+    /// notice.
+    SquareFaceChamfer,
     /// Extrude From and To Object on a flat face at a slant to the sketch.
     SlantedFaceExtent,
     /// Planar extrude face picks evaluated from circular or classified trims.
@@ -505,6 +519,10 @@ pub enum VersionGate {
     /// (solidcraft#20136). No release carries it yet, so it has no minimum version and no
     /// known target supports it. When a release does, give it that release here.
     UnifiedThread,
+    /// Extrude ends at a work plane or point after earlier geometry, written as a blind
+    /// distance from the extrude's start to the plane. Blind extents predate the window; the
+    /// gate starts at the oldest release of the support window.
+    WorkPlaneExtent,
 }
 
 impl VersionGate {
@@ -515,6 +533,8 @@ impl VersionGate {
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
             Self::MoveBody => SolidCraftVersion::V0_45_0,
+            Self::Draft => SolidCraftVersion::V0_46_1,
+            Self::PinchedRegion => SolidCraftVersion::V0_54_0,
             Self::LinkedDesign => SolidCraftVersion::V0_44_0,
             Self::ThinExtrude => SolidCraftVersion::V0_44_0,
             Self::TopologicalEdges => SolidCraftVersion::V0_44_0,
@@ -525,12 +545,14 @@ impl VersionGate {
             Self::HoleThreadDepth => SolidCraftVersion::V0_40_0,
             Self::HoleThreadClass => SolidCraftVersion::V0_43_0,
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
+            Self::SquareFaceChamfer => SolidCraftVersion::V0_46_1,
             Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
             Self::CircularFaceExtent | Self::CurvedTerminalFace => SolidCraftVersion::V0_52_0,
             Self::RemoveBody => SolidCraftVersion::V0_40_0,
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
+            Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
         }
     }
 
@@ -614,6 +636,9 @@ pub struct SolidCraftVersion([u64; 3]);
 impl SolidCraftVersion {
     /// First release whose CLI eval path can be avoided with a measured inspection.
     pub const V0_53_0: Self = Self([0, 53, 0]);
+    /// First release whose point pick names the region beside a hole that touches the outer
+    /// boundary from inside; 0.53 picks the region and the hole together.
+    pub const V0_54_0: Self = Self([0, 54, 0]);
 
     /// First release with Transform Face and with symmetric and independent two-sided extrusion
     /// tapers; also the release used to prove circular planar extrude face selections.
@@ -621,6 +646,13 @@ impl SolidCraftVersion {
     /// First release with inch Unified (UNC, UNF) thread designations.
     pub const V0_51_2: Self = Self([0, 51, 2]);
     pub const V0_50_0: Self = Self([0, 50, 0]);
+    /// Oldest release in the window when 45-degree chamfers on open arcs were proven from
+    /// SolidCraft's replayed faces.
+    pub const V0_46_1: Self = Self([0, 46, 1]);
+
+    /// Oldest release in the window when fixed-plane draft history and work-plane extrude ends
+    /// were mapped.
+    pub const V0_46_0: Self = Self([0, 46, 0]);
 
     /// Release used to prove profiles from resolved sketch features.
     pub const V0_45_0: Self = Self([0, 45, 0]);
@@ -860,25 +892,18 @@ fn registered() -> Option<PathBuf> {
 fn reg_query(key: &str, name: &str, view: &str) -> Option<String> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         // No console window flashing up from the desktop app.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let reg = std::env::var_os("SystemRoot")
             .map(|root| Path::new(&root).join("System32").join("reg.exe"))
             .unwrap_or_else(|| PathBuf::from("reg"));
-        let mut command = Command::new(reg);
+        let mut command = dutchman_core::background_command(reg);
         command.arg("query").arg(key);
         if name == "(Default)" {
             command.arg("/ve");
         } else {
             command.arg("/v").arg(name);
         }
-        let output = command
-            .arg(view)
-            .stdin(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .ok()?;
+        let output = command.arg(view).stdin(Stdio::null()).output().ok()?;
         output
             .status
             .success()
@@ -1063,7 +1088,7 @@ fn probe_version_with_waits(
 
 #[cfg(not(target_family = "wasm"))]
 fn probe_version_once(cli: &Path, timeout: Duration) -> Result<(VersionProbe, bool), String> {
-    let mut child = match spawn(cli, |command| {
+    let mut child = match spawn(cli, "check the SolidCraft version", |command| {
         command
             .arg("--version")
             .stdin(Stdio::null())
@@ -1136,7 +1161,7 @@ fn blocked_failure(cli: &Path) -> Option<String> {
     {
         let resolved = std::fs::canonicalize(cli).ok();
         let app = enclosing_app(resolved.as_deref().unwrap_or(cli))?;
-        let output = Command::new("/usr/bin/xattr")
+        let output = dutchman_core::background_command("/usr/bin/xattr")
             .arg("-p")
             .arg("com.apple.quarantine")
             .arg(app)
@@ -2252,7 +2277,7 @@ pub(crate) fn evaluate_json(
     let output = dir.join(format!("{name}.json"));
     std::fs::write(&input, design).map_err(|err| format!("cannot stage the design: {err}"))?;
     // Like every other run of the CLI, retry while the system says it is busy being written.
-    let mut child = spawn(cli, |command| {
+    let mut child = spawn(cli, "check the written design", |command| {
         command
             .arg("eval")
             .arg(&input)
@@ -2732,7 +2757,7 @@ pub(crate) fn run_script(
     let text =
         serde_json::to_string(script).map_err(|err| format!("cannot write the script: {err}"))?;
     std::fs::write(&path, text).map_err(|err| format!("cannot stage the script: {err}"))?;
-    let mut child = spawn(cli, |command| {
+    let mut child = spawn(cli, "replay the design's history checks", |command| {
         command
             .arg("run")
             .arg(&path)
@@ -2780,7 +2805,7 @@ pub(crate) fn run_and_save(
     let text =
         serde_json::to_string(script).map_err(|err| format!("cannot write the script: {err}"))?;
     std::fs::write(&path, text).map_err(|err| format!("cannot stage the script: {err}"))?;
-    let mut child = spawn(cli, |command| {
+    let mut child = spawn(cli, "save the drawing", |command| {
         command
             .arg("run")
             .arg(&path)
@@ -2829,12 +2854,12 @@ pub fn hide_console(command: &mut Command) {
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn spawn(
     cli: &Path,
+    purpose: &str,
     configure: impl Fn(&mut Command),
-) -> std::io::Result<std::process::Child> {
+) -> std::io::Result<Process> {
     let mut tries = 0;
     loop {
-        let mut command = Command::new(cli);
-        hide_console(&mut command);
+        let mut command = dutchman_core::background_command(cli);
         configure(&mut command);
         match command.spawn() {
             Err(err)
@@ -2843,7 +2868,11 @@ pub(crate) fn spawn(
                 tries += 1;
                 std::thread::sleep(POLL);
             }
-            spawned => return spawned,
+            Ok(child) => return Ok(Process::started(child, cli, purpose)),
+            Err(err) => {
+                Process::start_failed(cli, purpose, &err);
+                return Err(err);
+            }
         }
     }
 }
@@ -2905,7 +2934,7 @@ fn check_must_stop() -> bool {
 /// Waits for `child` until `deadline`, killing it then.
 #[cfg(not(target_family = "wasm"))]
 fn wait(
-    child: &mut std::process::Child,
+    child: &mut Process,
     cli: &Path,
     deadline: Instant,
 ) -> Result<std::process::ExitStatus, String> {
@@ -4709,6 +4738,95 @@ mod cli_tests {
             Shown::Short(_)
         ));
     }
+
+    /// A stand-in CLI that runs `body`, for the activity log tests.
+    fn activity_cli(dir: &Path, body: &str) -> PathBuf {
+        let cli = dir.join(CLI_NAME);
+        std::fs::write(&cli, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        cli
+    }
+
+    #[test]
+    fn a_cli_run_records_its_start_and_exit_in_the_activity_log() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        // `run <script> --in <design> --results --allow-errors --json-out <output>`
+        let cli = activity_cli(dir.path(), "printf '[]' > \"$8\"");
+        let log = dir.path().join(dutchman_core::activity::FILE_NAME);
+        let design = dir.path().join("design.sc");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let results = dutchman_core::activity::with_log(Some(log.clone()), || {
+            run_script(&cli, deadline, dir.path(), "check", &design, &[])
+        });
+        assert_eq!(results, Ok(Vec::new()));
+        let text = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(
+            lines[0].contains("process start: solidcraft-cli (pid ")
+                && lines[0].ends_with(") to replay the design's history checks"),
+            "{text}"
+        );
+        assert!(
+            lines[1].ends_with("to replay the design's history checks: exit code 0"),
+            "{text}"
+        );
+        // Only the program's name and purpose: never its folder, arguments or files.
+        assert!(!text.contains(&*dir.path().to_string_lossy()), "{text}");
+    }
+
+    #[test]
+    fn a_cli_run_stopped_at_its_deadline_says_so_in_the_activity_log() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let cli = activity_cli(dir.path(), "exec sleep 30");
+        let log = dir.path().join(dutchman_core::activity::FILE_NAME);
+        let design = dir.path().join("design.sc");
+        let deadline = Instant::now() + Duration::from_millis(200);
+        let results = dutchman_core::activity::with_log(Some(log.clone()), || {
+            run_script(&cli, deadline, dir.path(), "check", &design, &[])
+        });
+        assert!(results.is_err());
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(text.lines().count(), 2, "{text}");
+        assert!(
+            text.ends_with("to replay the design's history checks: stopped by Dutchman\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_cli_that_cannot_start_is_recorded_in_the_activity_log() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join(dutchman_core::activity::FILE_NAME);
+        let missing = dir.path().join("missing").join(CLI_NAME);
+        let spawned = dutchman_core::activity::with_log(Some(log.clone()), || {
+            spawn(&missing, "check the written design", |_| {}).map(|_| ())
+        });
+        assert!(spawned.is_err());
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(
+            text.contains("process did not start: solidcraft-cli to check the written design: "),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_cli_run_writes_no_activity_log_while_it_is_off() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let cli = activity_cli(dir.path(), "printf '[]' > \"$8\"");
+        let design = dir.path().join("design.sc");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let results = dutchman_core::activity::with_log(None, || {
+            run_script(&cli, deadline, dir.path(), "check", &design, &[])
+        });
+        assert_eq!(results, Ok(Vec::new()));
+        assert!(!dir.path().join(dutchman_core::activity::FILE_NAME).exists());
+    }
 }
 
 #[cfg(test)]
@@ -4843,6 +4961,9 @@ mod version_tests {
         assert_eq!(target.extension(), previous.extension());
         assert!(!VersionGate::MoveBody.supported(previous));
         assert!(VersionGate::MoveBody.supported(target));
+        assert!(!VersionGate::Draft.supported(target));
+        assert!(!VersionGate::Draft.supported(SolidCraftVersion::V0_46_0));
+        assert!(VersionGate::Draft.supported(SolidCraftVersion::V0_46_1));
         assert!(!loses_history_before_split_faces(previous));
         assert!(!loses_history_before_split_faces(target));
     }
@@ -4878,6 +4999,9 @@ mod version_tests {
         }
         assert_eq!(target.extension(), previous.extension());
         assert!(!loses_history_before_split_faces(target));
+        // Draft history starts at 0.46.1, the oldest release in the window when it was gated.
+        assert!(!VersionGate::Draft.supported(previous));
+        assert!(VersionGate::Draft.supported(target));
     }
 
     #[test]
@@ -4894,6 +5018,7 @@ mod version_tests {
             VersionGate::ScopedBodies,
             VersionGate::ClosedCircleBlend,
             VersionGate::MoveBody,
+            VersionGate::Draft,
         ] {
             assert_eq!(gate.supported(target), gate.supported(previous));
         }
@@ -4915,6 +5040,7 @@ mod version_tests {
             VersionGate::ScopedBodies,
             VersionGate::ClosedCircleBlend,
             VersionGate::MoveBody,
+            VersionGate::Draft,
         ] {
             assert_eq!(gate.supported(target), gate.supported(previous));
         }
@@ -4936,6 +5062,7 @@ mod version_tests {
             VersionGate::ScopedBodies,
             VersionGate::ClosedCircleBlend,
             VersionGate::MoveBody,
+            VersionGate::Draft,
         ] {
             assert_eq!(gate.supported(target), gate.supported(previous));
         }
@@ -4957,6 +5084,7 @@ mod version_tests {
             VersionGate::ScopedBodies,
             VersionGate::ClosedCircleBlend,
             VersionGate::MoveBody,
+            VersionGate::Draft,
         ] {
             assert_eq!(gate.supported(target), gate.supported(previous));
         }
@@ -4978,6 +5106,7 @@ mod version_tests {
             VersionGate::ScopedBodies,
             VersionGate::ClosedCircleBlend,
             VersionGate::MoveBody,
+            VersionGate::Draft,
             VersionGate::UnifiedThread,
         ] {
             assert_eq!(gate.supported(target), gate.supported(previous));
@@ -5010,6 +5139,7 @@ mod version_tests {
             VersionGate::ScopedBodies,
             VersionGate::ClosedCircleBlend,
             VersionGate::MoveBody,
+            VersionGate::Draft,
             VersionGate::UnifiedThread,
         ] {
             assert_eq!(gate.supported(target), gate.supported(previous));
@@ -5035,6 +5165,7 @@ mod version_tests {
             VersionGate::ScopedBodies,
             VersionGate::ClosedCircleBlend,
             VersionGate::MoveBody,
+            VersionGate::Draft,
             VersionGate::UnifiedThread,
         ] {
             assert_eq!(gate.supported(target), gate.supported(previous));
@@ -5066,12 +5197,41 @@ mod version_tests {
         }
         assert_eq!(target.extension(), previous.extension());
         assert!(!loses_history_before_split_faces(target));
+        assert!(!VersionGate::PinchedRegion.supported(previous));
+        assert!(VersionGate::PinchedRegion.supported(target));
     }
 
     #[test]
     fn target_055_keeps_054_writer_capabilities() {
         let target: SolidCraftVersion = "0.55.0".parse().unwrap();
         let previous: SolidCraftVersion = "0.54.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+            VersionGate::PinchedRegion,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
+    fn target_056_keeps_055_writer_capabilities() {
+        // SolidCraft 0.56 saves design format 79; our writer gates stay unchanged.
+        let target: SolidCraftVersion = "0.56.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.55.0".parse().unwrap();
         assert!(VersionGate::MultiSideTaper.supported(target));
         assert!(VersionGate::MultiSideTaper.supported(previous));
         for gate in [
@@ -5129,7 +5289,10 @@ mod version_tests {
             ("0.55.0", "current"),
             ("0.55.1", "current"),
             ("0.55.9", "current"),
-            ("0.56.0", "newer"),
+            ("0.56.0", "current"),
+            ("0.56.1", "current"),
+            ("0.56.9", "current"),
+            ("0.57.0", "newer"),
             ("0.17.99", "too_old"),
         ] {
             assert_eq!(

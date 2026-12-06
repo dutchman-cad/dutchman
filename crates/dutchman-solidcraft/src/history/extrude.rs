@@ -15,6 +15,10 @@ pub(super) const SHAPE_RESULT: &str = "_shape_result";
 /// A face on an imported base needs a result proof as well as an input-face proof.
 pub(super) const BASE_FACE_RESULT: &str = "_base_face_result";
 
+/// A work plane or point end after earlier geometry, until the start height turns it into a
+/// blind distance. Never written.
+const PLANE_END: &str = "_plane_end";
+
 /// Maps an extrude feature whose operation is `definition`.
 pub(crate) fn map(
     feature: &Value,
@@ -229,6 +233,7 @@ pub(crate) fn map(
     )?;
     if face_profile
         && (extent.contains_key("to")
+            || extent.contains_key(PLANE_END)
             || extent.contains_key("from")
             || definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face"))
     {
@@ -237,7 +242,11 @@ pub(crate) fn map(
     // The blind distance of the first side keeps the parameter that sets it, so editing the
     // parameter lengthens the extrude.
     let same_side = same_side_span(definition.get("extent"), forward)?;
-    if same_side.is_none() && !extent.contains_key("through_all") && !extent.contains_key("to") {
+    if same_side.is_none()
+        && !extent.contains_key("through_all")
+        && !extent.contains_key("to")
+        && !extent.contains_key(PLANE_END)
+    {
         let first = ["/extent/side", "/extent/first"]
             .iter()
             .find_map(|path| number(definition.pointer(path)?.pointer("/termination/length")));
@@ -328,6 +337,34 @@ pub(crate) fn map(
             start_height += offset;
             extent.insert("start_offset".to_owned(), json!(mm(offset)));
         }
+    }
+    if let Some(plane) = extent.remove(PLANE_END) {
+        // SolidCraft has no construction plane to end at, and a To Object point could
+        // become a pick of an existing face. The plane is parallel to the sketch, so the
+        // end is the same at a blind distance from the start.
+        if slanted_start {
+            return Err(
+                "a to-plane extrude ending at a work plane or point and starting from a slanted face is not supported yet"
+                    .to_owned(),
+            );
+        }
+        let origin = v3(Some(&plane)).ok_or("its terminating plane origin is malformed")?;
+        let height: f64 = origin
+            .iter()
+            .zip(sketch.origin)
+            .zip(sketch.normal)
+            .map(|((coordinate, origin), normal)| (coordinate - origin) * normal)
+            .sum();
+        let sign = if extent.get("direction").and_then(Value::as_str) == Some("negative") {
+            -1.0
+        } else {
+            1.0
+        };
+        let length = (height - start_height) * sign;
+        if !length.is_finite() || length <= 1e-9 {
+            return Err("its terminating plane is not along the selected extrude side".to_owned());
+        }
+        extent.insert("distance".to_owned(), json!(mm(length)));
     }
     if let Some(target) = extent.get("to") {
         // SolidCraft's To Object chooses a side from the point, whereas CADIR's
@@ -608,7 +645,7 @@ fn extent(
         }
         Some("symmetric") => {
             let side = side(feature, extent.get("side"), ctx, normal, travel)?;
-            if matches!(side, Side::ToObject(..)) {
+            if matches!(side, Side::ToObject(..) | Side::ToPlane(_)) {
                 return Err("a symmetric extrude to an object is not supported yet".to_owned());
             }
             out.insert("direction".to_owned(), json!("symmetric"));
@@ -763,6 +800,8 @@ enum Side {
     Blind(f64),
     ThroughAll,
     ToObject([f64; 3], Option<f64>),
+    /// A parallel work plane or point after earlier geometry, through this point.
+    ToPlane([f64; 3]),
 }
 
 fn side(
@@ -813,12 +852,19 @@ fn side(
                     } else {
                         why
                     };
-                    let value = selection
+                    let Some(value) = selection
                         .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
                         .and_then(|s| s.get("value"))
                         .filter(|value| super::face_profile::is_cylinder_end(feature, value, ctx))
-                        .ok_or(why)?;
-                    super::face_profile::cylinder_end(feature, value, ctx, travel)?
+                    else {
+                        ctx.curved_end = super::faces::curved(ctx, selection);
+                        return Err(why);
+                    };
+                    super::face_profile::cylinder_end(feature, value, ctx, travel).inspect_err(
+                        |_| {
+                            ctx.curved_end = true;
+                        },
+                    )?
                 }
             };
             // ToShape carries only a face selection in CADIR; it has no offset or flip.
@@ -841,14 +887,18 @@ fn side(
             // the same face exists at this point of the timeline, unless the plane is
             // itself a face's surface: then a pick of that face ends at the same plane.
             let on_face = termination.get("source").and_then(Value::as_str) == Some("face_surface");
-            if ctx.builds && !on_face {
-                return Err(
-                    "a to-plane extrude ending at a work plane or point after earlier geometry is not supported yet: CADIR does not supply the input face geometry needed to distinguish a plane point from an existing body face"
-                        .to_owned(),
-                );
-            }
             let point = v3(plane.get("origin"))
                 .ok_or("its terminating plane origin is malformed")?;
+            if ctx.builds && !on_face {
+                // Other plane ends become a blind distance from the start to the plane.
+                if !crate::VersionGate::WorkPlaneExtent.supported(ctx.target_version) {
+                    return Err(
+                        "a to-plane extrude ending at a work plane or point after earlier geometry requires SolidCraft 0.46 or newer; choose a newer target to keep this feature editable"
+                            .to_owned(),
+                    );
+                }
+                return Ok(Side::ToPlane(point));
+            }
             Ok(Side::ToObject(point, None))
         }
         Some("to_vertex") => Err(
@@ -875,6 +925,13 @@ fn put(out: &mut Map<String, Value>, side: Side, key: &str) {
         Side::ThroughAll => {
             out.insert(key.to_owned(), json!("0 mm"));
             out.insert("through_all".to_owned(), json!(true));
+        }
+        Side::ToPlane(point) => {
+            out.insert(key.to_owned(), json!("0 mm"));
+            out.insert(
+                PLANE_END.to_owned(),
+                json!({"x": point[0], "y": point[1], "z": point[2]}),
+            );
         }
     }
 }

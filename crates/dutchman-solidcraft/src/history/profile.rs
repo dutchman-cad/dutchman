@@ -237,7 +237,12 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
                     .iter()
                     .filter_map(|member| member.get("entity").and_then(Value::as_str))
                     .collect();
-                let demoted = super::crossing::demoted(source, &entities, ctx.arena("features"));
+                let demoted = super::crossing::demoted(
+                    source,
+                    &entities,
+                    ctx.arena("features"),
+                    crate::VersionGate::PinchedRegion.supported(ctx.target_version),
+                );
                 if entities.iter().any(|entity| {
                     entity.get("construction").and_then(Value::as_bool) != Some(true)
                         && entity.pointer("/geometry/kind").and_then(Value::as_str)
@@ -310,9 +315,10 @@ pub(super) fn whole_region_sketch(
     }
     let source = ctx.row("sketches", sketch)?;
     let entities = sketch_entities(ctx, sketch);
-    let demoted = super::crossing::demoted(source, &entities, std::slice::from_ref(feature));
+    let pinch = crate::VersionGate::PinchedRegion.supported(ctx.target_version);
+    let demoted = super::crossing::demoted(source, &entities, std::slice::from_ref(feature), pinch);
     let mapped = ctx.sketches.get(sketch)?;
-    let dividing = super::crossing::dividing(source, &entities, feature, &demoted.stray);
+    let dividing = super::crossing::dividing(source, &entities, feature, &demoted.stray, pinch);
     let splitting_ids: BTreeSet<String> = demoted
         .crossing
         .iter()
@@ -803,11 +809,13 @@ fn split_loop(
         sketch,
         &source,
         ctx.arena("features"),
+        crate::VersionGate::PinchedRegion.supported(ctx.target_version),
     ));
     construction.extend(super::crossing::stray_curves(
         sketch,
         &source,
         ctx.arena("features"),
+        crate::VersionGate::PinchedRegion.supported(ctx.target_version),
     ));
     let entities: Vec<&Value> = source
         .into_iter()
@@ -1121,7 +1129,12 @@ fn shares_an_edge(regions: &[Value], ctx: &Context, sketch: &str) -> bool {
         return false;
     };
     let entities = sketch_entities(ctx, sketch);
-    let demoted = super::crossing::demoted(row, &entities, ctx.arena("features"));
+    let demoted = super::crossing::demoted(
+        row,
+        &entities,
+        ctx.arena("features"),
+        crate::VersionGate::PinchedRegion.supported(ctx.target_version),
+    );
     let demoted: BTreeSet<String> = demoted.crossing.into_iter().chain(demoted.stray).collect();
     regions.iter().any(|region| {
         let holes = region
@@ -1220,6 +1233,12 @@ fn region_points_at(
                 .collect::<Option<Vec<_>>>()
         })
         .collect::<Option<Vec<_>>>()?;
+    // Only a region's outer boundary may be pinched where a hole touches it from inside.
+    let gate = crate::VersionGate::PinchedRegion.supported(ctx.target_version);
+    let pinched: Vec<bool> = boundaries
+        .iter()
+        .flat_map(|rings| (0..rings.len()).map(|index| gate && index == 0))
+        .collect();
     let boundaries: Vec<&[Value]> = boundaries.into_iter().flatten().collect();
     let mut used: BTreeSet<&str> = boundaries
         .iter()
@@ -1255,7 +1274,7 @@ fn region_points_at(
     let (resolved, mut error) = if boundaries.is_empty() {
         (Vec::new(), 0.0)
     } else {
-        super::crossing::sampled_trimmed_rings(&boundaries, &entities, refined)?
+        super::crossing::sampled_trimmed_rings(&boundaries, &entities, refined, &pinched)?
     };
     if !refined {
         error = super::crossing::boundary_error(&used_entities)?;

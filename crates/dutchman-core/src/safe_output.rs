@@ -230,6 +230,24 @@ fn write_with_mode(
     private: Option<u32>,
     fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
+    // Only looked at while the activity log records, so the usual write is unchanged.
+    let replacing = replace && crate::activity::recording() && path.try_exists().unwrap_or(false);
+    write_unrecorded(path, replace, retire_old, private, fill)?;
+    crate::activity::record(&if replacing {
+        crate::activity::Event::Replace { path }
+    } else {
+        crate::activity::Event::Write { path }
+    });
+    Ok(())
+}
+
+fn write_unrecorded(
+    path: &Path,
+    replace: bool,
+    retire_old: bool,
+    private: Option<u32>,
+    fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -538,5 +556,25 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"old");
         assert_eq!(write_new(&path, b"new", true).unwrap(), path);
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    }
+
+    #[test]
+    fn writes_are_in_the_activity_log_only_while_it_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("activity.log");
+        let path = dir.path().join("a.txt");
+        crate::activity::with_log(None, || write(&path, b"one", false).unwrap());
+        assert!(!log.exists());
+        std::fs::remove_file(&path).unwrap();
+        crate::activity::with_log(Some(log.clone()), || {
+            write(&path, b"one", false).unwrap();
+            write_own(&path, b"two").unwrap();
+            assert!(write(&path, b"three", false).is_err());
+        });
+        let lines = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = lines.lines().collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].ends_with(&format!(" file write: {}", path.display())));
+        assert!(lines[1].ends_with(&format!(" file replace: {}", path.display())));
     }
 }

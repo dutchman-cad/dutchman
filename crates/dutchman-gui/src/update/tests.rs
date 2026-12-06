@@ -519,6 +519,45 @@ fn a_server_dripping_bytes_cannot_hold_the_feed_check_past_its_total_deadline() 
 }
 
 #[test]
+fn an_update_check_is_in_the_activity_log_by_host_only() {
+    use dutchman_core::activity;
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(2) {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = [0; 2048];
+            let _ = std::io::Read::read(&mut stream, &mut request);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            );
+        }
+    });
+    let url = format!("http://127.0.0.1:{port}/releases.atom?token=secret");
+    let dir = tempfile::tempdir().unwrap();
+    let off = activity::with_log(None, || fetch_with(&url, None, Timeouts::SMALL));
+    assert!(off.is_ok());
+    let log = dir.path().join(activity::FILE_NAME);
+    let on = activity::with_log(Some(log.clone()), || {
+        fetch_with(&url, None, Timeouts::SMALL)
+    });
+    assert!(on.is_ok());
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(
+        text.ends_with(" network request: 127.0.0.1 to check for an update\n"),
+        "{text}"
+    );
+    // The timestamp comes first; the port is checked only in the details after it.
+    let details = text.split_once(' ').unwrap().1;
+    for private in [port.to_string().as_str(), "releases", "secret"] {
+        assert!(!details.contains(private), "{private} in {text}");
+    }
+}
+
+#[test]
 fn a_candidate_build_is_offered_the_final_release_of_its_own_version() {
     let api = br#"{"tag_name":"v0.5.0","prerelease":false,"draft":false,"body":"Final."}"#;
     for (installed, offered) in [
@@ -543,4 +582,67 @@ fn a_final_build_is_never_offered_a_candidate() {
     assert!(parse_feed(&atom(&["v0.5.0-rc.1", "v0.5.0-rc.2"]))
         .unwrap()
         .is_none());
+}
+
+/// The update window's text, as it read before it came from the catalogs.
+const UPDATE_WINDOW_ENGLISH: &[(Text, &str)] = &[
+    (Text::UpdateWindowTitle, "Dutchman update"),
+    (Text::UpdateWindowChecking, "Checking for updates…"),
+    (Text::UpdateWindowCheckFailed, "Could not check for updates"),
+    (Text::UpdateWindowRetry, "Retry"),
+    (Text::UpdateWindowDownloadPage, "Download page"),
+    (Text::UpdateWindowNotesUnread, "Release notes could not be read. Open the release page to read them."),
+    (Text::UpdateWindowReleasePage, "Release page"),
+    (Text::UpdateWindowDownload, "Download"),
+    (Text::UpdateWindowSkipVersion, "Skip this version"),
+    (Text::UpdateWindowRemindLater, "Remind me later"),
+    (Text::UpdateWindowRemindLaterHint, "Hide updates for three days"),
+    (Text::UpdateWindowScoopConfirm, "Dutchman closes, Scoop updates it, and Dutchman opens again."),
+    (Text::UpdateWindowUpdateAndRestart, "Update and restart"),
+    (Text::UpdateWindowCancel, "Cancel"),
+    (Text::UpdateWindowFinishBeforeUpdating, "Finish the current conversion before updating."),
+    (Text::UpdateWindowUpdating, "Updating Dutchman…"),
+    (Text::UpdateWindowRestarting, "Restarting Dutchman…"),
+    (Text::UpdateWindowCloseWindowHint, "You can close this update window; the update will keep running."),
+    (Text::UpdateWindowFinishBeforeClosing, "Finish updating before closing Dutchman."),
+    (Text::UpdateWindowFinished, "The update finished."),
+    (Text::UpdateWindowOutput, "Update output"),
+    (Text::UpdateWindowRestartDutchman, "Restart Dutchman"),
+    (Text::UpdateWindowFinishBeforeRestarting, "Finish the current conversion before restarting."),
+    (Text::UpdateWindowRunYourself, "Or run this command yourself:"),
+    (Text::UpdateWindowPowerShell, "Close Dutchman before running this command in PowerShell."),
+    (Text::UpdateWindowCopyCommand, "Copy command"),
+    (Text::UpdateWindowInstallerSteps, "Download and verify the installer, then close Dutchman, install, and open it again."),
+    (Text::UpdateWindowAppImageSteps, "Download and verify the new AppImage, replace this file, then restart when you are ready."),
+    (Text::UpdateWindowZipSteps, "Download and verify the ZIP, replace the programs, then restart when you are ready."),
+    (Text::UpdateWindowPreparing, "Preparing the update…"),
+    (Text::UpdateWindowFinishingFiles, "Finishing the current files before closing and installing. New files will not start. Close any diagnosis window when it finishes."),
+    (Text::UpdateWindowInstallerVerified, "The installer is verified. Finish the current files, then close Dutchman and install?"),
+    (Text::UpdateWindowCloseAndInstall, "Close and install"),
+    (Text::UpdateWindowFinishFilesAndInstall, "Finish files and install"),
+    (Text::UpdateWindowCancelInstall, "Cancel install"),
+    (Text::UpdateWindowProgramsReady, "The new programs are ready. Restart Dutchman to use them."),
+    (Text::UpdateWindowRestartNow, "Restart now"),
+    (Text::UpdateWindowProgramsRestartWait, "Finish the current conversion before restarting."),
+    (Text::UpdateWindowProgramsRestarting, "Restarting Dutchman…"),
+    (Text::UpdateWindowTryAgain, "Try again"),
+    (Text::UpdateWindowDownloadManually, "Download manually"),
+    (Text::UpdateWindowDownloadLink, "Download"),
+];
+
+#[test]
+fn the_update_window_reads_as_before_in_english_and_in_a_language_with_every_string_pending() {
+    for locale in [i18n::Locale::En, i18n::Locale::De] {
+        for (text, english) in UPDATE_WINDOW_ENGLISH {
+            assert_eq!(i18n::text(locale, *text), *english, "{locale:?} {text:?}");
+        }
+        assert_eq!(
+            i18n::format(locale, Text::UpdateWindowInstalled, &[("version", "0.2.6")]),
+            "Dutchman 0.2.6 is installed"
+        );
+        assert_eq!(
+            i18n::format(locale, Text::UpdateWindowAvailable, &[("version", "0.2.6")]),
+            "Dutchman 0.2.6 is available"
+        );
+    }
 }

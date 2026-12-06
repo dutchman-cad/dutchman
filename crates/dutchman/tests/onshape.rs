@@ -1,4 +1,6 @@
 //! No test in this file opens a socket. Responses are synthetic OpenAPI-shaped records.
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -137,8 +139,13 @@ fn parses_urls_and_version_override_without_echoing_input() {
     let url = format!("https://cad.onshape.com/documents/{DID}/w/{VID}/e/{PS}");
     let parsed = DocumentUrl::parse(&url, Some(MID)).unwrap();
     assert_eq!((parsed.kind.as_str(), parsed.version.as_str()), ("v", MID));
+    // Browser addresses carry query strings and fragments: accepted, and never kept.
+    for extra in [format!("?secret={SECRET}"), format!("#{SECRET}")] {
+        let parsed = DocumentUrl::parse(&format!("{url}{extra}"), None).unwrap();
+        assert_eq!(parsed.api_base(), "https://cad.onshape.com");
+        assert_eq!(parsed.element, PS);
+    }
     for url in [
-        format!("{url}?secret={SECRET}"),
         format!("https://{ACCESS}:{SECRET}@cad.onshape.com/documents/{DID}/w/{VID}/e/{PS}"),
         url.replace("cad.onshape.com", "evil.example"),
         url.replace("https:", "http:"),
@@ -3059,7 +3066,7 @@ fn enterprise_document_host_validation() {
         )
         .is_err());
     }
-    for (scheme, suffix) in [("http", ""), ("https", "?x=y"), ("https", "#fragment")] {
+    for (scheme, suffix) in [("http", ""), ("ftp", "")] {
         assert!(DocumentUrl::parse(
             &format!("{scheme}://acme.onshape.com/documents/{DID}/w/{VID}/e/{PS}{suffix}"),
             None

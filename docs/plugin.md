@@ -68,7 +68,7 @@ is available only after a successful conversion.
 Fusion archives also have an explicit fuel estimate, independent of part count:
 
 ```text
-estimated fuel = 3 * (500,000,000 + 16,000 * B + 100,000,000 * E + 500,000,000 * D)
+estimated fuel = 500,000,000 + 45,000 * B + 100,000,000 * E + 500,000,000 * D
 ```
 
 `B` is the larger of the outer archive's expanded bytes and the sum of its inner
@@ -83,9 +83,29 @@ the app before native decoding, and the message does not suggest raising **Max p
 0.53 an import the person starts has no fuel or time limit (Cancel still stops it), so only the
 memory gate remains. Other formats retain the existing memory/time checks.
 
-Calibration used the component from `f174dac3`, before this preflight update, in Wasmtime 50.0.2,
-with editable history enabled and real CLI host evaluation. The fuel count includes
-instantiation, conversion and guest work during verification:
+Calibration used the 0.5.0 release component in Wasmtime 51.0.0, with editable history
+enabled, no fuel limit and real CLI host evaluation. The fuel count includes instantiation,
+conversion and guest work during verification. The designs are 13 public Voron Trident parts
+(GPL-3.0), including the rear upper brace from issue #781, and a 41-part robot arm:
+
+| Public design | Expanded bytes `B` | Entries `E` | Documents `D` | Consumed fuel | Estimate |
+|---|---:|---:|---:|---:|---:|
+| Trident rear upper brace | 2,014,550 | 25 | 1 | 41,665,360,211 | 94,154,750,000 |
+| Trident Z stop | 577,728 | 25 | 1 | 11,737,816,005 | 29,497,760,000 |
+| Trident Y alignment spacer | 1,431,564 | 31 | 1 | 14,712,102,503 | 68,520,380,000 |
+| Trident deck wire covers | 2,671,910 | 34 | 1 | 37,151,653,237 | 124,635,950,000 |
+| Trident Z chain lower | 3,841,091 | 28 | 1 | 106,461,805,026 | 176,649,095,000 |
+| Trident spool holder base | 5,196,135 | 38 | 1 | 77,531,919,118 | 238,626,075,000 |
+| Trident Z mount rear | 6,363,790 | 31 | 1 | 229,361,828,059 | 290,470,550,000 |
+| Trident PTFE holder | 8,795,657 | 41 | 1 | 122,987,187,290 | 400,904,565,000 |
+| Trident front idler | 12,716,421 | 61 | 1 | 351,429,752,245 | 579,338,945,000 |
+| Trident pulley alignment tool | 13,221,126 | 40 | 1 | 200,467,372,713 | 599,950,670,000 |
+| Trident Z mounts front | 16,543,475 | 96 | 1 | 491,296,430,705 | 755,056,375,000 |
+| Trident PTFE plate | 19,899,473 | 48 | 1 | 257,443,406,433 | 901,276,285,000 |
+| Trident Z carriage rear | 26,353,573 | 82 | 1 | 320,930,565,087 | 1,195,110,785,000 |
+| 41-part robot arm | 11,718,465 | 4 | 2 | 165,967,121,204 | 529,230,925,000 |
+
+Earlier measurements of the component from `f174dac3` in Wasmtime 50.0.2 also hold:
 
 | Public design | Expanded bytes `B` | Entries `E` | Documents `D` | Consumed fuel |
 |---|---:|---:|---:|---:|
@@ -98,13 +118,19 @@ The arm is the MIT-licensed `examples/Assem1_description/Assem1.f3z` example fro
 [`fusion2URDF`](https://github.com/Adriaeik/fusion2URDF). Calibration uses observations
 only; these public design files are not added to the test fixtures.
 
-The formula before its 3x multiplier bounds all four observations; that multiplier
-reserves room for runtime differences and unseen feature complexity. The declared request
-is SolidCraft's default 100-billion ceiling (it was 4x the arm's measured fuel, which default
-installs refused at load). The 41-part arm's estimate is above it, so it opens in the app.
+Fuel per expanded byte ranges from about 7,000 to 36,000 across these designs. The byte rate
+is 1.25 times the hungriest one, and every measured design needs at most 1/1.27 of its
+estimate. The earlier formula multiplied a 16,000-per-byte sum by 3: it refused the 2 MB brace
+with an estimate of about 107 billion although the brace needs 42 billion. The declared request
+is SolidCraft's default 100-billion ceiling, so on SolidCraft 0.52 designs up to about 2 MB of
+expanded bytes open in the plugin, and larger ones open in the app.
+The 41-part arm's estimate is above it, so it opens in the app.
 The RailCore Mini (110,045,607 expanded bytes, 45 entries, 43 documents) and 300ZL
 (74,341,274 bytes, 71 entries, 69 documents) exceed both the fuel envelope and the retained
 memory gate. They are refused from their outer indexes before inner archive inflation.
+In native single-thread conversions of the brace and three larger Trident parts, decoding the
+archive took 55 to 75 percent of the time, building the model 20 to 35 percent and mapping
+history 5 to 15 percent, so most of the plugin's fuel goes to decoding.
 This is a conservative heuristic, not a guarantee for every feature mix or runtime.
 SolidCraft 0.45 uses Wasmtime 48.0.8; its real-host behavior must also be checked.
 For comparison, the rc.9 component with host evaluation refused used
@@ -480,3 +506,19 @@ world names of a repeated part. The public fixtures include no `.f3z`. Browser e
 remains unvalidated.
 
 Circuit board imports are not supported yet by the SolidCraft plugin. Use the desktop app or CLI for circuit boards. Their 3D models folder setting does not grant the plugin access to that folder.
+
+### Dialog translations
+
+The plugin carries English and German text in `crates/dutchman-plugin/locales/`.
+Its dialog hook selects German for an explicit top-level `locale` language tag
+(`de`, including regional tags such as `de-DE` or `de_AT`) in the host context.
+Missing or unsupported languages keep the English manifest text. Translations do
+not change saved options, option values, folder grants or conversion output.
+
+The checked-in SolidCraft dialog contract currently supplies only `values` and
+`file`, not a locale. Automatic language selection therefore still needs a
+SolidCraft change to supply `locale`. The catalog also includes the plugin
+about description, but the current hook can patch only fields: SolidCraft must
+support localized manifest descriptions before that text can change. Until those
+host changes land, existing hosts continue showing English. No new capability or
+minimum host version is required by the preparation in Dutchman.

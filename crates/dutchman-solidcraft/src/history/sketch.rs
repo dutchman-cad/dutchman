@@ -128,7 +128,12 @@ pub(crate) fn map(
     let super::crossing::Demoted {
         mut crossing,
         stray,
-    } = super::crossing::demoted(sketch, &entities, ctx.arena("features"));
+    } = super::crossing::demoted(
+        sketch,
+        &entities,
+        ctx.arena("features"),
+        crate::VersionGate::PinchedRegion.supported(ctx.target_version),
+    );
     let stray_count = stray.difference(&crossing).count();
     let crossing_count = crossing.len();
     crossing.extend(stray);
