@@ -2343,18 +2343,22 @@ pub(crate) fn evaluate_json(
         }
         Err(err) => return Err(format!("{CLI_NAME} result: {err}")),
     };
-    let timeline_error = value
-        .get("timeline")
-        .and_then(Value::as_array)
-        .is_some_and(|timeline| {
-            timeline.iter().any(|entry| {
-                entry
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .is_some_and(|why| !why.is_empty())
+    // SolidCraft 0.55 and newer also exit 1 when a body can't be measured; the result still
+    // names that body's error beside the bodies it measured, as 0.54 gave it with status 0.
+    let names_a_failure = |list: &str| {
+        value
+            .get(list)
+            .and_then(Value::as_array)
+            .is_some_and(|entries| {
+                entries.iter().any(|entry| {
+                    entry
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .is_some_and(|why| !why.is_empty())
+                })
             })
-        });
-    if !status.success() && !timeline_error {
+    };
+    if !status.success() && !names_a_failure("timeline") && !names_a_failure("bodies") {
         return Ok(
             serde_json::json!({"evaluation_failed": format!("{CLI_NAME} exited with {status}")}),
         );
@@ -4196,6 +4200,23 @@ mod cli_tests {
         std::fs::write(&path, body).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    #[test]
+    fn an_exit_naming_a_body_it_could_not_measure_keeps_the_measured_bodies() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let named = "echo '{\"bodies\":[{\"name\":\"Body\",\"volume_mm3\":1000},{\"name\":\"Body (2)\",\"error\":\"nonpositive mass or volume\"}],\"timeline\":[]}'; exit 1";
+        let cli = fake_cli(dir.path(), named);
+        let value = evaluate_json(&cli, DEFAULT_TIMEOUT, dir.path(), "design", b"design").unwrap();
+        assert!(value.get("evaluation_failed").is_none(), "{value}");
+        assert_eq!(value["bodies"][1]["error"], "nonpositive mass or volume");
+
+        let unnamed =
+            "echo '{\"bodies\":[{\"name\":\"Body\",\"volume_mm3\":1000}],\"timeline\":[]}'; exit 1";
+        let cli = fake_cli(dir.path(), unnamed);
+        let value = evaluate_json(&cli, DEFAULT_TIMEOUT, dir.path(), "design", b"design").unwrap();
+        assert!(value.get("evaluation_failed").is_some(), "{value}");
     }
 
     fn eval(volume: f64, error: &str) -> String {
