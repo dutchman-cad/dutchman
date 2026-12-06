@@ -274,7 +274,7 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
                 sorted_whole(json!({"type": "whole_boundaries", "profiles": [{
                     "outer": canonical_loop(boundary, mapped),
                     "holes": holes,
-                }]}))
+                }]}))?
             } else {
                 return Err(format!(
                     "a profile cadmpeg does not resolve, in a sketch of {count} profiles, is not \
@@ -520,16 +520,20 @@ fn nested(ctx: &Context, sketch: &str, wanted: &[usize], mapped: &Mapped) -> Opt
             .ok()?;
         whole.push(json!({"outer": canonical_loop(outer, mapped), "holes": holes}));
     }
-    Some(sorted_whole(
-        json!({"type": "whole_boundaries", "profiles": whole}),
-    ))
+    // `crossing::nesting` takes at most `MAX_LINES` (128) loops, none repeated, so this pick is
+    // always within what SolidCraft loads.
+    sorted_whole(json!({"type": "whole_boundaries", "profiles": whole})).ok()
 }
+
+/// SolidCraft refuses to load a whole-boundary pick of more than this many profiles, or a
+/// profile with more than this many holes (`format_offsets.rs`, every release since 0.2).
+const MAX_WHOLE_PROFILES: usize = 128;
 
 /// A whole-boundary selection in the form every SolidCraft release validates when it loads a
 /// design: each boundary's curve ids in ascending order, and its holes in ascending order. The
 /// identity SolidCraft matches is the set of curves in each loop, so sorting changes no match;
 /// a hole list out of order (`c10` sorts before `c2`) is refused as damaged by 0.18.2 to 0.22.1.
-fn sorted_whole(mut selection: Value) -> Value {
+fn sorted_whole(mut selection: Value) -> Result<Value, String> {
     let sort = |boundary: &mut Value| {
         if let Some(ids) = boundary.as_array_mut() {
             ids.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
@@ -557,9 +561,36 @@ fn sorted_whole(mut selection: Value) -> Value {
                 };
                 ids(a).cmp(&ids(b))
             });
+            // SolidCraft names a hole by its set of curves, so a repeat is the same hole.
+            holes.dedup();
         }
     }
-    selection
+    // The same region picked twice is one region to SolidCraft, which refuses the repeat.
+    if let Some(profiles) = selection.get_mut("profiles").and_then(Value::as_array_mut) {
+        let mut seen = std::collections::BTreeSet::new();
+        profiles.retain(|profile| seen.insert(profile.to_string()));
+        if profiles.len() > MAX_WHOLE_PROFILES {
+            return Err(format!(
+                "its profile picks {} regions, more than the {MAX_WHOLE_PROFILES} SolidCraft takes \
+                 in one feature; split it into features of at most {MAX_WHOLE_PROFILES} regions",
+                profiles.len()
+            ));
+        }
+        let most_holes = profiles
+            .iter()
+            .filter_map(|profile| profile.get("holes").and_then(Value::as_array))
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0);
+        if most_holes > MAX_WHOLE_PROFILES {
+            return Err(format!(
+                "a region of its profile has {most_holes} holes, more than the \
+                 {MAX_WHOLE_PROFILES} SolidCraft takes in one region; split the profile so no \
+                 region has more than {MAX_WHOLE_PROFILES}"
+            ));
+        }
+    }
+    Ok(selection)
 }
 
 /// A whole boundary as SolidCraft lists the loops it finds itself, which is the only order it
@@ -1027,9 +1058,7 @@ fn regions(
                 return Ok(json!({"type": "points", "points": points}));
             }
         }
-        Ok(sorted_whole(
-            json!({"type": "whole_boundaries", "profiles": whole}),
-        ))
+        sorted_whole(json!({"type": "whole_boundaries", "profiles": whole}))
     }
 }
 
@@ -1642,12 +1671,69 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_pick_names_each_region_once_and_stays_within_what_solidcraft_loads() {
+        let ring = json!({"outer": ["l2", "l1"], "holes": [["c1"], ["c1"]]});
+        let picked = sorted_whole(json!({"type": "whole_boundaries", "profiles": [
+            ring, {"outer": ["c1"], "holes": []}, ring,
+        ]}))
+        .unwrap();
+        assert_eq!(
+            picked,
+            json!({"type": "whole_boundaries", "profiles": [
+                {"outer": ["l1", "l2"], "holes": [["c1"]]},
+                {"outer": ["c1"], "holes": []},
+            ]})
+        );
+
+        let regions = |count: usize| -> Vec<Value> {
+            (0..count)
+                .map(|index| json!({"outer": [format!("c{index}")], "holes": []}))
+                .collect()
+        };
+        assert!(sorted_whole(
+            json!({"type": "whole_boundaries", "profiles": regions(MAX_WHOLE_PROFILES)})
+        )
+        .is_ok());
+        let why = sorted_whole(
+            json!({"type": "whole_boundaries", "profiles": regions(MAX_WHOLE_PROFILES + 1)}),
+        )
+        .unwrap_err();
+        assert!(why.contains("129 regions"), "{why}");
+
+        let holes: Vec<Value> = (0..=MAX_WHOLE_PROFILES)
+            .map(|index| json!([format!("c{index}")]))
+            .collect();
+        let why = sorted_whole(json!({"type": "whole_boundaries", "profiles": [
+            {"outer": ["l1", "l2"], "holes": holes},
+        ]}))
+        .unwrap_err();
+        assert!(why.contains("129 holes"), "{why}");
+    }
+
+    #[test]
     fn whole_loop_regions_keep_their_holes() {
         let model = model();
         let selection = select(
             &model,
             json!({"kind": "sketch_regions", "value": {"sketch": "s",
             "regions": [{"kind": "loops", "outer": 0, "holes": [1]}]}}),
+        );
+        assert_eq!(
+            selection.unwrap(),
+            json!({"type": "whole_boundaries", "profiles": [
+                {"outer": ["l1", "l2", "l3"], "holes": [["c1"]]}
+            ]})
+        );
+    }
+
+    #[test]
+    fn a_region_picked_twice_is_written_once() {
+        let model = model();
+        let selection = select(
+            &model,
+            json!({"kind": "sketch_regions", "value": {"sketch": "s",
+            "regions": [{"kind": "loops", "outer": 0, "holes": [1]},
+                        {"kind": "loops", "outer": 0, "holes": [1]}]}}),
         );
         assert_eq!(
             selection.unwrap(),
