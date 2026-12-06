@@ -20,8 +20,8 @@ design list the exporter wrote can't be read use the catalogs too. The system's 
 an error stays English for now.
 
 The **Dutchman update** window's headings, notes and buttons use the catalogs too: checking for
-updates, the offered release, and the download, install and restart steps. The install button's
-label, the reason an update failed, the release notes, the fixed-reports notice and the output of
+updates, the offered release, and the download, install and restart steps. Why a download or a
+file replacement failed, the release notes, the fixed-reports notice and the output of
 the update command or package manager stay English for now, as does the header's update
 button.
 
@@ -58,6 +58,15 @@ the reasons a CAD Lifeboat update can't be installed, use the catalogs too. They
 the app's language when they happen, so a reason kept from an earlier start shows in the language
 it was made in. The system's reason inside such an error and the errors when a download fails or
 doesn't match its checksum stay English for now.
+
+The **Dutchman update** window's install button (**Update with Homebrew**, **Update with
+Scoop**, **Install (closes Dutchman)** or **Update now**) and the reasons an update through
+Homebrew or Scoop, the Windows installer's hand-off or a restart can't start or finish use the
+catalogs too, such as Homebrew or Scoop not being found, unreadable package metadata, an update
+that timed out or a package manager that exited with an error. They are written in the app's
+language when they happen. The package manager's output, the system's reason inside such an
+error and the errors from the Windows installer, Scoop helper and AppImage steps themselves stay
+English for now.
 
 ## The files
 

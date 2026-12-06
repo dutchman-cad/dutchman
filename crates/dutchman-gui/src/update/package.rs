@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use super::{version, MAX_BYTES};
+use crate::i18n::{self, Locale, Text};
+use crate::updates::say;
 
 mod appimage;
 mod msi;
@@ -235,13 +237,14 @@ impl Install {
     }
 
     pub fn label(&self) -> &'static str {
-        match self.action() {
-            Action::Download => "Download",
-            Action::Homebrew => "Update with Homebrew",
-            Action::Scoop => "Update with Scoop",
-            Action::Msi => "Install (closes Dutchman)",
-            Action::Zip | Action::AppImage => "Update now",
-        }
+        let label = match self.action() {
+            Action::Download => Text::UpdateWindowDownload,
+            Action::Homebrew => Text::UpdatePackageWithHomebrew,
+            Action::Scoop => Text::UpdatePackageWithScoop,
+            Action::Msi => Text::UpdatePackageInstallCloses,
+            Action::Zip | Action::AppImage => Text::UpdatePackageUpdateNow,
+        };
+        i18n::text(Locale::default(), label)
     }
 
     fn restart(&self) -> Result<Spec, String> {
@@ -255,22 +258,21 @@ impl Install {
             Self::Msi(folder) | Self::Zip(folder) => {
                 Ok(Spec::new(folder.join("dutchman-gui.exe"), &[]))
             }
-            Self::AppImage(_) => Err("The AppImage restarts through its own helper.".into()),
-            Self::Direct => {
-                Err("This copy uses a direct download. Download and open the new version.".into())
-            }
+            Self::AppImage(_) => Err(say(Text::UpdatePackageAppImageHelper, &[])),
+            Self::Direct => Err(say(Text::UpdatePackageDirectDownload, &[])),
         }
     }
 }
 
 pub fn parse_version(install: &Install, bytes: &[u8]) -> Result<String, String> {
     if bytes.len() > MAX_BYTES {
-        return Err("Package metadata is too large.".into());
+        return Err(say(Text::UpdatePackageMetadataTooLarge, &[]));
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| "Package metadata could not be read.")?;
+    let text =
+        std::str::from_utf8(bytes).map_err(|_| say(Text::UpdatePackageMetadataUnread, &[]))?;
     let candidate = if matches!(install, Install::Scoop(_)) {
         let value: serde_json::Value =
-            serde_json::from_str(text).map_err(|_| "Package metadata could not be read.")?;
+            serde_json::from_str(text).map_err(|_| say(Text::UpdatePackageMetadataUnread, &[]))?;
         value
             .get("version")
             .and_then(serde_json::Value::as_str)
@@ -315,7 +317,7 @@ pub fn parse_version(install: &Install, bytes: &[u8]) -> Result<String, String> 
     let tag = format!("v{candidate}");
     version(&tag)
         .map(|_| tag)
-        .ok_or_else(|| "No stable package version was found. Try Check now later.".into())
+        .ok_or_else(|| say(Text::UpdatePackageNoStableVersion, &[]))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -378,7 +380,7 @@ fn find_scoop(shims: &Path) -> Result<PathBuf, String> {
             &[user_shims.join("scoop.ps1"), shims.join("scoop.ps1")],
         )
     })
-    .ok_or_else(|| "Scoop was not found. Copy the command and run it in PowerShell.".into())
+    .ok_or_else(|| say(Text::UpdatePackageScoopNotFound, &[]))
 }
 
 fn plan(install: &Install) -> Result<Vec<Spec>, String> {
@@ -392,7 +394,7 @@ fn plan(install: &Install) -> Result<Vec<Spec>, String> {
                     "/usr/local/bin/brew".into(),
                 ],
             )
-            .ok_or("Homebrew was not found. Copy the command and run it in a terminal.")?;
+            .ok_or_else(|| say(Text::UpdatePackageHomebrewNotFound, &[]))?;
             let mut upgrade = Spec::new(
                 &brew,
                 if matches!(install, Install::Cask(_)) {
@@ -404,16 +406,11 @@ fn plan(install: &Install) -> Result<Vec<Spec>, String> {
             upgrade.no_auto_update = true;
             Ok(vec![Spec::new(brew, &["update"]), upgrade])
         }
-        Install::Msi(_) => Err(
-            "Windows installer updates need Dutchman to close. Choose Install (closes Dutchman)."
-                .into(),
-        ),
-        Install::Scoop(_) => {
-            Err("Scoop needs Dutchman to close before updating. Choose Update and restart.".into())
-        }
-        Install::Zip(_) => Err("Choose Update now to update this portable copy.".into()),
-        Install::AppImage(_) => Err("Choose Update now to update this AppImage.".into()),
-        Install::Direct => Err("Use Download to update this copy.".into()),
+        Install::Msi(_) => Err(say(Text::UpdatePackageMsiNeedsClose, &[])),
+        Install::Scoop(_) => Err(say(Text::UpdatePackageScoopNeedsClose, &[])),
+        Install::Zip(_) => Err(say(Text::UpdatePackageZipUpdateNow, &[])),
+        Install::AppImage(_) => Err(say(Text::UpdatePackageAppImageUpdateNow, &[])),
+        Install::Direct => Err(say(Text::UpdatePackageUseDownload, &[])),
     }
 }
 
@@ -429,9 +426,12 @@ fn pipe_output(
             let mut buffer = [0; 1024];
             let mut line = Vec::new();
             loop {
-                let count = reader
-                    .read(&mut buffer)
-                    .map_err(|error| format!("Could not read package-manager output: {error}"))?;
+                let count = reader.read(&mut buffer).map_err(|error| {
+                    say(
+                        Text::UpdatePackageOutputUnread,
+                        &[("reason", &error.to_string())],
+                    )
+                })?;
                 if count == 0 {
                     break;
                 }
@@ -452,7 +452,12 @@ fn pipe_output(
             }
             Ok(())
         })
-        .map_err(|e| format!("Could not capture package-manager output: {e}"))
+        .map_err(|e| {
+            say(
+                Text::UpdatePackageOutputUncaptured,
+                &[("reason", &e.to_string())],
+            )
+        })
 }
 
 fn run_command(spec: &Spec, deadline: Instant, output: Output) -> Result<(), String> {
@@ -461,16 +466,24 @@ fn run_command(spec: &Spec, deadline: Instant, output: Output) -> Result<(), Str
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Could not start {}: {e}", spec.program.display()))?;
+        .map_err(|e| {
+            say(
+                Text::UpdatePackageStartFailed,
+                &[
+                    ("program", &spec.program.display().to_string()),
+                    ("reason", &e.to_string()),
+                ],
+            )
+        })?;
     let readers = (|| {
         let stdout = child
             .stdout
             .take()
-            .ok_or("Could not capture package-manager stdout.")?;
+            .ok_or_else(|| say(Text::UpdatePackageStdoutUncaptured, &[]))?;
         let stderr = child
             .stderr
             .take()
-            .ok_or("Could not capture package-manager stderr.")?;
+            .ok_or_else(|| say(Text::UpdatePackageStderrUncaptured, &[]))?;
         Ok::<_, String>(vec![
             pipe_output(stdout, output.clone())?,
             pipe_output(stderr, output)?,
@@ -488,24 +501,24 @@ fn run_command(spec: &Spec, deadline: Instant, output: Output) -> Result<(), Str
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(
-                "The update timed out after 15 minutes. Copy the command to finish in a terminal."
-                    .into(),
-            );
+            return Err(say(Text::UpdatePackageTimedOut, &[]));
         }
         match child.try_wait() {
             Ok(Some(status)) if readers.iter().all(|reader| reader.is_finished()) => {
                 for reader in readers {
-                    reader.join().map_err(|_| {
-                        "The package output worker stopped. Copy the command to retry."
-                    })??;
+                    reader
+                        .join()
+                        .map_err(|_| say(Text::UpdatePackageOutputWorkerStopped, &[]))??;
                 }
                 return if status.success() {
                     Ok(())
                 } else {
-                    Err(format!(
-                        "{} exited with {status}. Copy the command to retry in a terminal.",
-                        spec.program.display()
+                    Err(say(
+                        Text::UpdatePackageExited,
+                        &[
+                            ("program", &spec.program.display().to_string()),
+                            ("status", &status.to_string()),
+                        ],
                     ))
                 };
             }
@@ -513,7 +526,10 @@ fn run_command(spec: &Spec, deadline: Instant, output: Output) -> Result<(), Str
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("Could not wait for the package manager: {error}"));
+                return Err(say(
+                    Text::UpdatePackageWaitFailed,
+                    &[("reason", &error.to_string())],
+                ));
             }
         }
     }
@@ -628,9 +644,7 @@ impl Job {
             .lock()
             .map(|p| p.clone())
             .unwrap_or_else(|_| Progress {
-                phase: Phase::Failed(
-                    "The update worker stopped. Copy the command to retry.".into(),
-                ),
+                phase: Phase::Failed(say(Text::UpdatePackageWorkerStopped, &[])),
                 tail: VecDeque::new(),
             })
     }
@@ -671,7 +685,10 @@ impl Job {
             })
         {
             if let Ok(mut p) = failed.lock() {
-                p.finish(Err(format!("Could not start the update worker: {error}")));
+                p.finish(Err(say(
+                    Text::UpdatePackageWorkerStartFailed,
+                    &[("reason", &error.to_string())],
+                )));
             }
         }
     }
@@ -696,7 +713,8 @@ impl Job {
                     if let Some(package) = package {
                         *prepared
                             .lock()
-                            .map_err(|_| "The installer download worker stopped.")? = Some(package);
+                            .map_err(|_| say(Text::UpdatePackageDownloadWorkerStopped, &[]))? =
+                            Some(package);
                         Ok(Phase::Ready)
                     } else {
                         Ok(Phase::Installed)
@@ -708,8 +726,9 @@ impl Job {
                 ctx.request_repaint();
             });
         if let Err(error) = result {
-            self.set_phase(Phase::Failed(format!(
-                "Could not start the download worker: {error}"
+            self.set_phase(Phase::Failed(say(
+                Text::UpdatePackageDownloadWorkerStartFailed,
+                &[("reason", &error.to_string())],
             )));
         }
     }
@@ -730,10 +749,10 @@ impl Job {
                 let result = if matches!(install, Install::Msi(_)) {
                     prepared
                         .lock()
-                        .map_err(|_| "The installer worker stopped.".to_owned())
+                        .map_err(|_| say(Text::UpdatePackageInstallerWorkerStopped, &[]))
                         .and_then(|mut p| {
                             p.take()
-                                .ok_or("Download the installer before installing.".into())
+                                .ok_or_else(|| say(Text::UpdatePackageDownloadFirst, &[]))
                         })
                         .and_then(|package| msi::spawn(&install, &tag, package))
                 } else {
@@ -749,8 +768,9 @@ impl Job {
             })
         {
             if let Ok(mut p) = failed.lock() {
-                p.phase = Phase::Failed(format!(
-                    "Could not start the update helper: {error}. Open the release page to retry."
+                p.phase = Phase::Failed(say(
+                    Text::UpdatePackageHelperStartFailed,
+                    &[("reason", &error.to_string())],
                 ));
             }
         }
@@ -780,19 +800,34 @@ impl Job {
                         if matches!(install, Install::Cask(_)) {
                             run_command(&spec, Instant::now() + TIMEOUT, Arc::new(|_| {}))
                         } else {
-                            spec.command().stdout(Stdio::null()).stderr(Stdio::null())
-                                .spawn().map(|_| ()).map_err(|e| format!("Could not restart Dutchman: {e}. Open it from its installed location."))
+                            spec.command()
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .spawn()
+                                .map(|_| ())
+                                .map_err(|e| {
+                                    say(
+                                        Text::UpdatePackageRestartFailed,
+                                        &[("reason", &e.to_string())],
+                                    )
+                                })
                         }
                     })
                 };
                 if let Ok(mut p) = progress.lock() {
-                    p.phase = match result { Ok(()) => Phase::Restarted, Err(e) => Phase::Failed(e) };
+                    p.phase = match result {
+                        Ok(()) => Phase::Restarted,
+                        Err(e) => Phase::Failed(e),
+                    };
                 }
                 ctx.request_repaint();
             })
         {
             if let Ok(mut p) = failed.lock() {
-                p.phase = Phase::Failed(format!("Could not start the restart worker: {error}"));
+                p.phase = Phase::Failed(say(
+                    Text::UpdatePackageRestartWorkerStartFailed,
+                    &[("reason", &error.to_string())],
+                ));
             }
         }
     }
