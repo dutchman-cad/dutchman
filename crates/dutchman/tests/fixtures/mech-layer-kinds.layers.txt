@@ -19,4 +19,4 @@ Bottom Component Outline  Component outline  Left out             Bottom
 Top Designator            Designator         Left out             Top
 Bottom Designator         Designator         Left out             Bottom
 Multi-Layer               —                  Copper, every layer  —
-Map one with: dutchman convert <board> <out> --layer "Top Paste=silkscreen-top"
+Map one with: dutchman convert <board> <out> --layer "Top 3D Body=silkscreen-top"

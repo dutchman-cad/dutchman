@@ -2581,18 +2581,31 @@ fn layers_output(value: &serde_json::Value, json: bool) -> Result<String, serde_
         }
         output.push('\n');
     }
-    // The example maps the first layer left out, with a role that layer can take: an artwork
-    // layer is drawn as top silkscreen, a drill file's holes are plated.
+    // The example maps a layer left out, with a role that layer can take: an artwork layer is
+    // drawn as top silkscreen, a drill file's holes are plated. A typed mechanical layer (a
+    // courtyard, a 3D body) is the likeliest to be wanted, so it comes first.
     let left_out = |row: &&serde_json::Value| {
         matches!(
             row.get("drawn_as").and_then(serde_json::Value::as_str),
             Some("left-out" | "none")
         )
     };
+    let typed = |row: &&serde_json::Value| {
+        row.get("kind")
+            .and_then(serde_json::Value::as_str)
+            .is_some()
+    };
     let example = layers
         .iter()
         .filter(left_out)
-        .find(|row| !dutchman_core::module::layer_is_drill(row))
+        .filter(|row| !dutchman_core::module::layer_is_drill(row))
+        .find(|row| typed(row))
+        .or_else(|| {
+            layers
+                .iter()
+                .filter(left_out)
+                .find(|row| !dutchman_core::module::layer_is_drill(row))
+        })
         .map(|row| (row, "silkscreen-top"))
         .or_else(|| {
             layers
