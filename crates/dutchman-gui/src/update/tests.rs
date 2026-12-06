@@ -519,6 +519,45 @@ fn a_server_dripping_bytes_cannot_hold_the_feed_check_past_its_total_deadline() 
 }
 
 #[test]
+fn an_update_check_is_in_the_activity_log_by_host_only() {
+    use dutchman_core::activity;
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(2) {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = [0; 2048];
+            let _ = std::io::Read::read(&mut stream, &mut request);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            );
+        }
+    });
+    let url = format!("http://127.0.0.1:{port}/releases.atom?token=secret");
+    let dir = tempfile::tempdir().unwrap();
+    let off = activity::with_log(None, || fetch_with(&url, None, Timeouts::SMALL));
+    assert!(off.is_ok());
+    let log = dir.path().join(activity::FILE_NAME);
+    let on = activity::with_log(Some(log.clone()), || {
+        fetch_with(&url, None, Timeouts::SMALL)
+    });
+    assert!(on.is_ok());
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(
+        text.ends_with(" network request: 127.0.0.1 to check for an update\n"),
+        "{text}"
+    );
+    // The timestamp comes first; the port is checked only in the details after it.
+    let details = text.split_once(' ').unwrap().1;
+    for private in [port.to_string().as_str(), "releases", "secret"] {
+        assert!(!details.contains(private), "{private} in {text}");
+    }
+}
+
+#[test]
 fn a_candidate_build_is_offered_the_final_release_of_its_own_version() {
     let api = br#"{"tag_name":"v0.5.0","prerelease":false,"draft":false,"body":"Final."}"#;
     for (installed, offered) in [

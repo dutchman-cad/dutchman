@@ -401,6 +401,9 @@ pub(crate) fn agent(timeouts: Timeouts, redirects: u32) -> ureq::Agent {
     builder.build()
 }
 
+/// Why the activity log says an update check reached a host.
+const CHECK_PURPOSE: &str = "check for an update";
+
 pub(crate) fn fetch(url: &str, etag: Option<&str>) -> Result<Response, String> {
     fetch_with(url, etag, Timeouts::SMALL)
 }
@@ -418,7 +421,9 @@ pub(crate) fn fetch_with(
     if let Some(etag) = etag {
         request = request.set("If-None-Match", etag);
     }
+    dutchman_core::activity::request(url, CHECK_PURPOSE);
     let response = request.call().map_err(|e| e.to_string())?;
+    dutchman_core::activity::redirected(url, response.get_url(), CHECK_PURPOSE);
     if response.status() == 304 {
         return Ok(Response::Unchanged);
     }

@@ -224,6 +224,46 @@ pub fn record(event: &Event<'_>) {
     let _ = event;
 }
 
+/// Records a network request to `url`'s host to do `purpose`, before it is sent. Only the host
+/// is kept: never the scheme, user, password, port, path, query or fragment, so no document
+/// id or key reaches the log. Looks at `url` only while recording.
+pub fn request(url: &str, purpose: &str) {
+    if recording() {
+        record(&Event::Request {
+            host: host(url),
+            purpose,
+        });
+    }
+}
+
+/// Records a request that ended at `reached` after redirects from `requested`, when that is
+/// another host. The first host was recorded by [`request`] when the request was sent.
+pub fn redirected(requested: &str, reached: &str, purpose: &str) {
+    if recording() && host(requested) != host(reached) {
+        record(&Event::Request {
+            host: host(reached),
+            purpose,
+        });
+    }
+}
+
+/// The host of `url`, without anything around it: what [`request`] records.
+pub fn host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+    let host_and_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    if host_and_port.starts_with('[') {
+        // An IPv6 address keeps its brackets and loses its port.
+        return host_and_port
+            .find(']')
+            .and_then(|end| host_and_port.get(..=end))
+            .unwrap_or(host_and_port);
+    }
+    host_and_port.split(':').next().unwrap_or_default()
+}
+
 /// Appends `line` to the log at `path`, first moving a log that would pass `cap` bytes to the
 /// one older file next to it. Several processes may append at once: each line is one write.
 #[cfg(not(target_family = "wasm"))]
@@ -551,6 +591,70 @@ mod tests {
             assert_eq!(
                 line(at(), &event),
                 format!("2023-11-14T22:13:20Z {expected}\n")
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_keeps_only_the_host() {
+        for (url, expected) in [
+            (
+                "https://github.com/dutchman-cad/dutchman/releases.atom",
+                "github.com",
+            ),
+            ("https://cad.onshape.com", "cad.onshape.com"),
+            ("http://127.0.0.1:8080/api/x?key=secret#part", "127.0.0.1"),
+            ("https://user:secret@example.com:443/path", "example.com"),
+            ("https://a@b@example.com/", "example.com"),
+            ("http://[::1]:9000/report", "[::1]"),
+            ("https://example.com?token=secret", "example.com"),
+            ("https://example.com\\path", "example.com"),
+            ("example.com/path", "example.com"),
+            ("", ""),
+        ] {
+            assert_eq!(host(url), expected, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_request_is_recorded_by_host_only_while_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join(FILE_NAME);
+        let url = "https://user:key@example.com:8443/documents/d/123?token=secret";
+        with_log(None, || request(url, "check for an update"));
+        assert!(!log.exists());
+        with_log(Some(log.clone()), || {
+            request(url, "check for an update");
+            redirected(url, "https://example.com/other", "check for an update");
+            redirected(
+                url,
+                "https://files.example.net/x?sig=secret",
+                "check for an update",
+            );
+        });
+        let text = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(lines[0].ends_with(" network request: example.com to check for an update"));
+        assert!(lines[1].ends_with(" network request: files.example.net to check for an update"));
+        // Past each line's time, which could hold any digits.
+        let details: Vec<&str> = lines
+            .iter()
+            .filter_map(|line| line.split_once(' ').map(|(_, details)| details))
+            .collect();
+        for secret in [
+            "user",
+            "key",
+            "8443",
+            "documents",
+            "123",
+            "token",
+            "secret",
+            "sig",
+        ] {
+            assert!(
+                details.iter().all(|line| !line.contains(secret)),
+                "{secret} in {text}"
             );
         }
     }

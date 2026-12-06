@@ -140,6 +140,9 @@ pub fn delta(label: &str, title: &str, before: &Value, after: &Value) -> Delta {
     delta
 }
 
+/// Why the activity log says a comparison reached a host.
+const COMPARE_PURPOSE: &str = "download a build to compare";
+
 /// A plain GET with the size limited, refusing redirects to anywhere but GitHub's own hosts.
 fn get(url: &str, limit: u64) -> Result<Vec<u8>, String> {
     let agent = ureq::AgentBuilder::new()
@@ -147,6 +150,7 @@ fn get(url: &str, limit: u64) -> Result<Vec<u8>, String> {
         .timeout_read(Duration::from_secs(120))
         .redirects(5)
         .build();
+    dutchman_core::activity::request(url, COMPARE_PURPOSE);
     let response = agent
         .get(url)
         .set(
@@ -156,6 +160,7 @@ fn get(url: &str, limit: u64) -> Result<Vec<u8>, String> {
         .set("Accept", "application/octet-stream, application/json")
         .call()
         .map_err(|e| format!("could not download {url}: {e}"))?;
+    dutchman_core::activity::redirected(url, response.get_url(), COMPARE_PURPOSE);
     let host = url::Url::parse(response.get_url())
         .ok()
         .and_then(|u| u.host_str().map(str::to_owned))

@@ -86,6 +86,7 @@ pub(super) fn download_with(
         if !allowed_url(&url) {
             return Err("The update download host is not allowed. Open the release page.".into());
         }
+        dutchman_core::activity::request(&url, "download an update");
         let response = match agent
             .get(&url)
             .set(

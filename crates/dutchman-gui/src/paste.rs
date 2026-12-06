@@ -168,6 +168,7 @@ impl Transport for Network {
             .timeout_connect(Duration::from_secs(20))
             .timeout_read(Duration::from_secs(60))
             .build();
+        dutchman_core::activity::request(url, "download a pasted file link");
         let response = match agent.request(method, url).call() {
             Ok(response) | Err(ureq::Error::Status(_, response)) => response,
             Err(_) => return Err(error(self.locale, Text::DownloadUnreachable)),
