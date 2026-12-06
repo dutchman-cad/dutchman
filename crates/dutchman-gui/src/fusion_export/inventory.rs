@@ -216,11 +216,10 @@ impl Inventory {
                         &path,
                         Design {
                             id: id.to_owned(),
-                            name: file
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("Untitled")
-                                .to_owned(),
+                            name: file.get("name").and_then(Value::as_str).map_or_else(
+                                || say(Text::FusionExportUntitledDesign, &[]),
+                                str::to_owned,
+                            ),
                             version: file.get("version").and_then(Value::as_u64).unwrap_or(0),
                         },
                     );
@@ -228,11 +227,10 @@ impl Inventory {
                 root.sort();
                 projects.push(Project {
                     id: project_id.clone(),
-                    name: project
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Untitled project")
-                        .to_owned(),
+                    name: project.get("name").and_then(Value::as_str).map_or_else(
+                        || say(Text::FusionExportUntitledProject, &[]),
+                        str::to_owned,
+                    ),
                     root,
                 });
             }
@@ -242,8 +240,7 @@ impl Inventory {
                 name: hub
                     .get("name")
                     .and_then(Value::as_str)
-                    .unwrap_or("Untitled hub")
-                    .to_owned(),
+                    .map_or_else(|| say(Text::FusionExportUntitledHub, &[]), str::to_owned),
                 projects,
             });
         }

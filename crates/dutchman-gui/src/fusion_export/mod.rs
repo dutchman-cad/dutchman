@@ -290,7 +290,7 @@ impl Panel {
         match self.look() {
             Presence::Running(agent) | Presence::Unresponsive(agent) => Ok(agent),
             Presence::Invalid(why) => Err(why),
-            Presence::Absent | Presence::Gone => Err("The Fusion exporter is not running. Open Fusion with the exporter switched on, then try again.".to_owned()),
+            Presence::Absent | Presence::Gone => Err(say(Text::FusionExportNotRunning, &[])),
         }
     }
 

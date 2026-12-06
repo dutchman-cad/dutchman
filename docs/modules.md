@@ -52,6 +52,8 @@ and uses the newer copy; equal versions use the bundled copy (build metadata doe
 A Dutchman release candidate may bundle a release candidate of the module (for example 0.2.0-rc.2);
 a final Dutchman release bundles a final module. A candidate module sorts below its final version,
 so the final module replaces it when it is published.
+The version a download bundles is pinned in `packaging/electronics.lock`; from Dutchman 0.5.2 it is
+the final electronics module 0.2.0.
 A copy whose info fails or whose version is not SemVer is skipped with a report note, allowing the
 other copy to run. PATH is used only when neither copy exists, even if both copies fail info.
 Non-module companion programs keep the order: beside the program, per-user folder, then PATH.

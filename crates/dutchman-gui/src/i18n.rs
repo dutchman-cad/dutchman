@@ -113,6 +113,12 @@ texts! {
     UpdatesLifeboatAppImageMissing => "updates.lifeboat_appimage_missing",
     UpdatesLifeboatAppImageNoFolder => "updates.lifeboat_appimage_no_folder",
     UpdatesLifeboatWriteFailed => "updates.lifeboat_write_failed" [reason],
+    // Each update source's own reasons, and the SolidCraft offer's summary.
+    UpdatesAppReleaseUnread => "updates.app_release_unread",
+    UpdatesElectronicsPlatformUnsupported => "updates.electronics_platform_unsupported",
+    UpdatesLifeboatNoInstaller => "updates.lifeboat_no_installer",
+    UpdatesLifeboatChecksumMissing => "updates.lifeboat_checksum_missing",
+    UpdatesSolidCraftNewer => "updates.solidcraft_newer",
     // The Dutchman update window: checking, the offered release and installing it.
     /// The update window's title bar, while it checks and once a release is offered.
     UpdateWindowTitle => "update_window.title",
@@ -768,6 +774,19 @@ texts! {
     FusionExportListNoHubs => "fusion_export.list_no_hubs",
     FusionExportListTooMany => "fusion_export.list_too_many" [limit],
     FusionExportListTooDeep => "fusion_export.list_too_deep" [limit],
+    // Why the Fusion exporter's agent file or another of its files can't be used, and the names
+    // the design list gives a hub, project or design that has none. The system's reason inside
+    // one stays English.
+    FusionExportAgentUnusable => "fusion_export.agent_unusable" [reason],
+    FusionExportAgentJobsOutside => "fusion_export.agent_jobs_outside",
+    /// Fills in the reason of an agent file, design list or CAD Lifeboat status it can't read.
+    FusionExportFileUnread => "fusion_export.file_unread" [reason],
+    FusionExportFileNotPlain => "fusion_export.file_not_plain",
+    FusionExportFileTooLarge => "fusion_export.file_too_large",
+    FusionExportNotRunning => "fusion_export.not_running",
+    FusionExportUntitledHub => "fusion_export.untitled_hub",
+    FusionExportUntitledProject => "fusion_export.untitled_project",
+    FusionExportUntitledDesign => "fusion_export.untitled_design",
     // The From SolidCraft dialog, shown when SolidCraft sends a design to Dutchman.
     SendToAppTitle => "send_to_app.title",
     /// The hover text of the dialog's × button.
