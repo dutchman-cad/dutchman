@@ -40,6 +40,21 @@ pub fn layer_is_drill(row: &Value) -> bool {
     row.get("kind").and_then(Value::as_str) == Some("drill")
 }
 
+/// A listed layer's type in plain words, with where a drill file's plating came from:
+/// "Drill file, plating from its name" or "Drill file, plating unknown" (read as unplated).
+pub fn layer_row_kind_label(row: &Value) -> String {
+    let kind = row.get("kind").and_then(Value::as_str);
+    let mut label = layer_kind_label(kind);
+    if layer_is_drill(row) {
+        match row.get("role_source").and_then(Value::as_str) {
+            Some("file name") => label.push_str(", plating from its name"),
+            Some("default") => label.push_str(", plating unknown"),
+            _ => {}
+        }
+    }
+    label
+}
+
 /// A drawing role in the plain words used by the desktop and command line.
 pub fn layer_role_label(role: &str) -> String {
     match role {
@@ -2603,6 +2618,20 @@ mod module_layer_label_tests {
         assert_eq!(layer_role_label("copper-1"), "Copper (1)");
         assert_eq!(layer_role_label("future-role"), "future-role");
         assert_eq!(layer_kind_label(Some("drill")), "Drill file");
+        let drill = |source| serde_json::json!({"kind": "drill", "role_source": source});
+        assert_eq!(
+            layer_row_kind_label(&drill(Some("file name"))),
+            "Drill file, plating from its name"
+        );
+        assert_eq!(
+            layer_row_kind_label(&drill(Some("default"))),
+            "Drill file, plating unknown"
+        );
+        assert_eq!(layer_row_kind_label(&drill(None)), "Drill file");
+        assert_eq!(
+            layer_row_kind_label(&serde_json::json!({"kind": "courtyard"})),
+            "Courtyard"
+        );
         assert_eq!(layer_role_label("plated-holes"), "Plated holes");
         assert_eq!(layer_role_label("unplated-holes"), "Unplated holes");
     }

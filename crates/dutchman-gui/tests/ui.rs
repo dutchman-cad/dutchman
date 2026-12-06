@@ -8935,10 +8935,17 @@ fn board_layers_dialog_picks_role() {
 /// Set `DUTCHMAN_GUI_SCREENSHOTS=<dir>` to save the drill file's open list, day and night.
 #[test]
 fn board_layers_dialog_maps_drill_file() {
+    // A drill file's plating comes from its name (`-PTH`, `-NPTH`) or, failing that, it is
+    // read as unplated by default; the artwork roles here come from the file names.
     let row = |name: &str, drawn_as: &str, side: Option<&str>, kind: Option<&str>| {
+        let source = if kind.is_none() || name.contains("PTH") {
+            "file name"
+        } else {
+            "default"
+        };
         serde_json::json!({
             "name": name, "drawn_as": drawn_as, "side": side, "kind": kind,
-            "role_source": if kind.is_some() { None } else { Some("file name") },
+            "role_source": source,
             "pair": null, "user_name": null, "purpose": null,
             "counts": {"lines": 0, "arcs": 0, "areas": 0, "texts": 0, "pads": 0}
         })
@@ -8951,8 +8958,9 @@ fn board_layers_dialog_maps_drill_file() {
             row("board-F_Silkscreen.gto", "silkscreen-top", Some("top"), None),
             row("board-F_Mask.gts", "mask-top", Some("top"), None),
             row("board-Edge_Cuts.gm1", "outline", None, None),
-            row("board-PTH.drl", "left-out", None, Some("drill")),
-            row("board-NPTH.drl", "left-out", None, Some("drill")),
+            row("board-PTH.drl", "plated-holes", None, Some("drill")),
+            row("board-NPTH.drl", "unplated-holes", None, Some("drill")),
+            row("board-extra.drl", "unplated-holes", None, Some("drill")),
         ]
     });
     let screenshots = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").map(PathBuf::from);
@@ -8977,7 +8985,14 @@ fn board_layers_dialog_maps_drill_file() {
         harness.run_steps(8);
         harness.state_mut().offer_layers_for_test(layers.clone());
         harness.run_steps(8);
-        assert!(harness.query_all_by_label("Drill file").next().is_some());
+        assert!(harness
+            .query_all_by_label("Drill file, plating from its name")
+            .next()
+            .is_some());
+        assert!(harness
+            .query_all_by_label("Drill file, plating unknown")
+            .next()
+            .is_some());
         let combo = |node: &egui_kittest::Node<'_>| {
             node.accesskit_node().role() == egui::accesskit::Role::ComboBox
         };
@@ -8998,13 +9013,20 @@ fn board_layers_dialog_maps_drill_file() {
                 "A plain Gerber set's Layers table with a drill file's role list open.",
             );
         }
-        // The drill file's list holds the hole roles and none of the artwork roles.
+        // The drill file's list holds the hole roles and none of the artwork roles. The table's
+        // default drawings also say "Plated holes", so pick the list's choice, not a label.
+        let choice = |node: &egui_kittest::Node<'_>| {
+            node.accesskit_node().role() != egui::accesskit::Role::Label
+        };
         assert!(harness
             .query_all_by_label("Unplated holes")
-            .next()
-            .is_some());
+            .any(|n| choice(&n)));
         assert!(harness.query_all_by_label("Paste top").next().is_none());
-        harness.get_by_label("Plated holes").click();
+        harness
+            .query_all_by_label("Plated holes")
+            .find(choice)
+            .unwrap()
+            .click();
         harness.run_steps(8);
         assert_eq!(
             harness
@@ -9024,10 +9046,9 @@ fn board_layers_dialog_maps_drill_file() {
             .click();
         harness.run_steps(8);
         assert!(harness.query_all_by_label("Paste top").next().is_some());
-        assert!(harness
+        assert!(!harness
             .query_all_by_label("Unplated holes")
-            .next()
-            .is_none());
+            .any(|n| choice(&n)));
     }
     if let Some(dir) = &screenshots {
         std::fs::write(dir.join("board-layers-drill.md"), index).unwrap();

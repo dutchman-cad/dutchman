@@ -2551,7 +2551,7 @@ fn layers_output(value: &serde_json::Value, json: bool) -> Result<String, serde_
         let kind = if gerber && !dutchman_core::module::layer_is_drill(layer) {
             field("role_source").unwrap_or("—").to_owned()
         } else {
-            layer_kind_label(field("kind"))
+            dutchman_core::module::layer_row_kind_label(layer)
         };
         rows.push([
             field("name").unwrap_or("—").to_owned(),

@@ -1,6 +1,6 @@
 //! The window: designs in, an output folder, Convert, and what became of each file.
 
-use dutchman_core::module::{layer_kind_label, layer_role_label};
+use dutchman_core::module::layer_role_label;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
@@ -3901,7 +3901,11 @@ impl App {
                             if let Some(rows) =
                                 value.get("layers").and_then(serde_json::Value::as_array)
                             {
-                                egui::Grid::new("layer_table").striped(true).show(ui, |ui| {
+                                egui::Grid::new("layer_table")
+                                    .striped(true)
+                                    // A long file name keeps a clear gap before the next column.
+                                    .spacing(egui::vec2(20.0, ui.spacing().item_spacing.y))
+                                    .show(ui, |ui| {
                                     for header in ["Layer", "Default drawing", "Draw as"] {
                                         ui.label(header);
                                     }
@@ -3916,16 +3920,16 @@ impl App {
                                         let name_label = ui
                                             .vertical(|ui| {
                                                 let label = ui.add(egui::Label::new(name).extend());
-                                                if let Some(kind) = row
+                                                if row
                                                     .get("kind")
                                                     .and_then(serde_json::Value::as_str)
-                                                    .filter(|k| !k.is_empty())
+                                                    .is_some_and(|k| !k.is_empty())
                                                 {
                                                     ui.add(
                                                         egui::Label::new(
-                                                            egui::RichText::new(layer_kind_label(
-                                                                Some(kind),
-                                                            ))
+                                                            egui::RichText::new(
+                                                                dutchman_core::module::layer_row_kind_label(row),
+                                                            )
                                                             .small()
                                                             .weak(),
                                                         )
@@ -3965,7 +3969,7 @@ impl App {
                                                 let drill =
                                                     dutchman_core::module::layer_is_drill(row);
                                                 let choices: &[&str] = if drill {
-                                                    &["", "plated-holes", "unplated-holes"]
+                                                    &["", "plated-holes", "unplated-holes", "none"]
                                                 } else {
                                                     &[
                                                         "",
