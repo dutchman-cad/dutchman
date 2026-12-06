@@ -2,6 +2,7 @@ use super::{
     model::{Preferences, Snapshot},
     source::{Checked, Context, Source},
 };
+use crate::i18n::Text;
 use std::{
     collections::BTreeMap,
     sync::{mpsc, Arc},
@@ -79,7 +80,7 @@ impl Scheduler {
             .context
             .cache
             .lock()
-            .map_err(|_| "Update cache is busy. Try again.")?;
+            .map_err(|_| super::say(Text::UpdatesCacheBusy, &[]))?;
         cache.save(directory)
     }
     /// Production entry point; debug builds and the global opt-out cannot start a pass.
@@ -175,7 +176,7 @@ impl Scheduler {
                         .insert(id.clone(), now.saturating_add(3600));
                     working.errors.insert(
                         id,
-                        format!("The update check could not finish: {error} Try again later."),
+                        super::say(Text::UpdatesCheckFailed, &[("reason", &error)]),
                     );
                 }
             }
@@ -184,10 +185,9 @@ impl Scheduler {
             for id in pending.keys() {
                 self.pending_due
                     .insert(id.clone(), now.saturating_add(3600));
-                working.errors.insert(
-                    id.clone(),
-                    "The update check timed out. Try again later.".into(),
-                );
+                working
+                    .errors
+                    .insert(id.clone(), super::say(Text::UpdatesCheckTimedOut, &[]));
             }
             pending.clear();
         }

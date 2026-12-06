@@ -97,6 +97,22 @@ texts! {
     UpdatesCurrentRecommended => "updates.current_recommended" [version],
     UpdatesUnchecked => "updates.unchecked",
     UpdatesSkipped => "updates.skipped" [version],
+    // The update check's and the CAD Lifeboat update's own reasons; a system reason inside
+    // one stays English.
+    UpdatesCheckFailed => "updates.check_failed" [reason],
+    UpdatesCheckTimedOut => "updates.check_timed_out",
+    UpdatesCacheBusy => "updates.cache_busy",
+    UpdatesStateFileUnsupported => "updates.state_file_unsupported",
+    UpdatesCacheFolderUnavailable => "updates.cache_folder_unavailable",
+    UpdatesCacheFolderChoose => "updates.cache_folder_choose",
+    UpdatesLifeboatReleaseUnsupported => "updates.lifeboat_release_unsupported",
+    UpdatesLifeboatDownloadUnsupported => "updates.lifeboat_download_unsupported",
+    UpdatesLifeboatOpenFailed => "updates.lifeboat_open_failed" [reason],
+    UpdatesLifeboatStartFailed => "updates.lifeboat_start_failed" [reason],
+    UpdatesLifeboatUnfinished => "updates.lifeboat_unfinished",
+    UpdatesLifeboatAppImageMissing => "updates.lifeboat_appimage_missing",
+    UpdatesLifeboatAppImageNoFolder => "updates.lifeboat_appimage_no_folder",
+    UpdatesLifeboatWriteFailed => "updates.lifeboat_write_failed" [reason],
     // The Dutchman update window: checking, the offered release and installing it.
     /// The update window's title bar, while it checks and once a release is offered.
     UpdateWindowTitle => "update_window.title",

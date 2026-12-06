@@ -5,7 +5,7 @@ The desktop app's text moves into catalogs one window at a time. The diagnosis w
 review (**Send a problem report**), Onshape controls, the Electronics module's version line and
 buttons in Settings, the **Export from Fusion** window's CAD Lifeboat install and open step,
 the Fusion exporter's status and switch-on steps (a problem with the exporter's agent file or a
-failed install still shows in English), design list, progress, buttons and the
+failed download still shows in English), design list, progress, buttons and the
 reasons it gives when an export or design list stops, the combined update prompt and result
 rows, and the **Is there a problem? Is something missing?** panel's headings, notes and buttons
 use them so far; the rest of the app is still written in its code, including the titles and
@@ -42,6 +42,12 @@ The **From SolidCraft** dialog, shown when SolidCraft sends a design to Dutchman
 catalogs for its title, status, the line with the save and conversion dates, and its buttons.
 The dates themselves, the Onshape status and errors from the sync engine or the system, such as
 a failed update, stay English for now.
+
+The reasons the update check gives when it can't finish, times out or can't save its state, and
+the reasons a CAD Lifeboat update can't be installed, use the catalogs too. They are written in
+the app's language when they happen, so a reason kept from an earlier start shows in the language
+it was made in. The system's reason inside such an error and the errors when a download fails or
+doesn't match its checksum stay English for now.
 
 ## The files
 
