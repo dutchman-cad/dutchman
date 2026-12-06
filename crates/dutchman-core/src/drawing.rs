@@ -191,10 +191,7 @@ fn dwg_version(version: &str) -> Option<&'static str> {
 /// result card shows it under the line that says the sheets are not supported yet, and above
 /// the help steps that ask for a PDF or DXF export, so it says only what was not done.
 pub fn not_decoded_message(format: Format) -> String {
-    format!(
-        "{}: no drawing was written.",
-        format.name()
-    )
+    format!("{}: no drawing was written.", format.name())
 }
 
 /// One view to draw.
