@@ -262,7 +262,7 @@ fn drawing_intro(report: &Value) -> Option<String> {
         .into_iter()
         .find(|f| f.id() == id)?;
     Some(format!(
-        "Dutchman doesn't read {} drawings yet. Sending it helps us build that:",
+        "Dutchman doesn't read {} drawings yet. If you can share the file, these steps send it privately; you don't have to:",
         format.family()
     ))
 }
@@ -1097,7 +1097,7 @@ mod tests {
         );
         assert_eq!(
             steps.intro,
-            "Dutchman doesn't read Inventor drawings yet. Sending it helps us build that:"
+            "Dutchman doesn't read Inventor drawings yet. If you can share the file, these steps send it privately; you don't have to:"
         );
         assert_eq!(steps.step_title, SEND_DRAWING_TITLE);
         assert_eq!(steps.step_note, Some(SEND_DRAWING_TEXT));
