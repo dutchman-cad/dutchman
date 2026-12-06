@@ -63,15 +63,15 @@ Every download holds the desktop app (`dutchman-gui`), the `dutchman` command, a
 
 The [Dutchman add-on for FreeCAD](https://github.com/dutchman-cad/freecad-addon) opens Fusion, Inventor, SolidWorks and the other formats Dutchman reads straight in FreeCAD, with an import report panel that says what came across and what didn't. To install it, open **Tools > Addon Manager > Preferences**, add the custom repository `https://github.com/dutchman-cad/freecad-addon` (branch `main`), reopen the Addon Manager, install **freecad-addon** and restart FreeCAD. The first import offers to download Dutchman itself. See [the FreeCAD add-on](docs/freecad-addon.md).
 
-## What's new in v0.5.0
+## What's new in v0.5.1
 
-- **Solid Edge geometry:** Parts (`.par`), sheet-metal parts (`.psm`) and assemblies (`.asm`) open in the app and plugin. Part history and assembly component placements are not read yet.
-- **Dutchman Sync:** A tray app keeps converted designs up to date when their source files change. Use `dutchman sync FOLDER --watch` from the command line.
-- **CAD Lifeboat:** Open Onshape documents without API keys and install the Fusion exporter through the CAD Lifeboat app. Downloaded Onshape bundles convert offline.
-- **SolidCraft 0.52 is the default target:** 0.53 stays supported. The current plugin needs SolidCraft 0.52 or newer.
-- **More history stays editable:** Curved-face extrude ends, sheet extrudes, chord-length fillets and Transform Face on SolidCraft 0.52 can rebuild. Unproven history keeps the original shape with a reason in the report.
+- **OpenSCAD scripts stay editable:** Variables become design parameters, and solids become editable features with true circles.
+- **Gerber fabrication ZIPs open as boards:** The bundled electronics module reads recognized Gerber sets.
+- **More history stays editable:** Fusion fixed-plane drafts, Split Face by flat faces, and extrudes ending at work planes now rebuild.
+- **Onshape downloads explain the choices:** The Onshape panel offers CAD Lifeboat first, and the API-key route shows the estimated API calls before a download starts.
+- **SolidCraft 0.55 is supported:** 0.52 stays the default target.
 
-[v0.5.0 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.0) · [Changelog](CHANGELOG.md)
+[v0.5.1 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.1) · [Changelog](CHANGELOG.md)
 
 ## How Dutchman checks a history
 
@@ -156,7 +156,7 @@ Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro
 
 Electronics module updates are available from the [module releases](https://github.com/dutchman-cad/dutchman-electronics/releases).
 
-Designs open in SolidCraft 0.18.2 to 0.56 (0.56 support is newer than v0.5.0). v0.5.0 targets 0.52 by default because 0.53's evaluation is slow; 0.53 stays supported. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
+Designs open in SolidCraft 0.18.2 to 0.56 (0.56 support is newer than v0.5.1). v0.5.1 targets 0.52 by default because 0.53's evaluation is slow; 0.53 stays supported. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
 
 A design Dutchman can't finish reading is stopped after 20 minutes with no progress (60 in all); in a Fusion `.f3z` archive it's left out and named, and the rest converts. Set `DUTCHMAN_DESIGN_TIME_LIMIT` to more minutes to give a large design longer.
 
