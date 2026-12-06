@@ -194,6 +194,42 @@ texts! {
     OnshapeNoKeyButton => "onshape.no_key_button",
     OnshapeApiHeading => "onshape.api_heading",
     OnshapeApiEstimate => "onshape.api_estimate" [calls],
+    // The Connect Onshape window: the link field, the API keys form and the bearer token file.
+    OnshapeWindowTitle => "onshape.window_title",
+    /// Said once, before Dutchman first reads the system credential store.
+    OnshapeKeychainNote => "onshape.keychain_note",
+    /// The link field's label once keys are saved.
+    OnshapeLinkLabelKeyed => "onshape.link_label_keyed",
+    /// The same, before any keys are saved.
+    OnshapeLinkLabel => "onshape.link_label",
+    /// The link field's hint; `<company>` stands for an Enterprise address.
+    OnshapeLinkHint => "onshape.link_hint",
+    /// The title of the folder dialog for a CAD Lifeboat export with no output folder.
+    OnshapeBundleFolderTitle => "onshape.bundle_folder_title",
+    OnshapeBearerInUse => "onshape.bearer_in_use",
+    OnshapeConnected => "onshape.connected",
+    /// `{name}` is the Onshape account's own name.
+    OnshapeConnectedAs => "onshape.connected_as" [name],
+    OnshapeChangeKeys => "onshape.change_keys",
+    OnshapeDisconnect => "onshape.disconnect",
+    OnshapeKeysHost => "onshape.keys_host",
+    /// The API route's button that fetches the pasted link.
+    OnshapeOpenLink => "onshape.open_link",
+    OnshapeBearerFile => "onshape.bearer_file",
+    /// The title of the file dialog for the bearer token file.
+    OnshapeBearerFileTitle => "onshape.bearer_file_title",
+    OnshapeClearBearerFile => "onshape.clear_bearer_file",
+    /// Where to create API keys; the menu names are Onshape's own.
+    OnshapeKeysWhere => "onshape.keys_where",
+    OnshapeKeysPage => "onshape.keys_page",
+    OnshapeCompany => "onshape.company",
+    OnshapeAccessKey => "onshape.access_key",
+    OnshapeSecretKey => "onshape.secret_key",
+    OnshapeKeysStay => "onshape.keys_stay",
+    OnshapeTestConnection => "onshape.test_connection",
+    OnshapeSave => "onshape.save",
+    /// After Test connection; `{user}` is the Onshape account's own name.
+    OnshapeKeysWork => "onshape.keys_work" [user],
 
     OnshapeSaveStep => "onshape.save_step",
     OnshapeNoStep => "onshape.no_step",

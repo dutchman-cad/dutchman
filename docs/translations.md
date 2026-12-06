@@ -34,6 +34,14 @@ progress, the pause and how long it lasts, done or stopped, and the reason an ex
 with the **Stop**, **Open** and **Download CAD Lifeboat** buttons. The message CAD Lifeboat adds
 itself and the errors when the export job can't be written stay English for now.
 
+The **Connect Onshape** window uses the catalogs too: its title, the Keychain note, the link
+field's label and hint, the API keys form with its **Test connection** and **Save** buttons,
+the connected line with **Change keys** and **Disconnect**, the saved keys' host, the API
+route's **Open** button, **Use bearer token file** and **Clear token file**, and the titles of
+the folder and token file dialogs. The header's **Connect Onshape** button, the errors about a
+link, a company address or keys made for another host, the reasons Onshape or the credential
+store give, and the API call confirmation and limit lines stay English for now.
+
 The run log line on result cards and in the problem report review, its **Show this run's log**
 and **Copy log to…** buttons, their hover notes, the copy dialog's title and the errors when the
 log can't be copied use the catalogs too. The system's reason inside such an error and the
