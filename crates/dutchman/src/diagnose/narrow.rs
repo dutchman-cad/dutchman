@@ -1087,7 +1087,8 @@ impl<'a> Children<'a> {
 
     fn start(&self, memory: Option<u64>) -> Result<Child, String> {
         let options = &self.settings.rank.options;
-        let mut process = Command::new(&self.program)
+        let mut command = dutchman_core::background_command(&self.program);
+        command
             .arg(WORKER_ARG)
             .arg(self.input)
             .arg("--serve")
@@ -1095,7 +1096,10 @@ impl<'a> Children<'a> {
             .args(worker::search_args(&options.part_search()))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        dutchman_core::activity::pass_on(&mut command);
+        dutchman_core::activity::start(&command, "narrow down where the design stops converting");
+        let mut process = command
             .spawn()
             .map_err(|err| format!("cannot start the converter: {err}"))?;
         let stderr = process.stderr.take();

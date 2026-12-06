@@ -6,58 +6,81 @@ use dutchman::sync_state::{self, State};
 use eframe::egui;
 
 use super::login;
+use crate::i18n::{self, Locale, Text};
 use crate::theme;
 
-/// The window's title.
-pub const TITLE: &str = "Dutchman Sync";
-/// The heading.
-pub const HEADING: &str = "Choose a folder of CAD files to keep converted";
+/// The name eframe keeps the window's settings under; never shown, so never translated.
+const APP_NAME: &str = "Dutchman Sync";
 const SIZE: [f32; 2] = [720.0, 520.0];
 
 /// Why a choice of folders cannot start.
-pub fn check(source: &str, output: &str) -> Result<(PathBuf, PathBuf), String> {
+pub(crate) fn check(
+    locale: Locale,
+    source: &str,
+    output: &str,
+) -> Result<(PathBuf, PathBuf), String> {
     let (source, output) = (source.trim(), output.trim());
     if source.is_empty() {
-        return Err("Choose the folder your CAD files are in.".to_owned());
+        return Err(i18n::text(locale, Text::SyncWindowChooseSource).to_owned());
     }
     if output.is_empty() {
-        return Err("Choose the folder the converted designs go in.".to_owned());
+        return Err(i18n::text(locale, Text::SyncWindowChooseOutput).to_owned());
     }
     let (source, output) = (PathBuf::from(source), PathBuf::from(output));
+    let not_a_folder = |folder: &Path| {
+        let folder = folder.display().to_string();
+        i18n::format(locale, Text::SyncWindowNotAFolder, &[("folder", &folder)])
+    };
     if !source.is_dir() {
-        return Err(format!("{} is not a folder.", source.display()));
+        return Err(not_a_folder(&source));
     }
     if output.exists() && !output.is_dir() {
-        return Err(format!("{} is not a folder.", output.display()));
+        return Err(not_a_folder(&output));
     }
     if output.starts_with(&source) || source.starts_with(&output) {
-        return Err("Choose an output folder that is not inside the source folder, nor the other way round.".to_owned());
+        return Err(i18n::text(locale, Text::SyncWindowNested).to_owned());
     }
     Ok((source, output))
 }
 
 /// Adds the chosen folders to `state`, turned on.
-pub fn start(state_file: &Path, source: PathBuf, output: PathBuf) -> Result<(), String> {
-    std::fs::create_dir_all(&output)
-        .map_err(|e| format!("Cannot create {}: {e}", output.display()))?;
+pub(crate) fn start(
+    locale: Locale,
+    state_file: &Path,
+    source: PathBuf,
+    output: PathBuf,
+) -> Result<(), String> {
+    std::fs::create_dir_all(&output).map_err(|e| {
+        let (folder, reason) = (output.display().to_string(), e.to_string());
+        i18n::format(
+            locale,
+            Text::SyncWindowCannotCreate,
+            &[("folder", &folder), ("reason", &reason)],
+        )
+    })?;
     sync_state::update_at(state_file, |state| {
         state.add_folder(output, Some(source));
         state.paused = false;
     })
 }
 
-fn started(ctx: &egui::Context, notifier: &dyn super::engine::Notifier, source: &str) {
+fn started(
+    locale: Locale,
+    ctx: &egui::Context,
+    notifier: &dyn super::engine::Notifier,
+    source: &str,
+) {
     notifier.notify(
-        "Dutchman Sync",
-        &format!("Dutchman Sync is keeping {source} up to date"),
+        i18n::text(locale, Text::SyncWindowStartedTitle),
+        &i18n::format(locale, Text::SyncWindowStartedBody, &[("folder", source)]),
     );
     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
 }
 
 /// Relative age of an engine timestamp, without depending on the machine's time zone.
-fn relative(timestamp: Option<&str>) -> String {
+fn relative(locale: Locale, timestamp: Option<&str>) -> String {
     let Some(timestamp) = timestamp else {
-        return "Never".to_owned();
+        return i18n::text(locale, Text::SyncWindowNever).to_owned();
     };
     let numbers: Vec<u64> = timestamp
         .split(|c: char| !c.is_ascii_digit())
@@ -86,19 +109,42 @@ fn relative(timestamp: Option<&str>) -> String {
         .unwrap_or_default()
         .as_secs();
     let age = now.saturating_sub(then);
-    let (n, unit) = if age < 60 {
-        (age, "s")
+    let (n, text) = if age < 60 {
+        (age, Text::SyncWindowSecondsAgo)
     } else if age < 3600 {
-        (age / 60, "min")
+        (age / 60, Text::SyncWindowMinutesAgo)
     } else if age < 86400 {
-        (age / 3600, "h")
+        (age / 3600, Text::SyncWindowHoursAgo)
     } else {
-        (age / 86400, "d")
+        (age / 86400, Text::SyncWindowDaysAgo)
     };
-    format!("{n}{unit} ago")
+    i18n::format(locale, text, &[("count", &n.to_string())])
+}
+
+/// A design's status as its row shows it, from the engine's status word.
+fn status_text(locale: Locale, status: &str, percent: u8) -> String {
+    let text = match status {
+        "onshape" => return dutchman::sync::ONSHAPE_STATUS.to_owned(),
+        "updating" => {
+            let percent = percent.min(100).to_string();
+            return i18n::format(
+                locale,
+                Text::SyncWindowStatusUpdating,
+                &[("percent", &percent)],
+            );
+        }
+        "changed" => Text::SyncWindowStatusChanged,
+        "failed" => Text::SyncWindowStatusFailed,
+        "missing" => Text::SyncWindowStatusMissing,
+        "up_to_date" => Text::SyncWindowStatusUpToDate,
+        _ => Text::SyncWindowStatusUnchecked,
+    };
+    i18n::text(locale, text).to_owned()
 }
 
 struct Window {
+    /// The app language, read once when the window opens.
+    locale: Locale,
     state_file: PathBuf,
     state: State,
     source: String,
@@ -117,6 +163,7 @@ impl Window {
         let state = sync_state::read_from(&state_file);
         let adding = state.folders.is_empty();
         Self {
+            locale: i18n::current_locale(),
             adding,
             state_file,
             state,
@@ -140,7 +187,8 @@ impl Window {
     }
 
     fn status(&mut self, ui: &mut egui::Ui) {
-        let t = |s| s;
+        let locale = self.locale;
+        let t = |text| i18n::text(locale, text);
         ui.horizontal(|ui| {
             let mark = if ui.visuals().dark_mode {
                 egui::include_image!("../../assets/dutchman-mark-night.svg")
@@ -148,14 +196,16 @@ impl Window {
                 egui::include_image!("../../assets/dutchman-mark.svg")
             };
             ui.add(egui::Image::new(mark).fit_to_exact_size(egui::vec2(40.0, 40.0)));
-            ui.label(egui::RichText::new(TITLE).text_style(theme::title()));
+            ui.label(egui::RichText::new(t(Text::SyncWindowTitle)).text_style(theme::title()));
             ui.weak(dutchman::BUILD_VERSION);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let p = theme::palette(ui);
                 if theme::header_button_with(
                     ui,
-                    egui::Button::new(egui::RichText::new("Add folder").color(p.on_spectre))
-                        .fill(p.spectre),
+                    egui::Button::new(
+                        egui::RichText::new(t(Text::SyncWindowAddFolder)).color(p.on_spectre),
+                    )
+                    .fill(p.spectre),
                 )
                 .clicked()
                 {
@@ -193,23 +243,31 @@ impl Window {
                     );
                     ui.horizontal(|ui| {
                         let mut auto = folder.auto_update;
-                        if ui.checkbox(&mut auto, t("Auto-update")).changed() {
+                        if ui
+                            .checkbox(&mut auto, t(Text::SyncWindowAutoUpdate))
+                            .changed()
+                        {
                             edits.push((folder.output.clone(), Some(auto), None));
                         }
                         if ui
-                            .button(t(if folder.enabled { "Pause" } else { "Resume" }))
+                            .button(t(if folder.enabled {
+                                Text::SyncWindowPause
+                            } else {
+                                Text::SyncWindowResume
+                            }))
                             .clicked()
                         {
                             edits.push((folder.output.clone(), None, Some(!folder.enabled)));
                         }
-                        ui.label(format!(
-                            "{}: {}",
-                            t("Last checked"),
-                            relative(folder.last_checked.as_deref())
+                        let when = relative(locale, folder.last_checked.as_deref());
+                        ui.label(i18n::format(
+                            locale,
+                            Text::SyncWindowLastChecked,
+                            &[("when", &when)],
                         ));
                     });
                     let mut requests = Vec::new();
-                    if ui.button(t("Update all changed")).clicked() {
+                    if ui.button(t(Text::SyncWindowUpdateAll)).clicked() {
                         requests.extend(
                             folder
                                 .designs
@@ -219,7 +277,7 @@ impl Window {
                         );
                     }
                     if folder.designs.is_empty() {
-                        ui.weak("No designs in this folder yet.");
+                        ui.weak(t(Text::SyncWindowNoDesigns));
                     }
                     let column_width = ((ui.available_width() - 24.0) / 4.0).max(80.0);
                     egui::Grid::new((&folder.output, "designs"))
@@ -229,14 +287,18 @@ impl Window {
                         .min_row_height(36.0)
                         .striped(true)
                         .show(ui, |ui| {
-                            for heading in ["Design", "Program", "Status"] {
-                                ui.strong(heading);
+                            for heading in [
+                                Text::SyncWindowColumnDesign,
+                                Text::SyncWindowColumnProgram,
+                                Text::SyncWindowColumnStatus,
+                            ] {
+                                ui.strong(t(heading));
                             }
                             ui.allocate_ui_with_layout(
                                 egui::vec2(column_width, 32.0),
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    ui.strong("Action");
+                                    ui.strong(t(Text::SyncWindowColumnAction));
                                 },
                             );
                             ui.end_row();
@@ -249,24 +311,13 @@ impl Window {
                                         .to_string_lossy(),
                                 );
                                 ui.label(&design.program);
-                                let (word, color) = match design.status.as_str() {
-                                    "onshape" => (dutchman::sync::ONSHAPE_STATUS, theme::palette(ui).tide),
-                                    "changed" => {
-                                        ("Source changed", theme::palette(ui).lantern_text)
-                                    }
-                                    "updating" => ("Updating…", theme::palette(ui).tide),
-                                    "failed" => ("Update failed", theme::palette(ui).danger),
-                                    "missing" => {
-                                        ("Source missing", theme::palette(ui).lantern_text)
-                                    }
-                                    "up_to_date" => ("Up to date", theme::palette(ui).spectre),
-                                    _ => ("Not checked yet", theme::palette(ui).tide),
+                                let color = match design.status.as_str() {
+                                    "changed" | "missing" => theme::palette(ui).lantern_text,
+                                    "failed" => theme::palette(ui).danger,
+                                    "up_to_date" => theme::palette(ui).spectre,
+                                    _ => theme::palette(ui).tide,
                                 };
-                                let text = if design.status == "updating" {
-                                    format!("{word} {}%", design.percent.min(100))
-                                } else {
-                                    word.to_owned()
-                                };
+                                let text = status_text(locale, &design.status, design.percent);
                                 egui::Frame::new()
                                     .fill(color.gamma_multiply(0.12))
                                     .corner_radius(12)
@@ -278,20 +329,47 @@ impl Window {
                                     egui::vec2(column_width, 32.0),
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if design.status == "onshape" && ui.button(t("Fetch again")).clicked() {
-                                            let launched = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| {
-                                                let app = exe.with_file_name(if cfg!(windows) { "dutchman-gui.exe" } else { "dutchman-gui" });
-                                                std::process::Command::new(app).arg("--fetch-again").arg(dutchman::link::path_for(&design.design)).spawn().map(|_| ()).map_err(|e| format!("Could not open Dutchman: {e}. Open the app and fetch the Onshape link again."))
-                                            });
-                                            if let Err(why) = launched { self.error = Some(why); }
+                                        if design.status == "onshape"
+                                            && ui.button(t(Text::SyncWindowFetchAgain)).clicked()
+                                        {
+                                            let launched = std::env::current_exe()
+                                                .map_err(|e| e.to_string())
+                                                .and_then(|exe| {
+                                                    let app =
+                                                        exe.with_file_name(if cfg!(windows) {
+                                                            "dutchman-gui.exe"
+                                                        } else {
+                                                            "dutchman-gui"
+                                                        });
+                                                    // visible: Open the app, file, folder or installer requested by the user.
+                                                    let mut command =
+                                                        dutchman_launcher::visible_command(app);
+                                                    command.arg("--fetch-again").arg(
+                                                        dutchman::link::path_for(&design.design),
+                                                    );
+                                                    dutchman_core::activity::start(
+                                                        &command,
+                                                        "fetch the design again in Dutchman",
+                                                    );
+                                                    command.spawn().map(|_| ()).map_err(|e| {
+                                                        i18n::format(
+                                                            locale,
+                                                            Text::SyncWindowCannotOpenApp,
+                                                            &[("reason", &e.to_string())],
+                                                        )
+                                                    })
+                                                });
+                                            if let Err(why) = launched {
+                                                self.error = Some(why);
+                                            }
                                         }
                                         if design.status == "changed"
-                                            && ui.button(t("Update")).clicked()
+                                            && ui.button(t(Text::SyncWindowUpdate)).clicked()
                                         {
                                             requests.push(design.design.clone());
                                         }
                                         if design.status == "failed"
-                                            && ui.button(t("Why?")).clicked()
+                                            && ui.button(t(Text::SyncWindowWhy)).clicked()
                                         {
                                             if let Err(why) = crate::platform::open(
                                                 design.report.as_deref().unwrap_or(&folder.output),
@@ -336,7 +414,13 @@ impl Window {
         }
     }
 
-    fn folder_row(ui: &mut egui::Ui, label: &str, value: &mut String) {
+    fn folder_row(
+        ui: &mut egui::Ui,
+        locale: Locale,
+        label: &str,
+        dialog_title: &str,
+        value: &mut String,
+    ) {
         ui.label(label);
         theme::control_row(ui, |ui| {
             let width = (ui.available_width() - 100.0).max(120.0);
@@ -344,8 +428,11 @@ impl Window {
                 [width, theme::control_height(ui)],
                 egui::TextEdit::singleline(&mut *value),
             );
-            if ui.button("Choose\u{2026}").clicked() {
-                let mut dialog = rfd::FileDialog::new().set_title(label);
+            if ui
+                .button(i18n::text(locale, Text::SyncWindowChoose))
+                .clicked()
+            {
+                let mut dialog = rfd::FileDialog::new().set_title(dialog_title);
                 if Path::new(value.as_str()).is_dir() {
                     dialog = dialog.set_directory(value.as_str());
                 }
@@ -359,6 +446,8 @@ impl Window {
 
 impl eframe::App for Window {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let locale = self.locale;
+        let t = |text| i18n::text(locale, text);
         self.refresh(ctx);
         theme::apply_shared(ctx, &self.state);
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -370,29 +459,44 @@ impl eframe::App for Window {
                 }
                 return;
             }
-            if !self.state.folders.is_empty() && ui.button("Back").clicked() {
+            if !self.state.folders.is_empty() && ui.button(t(Text::SyncWindowBack)).clicked() {
                 self.adding = false;
             }
             ui.add_space(theme::SPACE_2);
-            ui.label(egui::RichText::new(HEADING).text_style(theme::title()));
+            ui.label(egui::RichText::new(t(Text::SyncWindowHeading)).text_style(theme::title()));
             ui.add_space(theme::SPACE_4);
-            Self::folder_row(ui, "Source folder", &mut self.source);
+            Self::folder_row(
+                ui,
+                locale,
+                t(Text::SyncWindowSourceFolder),
+                t(Text::SyncWindowSourceDialog),
+                &mut self.source,
+            );
             ui.add_space(theme::SPACE_2);
-            Self::folder_row(ui, "Output folder", &mut self.output);
+            Self::folder_row(
+                ui,
+                locale,
+                t(Text::SyncWindowOutputFolder),
+                t(Text::SyncWindowOutputDialog),
+                &mut self.output,
+            );
             ui.add_space(theme::SPACE_4);
             if let Some(error) = &self.error {
                 ui.colored_label(theme::palette(ui).danger, error);
                 ui.add_space(theme::SPACE_2);
             }
             ui.horizontal(|ui| {
-                let start_button =
-                    ui.add(egui::Button::new("Start").fill(ui.visuals().selection.bg_fill));
+                let start_button = ui.add(
+                    egui::Button::new(t(Text::SyncWindowStart))
+                        .fill(ui.visuals().selection.bg_fill),
+                );
                 if start_button.clicked() {
-                    match check(&self.source, &self.output)
-                        .and_then(|(source, output)| start(&self.state_file, source, output))
-                    {
+                    match check(locale, &self.source, &self.output).and_then(|(source, output)| {
+                        start(locale, &self.state_file, source, output)
+                    }) {
                         Ok(()) => {
                             started(
+                                locale,
                                 ctx,
                                 &super::notify::Relay(self.state_file.clone()),
                                 &self.source,
@@ -405,7 +509,7 @@ impl eframe::App for Window {
             ui.add_space(theme::SPACE_4);
             let mut login_on = self.state.start_at_login;
             if ui
-                .checkbox(&mut login_on, "Start Dutchman Sync when I log in")
+                .checkbox(&mut login_on, t(Text::SyncWindowStartAtLogin))
                 .changed()
             {
                 match login::set(login_on) {
@@ -415,14 +519,22 @@ impl eframe::App for Window {
                             state.start_at_login = login_on
                         })
                         .err()
-                        .map(|why| format!("Sync could not save this setting: {why}"));
+                        .map(|why| {
+                            i18n::format(
+                                locale,
+                                Text::SyncWindowCannotSaveSetting,
+                                &[("reason", &why)],
+                            )
+                        });
                     }
                     Err(why) => self.error = Some(why),
                 }
             }
             if !self.state.folders.is_empty() {
                 ui.add_space(theme::SPACE_4);
-                ui.label(egui::RichText::new("Folders").text_style(theme::label()));
+                ui.label(
+                    egui::RichText::new(t(Text::SyncWindowFolders)).text_style(theme::label()),
+                );
                 let mut changed = None;
                 for (index, folder) in self.state.folders.iter().enumerate() {
                     let mut enabled = folder.enabled;
@@ -442,8 +554,11 @@ impl eframe::App for Window {
                                 folder.enabled = enabled;
                             }
                         }) {
-                            self.error =
-                                Some(format!("Sync could not save this folder's switch: {why}"));
+                            self.error = Some(i18n::format(
+                                locale,
+                                Text::SyncWindowCannotSaveSwitch,
+                                &[("reason", &why)],
+                            ));
                         }
                     }
                 }
@@ -456,7 +571,7 @@ impl eframe::App for Window {
 pub fn run() -> Result<(), String> {
     let state_file = sync_state::path().ok_or("cannot find the per-user config folder")?;
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title(TITLE)
+        .with_title(i18n::text(i18n::current_locale(), Text::SyncWindowTitle))
         .with_app_id("dutchman-sync")
         .with_inner_size(SIZE)
         .with_min_inner_size([480.0, 300.0]);
@@ -468,7 +583,7 @@ pub fn run() -> Result<(), String> {
         });
     }
     eframe::run_native(
-        TITLE,
+        APP_NAME,
         eframe::NativeOptions {
             viewport,
             ..Default::default()
@@ -492,7 +607,9 @@ mod tests {
         }
         let notes = Notes(Default::default());
         let ctx = egui::Context::default();
-        let output = ctx.run(Default::default(), |ctx| started(ctx, &notes, "/demo/CAD"));
+        let output = ctx.run(Default::default(), |ctx| {
+            started(Locale::En, ctx, &notes, "/demo/CAD")
+        });
         assert_eq!(
             *notes.0.lock().unwrap(),
             ["Dutchman Sync is keeping /demo/CAD up to date"]
@@ -509,19 +626,29 @@ mod tests {
         let src = dir.path().join("cad");
         std::fs::create_dir(&src).unwrap();
         let src_text = src.to_string_lossy().into_owned();
-        assert!(check("", "x").unwrap_err().contains("CAD files"));
-        assert!(check(&src_text, " ")
-            .unwrap_err()
-            .contains("converted designs"));
-        assert!(check("/no/such/folder", "/o")
-            .unwrap_err()
-            .contains("not a folder"));
+        let en = Locale::En;
+        assert_eq!(
+            check(en, "", "x").unwrap_err(),
+            "Choose the folder your CAD files are in."
+        );
+        assert_eq!(
+            check(en, &src_text, " ").unwrap_err(),
+            "Choose the folder the converted designs go in."
+        );
+        assert_eq!(
+            check(en, "/no/such/folder", "/o").unwrap_err(),
+            "/no/such/folder is not a folder."
+        );
         let inside = src.join("out").to_string_lossy().into_owned();
-        assert!(check(&src_text, &inside)
-            .unwrap_err()
-            .contains("not inside"));
+        assert_eq!(
+            check(en, &src_text, &inside).unwrap_err(),
+            "Choose an output folder that is not inside the source folder, nor the other way round."
+        );
         let out = dir.path().join("sc").to_string_lossy().into_owned();
-        assert_eq!(check(&src_text, &out).unwrap(), (src, PathBuf::from(out)));
+        assert_eq!(
+            check(en, &src_text, &out).unwrap(),
+            (src, PathBuf::from(out))
+        );
     }
 
     #[test]
@@ -529,7 +656,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("cfg").join(sync_state::FILE_NAME);
         let output = dir.path().join("out");
-        start(&file, dir.path().join("cad"), output.clone()).unwrap();
+        start(Locale::En, &file, dir.path().join("cad"), output.clone()).unwrap();
         assert!(output.is_dir());
         let state = sync_state::read_from(&file);
         let folder = state.enabled().next().unwrap();
@@ -617,7 +744,46 @@ mod tests {
             .is_some());
         harness.get_by_label("Add folder").click();
         harness.run_steps(2);
-        assert!(harness.query_by_label(HEADING).is_some());
+        assert!(harness
+            .query_by_label("Choose a folder of CAD files to keep converted")
+            .is_some());
+    }
+
+    #[test]
+    fn status_and_age_words_read_as_before_in_english() {
+        let en = Locale::En;
+        for (status, text) in [
+            ("changed", "Source changed"),
+            ("updating", "Updating\u{2026} 40%"),
+            ("failed", "Update failed"),
+            ("missing", "Source missing"),
+            ("up_to_date", "Up to date"),
+            ("", "Not checked yet"),
+            ("onshape", dutchman::sync::ONSHAPE_STATUS),
+        ] {
+            assert_eq!(status_text(en, status, 40), text, "{status}");
+        }
+        assert_eq!(status_text(en, "updating", 250), "Updating\u{2026} 100%");
+        assert_eq!(relative(en, None), "Never");
+        assert_eq!(relative(en, Some("not a time")), "not a time");
+        assert!(relative(en, Some("2000-01-01T00:00:00Z")).ends_with("d ago"));
+    }
+
+    #[test]
+    fn german_shows_english_until_its_sync_window_catalog_is_translated() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing").to_string_lossy().into_owned();
+        assert_eq!(
+            check(Locale::De, &missing, "/o"),
+            check(Locale::En, &missing, "/o")
+        );
+        for status in ["changed", "updating", "failed", "missing", "up_to_date", ""] {
+            assert_eq!(
+                status_text(Locale::De, status, 7),
+                status_text(Locale::En, status, 7)
+            );
+        }
+        assert_eq!(relative(Locale::De, None), relative(Locale::En, None));
     }
 
     #[test]
@@ -678,6 +844,7 @@ mod refresh_tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("sync-state.json");
         let mut window = Window {
+            locale: Locale::En,
             state_file: file.clone(),
             state: State::default(),
             source: String::new(),

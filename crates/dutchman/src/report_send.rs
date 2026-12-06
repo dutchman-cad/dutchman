@@ -374,6 +374,7 @@ pub fn submit(
             .redirects(0)
             .build();
         for attempt in 0..2 {
+            dutchman_core::activity::request(endpoint, "send a report you chose to send");
             match agent
                 .post(endpoint)
                 .set(

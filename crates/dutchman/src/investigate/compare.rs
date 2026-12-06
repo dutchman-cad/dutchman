@@ -10,7 +10,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -140,6 +140,9 @@ pub fn delta(label: &str, title: &str, before: &Value, after: &Value) -> Delta {
     delta
 }
 
+/// Why the activity log says a comparison reached a host.
+const COMPARE_PURPOSE: &str = "download a build to compare";
+
 /// A plain GET with the size limited, refusing redirects to anywhere but GitHub's own hosts.
 fn get(url: &str, limit: u64) -> Result<Vec<u8>, String> {
     let agent = ureq::AgentBuilder::new()
@@ -147,6 +150,7 @@ fn get(url: &str, limit: u64) -> Result<Vec<u8>, String> {
         .timeout_read(Duration::from_secs(120))
         .redirects(5)
         .build();
+    dutchman_core::activity::request(url, COMPARE_PURPOSE);
     let response = agent
         .get(url)
         .set(
@@ -156,6 +160,7 @@ fn get(url: &str, limit: u64) -> Result<Vec<u8>, String> {
         .set("Accept", "application/octet-stream, application/json")
         .call()
         .map_err(|e| format!("could not download {url}: {e}"))?;
+    dutchman_core::activity::redirected(url, response.get_url(), COMPARE_PURPOSE);
     let host = url::Url::parse(response.get_url())
         .ok()
         .and_then(|u| u.host_str().map(str::to_owned))
@@ -444,7 +449,8 @@ pub fn convert_with(
     let output = folder.join("design.sc");
     let stdout = folder.join("report.json");
     let file = std::fs::File::create(&stdout).map_err(|e| format!("{}: {e}", stdout.display()))?;
-    let mut child = Command::new(program)
+    let mut command = dutchman_core::background_command(program);
+    command
         .arg("convert")
         .arg(input)
         .arg("-o")
@@ -452,7 +458,10 @@ pub fn convert_with(
         .args(["--force", "--json", "--quiet"])
         .stdin(Stdio::null())
         .stdout(file)
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    dutchman_core::activity::pass_on(&mut command);
+    dutchman_core::activity::start(&command, "convert the design with a build to compare");
+    let mut child = command
         .spawn()
         .map_err(|e| format!("could not start it: {e}"))?;
     let started = Instant::now();
@@ -612,5 +621,41 @@ mod tests {
         zip.write_all(b"windows program").unwrap();
         let zip = zip.finish().unwrap().into_inner();
         assert_eq!(from_zip(&zip, "dutchman.exe").unwrap(), b"windows program");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn starting_a_build_to_compare_is_in_the_activity_log_only_while_recording() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("dutchman-older");
+        std::fs::write(&program, "#!/bin/sh\necho '{}'\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let input = dir.path().join("bracket.prt");
+        std::fs::write(&input, b"synthetic").unwrap();
+        let log = dir.path().join("activity.log");
+        let limit = Duration::from_secs(30);
+
+        dutchman_core::activity::with_log(None, || {
+            let _ = convert_with(&program, &input, &dir.path().join("off"), limit);
+        });
+        assert!(!log.exists());
+
+        dutchman_core::activity::with_log(Some(log.clone()), || {
+            let _ = convert_with(&program, &input, &dir.path().join("on"), limit);
+        });
+        let text = std::fs::read_to_string(&log).unwrap();
+        let starts: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains(" process start: "))
+            .collect();
+        assert_eq!(starts.len(), 1, "{text}");
+        assert!(
+            starts[0].ends_with(
+                " process start: dutchman-older to convert the design with a build to compare"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("bracket"), "{text}");
     }
 }

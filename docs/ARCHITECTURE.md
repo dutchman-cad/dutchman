@@ -219,7 +219,7 @@ format provides the 0.18.2 compatibility floor. This stays `solidcraft/23` for 0
 targets too: its format 45 additions (nested Browser groups, point cloud properties and
 filters, and print faces) are not used by Dutchman. Feature mapping also respects the writer's
 target SolidCraft release: the found CLI's version capped at the default, even with verification off, else
-`DEFAULT_SOLIDCRAFT` (currently 0.52; `NEWEST_SOLIDCRAFT` is 0.55 and stays supported, but its evaluation is slow), unless an explicit target is supplied.
+`DEFAULT_SOLIDCRAFT` (currently 0.52; `NEWEST_SOLIDCRAFT` is 0.56 and stays supported, but its evaluation is slow), unless an explicit target is supplied.
 `WINDOW_OLDEST` (currently 0.43.0) marks the oldest release in the rolling 14-day window;
 older targets down to the floor remain accepted with the existing feature gates. The
 CLI's `--solidcraft-version x.y.z` selects a target on `convert`, `convert-all`, and `watch`.
@@ -332,14 +332,19 @@ copy with unused splitters as construction: any solid curve the extrude does not
 touches, enters or crosses one of its selected loops, a curve it cannot follow included; the original sketch's geometry, constraints, and
 parameters are preserved. Boundary matching remains exact and unique. Trimmed boundary rings
 sharing a curved carrier resolve their parameter reading together, retaining the refusal when
-the surviving readings disagree. One-sided extrudes may
+the surviving readings disagree. A trimmed ring that meets itself is refused unless, for targets
+of SolidCraft 0.54 or newer, it meets itself only at one vertex where a hole touches its outer
+boundary from inside (`single_inner_pinch` in `history/crossing.rs`), and its curves, compared
+exactly, meet nowhere else but where consecutive ones join (`contacts_only_at`): two loops that
+touch from outside, a real crossing, or a second contact keep the refusal. One-sided extrudes may
 carry draft (positive grows outward), end on such a face with an offset, or end on a resolved
 parallel plane. Before any body-building feature, a plane end uses its origin as a fixed
 To Object point (SolidCraft accepts a free point without a construction plane or body face).
 After earlier geometry, a `to_plane` end whose plane is a face's surface (`source:
 face_surface`) uses the same point, since a pick of that face ends at the same plane; other
-`to_plane` ends wait on input face geometry: SolidCraft may reinterpret a point as a body
-face, and final-body faces cannot prove the timeline state. A parallel `from_plane` start
+`to_plane` ends (a work plane or point) become a blind distance from the extrude's start to
+the plane (`VersionGate::WorkPlaneExtent`, 0.46): a To Object point there could be
+reinterpreted as a body face, and datum planes build no SolidCraft reference to end at. A parallel `from_plane` start
 becomes a start offset along the sketch normal. Two-sided extrudes may use a non-blind positive-normal end when
 the negative-normal end is blind.
 Extrudes map as new body, join, cut or intersect (a new body keeps its source name and color);
@@ -424,8 +429,10 @@ angular intervals must cover exactly one turn without gaps or overlaps on exactl
 An overlapping candidate without carrier metadata on the selected body also blocks the proof.
 Picks use the proven pieces' midpoints, independently of the source seam. Other closed
 curves retain a named refusal; older targets keep the original geometry. Equal two-distance chamfers also map; distance-and-angle chamfers map at
-45 degrees on perpendicular faces: at a full circle, a plane square to its axis and a coaxial
-cylinder of its radius, as SolidCraft's replay reports them. Unequal distances and other angles
+45 degrees on perpendicular faces: at a full circle, or an open circular arc on SolidCraft 0.46.1 or
+newer, a plane square to its axis and a coaxial cylinder of its radius; at a straight edge of a
+chamfer that also runs along a curve, or of one beside a curve,
+on 0.46.1 or newer, two square planes, with every edge SolidCraft's tangent chain carries the chamfer on to square too (older targets name the release); as SolidCraft's replay reports them. Unequal distances and other angles
 map on straight edges when the source's final body still has the chamfer's face: the face order
 that puts it there, between that face's own boundary edges along the input edge, is taken. On a
 full circle between such a plane and cylinder, the order is taken that puts both of the

@@ -3,16 +3,12 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 
 use eframe::egui::{self, RichText};
 
+use crate::i18n::{self, Text};
 use crate::theme;
 
 pub(crate) mod lifeboat;
 
 const KEYS_URL: &str = "https://dev-portal.onshape.com/keys";
-
-/// Said in the window the first time Dutchman reads the system credential store, which can
-/// make the operating system ask for permission.
-pub(crate) const KEYCHAIN_NOTE: &str =
-    "Dutchman reads your Onshape keys from the Keychain to fetch from Onshape.";
 
 /// Settings key: whether keys were saved by this app. Not a secret; it only lets the button
 /// say "connected" without opening the credential store.
@@ -87,11 +83,13 @@ impl Panel {
         self.connected && !self.bearer
     }
 
-    /// The one-sentence reason to show before a fetch reads the credential store; once.
+    /// The one-sentence reason to show before a fetch reads the credential store; once. Said
+    /// in the window too, since reading the store can make the operating system ask for
+    /// permission.
     pub(crate) fn keychain_note(&mut self) -> Option<&'static str> {
         (!self.explained).then(|| {
             self.explained = true;
-            KEYCHAIN_NOTE
+            i18n::text(self.locale, Text::OnshapeKeychainNote)
         })
     }
 
@@ -293,7 +291,10 @@ impl Panel {
                 }
                 Message::Profile(Ok(user)) => self.user = Some(user),
                 Message::Tested(Ok(user)) => {
-                    self.outcome = Some((true, format!("The keys work. Connected as {user}.")));
+                    self.outcome = Some((
+                        true,
+                        i18n::format(self.locale, Text::OnshapeKeysWork, &[("user", &user)]),
+                    ));
                 }
                 Message::Saved(Ok(user)) => {
                     self.connected = true;
@@ -343,7 +344,8 @@ impl Panel {
         let mut open = true;
         let mut link = None;
         let height = (ctx.content_rect().height() - top - 40.0).max(240.0);
-        egui::Window::new("Connect Onshape")
+        egui::Window::new(i18n::text(self.locale, Text::OnshapeWindowTitle))
+            .id(egui::Id::new("connect_onshape"))
             .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-24.0, top + 8.0))
             .open(&mut open)
             .collapsible(false)
@@ -370,16 +372,25 @@ impl Panel {
     ) -> Option<String> {
         let mut link = None;
         let keyed = self.connected && !self.changing_keys;
+        let locale = self.locale;
         if self.explained {
-            ui.small(KEYCHAIN_NOTE);
+            ui.small(i18n::text(locale, Text::OnshapeKeychainNote));
         }
         // The document link comes first: both routes use it.
+        if !self.connected && dutchman::onshape::DocumentUrl::parse(self.link.trim(), None).is_ok()
+        {
+            ui.label(crate::i18n::text(
+                self.locale,
+                crate::i18n::Text::OnshapeLinkKeys,
+            ));
+        }
         let focus = std::mem::take(&mut self.focus_link);
         let field = if keyed {
             link_field_ui(
                 ui,
                 &mut self.link,
-                "Paste your Onshape document link (Part Studio or assembly)",
+                i18n::text(locale, Text::OnshapeLinkLabelKeyed),
+                i18n::text(locale, Text::OnshapeLinkHint),
                 focus,
                 true,
             )
@@ -387,14 +398,14 @@ impl Panel {
             link_field_ui(
                 ui,
                 &mut self.link,
-                "Paste your Onshape document link",
+                i18n::text(locale, Text::OnshapeLinkLabel),
+                i18n::text(locale, Text::OnshapeLinkHint),
                 focus,
-                false,
+                true,
             )
         };
         // The route that needs no key comes first, and Enter in the link field takes it.
         ui.separator();
-        let locale = self.locale;
         ui.label(
             RichText::new(crate::i18n::text(
                 locale,
@@ -425,7 +436,7 @@ impl Panel {
             // for a folder.
             let folder = self.output_dir.clone().or_else(|| {
                 rfd::FileDialog::new()
-                    .set_title("Choose where to save Onshape bundles")
+                    .set_title(i18n::text(locale, Text::OnshapeBundleFolderTitle))
                     .pick_folder()
             });
             if let Some(folder) = folder {
@@ -446,21 +457,27 @@ impl Panel {
             .strong(),
         );
         if self.bearer {
-            ui.label("Using an OAuth bearer token for fetching.");
+            ui.label(i18n::text(locale, Text::OnshapeBearerInUse));
         }
         if self.connected && !self.bearer {
             ui.horizontal_wrapped(|ui| {
                 ui.label(self.user.as_ref().map_or_else(
-                    || "Connected to Onshape".to_owned(),
-                    |name| format!("Connected to Onshape as {name}"),
+                    || i18n::text(locale, Text::OnshapeConnected).to_owned(),
+                    |name| i18n::format(locale, Text::OnshapeConnectedAs, &[("name", name)]),
                 ));
                 ui.label("·");
-                if ui.link("Change keys").clicked() {
+                if ui
+                    .link(i18n::text(locale, Text::OnshapeChangeKeys))
+                    .clicked()
+                {
                     self.changing_keys = true;
                 }
                 ui.label("·");
                 if ui
-                    .add_enabled(!self.busy, egui::Button::new("Disconnect"))
+                    .add_enabled(
+                        !self.busy,
+                        egui::Button::new(i18n::text(locale, Text::OnshapeDisconnect)),
+                    )
                     .clicked()
                 {
                     let store = self.store.clone();
@@ -476,7 +493,7 @@ impl Panel {
         }
         if keyed {
             if !self.bearer {
-                ui.label("Onshape host for saved API keys");
+                ui.label(i18n::text(locale, Text::OnshapeKeysHost));
                 ui.add_enabled(false, egui::TextEdit::singleline(&mut self.keys_host));
             }
             if link_open_ui(
@@ -491,11 +508,14 @@ impl Panel {
             }
         }
         if ui
-            .add_enabled(!self.busy, egui::Button::new("Use bearer token file"))
+            .add_enabled(
+                !self.busy,
+                egui::Button::new(i18n::text(locale, Text::OnshapeBearerFile)),
+            )
             .clicked()
         {
             if let Some(path) = rfd::FileDialog::new()
-                .set_title("Choose private Onshape bearer token file")
+                .set_title(i18n::text(locale, Text::OnshapeBearerFileTitle))
                 .pick_file()
             {
                 self.bearer_token_file = Some(path);
@@ -504,7 +524,10 @@ impl Panel {
         }
         if self.bearer_token_file.is_some()
             && ui
-                .add_enabled(!self.busy, egui::Link::new("Clear token file"))
+                .add_enabled(
+                    !self.busy,
+                    egui::Link::new(i18n::text(locale, Text::OnshapeClearBearerFile)),
+                )
                 .clicked()
         {
             self.bearer_token_file = None;
@@ -521,11 +544,12 @@ impl Panel {
     }
 
     fn keys_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let locale = self.locale;
         ui.horizontal_wrapped(|ui| {
-            ui.label("Create them in Onshape under My account > Developer > API keys, with two permissions: read your profile information, and read your documents.");
-            ui.hyperlink_to("Open the API keys page", KEYS_URL);
+            ui.label(i18n::text(locale, Text::OnshapeKeysWhere));
+            ui.hyperlink_to(i18n::text(locale, Text::OnshapeKeysPage), KEYS_URL);
         });
-        ui.label("Company Onshape address (Enterprise only)");
+        ui.label(i18n::text(locale, Text::OnshapeCompany));
         ui.add(egui::TextEdit::singleline(&mut self.company).hint_text("<company>.onshape.com"));
         if let Err(error) = self.company_host() {
             ui.label(error.message);
@@ -533,7 +557,7 @@ impl Panel {
         egui::Grid::new("onshape_keys")
             .num_columns(2)
             .show(ui, |ui| {
-                let access = ui.label("Access key");
+                let access = ui.label(i18n::text(locale, Text::OnshapeAccessKey));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.access)
                         .password(true)
@@ -541,7 +565,7 @@ impl Panel {
                 )
                 .labelled_by(access.id);
                 ui.end_row();
-                let secret = ui.label("Secret key");
+                let secret = ui.label(i18n::text(locale, Text::OnshapeSecretKey));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.secret)
                         .password(true)
@@ -550,21 +574,28 @@ impl Panel {
                 .labelled_by(secret.id);
                 ui.end_row();
             });
-        ui.small(
-            "Keys stay on this computer, in its credential store. They are never sent to Dutchman.",
-        );
+        ui.small(i18n::text(locale, Text::OnshapeKeysStay));
         let ready = self.company_host().is_ok()
             && !self.busy
             && !self.access.trim().is_empty()
             && !self.secret.trim().is_empty();
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(ready, egui::Button::new("Test connection"))
+                .add_enabled(
+                    ready,
+                    egui::Button::new(i18n::text(locale, Text::OnshapeTestConnection)),
+                )
                 .clicked()
             {
                 self.test_or_save(ctx, false);
             }
-            if ui.add_enabled(ready, egui::Button::new("Save")).clicked() {
+            if ui
+                .add_enabled(
+                    ready,
+                    egui::Button::new(i18n::text(locale, Text::OnshapeSave)),
+                )
+                .clicked()
+            {
                 self.test_or_save(ctx, true);
             }
         });
@@ -616,7 +647,10 @@ impl Panel {
 }
 
 pub(crate) fn looks_like_link(text: &str) -> bool {
-    dutchman::onshape::DocumentUrl::parse(text.trim(), None).is_ok()
+    url::Url::parse(text.trim()).ok().is_some_and(|url| {
+        url.host_str()
+            .is_some_and(|host| host == "onshape.com" || host.ends_with(".onshape.com"))
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -625,6 +659,7 @@ fn link_field_ui(
     ui: &mut egui::Ui,
     link: &mut String,
     label: &str,
+    hint: &str,
     focus: bool,
     check: bool,
 ) -> egui::Response {
@@ -632,7 +667,7 @@ fn link_field_ui(
     let field = ui
         .add(
             egui::TextEdit::singleline(link)
-                .hint_text("cad.onshape.com/documents/… or <company>.onshape.com/documents/…")
+                .hint_text(hint)
                 .desired_width(f32::INFINITY),
         )
         .labelled_by(label.id);
@@ -673,8 +708,11 @@ fn link_open_ui(
         crate::i18n::Text::OnshapeAssemblyStepHelp,
     ));
     let enabled = enabled && mismatch.is_none();
-    ui.add_enabled(enabled && looks_like_link(link), egui::Button::new("Open"))
-        .clicked()
+    ui.add_enabled(
+        enabled && looks_like_link(link),
+        egui::Button::new(i18n::text(locale, Text::OnshapeOpenLink)),
+    )
+    .clicked()
 }
 
 /// Calls a continued fetch may use, at most. The replies already fetched are reused and
@@ -1215,16 +1253,15 @@ pub(crate) mod tests {
         panel.toggle(&ctx, "");
         wait_idle(&mut panel);
         assert_eq!(count.load(Ordering::SeqCst), reads);
-        assert_eq!(
-            KEYCHAIN_NOTE,
-            "Dutchman reads your Onshape keys from the Keychain to fetch from Onshape."
-        );
     }
 
     #[test]
     fn a_fetch_with_saved_keys_explains_the_keychain_read_once() {
         let mut panel = Panel::new(&egui::Context::default());
-        assert_eq!(panel.keychain_note(), Some(KEYCHAIN_NOTE));
+        assert_eq!(
+            panel.keychain_note(),
+            Some("Dutchman reads your Onshape keys from the Keychain to fetch from Onshape.")
+        );
         assert_eq!(panel.keychain_note(), None);
     }
 
@@ -1237,6 +1274,155 @@ pub(crate) mod tests {
         assert!(!panel.connected());
         assert!(!panel.keys_marker());
         assert_eq!(count.load(Ordering::SeqCst), 0);
+    }
+
+    /// A line, the values it is filled in with, and the English it reads as.
+    type Line = (Text, &'static [(&'static str, &'static str)], &'static str);
+
+    /// The Connect Onshape window's own text, with the English it read before it moved into
+    /// the catalogs.
+    const LINES: &[Line] = &[
+        (Text::OnshapeWindowTitle, &[], "Connect Onshape"),
+        (
+            Text::OnshapeKeychainNote,
+            &[],
+            "Dutchman reads your Onshape keys from the Keychain to fetch from Onshape.",
+        ),
+        (
+            Text::OnshapeLinkLabelKeyed,
+            &[],
+            "Paste your Onshape document link (Part Studio or assembly)",
+        ),
+        (
+            Text::OnshapeLinkLabel,
+            &[],
+            "Paste your Onshape document link",
+        ),
+        (
+            Text::OnshapeLinkHint,
+            &[],
+            "cad.onshape.com/documents/… or <company>.onshape.com/documents/…",
+        ),
+        (
+            Text::OnshapeBundleFolderTitle,
+            &[],
+            "Choose where to save Onshape bundles",
+        ),
+        (
+            Text::OnshapeBearerInUse,
+            &[],
+            "Using an OAuth bearer token for fetching.",
+        ),
+        (Text::OnshapeConnected, &[], "Connected to Onshape"),
+        (
+            Text::OnshapeConnectedAs,
+            &[("name", "Test designer")],
+            "Connected to Onshape as Test designer",
+        ),
+        (Text::OnshapeChangeKeys, &[], "Change keys"),
+        (Text::OnshapeDisconnect, &[], "Disconnect"),
+        (
+            Text::OnshapeKeysHost,
+            &[],
+            "Onshape host for saved API keys",
+        ),
+        (Text::OnshapeOpenLink, &[], "Open"),
+        (Text::OnshapeBearerFile, &[], "Use bearer token file"),
+        (
+            Text::OnshapeBearerFileTitle,
+            &[],
+            "Choose private Onshape bearer token file",
+        ),
+        (Text::OnshapeClearBearerFile, &[], "Clear token file"),
+        (
+            Text::OnshapeKeysWhere,
+            &[],
+            "Create them in Onshape under My account > Developer > API keys, with two permissions: read your profile information, and read your documents.",
+        ),
+        (Text::OnshapeKeysPage, &[], "Open the API keys page"),
+        (
+            Text::OnshapeCompany,
+            &[],
+            "Company Onshape address (Enterprise only)",
+        ),
+        (Text::OnshapeAccessKey, &[], "Access key"),
+        (Text::OnshapeSecretKey, &[], "Secret key"),
+        (
+            Text::OnshapeKeysStay,
+            &[],
+            "Keys stay on this computer, in its credential store. They are never sent to Dutchman.",
+        ),
+        (Text::OnshapeTestConnection, &[], "Test connection"),
+        (Text::OnshapeSave, &[], "Save"),
+        (
+            Text::OnshapeKeysWork,
+            &[("user", "Test designer")],
+            "The keys work. Connected as Test designer.",
+        ),
+    ];
+
+    #[test]
+    fn the_window_text_reads_as_before_in_a_language_with_every_string_pending() {
+        for locale in [i18n::Locale::En, i18n::Locale::De] {
+            for (text, values, english) in LINES {
+                assert_eq!(i18n::format(locale, *text, values), *english, "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_window_draws_its_text_from_the_catalog() {
+        use egui_kittest::kittest::Queryable;
+        let mut panel = Panel::new(&egui::Context::default());
+        panel.preview(Some("Test designer"));
+        panel.open = true;
+        panel.explained = true;
+        panel.locale = i18n::Locale::De;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1000.0, 1000.0))
+            .build_state(
+                |ctx, panel: &mut Panel| {
+                    panel.window(ctx, 0.0, true);
+                },
+                panel,
+            );
+        h.run_steps(3);
+        for english in [
+            "Connect Onshape",
+            "Dutchman reads your Onshape keys from the Keychain to fetch from Onshape.",
+            "Paste your Onshape document link (Part Studio or assembly)",
+            "Connected to Onshape as Test designer",
+            "Onshape host for saved API keys",
+            "Open",
+            "Use bearer token file",
+        ] {
+            h.get_by_label(english);
+        }
+        assert!(h.query_by_label("Access key").is_none());
+        h.get_by_label("Change keys").click_accesskit();
+        h.run_steps(3);
+        for english in [
+            "Create them in Onshape under My account > Developer > API keys, with two permissions: read your profile information, and read your documents.",
+            "Open the API keys page",
+            "Company Onshape address (Enterprise only)",
+            "Access key",
+            "Secret key",
+            "Keys stay on this computer, in its credential store. They are never sent to Dutchman.",
+            "Test connection",
+            "Save",
+        ] {
+            h.get_by_label(english);
+        }
+        h.state()
+            .sender
+            .send(Message::Tested(Ok("Test designer".into())))
+            .unwrap();
+        h.state_mut().poll();
+        h.run_steps(3);
+        h.get_by_label("The keys work. Connected as Test designer.");
+        h.state_mut().preview(None);
+        h.run_steps(3);
+        h.get_by_label("Paste your Onshape document link");
     }
 }
 
@@ -1388,5 +1574,27 @@ mod step_tests {
             }
         }
         assert!(super::step_bytes(&dir.path().join("missing")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod link_feedback_tests {
+    #[test]
+    fn missing_element_says_which_address_to_copy() {
+        let root = "https://cad.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa";
+        for link in [
+            root.to_owned(),
+            format!("{root}/w/bbbbbbbbbbbbbbbbbbbbbbbb"),
+        ] {
+            assert!(super::looks_like_link(&link));
+            let error = dutchman::onshape::DocumentUrl::parse(&link, None).unwrap_err();
+            assert_eq!(error.message, dutchman::onshape::LINK_HELP);
+            assert!(error.message.contains("Part Studio’s own address"));
+            assert!(error.message.contains("/e/ followed by the tab’s ID"));
+        }
+        for kind in ["w", "v"] {
+            let link = format!("{root}/{kind}/bbbbbbbbbbbbbbbbbbbbbbbb/e/cccccccccccccccccccccccc?renderMode=0#tab");
+            assert!(dutchman::onshape::DocumentUrl::parse(&link, None).is_ok());
+        }
     }
 }

@@ -3,6 +3,7 @@ use crate::i18n::{self, Locale, Text};
 #[cfg(test)]
 use crate::update::package::replace;
 use crate::update::package::{download, verify};
+use crate::updates::say;
 use serde::Deserialize;
 use std::{collections::BTreeMap, io::Read, path::Path};
 
@@ -59,16 +60,17 @@ impl Manifest {
     pub(crate) fn newer(&self, current: &str) -> Result<bool, String> {
         if self.name != "dutchman-electronics" || self.interface != dutchman_core::module::INTERFACE
         {
-            return Err("This module update needs another version of Dutchman.".into());
+            return Err(say(Text::ModuleUpdateNeedsOtherDutchman, &[]));
         }
         // Only a plain release version is offered: a candidate (`0.2.0-rc.1`) is refused, as no
         // channel opts anyone into candidates. The installed module may be one, and sorts below.
-        version(&self.version).ok_or("The module release version is not supported yet.")?;
+        version(&self.version)
+            .ok_or_else(|| say(Text::ModuleUpdateReleaseVersionUnsupported, &[]))?;
         if current.is_empty() {
             return Ok(true);
         }
         if dutchman_launcher::parse_version(current).is_none() {
-            return Err("The installed module version is not supported yet.".into());
+            return Err(say(Text::ModuleUpdateInstalledVersionUnsupported, &[]));
         }
         Ok(dutchman_launcher::is_newer(&self.version, current))
     }
@@ -86,7 +88,7 @@ impl Manifest {
             || a.sha256.len() != 64
             || !a.sha256.bytes().all(|b| b.is_ascii_hexdigit())
         {
-            return Err("The module release asset is not supported yet.".into());
+            return Err(say(Text::ModuleUpdateAssetUnsupported, &[]));
         }
         Ok(a)
     }
@@ -124,7 +126,7 @@ pub(crate) fn current() -> Result<Installed, String> {
         return Ok(Installed::NotFound);
     };
     let info = dutchman_core::module::info(&p, &Default::default())
-        .map_err(|_| "The installed module could not be run. Check for an update to repair it.")?;
+        .map_err(|_| say(Text::ModuleUpdateInstalledNotRunnable, &[]))?;
     Ok(
         if dutchman_launcher::modules_folder().is_some_and(|d| p.starts_with(d)) {
             Installed::ModulesFolder(info.version)
@@ -144,20 +146,19 @@ fn offer(
     Ok(m.newer(&current)?.then_some(m))
 }
 fn downloaded_info(path: &Path) -> Result<dutchman_core::module::Info, String> {
-    dutchman_core::module::info(path, &Default::default()).map_err(|_| {
-        "The downloaded module could not be run. Try installing the update again.".into()
-    })
+    dutchman_core::module::info(path, &Default::default())
+        .map_err(|_| say(Text::ModuleUpdateDownloadedNotRunnable, &[]))
 }
 fn extract(archive: &Path, expected: &str, zip: bool) -> Result<Vec<u8>, String> {
     let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
     if zip {
         let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
         if zip.len() > 1024 {
-            return Err("The module archive has too many entries.".into());
+            return Err(say(Text::ModuleUpdateArchiveTooManyEntries, &[]));
         }
         let entry = zip.by_name(expected).map_err(|e| e.to_string())?;
         if !entry.is_file() {
-            return Err("The module program is missing.".into());
+            return Err(say(Text::ModuleUpdateProgramMissing, &[]));
         }
         let mut bytes = Vec::new();
         entry
@@ -165,7 +166,7 @@ fn extract(archive: &Path, expected: &str, zip: bool) -> Result<Vec<u8>, String>
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
         if bytes.len() as u64 > LIMIT {
-            return Err("The module program is too large.".into());
+            return Err(say(Text::ModuleUpdateProgramTooLarge, &[]));
         }
         return Ok(bytes);
     }
@@ -178,14 +179,14 @@ fn extract(archive: &Path, expected: &str, zip: bool) -> Result<Vec<u8>, String>
         total = total
             .checked_add(512)
             .filter(|n| *n <= LIMIT)
-            .ok_or("The module archive is too large.")?;
+            .ok_or_else(|| say(Text::ModuleUpdateArchiveTooLarge, &[]))?;
         if header.iter().all(|b| *b == 0) {
-            return Err("The module program is missing.".into());
+            return Err(say(Text::ModuleUpdateProgramMissing, &[]));
         }
         let field = |start, end| {
             header
                 .get(start..end)
-                .ok_or("The module archive could not be read.")
+                .ok_or_else(|| say(Text::ModuleUpdateArchiveUnreadable, &[]))
         };
         let name = std::str::from_utf8(field(0, 100)?)
             .map_err(|e| e.to_string())?
@@ -200,32 +201,32 @@ fn extract(archive: &Path, expected: &str, zip: bool) -> Result<Vec<u8>, String>
         let padded = size
             .checked_add(511)
             .map(|n| n / 512 * 512)
-            .ok_or("The module archive is too large.")?;
+            .ok_or_else(|| say(Text::ModuleUpdateArchiveTooLarge, &[]))?;
         total = total
             .checked_add(padded)
             .filter(|n| *n <= LIMIT)
-            .ok_or("The module archive is too large.")?;
+            .ok_or_else(|| say(Text::ModuleUpdateArchiveTooLarge, &[]))?;
         if name == expected {
             if !matches!(header.get(156), Some(0 | b'0')) {
-                return Err("The module program must be a regular file.".into());
+                return Err(say(Text::ModuleUpdateProgramNotRegular, &[]));
             }
             let mut bytes = Vec::new();
             tar.take(size)
                 .read_to_end(&mut bytes)
                 .map_err(|e| e.to_string())?;
             if bytes.len() as u64 != size {
-                return Err("The module download ended early.".into());
+                return Err(say(Text::ModuleUpdateDownloadEndedEarly, &[]));
             }
             return Ok(bytes);
         }
         std::io::copy(&mut tar.by_ref().take(padded), &mut std::io::sink())
             .map_err(|e| e.to_string())?;
     }
-    Err("The module archive has too many entries.".into())
+    Err(say(Text::ModuleUpdateArchiveTooManyEntries, &[]))
 }
 fn install(m: &Manifest, folder: &Path) -> Result<(), String> {
     if !m.newer(current().as_ref().map_or("", Installed::version))? {
-        return Err("The electronics module is already up to date.".into());
+        return Err(say(Text::ModuleUpdateAlreadyUpToDate, &[]));
     }
     let t = platform().ok_or("no update for this platform")?;
     install_checked(
@@ -257,13 +258,13 @@ fn install_checked(
     };
     let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
-        .map_err(|_| "The included program folder could not be found.")?;
+        .map_err(|_| say(Text::ModuleUpdateIncludedFolderMissing, &[]))?;
     let bundled = exe
         .parent()
-        .ok_or("The included program folder could not be found.")?
+        .ok_or_else(|| say(Text::ModuleUpdateIncludedFolderMissing, &[]))?
         .join(program);
     let target = owned_target(folder, program, &bundled)?;
-    std::fs::create_dir_all(folder).map_err(|_| "Your modules folder could not be created.")?;
+    std::fs::create_dir_all(folder).map_err(|_| say(Text::ModuleUpdateFolderNotCreated, &[]))?;
     let stage = download_stage(&std::env::temp_dir())?;
     let archive = stage.path().join("archive");
     let mut file = std::fs::File::create(&archive).map_err(|e| e.to_string())?;
@@ -283,24 +284,24 @@ fn install_checked(
         .prefix(".dutchman-module-")
         .suffix(std::env::consts::EXE_SUFFIX)
         .tempfile_in(folder)
-        .map_err(|_| "The module update could not be prepared in your modules folder.")?;
+        .map_err(|_| say(Text::ModuleUpdateStageFailed, &[]))?;
     std::io::Write::write_all(&mut staged, &bytes)
-        .map_err(|_| "The module update could not be written.")?;
+        .map_err(|_| say(Text::ModuleUpdateWriteFailed, &[]))?;
     staged
         .as_file()
         .sync_all()
-        .map_err(|_| "The module update could not be written.")?;
+        .map_err(|_| say(Text::ModuleUpdateWriteFailed, &[]))?;
     // Close the writable handle before executing (ETXTBSY on Unix).
     let unpacked = staged.into_temp_path();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&unpacked, std::fs::Permissions::from_mode(0o755))
-            .map_err(|_| "The module update could not be prepared.")?;
+            .map_err(|_| say(Text::ModuleUpdatePrepareFailed, &[]))?;
     }
     let info = downloaded_info(&unpacked)?;
     if info.version != m.version || info.interface != dutchman_core::module::INTERFACE {
-        return Err("The downloaded module does not match its release.".into());
+        return Err(say(Text::ModuleUpdateDownloadMismatch, &[]));
     }
     if busy() {
         return Err(crate::i18n::text(
@@ -309,15 +310,15 @@ fn install_checked(
         )
         .into());
     }
-    unpacked.persist(&target).map_err(|_| {
-        "The module could not be replaced. Close other programs using it and try again.".into()
-    })
+    unpacked
+        .persist(&target)
+        .map_err(|_| say(Text::ModuleUpdateReplaceFailed, &[]))
 }
 fn download_stage(root: &Path) -> Result<tempfile::TempDir, String> {
     tempfile::Builder::new()
         .prefix("dutchman-download-")
         .tempdir_in(root)
-        .map_err(|_| "The module download could not be prepared.".into())
+        .map_err(|_| say(Text::ModuleUpdateDownloadPrepareFailed, &[]))
 }
 fn future_path(path: &Path) -> Result<std::path::PathBuf, String> {
     if let Ok(path) = path.canonicalize() {
@@ -325,10 +326,10 @@ fn future_path(path: &Path) -> Result<std::path::PathBuf, String> {
     }
     let parent = path
         .parent()
-        .ok_or("Your modules folder could not be resolved.")?;
+        .ok_or_else(|| say(Text::ModuleUpdateFolderNotResolved, &[]))?;
     let name = path
         .file_name()
-        .ok_or("Your modules folder could not be resolved.")?;
+        .ok_or_else(|| say(Text::ModuleUpdateFolderNotResolved, &[]))?;
     Ok(future_path(parent)?.join(name))
 }
 fn owned_target(
@@ -345,10 +346,7 @@ fn owned_target(
         .zip(bundled.canonicalize().ok())
         .is_some_and(|(a, b)| a == b);
     if included_folder.as_ref() == Some(&folder) || same_program {
-        return Err(
-            "The module update would replace the included copy. Use a separate modules folder and try again."
-                .into(),
-        );
+        return Err(say(Text::ModuleUpdateWouldReplaceIncluded, &[]));
     }
     Ok(target)
 }
@@ -607,6 +605,114 @@ mod tests {
             "Skip Electronics module",
         ] {
             h.get_by_label(label);
+        }
+    }
+
+    #[test]
+    fn module_update_errors_keep_their_english_in_every_locale() {
+        let messages = [
+            (
+                Text::ModuleUpdateNeedsOtherDutchman,
+                "This module update needs another version of Dutchman.",
+            ),
+            (
+                Text::ModuleUpdateReleaseVersionUnsupported,
+                "The module release version is not supported yet.",
+            ),
+            (
+                Text::ModuleUpdateInstalledVersionUnsupported,
+                "The installed module version is not supported yet.",
+            ),
+            (
+                Text::ModuleUpdateAssetUnsupported,
+                "The module release asset is not supported yet.",
+            ),
+            (
+                Text::ModuleUpdateAlreadyUpToDate,
+                "The electronics module is already up to date.",
+            ),
+            (
+                Text::ModuleUpdateInstalledNotRunnable,
+                "The installed module could not be run. Check for an update to repair it.",
+            ),
+            (
+                Text::ModuleUpdateDownloadedNotRunnable,
+                "The downloaded module could not be run. Try installing the update again.",
+            ),
+            (
+                Text::ModuleUpdateDownloadMismatch,
+                "The downloaded module does not match its release.",
+            ),
+            (
+                Text::ModuleUpdateDownloadEndedEarly,
+                "The module download ended early.",
+            ),
+            (
+                Text::ModuleUpdateArchiveTooManyEntries,
+                "The module archive has too many entries.",
+            ),
+            (
+                Text::ModuleUpdateArchiveTooLarge,
+                "The module archive is too large.",
+            ),
+            (
+                Text::ModuleUpdateArchiveUnreadable,
+                "The module archive could not be read.",
+            ),
+            (
+                Text::ModuleUpdateProgramMissing,
+                "The module program is missing.",
+            ),
+            (
+                Text::ModuleUpdateProgramTooLarge,
+                "The module program is too large.",
+            ),
+            (
+                Text::ModuleUpdateProgramNotRegular,
+                "The module program must be a regular file.",
+            ),
+            (
+                Text::ModuleUpdateIncludedFolderMissing,
+                "The included program folder could not be found.",
+            ),
+            (
+                Text::ModuleUpdateFolderNotCreated,
+                "Your modules folder could not be created.",
+            ),
+            (
+                Text::ModuleUpdateFolderNotResolved,
+                "Your modules folder could not be resolved.",
+            ),
+            (
+                Text::ModuleUpdateWouldReplaceIncluded,
+                "The module update would replace the included copy. Use a separate modules folder and try again.",
+            ),
+            (
+                Text::ModuleUpdateDownloadPrepareFailed,
+                "The module download could not be prepared.",
+            ),
+            (
+                Text::ModuleUpdateStageFailed,
+                "The module update could not be prepared in your modules folder.",
+            ),
+            (
+                Text::ModuleUpdatePrepareFailed,
+                "The module update could not be prepared.",
+            ),
+            (
+                Text::ModuleUpdateWriteFailed,
+                "The module update could not be written.",
+            ),
+            (
+                Text::ModuleUpdateReplaceFailed,
+                "The module could not be replaced. Close other programs using it and try again.",
+            ),
+        ];
+        for (text, english) in &messages {
+            for locale in [Locale::En, Locale::De] {
+                assert_eq!(i18n::text(locale, *text), *english);
+            }
+            assert_eq!(say(*text, &[]), *english);
         }
     }
 }

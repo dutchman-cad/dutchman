@@ -2,6 +2,7 @@
 //! against the release's SHA256SUMS (the digest on the offer), then run or open it. The download
 //! and check are Dutchman's own update code (`update::package`).
 use super::{model::Offer, sources::lifeboat};
+use crate::i18n::Text;
 use std::path::Path;
 use std::process::Command;
 
@@ -20,7 +21,7 @@ pub(crate) fn install_latest() -> Result<(), String> {
         cache: Arc::new(Mutex::new(super::cache::Cache::default())),
     };
     let offer = lifeboat::latest_offer(&context, "", &lifeboat::Package::first_install(), false)?
-        .ok_or("This CAD Lifeboat release is not supported yet.")?;
+        .ok_or_else(|| super::say(Text::UpdatesLifeboatReleaseUnsupported, &[]))?;
     install(&offer)
 }
 
@@ -41,7 +42,7 @@ fn install_with(offer: &Offer, fetch: &Fetch) -> Result<(), String> {
         .filter(|name| {
             name.starts_with("CAD.Lifeboat_") && !name.contains(['/', '\\']) && !name.contains("..")
         })
-        .ok_or("This CAD Lifeboat download is not supported yet. Open its release page.")?;
+        .ok_or_else(|| super::say(Text::UpdatesLifeboatDownloadUnsupported, &[]))?;
     let logs = dutchman::diagnostics::default_folder()?;
     std::fs::create_dir_all(&logs).map_err(|e| e.to_string())?;
     let folder = tempfile::Builder::new()
@@ -54,21 +55,26 @@ fn install_with(offer: &Offer, fetch: &Fetch) -> Result<(), String> {
     drop(file);
     crate::update::package::verify(&path, sha256)?;
     let hand_over = |program: &str| -> Result<(), String> {
-        Command::new(program)
-            .arg(&path)
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| {
-                format!("Could not open the CAD Lifeboat installer: {e}. Open its release page.")
-            })
+        // visible: Open the app, file, folder or installer requested by the user.
+        let mut command = dutchman_launcher::visible_command(program);
+        command.arg(&path);
+        dutchman_core::activity::start(&command, "open the CAD Lifeboat installer");
+        command.spawn().map(|_| ()).map_err(|e| {
+            super::say(
+                Text::UpdatesLifeboatOpenFailed,
+                &[("reason", &e.to_string())],
+            )
+        })
     };
     if name.ends_with(".msi") {
-        run(Command::new("msiexec")
+        // visible: Open the app, file, folder or installer requested by the user.
+        run(dutchman_launcher::visible_command("msiexec")
             .arg("/i")
             .arg(&path)
             .args(["/passive", "/norestart"]))
     } else if name.ends_with("-setup.exe") {
-        run(Command::new(&path).arg("/S"))
+        // visible: Open the app, file, folder or installer requested by the user.
+        run(dutchman_launcher::visible_command(&path).arg("/S"))
     } else if name.ends_with(".dmg") {
         // The disk image opens in Finder; its installer is dragging the app to Applications.
         hand_over("open")?;
@@ -80,7 +86,7 @@ fn install_with(offer: &Offer, fetch: &Fetch) -> Result<(), String> {
     } else if name.ends_with(".AppImage") {
         replace_appimage(&path, name)
     } else {
-        Err("This CAD Lifeboat download is not supported yet. Open its release page.".into())
+        Err(super::say(Text::UpdatesLifeboatDownloadUnsupported, &[]))
     }
 }
 
@@ -91,17 +97,18 @@ fn keep(folder: tempfile::TempDir) -> Result<(), String> {
 }
 
 fn run(command: &mut Command) -> Result<(), String> {
+    dutchman_core::activity::start(command, "install CAD Lifeboat");
     let status = command.status().map_err(|e| {
-        format!("Could not start the CAD Lifeboat installer: {e}. Open its release page.")
+        super::say(
+            Text::UpdatesLifeboatStartFailed,
+            &[("reason", &e.to_string())],
+        )
     })?;
     // 3010: installed, a restart is pending.
     if status.success() || status.code() == Some(3010) {
         Ok(())
     } else {
-        Err(
-            "The CAD Lifeboat installer did not finish. Open its release page to update by hand."
-                .into(),
-        )
+        Err(super::say(Text::UpdatesLifeboatUnfinished, &[]))
     }
 }
 
@@ -113,17 +120,19 @@ fn replace_appimage(downloaded: &Path, name: &str) -> Result<(), String> {
         ..
     }) = lifeboat::Lifeboat::detect().found
     else {
-        return Err(
-            "The installed CAD Lifeboat AppImage was not found. Open its release page.".into(),
-        );
+        return Err(super::say(Text::UpdatesLifeboatAppImageMissing, &[]));
     };
     let target = old
         .parent()
-        .ok_or("The installed CAD Lifeboat AppImage has no folder.")?
+        .ok_or_else(|| super::say(Text::UpdatesLifeboatAppImageNoFolder, &[]))?
         .join(name);
     let staged = target.with_extension("AppImage.part");
-    std::fs::copy(downloaded, &staged)
-        .map_err(|e| format!("Could not write the new CAD Lifeboat: {e}"))?;
+    std::fs::copy(downloaded, &staged).map_err(|e| {
+        super::say(
+            Text::UpdatesLifeboatWriteFailed,
+            &[("reason", &e.to_string())],
+        )
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

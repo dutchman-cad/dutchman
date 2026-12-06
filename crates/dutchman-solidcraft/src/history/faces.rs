@@ -243,6 +243,31 @@ pub(super) fn end_pick(
         .ok_or_else(|| "its curved terminating face has no resolved interior trim point".to_owned())
 }
 
+/// Whether `selection` names exactly one face whose surface the source states and is not a
+/// plane. Only such an end may be replaced by the feature's stored result when refused.
+pub(super) fn curved(ctx: &Context, selection: Option<&Value>) -> bool {
+    let Some(selection) = selection else {
+        return false;
+    };
+    let ids = match selection.get("kind").and_then(Value::as_str) {
+        Some("faces") => selection.get("value"),
+        Some("resolved") => selection.pointer("/value/faces"),
+        _ => None,
+    }
+    .and_then(Value::as_array);
+    let Some([id]) = ids.map(Vec::as_slice) else {
+        return false;
+    };
+    id.as_str()
+        .and_then(|id| ctx.row("faces", id))
+        .and_then(|face| face.get("surface"))
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.row("surfaces", id))
+        .and_then(|surface| surface.pointer("/geometry/value/kind"))
+        .and_then(Value::as_str)
+        .is_some_and(|kind| kind != "plane")
+}
+
 /// A body's trim chart is local, while feature picks and sketch normals are in
 /// model space. Transform two tangent directions to handle affine placements too.
 fn placed_normal(body: &Value, normal: V3) -> Option<V3> {
