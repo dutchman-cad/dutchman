@@ -283,3 +283,9 @@ as STEP; an unknown format or unreadable model produces named losses for its par
 while the rest of the board remains readable.
 
 For circuit boards, we also offer `none` (app: **None (placed parts only)**) for part bodies when the installed electronics module advertises `bodies.values` containing `none` in `info --json`. This places components without 3D bodies or missing-model notes. We keep `file` as the default. Older modules receive no `--bodies none` flag; the report explains an unsupported selection. Saved settings and worker commands retain the selected mode.
+
+For board artwork, we pass each explicit mapping as a separate
+`--layer SOURCE=ROLE` argument, in order. The module must advertise the
+`layer` read option; older modules refuse mappings with an update message.
+We use `layers <file> [--board NAME] --json` for the
+`dutchman.module-layers/1` list. Format-specific refusals are shown to the user.

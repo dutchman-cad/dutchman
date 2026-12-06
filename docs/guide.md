@@ -1529,3 +1529,22 @@ the existing evaluation path.
 Saved conversion logs and batch reports begin with the Dutchman version, build commit, SolidCraft target, and OS/architecture; diagnostic JSONL start records carry the same identity in `header`, and copies saved from the app begin with that plain header.
 
 For circuit boards, we also offer `none` (app: **None (placed parts only)**) for part bodies when the installed electronics module advertises `bodies.values` containing `none` in `info --json`. This places components without 3D bodies or missing-model notes. We keep `file` as the default. Older modules receive no `--bodies none` flag; the report explains an unsupported selection. Saved settings and worker commands retain the selected mode.
+
+### Choose board artwork layers
+
+We keep each board's default layer drawing unless you supply a mapping. Run
+`dutchman layers board.PcbDoc` (or a KiCad board) to list source names, types,
+purposes, counts, and default drawing roles as JSON. For an Altium project,
+`--board NAME` chooses its board.
+
+Use repeatable conversion options such as
+`--layer "Mechanical 10=silkscreen-top"` or
+`--layer "purpose:CourtyardTop=none"`. We accept `silkscreen-top`,
+`silkscreen-bottom`, `mask-top`, `mask-bottom`, `paste-top`, `paste-bottom`,
+`mechanical`, `none`, and `copper-N` or `copper-NAME`. Copper numbering starts
+at 1 on top. A source name wins over a purpose mapping; the last mapping of
+the same source wins. Link records retain these choices for `dutchman sync`.
+
+The desktop's **Advanced › Circuit boards › Layers…** table offers the same
+drawing choices. Gerber and tscircuit do not support layer mapping yet.
+An older electronics module must be updated before we can offer these choices.

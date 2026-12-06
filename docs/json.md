@@ -2464,3 +2464,10 @@ loss: embedded STEP geometry is retained, but feature history, sketches and
 parameters are not transferred.
 
 Conversion, batch, diagnose, and doctor reports add top-level `version` (Dutchman build version), `commit` (short build hash, or `unknown`), `solidcraft_target` (version string, or null before a target is chosen), `os`, and `arch` fields. Diagnostic JSONL start records include a human-readable `header`, `commit`, `arch`, and `solidcraft_target` alongside their existing version and OS fields.
+
+Link records (`dutchman.link/1`) add `options.layers`: an array of
+`{"source":"Mechanical 10","role":"silkscreen-top"}` entries, retained in order
+for synchronization. An absent field means the original default layer drawing.
+The `layers` command forwards the electronics module's
+`dutchman.module-layers/1` JSON list, including format, source names,
+default drawing roles, types, purposes, and item counts.

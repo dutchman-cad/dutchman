@@ -498,6 +498,96 @@ pub fn read_option_accepts(options: Option<&Value>, name: &str, value: &str) -> 
     }
 }
 
+/// One source layer and its requested drawing role.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LayerMapping {
+    pub source: String,
+    pub role: String,
+}
+impl std::str::FromStr for LayerMapping {
+    type Err = String;
+    fn from_str(text: &str) -> Result<Self, String> {
+        let (source, role) = text
+            .split_once('=')
+            .ok_or("Use SOURCE=ROLE for a layer mapping")?;
+        let source = source.trim();
+        let role = role.trim();
+        if source.is_empty() || !layer_role_supported(role) {
+            return Err("Choose a source and a supported layer drawing role".to_owned());
+        }
+        Ok(Self {
+            source: source.to_owned(),
+            role: role.to_owned(),
+        })
+    }
+}
+/// Roles accepted by the electronics module, including named copper layers.
+pub fn layer_role_supported(role: &str) -> bool {
+    matches!(
+        role,
+        "silkscreen-top"
+            | "silkscreen-bottom"
+            | "mask-top"
+            | "mask-bottom"
+            | "paste-top"
+            | "paste-bottom"
+            | "mechanical"
+            | "none"
+    ) || role.strip_prefix("copper-").is_some_and(|s| !s.is_empty())
+}
+/// Whether this module advertises layer mappings.
+pub fn layers_supported(info: &Info) -> bool {
+    info.read_options
+        .as_ref()
+        .is_some_and(|v| v.get("layer").is_some())
+}
+/// List board layers using the module's bounded query runner.
+pub fn layers(
+    program: &Path,
+    input: &Path,
+    board: Option<&str>,
+    limits: &Limits,
+) -> Result<Value, Error> {
+    if !layers_supported(&info(program, limits)?) {
+        return Err(Error::Module("Layer mapping is not supported yet by this electronics module; update it to choose layers".to_owned()));
+    }
+    let mut args = vec![
+        OsStr::new("layers"),
+        input.as_os_str(),
+        OsStr::new("--json"),
+    ];
+    if let Some(board) = board {
+        args.extend([OsStr::new("--board"), OsStr::new(board)]);
+    }
+    let output = run(program, &args, limits.query_timeout, "list board layers")
+        .map_err(|err| Error::Module(err.to_string()))?;
+    let value: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|err| Error::Module(format!("Could not read the layer list: {err}")))?;
+    if !output.status.is_some_and(|s| s.success())
+        || value.get("ok").and_then(Value::as_bool) == Some(false)
+        || value.get("schema").and_then(Value::as_str) != Some("dutchman.module-layers/1")
+        || !value.get("layers").is_some_and(Value::is_array)
+    {
+        return Err(Error::Module(
+            value
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Layer listing is not supported yet for this board")
+                .to_owned(),
+        ));
+    }
+    if value
+        .get("layers")
+        .and_then(Value::as_array)
+        .is_some_and(|layers| layers.len() > 4096)
+    {
+        return Err(Error::Module(
+            "The board has more layers than we can list yet (4096).".to_owned(),
+        ));
+    }
+    Ok(value)
+}
+
 /// Solder mask shape requested from the electronics module.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BoardMask {
@@ -672,6 +762,34 @@ pub fn read_board_models_with(
     limits: &Limits,
     report: &mut Report,
 ) -> Result<Model, Error> {
+    read_board_layers_with(
+        program,
+        input,
+        copper,
+        bodies,
+        mask,
+        variant,
+        models_dir,
+        &[],
+        limits,
+        report,
+    )
+}
+
+/// Read a board with explicit layer mappings.
+#[allow(clippy::too_many_arguments)]
+pub fn read_board_layers_with(
+    program: &Path,
+    input: &Path,
+    copper: CopperLayers,
+    bodies: BoardBodies,
+    mask: BoardMask,
+    variant: Option<&str>,
+    models_dir: Option<&Path>,
+    layers: &[LayerMapping],
+    limits: &Limits,
+    report: &mut Report,
+) -> Result<Model, Error> {
     let env_models = std::env::var_os("DUTCHMAN_MODELS_DIR").map(std::path::PathBuf::from);
     let models_dir = models_dir.or(env_models.as_deref());
     let info = info(program, limits).map_err(|err| match err {
@@ -687,6 +805,27 @@ pub fn read_board_models_with(
             info.version, info.interface
         )));
     }
+    if layers.len() > 4096
+        || layers
+            .iter()
+            .any(|m| m.source.len() > 4096 || m.role.len() > 4096)
+    {
+        return Err(Error::Module(
+            "The layer mapping exceeds the supported size; use fewer or shorter entries".to_owned(),
+        ));
+    }
+    if !layers.is_empty() && !layers_supported(&info) {
+        return Err(Error::Module("Layer mapping is not supported yet by this electronics module; update it to choose layers".to_owned()));
+    }
+    let layer_args = layers
+        .iter()
+        .map(|entry| {
+            format!("{}={}", entry.source, entry.role)
+                .parse::<LayerMapping>()
+                .map(|_| format!("{}={}", entry.source, entry.role))
+                .map_err(Error::Module)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let by_name = name_suffix(input, info.extensions.iter().map(String::as_str)).is_some();
     let detected = detection(program, input, limits);
     // A plain `.json` is read only when the module itself says it is a board.
@@ -771,6 +910,9 @@ pub fn read_board_models_with(
             out.as_os_str(),
             "--json".as_ref(),
         ];
+        for layer in &layer_args {
+            args.extend([OsStr::new("--layer"), OsStr::new(layer)]);
+        }
         if let Some(folder) = models_dir {
             args.extend([OsStr::new("--models"), folder.as_os_str()]);
         }
@@ -1280,6 +1422,79 @@ esac
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    #[test]
+    fn module_layer_mappings_require_support_and_preserve_arguments() {
+        let _lock = scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("mapped");
+        let program = fake(dir.path(), 1, &ok_read());
+        let input = board(dir.path());
+        let mappings = vec![
+            "Mechanical 10=silkscreen-top"
+                .parse::<LayerMapping>()
+                .unwrap(),
+            "purpose:CourtyardTop=none".parse().unwrap(),
+        ];
+        let read = || {
+            read_board_layers_with(
+                &program,
+                &input,
+                CopperLayers::Outer,
+                BoardBodies::File,
+                BoardMask::default(),
+                None,
+                None,
+                &mappings,
+                &Limits::default(),
+                &mut Report::default(),
+            )
+        };
+        assert!(read()
+            .unwrap_err()
+            .to_string()
+            .contains("not supported yet"));
+        let script = std::fs::read_to_string(&program)
+            .unwrap()
+            .replace(
+                "\"extensions\":[",
+                "\"read_options\":{\"layer\":{}},\"extensions\":[",
+            )
+            .replace(
+                "in=\"$2\"; out=\"$4\"",
+                r#"in="$2"; out="$4"
+found=0
+for arg in "$@"; do
+  case "$arg" in
+    'Mechanical 10=silkscreen-top'|'purpose:CourtyardTop=none') found=$((found+1));;
+  esac
+done
+[ "$found" = 2 ] || exit 1"#,
+            );
+        let script = script.replace(
+            "[ \"$found\" = 2 ] || exit 1",
+            &format!("[ \"$found\" = 2 ] || exit 1\ntouch '{}'", marker.display()),
+        );
+        std::fs::write(&program, script).unwrap();
+        // Package geometry is deliberately minimal; reaching its reader proves argument delivery.
+        let _ = read();
+        assert!(marker.is_file());
+        assert!("x=made-up".parse::<LayerMapping>().is_err());
+    }
+
+    #[test]
+    fn module_layers_query_parses_stack_order() {
+        let _lock = scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake(dir.path(), 1, "exit 1");
+        let script = std::fs::read_to_string(&program).unwrap()
+            .replace("\"interface\":1", "\"read_options\":{\"layer\":{}},\"interface\":1")
+            .replace("detect) ", "layers) echo '{\"schema\":\"dutchman.module-layers/1\",\"format\":\"altium_pcbdoc\",\"layers\":[{\"name\":\"Top Layer\",\"drawn_as\":\"copper-1\"},{\"name\":\"Mechanical 10\",\"drawn_as\":\"left-out\"}]}' ;;\ndetect) ");
+        std::fs::write(&program, script).unwrap();
+        let value = layers(&program, &board(dir.path()), None, &Limits::default()).unwrap();
+        assert_eq!(value["layers"][0]["name"], "Top Layer");
+        assert_eq!(value["layers"][1]["drawn_as"], "left-out");
     }
 
     fn ok_read() -> String {

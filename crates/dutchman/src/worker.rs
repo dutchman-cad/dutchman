@@ -393,6 +393,12 @@ impl ConvertOptions {
         if let Some(name) = &self.board_variant {
             args.extend(["--board-variant".into(), name.into()]);
         }
+        for layer in &self.layers {
+            args.extend([
+                "--layer".into(),
+                format!("{}={}", layer.source, layer.role).into(),
+            ]);
+        }
         args.extend(["--board-bodies".into(), self.board_bodies.name().into()]);
         if self.copper != dutchman_core::CopperLayers::Outer {
             args.push("--copper".into());
@@ -794,6 +800,10 @@ fn convert_once(
 ) -> (Value, Option<Option<String>>) {
     let mut options = options.clone();
     options.replace = job.replace;
+    options.layers.clone_from(&job.search.layers);
+    if let Some(layers) = options.file_layers.get(&job.input) {
+        options.layers = layers.clone();
+    }
     // This process writes the link record, naming the file the job was asked to convert and not
     // a private copy with a stuck design left out.
     options.no_link_record = true;

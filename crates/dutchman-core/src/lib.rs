@@ -292,6 +292,7 @@ pub fn assembly_references(
                 search.board_mask,
                 search.board_variant.as_deref(),
                 search.models_dir.as_deref(),
+                &search.layers,
             )
         };
         let Ok(model) = decode(Format::FusionArchive, input, &mut Report::default()) else {
@@ -327,6 +328,7 @@ pub fn assembly_references(
         search.board_mask,
         search.board_variant.as_deref(),
         search.models_dir.as_deref(),
+        &search.layers,
     )?;
     let value = assembly::products::occurrences(&model.ir.model).map_err(Error::Assembly)?;
     let finder = locate::Finder::new(search);
@@ -463,6 +465,7 @@ pub fn read_with_progress(
                 search.board_mask,
                 search.board_variant.as_deref(),
                 search.models_dir.as_deref(),
+                &search.layers,
             )?;
             source_version::record(report, path, input, &model.ir.native);
             // The codec owns Fusion archive members; do not count the whole archive as one.
@@ -766,6 +769,7 @@ fn decode_file(
     mask: module::BoardMask,
     variant: Option<&str>,
     models_dir: Option<&Path>,
+    layers: &[module::LayerMapping],
 ) -> Result<Model, Error> {
     if !format.can_convert() {
         return Err(Error::NotSupportedYet { format });
@@ -784,7 +788,7 @@ fn decode_file(
             report,
         )
         .ok_or(Error::NotSupportedYet { format })?;
-        let model = module::read_board_models_with(
+        let model = module::read_board_layers_with(
             &program,
             input,
             copper,
@@ -792,6 +796,7 @@ fn decode_file(
             mask,
             variant,
             models_dir,
+            layers,
             &Default::default(),
             report,
         )?;
@@ -1458,6 +1463,7 @@ mod missing_links_tests {
                 module::BoardMask::default(),
                 None,
                 None,
+                &[],
             )
             .unwrap();
             // Save the assembly under the name its own root component carries (a placed

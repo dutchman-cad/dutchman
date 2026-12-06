@@ -227,6 +227,7 @@ fn option_properties() -> Map<String, Value> {
         "part_positions": {"type": "string", "enum": ["smart", "last-shown", "first-placed"], "default": "smart", "description": "Part positions: Smart, As last shown in the original program, or As first placed."},
         "board_mask": {"type": "string", "enum": ["conformal", "flat"], "default": "conformal"},
         "board_variant": {"type": "string", "description": "Named board variant"},
+        "layers": {"type":"array", "items":{"type":"object","properties":{"source":{"type":"string"},"role":{"type":"string"}},"required":["source","role"],"additionalProperties":false}, "description":"Board source layers and drawing roles"},
         "board_bodies": {"type": "string", "enum": ["standard", "file", "none"], "default": "file", "description": "Circuit board models: file (default) keeps the board models and fills missing models per part with standard stand-ins; standard selects Dutchman packages; none places parts without 3D bodies when advertised by the module."},
         "copper": {"type": "string", "enum": ["outer", "all"], "default": "outer", "description": "Circuit boards: copper layers to read. Outer is the top and bottom faces; all adds each inner copper layer (needs an electronics module that supports it, else the outer layers are read and the report says so)."},
         "stored_placements": {"type": "boolean", "default": false, "description": "Place parts where they were first placed, ignoring later moves"},
@@ -660,7 +661,7 @@ fn count(arguments: &Arguments, key: &str) -> Result<Option<NonZeroUsize>, Strin
     }
 }
 
-const OPTIONS: [&str; 26] = [
+const OPTIONS: [&str; 27] = [
     "diagnostics",
     "diagnostics_default",
     "threads",
@@ -671,6 +672,7 @@ const OPTIONS: [&str; 26] = [
     "stored_placements",
     "part_positions",
     "copper",
+    "layers",
     "board_bodies",
     "board_mask",
     "board_variant",
@@ -731,6 +733,13 @@ fn part_search(arguments: &Arguments) -> Result<PartSearch, String> {
         also,
         copper: copper_layers(arguments)?,
         board_bodies: board_bodies(arguments)?,
+        layers: arguments
+            .get("layers")
+            .map(|v| {
+                serde_json::from_value(v.clone()).map_err(|e| format!("Could not read layers: {e}"))
+            })
+            .transpose()?
+            .unwrap_or_default(),
         board_mask: match arguments.get("board_mask") {
             None => Default::default(),
             Some(Value::String(value)) => value.parse()?,
@@ -846,6 +855,8 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         search: search.also,
         copper: search.copper,
         board_bodies: search.board_bodies,
+        layers: search.layers.clone(),
+        file_layers: Default::default(),
         board_bodies_explicit: false,
         board_mask: search.board_mask,
         board_variant: search.board_variant.clone(),

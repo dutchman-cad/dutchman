@@ -8831,3 +8831,100 @@ fn a_file_dropped_during_a_conversion_joins_the_list() {
         }
     }
 }
+
+/// The Layers table of a real board: our CC0 Altium `mech-layer-kinds.PcbDoc`, whose layer list
+/// (`tests/fixtures/mech-layer-kinds.layers.json`) is electronics module 0.2.0's `layers --json`.
+/// Set `DUTCHMAN_GUI_SCREENSHOTS=<dir>` to save it, day and night, before and after a choice.
+#[test]
+fn board_layers_dialog_picks_role() {
+    let layers: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/mech-layer-kinds.layers.json")).unwrap();
+    let screenshots = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").map(PathBuf::from);
+    let mut index = String::new();
+    for (theme, name) in [
+        (ThemePreference::Light, "day"),
+        (ThemePreference::Dark, "night"),
+    ] {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| test_app(cc));
+        harness.ctx.set_theme(theme);
+        harness
+            .state_mut()
+            .add_inputs([PathBuf::from("mech-layer-kinds.PcbDoc")]);
+        harness.run_steps(8);
+        harness.get_by_label("Advanced").click_accesskit();
+        harness.run_steps(8);
+        harness.get_by_label("Layers…").scroll_to_me();
+        harness.run_steps(8);
+        harness.get_by_label("Layers…").click_accesskit();
+        // The click starts a real layer query; the board's list replaces it once it has run.
+        harness.run_steps(8);
+        harness.state_mut().offer_layers_for_test(layers.clone());
+        harness.run_steps(8);
+        if let Some(dir) = &screenshots {
+            std::fs::create_dir_all(dir).unwrap();
+            shot(
+                &mut harness,
+                dir,
+                &mut index,
+                "board-layers-open",
+                name,
+                "The Layers table of a board with typed mechanical layers, beside the form.",
+            );
+        }
+        for label in ["Top Courtyard", "Courtyard", "Component outline"] {
+            assert!(
+                harness.query_all_by_label(label).next().is_some(),
+                "{label}"
+            );
+        }
+        let combo = |node: &egui_kittest::Node<'_>| {
+            node.accesskit_node().role() == egui::accesskit::Role::ComboBox
+        };
+        harness
+            .query_all_by_label("Top Courtyard")
+            .find(combo)
+            .unwrap()
+            .scroll_to_me();
+        harness.run_steps(8);
+        harness
+            .query_all_by_label("Top Courtyard")
+            .find(combo)
+            .unwrap()
+            .click();
+        harness.run_steps(8);
+        // "Silkscreen top" is also Top Overlay's default drawing; click the list's choice.
+        harness
+            .query_all_by_label("Silkscreen top")
+            .find(|node| node.accesskit_node().role() != egui::accesskit::Role::Label)
+            .unwrap()
+            .click();
+        harness.run_steps(8);
+        assert_eq!(
+            harness
+                .state()
+                .layer_choices_for_test(Path::new("mech-layer-kinds.PcbDoc")),
+            &["Top Courtyard=silkscreen-top"
+                .parse::<dutchman_core::module::LayerMapping>()
+                .unwrap()]
+        );
+        assert!(harness
+            .state()
+            .layer_choices_for_test(Path::new("another.PcbDoc"))
+            .is_empty());
+        if let Some(dir) = &screenshots {
+            shot(
+                &mut harness,
+                dir,
+                &mut index,
+                "board-layers-role",
+                name,
+                "Top Courtyard drawn as top silkscreen.",
+            );
+        }
+    }
+    if let Some(dir) = &screenshots {
+        std::fs::write(dir.join("board-layers.md"), index).unwrap();
+    }
+}
