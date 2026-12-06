@@ -551,6 +551,7 @@ texts! {
     ModuleUpdateWouldReplaceIncluded => "module_update.would_replace_included",
     ModuleUpdateDownloadPrepareFailed => "module_update.download_prepare_failed",
     ModuleUpdateStageFailed => "module_update.stage_failed",
+    #[cfg_attr(not(unix), allow(dead_code))] // Only Unix marks the module program as runnable.
     ModuleUpdatePrepareFailed => "module_update.prepare_failed",
     ModuleUpdateWriteFailed => "module_update.write_failed",
     ModuleUpdateReplaceFailed => "module_update.replace_failed",
