@@ -81,6 +81,7 @@ SolidWorks set:
 | Extrudes | Most map. One whose start is offset from its sketch plane replays out of place, and one whose sketch forms no closed profile has nothing to extrude: both keep the original shape and say why. A profile that arrives unresolved reports "unresolved profiles are not mapped yet"; one with no earlier sketch reports "its feature profile has no earlier active resolved planar sketch mapping; this is not supported yet". | [#788](https://github.com/dutchman-cad/dutchman/issues/788) |
 | Revolves | "its revolve profile is not resolved" (or its axis). | [#787](https://github.com/dutchman-cad/dutchman/issues/787) |
 | Holes | "its face is not resolved". | [#868](https://github.com/dutchman-cad/dutchman/issues/868) |
+| Sketch blocks | A definition without a resolved sketch binding reports that cadmpeg must supply the block geometry. An instance without its definition or placement reports the missing field. Blocks with complete data remain not supported yet. | cadmpeg / Dutchman |
 | Patterns and mirrors | "it patterns nothing", or "cadmpeg does not decode what it repeats or how yet". | [#789](https://github.com/dutchman-cad/dutchman/issues/789) |
 | Fillets and chamfers | "its generated edge identity has no resolved source geometry, which is not supported yet"; variable fillets also need a proven chain direction (below). | [#869](https://github.com/dutchman-cad/dutchman/issues/869) |
 | Shells | "an unresolved face reference". | [#870](https://github.com/dutchman-cad/dutchman/issues/870) |
@@ -92,7 +93,8 @@ SolidWorks set:
 
 A pattern can arrive with decoded directions and instance counts but no seed operands
 (the features or bodies to repeat). In that case, "it patterns nothing" means the CADIR
-seed list is empty; it does not establish that the source design repeats nothing. The decoder
+seed list is empty; the message explicitly says that cadmpeg supplied no seed features or
+bodies. It does not establish that the source design repeats nothing. The decoder
 needs to resolve those operands before Dutchman can rebuild the pattern. Dutchman keeps the
 original shape and does not substitute the preceding feature as a seed.
 

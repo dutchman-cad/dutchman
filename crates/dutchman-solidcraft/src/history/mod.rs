@@ -9,6 +9,7 @@
 
 pub(crate) mod base;
 mod blend;
+mod blocks;
 mod cap;
 mod chain;
 mod constraints;
@@ -2954,6 +2955,9 @@ fn map_feature(
             if definition.get("effect").and_then(Value::as_str) == Some("unchanged") =>
         {
             Ok(Mapped::Nothing)
+        }
+        Some("sketch_block_definition" | "sketch_block_instance") => {
+            Err(blocks::refusal(operation_kind(feature), definition))
         }
         Some("sketch") => sketch::map(feature, definition, ctx, report).map(Mapped::Feature),
         Some("spatial_sketch") => {
