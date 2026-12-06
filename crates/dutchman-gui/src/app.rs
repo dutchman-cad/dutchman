@@ -207,6 +207,8 @@ pub struct App {
     onshape_note: Option<String>,
     board_mask_capability: Option<bool>,
     layer_dialog: bool,
+    /// Where the Layers… button was drawn, to open the table beside the form.
+    layer_button: Option<egui::Rect>,
     layer_list: Option<Result<serde_json::Value, String>>,
     layer_file: Option<PathBuf>,
     layer_query: Option<std::sync::mpsc::Receiver<Result<serde_json::Value, String>>>,
@@ -691,6 +693,7 @@ impl App {
             onshape_note: None,
             board_mask_capability: None,
             layer_dialog: false,
+            layer_button: None,
             layer_list: None,
             layer_file: None,
             layer_query: None,
@@ -3836,10 +3839,9 @@ impl App {
             ui.end_row();
         }
         ui.label("Artwork layers");
-        if ui
-            .add_enabled(board, egui::Button::new("Layers…"))
-            .clicked()
-        {
+        let layers_button = ui.add_enabled(board, egui::Button::new("Layers…"));
+        self.layer_button = Some(layers_button.rect);
+        if layers_button.clicked() {
             self.layer_dialog = true;
             self.layer_file = self.inputs.first().cloned();
             self.request_layer_list(ui.ctx());
@@ -3855,7 +3857,20 @@ impl App {
         }
         let mut query_requested = false;
         if self.layer_dialog {
+            // Beside the form, level with its button: the left edge just right of the
+            // window's middle, where the results column is, so the form stays visible.
+            let screen = ui.ctx().content_rect();
+            let level = self
+                .layer_button
+                .map_or(screen.center().y, |b| b.center().y);
             egui::Window::new("Layers")
+                .pivot(egui::Align2::LEFT_CENTER)
+                .default_pos(egui::pos2(screen.center().x + 24.0, level))
+                // A board can have dozens of layers: the table scrolls inside a window that
+                // stays below the header and above the Convert bar.
+                .max_height((screen.height() - 280.0).max(200.0))
+                .vscroll(true)
+                .constrain(true)
                 .open(&mut self.layer_dialog)
                 .show(ui.ctx(), |ui| {
                     if self.inputs.len() > 1 {
@@ -3886,7 +3901,7 @@ impl App {
                                 value.get("layers").and_then(serde_json::Value::as_array)
                             {
                                 egui::Grid::new("layer_table").striped(true).show(ui, |ui| {
-                                    for header in ["Layer", "Type", "Default drawing", "Draw as"] {
+                                    for header in ["Layer", "Default drawing", "Draw as"] {
                                         ui.label(header);
                                     }
                                     ui.end_row();
@@ -3895,12 +3910,30 @@ impl App {
                                             .get("name")
                                             .and_then(serde_json::Value::as_str)
                                             .unwrap_or("");
-                                        let name_label = ui.label(name);
-                                        ui.label(
-                                            row.get("kind")
-                                                .and_then(serde_json::Value::as_str)
-                                                .unwrap_or("—"),
-                                        );
+                                        // The layer's type, when it has one, sits under its name
+                                        // in small text, which keeps the table beside the form.
+                                        let name_label = ui
+                                            .vertical(|ui| {
+                                                let label = ui.add(egui::Label::new(name).extend());
+                                                if let Some(kind) = row
+                                                    .get("kind")
+                                                    .and_then(serde_json::Value::as_str)
+                                                    .filter(|k| !k.is_empty())
+                                                {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(layer_kind_label(
+                                                                Some(kind),
+                                                            ))
+                                                            .small()
+                                                            .weak(),
+                                                        )
+                                                        .extend(),
+                                                    );
+                                                }
+                                                label
+                                            })
+                                            .inner;
                                         ui.label(layer_role_label(
                                             row.get("drawn_as")
                                                 .and_then(serde_json::Value::as_str)
@@ -3917,6 +3950,9 @@ impl App {
                                             .unwrap_or_default();
                                         let before = role.clone();
                                         egui::ComboBox::from_id_salt(("layer_role", name))
+                                            // One width for every choice, so the table does not
+                                            // grow when a longer one is picked.
+                                            .width(160.0)
                                             .selected_text(if role.is_empty() {
                                                 "Default".to_owned()
                                             } else {
@@ -6471,6 +6507,18 @@ fn preset_help(response: &egui::Response, description: &str) {
 
 /// A drawing role in plain words: `silkscreen-top` is "Silkscreen top", a copper role names
 /// its layer, and anything else is shown as the module wrote it.
+/// A layer's type in plain words: `courtyard` is "Courtyard", `3D body` stays "3D body".
+fn layer_kind_label(kind: Option<&str>) -> String {
+    let Some(kind) = kind.filter(|k| !k.is_empty()) else {
+        return "—".to_owned();
+    };
+    let mut chars = kind.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
 fn layer_role_label(role: &str) -> String {
     match role {
         "" => "—".to_owned(),
