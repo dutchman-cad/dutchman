@@ -123,17 +123,22 @@ pub fn open_in_solidcraft(design: &Path, chosen_cli: Option<&Path>) -> Result<Op
         return match launch_for(Os::current(), cli, design, &|p| p.is_file()) {
             Launch::Run(program, args) => {
                 // visible: Open the app, file, folder or installer requested by the user.
-                spawn(dutchman_launcher::visible_command(program).args(args))
-                    .map(|()| Opened::SolidCraft)
+                spawn(
+                    dutchman_launcher::visible_command(program).args(args),
+                    "open the design in SolidCraft",
+                )
+                .map(|()| Opened::SolidCraft)
             }
             Launch::CliOnly(message) => Err(message),
         };
     }
     match solidcraft_app() {
         // visible: Open the app, file, folder or installer requested by the user.
-        Some(app) => {
-            spawn(dutchman_launcher::visible_command(app).arg(design)).map(|()| Opened::SolidCraft)
-        }
+        Some(app) => spawn(
+            dutchman_launcher::visible_command(app).arg(design),
+            "open the design in SolidCraft",
+        )
+        .map(|()| Opened::SolidCraft),
         None => open(design).map(|()| Opened::SystemDefault),
     }
 }
@@ -165,16 +170,23 @@ fn on_path(name: &OsString) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
+/// Why [`open`] and [`reveal`] start a program, for the activity log.
+const OPEN: &str = "open a file with its default app";
+const REVEAL: &str = "show a file in its folder";
+
 /// Opens `path` with the system's default app for it.
 pub fn open(path: &Path) -> Result<(), String> {
     if cfg!(target_os = "macos") {
         // visible: Open the app, file, folder or installer requested by the user.
-        spawn(dutchman_launcher::visible_command("open").arg(path))
+        spawn(dutchman_launcher::visible_command("open").arg(path), OPEN)
     } else if cfg!(windows) {
-        explorer(path, false)
+        explorer(path, false, OPEN)
     } else {
         // visible: Open the app, file, folder or installer requested by the user.
-        spawn(dutchman_launcher::visible_command("xdg-open").arg(path))
+        spawn(
+            dutchman_launcher::visible_command("xdg-open").arg(path),
+            OPEN,
+        )
     }
 }
 
@@ -182,11 +194,11 @@ pub fn open(path: &Path) -> Result<(), String> {
 /// else its folder.
 pub fn reveal(path: &Path) -> Result<(), String> {
     if cfg!(target_os = "macos") {
-        spawn(&mut unix_reveal_command(path, true))
+        spawn(&mut unix_reveal_command(path, true), REVEAL)
     } else if cfg!(windows) {
-        explorer(path, true)
+        explorer(path, true, REVEAL)
     } else {
-        spawn(&mut unix_reveal_command(path, false))
+        spawn(&mut unix_reveal_command(path, false), REVEAL)
     }
 }
 
@@ -202,8 +214,9 @@ fn unix_reveal_command(path: &Path, macos: bool) -> Command {
     command
 }
 
-/// Starts `command` and reaps it in the background.
-fn spawn(command: &mut Command) -> Result<(), String> {
+/// Starts `command` to do `purpose` and reaps it in the background.
+fn spawn(command: &mut Command, purpose: &str) -> Result<(), String> {
+    dutchman_core::activity::start(command, purpose);
     let program = command.get_program().to_string_lossy().into_owned();
     let mut child = command
         .spawn()
@@ -234,7 +247,7 @@ pub fn explorer_argument(path: &str, select: bool) -> String {
     format!("{}\"{path}\"", if select { "/select," } else { "" })
 }
 
-fn explorer(path: &Path, select: bool) -> Result<(), String> {
+fn explorer(path: &Path, select: bool, purpose: &str) -> Result<(), String> {
     // visible: Open the app, file, folder or installer requested by the user.
     let mut command = dutchman_launcher::visible_command("explorer");
     #[cfg(windows)]
@@ -244,7 +257,7 @@ fn explorer(path: &Path, select: bool) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     command.arg(explorer_argument(&path.to_string_lossy(), select));
-    spawn(&mut command)
+    spawn(&mut command, purpose)
 }
 
 /// Copy the complete run log; report a filesystem error without changing the conversion.

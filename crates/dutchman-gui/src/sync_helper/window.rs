@@ -342,20 +342,22 @@ impl Window {
                                                             "dutchman-gui"
                                                         });
                                                     // visible: Open the app, file, folder or installer requested by the user.
-                                                    dutchman_launcher::visible_command(app)
-                                                        .arg("--fetch-again")
-                                                        .arg(dutchman::link::path_for(
-                                                            &design.design,
-                                                        ))
-                                                        .spawn()
-                                                        .map(|_| ())
-                                                        .map_err(|e| {
-                                                            i18n::format(
-                                                                locale,
-                                                                Text::SyncWindowCannotOpenApp,
-                                                                &[("reason", &e.to_string())],
-                                                            )
-                                                        })
+                                                    let mut command =
+                                                        dutchman_launcher::visible_command(app);
+                                                    command.arg("--fetch-again").arg(
+                                                        dutchman::link::path_for(&design.design),
+                                                    );
+                                                    dutchman_core::activity::start(
+                                                        &command,
+                                                        "fetch the design again in Dutchman",
+                                                    );
+                                                    command.spawn().map(|_| ()).map_err(|e| {
+                                                        i18n::format(
+                                                            locale,
+                                                            Text::SyncWindowCannotOpenApp,
+                                                            &[("reason", &e.to_string())],
+                                                        )
+                                                    })
                                                 });
                                             if let Err(why) = launched {
                                                 self.error = Some(why);

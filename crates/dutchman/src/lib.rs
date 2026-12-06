@@ -783,6 +783,7 @@ fn move_to_trash(path: &Path) -> bool {
         command.args(["trash", "--"]).arg(path);
         command
     };
+    dutchman_core::activity::start(&command, "move a replaced file to the trash");
     command
         .env("DUTCHMAN_TRASH_PATH", path)
         .stdin(Stdio::null())

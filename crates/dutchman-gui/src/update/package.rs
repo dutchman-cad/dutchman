@@ -336,7 +336,8 @@ impl Spec {
             detached: false,
         }
     }
-    fn command(&self) -> Command {
+    /// The command to run, recorded in the activity log as started to do `purpose`.
+    fn command(&self, purpose: &str) -> Command {
         // DETACHED_PROCESS keeps the installer independent of the updater.
         let mut command = dutchman_core::background_command_with_flags(
             &self.program,
@@ -349,6 +350,7 @@ impl Spec {
         if self.no_auto_update {
             command.env("HOMEBREW_NO_AUTO_UPDATE", "1");
         }
+        dutchman_core::activity::start(&command, purpose);
         command
     }
 }
@@ -460,9 +462,17 @@ fn pipe_output(
         })
 }
 
+/// Why update steps and restarts start a program, for the activity log.
+const UPDATE: &str = "update Dutchman";
+const RESTART: &str = "restart Dutchman after an update";
+
 fn run_command(spec: &Spec, deadline: Instant, output: Output) -> Result<(), String> {
+    run_for(spec, UPDATE, deadline, output)
+}
+
+fn run_for(spec: &Spec, purpose: &str, deadline: Instant, output: Output) -> Result<(), String> {
     let mut child = spec
-        .command()
+        .command(purpose)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -798,9 +808,9 @@ impl Job {
                 } else {
                     install.restart().and_then(|spec| {
                         if matches!(install, Install::Cask(_)) {
-                            run_command(&spec, Instant::now() + TIMEOUT, Arc::new(|_| {}))
+                            run_for(&spec, RESTART, Instant::now() + TIMEOUT, Arc::new(|_| {}))
                         } else {
-                            spec.command()
+                            spec.command(RESTART)
                                 .stdout(Stdio::null())
                                 .stderr(Stdio::null())
                                 .spawn()

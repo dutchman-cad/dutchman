@@ -458,9 +458,12 @@ pub(super) fn restart(install: &Install) -> Result<(), String> {
         installed.join("dutchman-gui.exe").into_os_string(),
     ]);
     spec.detached = true;
-    spec.command().spawn().map(|_| ()).map_err(|e| {
-        format!("Could not restart Dutchman: {e}. Close it and open the updated copy.")
-    })
+    spec.command(super::RESTART)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| {
+            format!("Could not restart Dutchman: {e}. Close it and open the updated copy.")
+        })
 }
 
 #[cfg(test)]

@@ -68,23 +68,28 @@ impl Shell for TrayShell {
             }
         }
         // visible: Open the app, file, folder or installer requested by the user.
-        self.window = dutchman_launcher::visible_command(&self.exe)
-            .arg(WINDOW_ARG)
+        let mut command = dutchman_launcher::visible_command(&self.exe);
+        command.arg(WINDOW_ARG);
+        dutchman_core::activity::start(&command, "open the Sync window");
+        self.window = command
             .spawn()
             .map_err(|e| eprintln!("dutchman-sync: cannot open the window: {e}"))
             .ok();
     }
 
     fn open_app(&mut self) {
+        const OPEN_APP: &str = "open Dutchman";
         let started = if let Some(app) = dutchman_app(&self.exe) {
             // visible: Open the app, file, folder or installer requested by the user.
-            dutchman_launcher::visible_command(app).spawn().map(|_| ())
+            let mut command = dutchman_launcher::visible_command(app);
+            dutchman_core::activity::start(&command, OPEN_APP);
+            command.spawn().map(|_| ())
         } else if cfg!(target_os = "macos") {
             // visible: Open the app, file, folder or installer requested by the user.
-            dutchman_launcher::visible_command("open")
-                .args(["-a", "Dutchman Convert"])
-                .spawn()
-                .map(|_| ())
+            let mut command = dutchman_launcher::visible_command("open");
+            command.args(["-a", "Dutchman Convert"]);
+            dutchman_core::activity::start(&command, OPEN_APP);
+            command.spawn().map(|_| ())
         } else {
             Err(std::io::Error::other(
                 "the Dutchman app is not installed beside Dutchman Sync",

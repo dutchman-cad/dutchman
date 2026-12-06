@@ -128,6 +128,9 @@ pub enum Event<'a> {
         purpose: &'a str,
         pid: u32,
     },
+    /// A process is about to start: its program's file name and why. Written before the
+    /// start, so it has no process id yet.
+    Starting { program: &'a str, purpose: &'a str },
     /// A process Dutchman started ended, or stopped being watched, and how.
     End {
         program: &'a str,
@@ -163,6 +166,9 @@ pub fn line(time: SystemTime, event: &Event<'_>) -> String {
             "process start",
             format!("{program} (pid {pid}) to {purpose}"),
         ),
+        Event::Starting { program, purpose } => {
+            ("process start", format!("{program} to {purpose}"))
+        }
         Event::End {
             program,
             purpose,
@@ -231,6 +237,19 @@ pub fn request(url: &str, purpose: &str) {
     if recording() {
         record(&Event::Request {
             host: host(url),
+            purpose,
+        });
+    }
+}
+
+/// Records that `command`'s program is about to start to do `purpose`, before it starts. Only
+/// the program's file name is kept: never its folder, arguments or environment, so no path the
+/// person chose, file contents or key reaches the log. Looks at `command` only while recording.
+/// A process watched to its end is wrapped in [`Process`] instead, which records both.
+pub fn start(command: &Command, purpose: &str) {
+    if recording() {
+        record(&Event::Starting {
+            program: &program_name(Path::new(command.get_program())),
             purpose,
         });
     }
@@ -560,6 +579,13 @@ mod tests {
                 "process start: solidcraft-cli (pid 42) to check the written design",
             ),
             (
+                Event::Starting {
+                    program: "xdg-open",
+                    purpose: "open a folder",
+                },
+                "process start: xdg-open to open a folder",
+            ),
+            (
                 Event::End {
                     program: "solidcraft-cli",
                     purpose: "check the written design",
@@ -656,6 +682,37 @@ mod tests {
                 details.iter().all(|line| !line.contains(secret)),
                 "{secret} in {text}"
             );
+        }
+    }
+
+    #[test]
+    fn a_start_is_recorded_by_program_name_only_while_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join(FILE_NAME);
+        let mut command = crate::background_command("/home/acme/tools/helper-secret-folder/gio");
+        command
+            .args(["trash", "--", "/home/acme/designs/bracket.sc"])
+            .env("TOKEN", "secret-key");
+        with_log(None, || start(&command, "move a file to the trash"));
+        assert!(!log.exists());
+        with_log(Some(log.clone()), || {
+            start(&command, "move a file to the trash")
+        });
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(
+            text.ends_with(" process start: gio to move a file to the trash\n"),
+            "{text}"
+        );
+        for secret in [
+            "acme",
+            "helper-secret-folder",
+            "trash --",
+            "bracket",
+            "TOKEN",
+            "secret-key",
+        ] {
+            assert!(!text.contains(secret), "{secret} in {text}");
         }
     }
 

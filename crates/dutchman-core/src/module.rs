@@ -181,6 +181,7 @@ fn ask_info(program: &Path, limits: &Limits) -> Result<Info, String> {
         program,
         &["info".as_ref(), "--json".as_ref()],
         limits.query_timeout,
+        "ask the electronics module what it reads",
     )
     .map_err(|err| cannot_start(program, &err))?;
     if run.timed_out || !run.status.is_some_and(|status| status.success()) {
@@ -374,6 +375,7 @@ fn detection(program: &Path, input: &Path, limits: &Limits) -> Option<Detection>
         program,
         &["detect".as_ref(), input.as_os_str(), "--json".as_ref()],
         limits.query_timeout,
+        "check whether the electronics module reads the design",
     )
     .ok()?;
     if run.timed_out || !run.status.is_some_and(|status| status.success()) {
@@ -811,6 +813,7 @@ pub fn read_board_models_with(
             true,
         ),
         read_timeout,
+        "read the design with the electronics module",
     )
     .map_err(|err| Error::Module(cannot_start(program, &err)))?;
     // Which options an older module turned down: the one extra read leaves out only those.
@@ -861,6 +864,7 @@ pub fn read_board_models_with(
                     variant_used,
                 ),
                 read_timeout,
+                "read the design again with the electronics module",
             )
             .map_err(|err| Error::Module(cannot_start(program, &err)))?;
         }
@@ -1045,14 +1049,17 @@ fn drain(mut pipe: impl Read + Send + 'static, keep: u64) -> std::thread::JoinHa
     })
 }
 
-/// Runs `program`, keeping a bounded part of its output, and stops it at `timeout`.
-fn run(program: &Path, args: &[&OsStr], timeout: Duration) -> std::io::Result<Run> {
-    let mut child = crate::background_command(program)
+/// Runs `program` to do `purpose`, keeping a bounded part of its output, and stops it at
+/// `timeout`.
+fn run(program: &Path, args: &[&OsStr], timeout: Duration, purpose: &str) -> std::io::Result<Run> {
+    let mut command = crate::background_command(program);
+    command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+        .stderr(Stdio::piped());
+    crate::activity::start(&command, purpose);
+    let mut child = command.spawn()?;
     let stdout = child.stdout.take().map(|p| drain(p, MAX_STDOUT_BYTES));
     let stderr = child.stderr.take().map(|p| drain(p, MAX_STDERR_BYTES));
     let deadline = Instant::now() + timeout;

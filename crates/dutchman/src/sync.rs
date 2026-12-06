@@ -637,6 +637,8 @@ fn convert_part(
     command
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    dutchman_core::activity::pass_on(&mut command);
+    dutchman_core::activity::start(&command, "convert a synced design");
     let result = command.spawn().and_then(|mut child| {
         let stderr = child.stderr.take();
         std::thread::scope(|scope| {

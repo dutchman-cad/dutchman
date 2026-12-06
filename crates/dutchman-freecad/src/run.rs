@@ -272,7 +272,7 @@ impl FreeCadRunner {
             use std::os::unix::process::CommandExt;
             process.process_group(0);
         }
-        let mut child = process
+        process
             .arg("-c")
             .arg(format!(
                 "exec(open({}, encoding='utf-8').read())",
@@ -280,7 +280,9 @@ impl FreeCadRunner {
             ))
             .stdin(Stdio::null())
             .stdout(log.try_clone().map_err(|error| error.to_string())?)
-            .stderr(log.try_clone().map_err(|error| error.to_string())?)
+            .stderr(log.try_clone().map_err(|error| error.to_string())?);
+        dutchman_core::activity::start(&process, "run a FreeCAD script");
+        let mut child = process
             .spawn()
             .map_err(|error| format!("cannot run {}: {error}", command.program.display()))?;
         let started = Instant::now();
@@ -372,21 +374,24 @@ fn stop(child: &mut std::process::Child) {
     // Include descendants such as the FreeCAD process started by Flatpak or a wrapper.
     #[cfg(unix)]
     {
-        let _ = dutchman_core::background_command("kill")
-            .args(["-KILL", "--", &format!("-{}", child.id())])
+        let mut kill = dutchman_core::background_command("kill");
+        kill.args(["-KILL", "--", &format!("-{}", child.id())])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+            .stderr(Stdio::null());
+        dutchman_core::activity::start(&kill, "stop FreeCAD");
+        let _ = kill.status();
     }
     #[cfg(windows)]
     {
-        let _ = dutchman_core::background_command("taskkill")
+        let mut taskkill = dutchman_core::background_command("taskkill");
+        taskkill
             .args(["/F", "/T", "/PID", &child.id().to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+            .stderr(Stdio::null());
+        dutchman_core::activity::start(&taskkill, "stop FreeCAD");
+        let _ = taskkill.status();
     }
     let _ = child.kill();
     let _ = child.wait();

@@ -112,7 +112,7 @@ pub(super) fn restart(install: &Install) -> Result<(), String> {
         std::process::id().to_string().into(),
     ]);
     spec.detached = true;
-    spec.command()
+    spec.command(super::RESTART)
         .env_remove("ARGV0")
         .stdout(Stdio::null())
         .stderr(Stdio::null())

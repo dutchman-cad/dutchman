@@ -538,17 +538,17 @@ fn windows_exes(local_app_data: &Path) -> [PathBuf; 2] {
 /// Opens the CAD Lifeboat app. It has no documented way to open at one page, so it opens as it
 /// does when started from the system's menu.
 pub(crate) fn start() -> std::io::Result<()> {
+    const OPEN_LIFEBOAT: &str = "open CAD Lifeboat";
     #[cfg(target_os = "macos")]
     {
         // `open` waits only for the launch request and exits non-zero when no such app is
         // installed, so the next name is tried.
         for args in mac_open_args() {
             // visible: Open the app, file, folder or installer requested by the user.
-            if dutchman_launcher::visible_command("open")
-                .args(args)
-                .status()
-                .is_ok_and(|status| status.success())
-            {
+            let mut command = dutchman_launcher::visible_command("open");
+            command.args(args);
+            dutchman_core::activity::start(&command, OPEN_LIFEBOAT);
+            if command.status().is_ok_and(|status| status.success()) {
                 return Ok(());
             }
         }
@@ -565,15 +565,17 @@ pub(crate) fn start() -> std::io::Result<()> {
             .find(|exe| exe.is_file())
             .ok_or_else(|| std::io::Error::other("CAD Lifeboat is not installed"))?;
         // visible: Open the app, file, folder or installer requested by the user.
-        dutchman_launcher::visible_command(exe).spawn().map(|_| ())
+        let mut command = dutchman_launcher::visible_command(exe);
+        dutchman_core::activity::start(&command, OPEN_LIFEBOAT);
+        command.spawn().map(|_| ())
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         // The binary keeps its name `lifeboat` under both app names.
         // visible: Open the app, file, folder or installer requested by the user.
-        dutchman_launcher::visible_command("lifeboat")
-            .spawn()
-            .map(|_| ())
+        let mut command = dutchman_launcher::visible_command("lifeboat");
+        dutchman_core::activity::start(&command, OPEN_LIFEBOAT);
+        command.spawn().map(|_| ())
     }
 }
 
