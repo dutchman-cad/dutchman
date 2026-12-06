@@ -812,7 +812,20 @@ impl SolidCraftWriter {
                 replayed
             },
             |history, budget| {
-                self.bounded_profile_check(model, history, step, None, true, budget, progress)
+                if let Some(state) = history
+                    .features
+                    .last()
+                    .and_then(|feature| feature.get("id"))
+                    .and_then(Value::as_u64)
+                    .and_then(|id| history.checkpoints.get(&id))
+                {
+                    let Ok(step) = step::restate(state, &mut Report::default()) else {
+                        return history::infer::Fit::Unknown;
+                    };
+                    self.bounded_profile_check(state, history, &step, None, true, budget, progress)
+                } else {
+                    self.bounded_profile_check(model, history, step, None, true, budget, progress)
+                }
             },
             |history, id, final_state| {
                 use history::infer::{Fit, Measure};

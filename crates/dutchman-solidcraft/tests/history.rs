@@ -19059,6 +19059,202 @@ fn face_extrudes_on_imported_history_bases_require_matching_results() {
     }
 }
 
+/// Translate the synthetic cube along Z without changing directions.
+fn stored_face_extrude_geometry(offset: f64) -> Value {
+    fn positions(value: &mut Value, offset: f64) {
+        match value {
+            Value::Object(fields) => {
+                for (key, child) in fields {
+                    if matches!(key.as_str(), "position" | "origin") {
+                        if let Some(z) = child.get("z").and_then(Value::as_f64) {
+                            child["z"] = json!(z + offset);
+                        }
+                    } else {
+                        positions(child, offset);
+                    }
+                }
+            }
+            Value::Array(rows) => {
+                for row in rows {
+                    positions(row, offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut geometry =
+        dutchman_core::ir_wire::to_value(&cube_with_history(10.0, first_profile(), None).ir)
+            .unwrap()["geometry"]
+            .clone();
+    positions(&mut geometry, offset);
+    geometry
+}
+
+/// A captured 10 mm base, a 3 mm inward joining face extrude, then a 1 mm move.
+/// The join overlaps the base, as in the imported-base replay regression above.
+/// The final body differs from the checkpoint, so a final-state comparison cannot pass it.
+fn imported_face_extrude_with_state(status: Option<&str>, offset: f64) -> Model {
+    use cadmpeg_ir::design::evaluation::{Evaluation, StateBase, StateContent, StateDelta};
+    use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+
+    let mut model = face_extrude(false, |definition| {
+        definition["extent"]["side"]["termination"]["length"] = json!(3.0);
+        definition["direction"] = json!({"kind": "reversed_profile_normal"});
+    });
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let body = wire["geometry"]["bodies"][0]["id"].clone();
+    wire["model"]["features"][1]["definition"] = json!({"kind": "operation", "value": {
+        "kind": "base_feature", "value": {"bodies": {"kind": "resolved", "value": {
+            "bodies": [body.clone()], "native": "synthetic:base#1"
+        }}}
+    }});
+    let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
+    wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
+    wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#2");
+    wire["model"]["features"][2]["outputs"] = json!([body.clone()]);
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "f3d:model:feature#4", "ordinal": 3, "name": "Later move",
+            "suppressed": false, "dependencies": ["f3d:model:feature#3"],
+            "definition": {"kind": "operation", "value": body_move([0.0, 0.0, 1.0], None)},
+            "outputs": [body], "source_properties": {}, "source_content": []
+        }));
+    wire["geometry"] = stored_face_extrude_geometry(1.0);
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    if let Some(status) = status {
+        let mut state = wire.clone();
+        state["geometry"] = stored_face_extrude_geometry(offset);
+        let state = dutchman_core::ir_wire::from_str(&state.to_string()).unwrap();
+        model.ir.design.evaluations = vec![Evaluation {
+            id: serde_json::from_value(json!("f3d:model:evaluation#1")).unwrap(),
+            scope: model.ir.model.product_definitions[0].id.clone(),
+            configuration: None,
+            of: Evaluated::State(Position::After(Member::Feature(
+                serde_json::from_value(json!("f3d:model:feature#3")).unwrap(),
+            ))),
+            status: serde_json::from_value(json!(status)).unwrap(),
+            content: Some(StateContent {
+                base: StateBase::Empty,
+                delta: StateDelta {
+                    records: state.geometry,
+                    ..Default::default()
+                },
+            }),
+            native_ref: None,
+        }];
+    }
+    model
+}
+
+#[test]
+fn imported_face_extrude_accepts_a_matching_current_after_state_and_continues() {
+    let Some(cli) = solidcraft() else { return };
+    // History continues into a body move, which needs SolidCraft 0.45.
+    if !dutchman_solidcraft::VersionGate::MoveBody.supported(
+        dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone())),
+    ) {
+        return;
+    }
+    let (document, report) = convert(
+        &imported_face_extrude_with_state(Some("current"), 0.0),
+        &replaying(&cli).verification(Verification::With(cli.clone())),
+    );
+    for name in ["Face extrude", "Later move"] {
+        let outcome = report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .find(|feature| feature.name.as_deref() == Some(name))
+            .unwrap();
+        assert_eq!(
+            outcome.status,
+            dutchman_core::FeatureStatus::Mapped,
+            "{report:?}"
+        );
+        assert!(
+            document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|feature| feature["name"] == name),
+            "{document}"
+        );
+    }
+    assert_eq!(report.outcome().unwrap().mode, Mode::History, "{report:?}");
+}
+
+#[test]
+fn imported_face_extrude_refuses_a_different_current_after_state() {
+    let Some(cli) = solidcraft() else { return };
+    let (document, report) = convert(
+        &imported_face_extrude_with_state(Some("current"), 2.0),
+        &replaying(&cli).verification(Verification::With(cli.clone())),
+    );
+    let outcome = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some("Face extrude"))
+        .unwrap();
+    assert_eq!(
+        outcome.status,
+        dutchman_core::FeatureStatus::Blocked,
+        "{report:?}"
+    );
+    let reason = outcome.reason.as_deref().unwrap();
+    assert!(reason.starts_with("a face extrude on an imported base is not supported yet without a matching source result check: "), "{reason}");
+    assert!(
+        reason.contains("volume")
+            || reason.contains("area")
+            || reason.contains("surfaces differ")
+            || reason.contains("mm"),
+        "{reason}"
+    );
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|feature| feature["name"] == "Face extrude"));
+}
+
+#[cfg(unix)]
+#[test]
+fn imported_face_extrude_without_a_current_after_state_keeps_the_refusal() {
+    // Face replay requests faces as well as edges before the result guard runs.
+    let faces = vec![json!({"name": "bottom", "area": 100.0,
+        "plane_normal": [0.0, 0.0, -1.0], "point": [5.0, 5.0, 0.0]})];
+    let mut edges = prism_edges(&SQUARE, 0.0, 10.0);
+    for edge in &mut edges {
+        if edge["start"][2] == json!(0.0) && edge["end"][2] == json!(0.0) {
+            edge["name"] = json!("bottom");
+        }
+    }
+    let cli = fake_cli_with_faces(&[("unit cube", edges)], &[faces], 0);
+    for status in [None, Some("stale"), Some("failed")] {
+        let (_, report) = convert(
+            &imported_face_extrude_with_state(status, 0.0),
+            &replaying(&cli.path),
+        );
+        let outcome = report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .find(|feature| feature.name.as_deref() == Some("Face extrude"))
+            .unwrap();
+        assert_eq!(
+            outcome.status,
+            dutchman_core::FeatureStatus::Blocked,
+            "{status:?}: {report:?}"
+        );
+        assert_eq!(outcome.reason.as_deref(), Some("a face extrude on an imported base is not supported yet without a matching source result check"), "{status:?}: {report:?}");
+    }
+}
+
 /// The example cube (10 mm, built by the base extrude) with one more extrude that takes its
 /// top (`up`) or bottom face as it was before that extrude: a historical face, known only by
 /// the geometry of the edges around it. `change` edits the extrude's definition.
