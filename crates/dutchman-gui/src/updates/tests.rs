@@ -469,6 +469,26 @@ fn update_messages_keep_their_english_in_every_locale() {
             Text::UpdatesLifeboatAppImageNoFolder,
             "The installed CAD Lifeboat AppImage has no folder.",
         ),
+        (
+            Text::UpdatesAppReleaseUnread,
+            "Release details could not be read. Try again later.",
+        ),
+        (
+            Text::UpdatesElectronicsPlatformUnsupported,
+            "Electronics updates are not supported yet on this platform.",
+        ),
+        (
+            Text::UpdatesLifeboatNoInstaller,
+            "This CAD Lifeboat release has no installer for this computer yet.",
+        ),
+        (
+            Text::UpdatesLifeboatChecksumMissing,
+            "The CAD Lifeboat checksum list does not name its installer.",
+        ),
+        (
+            Text::UpdatesSolidCraftNewer,
+            "A newer supported SolidCraft release is available.",
+        ),
     ];
     let reason = "permission denied";
     let formatted: &[(Text, String)] = &[
@@ -550,4 +570,66 @@ fn failed_and_timed_out_checks_keep_their_english_reasons() {
         Some("The update check timed out. Try again later.")
     );
     tx.send(()).unwrap();
+}
+
+#[test]
+fn update_sources_keep_their_english_reasons_and_summary() {
+    struct Release(serde_json::Value, String);
+    impl Transport for Release {
+        fn get(&self, endpoint: &str, _: Option<&str>) -> Result<Response, String> {
+            let bytes = if endpoint.ends_with("/SHA256SUMS") {
+                self.1.as_bytes().to_vec()
+            } else {
+                serde_json::to_vec(&self.0).unwrap()
+            };
+            Ok(Response::Body { bytes, etag: None })
+        }
+    }
+    let installer = "CAD.Lifeboat_2.0.0_amd64.deb";
+    let sums = format!("{}  {installer}\n", "a".repeat(64));
+    let offer = |release: serde_json::Value, sums: &str| {
+        let mut c = context();
+        c.transport = Arc::new(Release(release, sums.to_owned()));
+        lifeboat::latest_offer(&c, "1.0.0", &lifeboat::Package::Deb, true).map(|_| ())
+    };
+    let assets = serde_json::json!([{ "name": installer }]);
+    assert_eq!(
+        offer(
+            serde_json::json!({"tag_name": "v2.0.0", "assets": assets}),
+            &sums
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        offer(
+            serde_json::json!({"tag_name": "v2.0.0", "prerelease": true, "assets": assets}),
+            &sums
+        ),
+        Err("This CAD Lifeboat release is not supported yet.".into())
+    );
+    assert_eq!(
+        offer(
+            serde_json::json!({"tag_name": "v2.0.0", "assets": [{"name": "other.zip"}]}),
+            &sums
+        ),
+        Err("This CAD Lifeboat release has no installer for this computer yet.".into())
+    );
+    assert_eq!(
+        offer(
+            serde_json::json!({"tag_name": "v2.0.0", "assets": assets}),
+            "no installer named here\n"
+        ),
+        Err("The CAD Lifeboat checksum list does not name its installer.".into())
+    );
+
+    let solidcraft = solidcraft::SolidCraft {
+        installed: Some([0, 18]),
+    };
+    let Checked::Offer(offer) = solidcraft.check(&context()).unwrap() else {
+        panic!("an old SolidCraft gets an offer")
+    };
+    assert_eq!(
+        offer.summary,
+        "A newer supported SolidCraft release is available."
+    );
 }

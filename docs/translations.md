@@ -4,8 +4,8 @@ The desktop app's text moves into catalogs one window at a time. The diagnosis w
 (**Diagnose this file**), the folder check page (**Check a folder**), the problem report
 review (**Send a problem report**), Onshape controls, the Electronics module's version line and
 buttons in Settings, the **Export from Fusion** window's CAD Lifeboat install and open step,
-the Fusion exporter's status and switch-on steps (a problem with the exporter's agent file or a
-failed download still shows in English), design list, progress, buttons and the
+the Fusion exporter's status and switch-on steps (a failed download still shows in English),
+design list, progress, buttons and the
 reasons it gives when an export or design list stops, the combined update prompt and result
 rows, and the **Is there a problem? Is something missing?** panel's headings, notes and buttons
 use them so far; the rest of the app is still written in its code, including the titles and
@@ -16,8 +16,11 @@ plan or the answer to a send, stays English for now.
 
 The **Export from Fusion** window's **Stop waiting** lines, the notices it leaves when it was
 closed as an export stops or ends, and the errors when an export request can't be written or the
-design list the exporter wrote can't be read use the catalogs too. The system's reason inside such
-an error stays English for now.
+design list the exporter wrote can't be read use the catalogs too. So do the reasons the
+exporter's agent file can't be used (a jobs folder outside the `.cad-export` folder, or a file
+that is a link, too large or unreadable), the note that the exporter is not running, and the
+names the design list gives a hub, project or design that has none. The system's reason inside
+such an error stays English for now.
 
 The **Dutchman update** window's headings, notes and buttons use the catalogs too: checking for
 updates, the offered release, and the download, install and restart steps. Why a download or a
@@ -52,6 +55,13 @@ The run log line on result cards and in the problem report review, its **Show th
 and **Copy log to…** buttons, their hover notes, the copy dialog's title and the errors when the
 log can't be copied use the catalogs too. The system's reason inside such an error and the
 note about the log's version stay English for now.
+
+The reasons an update check gives for one app or module use the catalogs too: release details
+that can't be read, Electronics updates on a platform they don't support yet, and a CAD Lifeboat
+release that isn't supported, has no installer for this computer or whose checksum list doesn't
+name it. So does the note on a SolidCraft update offer. The update request's own errors, such as
+a check that was replaced by a newer one, a server with no saved copy or a response that is too
+large, stay English for now.
 
 The **Dutchman Sync** window uses the catalogs for its folder list, status words, buttons, the
 add-folder page and the reasons it gives when a folder can't be added or saved. The Onshape

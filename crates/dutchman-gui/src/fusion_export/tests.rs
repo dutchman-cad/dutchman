@@ -1286,6 +1286,39 @@ const MESSAGES: &[Message] = &[
         &[("limit", "32")],
         "A design in your Fusion account sits more than 32 folders deep, which Dutchman cannot show.",
     ),
+    (
+        Text::FusionExportAgentUnusable,
+        &[("reason", "a file of the Fusion exporter is too large")],
+        "The Fusion exporter's agent file cannot be used: a file of the Fusion exporter is too large.",
+    ),
+    (
+        Text::FusionExportAgentJobsOutside,
+        &[],
+        "The Fusion exporter's agent file names a jobs folder outside your .cad-export folder, so Dutchman will not use it.",
+    ),
+    (
+        Text::FusionExportFileUnread,
+        &[("reason", "Permission denied (os error 13)")],
+        "cannot read a file of the Fusion exporter: Permission denied (os error 13)",
+    ),
+    (
+        Text::FusionExportFileNotPlain,
+        &[],
+        "a file of the Fusion exporter is a link or not a plain file",
+    ),
+    (
+        Text::FusionExportFileTooLarge,
+        &[],
+        "a file of the Fusion exporter is too large",
+    ),
+    (
+        Text::FusionExportNotRunning,
+        &[],
+        "The Fusion exporter is not running. Open Fusion with the exporter switched on, then try again.",
+    ),
+    (Text::FusionExportUntitledHub, &[], "Untitled hub"),
+    (Text::FusionExportUntitledProject, &[], "Untitled project"),
+    (Text::FusionExportUntitledDesign, &[], "Untitled"),
 ];
 
 #[test]
@@ -1317,4 +1350,49 @@ fn the_messages_reach_the_window_as_before() {
         Inventory::read(&dir.path().join("missing.json")).unwrap_err(),
         "The Fusion exporter did not write the list of your designs."
     );
+}
+
+#[test]
+fn the_agent_file_problems_read_as_before() {
+    let (_dir, addin) = setup();
+    let file = agent::agent_file(&addin.cad);
+    let mut agent: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    agent["jobs_dir"] = json!(addin
+        .cad
+        .parent()
+        .unwrap()
+        .join("elsewhere")
+        .to_string_lossy());
+    std::fs::write(&file, agent.to_string()).unwrap();
+    match agent::read(&file) {
+        Found::Invalid(why) => assert_eq!(
+            why,
+            "The Fusion exporter's agent file names a jobs folder outside your .cad-export folder, so Dutchman will not use it."
+        ),
+        _ => panic!("a jobs folder elsewhere was taken"),
+    }
+    let big = vec![b' '; agent::SMALL_FILE as usize + 1];
+    std::fs::write(&file, &big).unwrap();
+    match agent::read(&file) {
+        Found::Invalid(why) => assert_eq!(
+            why,
+            "The Fusion exporter's agent file cannot be used: a file of the Fusion exporter is too large."
+        ),
+        _ => panic!("an oversized agent file was taken"),
+    }
+}
+
+#[test]
+fn places_without_a_name_read_as_before() {
+    let listing = json!({
+        "schema_id": "cad-export-inventory/1",
+        "hubs": {"hub-1": {"projects": {"project-1": {"files": [
+            {"id": "urn:adsk.wipprod:dm.lineage:a1", "path": [], "extension": "f3d", "version": 1},
+        ]}}}},
+    });
+    let inventory = Inventory::from_value(&listing).unwrap();
+    let hub = &inventory.hubs[0];
+    assert_eq!(hub.name, "Untitled hub");
+    assert_eq!(hub.projects[0].name, "Untitled project");
+    assert_eq!(hub.projects[0].root.designs[0].name, "Untitled");
 }

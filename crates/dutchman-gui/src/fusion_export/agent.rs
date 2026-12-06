@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use super::say;
+use crate::i18n::Text;
+
 /// The `exporter` this code looks for.
 pub const EXPORTER: &str = "fusion-bulk-export";
 /// The job protocol this code speaks.
@@ -236,18 +239,28 @@ pub fn read_small(path: &Path, cap: u64) -> Result<Option<String>, String> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(why) => return Err(format!("cannot read a file of the Fusion exporter: {why}")),
+        Err(why) => {
+            return Err(say(
+                Text::FusionExportFileUnread,
+                &[("reason", &why.to_string())],
+            ))
+        }
     };
     if !meta.is_file() {
-        return Err("a file of the Fusion exporter is a link or not a plain file".into());
+        return Err(say(Text::FusionExportFileNotPlain, &[]));
     }
     if meta.len() > cap {
-        return Err("a file of the Fusion exporter is too large".into());
+        return Err(say(Text::FusionExportFileTooLarge, &[]));
     }
     let mut text = String::new();
     std::fs::File::open(path)
         .and_then(|file| file.take(cap).read_to_string(&mut text))
-        .map_err(|why| format!("cannot read a file of the Fusion exporter: {why}"))?;
+        .map_err(|why| {
+            say(
+                Text::FusionExportFileUnread,
+                &[("reason", &why.to_string())],
+            )
+        })?;
     Ok(Some(text))
 }
 
@@ -265,9 +278,7 @@ pub fn read(path: &Path) -> Found {
         Ok(Some(text)) => text,
         Ok(None) => return Found::Absent,
         Err(why) => {
-            return Found::Invalid(format!(
-                "The Fusion exporter's agent file cannot be used: {why}."
-            ))
+            return Found::Invalid(say(Text::FusionExportAgentUnusable, &[("reason", &why)]))
         }
     };
     let Ok(value) = serde_json::from_str::<Value>(&text) else {
@@ -296,9 +307,7 @@ pub fn read(path: &Path) -> Found {
         .and_then(Path::parent)
         .map(|cad| cad.join("jobs"));
     if !expected.is_some_and(|expected| same_path(&jobs_dir, &expected)) {
-        return Found::Invalid(
-            "The Fusion exporter's agent file names a jobs folder outside your .cad-export folder, so Dutchman will not use it.".into(),
-        );
+        return Found::Invalid(say(Text::FusionExportAgentJobsOutside, &[]));
     }
     let features = value
         .get("features")

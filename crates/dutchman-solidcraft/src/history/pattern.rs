@@ -35,7 +35,7 @@ pub(crate) fn map(
         .ok_or(if unresolved {
             "cadmpeg does not decode what it repeats or how yet"
         } else {
-            "it patterns nothing"
+            "it patterns nothing: cadmpeg supplied no seed features or bodies; resolving the pattern operands is not supported yet"
         })?;
     if seeds.len() > MAX_SEEDS {
         return Err("patterns with more than 10000 seeds are not supported yet".to_owned());
@@ -813,7 +813,13 @@ mod tests {
         );
         assert_eq!(
             reason(json!({"seeds": [], "pattern": {"kind": "linear"}})),
-            "it patterns nothing"
+            "it patterns nothing: cadmpeg supplied no seed features or bodies; resolving the pattern operands is not supported yet"
+        );
+        // A resolved mirror plane does not identify the geometry to repeat.
+        assert_eq!(
+            reason(json!({"seeds": [], "pattern": {"kind": "mirror",
+                "plane": {"kind": "datum", "value": "plane:1"}}})),
+            "it patterns nothing: cadmpeg supplied no seed features or bodies; resolving the pattern operands is not supported yet"
         );
         assert_eq!(
             reason(
