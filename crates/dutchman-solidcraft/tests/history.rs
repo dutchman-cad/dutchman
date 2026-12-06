@@ -2241,7 +2241,7 @@ const PLANE_CUT: &str = "f3d:model:sketch#3";
 /// 10 mm above XY whose frame origin sits 150 mm along Y, as Fusion stores a work plane's anchor.
 fn cut_from_a_construction_plane() -> Model {
     let mut model = cube_with_history(10.0, first_profile(), None);
-    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let m = &mut wire["model"];
     m["sketches"].as_array_mut().unwrap().push(json!({
         "id": PLANE_CUT,
@@ -2284,7 +2284,7 @@ fn cut_from_a_construction_plane() -> Model {
             "extent": {"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 4.0}}},
             "op": "cut"}}}, "source_properties": {}, "source_content": []}),
     ]);
-    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     model
 }
 
