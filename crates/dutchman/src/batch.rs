@@ -2170,6 +2170,12 @@ mod tests {
     /// Runs one isolated conversion with a fake worker script and returns its report.
     #[cfg(unix)]
     fn isolated_with_script(script: &str) -> Value {
+        isolated_within(script, Duration::from_secs(60))
+    }
+
+    /// [`isolated_with_script`], stopped once it runs past `timeout`.
+    #[cfg(unix)]
+    fn isolated_within(script: &str, timeout: Duration) -> Value {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("fake-worker");
         crate::worker::spawn_retry_tests::write_script(&program, &format!("#!/bin/sh\n{script}\n"));
@@ -2185,7 +2191,7 @@ mod tests {
             search: PartSearch::default(),
         };
         let limits = Limits {
-            timeout: Duration::from_secs(60),
+            timeout,
             max_memory: None,
             design: None,
         };
@@ -2196,6 +2202,35 @@ mod tests {
         let mut report = convert_isolated_job(&program, &job, &options, &limits, None);
         report::ensure_reason(&mut report);
         report
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_activity_log_names_the_converter_and_how_it_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("activity.log");
+        dutchman_core::activity::with_log(Some(log.clone()), || {
+            isolated_with_script("exit 3");
+            isolated_within("sleep 30", Duration::from_secs(1));
+        });
+        let text = std::fs::read_to_string(&log).unwrap();
+        let processes: Vec<&str> = text.lines().filter(|l| l.contains(" process ")).collect();
+        assert!(processes.len() >= 4, "{text}");
+        assert!(
+            processes[0].contains(" process start: fake-worker (pid ")
+                && processes[0].ends_with(") to convert the design"),
+            "{text}"
+        );
+        assert!(
+            processes[1].contains(" process end: fake-worker (pid ")
+                && processes[1].ends_with(") to convert the design: exit code 3"),
+            "{text}"
+        );
+        assert!(
+            processes.last().unwrap().ends_with(": stopped by Dutchman"),
+            "{text}"
+        );
+        assert!(!text.contains("no longer watched"), "{text}");
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! [`WORKER_ARG`]; it prints the file's convert report on stdout and, on stderr, a line as
 //! each stage of the conversion begins, so a stopped file's report says where it stopped.
 
+use dutchman_core::activity::Process;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -819,7 +820,12 @@ fn convert_once(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let child = spawn_retrying(&mut command);
+    dutchman_core::activity::pass_on(&mut command);
+    let child = dutchman_core::activity::Process::from_spawn(
+        spawn_retrying(&mut command),
+        program,
+        "convert the design",
+    );
     let mut child = match child {
         Ok(child) => child,
         Err(err) => {
@@ -1302,7 +1308,7 @@ enum Stopped {
 
 /// Waits for `child`, stopping it when it runs past `limits`.
 fn supervise(
-    child: &mut Child,
+    child: &mut Process,
     limits: &Limits,
     reading: &Mutex<Reading>,
     watch_memory: bool,
@@ -1387,7 +1393,7 @@ fn supervise(
     }
 }
 
-pub(crate) fn stop(child: &mut Child) {
+pub(crate) fn stop(child: &mut Process) {
     // Include kernels started by a worker, retaining the parent's normal signal group.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(processes) = process_tree(child.id()) {
@@ -1593,7 +1599,7 @@ mod tree_tests {
         use std::os::unix::process::CommandExt;
         let mut command = dutchman_core::background_command("bash");
         command.args(["-c", "sleep 30 & wait"]).process_group(0);
-        let mut child = command.spawn().unwrap();
+        let mut child = Process::started(command.spawn().unwrap(), Path::new("bash"), "test");
         // The child appears, and then gains memory, some time after the spawn.
         let deadline = Instant::now() + Duration::from_secs(10);
         let counted = loop {

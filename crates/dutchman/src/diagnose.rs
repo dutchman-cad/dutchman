@@ -634,8 +634,13 @@ impl State {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        let mut child = worker::spawn_retrying(&mut command)
-            .map_err(|err| format!("cannot start the converter: {err}"))?;
+        dutchman_core::activity::pass_on(&mut command);
+        let mut child = dutchman_core::activity::Process::from_spawn(
+            worker::spawn_retrying(&mut command),
+            program,
+            "check the design",
+        )
+        .map_err(|err| format!("cannot start the converter: {err}"))?;
         let stderr = child.stderr.take();
         let (send, receive) = mpsc::channel::<Message>();
         let reader = std::thread::spawn(move || {

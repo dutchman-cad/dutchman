@@ -1048,6 +1048,7 @@ fn run_cli() -> ExitCode {
                         batch::plan(std::slice::from_ref(&input), &out_dir).description
                     );
                 }
+                activity_next_to(log.as_deref(), &out_dir);
                 let report = match batch::convert_all(
                     std::slice::from_ref(&input),
                     &out_dir,
@@ -1247,6 +1248,7 @@ fn run_cli() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            activity_next_to(log.as_deref(), &out_dir);
             let progress = dutchman::progress::StderrProgress::new(quiet, json, verbose);
             let report = match batch::convert_all_with_progress(
                 &inputs,
@@ -2009,6 +2011,14 @@ fn memory_refusal(report: &Value) -> bool {
         .pointer("/error/message")
         .and_then(Value::as_str)
         .is_some_and(|message| message.starts_with("this conversion needs about "))
+}
+
+/// Puts a folder run's activity log, when it is recorded, next to its `dutchman.log`.
+fn activity_next_to(log: Option<&std::path::Path>, out_dir: &std::path::Path) {
+    let folder = log.map_or(out_dir, |log| {
+        log.parent().unwrap_or(std::path::Path::new(""))
+    });
+    dutchman_core::activity::set_default(folder.join(dutchman_core::activity::FILE_NAME));
 }
 
 fn print_json(value: &Value) {

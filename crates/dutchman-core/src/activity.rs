@@ -6,14 +6,17 @@
 //! never fails the work it records: a log that cannot be written is skipped.
 //!
 //! Off by default while the feature is built: it records only when
-//! `DUTCHMAN_FEATURE_ACTIVITY_LOG` is exactly `1` and `DUTCHMAN_ACTIVITY_LOG` names the file.
-//! Both are inherited, so the worker processes of a run write the same file.
+//! `DUTCHMAN_FEATURE_ACTIVITY_LOG` is exactly `1`. The file is the one `DUTCHMAN_ACTIVITY_LOG`
+//! names, else the one the program chose with [`set_default`] (the command line's next to
+//! `dutchman.log`, Sync's in its own folder). Processes Dutchman starts are told the same file
+//! with [`pass_on`], so the worker processes of a run write one log.
 
 use std::cell::RefCell;
 #[cfg(not(target_family = "wasm"))]
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ExitStatus};
+use std::process::{Child, Command, ExitStatus};
+use std::sync::OnceLock;
 use std::time::SystemTime;
 
 /// The log's file name, next to `dutchman.log`.
@@ -50,6 +53,29 @@ thread_local! {
     static TEST_LOG: RefCell<Option<Option<PathBuf>>> = const { RefCell::new(None) };
 }
 
+/// The file the program chose for its activity, used when [`PATH_VAR`] names none.
+static DEFAULT: OnceLock<PathBuf> = OnceLock::new();
+
+/// Chooses where this program's activity goes when [`PATH_VAR`] names no file: the command
+/// line's next to `dutchman.log`, Sync's in its own folder. The first choice stays. Records
+/// nothing unless [`FLAG`] turns recording on.
+pub fn set_default(path: PathBuf) {
+    let _ = DEFAULT.set(path);
+}
+
+/// Where activity goes for these values of [`FLAG`] and [`PATH_VAR`] and the program's
+/// [`set_default`] choice, if anywhere: a file the environment names comes first.
+pub fn destination_with(
+    flag: Option<&str>,
+    path: Option<&str>,
+    default: Option<&Path>,
+) -> Option<PathBuf> {
+    if !enabled_from(flag) {
+        return None;
+    }
+    destination_from(flag, path).or_else(|| default.map(Path::to_path_buf))
+}
+
 /// Where this thread's activity goes now, if anywhere.
 pub fn destination() -> Option<PathBuf> {
     if let Some(chosen) = TEST_LOG.with(|log| log.borrow().clone()) {
@@ -57,7 +83,24 @@ pub fn destination() -> Option<PathBuf> {
     }
     let flag = std::env::var(FLAG).ok();
     let path = std::env::var(PATH_VAR).ok();
-    destination_from(flag.as_deref(), path.as_deref())
+    destination_with(
+        flag.as_deref(),
+        path.as_deref(),
+        DEFAULT.get().map(PathBuf::as_path),
+    )
+}
+
+/// Whether this thread's activity is being recorded now.
+pub fn recording() -> bool {
+    destination().is_some()
+}
+
+/// Tells a process about to start where this thread's activity goes, so its own lines join
+/// the same log. While recording is off it is told nothing new and inherits as before.
+pub fn pass_on(command: &mut Command) {
+    if let Some(path) = destination() {
+        command.env(FLAG, "1").env(PATH_VAR, path);
+    }
 }
 
 /// Runs `run` with this thread's activity going to `log` (or nowhere), whatever the
@@ -191,10 +234,22 @@ fn append(path: &Path, cap: u64, line: &str) -> std::io::Result<()> {
         // Another process may have moved it first; then this line starts the new log.
         let _ = std::fs::rename(path, older(path));
     }
-    let mut file = std::fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(path)?;
+    let open = || {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+    };
+    let mut file = match open() {
+        // The log's folder may be the output folder, made once the first design is written.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)?;
+            }
+            open()?
+        }
+        opened => opened?,
+    };
     file.write_all(line.as_bytes())
 }
 
@@ -274,6 +329,22 @@ impl Process {
             purpose,
             error: &error.to_string(),
         });
+    }
+
+    /// Records how starting `program` to do `purpose` went: wraps a started process, or
+    /// records that it could not start and returns why.
+    pub fn from_spawn(
+        spawned: std::io::Result<Child>,
+        program: &Path,
+        purpose: &str,
+    ) -> std::io::Result<Self> {
+        match spawned {
+            Ok(child) => Ok(Self::started(child, program, purpose)),
+            Err(err) => {
+                Self::start_failed(program, purpose, &err);
+                Err(err)
+            }
+        }
     }
 
     /// Like [`Child::try_wait`], recording the end once the process has exited.
@@ -380,6 +451,60 @@ mod tests {
         );
         assert_eq!(destination_from(Some("1"), None), None);
         assert_eq!(destination_from(Some("1"), Some("  ")), None);
+    }
+
+    #[test]
+    fn a_file_the_environment_names_comes_before_the_programs_choice() {
+        let chosen = Path::new("/out/activity.log");
+        assert_eq!(
+            destination_with(Some("1"), Some("/logs/activity.log"), Some(chosen)),
+            Some(PathBuf::from("/logs/activity.log"))
+        );
+        assert_eq!(
+            destination_with(Some("1"), None, Some(chosen)),
+            Some(chosen.to_path_buf())
+        );
+        assert_eq!(
+            destination_with(Some("1"), Some(" "), Some(chosen)),
+            Some(chosen.to_path_buf())
+        );
+        assert_eq!(destination_with(None, None, Some(chosen)), None);
+        assert_eq!(destination_with(Some("0"), None, Some(chosen)), None);
+        assert_eq!(destination_with(Some("1"), None, None), None);
+    }
+
+    #[test]
+    fn a_started_process_is_told_the_same_log_only_while_recording() {
+        let log = PathBuf::from("/out/activity.log");
+        let told = |command: &Command| -> Vec<(String, Option<String>)> {
+            command
+                .get_envs()
+                .map(|(key, value)| {
+                    (
+                        key.to_string_lossy().into_owned(),
+                        value.map(|value| value.to_string_lossy().into_owned()),
+                    )
+                })
+                .collect()
+        };
+        let mut on = crate::background_command("program");
+        with_log(Some(log.clone()), || pass_on(&mut on));
+        let mut expected = vec![
+            (FLAG.to_owned(), Some("1".to_owned())),
+            (
+                PATH_VAR.to_owned(),
+                Some(log.to_string_lossy().into_owned()),
+            ),
+        ];
+        expected.sort();
+        let mut seen = told(&on);
+        seen.sort();
+        assert_eq!(seen, expected);
+        let mut off = crate::background_command("program");
+        with_log(None, || pass_on(&mut off));
+        assert!(told(&off).is_empty());
+        assert!(with_log(Some(log), recording));
+        assert!(!with_log(None, recording));
     }
 
     #[test]
@@ -498,13 +623,28 @@ mod tests {
     #[test]
     fn a_log_that_cannot_be_written_is_skipped() {
         let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("missing").join(FILE_NAME);
+        // A file where the log's folder would be: neither the folder nor the log can be made.
+        let blocked = dir.path().join("blocked");
+        std::fs::write(&blocked, b"").unwrap();
+        let log = blocked.join(FILE_NAME);
         with_log(Some(log.clone()), || {
             record(&Event::Read {
                 path: Path::new("/designs/bracket.sc"),
             })
         });
         assert!(!log.exists());
+    }
+
+    #[test]
+    fn a_log_folder_not_made_yet_is_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("out").join(FILE_NAME);
+        with_log(Some(log.clone()), || {
+            record(&Event::Read {
+                path: Path::new("/designs/bracket.sc"),
+            })
+        });
+        assert!(log.is_file());
     }
 
     #[test]

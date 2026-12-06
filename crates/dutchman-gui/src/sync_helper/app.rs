@@ -113,6 +113,7 @@ pub fn run_tray(background: bool) -> Result<(), String> {
         .parent()
         .ok_or("the state file has no folder")?
         .to_path_buf();
+    dutchman_core::activity::set_default(dir.join(dutchman_core::activity::FILE_NAME));
     let guard = match instance::launch(&dir) {
         Ok(instance::Launch::First(guard)) => guard,
         // The running copy was asked to open its window.
