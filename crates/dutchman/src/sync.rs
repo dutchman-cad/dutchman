@@ -638,30 +638,31 @@ fn convert_part(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     dutchman_core::activity::pass_on(&mut command);
-    dutchman_core::activity::start(&command, "convert a synced design");
-    let result = command.spawn().and_then(|mut child| {
-        let stderr = child.stderr.take();
-        std::thread::scope(|scope| {
-            scope.spawn(move || {
-                use std::io::{BufRead, Read};
-                if let Some(mut stderr) = stderr {
-                    // Bound progress records, then drain any remaining diagnostics.
-                    for line in std::io::BufReader::new((&mut stderr).take(4 * 1024 * 1024))
-                        .lines()
-                        .map_while(Result::ok)
-                    {
-                        if let Ok(value) = serde_json::from_str::<Value>(&line) {
-                            if let Some(event) = crate::json::parse_progress(&value) {
-                                progress(event);
+    let result = dutchman_core::activity::spawn(&mut command, "convert a synced design").and_then(
+        |mut child| {
+            let stderr = child.stderr.take();
+            std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    use std::io::{BufRead, Read};
+                    if let Some(mut stderr) = stderr {
+                        // Bound progress records, then drain any remaining diagnostics.
+                        for line in std::io::BufReader::new((&mut stderr).take(4 * 1024 * 1024))
+                            .lines()
+                            .map_while(Result::ok)
+                        {
+                            if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                                if let Some(event) = crate::json::parse_progress(&value) {
+                                    progress(event);
+                                }
                             }
                         }
+                        let _ = std::io::copy(&mut stderr, &mut std::io::sink());
                     }
-                    let _ = std::io::copy(&mut stderr, &mut std::io::sink());
-                }
-            });
-            child.wait_with_output()
-        })
-    });
+                });
+                child.wait_with_output()
+            })
+        },
+    );
     match result {
         Ok(output) => serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
             failure(&format!(

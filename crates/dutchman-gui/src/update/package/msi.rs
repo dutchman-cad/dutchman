@@ -11,10 +11,12 @@ const RESULT: &str = "msi-update-result.json";
 #[cfg(windows)]
 pub(super) fn registered_folder() -> Option<PathBuf> {
     // Explicit UTF-8 avoids reg.exe's OEM encoding losing non-ASCII user names.
-    let output = Spec::new("powershell.exe", &[
+    let mut command = Spec::new("powershell.exe", &[
         "-NoProfile", "-NonInteractive", "-Command",
         r#"[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); (Get-ItemProperty -LiteralPath 'HKCU:\Software\Dutchman CAD\Dutchman Convert' -Name InstallDir -ErrorAction Stop).InstallDir"#,
-    ]).command("find where Dutchman is installed").output().ok()?;
+    ]).command();
+    let output =
+        dutchman_core::activity::output(&mut command, "find where Dutchman is installed").ok()?;
     if !output.status.success() {
         return None;
     }
@@ -69,12 +71,12 @@ pub(super) fn spawn(
         tag.into(),
     ]);
     spec.detached = true;
-    spec.command("start the installer helper")
-        .spawn()
-        .map_err(|e| {
+    dutchman_core::activity::launch(&mut spec.command(), "start the installer helper").map_err(
+        |e| {
             let _ = std::fs::remove_file(&result);
             format!("Could not start the installer helper: {e}. Open the release page.")
-        })?;
+        },
+    )?;
     // The helper owns cleanup after the parent exits.
     let _ = folder.keep();
     Ok(())

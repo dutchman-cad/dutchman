@@ -281,9 +281,7 @@ impl FreeCadRunner {
             .stdin(Stdio::null())
             .stdout(log.try_clone().map_err(|error| error.to_string())?)
             .stderr(log.try_clone().map_err(|error| error.to_string())?);
-        dutchman_core::activity::start(&process, "run a FreeCAD script");
-        let mut child = process
-            .spawn()
+        let mut child = dutchman_core::activity::spawn(&mut process, "run a FreeCAD script")
             .map_err(|error| format!("cannot run {}: {error}", command.program.display()))?;
         let started = Instant::now();
         loop {
@@ -370,7 +368,7 @@ fn clip(line: &str) -> String {
     }
 }
 
-fn stop(child: &mut std::process::Child) {
+fn stop(child: &mut dutchman_core::activity::Process) {
     // Include descendants such as the FreeCAD process started by Flatpak or a wrapper.
     #[cfg(unix)]
     {
@@ -379,8 +377,7 @@ fn stop(child: &mut std::process::Child) {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        dutchman_core::activity::start(&kill, "stop FreeCAD");
-        let _ = kill.status();
+        let _ = dutchman_core::activity::status(&mut kill, "stop FreeCAD");
     }
     #[cfg(windows)]
     {
@@ -390,8 +387,7 @@ fn stop(child: &mut std::process::Child) {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        dutchman_core::activity::start(&taskkill, "stop FreeCAD");
-        let _ = taskkill.status();
+        let _ = dutchman_core::activity::status(&mut taskkill, "stop FreeCAD");
     }
     let _ = child.kill();
     let _ = child.wait();
