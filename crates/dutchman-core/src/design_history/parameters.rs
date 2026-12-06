@@ -1,6 +1,6 @@
 //! Experimental complete parameter reads. No converter calls this module.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::design::units::{Quantity, Unit, ValueKind};
 use serde_json::Value;
@@ -47,6 +47,18 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
     if rows.len() > MAX_RECORDS || scope.design.rows("features").len() > MAX_RECORDS {
         return Err("the design has too many parameter records".into());
     }
+    // Index once: a scope may hold many parameters and features.
+    let mut ranks = BTreeMap::new();
+    for (index, member) in members.iter().enumerate() {
+        ranks.entry(member.as_str()).or_insert(index);
+    }
+    let mut features: BTreeMap<&str, (usize, Option<&str>)> = BTreeMap::new();
+    for feature in scope.design.rows("features") {
+        if let Some(id) = text(feature, "id") {
+            let entry = features.entry(id).or_insert((0, text(feature, "name")));
+            entry.0 = entry.0.saturating_add(1);
+        }
+    }
     let mut ids = BTreeSet::new();
     let mut positions = BTreeSet::new();
     let mut ordered = Vec::new();
@@ -70,9 +82,8 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
         };
         let rank = match owner {
             None => 0,
-            Some(id) => members
-                .iter()
-                .position(|member| member.as_str() == id)
+            Some(id) => ranks
+                .get(id)
                 .and_then(|index| index.checked_add(1))
                 .ok_or_else(|| format!("the parameter owner {id} is outside the scope"))?,
         };
@@ -90,18 +101,13 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
     for (_, _, row, owner) in ordered {
         let feature = match owner {
             None => None,
-            Some(id) => {
-                let mut matches = scope
-                    .design
-                    .rows("features")
-                    .iter()
-                    .filter(|feature| text(feature, "id") == Some(id));
-                let feature = matches.next().ok_or("a parameter's feature is missing")?;
-                if matches.next().is_some() {
+            Some(id) => match features.get(id) {
+                None => return Err("a parameter's feature is missing".into()),
+                Some((count, _)) if *count > 1 => {
                     return Err(format!("the parameter owner {id} is ambiguous"));
                 }
-                text(feature, "name").map(str::to_owned)
-            }
+                Some((_, name)) => name.map(str::to_owned),
+            },
         };
         let name = text(row, "name").ok_or("an unnamed parameter is not supported yet")?;
         if name.len() > MAX_TEXT {
