@@ -2597,8 +2597,7 @@ fn layers_output(value: &serde_json::Value, json: bool) -> Result<String, serde_
         .or_else(|| {
             layers
                 .iter()
-                .filter(left_out)
-                .next()
+                .find(|row| left_out(row))
                 .map(|row| (row, "plated-holes"))
         });
     let name = example

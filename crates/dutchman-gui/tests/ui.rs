@@ -8971,7 +8971,10 @@ fn board_layers_dialog_maps_drill_file() {
         .click();
     harness.run_steps(8);
     // The drill file's list holds the hole roles and none of the artwork roles.
-    assert!(harness.query_all_by_label("Unplated holes").next().is_some());
+    assert!(harness
+        .query_all_by_label("Unplated holes")
+        .next()
+        .is_some());
     assert!(harness.query_all_by_label("Paste top").next().is_none());
     harness.get_by_label("Plated holes").click();
     harness.run_steps(8);
@@ -8993,5 +8996,8 @@ fn board_layers_dialog_maps_drill_file() {
         .click();
     harness.run_steps(8);
     assert!(harness.query_all_by_label("Paste top").next().is_some());
-    assert!(harness.query_all_by_label("Unplated holes").next().is_none());
+    assert!(harness
+        .query_all_by_label("Unplated holes")
+        .next()
+        .is_none());
 }
