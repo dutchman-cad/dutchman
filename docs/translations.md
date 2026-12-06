@@ -11,8 +11,8 @@ rows, and the **Is there a problem? Is something missing?** panel's headings, no
 use them so far; the rest of the app is still written in its code, including the titles and
 buttons of the report panel's step cards. The
 message the panel copies for the Discord DM stays English, because the team's bot reads it.
-Text that comes from the converter, the report service or the module updater, such as an error
-message, a folder plan or the answer to a send, stays English for now.
+Text that comes from the converter or the report service, such as an error message, a folder
+plan or the answer to a send, stays English for now.
 
 The **Export from Fusion** window's **Stop waiting** lines, the notices it leaves when it was
 closed as an export stops or ends, and the errors when an export request can't be written or the
@@ -24,6 +24,12 @@ updates, the offered release, and the download, install and restart steps. The i
 label, the reason an update failed, the release notes, the fixed-reports notice and the output of
 the update command or package manager stay English for now, as does the header's update
 button.
+
+The reasons an Electronics module update can't be offered or installed use the catalogs too,
+such as a release that needs another version of Dutchman, a module that is already up to date,
+a download that ended early or a modules folder that can't be created. The system's reason
+inside such an error, a failed download or checksum and "no update for this platform" stay
+English for now.
 
 The errors shown when a pasted or dropped download link can't be fetched, such as a host that
 can't be reached or a file over the 2 GB limit, use the catalogs too. Errors from Onshape links
