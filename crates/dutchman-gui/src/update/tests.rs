@@ -133,7 +133,7 @@ fn environment_and_source_builds_disable_even_manual_checks() {
     let mut updater = Updater::new(None);
     updater.allowed = false;
     updater.start(&egui::Context::default(), true);
-    assert!(updater.rx.is_none());
+    assert_eq!(updater.combined.scheduler.snapshot.generation, 0);
 }
 
 #[test]
@@ -156,7 +156,7 @@ fn skip_and_three_day_reminder_survive_settings_restore() {
     assert!(updater.offered(100 + THREE_DAYS));
     let restored = Updater::new(Some(&updater.saved()));
     assert_eq!(restored.remind_at, 100 + THREE_DAYS);
-    assert!(Updater::new(None).automatic);
+    assert!(crate::updates::model::Preferences::default().automatic);
 }
 
 #[test]
@@ -219,45 +219,6 @@ fn installation_paths_and_assets_match_platform() {
         "x86_64",
         true
     ));
-}
-
-#[test]
-fn completed_checks_schedule_an_hour_and_only_manual_checks_open_the_window() {
-    for manual in [false, true] {
-        let mut updater = Updater::new(None);
-        updater.allowed = true;
-        updater.fresh = manual;
-        let (tx, rx) = channel();
-        updater.rx = Some(rx);
-        tx.send(Ok(Checked {
-            clear_release: false,
-            release: Some(Release {
-                fixes_reports: Vec::new(),
-                tag: "v9.0.0".into(),
-                notes: "Notes".into(),
-                download: RELEASES.into(),
-            }),
-            etag: Some("feed-etag".into()),
-        }))
-        .unwrap();
-        let before = now();
-        updater.tick(&egui::Context::default());
-        assert_eq!(updater.open, manual);
-        assert!(updater.next >= before + HOUR);
-        assert!(updater.next <= now() + HOUR);
-        assert_eq!(updater.etag.as_deref(), Some("feed-etag"));
-        assert!(updater.rx.is_none());
-    }
-    let mut updater = Updater::new(None);
-    updater.allowed = true;
-    let (tx, rx) = channel();
-    updater.rx = Some(rx);
-    tx.send(Err("offline".into())).unwrap();
-    let before = now();
-    updater.tick(&egui::Context::default());
-    assert!(updater.next >= before + HOUR);
-    assert!(!updater.open);
-    assert!(updater.rx.is_none());
 }
 
 #[test]
@@ -443,7 +404,7 @@ fn msi_confirmation_waits_for_active_files_and_cannot_be_bypassed_when_they_fini
     assert!(!updater.blocks_conversions());
     updater.install = Install::Zip("portable".into());
     for (phase, blocked) in [
-        (Phase::Running, false),
+        (Phase::Running, true),
         (Phase::Installed, false),
         (Phase::Restarting, true),
         (Phase::Restarted, true),
@@ -462,7 +423,7 @@ fn a_verified_msi_reopens_a_hidden_progress_window_before_closing() {
     updater.job.preview("v1.2.3".into(), Phase::Ready, "");
     updater.tick(&egui::Context::default());
     assert!(updater.open);
-    assert!(updater.rx.is_none());
+    assert_eq!(updater.combined.scheduler.snapshot.generation, 0);
 }
 
 const FIXTURE: &[u8] = include_bytes!("fixtures/releases.atom");
@@ -515,140 +476,173 @@ fn download_names_follow_the_release_tag() {
     }
 }
 
-fn updater_with(
-    fetch: impl Fn(&str, Option<&str>) -> Result<Response, String> + Send + Sync + 'static,
-    cached: &str,
-) -> Updater {
-    let mut updater = Updater::new(None);
-    updater.install = Install::Direct;
-    updater.allowed = true;
-    updater.fetcher = std::sync::Arc::new(fetch);
-    updater.release = Some(Release {
-        fixes_reports: Vec::new(),
-        tag: cached.into(),
-        notes: "Old notes".into(),
-        download: RELEASES.into(),
-    });
-    updater.etag = Some("old-etag".into());
-    updater.next = now() + HOUR;
-    updater
-}
-
-fn finish(updater: &mut Updater, ctx: &egui::Context) {
-    for _ in 0..500 {
-        updater.tick(ctx);
-        if updater.rx.is_none() {
-            return;
+#[test]
+fn a_server_dripping_bytes_cannot_hold_the_feed_check_past_its_total_deadline() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            std::thread::spawn(move || {
+                let mut request = [0; 2048];
+                let _ = std::io::Read::read(&mut stream, &mut request);
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n");
+                // One byte every 500 ms never trips the 1 s stall timeout.
+                for _ in 0..1000 {
+                    if stream.write_all(b"x").and_then(|_| stream.flush()).is_err() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            });
         }
-        std::thread::sleep(Duration::from_millis(10));
+    });
+    let timeouts = Timeouts {
+        connect: Duration::from_secs(1),
+        stall: Duration::from_secs(1),
+        total: Some(Duration::from_secs(2)),
+    };
+    let started = std::time::Instant::now();
+    let result = fetch_with(
+        &format!("http://127.0.0.1:{port}/releases.atom"),
+        None,
+        timeouts,
+    );
+    assert!(result.is_err(), "a dripping feed must fail");
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(Timeouts::SMALL.total, Some(Duration::from_secs(20)));
+}
+
+#[test]
+fn an_update_check_is_in_the_activity_log_by_host_only() {
+    use dutchman_core::activity;
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(2) {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = [0; 2048];
+            let _ = std::io::Read::read(&mut stream, &mut request);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            );
+        }
+    });
+    let url = format!("http://127.0.0.1:{port}/releases.atom?token=secret");
+    let dir = tempfile::tempdir().unwrap();
+    let off = activity::with_log(None, || fetch_with(&url, None, Timeouts::SMALL));
+    assert!(off.is_ok());
+    let log = dir.path().join(activity::FILE_NAME);
+    let on = activity::with_log(Some(log.clone()), || {
+        fetch_with(&url, None, Timeouts::SMALL)
+    });
+    assert!(on.is_ok());
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(
+        text.ends_with(" network request: 127.0.0.1 to check for an update\n"),
+        "{text}"
+    );
+    // The timestamp comes first; the port is checked only in the details after it.
+    let details = text.split_once(' ').unwrap().1;
+    for private in [port.to_string().as_str(), "releases", "secret"] {
+        assert!(!details.contains(private), "{private} in {text}");
     }
-    panic!("the check did not finish");
 }
 
 #[test]
-fn pressing_update_asks_again_and_a_newer_release_replaces_the_cached_one() {
-    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let log = seen.clone();
-    let mut updater = updater_with(
-        move |url, etag| {
-            log.lock()
-                .unwrap()
-                .push((url.to_owned(), etag.map(str::to_owned)));
-            Ok(Response::Body {
-                bytes: atom(&["v9.0.0", "v8.0.0"]),
-                etag: Some("new".into()),
-            })
-        },
-        "v8.0.0",
-    );
-    let ctx = egui::Context::default();
-    updater.press(&ctx);
-    // While it runs the window says so; the cached offer is not shown.
-    assert_eq!(updater.click, Click::Checking);
-    assert!(updater.open);
-    finish(&mut updater, &ctx);
-    assert_eq!(updater.release.as_ref().unwrap().tag, "v9.0.0");
-    assert_eq!(updater.click, Click::None);
-    assert!(updater.open);
-    // One request to the feed, with no ETag, so GitHub cannot answer "unchanged".
-    assert_eq!(*seen.lock().unwrap(), [(FEED.to_owned(), None)]);
+fn a_candidate_build_is_offered_the_final_release_of_its_own_version() {
+    let api = br#"{"tag_name":"v0.5.0","prerelease":false,"draft":false,"body":"Final."}"#;
+    for (installed, offered) in [
+        ("0.5.0-rc.1", true),
+        ("v0.5.0-rc.2", true),
+        ("0.5.0-nightly.abc1234", true),
+        ("0.4.9", true),
+        ("0.5.0", false),
+        ("0.5.1", false),
+    ] {
+        let release = combined_api(api, installed).unwrap();
+        assert_eq!(release.is_some(), offered, "installed {installed}");
+    }
 }
 
 #[test]
-fn pressing_update_drops_a_cached_release_that_is_no_longer_newer() {
-    let current = format!("v{}", env!("CARGO_PKG_VERSION"));
-    let mut updater = updater_with(
-        move |_, _| {
-            Ok(Response::Body {
-                bytes: atom(&[&current]),
-                etag: None,
-            })
-        },
-        "v8.0.0",
-    );
-    let ctx = egui::Context::default();
-    updater.press(&ctx);
-    finish(&mut updater, &ctx);
-    assert!(updater.release.is_none());
-    assert_eq!(updater.click, Click::UpToDate);
-    assert!(!updater.newer_known());
+fn a_final_build_is_never_offered_a_candidate() {
+    let rc = br#"{"tag_name":"v0.5.0-rc.1","prerelease":false,"draft":false,"body":""}"#;
+    assert!(combined_api(rc, "0.4.0").is_err());
+    let flagged = br#"{"tag_name":"v0.5.0","prerelease":true,"draft":false,"body":""}"#;
+    assert!(combined_api(flagged, "0.4.0").is_err());
+    assert!(parse_feed(&atom(&["v0.5.0-rc.1", "v0.5.0-rc.2"]))
+        .unwrap()
+        .is_none());
 }
 
-#[test]
-fn a_failed_check_says_why_and_retry_checks_again() {
-    let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = attempts.clone();
-    let mut updater = updater_with(
-        move |url, _| {
-            use std::sync::atomic::Ordering::SeqCst;
-            let n = counted.fetch_add(1, SeqCst);
-            match (url == FEED, n) {
-                (true, 0) => Err("dns error: failed to lookup address".into()),
-                (false, _) => Err("status code 403".into()),
-                _ => Ok(Response::Body {
-                    bytes: atom(&["v9.0.0"]),
-                    etag: None,
-                }),
-            }
-        },
-        "v8.0.0",
-    );
-    let ctx = egui::Context::default();
-    updater.press(&ctx);
-    finish(&mut updater, &ctx);
-    // Feed down, API limited: the reason is the limit.
-    assert_eq!(
-        updater.click,
-        Click::Failed("GitHub is limiting requests right now. Try again in a few minutes.".into())
-    );
-    updater.press(&ctx);
-    finish(&mut updater, &ctx);
-    assert_eq!(updater.release.as_ref().unwrap().tag, "v9.0.0");
-    assert_eq!(updater.click, Click::None);
-    assert!(failure_text("dns error: failed to lookup address").contains("internet connection"));
-    assert!(failure_text("weird").starts_with("Could not check"));
-}
+/// The update window's text, as it read before it came from the catalogs.
+const UPDATE_WINDOW_ENGLISH: &[(Text, &str)] = &[
+    (Text::UpdateWindowTitle, "Dutchman update"),
+    (Text::UpdateWindowChecking, "Checking for updates…"),
+    (Text::UpdateWindowCheckFailed, "Could not check for updates"),
+    (Text::UpdateWindowRetry, "Retry"),
+    (Text::UpdateWindowDownloadPage, "Download page"),
+    (Text::UpdateWindowNotesUnread, "Release notes could not be read. Open the release page to read them."),
+    (Text::UpdateWindowReleasePage, "Release page"),
+    (Text::UpdateWindowDownload, "Download"),
+    (Text::UpdateWindowSkipVersion, "Skip this version"),
+    (Text::UpdateWindowRemindLater, "Remind me later"),
+    (Text::UpdateWindowRemindLaterHint, "Hide updates for three days"),
+    (Text::UpdateWindowScoopConfirm, "Dutchman closes, Scoop updates it, and Dutchman opens again."),
+    (Text::UpdateWindowUpdateAndRestart, "Update and restart"),
+    (Text::UpdateWindowCancel, "Cancel"),
+    (Text::UpdateWindowFinishBeforeUpdating, "Finish the current conversion before updating."),
+    (Text::UpdateWindowUpdating, "Updating Dutchman…"),
+    (Text::UpdateWindowRestarting, "Restarting Dutchman…"),
+    (Text::UpdateWindowCloseWindowHint, "You can close this update window; the update will keep running."),
+    (Text::UpdateWindowFinishBeforeClosing, "Finish updating before closing Dutchman."),
+    (Text::UpdateWindowFinished, "The update finished."),
+    (Text::UpdateWindowOutput, "Update output"),
+    (Text::UpdateWindowRestartDutchman, "Restart Dutchman"),
+    (Text::UpdateWindowFinishBeforeRestarting, "Finish the current conversion before restarting."),
+    (Text::UpdateWindowRunYourself, "Or run this command yourself:"),
+    (Text::UpdateWindowPowerShell, "Close Dutchman before running this command in PowerShell."),
+    (Text::UpdateWindowCopyCommand, "Copy command"),
+    (Text::UpdateWindowInstallerSteps, "Download and verify the installer, then close Dutchman, install, and open it again."),
+    (Text::UpdateWindowAppImageSteps, "Download and verify the new AppImage, replace this file, then restart when you are ready."),
+    (Text::UpdateWindowZipSteps, "Download and verify the ZIP, replace the programs, then restart when you are ready."),
+    (Text::UpdateWindowPreparing, "Preparing the update…"),
+    (Text::UpdateWindowFinishingFiles, "Finishing the current files before closing and installing. New files will not start. Close any diagnosis window when it finishes."),
+    (Text::UpdateWindowInstallerVerified, "The installer is verified. Finish the current files, then close Dutchman and install?"),
+    (Text::UpdateWindowCloseAndInstall, "Close and install"),
+    (Text::UpdateWindowFinishFilesAndInstall, "Finish files and install"),
+    (Text::UpdateWindowCancelInstall, "Cancel install"),
+    (Text::UpdateWindowProgramsReady, "The new programs are ready. Restart Dutchman to use them."),
+    (Text::UpdateWindowRestartNow, "Restart now"),
+    (Text::UpdateWindowProgramsRestartWait, "Finish the current conversion before restarting."),
+    (Text::UpdateWindowProgramsRestarting, "Restarting Dutchman…"),
+    (Text::UpdateWindowTryAgain, "Try again"),
+    (Text::UpdateWindowDownloadManually, "Download manually"),
+    (Text::UpdateWindowDownloadLink, "Download"),
+];
 
 #[test]
-fn background_checks_still_reuse_the_etag_and_the_cached_release() {
-    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let log = seen.clone();
-    let mut updater = updater_with(
-        move |url, etag| {
-            log.lock()
-                .unwrap()
-                .push((url.to_owned(), etag.map(str::to_owned)));
-            Ok(Response::Unchanged)
-        },
-        "v8.0.0",
-    );
-    let ctx = egui::Context::default();
-    updater.start(&ctx, false);
-    finish(&mut updater, &ctx);
-    assert_eq!(
-        *seen.lock().unwrap(),
-        [(FEED.to_owned(), Some("old-etag".to_owned()))]
-    );
-    assert_eq!(updater.release.as_ref().unwrap().tag, "v8.0.0");
-    assert_eq!(updater.click, Click::None);
+fn the_update_window_reads_as_before_in_english_and_in_a_language_with_every_string_pending() {
+    for locale in [i18n::Locale::En, i18n::Locale::De] {
+        for (text, english) in UPDATE_WINDOW_ENGLISH {
+            assert_eq!(i18n::text(locale, *text), *english, "{locale:?} {text:?}");
+        }
+        assert_eq!(
+            i18n::format(locale, Text::UpdateWindowInstalled, &[("version", "0.2.6")]),
+            "Dutchman 0.2.6 is installed"
+        );
+        assert_eq!(
+            i18n::format(locale, Text::UpdateWindowAvailable, &[("version", "0.2.6")]),
+            "Dutchman 0.2.6 is available"
+        );
+    }
 }

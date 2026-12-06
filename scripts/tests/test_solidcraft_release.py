@@ -25,6 +25,26 @@ class Releases(unittest.TestCase):
                  {"tag_name": "v0.27.13", "prerelease": True}]
         self.assertEqual(release.newest("0.27", rows), "0.27.10")
 
+    def test_announced_prerelease_of_the_newest_minor_until_a_stable_patch(self):
+        rows = [{"tag_name": "v0.52.0", "prerelease": True},
+                {"tag_name": "v0.52.0-nightly.20261128", "prerelease": True},
+                {"tag_name": "v0.51.2"}]
+        self.assertEqual(release.newest("0.52", rows), "0.52.0")
+        rows.append({"tag_name": "v0.52.1"})
+        self.assertEqual(release.newest("0.52", rows), "0.52.1")
+
+    def test_never_a_nightly_a_draft_or_an_older_minor_prerelease(self):
+        nightly = [{"tag_name": "v0.52.1-nightly.1", "prerelease": True}, {"tag_name": "v0.51.2"}]
+        with self.assertRaises(ValueError):
+            release.newest("0.52", nightly)
+        draft = [{"tag_name": "v0.52.0", "draft": True}, {"tag_name": "v0.51.2"}]
+        with self.assertRaises(ValueError):
+            release.newest("0.52", draft)
+        # Only the newest minor may fall back: an older minor with no full release stays refused.
+        older = [{"tag_name": "v0.50.0", "prerelease": True}, {"tag_name": "v0.51.2"}]
+        with self.assertRaises(ValueError):
+            release.newest("0.50", older)
+
     def test_missing_minor_fails(self):
         with self.assertRaises(ValueError):
             release.newest("0.27", [{"tag_name": "v0.26.9"}])

@@ -6,6 +6,10 @@ name: Nightly
 # here, at build time (scripts/use-cadmpeg-main.sh); nothing about it is committed, and stable
 # releases keep the pinned commit. Nothing is published unless every test and the SolidCraft
 # round trip pass. A run is skipped when neither main changed since the last nightly.
+#
+# When cadmpeg's main does not resolve or build with Dutchman's main, the nightly is built on
+# the cadmpeg commit Cargo.toml pins instead, its notes say so, and one tracking issue (label
+# `nightly`) is opened or updated. The issue closes when a nightly on cadmpeg's main succeeds.
 
 on:
   schedule:
@@ -21,24 +25,44 @@ permissions:
   contents: read
 
 concurrency:
-  group: nightly
+  group: nightly-${{ github.event_name == 'schedule' && 'schedule' || 'run' }}
   cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
   CADMPEG_REPO: https://github.com/cadmpeg/cadmpeg
-  # Debug info filled the runners: the linker died with a bus error. No job here needs it.
-  CARGO_PROFILE_DEV_DEBUG: "0"
-  CARGO_PROFILE_TEST_DEBUG: "0"
+
+# The release builds save the Rust cache that release-build.yml restores for the same target
+# (shared-key release-<target>). Swatinem/rust-cache keys it on the toolchain, Cargo.lock and
+# every CARGO*/RUST* variable, so those build jobs set exactly the variables release-build.yml
+# sets (CARGO_BUILD_JOBS per target) and nothing else: the debug-only settings below live on the
+# test jobs. The key comes from the pinned Cargo.lock, so they save it only on a night the probe
+# picked the pinned cadmpeg: a cache of cadmpeg main's crates would do a release build no good.
 
 jobs:
   changes:
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # pick-runners.sh reads the repository's queued and running jobs.
+      actions: read
     outputs:
+      mac: ${{ steps.runners.outputs.mac }}
       build: ${{ steps.compare.outputs.build }}
       dutchman: ${{ steps.compare.outputs.dutchman }}
       cadmpeg: ${{ steps.compare.outputs.cadmpeg }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/pick-runners.sh
+          sparse-checkout-cone-mode: false
+      # Our self-hosted runners supplement GitHub's: a job uses ours only when ours is idle.
+      - id: runners
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
+        run: bash scripts/pick-runners.sh
       - id: compare
         env:
           GH_TOKEN: ${{ github.token }}
@@ -57,14 +81,53 @@ jobs:
             echo "build=true" >> "$GITHUB_OUTPUT"
           fi
 
-  test:
+  # Finds out whether cadmpeg's main resolves and builds with Dutchman's main. If not, every
+  # job below builds on the pinned cadmpeg commit instead (mode `pinned`).
+  probe:
     needs: changes
+    if: needs.changes.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    env:
+      # Debug info filled the runners: the linker died with a bus error. No job here needs it.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    outputs:
+      mode: ${{ steps.probe.outputs.mode }}
+      error: ${{ steps.probe.outputs.error }}
+    steps:
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.changes.outputs.dutchman }}
+      - uses: dtolnay/rust-toolchain@stable
+      - id: probe
+        run: |
+          set +e
+          {
+            scripts/use-cadmpeg-main.sh "${{ needs.changes.outputs.cadmpeg }}" &&
+              cargo check --workspace --tests
+          } > probe.log 2>&1
+          status=$?
+          set -e
+          tail -n 60 probe.log
+          python3 -I scripts/nightly-cadmpeg.py decide "$status" probe.log >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: [changes, probe]
     if: needs.changes.outputs.build == 'true'
     strategy:
       fail-fast: true
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # Debug info filled the runners: the linker died with a bus error. No job here needs it.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       # The Linux runner fills its disk building every crate's tests: free toolchains no job
       # here uses.
@@ -79,13 +142,53 @@ jobs:
           ref: ${{ needs.changes.outputs.dutchman }}
       - uses: dtolnay/rust-toolchain@stable
       - shell: bash
+        if: needs.probe.outputs.mode == 'main'
         run: scripts/use-cadmpeg-main.sh "${{ needs.changes.outputs.cadmpeg }}"
       - run: cargo test --workspace
 
-  roundtrip:
-    needs: changes
+  plugin-size:
+    needs: [changes, probe]
     if: needs.changes.outputs.build == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.changes.outputs.dutchman }}
+      - name: Add swap for the plugin build
+        run: |
+          sudo fallocate -l 20G /plugin-swap
+          sudo chmod 600 /plugin-swap
+          sudo mkswap /plugin-swap
+          sudo swapon /plugin-swap
+          free -h
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - if: needs.probe.outputs.mode == 'main'
+        run: scripts/use-cadmpeg-main.sh "${{ needs.changes.outputs.cadmpeg }}"
+      - name: Install wasm-tools
+        run: cargo install --locked wasm-tools --version 1.263.0
+      - name: Build and package the shipping plugin
+        run: |
+          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          export VERSION
+          bash scripts/build-shipping-plugin.sh
+      # Packaging leaves the component in place even when it exceeds its budget.
+      - name: Report shipping component size
+        if: always()
+        run: python3 scripts/check-plugin-size.py plugin-out/dutchman.wasm
+
+  roundtrip:
+    needs: [changes, probe]
+    if: needs.changes.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    env:
+      # Debug info filled the runners: the linker died with a bus error. No job here needs it.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       # The runner's preinstalled toolchains leave too little disk for a debug build of every
       # crate: free the ones these jobs never use.
@@ -98,7 +201,8 @@ jobs:
         with:
           ref: ${{ needs.changes.outputs.dutchman }}
       - uses: dtolnay/rust-toolchain@stable
-      - run: scripts/use-cadmpeg-main.sh "${{ needs.changes.outputs.cadmpeg }}"
+      - if: needs.probe.outputs.mode == 'main'
+        run: scripts/use-cadmpeg-main.sh "${{ needs.changes.outputs.cadmpeg }}"
       - run: cargo build -p dutchman --bin dutchman
       - name: Fetch SolidCraft
         env:
@@ -116,15 +220,15 @@ jobs:
           scripts/solidcraft-roundtrip.sh "solidcraft-${SOLIDCRAFT_VERSION}-linux-x86_64/bin/solidcraft-cli" target/debug/dutchman \
             "$fixtures/generated_unit_cube.f3d=$cube" \
             "$fixtures/synthetic_cube.ipt=$cube" \
-            "$fixtures/solidworks_cube.sldprt=$cube" \
-            "$fixtures/placed_cubes.sldasm=2000:12:0,0,0:30,10,10"
+            "$fixtures/solidworks_cube.sldprt=1000:6:0,-10,0:10,0,10" \
+            "$fixtures/placed_cubes.sldasm=2000:12:0,-10,0:30,0,10"
       - name: Replay histories in SolidCraft
         run: |
           export SOLIDCRAFT_CLI="$PWD/solidcraft-${SOLIDCRAFT_VERSION}-linux-x86_64/bin/solidcraft-cli"
           cargo test -p dutchman-solidcraft --test history --test assembly
 
   build:
-    needs: changes
+    needs: [changes, probe]
     if: needs.changes.outputs.build == 'true'
     strategy:
       fail-fast: true
@@ -133,13 +237,19 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             container: debian:bookworm
+            jobs: 2
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             container: debian:bookworm
+            jobs: 2
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            jobs: 4
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container || '' }}
+    # The same compile jobs as release-build.yml: part of the shared cache key.
+    env:
+      CARGO_BUILD_JOBS: ${{ matrix.jobs }}
     steps:
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -154,7 +264,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      # Saved for release-build.yml's tag builds of this target (see the note at the top).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' && needs.probe.outputs.mode == 'pinned' }}
       - shell: bash
+        if: needs.probe.outputs.mode == 'main'
         run: scripts/use-cadmpeg-main.sh "${{ needs.changes.outputs.cadmpeg }}"
       - name: Build archive programs
         shell: bash
@@ -180,13 +296,13 @@ jobs:
 
   # Each Mac target gets an Apple silicon runner; Intel stays cross-compiled.
   macos-build:
-    needs: changes
+    needs: [changes, probe]
     if: needs.changes.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
         target: [aarch64-apple-darwin, x86_64-apple-darwin]
-    runs-on: macos-latest
+    runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || needs.changes.outputs.mac != 'true') && 'macos-latest' || fromJSON('["self-hosted","macOS","ARM64","mini256"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -194,11 +310,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      # Share each target's release dependencies with main's nightly, including tag runs.
+      # Saved for release-build.yml's tag builds of this target (see the note at the top).
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: macos-release-${{ matrix.target }}
-      - run: scripts/use-cadmpeg-main.sh "${{ needs.changes.outputs.cadmpeg }}"
+          shared-key: release-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' && needs.probe.outputs.mode == 'pinned' }}
+      - if: needs.probe.outputs.mode == 'main'
+        run: scripts/use-cadmpeg-main.sh "${{ needs.changes.outputs.cadmpeg }}"
       - name: Build archive programs
         run: |
           export DUTCHMAN_NIGHTLY_VERSION=$(scripts/nightly-version.sh "${{ needs.changes.outputs.dutchman }}")
@@ -257,7 +375,7 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: [changes, test, roundtrip, build, macos]
+    needs: [changes, probe, test, roundtrip, plugin-size, build, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -265,6 +383,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       DUTCHMAN_SHA: ${{ needs.changes.outputs.dutchman }}
       CADMPEG_SHA: ${{ needs.changes.outputs.cadmpeg }}
+      CADMPEG_MODE: ${{ needs.probe.outputs.mode }}
+      CADMPEG_ERROR: ${{ needs.probe.outputs.error }}
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -278,18 +398,9 @@ jobs:
       - name: Replace the nightly pre-release
         run: |
           date=$(date -u +%Y-%m-%d)
-          cat > notes.md <<EOF
-          Nightly, not a stable release.
-
-          - Dutchman main @ ${DUTCHMAN_SHA}
-          - cadmpeg main @ ${CADMPEG_SHA}
-          - Built ${date}
-
-          Dutchman's main built against cadmpeg's main, with every test and the SolidCraft round
-          trip passing. Use it when an issue says a fix is merged but not yet released; otherwise
-          use the latest stable release.
-
-          EOF
+          pinned=$(python3 -I source/scripts/nightly-cadmpeg.py pinned-rev source/Cargo.toml)
+          python3 -I source/scripts/nightly-cadmpeg.py notes "$CADMPEG_MODE" "$DUTCHMAN_SHA" "$CADMPEG_SHA" "$pinned" "$date" "$CADMPEG_ERROR" > notes.md
+          echo >> notes.md
           python3 -I source/scripts/downloads.py nightly >> notes.md
           # Move the tag; stable tags are never touched.
           gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/nightly" -f sha="$DUTCHMAN_SHA" -F force=true \
@@ -360,3 +471,41 @@ jobs:
           build-args: |
             VERSION=${{ steps.metadata.outputs.version }}
             LICENSES=${{ steps.metadata.outputs.licenses }}
+
+  # One tracking issue (label `nightly`): opened or updated when the nightly was built on the
+  # pinned cadmpeg or could not be published, closed when a nightly on cadmpeg's main succeeds.
+  report:
+    needs: [changes, probe, publish]
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && needs.changes.result != 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      CADMPEG_ERROR: ${{ needs.probe.outputs.error }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Open, update or close the tracking issue
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          BUILD: ${{ needs.changes.outputs.build }}
+          MODE: ${{ needs.probe.outputs.mode }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
+        run: |
+          action=$(python3 -I scripts/nightly-cadmpeg.py issue "$CHANGES_RESULT" "$BUILD" "$MODE" "$PUBLISH_RESULT" | cut -d= -f2)
+          echo "Issue action: $action"
+          [ "$action" != none ] || exit 0
+          number=$(gh issue list --label nightly --state open --json number -q '.[0].number')
+          python3 -I scripts/nightly-cadmpeg.py issue-body "$action" "$MODE" "$RUN_URL" "$CADMPEG_ERROR" "$PUBLISH_RESULT" > body.md
+          if [ "$action" = close ]; then
+            if [ -n "$number" ]; then
+              gh issue close "$number" --comment "$(cat body.md)"
+            fi
+          elif [ -n "$number" ]; then
+            gh issue comment "$number" --body-file body.md
+          else
+            gh label create nightly --description "The nightly build" --color FBCA04 2>/dev/null || true
+            gh issue create --title "Nightly build problem" --label nightly --body-file body.md
+          fi

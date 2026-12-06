@@ -85,8 +85,9 @@ def prepare(args):
     write_json(manifest, dict(files=safe_rows(rows)))
     snapshot_sha256 = hashlib.sha256(manifest.read_bytes()).hexdigest()
     lock = tomllib.loads((args.source / 'Cargo.lock').read_text())
+    # The pin may name cadmpeg's own repository or a fork of it.
     revisions = {p['source'].rsplit('#', 1)[1] for p in lock['package']
-                 if p.get('source', '').startswith('git+https://github.com/cadmpeg/cadmpeg')}
+                 if re.match(r'git\+https://github\.com/[^/]+/cadmpeg[?#]', p.get('source', ''))}
     if len(revisions) != 1:
         raise ValueError('Cargo.lock must contain one cadmpeg revision')
     commit = subprocess.check_output(['git', '-C', str(args.source), 'rev-parse', 'HEAD'], text=True).strip()
@@ -216,8 +217,8 @@ def collect(args):
            or s.get('files') != len(rows[i::build['shards']]) for i, s in enumerate(shards)):
         raise ValueError('Shard evidence is missing or uses a different manifest')
     versions = {s.get('solidcraft') for s in shards}
-    if len(versions) != 1 or not next(iter(versions), '').startswith('0.46.'):
-        raise ValueError('Shards must use the same SolidCraft 0.46 version')
+    if len(versions) != 1 or not next(iter(versions), '').startswith('0.50.'):
+        raise ValueError('Shards must use the same SolidCraft 0.50 version')
     for row in rows:
         value = read_json(args.out / (row['file'] + '.result.json'), {})
         if not {'exit', 'reopen_exit', 'report', 'evaluation', 'seconds'} <= value.keys():
@@ -240,7 +241,7 @@ def main():
     part.add_argument('--shards', type=int, required=True)
     part.add_argument('--binary', type=Path, default=Path('bin/dutchman'))
     part.add_argument('--cli', type=Path, default=Path('solidcraft-cli'))
-    part.add_argument('--solidcraft', default='0.46.2')
+    part.add_argument('--solidcraft', default='0.50.0')
     part.add_argument('--out', type=Path, required=True)
     part.add_argument('--dry-run', action='store_true')
     part.add_argument('--local-root', type=Path)

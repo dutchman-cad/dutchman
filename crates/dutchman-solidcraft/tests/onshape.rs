@@ -1,4 +1,6 @@
 //! Onshape uses the same history writer and source-geometry verifier as native files.
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::io::{Cursor, Read, Write};
@@ -7,10 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dutchman_core::{Check, FeatureStatus, Format, Model, Report, Writer};
-use dutchman_solidcraft::{
-    solidcraft_version, SolidCraftEvaluator, SolidCraftVersion, SolidCraftWriter, Verification,
-    VersionGate,
-};
+#[cfg(feature = "onshape")]
+use dutchman_solidcraft::{solidcraft_version, VersionGate};
+use dutchman_solidcraft::{SolidCraftEvaluator, SolidCraftVersion, SolidCraftWriter, Verification};
 use serde_json::{json, Value};
 
 fn model(name: &str) -> (Model, Report) {
@@ -832,7 +833,7 @@ fn new_synthetic_sketches_and_inch_parameters_replay_against_the_source() {
 // Independently authored neutral thin construction for existing writer checks.
 // The Onshape reader refuses these records until source scope and sides resolve.
 fn neutral_thin(mut model: Model, midplane: bool, flip: bool, second: f64) -> Model {
-    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let sketch = wire["model"]["sketches"][0]["id"].clone();
     let entities: Vec<Value> = wire["model"]["sketch_entities"]
         .as_array()
@@ -869,7 +870,7 @@ fn neutral_thin(mut model: Model, midplane: bool, flip: bool, second: f64) -> Mo
         "direction":{"kind":"profile_normal","reversed":{"kind":"literal","value":extrude["direction"]["kind"]=="reversed_profile_normal"}},
         "origin":{"kind":"profile_plane"},"span":{"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":literal(extrude["extent"]["side"]["termination"]["length"].as_f64().unwrap())}},
         "output":{"body":{"kind":"thin","thickness":thickness},"boolean":{"kind":"new_body"}},"native_options":{},"source_settings":{}}}}}]);
-    model.ir = serde_json::from_value(wire).unwrap();
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model
 }
 fn thin_bundle(midplane: bool, flip: bool, second: f64) -> (Model, Report) {
@@ -918,11 +919,11 @@ fn thin_outputs_refuse_conflicting_projections_and_preserve_older_targets() {
     // A mismatched profile in an otherwise well-formed typed record is not
     // allowed to supply output semantics to a different model projection.
     let (model, _) = thin_bundle(false, false, 0.0);
-    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["design"]["features"][0]["definition"]["operation"]["value"]["profile"]["picks"] =
         json!({"kind":"named","value":[]});
     let model = Model {
-        ir: serde_json::from_value(wire).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
         ..model
     };
     let doc = write_synthetic_latest(&model, &mut report);
@@ -1151,6 +1152,8 @@ fn part_studio_variables_drive_the_sketch_dimension_and_extrude_depth() {
     assert_eq!(driven, ["span"]);
 }
 
+// The reference reader is behind the crate's `onshape` feature.
+#[cfg(feature = "onshape")]
 #[test]
 fn derived_design_writes_insert_design_links_and_keeps_boolean_editable() {
     for (target, linked) in [
@@ -1200,6 +1203,8 @@ fn derived_design_writes_insert_design_links_and_keeps_boolean_editable() {
     }
 }
 
+// The reference reader is behind the crate's `onshape` feature.
+#[cfg(feature = "onshape")]
 #[test]
 fn derived_boolean_requires_captured_results() {
     let (mut source, mut report) = model("derived");
@@ -1224,10 +1229,12 @@ fn derived_boolean_requires_captured_results() {
     );
 }
 
+// The reference reader is behind the crate's `onshape` feature.
+#[cfg(feature = "onshape")]
 #[test]
 fn derived_companion_conversion_losses_are_reported_under_the_insert() {
     let (mut source, mut report) = model("derived");
-    let mut wire = serde_json::to_value(&source.ir).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
     let mut reference: Value = serde_json::from_str(
         wire["model"]["features"][2]["source_properties"]["design_reference"]
             .as_str()
@@ -1241,7 +1248,7 @@ fn derived_companion_conversion_losses_are_reported_under_the_insert() {
     });
     wire["model"]["features"][2]["source_properties"]["design_reference"] =
         json!(serde_json::to_string(&reference).unwrap());
-    source.ir = serde_json::from_value(wire).unwrap();
+    source.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let mut bytes = Vec::new();
     SolidCraftWriter::new()
         .target_version(Some(SolidCraftVersion::V0_44_0))
@@ -1259,6 +1266,8 @@ fn derived_companion_conversion_losses_are_reported_under_the_insert() {
     );
 }
 
+// The reference reader is behind the crate's `onshape` feature.
+#[cfg(feature = "onshape")]
 #[test]
 fn derived_file_conversion_publishes_companion_and_cli_replays_the_cut() {
     let dir = tempfile::tempdir().unwrap();
@@ -1486,11 +1495,11 @@ fn stored_thin_controls_replay_the_directed_source_circle() {
                     json!({"parameterId":"thickness2","expression":"0 mm"}),
                 ]);
             });
-            // The design scope retains the sketch's native timeline row beside the
-            // typed thin extrusion; the model history supplies its decoded sketch.
+            // The design scope mirrors the model history: the sketch row is the typed
+            // sketch operation the reader writes, beside the typed thin extrusion.
             assert_eq!(model.ir.design.features.len(), 2, "{:?}", report.losses());
             let design = serde_json::to_value(&model.ir.design.features).unwrap();
-            assert_eq!(design[0]["definition"]["operation"]["kind"], "native");
+            assert_eq!(design[0]["definition"]["operation"]["kind"], "sketch");
             assert_eq!(design[1]["definition"]["operation"]["kind"], "extrude");
             assert_eq!(
                 model

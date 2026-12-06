@@ -1,4 +1,6 @@
 //! Opt-in corpus measurement; paths are provided by the local runner, never inferred.
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::io::{Cursor, Read};

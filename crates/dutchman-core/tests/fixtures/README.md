@@ -12,12 +12,13 @@ None is a real design.
 | `design_copy_paste.f3d` | A Fusion design placing one component twice (a copy and paste), whose component does not list its bodies. | Copied unchanged from cadmpeg `main` at `5d345a29ccd6`, same folder as the other Fusion files. |
 | `synthetic_cube.ipt` | An Inventor part envelope holding one solid 10 mm cube (one body, six faces) as its ASM kernel stream. | Generated (see below). |
 | `solidworks_cube.sldprt` | A SolidWorks part holding one solid 10 mm cube (one body, six faces) as a Parasolid partition in an authored native envelope, with no feature history. | Generated at cadmpeg `f4f0e51c299a556c3359be91e9e325100c25b0eb` (see below). |
-| `body_history.sldprt` | A SolidWorks part with a one-triangle body and a Keywords history: a 12.5 mm `Boss` extrusion and its `EquationDrivenCurve` profile. | Copied unchanged from cadmpeg `892efade6b496a0af7ac409568d4b165644b88d4`, `crates/cadmpeg-codec-sldprt/tests/golden/fixtures/authored_complete_history.sldprt` (introduced in PR #286, commit `3134762abc`). |
+| `body_history.sldprt` | A SolidWorks part with a one-triangle body and an encoder-generated Keywords history summary, deliberately ignored by cadmpeg#2608 because SolidWorks does not store native history there. | Copied unchanged from cadmpeg `892efade6b496a0af7ac409568d4b165644b88d4`, `crates/cadmpeg-codec-sldprt/tests/golden/fixtures/authored_complete_history.sldprt` (introduced in PR #286, commit `3134762abc`). |
 | `container_metadata.sldprt` | An authored SolidWorks native envelope with a synthetic metadata token and no geometry. | Generated with cadmpeg's test helpers at the same commit (see below). |
 | `core_design_product.FCStd` | A FreeCAD document: exact geometry (five bodies, 22 faces), persistent names, sketch constraints, design properties, a product link and a spreadsheet. | Copied unchanged from cadmpeg's corpus, `corpus/freecad_fcstd/fixtures/` at `main` `377eb82352dd`: authored in FreeCAD 1.1.1 by the cadmpeg project and dedicated CC0-1.0 (`corpus/manifest.toml`, SHA-256 `69c6aa00…989ba`). |
 | `design_history.FCStd` | A FreeCAD PartDesign Body with constrained sketches, an additive Pad, a subtractive Pocket and an edge Fillet. | As above (SHA-256 `c71da85e…ea0d7`). |
 | `product_assembly.FCStd` | A FreeCAD Assembly with groups, nested, array and external occurrences, grounding, and a limited revolute joint. | As above (SHA-256 `b8e0e92c…d8340`). |
 | `freecad_preexisting_error.FCStd` | A FreeCAD 1.1.4 PartDesign Body with a sketch, a Pad and a Fillet whose 500 mm radius fails to recompute: FreeCAD saved that Fillet (labelled "Edge rounding") as `Invalid="1"` with an `Error` message. | Authored for this project in FreeCAD 1.1.4 with a short script (a rectangle sketch, a 5 mm Pad, a 500 mm Fillet on two edges) and dedicated CC0-1.0 (SHA-256 `639895849738afbaf930972323b3c73151b6a9f265c1ecb4e29f9616d134a1b4`). |
+| `inventor_parameter_expressions.ipt` | An Inventor 2016 part: a 40 x 25 x 30 mm block with two through holes (6 and 12 mm; 25758.85 mm³, one body, eight faces), whose user parameters (`Width` = 40 mm, `Height` = Width / 2, `Hole` = 6 mm) and model parameters `d0` to `d6` carry expressions that read each other. | Purpose-made in Inventor Professional 2016 for CC0 CAD fixtures, with the author fields neutral and the file cleaned of builder names, and dedicated CC0-1.0 (SHA-256 `15c8e413…c53fe`). |
 
 `freecad-1.1.4-A01/` contains unchanged CC0-1.0 CAD Fixture Recipes booklet 1.30 files,
 authored in FreeCAD 1.1.4 (`generated/freecad-1.1.4/manifest.json`):
@@ -93,6 +94,11 @@ pinned cadmpeg encoders from `cadmpeg_ir::examples::unit_cube()`. Face names are
 as in cadmpeg's Rhino measured-geometry tests, because that writer does not carry face
 names. No generated interchange files are stored here.
 
+The circular extrude-extent tests in `dutchman-solidcraft/tests/history.rs` build
+CADIR in Rust on cadmpeg's example cube, adding generic circle/arc/line trims and
+rigid placements. Their engine replay cases construct disc and half-disc sketches.
+Dimensions and placements are synthetic and chosen in the test helpers.
+
 ### FreeCAD TechDraw pages
 
 `techdraw.FCStd` (4.9 KB) and `techdraw-pages.FCStd` (2.8 KB) were made by running FreeCAD
@@ -134,6 +140,22 @@ case groups several cube regions into one body. These models use cadmpeg's publi
 types and the existing synthetic cube only; no additional native design file is stored.
 The member-session check wraps two unchanged copies of that cube in a temporary F3Z using
 cadmpeg's public synthetic manifest recipe.
+
+The parallel archive reading tests in `crates/dutchman-core/src/decode.rs` build `.f3z`
+archives in memory with the same recipe: three unchanged copies of `generated_unit_cube.f3d`,
+one member holding a short line of plain text in place of a design, a synthetic
+`Manifest.json` naming the root and an empty `DesignDescription.json`, stored and deflated.
+For archives whose root places other designs, a copy of the cube gains a synthetic
+`RedirectionsStream.dat` with authored `XREF` rows to two unchanged leaf cubes, following
+cadmpeg `8460f16`'s public `test_support/assembly_fixture.rs` recipe; the names, identifiers
+and lineage strings are placeholders. No archive is written to disk or added to the
+repository.
+
+The on-demand measurement in `crates/dutchman-core/tests/archive_parallel.rs` builds larger
+archives the same way: a root copy of `generated_unit_cube.f3d` whose synthetic
+`RedirectionsStream.dat` places 16 to 255 unchanged leaf copies of the cube, with a
+synthetic `Manifest.json` and an empty `DesignDescription.json`, deflated. It writes them
+to the system temporary folder only while it runs and deletes them afterwards.
 
 `placed_cubes.sldasm` is generated by `create_solidworks_assembly.py`, using cadmpeg
 `6118386f19e0`'s public synthetic block and native envelope helpers
@@ -194,6 +216,9 @@ response to the fillet's new index. These in-memory bundles test the named froze
 refusal and preservation of the final STEP; they add no captured document data.
 `dutchman/tests/onshape.rs` uses a synthetic response client to capture and convert
 a sketch-only Part Studio without any STEP request or network connection.
+The plugin tests in `crates/dutchman-plugin/src/tests.rs` open
+`onshape-plate-fillet.onshape-bundle` and `onshape-unsupported.onshape-bundle`
+unchanged through File > Open; they add no new fixture.
 
 ### Onshape Derived two-studio bundle
 
@@ -293,3 +318,162 @@ findings are constructed in code; no archive from a user is used. The
 `unproven_positions_account_for_bodies_without_occurrences` unit test adds one
 synthetic body and an uninstantiated definition to the authored Inventor cube.
 These tests add no fixture files.
+
+## Fusion tool library
+
+| File | What it is | Where it came from |
+|---|---|---|
+| `fusion_tool_library_cc0.json`, `fusion_tool_library_cc0.tools` | One Fusion tool library of 11 tools (mills, drill, tap, thread mill, and four turning tools, millimetres and inches), as a `.json` export and as a `.tools` archive. | Made from scratch in Autodesk Fusion for Dutchman's tests, 2026-11-22; no tool copied from Autodesk's sample libraries; CC0 1.0. |
+
+`electronics-smoke.kicad_pcb` is a synthetic rectangular board written for the release packaging smoke check, with generic dimensions and no third-party design data. It declares the KiCad 9 format version supported by the bundled electronics module.
+
+Send to App tests (`crates/dutchman/tests/from_solidcraft.rs` and
+`crates/dutchman-gui/tests/send_to_app.rs`) build their own generic source bytes,
+minimal design ZIP, provenance mark and link records in temporary folders. Window
+screenshots use synthetic English and German bracket names. No external CAD files
+or private design dimensions are used.
+
+Progress hierarchy tests compose copies of `synthetic_cube.ipt` in memory into a
+nested assembly. The desktop progress screenshot test similarly composes the
+existing `design_history.FCStd` model and captures an actual mapping event; no
+additional native fixture is stored. English and German names are synthetic.
+
+The board model-source report fixture at `crates/dutchman-gui/tests/fixtures/board-models.json`
+is synthetic metadata written for presentation tests, with invented counts and generic labels.
+It contains no native CAD bytes or third-party geometry.
+
+`electronics-0.1.4.json` is the trimmed package manifest supplied by the owner from electronics PR #200 for `user-like.kicad_pcb`, a synthetic KiCad 10 board with stock footprints. Only model entries, part names/model sources and package model-source metadata are retained; no geometry or native board bytes are copied.
+
+`electronics-0.1.4-missing.json` is the same synthetic sample read by the supplied module in this lane with `--bodies file`, without a KiCad model library installed and without reproducible-run options. It retains only the same metadata fields; it exercises explicit null fallbacks (normalized to absent in reports), three stand-ins and four missing models. No geometry or native board bytes are copied.
+
+The GUI's Onshape STEP-save tests build temporary ZIP bundles in Rust
+(`crates/dutchman-gui/src/onshape.rs` and `src/app.rs`): a synthetic manifest and
+opaque synthetic STEP attachment bytes, with and without the attachment. No CAD
+file from another source is used or stored for these tests.
+
+The through-next extrusion regressions in `dutchman-solidcraft/tests/history.rs`
+use generic box input faces built in code. A refusal regression uses
+`generated_unit_cube.f3d` as its stored final geometry; its generation is recorded
+above. No member geometry or member file bytes are used.
+
+The Fusion mesh placement writer cases in `dutchman-solidcraft/tests/assembly.rs`
+build synthetic CADIR triangles in code alongside the existing synthetic Inventor
+cube. Their generic translations and rotations model the decoded document-coordinate
+contract; they contain no native Fusion file or third-party geometry. Native Fusion
+Move/Align decoding is not exercised by these cases.
+
+`fusion_tool_mapping_contract.json` was hand-authored for issue #960 using generic
+flat end mills and a radius mill; it contains no copied library or design data.
+The paired metric/inch tools express identical dimensions and feeds. Their holders
+explicitly use millimeters. The unsupported tool and populated ramp/coolant fields
+exercise named conversion losses. This is a regression contract, not schema evidence.
+
+`openscad/` holds OpenSCAD scripts written for these tests, each dedicated to the public
+domain (CC0-1.0) in its first line. None uses a library or another file; their expected volumes
+are worked out by hand in `crates/dutchman-solidcraft/tests/openscad.rs`.
+
+| File | What it is |
+|---|---|
+| `cube_with_hole.scad` | A 20 x 30 x 10 block with a round hole (radius 4) cut through it by a `difference`; four top-level variables. |
+| `parameterized_cylinder.scad` | A cylinder whose radius and length are variables. |
+| `extruded_polygon.scad` | A concave L-shaped `polygon` run through `linear_extrude`, its height a variable. |
+| `polygon_with_hole.scad` | A square `polygon` with a square hole, given by two `paths`, run through `linear_extrude`. |
+| `revolved_square.scad` | A `square` moved off the axis and run through `rotate_extrude`: a ring. |
+| `circular_pattern.scad` | A disc with six holes cut by a `for` loop that rotates by 60 degrees. |
+| `transform_stack.scad` | A cube turned 45 degrees about Z and a cube turned 90 degrees about Y, each under a `translate`. |
+| `hull_of_parts.scad` | A `hull` of a cube and a sphere: a construct the reader does not evaluate. |
+| `intersection_of_cube_and_sphere.scad` | A cube cut down by a sphere with `intersection`. |
+| `nested_difference.scad` | A `difference` whose tool is itself a `difference`. |
+| `linear_pattern.scad` | Four cubes made by a `for` loop that translates by 8 mm. |
+| `cones.scad` | Two cones, one pointed at the top and one at the base. |
+
+`fusion_tool_mapping_contract.json` was hand-authored for issue #960 using generic
+flat end mills and a radius mill; it contains no copied library or design data.
+The paired metric/inch tools express identical dimensions and feeds. Their holders
+explicitly use millimeters. The unsupported tool and populated ramp/coolant fields
+exercise named conversion losses. This is a regression contract, not schema evidence.
+
+`openscad/` holds OpenSCAD scripts written for these tests, each dedicated to the public
+domain (CC0-1.0) in its first line. None uses a library or another file; their expected volumes
+are worked out by hand in `crates/dutchman-solidcraft/tests/openscad.rs`.
+
+| File | What it is |
+|---|---|
+| `cube_with_hole.scad` | A 20 x 30 x 10 block with a round hole (radius 4) cut through it by a `difference`; four top-level variables. |
+| `parameterized_cylinder.scad` | A cylinder whose radius and length are variables. |
+| `extruded_polygon.scad` | A concave L-shaped `polygon` run through `linear_extrude`, its height a variable. |
+| `polygon_with_hole.scad` | A square `polygon` with a square hole, given by two `paths`, run through `linear_extrude`. |
+| `revolved_square.scad` | A `square` moved off the axis and run through `rotate_extrude`: a ring. |
+| `circular_pattern.scad` | A disc with six holes cut by a `for` loop that rotates by 60 degrees. |
+| `transform_stack.scad` | A cube turned 45 degrees about Z and a cube turned 90 degrees about Y, each under a `translate`. |
+| `hull_of_parts.scad` | A `hull` of a cube and a sphere: a construct the reader does not evaluate. |
+| `intersection_of_cube_and_sphere.scad` | A cube cut down by a sphere with `intersection`. |
+| `nested_difference.scad` | A `difference` whose tool is itself a `difference`. |
+| `linear_pattern.scad` | Four cubes made by a `for` loop that translates by 8 mm. |
+| `cones.scad` | Two cones, one pointed at the top and one at the base. |
+
+`fusion_tool_mapping_contract.json` was hand-authored for issue #960 using generic
+flat end mills and a radius mill; it contains no copied library or design data.
+The paired metric/inch tools express identical dimensions and feeds. Their holders
+explicitly use millimeters. The unsupported tool and populated ramp/coolant fields
+exercise named conversion losses. This is a regression contract, not schema evidence.
+
+`openscad/` holds OpenSCAD scripts written for these tests, each dedicated to the public
+domain (CC0-1.0) in its first line. None uses a library or another file; their expected volumes
+are worked out by hand in `crates/dutchman-solidcraft/tests/openscad.rs`.
+
+| File | What it is |
+|---|---|
+| `cube_with_hole.scad` | A 20 x 30 x 10 block with a round hole (radius 4) cut through it by a `difference`; four top-level variables. |
+| `parameterized_cylinder.scad` | A cylinder whose radius and length are variables. |
+| `extruded_polygon.scad` | A concave L-shaped `polygon` run through `linear_extrude`, its height a variable. |
+| `polygon_with_hole.scad` | A square `polygon` with a square hole, given by two `paths`, run through `linear_extrude`. |
+| `revolved_square.scad` | A `square` moved off the axis and run through `rotate_extrude`: a ring. |
+| `circular_pattern.scad` | A disc with six holes cut by a `for` loop that rotates by 60 degrees. |
+| `transform_stack.scad` | A cube turned 45 degrees about Z and a cube turned 90 degrees about Y, each under a `translate`. |
+| `hull_of_parts.scad` | A `hull` of a cube and a sphere: a construct the reader does not evaluate. |
+| `intersection_of_cube_and_sphere.scad` | A cube cut down by a sphere with `intersection`. |
+| `nested_difference.scad` | A `difference` whose tool is itself a `difference`. |
+| `linear_pattern.scad` | Four cubes made by a `for` loop that translates by 8 mm. |
+| `cones.scad` | Two cones, one pointed at the top and one at the base. |
+
+`tests/alibre.rs` authors a synthetic CFB envelope with only an unrelated `STEP`
+stream, without the required `SAB_DATA` ACIS body and `STEP_DATA` feature model.
+It checks refusal guidance, not geometry decoding. The decode unit tests check
+Dutchman's history-loss note directly. No Alibre design or private geometry is copied.
+
+The issue #858 regression in `src/assembly.rs` builds a neutral Fusion occurrence graph
+in code around the existing synthetic cube (`nested` helper). Its holder and two repeated
+children have generic translations and right-angle rotations; expected world transforms
+are calculated independently. No geometry, names or dimensions from the issue attachment
+are included. This tests assembly projection, not native Fusion decoding or STEP agreement.
+
+The checkpoint batching regression in `dutchman-solidcraft/src/checkpoint_tests.rs` reads
+`generated_unit_cube.f3d` above and overlays generic synthetic feature IDs and checkpoint
+measurements. It compares batched rollback answers with isolated prefix answers, including
+missing measurements and evaluator failures. No member-file geometry or names are used.
+
+`fusion_tool_mapping_contract.json` was hand-authored for issue #960 using generic
+flat end mills and a radius mill; it contains no copied library or design data.
+The paired metric/inch tools express identical dimensions and feeds. Their holders
+explicitly use millimeters. The unsupported tool and populated ramp/coolant fields
+exercise named conversion losses. This is a regression contract, not schema evidence.
+
+`openscad/` holds OpenSCAD scripts written for these tests, each dedicated to the public
+domain (CC0-1.0) in its first line. None uses a library or another file; their expected volumes
+are worked out by hand in `crates/dutchman-solidcraft/tests/openscad.rs`.
+
+| File | What it is |
+|---|---|
+| `cube_with_hole.scad` | A 20 x 30 x 10 block with a round hole (radius 4) cut through it by a `difference`; four top-level variables. |
+| `parameterized_cylinder.scad` | A cylinder whose radius and length are variables. |
+| `extruded_polygon.scad` | A concave L-shaped `polygon` run through `linear_extrude`, its height a variable. |
+| `polygon_with_hole.scad` | A square `polygon` with a square hole, given by two `paths`, run through `linear_extrude`. |
+| `revolved_square.scad` | A `square` moved off the axis and run through `rotate_extrude`: a ring. |
+| `circular_pattern.scad` | A disc with six holes cut by a `for` loop that rotates by 60 degrees. |
+| `transform_stack.scad` | A cube turned 45 degrees about Z and a cube turned 90 degrees about Y, each under a `translate`. |
+| `hull_of_parts.scad` | A `hull` of a cube and a sphere: a construct the reader does not evaluate. |
+| `intersection_of_cube_and_sphere.scad` | A cube cut down by a sphere with `intersection`. |
+| `nested_difference.scad` | A `difference` whose tool is itself a `difference`. |
+| `linear_pattern.scad` | Four cubes made by a `for` loop that translates by 8 mm. |
+| `cones.scad` | Two cones, one pointed at the top and one at the base. |

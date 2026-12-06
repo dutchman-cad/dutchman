@@ -96,10 +96,16 @@ pub(super) struct Demoted {
 /// Which of the sketch's solid curves are written as construction. A trimmed region is
 /// bounded by pieces of its curves: SolidCraft finds it only when they stay solid and split
 /// the sketch there, so those never are.
-pub(super) fn demoted(sketch: &Value, entities: &[&Value], features: &[Value]) -> Demoted {
+/// `pinch`: whether a trimmed region's outer boundary may be pinched (see [`ring_under_at`]).
+pub(super) fn demoted(
+    sketch: &Value,
+    entities: &[&Value],
+    features: &[Value],
+    pinch: bool,
+) -> Demoted {
     let mut crossing = crossing(sketch, entities);
-    crossing.extend(region_lines(sketch, entities, features));
-    let mut stray = stray_curves(sketch, entities, features);
+    crossing.extend(region_lines(sketch, entities, features, pinch));
+    let mut stray = stray_curves(sketch, entities, features, pinch);
     let trimmed = trimmed_region_curves(sketch, features);
     crossing.retain(|id| !trimmed.contains(id));
     stray.retain(|id| !trimmed.contains(id));
@@ -230,6 +236,7 @@ fn whole_loop_uses(
     sketch: &Value,
     entities: &[&Value],
     features: &[Value],
+    pinch: bool,
 ) -> Option<BTreeSet<String>> {
     let id = sketch.get("id").and_then(Value::as_str)?;
     let mut identities = vec![id];
@@ -252,7 +259,16 @@ fn whole_loop_uses(
         if super::operation_kind(feature) == Some("sketch") {
             continue;
         }
-        let found = region_uses(definition, id, &identities, sketch, entities, &mut used, 0)?;
+        let found = region_uses(
+            definition,
+            id,
+            &identities,
+            sketch,
+            entities,
+            &mut used,
+            0,
+            pinch,
+        )?;
         if !found
             && feature
                 .get("dependencies")
@@ -280,8 +296,10 @@ pub(super) fn stray_curves(
     sketch: &Value,
     entities: &[&Value],
     features: &[Value],
+    pinch: bool,
 ) -> BTreeSet<String> {
-    let Some(used) = whole_loop_uses(sketch, entities, features).filter(|used| !used.is_empty())
+    let Some(used) =
+        whole_loop_uses(sketch, entities, features, pinch).filter(|used| !used.is_empty())
     else {
         return BTreeSet::new();
     };
@@ -319,6 +337,7 @@ pub(super) fn dividing(
     entities: &[&Value],
     feature: &Value,
     ids: &BTreeSet<String>,
+    pinch: bool,
 ) -> BTreeSet<String> {
     let Some(id) = sketch.get("id").and_then(Value::as_str) else {
         return ids.clone();
@@ -333,6 +352,7 @@ pub(super) fn dividing(
             entities,
             &mut used,
             0,
+            pinch,
         ) != Some(true)
     {
         return ids.clone();
@@ -402,8 +422,9 @@ pub(super) fn region_lines(
     sketch: &Value,
     entities: &[&Value],
     features: &[Value],
+    pinch: bool,
 ) -> BTreeSet<String> {
-    let Some(used) = whole_loop_uses(sketch, entities, features) else {
+    let Some(used) = whole_loop_uses(sketch, entities, features, pinch) else {
         return BTreeSet::new();
     };
     if entities.len() > MAX_EDGES {
@@ -470,6 +491,7 @@ fn cuts_circle(line: &Value, circle: &Value) -> bool {
 }
 
 /// Any other reference to the sketch prevents changing its profile geometry globally.
+#[allow(clippy::too_many_arguments)]
 fn region_uses(
     value: &Value,
     id: &str,
@@ -478,6 +500,7 @@ fn region_uses(
     entities: &[&Value],
     used: &mut BTreeSet<String>,
     depth: usize,
+    pinch: bool,
 ) -> Option<bool> {
     if depth > MAX_SELECTION_DEPTH {
         return None;
@@ -558,10 +581,14 @@ fn region_uses(
                         None => &[],
                     };
                     let rings = std::iter::once(region.get("outer_boundary")?).chain(holes);
-                    for ring in rings {
+                    for (index, ring) in rings.enumerate() {
                         let ring = ring.as_array()?;
                         // A boundary that doesn't close leaves the curves finishing it unknown.
-                        if ring.is_empty() || trimmed_ring(ring, entities).is_none() {
+                        // Only an outer boundary may be pinched, as in the point pick.
+                        let flags = [pinch && index == 0];
+                        if ring.is_empty()
+                            || sampled_trimmed_rings(&[ring], entities, false, &flags).is_none()
+                        {
                             return None;
                         }
                         members = members.checked_add(ring.len())?;
@@ -609,10 +636,32 @@ fn region_uses(
     match value {
         Value::String(s) if identities.contains(&s.as_str()) => None,
         Value::Array(values) => values.iter().try_fold(false, |found, value| {
-            Some(region_uses(value, id, identities, sketch, entities, used, depth + 1)? || found)
+            Some(
+                region_uses(
+                    value,
+                    id,
+                    identities,
+                    sketch,
+                    entities,
+                    used,
+                    depth + 1,
+                    pinch,
+                )? || found,
+            )
         }),
         Value::Object(fields) => fields.values().try_fold(false, |found, value| {
-            Some(region_uses(value, id, identities, sketch, entities, used, depth + 1)? || found)
+            Some(
+                region_uses(
+                    value,
+                    id,
+                    identities,
+                    sketch,
+                    entities,
+                    used,
+                    depth + 1,
+                    pinch,
+                )? || found,
+            )
         }),
         _ => Some(false),
     }
@@ -827,14 +876,18 @@ fn use_samples_at(
 /// One ring of boundary uses under one reading: each use continues from the end of the last,
 /// and the last meets the first. `None` when they don't: this isn't how the source means them.
 fn ring_under(uses: &[Value], entities: &[&Value], reading: fn(f64) -> f64) -> Option<Vec<P2>> {
-    Some(ring_under_at(uses, entities, reading, false)?.0)
+    Some(ring_under_at(uses, entities, reading, false, false)?.0)
 }
 
+/// With `pinch`, a ring that meets itself only where a hole touches its outer boundary from
+/// inside is kept (see [`single_inner_pinch`] and [`contacts_only_at`]); any other self-contact
+/// is still refused.
 fn ring_under_at(
     uses: &[Value],
     entities: &[&Value],
     reading: fn(f64) -> f64,
     refined: bool,
+    pinch: bool,
 ) -> Option<(Vec<P2>, f64)> {
     if uses.is_empty() || uses.len() > MAX_LINES {
         return None;
@@ -877,7 +930,12 @@ fn ring_under_at(
         }
     });
     out.pop();
-    (out.len() >= 3 && !self_crossing(&out)).then_some((out, sagitta + join + removed))
+    let simple = !self_crossing(&out)
+        || (pinch
+            && single_inner_pinch(&out, RING_CLOSES / 10.0).is_some_and(|at| {
+                contacts_only_at(uses, entities, reading, at, RING_CLOSES / 10.0)
+            }));
+    (out.len() >= 3 && simple).then_some((out, sagitta + join + removed))
 }
 
 fn area_and_centre(ring: &[P2]) -> (f64, P2) {
@@ -894,24 +952,19 @@ fn area_and_centre(ring: &[P2]) -> (f64, P2) {
     ((area / 2.0).abs(), [x / (3.0 * area), y / (3.0 * area)])
 }
 
-/// The ring of a region's directed boundary uses. Prefer their solved sketch chart;
-/// otherwise require every directed reading that closes to describe the same shape.
-pub(super) fn trimmed_ring(uses: &[Value], entities: &[&Value]) -> Option<Vec<P2>> {
-    trimmed_rings(&[uses], entities)?.pop()
-}
-
-/// Resolve legacy angular charts together only for rings sharing a curved carrier.
-/// Directed intervals in the solved sketch chart already distinguish the two half-discs;
-/// unrelated carriers cannot settle a legacy chart whose surviving readings disagree.
-pub(super) fn trimmed_rings(uses: &[&[Value]], entities: &[&Value]) -> Option<Vec<Vec<P2>>> {
-    Some(sampled_trimmed_rings(uses, entities, false)?.0)
-}
-
+/// The rings of regions' directed boundary uses: their solved sketch chart is preferred;
+/// otherwise every directed reading that closes must describe the same shape. Legacy angular
+/// charts resolve together only for rings sharing a curved carrier: directed intervals in the
+/// solved chart already distinguish the two half-discs, and unrelated carriers cannot settle a
+/// legacy chart whose surviving readings disagree.
 /// Refined rings and a bound on their chord and actual endpoint displacement errors.
+/// `pinched` says, ring by ring, which may be pinched where a hole touches the outer boundary
+/// (see [`ring_under_at`]); a ring it leaves out may not.
 pub(super) fn sampled_trimmed_rings(
     uses: &[&[Value]],
     entities: &[&Value],
     refined: bool,
+    pinched: &[bool],
 ) -> Option<(Vec<Vec<P2>>, f64)> {
     if uses.is_empty()
         || uses.len() > MAX_LINES
@@ -954,7 +1007,11 @@ pub(super) fn sampled_trimmed_rings(
             .iter()
             .filter_map(|index| uses.get(*index).copied())
             .collect();
-        let (rings, bound) = rings_under_readings(&boundaries, entities, refined)?;
+        let flags: Vec<bool> = component
+            .iter()
+            .map(|index| pinched.get(*index).copied().unwrap_or(false))
+            .collect();
+        let (rings, bound) = rings_under_readings(&boundaries, entities, refined, &flags)?;
         error = error.max(bound);
         for (index, ring) in component.into_iter().zip(rings) {
             *out.get_mut(index)? = Some(ring);
@@ -967,11 +1024,16 @@ fn rings_under_readings(
     uses: &[&[Value]],
     entities: &[&Value],
     refined: bool,
+    pinched: &[bool],
 ) -> Option<(Vec<Vec<P2>>, f64)> {
     let read = |reading: fn(f64) -> f64| {
         let rings = uses
             .iter()
-            .map(|uses| ring_under_at(uses, entities, reading, refined))
+            .enumerate()
+            .map(|(index, uses)| {
+                let pinch = pinched.get(index).copied().unwrap_or(false);
+                ring_under_at(uses, entities, reading, refined, pinch)
+            })
             .collect::<Option<Vec<_>>>()?;
         let error = rings.iter().map(|(_, error)| *error).fold(0.0, f64::max);
         Some((
@@ -1461,6 +1523,135 @@ pub(super) fn signed_area(lines: impl IntoIterator<Item = (P2, P2)>) -> f64 {
         .map(|(a, b)| determinant(subtract(a, origin), subtract(b, origin)))
         .sum::<f64>()
         / 2.0
+}
+
+/// Whether a ring meets itself only at one vertex where a hole touches its outer boundary from
+/// inside, as a circle tangent to a side of the square it lies in: the ring visits that vertex
+/// twice, every contact between its non-adjacent edges is at that vertex, the two loops either
+/// side of it are each simple, and exactly one of them lies inside the other. Two loops that
+/// touch from outside, a real crossing, or a second contact anywhere else is not a pinch.
+fn single_inner_pinch(ring: &[P2], tolerance: f64) -> Option<P2> {
+    let n = ring.len();
+    let mut pinch = None;
+    for (i, a) in ring.iter().enumerate() {
+        for (j, b) in ring.iter().enumerate().skip(i + 2) {
+            if (i == 0 && j + 1 == n) || super::sketch::distance(*a, *b) > tolerance {
+                continue;
+            }
+            if pinch.is_some() {
+                return None;
+            }
+            pinch = Some((i, j));
+        }
+    }
+    let (i, j) = pinch?;
+    let at = *ring.get(i)?;
+    for (k, (a, b)) in edges(ring).enumerate() {
+        for (l, (c, d)) in edges(ring).enumerate().skip(k + 1) {
+            if l == k + 1 || (k == 0 && l + 1 == n) {
+                continue;
+            }
+            match intersection(a, b, c, d) {
+                Ok(None) => {}
+                Ok(Some((t, _))) if super::sketch::distance(along(a, b, t), at) <= tolerance => {}
+                _ => return None,
+            }
+        }
+    }
+    let first = ring.get(i..j)?;
+    let second: Vec<P2> = ring
+        .get(j..)?
+        .iter()
+        .chain(ring.get(..i)?)
+        .copied()
+        .collect();
+    if first.len() < 3 || second.len() < 3 || self_crossing(first) || self_crossing(&second) {
+        return None;
+    }
+    // Each loop must have a vertex clear of the pinch to test, or the test proves nothing.
+    let within = |inner: &[P2], outer: &[P2]| {
+        let mut tested = inner
+            .iter()
+            .filter(|p| super::sketch::distance(**p, at) > tolerance)
+            .peekable();
+        tested.peek().is_some()
+            && tested.all(|p| inside(*p, outer) && !on_boundary(*p, outer, tolerance))
+    };
+    (within(first, &second) != within(&second, first)).then_some(at)
+}
+
+/// Whether the curves of a ring's boundary uses meet each other, on their exact geometry, only
+/// where consecutive uses join and at the pinch `at`. The sampled ring can't show a second
+/// tangency that falls between its samples; this can. Each use is the part of its curve its
+/// parameter range covers under `reading`; a use that is no line, arc or circle refuses.
+fn contacts_only_at(
+    uses: &[Value],
+    entities: &[&Value],
+    reading: fn(f64) -> f64,
+    at: P2,
+    tolerance: f64,
+) -> bool {
+    let Some(pieces) = uses
+        .iter()
+        .map(|use_| use_piece(use_, entities, reading))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    let n = pieces.len();
+    for (k, a) in pieces.iter().enumerate() {
+        for (l, b) in pieces.iter().enumerate().skip(k + 1) {
+            let adjacent = l == k + 1 || (k == 0 && l + 1 == n);
+            // Consecutive uses may meet only where they join: an end of one that the other
+            // also ends at, within the ring's closing tolerance. Not at either far end.
+            let joins: Vec<P2> = if adjacent {
+                a.ends()
+                    .into_iter()
+                    .filter(|end| {
+                        b.ends()
+                            .iter()
+                            .any(|other| super::sketch::distance(*end, *other) <= RING_CLOSES)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let allowed = |p: &P2| {
+                super::sketch::distance(*p, at) <= tolerance
+                    || joins
+                        .iter()
+                        .any(|join| super::sketch::distance(*p, *join) <= RING_CLOSES)
+            };
+            if !meetings(*a, *b, tolerance).iter().all(allowed) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// The exact part of its curve one boundary use covers, as [`use_samples_at`] reads it.
+fn use_piece(use_: &Value, entities: &[&Value], reading: fn(f64) -> f64) -> Option<Piece> {
+    let geometry = entity_named(entities, use_.get("entity")?.as_str()?)?.get("geometry")?;
+    let (from, to) = range(use_)?;
+    match geometry.get("kind")?.as_str()? {
+        "line" => {
+            let start = super::sketch::p2(geometry.get("start"))?;
+            let end = super::sketch::p2(geometry.get("end"))?;
+            Some(Piece::Line(along(start, end, from), along(start, end, to)))
+        }
+        "arc" | "circle" => {
+            let (a, b) = (reading(from), reading(to));
+            let sweep = (b - a).abs();
+            (sweep <= std::f64::consts::TAU + EPS).then_some(Piece::Arc(
+                super::sketch::p2(geometry.get("center"))?,
+                number(geometry.get("radius"))?,
+                a.min(b),
+                sweep.min(std::f64::consts::TAU),
+            ))
+        }
+        _ => None,
+    }
 }
 
 fn self_crossing(ring: &[P2]) -> bool {
@@ -2030,6 +2221,40 @@ pub(super) fn loop_regions(sketch: &Value, entities: &[&Value]) -> Option<Vec<Ve
 /// profile table) bound under even-odd nesting: material minus the holes inside it. Arcs and
 /// circles are followed as fine polygons. `None` when a loop cannot be followed, crosses itself,
 /// or touches or crosses another selected loop.
+/// Boundary ray origins for an extent proof, using the existing profile polygon sampler.
+pub(super) fn selected_samples(
+    sketch: &Value,
+    entities: &[&Value],
+    wanted: &[usize],
+) -> Option<Vec<P2>> {
+    let loops = loops(sketch);
+    if wanted.is_empty() || wanted.len() > MAX_LINES || loops.len() > MAX_LINES {
+        return None;
+    }
+    let rings = wanted
+        .iter()
+        .map(|&index| polygon(loops.get(index)?, entities))
+        .collect::<Option<Vec<_>>>()?;
+    let mut points = Vec::new();
+    for ring in rings {
+        for (a, b) in ring
+            .iter()
+            .zip(ring.iter().cycle().skip(1))
+            .take(ring.len())
+        {
+            points.push(*a);
+            points.push([
+                (a.first()? + b.first()?) * 0.5,
+                (a.get(1)? + b.get(1)?) * 0.5,
+            ]);
+            if points.len() > MAX_POINTS {
+                return None;
+            }
+        }
+    }
+    (!points.is_empty()).then_some(points)
+}
+
 pub(super) fn selected_area(sketch: &Value, entities: &[&Value], wanted: &[usize]) -> Option<f64> {
     let loops = loops(sketch);
     if wanted.is_empty() || wanted.len() > MAX_LINES || loops.len() > MAX_LINES {
@@ -2081,6 +2306,76 @@ pub(super) fn ring_area(ring: &[P2]) -> f64 {
     sum.abs() / 2.0
 }
 
+/// Used only for nesting; never supplies sketch geometry or area measurements. The second
+/// value is how far the sampled ring can lie from its exact curves, and the third is whether
+/// the loop has no spline, so that bound is only the chords of its circles and arcs.
+fn nesting_boundary(members: &[Value], entities: &[&Value]) -> Option<(Vec<P2>, f64, bool)> {
+    if !members.iter().any(|m| {
+        m.get("entity")
+            .and_then(Value::as_str)
+            .and_then(|id| entity_named(entities, id))
+            .and_then(|e| e.pointer("/geometry/kind"))
+            .and_then(Value::as_str)
+            == Some("nurbs")
+    }) {
+        let mut chord = 0.0_f64;
+        for member in members {
+            let entity = entity_named(entities, member.get("entity")?.as_str()?)?;
+            let geometry = entity.get("geometry")?;
+            let sweep = match geometry.get("kind")?.as_str()? {
+                "arc" => (number(geometry.get("end_angle"))?
+                    - number(geometry.get("start_angle"))?)
+                .abs(),
+                _ => std::f64::consts::TAU,
+            };
+            let samples = samples_at(entity, false)?.len();
+            chord = chord.max(chord_error(geometry, sweep, samples)?);
+        }
+        return Some((polygon(members, entities)?, chord, true));
+    }
+
+    if members.len() > MAX_LINES {
+        return None;
+    }
+    let mut ring = Vec::new();
+    let mut error = 0.0_f64;
+    for member in members {
+        let entity = entity_named(entities, member.get("entity")?.as_str()?)?;
+        let geometry = entity.get("geometry")?;
+        let (mut points, bound) = if geometry.get("kind")?.as_str()? == "nurbs" {
+            super::sketch::spline_boundary(geometry.get("curve"))?
+        } else {
+            let points = samples_at(entity, true)?;
+            let sweep = if geometry.get("kind")?.as_str()? == "arc" {
+                (number(geometry.get("end_angle"))? - number(geometry.get("start_angle"))?).abs()
+            } else {
+                std::f64::consts::TAU
+            };
+            let bound = chord_error(geometry, sweep, points.len())?;
+            (points, bound)
+        };
+        error = error.max(bound);
+        if member.get("reversed").and_then(Value::as_bool) == Some(true) {
+            points.reverse();
+        }
+        if let (Some(&last), Some(&first)) = (ring.last(), points.first()) {
+            if super::sketch::distance(last, first) > EPS {
+                return None;
+            }
+        }
+        ring.extend(points);
+        if ring.len() > MAX_POINTS {
+            return None;
+        }
+    }
+    if super::sketch::distance(*ring.first()?, *ring.last()?) > EPS {
+        return None;
+    }
+    ring.dedup_by(|a, b| super::sketch::distance(*a, *b) <= EPS);
+    ring.pop();
+    (ring.len() >= 3).then_some((ring, error + 2.0 * EPS, false))
+}
+
 /// The outer loops and holes of the source loops `wanted` (indices into the sketch's profile
 /// table) under even-odd nesting: a selected loop inside an odd number of other selected
 /// loops is a hole of the nearest one around it, one inside an even number is material. `None`
@@ -2095,10 +2390,11 @@ pub(super) fn nesting(
     if wanted.len() < 2 || wanted.len() > MAX_LINES || loops.len() > MAX_LINES {
         return None;
     }
-    let polygons = wanted
+    let boundaries = wanted
         .iter()
-        .map(|&index| polygon(loops.get(index)?, entities))
+        .map(|&index| nesting_boundary(loops.get(index)?, entities))
         .collect::<Option<Vec<_>>>()?;
+    let polygons: Vec<_> = boundaries.iter().map(|(ring, _, _)| ring.clone()).collect();
     if polygons.iter().map(Vec::len).sum::<usize>() > MAX_POINTS
         || polygons.iter().any(|ring| self_crossing(ring))
     {
@@ -2107,8 +2403,16 @@ pub(super) fn nesting(
     // The same conservative clearance as `single_region`: loops that touch, cross or share a
     // boundary supply no unique nesting tree.
     for (i, a) in polygons.iter().enumerate() {
-        for b in polygons.iter().skip(i + 1) {
-            let clearance = tolerance(a).max(tolerance(b)) * 10_000.0;
+        for (j, b) in polygons.iter().enumerate().skip(i + 1) {
+            let (first, second) = (boundaries.get(i)?, boundaries.get(j)?);
+            let wide = tolerance(a).max(tolerance(b)) * 10_000.0;
+            // Loops of lines, circles and arcs touch only within their chord error, so a ring
+            // a few millimeters wide on a big disc is a gap, not a shared boundary.
+            let clearance = if first.2 && second.2 {
+                wide.min(2.0 * (first.1 + second.1) + tolerance(a).max(tolerance(b)) * 100.0)
+            } else {
+                wide + first.1 + second.1
+            };
             if edges(a).any(|(p, q)| {
                 on_boundary(p, b, clearance)
                     || edges(b)
@@ -2156,6 +2460,250 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// The ring of a region's directed boundary uses, as the point pick reads it unpinched.
+    fn trimmed_ring(uses: &[Value], entities: &[&Value]) -> Option<Vec<P2>> {
+        sampled_trimmed_rings(&[uses], entities, false, &[])?
+            .0
+            .pop()
+    }
+
+    #[test]
+    fn only_a_hole_touching_its_outer_boundary_from_inside_is_a_pinch() {
+        // A 20 mm square with a diamond hole that touches its right side at (40, 10).
+        let touching = [
+            [20.0, 0.0],
+            [40.0, 0.0],
+            [40.0, 10.0],
+            [35.0, 7.0],
+            [30.0, 10.0],
+            [35.0, 13.0],
+            [40.0, 10.0],
+            [40.0, 20.0],
+            [20.0, 20.0],
+        ];
+        assert!(self_crossing(&touching));
+        assert_eq!(single_inner_pinch(&touching, 1e-4), Some([40.0, 10.0]));
+        // Two triangles meeting at one corner from outside: one point picks one lobe.
+        let lobes = [
+            [0.0, 0.0],
+            [10.0, 10.0],
+            [20.0, 0.0],
+            [20.0, 20.0],
+            [10.0, 10.0],
+            [0.0, 20.0],
+        ];
+        assert!(self_crossing(&lobes));
+        assert!(single_inner_pinch(&lobes, 1e-4).is_none());
+        // A real crossing has no repeated vertex.
+        let bowtie = [[0.0, 0.0], [20.0, 20.0], [20.0, 0.0], [0.0, 20.0]];
+        assert!(single_inner_pinch(&bowtie, 1e-4).is_none());
+        // The hole also touches the bottom side at (35, 0): a second contact is not a pinch.
+        let mut twice = touching;
+        twice[3] = [35.0, 0.0];
+        assert!(self_crossing(&twice));
+        assert!(single_inner_pinch(&twice, 1e-4).is_none());
+        // The hole crosses out through the right side next to the touch.
+        let mut crossing = touching;
+        crossing[3] = [42.0, 7.0];
+        assert!(single_inner_pinch(&crossing, 1e-4).is_none());
+    }
+
+    #[test]
+    fn a_second_tangency_between_samples_is_still_a_second_contact() {
+        let line = |id: &str, a: [f64; 2], b: [f64; 2]| {
+            json!({"id": id, "geometry": {"kind": "line",
+                "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}})
+        };
+        let line_use =
+            |id: &str| json!({"entity": id, "parameter_range": [0.0, 1.0], "reversed": false});
+        // A 20 mm square whose right side is split where a 5 mm circle touches it at (20, 10).
+        let circle = json!({"id": "c", "geometry": {"kind": "circle",
+            "center": {"u": 15.0, "v": 10.0}, "radius": 5.0}});
+        let circle_use = json!({"entity": "c", "parameter_range": [0.0, std::f64::consts::TAU], "reversed": true});
+        let (half, cos30) = (0.5_f64, 3.0_f64.sqrt() / 2.0);
+        // The line tangent to the circle at 30 degrees, (15 + 5 cos 30, 10 + 5 sin 30), between
+        // the circle's samples, cuts the top right corner.
+        let tangent = [15.0 + 5.0 * cos30, 10.0 + 5.0 * half];
+        let up = [-half, cos30];
+        let at = |t: f64| [tangent[0] + up[0] * t, tangent[1] + up[1] * t];
+        let on_side = at((20.0 - tangent[0]) / up[0]);
+        let on_top = at((20.0 - tangent[1]) / up[1]);
+        let square = |corner: Vec<Value>| {
+            let mut entities = vec![
+                line("bottom", [0.0, 0.0], [20.0, 0.0]),
+                line("low", [20.0, 0.0], [20.0, 10.0]),
+                circle.clone(),
+                line("left", [0.0, 20.0], [0.0, 0.0]),
+            ];
+            entities.extend(corner);
+            entities
+        };
+        let ring = |entities: &[Value], corner: &[&str]| {
+            let mut uses = vec![line_use("bottom"), line_use("low"), circle_use.clone()];
+            uses.extend(corner.iter().map(|id| line_use(id)));
+            uses.push(line_use("left"));
+            let refs: Vec<&Value> = entities.iter().collect();
+            ring_under_at(&uses, &refs, |t| t, false, true).map(|(ring, _)| ring)
+        };
+        let plain = square(vec![
+            line("high", [20.0, 10.0], [20.0, 20.0]),
+            line("top", [20.0, 20.0], [0.0, 20.0]),
+        ]);
+        assert!(ring(&plain, &["high", "top"]).is_some());
+        let cut = square(vec![
+            line("high", [20.0, 10.0], on_side),
+            line("chamfer", on_side, on_top),
+            line("top", on_top, [0.0, 20.0]),
+        ]);
+        assert!(ring(&cut, &["high", "chamfer", "top"]).is_none());
+        // Its sampled polygon alone shows only the pinch: the exact curves catch the tangency.
+        let refs: Vec<&Value> = cut.iter().collect();
+        let mut sampled: Vec<P2> = Vec::new();
+        let mut uses = vec![line_use("bottom"), line_use("low"), circle_use.clone()];
+        uses.extend(["high", "chamfer", "top", "left"].map(line_use));
+        for use_ in &uses {
+            let mut piece = use_samples(use_, &refs, |t| t).unwrap();
+            if use_["reversed"] == true {
+                piece.reverse();
+            }
+            sampled.extend(piece);
+        }
+        sampled.dedup_by(|a, b| super::super::sketch::distance(*a, *b) <= 1e-9);
+        sampled.pop();
+        assert_eq!(single_inner_pinch(&sampled, 1e-4), Some([20.0, 10.0]));
+    }
+
+    #[test]
+    fn consecutive_uses_may_meet_only_where_they_join() {
+        let line = |id: &str, a: [f64; 2], b: [f64; 2]| {
+            json!({"id": id, "geometry": {"kind": "line",
+                "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}})
+        };
+        let use_ = |id: &str, range: [f64; 2]| json!({"entity": id, "parameter_range": range, "reversed": false});
+        let quarter = std::f64::consts::FRAC_PI_4;
+        // Three uses, so every pair is consecutive. The arc from (10, 0) to (0, 10) about
+        // (5, 5) also passes through (0, 0), the far end of the first line.
+        let entities = [
+            line("a", [0.0, 0.0], [10.0, 0.0]),
+            json!({"id": "b", "geometry": {"kind": "circle",
+                "center": {"u": 5.0, "v": 5.0}, "radius": 50.0_f64.sqrt()}}),
+            line("c", [0.0, 10.0], [0.0, 0.0]),
+            line("straight", [10.0, 0.0], [0.0, 10.0]),
+        ];
+        let refs: Vec<&Value> = entities.iter().collect();
+        let far = [100.0, 100.0];
+        let arc = [
+            use_("a", [0.0, 1.0]),
+            use_("b", [-quarter, -5.0 * quarter]),
+            use_("c", [0.0, 1.0]),
+        ];
+        assert!(!contacts_only_at(&arc, &refs, |t| t, far, 1e-4));
+        let triangle = [
+            use_("a", [0.0, 1.0]),
+            use_("straight", [0.0, 1.0]),
+            use_("c", [0.0, 1.0]),
+        ];
+        assert!(contacts_only_at(&triangle, &refs, |t| t, far, 1e-4));
+    }
+
+    #[test]
+    fn thin_ring_on_a_large_disc_nests_but_touching_circles_do_not() {
+        let circle = |id: &str, r: f64| json!({"id":id,"geometry":{"kind":"circle","center":{"u":0,"v":0},"radius":r}});
+        let run = |outer: f64, inner: f64| {
+            let entities = [circle("a", outer), circle("b", inner)];
+            let profiles = json!({"profiles": [[{"entity": "a"}], [{"entity": "b"}]]});
+            nesting(&profiles, &entities.iter().collect::<Vec<_>>(), &[0, 1])
+        };
+        // A ring 3.175 mm wide on a 315 mm disc, as a washer or a drum rim has.
+        assert_eq!(run(157.675, 154.5), Some(vec![(0, vec![1])]));
+        assert_eq!(run(100.0, 99.0), Some(vec![(0, vec![1])]));
+        // Within the chord error of one another the loops touch: no unique nesting.
+        assert!(run(157.675, 157.675).is_none());
+        assert!(run(157.675, 157.6).is_none());
+    }
+
+    #[test]
+    fn spline_nesting_supports_holes_outer_loops_mixed_edges_and_islands() {
+        let spline = |id: &str, x: f64, scale: f64| {
+            json!({"id":id,"geometry":{"kind":"nurbs","curve":{
+            "degree":2,"periodic":false,"knots":[0,0,0,1,1,2,2,3,3,4,4,4],
+            "poles":{"kind":"non_rational","points": [
+                {"u":x-scale,"v":0.0},{"u":x-scale,"v":scale},{"u":x,"v":scale},
+                {"u":x+scale,"v":scale},{"u":x+scale,"v":0.0},{"u":x+scale,"v":-scale},
+                {"u":x,"v":-scale},{"u":x-scale,"v":-scale},{"u":x-scale,"v":0.0}]}}}})
+        };
+        let circle = |id: &str, r: f64| json!({"id":id,"geometry":{"kind":"circle","center":{"u":0,"v":0},"radius":r}});
+        let run = |entities: Vec<Value>, rings: Vec<Vec<&str>>| {
+            let profiles: Vec<Value> = rings
+                .iter()
+                .map(|r| json!(r.iter().map(|id| json!({"entity":id})).collect::<Vec<_>>()))
+                .collect();
+            let wanted: Vec<_> = (0..profiles.len()).collect();
+            nesting(
+                &json!({"profiles":profiles}),
+                &entities.iter().collect::<Vec<_>>(),
+                &wanted,
+            )
+        };
+        assert_eq!(
+            run(
+                vec![circle("a", 10.0), spline("b", 0.0, 2.0)],
+                vec![vec!["a"], vec!["b"]]
+            ),
+            Some(vec![(0, vec![1])])
+        );
+        assert_eq!(
+            run(
+                vec![
+                    circle("a", 10.0),
+                    spline("b", -4.0, 1.0),
+                    spline("c", 4.0, 1.0)
+                ],
+                vec![vec!["a"], vec!["b"], vec!["c"]]
+            ),
+            Some(vec![(0, vec![1, 2])])
+        );
+        assert_eq!(
+            run(
+                vec![spline("a", 0.0, 10.0), circle("b", 2.0)],
+                vec![vec!["a"], vec!["b"]]
+            ),
+            Some(vec![(0, vec![1])])
+        );
+        assert_eq!(
+            run(
+                vec![circle("a", 20.0), spline("b", 0.0, 10.0), circle("c", 2.0)],
+                vec![vec!["a"], vec!["b"], vec!["c"]]
+            ),
+            Some(vec![(0, vec![1]), (2, vec![])])
+        );
+        assert!(run(
+            vec![circle("a", 10.0), spline("b", 0.0, 9.999999)],
+            vec![vec!["a"], vec!["b"]]
+        )
+        .is_none());
+        let line = |id: &str, a: [f64; 2], b: [f64; 2]| json!({"id":id,"geometry":{"kind":"line","start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}});
+        let rectangle = vec![
+            line("a", [-10., -10.], [10., -10.]),
+            line("b", [10., -10.], [10., 10.]),
+            line("c", [10., 10.], [-10., 10.]),
+            line("d", [-10., 10.], [-10., -10.]),
+            spline("s", 0., 2.),
+        ];
+        assert_eq!(
+            run(rectangle, vec![vec!["a", "b", "c", "d"], vec!["s"]]),
+            Some(vec![(0, vec![1])])
+        );
+        let arc = json!({"id":"s","geometry":{"kind":"nurbs","curve":{"degree":2,"periodic":false,"knots":[0,0,0,1,1,1],"poles":{"kind":"non_rational","points":[{"u":-2,"v":0},{"u":0,"v":4},{"u":2,"v":0}]}}}});
+        assert_eq!(
+            run(
+                vec![circle("a", 10.), arc, line("l", [2., 0.], [-2., 0.])],
+                vec![vec!["a"], vec!["s", "l"]]
+            ),
+            Some(vec![(0, vec![1])])
+        );
+    }
 
     #[test]
     fn sketch_clockwise_arc_sampling_and_intersections_use_the_source_side() {
@@ -2249,8 +2797,14 @@ mod tests {
             "parameter_range": [0.0, 1.0], "reversed": false})
             })
             .collect();
-        let (ring, error) =
-            ring_under_at(&uses, &entities.iter().collect::<Vec<_>>(), |t| t, true).unwrap();
+        let (ring, error) = ring_under_at(
+            &uses,
+            &entities.iter().collect::<Vec<_>>(),
+            |t| t,
+            true,
+            false,
+        )
+        .unwrap();
         assert!(error >= 0.0004);
         assert!(narrow_interior_point(&ring, &[], 0.0).is_some());
         assert!(narrow_interior_point(&ring, &[], error).is_none());
@@ -2272,7 +2826,8 @@ mod tests {
             json!({"entity": "diameter", "reversed": false, "parameter_range": [0.0, 1.0]}),
         ];
         let (rings, error) =
-            sampled_trimmed_rings(&[&uses], &entities.iter().collect::<Vec<_>>(), true).unwrap();
+            sampled_trimmed_rings(&[&uses], &entities.iter().collect::<Vec<_>>(), true, &[])
+                .unwrap();
         assert!(error >= RING_CLOSES);
         assert!(narrow_interior_point(rings.first().unwrap(), &[], error).is_none());
     }
@@ -2521,7 +3076,9 @@ mod tests {
 
     fn strays(sketch: &Value, entities: &[Value], features: &[Value]) -> Vec<String> {
         let refs: Vec<&Value> = entities.iter().collect();
-        stray_curves(sketch, &refs, features).into_iter().collect()
+        stray_curves(sketch, &refs, features, false)
+            .into_iter()
+            .collect()
     }
 
     #[test]

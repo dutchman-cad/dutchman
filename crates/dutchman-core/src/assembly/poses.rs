@@ -795,6 +795,9 @@ mod tests {
             source_file: None,
             assembly: None,
             source_step: None,
+            configuration_geometry: Default::default(),
+            merge_bodies: false,
+            openscad: None,
         }
     }
 
@@ -1099,6 +1102,9 @@ mod tests {
                 source_file: None,
                 assembly: None,
                 source_step: None,
+                configuration_geometry: Default::default(),
+                merge_bodies: false,
+                openscad: None,
             },
             &mut current,
             crate::PartPositions::LastShown,
@@ -1118,6 +1124,9 @@ mod tests {
                 source_file: None,
                 assembly: None,
                 source_step: None,
+                configuration_geometry: Default::default(),
+                merge_bodies: false,
+                openscad: None,
             },
             &mut stored,
             crate::PartPositions::FirstPlaced,

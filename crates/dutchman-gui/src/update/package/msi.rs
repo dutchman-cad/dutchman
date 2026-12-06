@@ -14,7 +14,7 @@ pub(super) fn registered_folder() -> Option<PathBuf> {
     let output = Spec::new("powershell.exe", &[
         "-NoProfile", "-NonInteractive", "-Command",
         r#"[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); (Get-ItemProperty -LiteralPath 'HKCU:\Software\Dutchman CAD\Dutchman Convert' -Name InstallDir -ErrorAction Stop).InstallDir"#,
-    ]).command().output().ok()?;
+    ]).command("find where Dutchman is installed").output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -69,10 +69,12 @@ pub(super) fn spawn(
         tag.into(),
     ]);
     spec.detached = true;
-    spec.command().spawn().map_err(|e| {
-        let _ = std::fs::remove_file(&result);
-        format!("Could not start the installer helper: {e}. Open the release page.")
-    })?;
+    spec.command("start the installer helper")
+        .spawn()
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&result);
+            format!("Could not start the installer helper: {e}. Open the release page.")
+        })?;
     // The helper owns cleanup after the parent exits.
     let _ = folder.keep();
     Ok(())
@@ -107,7 +109,7 @@ fn read_result(folder: &Path) -> Option<Failure> {
             .and_then(|v| v.get("tag"))
             .and_then(|v| v.as_str())
             .filter(|tag| version(tag).is_some())
-            .unwrap_or(concat!("v", env!("CARGO_PKG_VERSION")))
+            .unwrap_or(&format!("v{}", dutchman::BUILD_VERSION))
             .into(),
         error: format!(
             "The Windows update did not finish. Read {} and open the release page to retry.",

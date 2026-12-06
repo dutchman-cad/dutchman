@@ -14,10 +14,23 @@ use serde_json::Value;
 /// Keep the engine version and evaluation options fixed during a conversion: final
 /// checks may reuse successful evaluation fields for byte-identical archives.
 pub trait SolidCraftEvaluator: std::fmt::Debug + Send + Sync {
+    /// Whether ordered timeline rollbacks support `document.inspect` with `measure: true`.
+    /// Hosts opt in only when these results describe the bodies at each requested marker.
+    fn supports_measured_rollbacks(&self) -> bool {
+        false
+    }
+
     /// Open and evaluate the archive, returning the complete eval JSON: bodies with
     /// volume, area and bounding box, and timeline errors and warnings. This combines
     /// inspect.measure with document.inspect, just as CLI eval does.
     fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String>;
+
+    /// Body measurements and timeline diagnostics for verification, without requiring
+    /// rendering data or other full-evaluation fields. Hosts may provide a cheaper
+    /// measured inspection; the default retains the complete evaluation path.
+    fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        self.evaluate(design, timeout, label)
+    }
 
     /// Open the archive and execute ordered engine commands, returning one raw result
     /// per command, including failures. The writer requests timeline.roll_to,
@@ -46,13 +59,59 @@ impl CliEvaluator {
     pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
         Self { path: path.into() }
     }
+    fn cached_version(&self) -> Option<crate::SolidCraftVersion> {
+        crate::verify::cached_solidcraft_version(&crate::Verification::With(self.path.clone()))
+            .and_then(|line| crate::verify::solidcraft_minor(&line))
+            .and_then(|minor| {
+                format!("{minor}.0")
+                    .parse::<crate::SolidCraftVersion>()
+                    .ok()
+            })
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]
 impl SolidCraftEvaluator for CliEvaluator {
+    fn supports_measured_rollbacks(&self) -> bool {
+        self.cached_version()
+            .is_some_and(|version| version >= crate::SolidCraftVersion::V0_52_0)
+    }
+
     fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
         let dir = tempfile::tempdir().map_err(|err| format!("no scratch folder: {err}"))?;
         crate::verify::evaluate_json(&self.path, timeout, dir.path(), label, design)
+    }
+
+    fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        if !self
+            .cached_version()
+            .is_some_and(|version| version >= crate::SolidCraftVersion::V0_53_0)
+        {
+            return self.evaluate(design, timeout, label);
+        }
+        let started = dutchman_core::time::Instant::now();
+        let command = serde_json::json!({"command":"document.inspect","params":{"measure":true}});
+        let measured = self
+            .run(
+                design,
+                &[command],
+                timeout.min(Duration::from_secs(30)),
+                label,
+            )
+            .ok()
+            .filter(|results| results.len() == 1)
+            .and_then(|mut results| results.pop())
+            .filter(crate::verify::measured_evaluation);
+        if let Some(result) = measured {
+            return Ok(result);
+        }
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(
+                "SolidCraft measurements timed out; try a longer verification timeout".into(),
+            );
+        }
+        self.evaluate(design, remaining, label)
     }
 
     fn run(
@@ -64,7 +123,8 @@ impl SolidCraftEvaluator for CliEvaluator {
     ) -> Result<Vec<Value>, String> {
         let deadline = std::time::Instant::now() + timeout;
         let dir = tempfile::tempdir().map_err(|err| format!("no scratch folder: {err}"))?;
-        let input = dir.path().join("history.solidcraft");
+        let extension = crate::verify::evaluator_extension(design);
+        let input = dir.path().join(format!("history.{extension}"));
         std::fs::write(&input, design).map_err(|err| format!("cannot stage the design: {err}"))?;
         crate::verify::run_script(&self.path, deadline, dir.path(), label, &input, commands)
     }
@@ -230,7 +290,7 @@ mod tests {
 #[derive(Debug)]
 pub(crate) struct Budgeted {
     evaluator: std::sync::Arc<dyn SolidCraftEvaluator>,
-    started: std::time::Instant,
+    started: dutchman_core::time::Instant,
     budget: Duration,
 }
 
@@ -241,7 +301,7 @@ impl Budgeted {
     ) -> Self {
         Self {
             evaluator,
-            started: std::time::Instant::now(),
+            started: dutchman_core::time::Instant::now(),
             budget,
         }
     }
@@ -257,10 +317,22 @@ impl Budgeted {
 }
 
 impl SolidCraftEvaluator for Budgeted {
+    fn supports_measured_rollbacks(&self) -> bool {
+        self.evaluator.supports_measured_rollbacks()
+    }
+
     fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
         let result = self
             .evaluator
             .evaluate(design, self.remaining(timeout)?, label)?;
+        self.remaining(timeout)?;
+        Ok(result)
+    }
+
+    fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        let result = self
+            .evaluator
+            .measure(design, self.remaining(timeout)?, label)?;
         self.remaining(timeout)?;
         Ok(result)
     }
@@ -315,16 +387,20 @@ mod budget_tests {
             .evaluate(&[], Duration::from_secs(300), "original")
             .unwrap();
         limited
+            .measure(&[], Duration::from_secs(300), "measurements")
+            .unwrap();
+        limited
             .run(&[], &[], Duration::from_secs(300), "distance")
             .unwrap();
         let timeouts = host.0.lock().unwrap();
-        assert_eq!(timeouts.len(), 2);
-        assert!(timeouts[1] <= timeouts[0] && timeouts[0] <= budget);
+        assert_eq!(timeouts.len(), 3);
+        assert!(timeouts.windows(2).all(|pair| pair[1] <= pair[0]) && timeouts[0] <= budget);
         drop(timeouts);
         let expired = Budgeted::new(host.clone(), Duration::ZERO);
         assert!(expired.evaluate(&[], budget, "original").is_err());
+        assert!(expired.measure(&[], budget, "measurements").is_err());
         assert!(expired.run(&[], &[], budget, "distance").is_err());
-        assert_eq!(host.0.lock().unwrap().len(), 2);
+        assert_eq!(host.0.lock().unwrap().len(), 3);
     }
 }
 
@@ -344,10 +420,13 @@ impl Reusing {
             last: std::sync::Mutex::new(None),
         }
     }
-}
-
-impl SolidCraftEvaluator for Reusing {
-    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+    fn answer(
+        &self,
+        design: &[u8],
+        timeout: Duration,
+        label: &str,
+        measured: bool,
+    ) -> Result<Value, String> {
         use sha2::{Digest, Sha256};
         let hash: [u8; 32] = Sha256::digest(design).into();
         if let Ok(mut last) = self.last.lock() {
@@ -359,7 +438,11 @@ impl SolidCraftEvaluator for Reusing {
             // Do not keep stale success across a failed evaluation of different bytes.
             *last = None;
         }
-        let result = self.evaluator.evaluate(design, timeout, label)?;
+        let result = if measured {
+            self.evaluator.measure(design, timeout, label)
+        } else {
+            self.evaluator.evaluate(design, timeout, label)
+        }?;
         let failed_feature = result
             .get("timeline")
             .and_then(Value::as_array)
@@ -385,6 +468,20 @@ impl SolidCraftEvaluator for Reusing {
             }
         }
         Ok(result)
+    }
+}
+
+impl SolidCraftEvaluator for Reusing {
+    fn supports_measured_rollbacks(&self) -> bool {
+        self.evaluator.supports_measured_rollbacks()
+    }
+
+    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        self.answer(design, timeout, label, false)
+    }
+
+    fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        self.answer(design, timeout, label, true)
     }
 
     fn run(

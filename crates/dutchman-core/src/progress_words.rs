@@ -13,7 +13,17 @@ pub fn total_elapsed(ms: u64) -> String {
 }
 
 pub fn summary(event: &ProgressEvent) -> String {
-    let mut text = event.running_line();
+    let mut text = String::new();
+    if let Some(job) = &event.job {
+        text.push_str(&format!("Job: {} of {} designs; ", job.done, job.total));
+    }
+    if let Some(a) = &event.assembly {
+        text.push_str(&format!(
+            "Assembly: {}, {} of {} parts; ",
+            a.name, a.done, a.total
+        ));
+    }
+    text.push_str(&event.running_line());
     if let Some(feature) = event.feature_line() {
         text.push_str(&format!("; {feature}"));
         if event.measured_note().is_some() {
@@ -70,6 +80,15 @@ pub fn measured() -> &'static str {
 }
 
 pub fn running(step: &RunningStep) -> String {
+    running_text(step, true)
+}
+
+/// The part bar already identifies the target; keep just the step and elapsed time.
+pub fn running_without_name(step: &RunningStep) -> String {
+    running_text(step, false)
+}
+
+fn running_text(step: &RunningStep, show_name: bool) -> String {
     let name = step.name.as_deref().unwrap_or(match step.kind {
         StepKind::Opening => "the file",
         StepKind::Writing => "the output",
@@ -98,7 +117,8 @@ pub fn running(step: &RunningStep) -> String {
     }
     let verb = match step.kind {
         StepKind::Opening | StepKind::Reading => "Reading",
-        StepKind::Preparing => "Building history for",
+        StepKind::Preparing if show_name => "Building history for",
+        StepKind::Preparing => "Building history",
         StepKind::Checking
         | StepKind::CheckingOriginal
         | StepKind::CheckingHistory
@@ -121,6 +141,17 @@ pub fn running(step: &RunningStep) -> String {
         StepKind::CheckingGeometry => format!("{name} (converted geometry)"),
         _ => name.to_owned(),
     };
+    if !show_name {
+        let detail = match step.kind {
+            StepKind::CheckingOriginal => " (original geometry)",
+            StepKind::CheckingHistory => " (rebuilt history)",
+            StepKind::CheckingBlends => " (blend proof)",
+            StepKind::CheckingPrefix => " (retained history)",
+            StepKind::CheckingGeometry => " (converted geometry)",
+            _ => "",
+        };
+        return format!("{verb}{detail}: {}", crate::elapsed(step.elapsed_ms / 1000));
+    }
     format!(
         "{verb} {target}: {}",
         crate::elapsed(step.elapsed_ms / 1000)
@@ -158,6 +189,30 @@ pub fn headless_limit(save: bool) -> &'static str {
 mod tests {
     use super::*;
     #[test]
+    fn part_steps_omit_names_but_preserve_check_details_and_slow_wording() {
+        for (kind, expected) in [
+            (StepKind::Preparing, "Building history: 0 s"),
+            (StepKind::Reading, "Reading: 0 s"),
+            (StepKind::Writing, "Writing: 0 s"),
+            (StepKind::CheckingHistory, "Checking (rebuilt history): 0 s"),
+        ] {
+            let mut step = RunningStep {
+                kind,
+                name: Some("Bracket".into()),
+                elapsed_ms: 0,
+                usual_ms: 1000,
+                limit_ms: None,
+                consequence: None,
+                feature: None,
+            };
+            assert_eq!(running_without_name(&step), expected);
+            assert!(running(&step).contains("Bracket"));
+            step.elapsed_ms = 2000;
+            assert!(running_without_name(&step).starts_with("Still "));
+        }
+    }
+
+    #[test]
     fn all_check_limits_state_the_actual_outcome_and_end_in_a_full_stop() {
         for (consequence, expected) in [
             (history_limit(false, false), "the check stopped, and the history is kept unverified"),
@@ -189,6 +244,8 @@ mod tests {
             elapsed_ms: 61_000,
             designs_read: 261,
             designs_total: Some(264),
+            job: None,
+            assembly: None,
             heartbeat: true,
             running: Some(RunningStep {
                 kind: StepKind::Checking,
@@ -217,6 +274,8 @@ mod tests {
             elapsed_ms: 12_000,
             designs_read: 1,
             designs_total: Some(1),
+            job: None,
+            assembly: None,
             heartbeat: false,
             running: Some(RunningStep {
                 kind: StepKind::Preparing,

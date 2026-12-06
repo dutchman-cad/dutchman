@@ -50,7 +50,15 @@ fn position(point: &Value) -> Option<[f64; 2]> {
 }
 
 fn term(constraint: &Value, magnitude: bool) -> Option<(String, bool)> {
-    if let Some(name) = constraint.get("param").and_then(Value::as_str) {
+    // A distance driven by half its source parameter (an Inventor axis distance dimension).
+    let half = constraint
+        .get("half_of")
+        .and_then(Value::as_str)
+        .map(|source| format!("({source}) / 2"));
+    if let Some(name) = half
+        .as_deref()
+        .or_else(|| constraint.get("param").and_then(Value::as_str))
+    {
         let name = if magnitude {
             format!("abs({name})")
         } else {
@@ -58,7 +66,13 @@ fn term(constraint: &Value, magnitude: bool) -> Option<(String, bool)> {
         };
         return Some((name, true));
     }
-    Some((format!("{} mm", constraint.get("value")?.as_f64()?), false))
+    Some((
+        format!(
+            "{} mm",
+            super::helpers::clean(constraint.get("value")?.as_f64()?)
+        ),
+        false,
+    ))
 }
 
 /// The coordinate expressions of every point of a sketch (`None` where the dimensions do not
@@ -270,5 +284,13 @@ mod tests {
         assert_eq!(bottom.expression, "-L - H");
         assert!(bottom.symbolic);
         assert_eq!(known[5][0], None);
+        // An axis distance dimension drives its distance with half its parameter.
+        let mut halved = constraints;
+        halved[3] =
+            json!({"type": "point_line_distance", "p": 2, "l": 1, "half_of": "D", "value": 1.65});
+        let known = coordinates(&points, &curves, &halved);
+        let bottom = known[5][1].clone().unwrap();
+        assert_eq!(bottom.expression, "-L - (D) / 2");
+        assert!(bottom.symbolic);
     }
 }

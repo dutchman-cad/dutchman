@@ -1,0 +1,283 @@
+# Modules
+
+The included electronics module reads Altium boards (`.PcbDoc`) and projects (`.PrjPcb`),
+and KiCad 9 and 10 boards (`.kicad_pcb`, file version 20241229 or later). Open older KiCad
+boards in KiCad 9 or 10 and save before converting. It also reads tscircuit boards (see
+[tscircuit boards](#tscircuit-boards)).
+
+## Infrastructure status and scope
+
+This is the current contract for issue #1005. Its original proposal predates the
+implementation: Electronics is now bundled, rather than a download that everyone must
+opt into. It remains a separate executable, released independently and called only when
+needed; it is not linked into the mechanical decoders.
+
+The implementation lives in these places:
+
+| Responsibility | Implementation |
+|---|---|
+| Companion executable discovery and direct `dutchman electronics ...` dispatch | `dutchman-launcher` (`find_tool`, `module_candidates`, `exec`) |
+| Electronics selection, cached info, detection, bounded subprocess reads and option negotiation | `dutchman-core/src/module.rs` |
+| STEP models, placements, overlays and package limits | `dutchman-core/src/package.rs`, then the existing SolidCraft writer |
+| Conversion and format listings | `dutchman` and `dutchman-core` format/tool-library paths |
+| Per-user module updates | `dutchman-gui/src/module_update.rs` and `updates/sources/electronics.rs` |
+| Bundled release pin | `packaging/electronics.lock` and `scripts/fetch-electronics.sh` |
+
+This is an Electronics client, not a general plug-in registry. Dutchman does not run
+`info` on every `dutchman-*` program: companion tools such as Print are not modules.
+Adding another module still requires explicit discovery, routing and listing work.
+The launcher has no shared `run_capture` contract; the bounded module runner is currently
+private to the core. Generalising it remains a separate step, with cross-platform timeout,
+output-cap, stdin and exit-status tests before migrating callers.
+
+The small compatibility step here checks explicit `info` schema and name fields before
+caching a reply. `schema` must be `dutchman.module-info/1` and `name` must be
+`electronics`. A different value (including a non-string) gives an actionable error;
+unknown additional fields are ignored. Older replies omitting either field remain
+accepted. New module authors should always send both. Interface compatibility remains
+a separate check at read time (`interface: 1`); schema and interface are not release versions.
+
+The placed-parts contract below supersedes the proposed neutral Board writer: the module
+supplies STEP geometry, and Dutchman uses its existing assembly writer. Editable board
+history is not promised by this contract. Sync currently tracks the selected source and
+any advertised source inputs; automatic re-conversion on a module version change still
+needs a module identity/version in the link record and a defined upgrade policy.
+
+## How Dutchman finds and runs a module
+
+A module is a separate program named `dutchman-<name>` (the electronics module is
+`dutchman-electronics`). Every Dutchman download since 0.4.0 bundles the electronics module beside the Dutchman executables.
+Dutchman compares the bundled and per-user copies using the SemVer version from `info --json`
+and uses the newer copy; equal versions use the bundled copy (build metadata does not break a tie).
+A Dutchman release candidate may bundle a release candidate of the module (for example 0.2.0-rc.2);
+a final Dutchman release bundles a final module. A candidate module sorts below its final version,
+so the final module replaces it when it is published.
+A copy whose info fails or whose version is not SemVer is skipped with a report note, allowing the
+other copy to run. PATH is used only when neither copy exists, even if both copies fail info.
+Non-module companion programs keep the order: beside the program, per-user folder, then PATH.
+Settings shows one line with the selected version and source (included or your modules folder),
+alongside Check for update and the update controls.
+The recommended modules folder survives updates: `~/Library/Application Support/Dutchman/modules`
+on macOS, `%LOCALAPPDATA%\Dutchman\modules` on Windows, and
+`$XDG_DATA_HOME/dutchman/modules` on Linux (default `~/.local/share/dutchman/modules`
+when unset or empty). Missing folders are skipped silently. Source builds can get the module from
+https://github.com/dutchman-cad/dutchman-electronics/releases.
+
+Desktop Settings can update the electronics module from its release manifest. Updates go into the per-user modules folder. A newer copy with a supported interface wins over the included copy; the bundled program is never modified. Downloads are checked against the manifest SHA-256 before installation.
+
+Dutchman talks to a module with three commands, each with `--json`:
+
+1. `info --json` (`dutchman.module-info/1`) names the module, its version, its interface
+   number and every extension it reads. Dutchman remembers the answer per module file (path, modification time and size), so an
+   upgraded module is asked again and a failed `info` is retried. It refuses a module whose
+   `interface` is not 1, saying which versions to match.
+2. `detect <file> --json` (`dutchman.module-detect/1`) answers `yes`, `maybe_by_name` or `no`
+   for that file. Dutchman runs it for a file whose extension `info` lists, and treats `no` as
+   "not a board" with a note. Detection needs the extension as well as the contents, so a board
+   renamed to another extension is not read.
+3. `read <file> --out <folder> [--bodies standard|file|none] [--copper all] [--accept-overlay <kind>]... --json` writes a placed-parts package (below) into a temporary
+   folder and prints the manifest. Dutchman reads the package and deletes the folder.
+
+   Dutchman adds `--copper all` only when the person asks for inner copper layers (`--copper all` on the
+   command line, the `copper` option of the MCP tools, or **Inner copper layers** under Advanced in the app).
+   A module that rejects the option is run again without it, and the report carries a `Degraded` note that only
+   the outer layers were read.
+
+   Dutchman also passes one `--accept-overlay <kind>` for each overlay kind it can load that a module sends only
+   when told (`laminate` today). Without the flag a module sends no laminate and an opaque solder mask, so the
+   board is still right. A module that rejects an option is read once more without it: an error naming
+   `--accept-overlay` alone keeps `--copper all`; one naming `--copper`, or neither option, leaves both out. The
+   report notes each option that was dropped. A new kind is added in one place, `ACCEPTED_OVERLAY_KINDS`.
+
+The conversion then goes on like any other: Results card, report, `--json`.
+
+- **Missing module.** A file with a known board extension (`.PcbDoc`, `.circuit.json`) is recognized and the
+  message says to install the electronics module. It is never reported as an unknown file.
+- **Module cannot run.** If the module is found but `info` fails, a board file gets "the electronics module is installed but could not be run: <reason>".
+- **Failure.** A non-zero exit, or `{"ok": false, "message": ...}`, is an error that shows the
+  module's own message, or its stderr; its stderr also goes into the report as a note. A
+  module that finishes without writing `manifest.json` is an error too.
+- **Limits.** `read` is stopped after 10 minutes (at least 330 seconds for a tscircuit file); the module may leave at most 4 GiB and
+  100,000 files in its folder, and Dutchman keeps at most 16 MiB of its output on stdout and
+  64 KiB on stderr. The package itself is limited as described below.
+
+## tscircuit boards
+
+The electronics module reads [tscircuit](https://tscircuit.com) boards from two kinds of file:
+
+- A `.circuit.json`, or the `circuit.json` that `tsci build` saves as `dist/<entry>/circuit.json`.
+  Dutchman matches the end of the file name, without regard to case, so `board.circuit.json`
+  and `circuit.json` both count. It takes the suffixes from the module's own `info --json`
+  (`circuit.json` and `tsx` today), not from a list of its own.
+- A `.tsx` board file. Dutchman passes the file, never a folder; the module finds the project
+  root and uses the saved build, or runs `tsci export` itself. This needs the tscircuit CLI
+  (`tsci`) installed. Without it the module fails with a message that says to install the CLI or
+  export a `.circuit.json`, and Dutchman shows that message as it is.
+
+A plain `.json` file is not guessed from its name. When the module reads tscircuit, Dutchman asks
+`dutchman-electronics detect <file> --json` and treats the file as a board only when the answer is
+`yes`; `maybe_by_name` counts only for a `.circuit.json` or `.tsx` name. Every other `.json` file
+is skipped as before. The question is bounded to five seconds, and a missing module, a timeout or
+a failure all mean "not a board". Folder scans ask once per file.
+
+Building a project can take up to 300 seconds (the module's own limit). Dutchman does not stop a
+tscircuit read before 330 seconds, even when the module's default limit has been lowered. Downloads
+of linked models follow `--no-downloads` (`DUTCHMAN_NO_DOWNLOADS`) like any board.
+
+Re-import: the module's `manifest.json` carries `circuit_json_source` (`mode`, `path`) and
+`source_inputs` (project-relative paths with SHA-256): the saved `circuit.json` in follow-build
+mode, or the entry, its local imports and the package, tsconfig and lock files in build mode.
+Dutchman keeps that list in the design's [link record](command-line.md#link-records) as
+`source.inputs`, so [keeping a design up to date](keep-up-to-date.md#boards-built-from-more-than-one-file)
+notices an edit to any of those files, not only the one you chose. A module that reports no
+`source_inputs` (any other board format) leaves the record as it was, and the one file you chose
+is the only one checked.
+
+## The placed-parts package
+
+A module that reads a file Dutchman does not (a circuit board, for example) hands Dutchman its result as a
+**placed-parts package**: a folder of model files and a manifest, `manifest.json`, in that folder. Dutchman reads each STEP file the way it reads any
+STEP file, places the parts, and writes the design. Dutchman learns nothing about what the parts are.
+
+The manifest is JSON with `"schema": "dutchman.parts/1"`. Fields Dutchman does not know are ignored.
+
+| Field | Meaning |
+|---|---|
+| `name` | The design's display name. |
+| `units` | `mm` (default), `cm`, `m` or `in`: the unit of translations in `transform` and of every overlay coordinate. The STEP files carry their own units. |
+| `models` | Each geometry file once: `{"id", "file", "name"?, "format"?}`. `format` defaults to `step`; `sldprt` and `sat` are also supported. `file` is a model file named relative to the package folder, with `/` separators. |
+| `parts` | Placed instances: `{"name", "model", "transform", "notes"}`. `model` is a model `id`. `transform` is 3 rows of 4 numbers, the rotation in the first three columns and the translation in the last: `x' = R x + t`. It defaults to the identity. |
+| `overlays` | Flat graphics on a part, see below. |
+| `notes` | `{"severity": "Info" or "Degraded" or "Dropped", "message"}`: anything the module read but left out. They go into the conversion report as they are. |
+
+A model used by a hundred parts is one STEP file and one definition in the design. A part's `name` is its stable
+identity: converting the same package twice gives the same names, so a part that only moves stays the same part.
+Names must be unique; a repeated name gets ` (2)` and a note.
+
+### Groups (folders)
+
+A part or an overlay may carry `"group"`, a text such as `"Components top"` or `"Layers"`. Dutchman makes one folder for
+each distinct group (a sub-assembly of that name, placed at the origin) and puts the parts and overlays of that group in
+it, each keeping its own transform, so the design's browser shows the folders and nothing moves. A part or overlay with
+no `group`, a blank one, or one that is not text (that one gets a `Degraded` note) stays at the top level, in its
+place. A folder sits where its first member was. A package makes at most 64 folders; members of the rest stay at the
+top level, with a note. Overlays still follow the part they are drawn on, whatever folder either is in.
+
+### Overlays
+
+An overlay is a flat layer drawn on one part, such as copper or silkscreen on a board. The module does all the
+geometry and hands over finished areas.
+
+```json
+{
+  "name": "Copper top",
+  "kind": "copper",
+  "finish": "masked",
+  "side": "top",
+  "part": "Board",
+  "z": 1.601,
+  "color": "#1f7a3d",
+  "areas": [ { "outer": [[0, 0], [5, 0], [5, 5], [0, 5]], "holes": [[[1, 1], [1, 4], [4, 4], [4, 1]]] } ]
+}
+```
+
+- `kind` is `copper`, `silkscreen`, `mask` or `laminate`. `finish` (`masked` or `bare`) tells the two kinds of copper apart and
+  appears only on copper. `side` (`top`, `bottom` or `inner`) says which way a thick overlay grows (down for `bottom`, up otherwise). An
+  overlay with any other `side` is left out, with a `Degraded` note, and the rest converts. An `inner` overlay is
+  inner copper (a board's `read --copper all`): it also carries `layer`, the board's name for that layer such as
+  `In1.Cu`, and its body is named `<name> (<layer>)`, for example `Inner copper (In1.Cu)`. It is placed by its `z`
+  and `thickness` like any other overlay.
+- A `laminate` overlay is the opaque board material at one face (`side` `top` or `bottom`), drawn under the copper and
+  the mask like any other overlay, with `z` and `thickness`; without `color` it is FR-4 tan. A `kind` Dutchman does not
+  know leaves that overlay out with a `Dropped` note, and the rest converts.
+- A `mask` overlay is the solder mask on one face: the board outline minus the mask openings (the pads) and minus the
+  drills, as holes. The module draws it between the copper and the silkscreen, at `z` = thickness + 0.005 on top and
+  -0.005 below.
+- `part` is the `name` of the part the overlay is drawn on. The overlay takes that part's transform, so `areas` and
+  `z` are in the part's own frame. An overlay naming no part in the package is dropped, with a note.
+- `z` is the height of the overlay's face in the part's frame, in the package's unit.
+- `thickness` is optional, in mm, with 0 < `thickness` <= 1. With it, the overlay is solid: each area extruded
+  from `z` away from the part (up when `side` is `top`, or missing; down when `side` is `bottom`) by `thickness`,
+  holes included. Without it, or at 0, the overlay is a zero-thickness sheet at `z`, as before. A value out of range
+  refuses that overlay by name, and the rest converts.
+- Areas in one overlay never overlap or touch. Each area becomes its own closed prism, a solid with a top face, a
+  bottom face, and one planar side face for each edge of its outer loop and of every hole, all with outward normals.
+  The prisms of one overlay are one part with one look, and each keeps its own volume. SolidCraft names the first
+  `Body (<overlay>)` and the others `Body (2)`, `Body (3)` and so on.
+- The module sets the stacking through `z`. Dutchman moves nothing.
+- Dutchman caps the faces of all thick overlays in a package at 250,000 (each extruded area costs 2 plus the number of straight or circular edges,
+  holes included). An overlay that would pass the cap is drawn as a sheet, with a `Degraded` note naming it.
+- `metallic` and `roughness` are optional on every overlay and every part, each a number from 0 to 1. When given, they
+  are written into the body's appearance beside the color (SolidCraft's PBR look: `metallic`, `roughness` clamped to
+  at least 0.045, and a fixed dielectric IOR of 1.5; a missing one of the pair is 0 for `metallic` and 0.5 for
+  `roughness`). A value out of range refuses that overlay or part by name. When both are missing nothing extra is
+  written. They go with a color: on a part without `color`, and on an overlay with an `opacity` below 1, SolidCraft's
+  look cannot hold them and they are left out with a `Degraded` note.
+- `color` is optional, `#rrggbb` in sRGB. Without it: masked copper and mask are solder mask green, bare copper gold,
+  silkscreen white. A value that is not `#rrggbb` refuses that overlay or part by name, and the rest converts.
+- `opacity` is optional and appears on `mask` only: a number from 0 to 1 (1 = opaque). Dutchman passes it through to
+  the design's surface style (written as transparency, 1 - `opacity`), it does not ignore it. A value outside 0 to 1
+  refuses that overlay by name.
+- A part may carry `color` too, `#rrggbb`, used for that part's bodies. The board part's color is its substrate (the
+  edge you see). A part named `Plating`, when present, is the copper or finish inside plated holes: thin tubes, one
+  model, placed like any other part.
+- Each area is `outer` (counter-clockwise, at least 3 points) and `holes` (clockwise, each inside `outer`). An area
+  with fewer than 3 points, a point that is not a finite number, the wrong winding, a hole inside another hole, or
+  loops that cross, share part of an edge or touch themselves is left out of the overlay and reported as `Degraded` with the overlay's name; the other areas are kept.
+
+Loops of one area may touch at a single point (a hole touching the outer loop, or two holes touching). Points closer
+than 1e-6 mm are one point.
+
+Overlay areas can optionally include `outer_arcs` and `holes_arcs` (Electronics 0.1.4).
+Each arc is `{ "from": 0, "to": 2, "center": [1, 1], "radius": 1, "ccw": true }`:
+zero-based indices refer to the original ring before duplicate-point cleanup and follow it
+forward, wrapping; equal indices describe a full circle.
+`holes_arcs` contains one list per hole. Runs replace at least two edges and cannot overlap.
+Centers and radii use the ring's units and Y direction. Endpoints must lie on the circle
+within 0.000001 mm; intermediate vertices must be within 0.02 mm of the directed swept arc.
+An unusable list keeps that ring's original segments and adds a `Degraded` note. Accepted runs become circular STEP
+edges and, for thick overlays, cylindrical side faces. Omitted keys preserve existing output.
+
+Each overlay becomes one body named after it: a sheet with one planar face per area, or, with a `thickness`, a solid for each area, all in the one body (SolidCraft keeps the separate pieces together, so a board with hundreds of areas opens with one body per overlay). The `Plating` part's tubes are one body the same way. `dutchman contents` on a board lists the solids the module drew (one per area and tube), before they are joined; the converted design holds one body per overlay.
+Color and opacity apply to every face of either.
+
+### Limits and safety
+
+The package is treated as untrusted. Dutchman refuses a whole package for a manifest over 16 MiB or not valid, another
+schema, more than 1,000 models, 100,000 parts or 64 overlays, or any model `file` that is absolute, uses `..`, or
+leaves the folder through a link. A STEP file that is missing, over 1 GiB, or that does not decode is a `Dropped`
+note naming the model, and every part that uses it is left out; the rest converts.
+
+Dutchman explicitly sends `--bodies standard|file|none` (default `file`) on each board read so results do not depend on the module version. File preserves the board models and fills only missing models with stand-ins per part. Standard selects Dutchman packages. Module 0.1.0/0.1.1 accept these values but default to file; 0.1.2 defaults to standard. Optional top-level `read_options` advertises options as objects with `values` arrays and optional `default` values. Dutchman consults known bodies, copper and accept_overlay values and ignores unknown options. When absent, the original bodies, copper and laminate values are accepted. A rejection of `--bodies` retries without that flag and records a note.
+
+Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`) selects a solder mask that follows copper (default), or a flat sheet. Advanced › Circuit boards offers Solder mask when the module advertises it. Older modules use their default if the option is rejected.
+
+After conversion, available variants appear on the result card. Choose Convert a variant… to convert one, or pass `--board-variant NAME` (MCP `board_variant`). The module must advertise variant support or list the selected name in its manifest. Reports add optional `board_mask` and `board_variant` strings naming the modes used, and `board_variants`, an array of available names.
+
+Electronics module 0.1.3 advertises its read options in `info --json`:
+
+```json
+{"bodies":{"values":["standard","file"],"default":"standard"},"copper":{"values":["outer","all"],"default":"outer"},"mask":{"values":["conformal","flat"],"default":"conformal"},"accept_overlay":{"values":["laminate"]}}
+```
+
+Dutchman forwards mask choices as `read INPUT --out DIR --json --mask conformal|flat`.
+Named variants use `--variant NAME`. A manifest `variants` array can contain names
+or objects with a `name` string. Info notes beginning `Available variants: ` supply
+a comma-separated list, ending before `; the base design was converted`. Dutchman
+offers these names when variant support is advertised or the manifest contains
+`variants`. When only the manifest advertises support, a base read discovers the
+available names before Dutchman requests a named variant.
+
+Dutchman passes a selected models folder as `read --models DIR`. Model resolution belongs to the electronics module. Optional bounded package fields `model_sources`, `missing_models`, `kicad_install_found` and `kicad_version_used` describe the result; see the JSON report documentation.
+
+Embedded model entries may include `format`: `step` (also the default), `sldprt`, or
+`sat`. Dutchman passes `--accept-model sldprt`
+only for values advertised in `info --json` under
+`read_options.accept_model.values`. Modules without that option receive no extra
+arguments. IGES and standalone Parasolid text have no usable Dutchman reader and
+are not requested. SAT remains supported by the package reader but is not offered:
+the electronics module does not send it yet. Models use the same guarded decode, byte limits and placements
+as STEP; an unknown format or unreadable model produces named losses for its parts
+while the rest of the board remains readable.
+
+For circuit boards, we also offer `none` (app: **None (placed parts only)**) for part bodies when the installed electronics module advertises `bodies.values` containing `none` in `info --json`. This places components without 3D bodies or missing-model notes. We keep `file` as the default. Older modules receive no `--bodies none` flag; the report explains an unsupported selection. Saved settings and worker commands retain the selected mode.

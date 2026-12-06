@@ -7,12 +7,65 @@ Candidate and stable tags also run the full CI matrix and release builds; the st
 rebuild does not replace the promoted candidate files. PRs run fast Linux checks, and the
 merge queue runs the full matrix once per group. Pushes to `main` keep their existing checks.
 
+## Pause scheduled runs during a release
+
+Before tagging, set the repository variable `RELEASE_WINDOW` to `1`:
+
+```sh
+gh variable set RELEASE_WINDOW --body 1 -R dutchman-cad/dutchman
+```
+
+While it is `1`, scheduled workflow runs skip all jobs, including result and issue
+reporting jobs. Manual (`workflow_dispatch`), push (including tags), pull request
+and merge group runs keep their usual behavior. This does not stop runs already
+in progress. Only `1` pauses schedules. An unset variable or any other value allows schedules as usual;
+CI warns on scheduled runs when a nonempty value other than `1` is set. An
+organization-level variable named `RELEASE_WINDOW` applies to every repository
+with access to that variable.
+
+After the final release ships, restore schedules:
+
+```sh
+gh variable delete RELEASE_WINDOW -R dutchman-cad/dutchman
+```
+
+These steps are manual for now; the release tool will manage the variable later.
+
+## Links that must resolve before a release
+
+- The CAD Lifeboat download link, `LIFEBOAT_DOWNLOAD_URL` in
+  `crates/dutchman-gui/src/onshape/lifeboat.rs`, today
+  `https://github.com/cad-lifeboat/lifeboat/releases/latest`. The app shows it when CAD Lifeboat
+  cannot be started. Open it signed out and check that it shows a release.
+
+## Choosing the version
+
+Pick the version bump by this rule before cutting the first release candidate.
+
+A patch release, `0.x.Y`, carries:
+
+- better results on formats Dutchman already accepts: more features rebuilt, fewer refusals,
+  better placements;
+- a newer cadmpeg pin with no user-visible change of shape;
+- bug fixes, wording, documentation and performance.
+
+A minor release, `0.X.0`, carries any of:
+
+- a new way in: a new format, a new source such as Export from Fusion, or a new module;
+- a new command, option, setting or app flow;
+- any breaking change: CLI flags or exit codes, the output file layout, the plugin manifest, or
+  dropping a supported SolidCraft version;
+- moving the newest supported SolidCraft to a new minor.
+
+Release notes get a "Breaking changes" section whenever there is a breaking change. Version
+1.0.0 is when Dutchman promises stability; until then the rule above applies.
+
 1. Refresh the SolidCraft window alongside the cadmpeg pin. `WINDOW_OLDEST` records the
    exact oldest release from the rolling 14-day window, never below the internal
    `OLDEST_SOLIDCRAFT` floor (0.18.2). `NEWEST_SOLIDCRAFT` names only the newest known
-   minor, currently `[0, 46]`; a patch release requires no Dutchman constant or docs update.
+   minor, currently `[0, 52]`; a patch release requires no Dutchman constant or docs update.
    Choose the oldest release and newest minor from SolidCraft's release dates, then run
-   `GITHUB_TOKEN=... scripts/solidcraft-window.sh 0.40.0 0.46` with a read-only GitHub token.
+   `GITHUB_TOKEN=... scripts/solidcraft-window.sh 0.40.0 0.50` with a read-only GitHub token.
    The script reads the authenticated GitHub releases list, selects the highest published
    stable patch of that minor, and checks its checksum metadata. It prints the constants,
    the oldest checksum, and the newest minor's dynamic CI matrix entry. Copy the constants
@@ -20,7 +73,11 @@ merge queue runs the full matrix once per group. Pushes to `main` keep their exi
    that constant, so `.github/workflows/ci.yml` needs no edit for a new minor.
    CI resolves that newest minor again at each run with the workflow's `GITHUB_TOKEN`,
    downloads its `SHA256SUMS.txt`, and verifies the exact archive before extracting it.
-   Drafts, prereleases, missing minors, and ambiguous checksums fail rather than falling back.
+   It takes the newest full release of that minor. SolidCraft ships each X.Y.0 as a GitHub
+   pre-release and marks a later patch as the full release, so for the newest minor only, while
+   no full release of it exists, an announced pre-release tagged exactly vX.Y.Z is used (the job
+   logs that it did). Nightlies and any other tag with a suffix, drafts, an older minor with no
+   full release, missing minors, and ambiguous checksums fail rather than falling back.
    Keep the 0.18.2 opens-in entry pinned. Update minor names in README and docs when the newest
    minor changes. Internal writer targets default to newest-minor.0; explicit and found
    targets retain patches for feature gates and the 0.18.2 verification floor.
@@ -34,18 +91,24 @@ merge queue runs the full matrix once per group. Pushes to `main` keep their exi
    format stay as they are, so check the release notes for a format change before merging.
    Patch releases do nothing. The repository setting "Allow GitHub Actions to create and
    approve pull requests" must be on for the workflow to open the pull request.
-2. Bump the version in its own small pull request, before the first candidate. Set the
+2. Pick the version bump by the rule in "Choosing the version" before cutting the first RC.
+   Bump the version in its own small pull request, before the first candidate. Set the
    workspace `version` in `Cargo.toml` to `X.Y.Z` (and the `version` of the `dutchman-core` and
    `dutchman-solidcraft` workspace dependencies), and run `cargo build` so `Cargo.lock` follows.
-   Candidates carry the final version, so the programs, archives and installer say `X.Y.Z` and
-   "rc" appears only in the tag name. Only quick checks run on the bump. Leave the README's
+   `Cargo.toml` keeps `X.Y.Z` for candidates too, so the archives and installer file names say
+   `X.Y.Z`. The programs of a candidate build call themselves `X.Y.Z-rc.N`: `release-build.yml`
+   sets `DUTCHMAN_PRERELEASE=rc.N` from the tag, and `dutchman --version`, the desktop app's
+   version and About text, the reports' version fields and the update check all read it through
+   `dutchman_launcher::BUILD_VERSION`. Because `X.Y.Z-rc.N` sorts below `X.Y.Z`, a tester on a
+   candidate is offered the final release. A final or source build leaves the variable unset
+   and reports `X.Y.Z`. Only quick checks run on the bump. Leave the README's
    download table alone: it links the latest published release's version-less files
    (`releases/latest/download/`), which the release uploads beside the versioned ones, so it
    follows a release only once that release is published (a test checks the table).
 3. Write `release-notes/X.Y.Z.md` in a documentation-only pull request, before the tag: one
    intro paragraph, then `## What's new` with at most 7 bullets, each with a bold lead phrase. Use
    plain words and Oxford commas; describe the highlights rather than copying the CHANGELOG.
-   Add `## Known issue` if needed. Images are kept for milestones, such as a design that now
+   Add `## Breaking changes` when the release has one, and `## Known issue` if needed. Images are kept for milestones, such as a design that now
    converts fully: commit one under `docs/images/releases/X.Y.Z/` (from a public, licensed
    file) and place it after the intro as
    `![description](https://raw.githubusercontent.com/dutchman-cad/dutchman/vX.Y.Z/docs/images/releases/X.Y.Z/<file>)`,
@@ -61,14 +124,18 @@ merge queue runs the full matrix once per group. Pushes to `main` keep their exi
    `vX.Y.Z-rc.2` on the new `main` commit; a newer candidate cancels a candidate build still
    running. Candidates install over each other (the MSI allows same-version upgrades).
 5. Cut the release: tag the candidate commit that passed with `vX.Y.Z` (no `-rc`) and push the
-   tag: `git tag vX.Y.Z <commit> && git push origin vX.Y.Z`. The `Release` workflow
-   (`release.yml`) does not build. It finds the successful candidate run for exactly that
-   commit, downloads its release files, checks every SHA-256, the exact file set and that
-   `dutchman --version` from the Linux archive reports `X.Y.Z`, adds the version-less copies,
+   tag: `git tag vX.Y.Z <commit> && git push origin vX.Y.Z`. Pushing it starts two runs: the
+   tag's own full build (`release-build.yml`, about 1.5 hours), whose programs carry no
+   candidate label and so report `X.Y.Z`, and the `Release` workflow (`release.yml`). The
+   release ships that build, not the candidate's: a candidate's programs call themselves
+   `X.Y.Z-rc.N`, which sorts below `X.Y.Z`, so a release made from them would offer itself as
+   an update forever. `release.yml` waits up to four hours for the tag's build, downloads its
+   release files, checks every SHA-256, the exact file set and that `dutchman --version` from
+   the Linux archive prints exactly `dutchman X.Y.Z`, adds the version-less copies,
    and creates the draft GitHub release from `release-notes/X.Y.Z.md` with the files attached.
-   That takes about five minutes. It fails if a release for that tag already exists, if the tag
-   does not match the `Cargo.toml` version, or if no successful candidate run exists for the
-   commit (it says so; tag a candidate on that commit and wait for it). A maintainer verifies
+   It fails if a release for that tag already exists, if the tag
+   does not match the `Cargo.toml` version, or if the tag's own build did not succeed (re-run
+   its failed jobs, then `gh workflow run release.yml -f tag=vX.Y.Z`). A maintainer verifies
    the body and downloads, then publishes the release. Before publishing, check that the draft
    shows tag `vX.Y.Z`, not `untagged-…`.
    Publishing the release (not the tag or the draft) runs `Release image`
@@ -77,6 +144,13 @@ merge queue runs the full matrix once per group. Pushes to `main` keep their exi
    a draft never reaches the registry. To republish a release's image, run it on demand with
    that tag (`gh workflow run release-image.yml -f tag=vX.Y.Z`). Candidate, merge-queue and manual full
    runs build both image architectures without logging in or pushing.
+   Publishing also moves the `latest-release` branch to the release's commit (`release-branch.yml`), so
+   a Nix flake or git dependency that follows `latest-release` gets the newest release. Candidates and
+   drafts never move it, and it only moves to a higher version number: a fix release for an older
+   line (say 0.3.1 after 0.4.0) leaves it where it is. Versions are compared as numbers, not by
+   history, so a release tagged on main replaces one tagged on a release branch that main never
+   merged. `scripts/release-branch.sh` makes the move. To point it at a published tag by hand:
+   `gh workflow run release-branch.yml -f tag=vX.Y.Z`.
    The same run then builds the Arch Linux package: the `arch-package` job turns the draft's
    x86_64 archive into `dutchman-bin-X.Y.Z-x86_64.pkg.tar.zst` with `makepkg` in an
    `archlinux:latest` container (as a non-root user) and attaches it and its `.sha256` to the
@@ -119,16 +193,18 @@ builds, since it publishes nothing.
 
 | Trigger | Runs |
 |---|---|
-| Candidate tag `vX.Y.Z-rc.N` | Full build and packaging of that commit; files kept 30 days. Fails first if `X.Y.Z` differs from `Cargo.toml`'s version. A newer candidate cancels a running one. No Rust caches. |
+| Candidate tag `vX.Y.Z-rc.N` | Full build and packaging of that commit; files kept 30 days. Fails first if `X.Y.Z` differs from `Cargo.toml`'s version. A newer candidate cancels a running one. Restores the nightly's release Rust cache and saves none. |
 | Tag `v0.0.0-rc.dryrun*` | The same, without the version check (for measuring) |
-| Release tag `vX.Y.Z` | Full CI and release builds; independently, `release.yml` promotes the candidate's files into a draft release |
+| Release tag `vX.Y.Z` | Full CI and release builds; the release waits only for a successful `ci-result` job from a push, merge queue or tag CI run on the exact release commit (`scripts/require-green-ci.py`), never for reported-only jobs such as the Docker image build; independently, `release.yml` promotes the candidate's files into a draft release |
 | Tag `v0.0.0-dryrun*` | The same, but no release is created and the elapsed time is logged |
 | Pull request (including packaging changes and labels) | Fast Linux checks in `ci.yml`; docs-only changes use focused docs tests |
 | Merge queue group | Full CI matrix, all placements and full release builds, required by `ci-result` |
 | Push to `main` | `ci.yml` only; it saves the debug Rust caches that pull requests restore |
 | Run by hand (`gh workflow run ci.yml --ref <branch>`) | Full queue matrix, including placements and release builds |
 | Run by hand (`gh workflow run release-build.yml --ref <branch>`) | Release builds only |
-| Nightly | Its own daily build of `main`, unchanged |
+| Nightly | Its own daily build of `main`; on a night it builds the pinned cadmpeg it saves the release Rust cache per target that the release builds restore |
+
+The release gate accepts a push to main, merge queue (`merge_group`), or tag run with the same `head_sha`; a passing run means the release need not wait for CI to run again on the tag. A pull request's own run, and results from other commit SHAs, never count.
 
 On Linux each build job also runs `scripts/package-appimage.sh`, which makes
 `dutchman-X.Y.Z-<arch>.AppImage` (`<arch>` is `x86_64` or `aarch64`) and its `.zsync`, each with a
@@ -153,6 +229,18 @@ candidate builds (`release-build.yml`) don't build the plugin yet. A change to
 `crates/dutchman-plugin/plugin.json` or `.cargo/config.toml` starts the full build on a pull
 request. See [the plugin notes](plugin.md).
 
+CI's `plugin-size` job builds and packages the shipping plugin for code changes in the
+merge queue and on main, and for pull requests that change the plugin, its packaging or
+the cadmpeg pin, or carry the `plugin-size` label (it counts from the next push; adding a
+label does not start a run). Other code pull requests skip it.
+The nightly workflow repeats the check before publishing, providing a daily backstop,
+using the same `scripts/build-shipping-plugin.sh` commands as the release job. It warns
+at 58 MiB (60,817,408 bytes) and fails above the package budget (67,000,000 bytes by
+default, controlled by `PLUGIN_WASM_MAX_BYTES`). The job summary reports component bytes
+and headroom to the warning threshold, package budget and SolidCraft's 67,108,864-byte
+component cap, including when packaging rejects an oversized component. The separate
+`plugin-host` test build uses a larger budget and does not check shipping size.
+
 For just the Linux x86_64 tarball and its checksum, dispatch with `targets: linux-x86_64`: `gh workflow run release-build.yml --ref <branch> -f targets=linux-x86_64`.
 
 A full build makes each platform's archive
@@ -170,7 +258,15 @@ archives. The per-chip Mac archives remain release assets for Homebrew. On Windo
 installs the MSI, upgrades it from a lower version and over a second build of the same version
 (`MajorUpgrade` allows same-version upgrades, so rc.2 installs over rc.1),
 refuses a downgrade, installs as a standard user, uninstalls, and runs the release-mode updater
-tests. Rust caches are kept per target and profile for those checks and saved only by pushes to `main`. The full release builds (queue groups, candidate and stable tags, runs by hand) restore and save no cache: what users download is always built from scratch.
+tests. Rust caches are kept per target and profile for those checks and saved only by pushes to `main`. The full release builds (queue groups, candidate and stable tags, runs by hand) restore the
+release cache that the nightly saves on `main` for each target (`release-<target>`) and never
+save one. The nightly saves it only on a night its probe picked the pinned cadmpeg, the commit a
+release builds, so a tag can't change what later builds start from. The cache holds only third-party
+dependencies: Dutchman's own crates are always compiled from the tagged source. Its key covers
+`Cargo.lock`, the Rust toolchain and the `CARGO*`/`RUST*` variables, so the nightly's release
+build jobs set the same ones as `release-build.yml`; `scripts/tests/test_release_build_cache.py`
+checks they match. A build that finds no match (a new toolchain or lock file before the next
+nightly) starts from an older cache of the same toolchain, or from scratch, within the 300-minute cap.
 
 The `plan` job enables all release targets for every queue group, candidate or stable tag,
 and manual full run. It no longer filters packaging paths or reads PR labels. The queue
@@ -232,17 +328,34 @@ still mounts, retains all three items and passes `hdiutil verify`.
 
 Every binary that is published (release archives, the AppImage, the Windows installer, the
 plugin zip, the container image) is built on GitHub's hosted runners, which start clean for
-each job. The self-hosted `flyer` runners run CI checks only (`ci.yml`: clippy, wasm, msrv,
+each job. The self-hosted `flyer` runners run CI checks only (`ci.yml`: clippy,
 docs, the Linux tests and the SolidCraft round-trip; `placements.yml`: the two small placement
 checks), never anything that ships. A job uses them only when the run is a merge queue group, a
 push to `main`, or a pull request from this repository (not a fork) whose author is not a bot
 (Dependabot stays on GitHub, because it runs new dependencies' build scripts); everything else,
 and every run while the repository variable `FLYER` is `off`, uses GitHub's runners. ARM, Windows,
-macOS, Docker and root-needing jobs stay on GitHub. Moving a release
+Docker, root-needing jobs, `msrv` and `wasm` (which install an older toolchain or extra targets)
+stay on GitHub.
+
+Our self-hosted runners supplement GitHub's; they never make a run wait. At the start of each run,
+`scripts/pick-runners.sh` reads the repository's queued and running jobs: a macOS job (tests, the
+first-run check, the nightly Mac builds) uses our Mac runner only when no other job is running on
+it or waiting for it, and a `flyer` job uses `flyer` only while fewer jobs than `FLYER_SLOTS`
+(repository variable, default 6) hold or wait for it. Otherwise, and whenever the check fails, the
+job runs on GitHub's hosted runners (`macos-latest`, `ubuntu-latest`). Pull requests from forks
+always use GitHub's runners. Moving a release
 build to a self-hosted runner needs a GitHub build and a self-hosted build of the same commit
 to match bit for bit first.
 
 ## Stable and nightly
+
+Dutchman pins `raykholo/cadmpeg` at `8460f16016eca15e524fab9f6298dafe6d264fbb`, tag
+`dutchman-pin-2026-12-02k2`: the `dutchman-pin-2026-11-30j` stack plus Fusion fixes (#2741, #2743,
+#2753, #2734, #2739, #2598, #2063 and member-file fixes), Onshape codec fixes (#2608, #2777, #2778,
+#2779) and Inventor older-part features (#2756). cadmpeg main has since removed the history-body,
+spreadsheet and drawing-kind APIs Dutchman reads, so this pin stays on the 0.4.x API line until
+Dutchman moves to the new API (#1271). Move back to cadmpeg main then. This tagged fork stack is an
+exception to the stable-release policy below.
 
 A stable release depends on cadmpeg at one commit of its `main` branch, taken from cadmpeg's
 own repository (`https://github.com/cadmpeg/cadmpeg`) and pinned as the same `rev` for every
@@ -257,12 +370,31 @@ each day from Dutchman's `main` against cadmpeg's `main` (`scripts/use-cadmpeg-m
 `.github/workflows/nightly.yml`). Each build publishes the pre-release anew, so its date on the
 releases page is the build's. The stable release after the pin moves carries it.
 
+While the pin is a commit of the `raykholo/cadmpeg` fork, every commit the fork carries beyond cadmpeg's
+`main` should say where it stands: `Upstream: cadmpeg/cadmpeg#NNNN` (an open or merged pull request) or
+`Upstream: none: <reason>` in its message; a cherry pick may rely on the line of the commit it was picked from.
+`scripts/check-cadmpeg-upstream.py` lists the commits that don't. The "cadmpeg pin" check runs it on pull
+requests that change `Cargo.toml` and only warns; `--strict` refuses, and `--override "<reason>"` prints the
+line to record in the pin tag's message.
+
+If cadmpeg's `main` does not resolve or build with Dutchman's `main` (a probe job runs
+`cargo check --workspace --tests` on it first), the nightly is built on the cadmpeg commit
+`Cargo.toml` pins instead. Its release notes name that commit, say that cadmpeg's `main` doesn't
+build with Dutchman's `main` yet, and quote the first error. Every test and the SolidCraft round
+trip still have to pass; a build whose tests failed is never published. The workflow keeps one
+issue, titled "Nightly build problem" with the label `nightly`: it opens or updates it when the
+fallback was used or no nightly could be published, and closes it when a nightly on cadmpeg's
+`main` succeeds again. The decisions live in `scripts/nightly-cadmpeg.py`, tested by
+`scripts/tests/test_nightly_cadmpeg.py`. Probe diagnostics strip Cargo terminal colors before
+selecting the first error, so downloads of crates such as `thiserror` do not hide it.
+The tracking issue distinguishes a published pinned build from a failed or skipped publication.
+
 Nightly and release macOS builds use the same release profile, target triples, packages, and
-default features. The nightly keeps its own Rust cache per target (`macos-release-<target>`);
-release candidate builds use no cache and build from scratch.
+default features. The nightly saves their Rust cache per target (`release-<target>`) on `main`, on pinned-cadmpeg nights;
+release candidate builds restore it and save nothing.
 
 Regular releases build with the `release` profile: thin LTO and 16 codegen units. A major or
-stable release, starting with 0.3.0, builds with a slower, fully optimised profile instead
+stable release, starting with 0.3.0, builds with a slower, fully optimized profile instead
 (one codegen unit and fat LTO).
 
 All cadmpeg crates, including cadmpeg-registry, come directly from the pinned git revision.
@@ -278,12 +410,24 @@ the rolling `candidates` pre-release with the archives, their SHA-256 files and
 `candidates.json`. `dutchman investigate` compares a user's design against them and the
 nightly. Remove an entry once its fix is released; an empty list publishes an empty release.
 
+## SolidCraft Workshop listing
+
+`solidcraft-workshop.json` at the repository root is what the SolidCraft Workshop reads to list the
+plugin. Its `version` must equal the workspace version and `min_app_version` the plugin manifest's
+`min_host_version`; a unit test checks both, and that the package is `dutchman-plugin-<version>.zip`,
+the release's plugin file. The Workshop reads the file from the default branch and the package from
+the release tagged `v<version>`, so a version bump changes the listing file in the same pull request.
+
+The listing's `files` also names the picture: an entry with `"role": "image"` and a `path` inside the
+repository (`docs/workshop/workshop-card.png`, 1200 x 900). The Workshop uses the first image as the
+listing's cover.
+
 ## Container image
 
 The Linux archive builds run in Debian bookworm so their glibc requirements fit the
 `debian:bookworm-slim` runtime. `docker/release.Dockerfile` installs the CLI and MCP
 server, plus `dutchman-web` whenever it is included in the archives, and retains the
-licence files. Image licence metadata comes from `Cargo.toml`. Only the image publishing
+license files. Image license metadata comes from `Cargo.toml`. Only the image publishing
 jobs receive `packages: write`. The nightly image job waits for the nightly pre-release
 publication to succeed, then publishes `ghcr.io/dutchman-cad/dutchman:nightly` from the
 same run's Linux artifacts.
@@ -304,8 +448,8 @@ pulls work. See [Docker](docker.md) for conversion, MCP and Compose examples.
 The **Public corpus sweep** workflow (`.github/workflows/corpus-sweep.yml`) converts the CAD
 files of public repositories on GitHub's free runners, so a sweep over a real-world corpus does
 not need anyone's machine. `corpus/public.toml` lists the sources: only public repositories under
-an open licence, each with its SPDX licence. The workflow reads the licence from the GitHub API
-and skips a source whose licence no longer matches. A repository with no open licence is not
+an open license, each with its SPDX license. The workflow reads the license from the GitHub API
+and skips a source whose license no longer matches. A repository with no open license is not
 listed (the file says which were left out). It fetches only the CAD files, never the whole
 repository, and publishes nothing: the results are workflow artifacts and the run summary.
 
@@ -343,3 +487,27 @@ Use hashes of the exact diagnostic report ids, including their existing prefix.
 The app reads this through its normal release check and compares locally.
 Release builds send reports to the service address in `crates/dutchman/src/report_send.rs`.
 `DUTCHMAN_REPORT_ENDPOINT` at build time replaces it, for example for a staging service.
+
+## Bundled electronics module
+
+`packaging/electronics.lock` pins the module version, asset URL and SHA-256 for each target,
+including macOS universal. Before merging a version update, run
+`scripts/update-electronics-lock.sh 0.1.0` on a machine with network access and review the
+checksums fetched from the module release's `.sha256` files. PLACEHOLDER values fail packaging;
+all must be filled before merge. The module archives must include their license files.
+
+Set `DUTCHMAN_ELECTRONICS_DIR` to an already-fetched folder containing the target’s
+`dutchman-electronics` (`.exe` on Windows) and `THIRD-PARTY/` to package it without a download.
+Tests use synthetic programs and notices through this override. When it is unset,
+the shared archive, AppImage, MSI and disk image packagers fetch and verify the module before
+including it beside Dutchman's programs. The app includes it in both MacOS and Helpers before
+ad hoc deep signing. Notices go in THIRD-PARTY/dutchman-electronics (in the app's Resources
+or the AppImage's license folder). The container images inherit the module and notices from
+the Linux archives. A final release ships its own tag's build of the same commit, made the same way.
+`packaging/arch/update.sh` reads the same lock when updating PKGBUILD and .SRCINFO; run it
+after filling the lock and before publishing the Arch package.
+
+The candidate smoke check converts the synthetic `electronics-smoke.kicad_pcb` fixture with
+the packaged Dutchman command and asserts a nonempty SolidCraft output. Intel macOS is
+cross-compiled; the universal app's command is checked on the Apple silicon runner.
+Release workflow changes need a green dry run from the branch before merge.

@@ -64,7 +64,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             return Err("sweep paths of input edges need SolidCraft 0.44 or newer; choose a newer target to keep this feature editable".to_owned());
         }
         let selection = definition.get("path").ok_or("it has no path")?;
-        let (inputs, points) = super::blend::historical(feature, selection, ctx, false)?;
+        let (inputs, points) = super::blend::historical(feature, selection, ctx)?;
         super::blend::connected(&inputs)?;
         if let Some((sketch, path)) = super::edge_path::sketch(feature, selection, &inputs, ctx)? {
             (Some(sketch), path, None)
@@ -197,6 +197,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
                 subject: String::new(),
                 edges: inputs,
                 angle_chamfer: false,
+                square_faces: false,
                 unequal: None,
                 face: None,
                 extra: None,

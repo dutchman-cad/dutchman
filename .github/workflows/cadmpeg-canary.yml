@@ -16,7 +16,7 @@ permissions:
   issues: write
 
 concurrency:
-  group: cadmpeg-canary
+  group: cadmpeg-canary-${{ github.event_name == 'schedule' && 'schedule' || 'run' }}
   cancel-in-progress: false
 
 env:
@@ -28,12 +28,13 @@ env:
 
 jobs:
   canary:
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

@@ -1,0 +1,77 @@
+name: Doc links
+
+# Checks that the links in README.md, docs/ and skills/ to this repository's releases and to
+# dutchmancad.xyz still resolve (scripts/check-doc-links.py). A pull request that touches the docs
+# runs it; a weekly run catches links that break later, such as a renamed branch or release.
+# A failing weekly run opens or updates one tracking issue (label `docs-links`).
+
+on:
+  pull_request:
+    paths:
+      - "docs/**"
+      - "README.md"
+      - "skills/**"
+      - "scripts/check-doc-links.py"
+      - "scripts/tests/test_check_doc_links.py"
+      - ".github/workflows/doc-links.yml"
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: doc-links-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || 'run' }}
+  cancel-in-progress: true
+
+jobs:
+  links:
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Name the cache week
+        id: week
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      # Links found fine in the last 24 hours are not requested again.
+      - uses: actions/cache@v6
+        with:
+          path: .cache/doc-links.json
+          key: doc-links-${{ steps.week.outputs.week }}-${{ github.run_id }}
+          restore-keys: doc-links-${{ steps.week.outputs.week }}-
+      - name: Test the checker
+        run: python3 -m unittest discover -s scripts/tests -p test_check_doc_links.py -v
+      - name: Check the links
+        run: python3 -I scripts/check-doc-links.py
+
+  # One tracking issue (label `docs-links`): opened or updated when the weekly run fails,
+  # closed when a weekly run passes.
+  report:
+    needs: links
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && github.event_name == 'schedule')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      RESULT: ${{ needs.links.result }}
+    steps:
+      - name: Open, update or close the tracking issue
+        run: |
+          number=$(gh issue list --label docs-links --state open --json number -q '.[0].number')
+          if [ "$RESULT" = success ]; then
+            if [ -n "$number" ]; then
+              gh issue close "$number" --comment "The weekly docs link check passes again: $RUN_URL"
+            fi
+          elif [ "$RESULT" = failure ]; then
+            body="The weekly docs link check found a link that no longer works. The run lists each file, line and address: $RUN_URL"
+            if [ -n "$number" ]; then
+              gh issue comment "$number" --body "$body"
+            else
+              gh label create docs-links --description "A link in the docs is broken" --color FBCA04 2>/dev/null || true
+              gh issue create --title "Docs link problem" --label docs-links --body "$body"
+            fi
+          fi

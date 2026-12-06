@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 
 /// The platform's diagnostic folder. Resolving it does not create it.
 pub fn default_folder() -> Result<PathBuf, String> {
+    if let Some(dir) = dutchman_telemetry::isolated_dir("diagnostics") {
+        return Ok(dir);
+    }
     let home = || {
         std::env::var_os("HOME")
             .filter(|value| !value.is_empty())
@@ -445,13 +448,15 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let status = dutchman_core::background_command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "diagnostics::location::tests::running_log_is_found_at_launch_in_an_isolated_home",
             ])
             .env("DUTCHMAN_RUNLOG_RECOVERY_CHILD", "1")
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("HOME", dir.path())
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("LOCALAPPDATA", dir.path())
             .env("XDG_STATE_HOME", dir.path())
             .status()

@@ -12,33 +12,46 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class CiResultTests(unittest.TestCase):
-    def check_results(self, event, release=False, failed=None, results=None, docs=False, platform=False, floor=False):
+    def check_results(self, event, release=False, failed=None, results=None, docs=False, platform=False, floor=False,
+                      placements=False, lockfile=False, plugin=False, plugin_label=False):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         script = workflow.split('echo "$RESULTS" | python3 -c \'\n', 1)[1]
         script = textwrap.dedent(script.rsplit("\n          '", 1)[0])
         full = event not in ("pull_request", "merge_group")
         active = {"changes", "release-notes", "fmt", "clippy", "test"}
+        if event != "pull_request" or plugin or plugin_label:
+            active.add("plugin-size")
         if full:
             active |= {"wasm", "msrv", "solidcraft-roundtrip", "test-macos",
                        "docker", "test-arm", "placements"}
         if event == "workflow_dispatch" and release:
             active.add("release-build")
-        jobs = active | {"docs", "test-arm-again", "release-build", "wasm", "msrv",
+        jobs = active | {"docs", "test-arm-again", "release-build", "wasm", "msrv", "plugin-size",
                          "solidcraft-roundtrip", "test-macos", "docker", "test-arm", "placements"}
         needs = {job: {"result": "success" if job in active else "skipped"} for job in jobs}
         needs["changes"]["outputs"] = {key: "true" for key in ("code", "rust", "docker")}
         needs["changes"]["outputs"]["full"] = str(full).lower()
         if event == "merge_group":
+            active |= {"placements", "solidcraft-roundtrip"}
+            needs["placements"]["result"] = "success"
+            needs["solidcraft-roundtrip"]["result"] = "success"
+        needs["changes"]["outputs"].update(platform=str(platform).lower(), floor=str(floor).lower(),
+                                             plugin=str(plugin).lower())
+        if lockfile:
+            needs["changes"]["outputs"]["lockfile"] = "true"
+            active.add("msrv")
+            needs["msrv"]["result"] = "success"
+        if event == "pull_request" and placements:
+            needs["changes"]["outputs"]["placements"] = "true"
             active.add("placements")
             needs["placements"]["result"] = "success"
-        needs["changes"]["outputs"].update(platform=str(platform).lower(), floor=str(floor).lower())
         if event == "pull_request":
             if platform:
                 needs["test-macos"]["result"] = "success"
             if floor:
                 needs["solidcraft-roundtrip"]["result"] = "success"
         if docs:
-            for job in ("fmt", "clippy", "test", "placements"):
+            for job in ("fmt", "clippy", "plugin-size", "test", "placements", "solidcraft-roundtrip"):
                 needs[job]["result"] = "skipped"
             needs["docs"]["result"] = "success"
             needs["changes"]["outputs"].update(code="false", rust="false", docker="false")
@@ -52,8 +65,59 @@ class CiResultTests(unittest.TestCase):
             [sys.executable, "-c", script], input=json.dumps(needs), text=True,
             capture_output=True,
             env={**os.environ, "EVENT": event, "RELEASE_BUILDS": str(release).lower(),
-                 "GITHUB_REF": "refs/heads/test"},
+                 "GITHUB_REF": "refs/heads/test", "PLUGIN_SIZE_LABEL": str(plugin_label).lower()},
         )
+
+    def test_size_job_matches_required_selection(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        block = workflow.split("  plugin-size:\n", 1)[1]
+        job_if = next(line.strip()[4:] for line in block.splitlines()
+                      if line.startswith("    if: "))
+        self.assertEqual(job_if, "(github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1')"
+                         " && (needs.changes.outputs.plugin_size == 'true')")
+        condition = next(line.strip()[len("plugin_size: ${{ "):-len(" }}")]
+                         for line in workflow.splitlines()
+                         if line.strip().startswith("plugin_size: ${{ "))
+        for event in ("pull_request", "merge_group", "push"):
+            for code in (False, True):
+                for plugin, label in ((False, False), (True, False), (False, True)):
+                    with self.subTest(event=event, code=code, plugin=plugin, label=label):
+                        expression = condition
+                        values = {
+                            "contains(github.event.pull_request.labels.*.name, 'plugin-size')": label,
+                            "github.event_name": event,
+                            "steps.diff.outputs.code": str(code).lower(),
+                            "steps.diff.outputs.plugin": str(plugin).lower(),
+                        }
+                        for key, value in values.items():
+                            expression = expression.replace(key, repr(value))
+                        scheduled = eval(expression.replace("&&", "and").replace("||", "or"),
+                                         {"__builtins__": {}})
+                        self.assertEqual(scheduled, code and
+                                         (event != "pull_request" or plugin or label))
+
+    def test_pr_without_plugin_change_skips_size_check(self):
+        result = self.check_results("pull_request", results={"plugin-size": "skipped"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_plugin_pr_and_label_require_size_check(self):
+        for selection in ({"plugin": True}, {"plugin_label": True}):
+            with self.subTest(selection=selection):
+                result = self.check_results("pull_request", **selection)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for outcome in ("failure", "skipped"):
+                    result = self.check_results("pull_request", **selection,
+                                                results={"plugin-size": outcome})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("plugin-size", result.stderr)
+
+    def test_queue_and_main_require_size_check(self):
+        for event in ("merge_group", "push"):
+            for outcome in ("failure", "skipped"):
+                with self.subTest(event=event, outcome=outcome):
+                    result = self.check_results(event, results={"plugin-size": outcome})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("plugin-size", result.stderr)
 
     def test_queue_does_not_require_release_packaging(self):
         result = self.check_results("merge_group")
@@ -82,10 +146,31 @@ class CiResultTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_queue_skips_platform_and_image_checks(self):
-        for job in ("test-arm", "test-macos", "wasm", "msrv", "solidcraft-roundtrip"):
+        for job in ("test-arm", "test-macos", "wasm", "msrv"):
             with self.subTest(job=job):
                 result = self.check_results("merge_group", results={job: "success"})
                 self.assertNotEqual(result.returncode, 0)
+
+    def test_a_pin_or_assembly_pr_requires_the_placement_sets(self):
+        result = self.check_results("pull_request", placements=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.check_results("pull_request", placements=True, failed="placements")
+        self.assertNotEqual(result.returncode, 0)
+        # Without the filter a pull request does not run them, and a run would be unexpected.
+        result = self.check_results("pull_request", results={"placements": "success"})
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_a_cargo_lock_change_requires_the_msrv_build(self):
+        for event in ("pull_request", "merge_group"):
+            with self.subTest(event=event):
+                result = self.check_results(event, lockfile=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                result = self.check_results(event, lockfile=True, failed="msrv")
+                self.assertNotEqual(result.returncode, 0)
+
+    def test_queue_requires_the_solidcraft_replay(self):
+        result = self.check_results("merge_group", failed="solidcraft-roundtrip")
+        self.assertNotEqual(result.returncode, 0)
 
     def test_queue_requires_linux_tools_and_smoke_placements(self):
         result = self.check_results("merge_group", failed="placements")
@@ -102,8 +187,11 @@ class CiResultTests(unittest.TestCase):
                     result = self.check_results(event, failed=job)
                     self.assertNotEqual(result.returncode, 0)
 
-    def test_image_build_is_reported_not_required(self):
-        # release-image.yml checks the published image before pushing it.
+    def test_image_build_is_not_waited_for(self):
+        # release-image.yml checks the published image; a slow build must not hold ci-result.
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        block = workflow.split("  ci-result:\n", 1)[1].split("\n    if:", 1)[0]
+        self.assertNotIn("docker", block)
         for event in ("push", "schedule", "workflow_dispatch"):
             for outcome in ("failure", "cancelled", "skipped"):
                 with self.subTest(event=event, outcome=outcome):
@@ -119,12 +207,15 @@ class CiResultTests(unittest.TestCase):
                       "needs.changes.outputs.full": "false", "needs.changes.outputs.code": "true",
                       "needs.changes.outputs.rust": "true", "needs.changes.outputs.docker": "true",
                       "needs.changes.outputs.platform": "true", "needs.changes.outputs.floor": "true",
+                      "needs.changes.outputs.lockfile": "false",
                       "needs.placements.result": "success", "needs.test-arm.result": "failure"}
             for key, value in values.items():
                 condition = condition.replace(key, repr(value))
             condition = re.sub(r"!(?!=)", "not ", condition.replace("&&", "and").replace("||", "or"))
             with self.subTest(job=job):
-                self.assertFalse(eval(condition, {"__builtins__": {}}))
+                # The SolidCraft replay is the one job the queue runs for every code change.
+                scheduled = eval(condition, {"__builtins__": {}})
+                self.assertEqual(scheduled, job == "solidcraft-roundtrip")
 
     def test_full_ci_accepts_retry_after_timeout_or_shutdown(self):
         # A timeout can appear as failure or cancelled in the needs context.

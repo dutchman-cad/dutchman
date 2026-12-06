@@ -1,0 +1,564 @@
+//! The operations projected so far: extrusions and revolutions of whole sketches.
+
+use serde_json::{json, Map, Value};
+
+use super::json::{kind, literal, number, payload, vector, xyz};
+use super::sketch::Sketches;
+use super::{extent, Plan};
+
+type Projection = Result<(Value, Vec<String>), String>;
+
+/// The model-history operation of a design operation, with the ids of the feature rows it
+/// reads. An operation outside the projected kinds, or one stating an operand not projected
+/// yet, is an `Err` naming what stops it.
+pub(super) fn project(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+) -> Projection {
+    match kind(operation) {
+        Some("extrude") => extrude(payload(operation), feature, plan, sketches),
+        Some("revolve") => revolve(payload(operation), feature, plan, sketches),
+        Some(kind @ ("fillet" | "chamfer")) => {
+            blend(kind, payload(operation), feature, &plan.input_topologies)
+        }
+        Some("unresolved") => Err("the source states only its family".to_owned()),
+        Some("native") => Err("the source states only its own kind".to_owned()),
+        Some(other) => Err(format!("a {other} is not projected yet")),
+        None => Err("its operation is malformed".to_owned()),
+    }
+}
+
+/// The whole sketch a profile names, and the feature row that carries it.
+fn profile<'a>(
+    selection: Option<&'a Value>,
+    feature: &str,
+    plan: &'a Plan,
+    sketches: &Sketches<'_>,
+) -> Result<(&'a str, &'a str), String> {
+    let selection = selection.ok_or("it states no profile")?;
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
+        return Err("its profile is read in a state other than its input".to_owned());
+    }
+    if selection.get("native").is_some() {
+        return Err("its profile has a native selection, which is not projected yet".to_owned());
+    }
+    let picks = selection.get("picks").unwrap_or(&Value::Null);
+    if kind(picks) != Some("named") {
+        return Err("its profile is not a named pick".to_owned());
+    }
+    let named = payload(picks).as_array().map_or(&[][..], Vec::as_slice);
+    let [pick] = named else {
+        return Err("its profile does not name exactly one sketch".to_owned());
+    };
+    let target = pick.get("target").unwrap_or(&Value::Null);
+    let only_target = pick.as_object().is_some_and(|pick| pick.len() == 1);
+    if kind(target) != Some("sketch") || !only_target {
+        return Err(
+            "its profile is not a whole sketch, which is all that is projected yet".to_owned(),
+        );
+    }
+    let sketch = payload(target)
+        .as_str()
+        .ok_or("its profile sketch is malformed")?;
+    let carrier = plan
+        .sketch_features
+        .get(sketch)
+        .ok_or_else(|| format!("its profile sketch {sketch} is not part of the history"))?;
+    // An input selection can only see a preceding sketch, including a sketch
+    // synthesized immediately before its owner. Never turn a forward reference
+    // into an apparently editable feature with different evaluation semantics.
+    let consumer = plan
+        .positions
+        .get(feature)
+        .ok_or("its feature is not in the timeline")?;
+    let producer = plan
+        .positions
+        .get(carrier)
+        .or_else(|| {
+            plan.owned.iter().find_map(|(owner, owned)| {
+                owned
+                    .iter()
+                    .any(|id| id == sketch)
+                    .then(|| plan.positions.get(owner))
+                    .flatten()
+            })
+        })
+        .ok_or("its profile sketch has no timeline position")?;
+    if producer > consumer || (producer == consumer && carrier == feature) {
+        return Err(
+            "its input profile names a sketch that is not available before this feature".to_owned(),
+        );
+    }
+    sketches
+        .build(sketch)
+        .map_err(|reason| format!("its profile sketch {sketch} is not projected: {reason}"))?;
+    Ok((sketch, carrier))
+}
+
+fn profile_row(sketch: &str) -> Value {
+    json!({"kind": "planar", "value": {"kind": "sketch", "value": sketch}})
+}
+
+/// The Boolean of a feature's output: `Some` when the design states one.
+fn operation_of(output: &Value) -> Result<Option<&'static str>, String> {
+    let Some(boolean) = output.get("boolean") else {
+        return Ok(None);
+    };
+    match kind(boolean) {
+        Some("new_body") => Ok(Some("new_body")),
+        Some("apply") => {
+            if boolean.get("targets").is_some() {
+                return Err(
+                    "it combines with bodies it names, which is not projected yet".to_owned(),
+                );
+            }
+            let op = boolean.get("op").and_then(kind);
+            match op {
+                Some("join") => Ok(Some("join")),
+                Some("cut") => Ok(Some("cut")),
+                Some("intersect") => Ok(Some("intersect")),
+                Some(other) => Err(format!("a {other} combination is not projected yet")),
+                None => Err("its combination is malformed".to_owned()),
+            }
+        }
+        _ => Err("its combination is malformed".to_owned()),
+    }
+}
+
+/// The Boolean of an output. A combination the design does not state is written as the model
+/// row's own unresolved state, which the mapper refuses with its own reason.
+fn required_op(output: &Value) -> Result<&'static str, String> {
+    Ok(operation_of(output)?.unwrap_or("unresolved"))
+}
+
+/// Whether the output is a solid. A form the design leaves unstated is left unstated.
+fn solid(output: &Value) -> Result<Option<bool>, String> {
+    match output.get("body").and_then(kind) {
+        None => Ok(None),
+        Some("solid") => Ok(Some(true)),
+        Some(other) => Err(format!("a {other} result is not projected yet")),
+    }
+}
+
+/// Whether the design states a value: present, and not null or empty.
+fn stated(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+        _ => true,
+    }
+}
+
+/// Refuses every stated operand outside `known`, the operand keys the projection understands
+/// for the operation. A key in `named` is refused with its own description; any other stated
+/// key is refused by name, so an operand added to the design later is refused, not ignored.
+pub(super) fn refuse_stated(
+    operation: &Value,
+    known: &[&str],
+    named: &[(&str, &str)],
+) -> Result<(), String> {
+    let Some(fields) = operation.as_object() else {
+        return Err("its operation is malformed".to_owned());
+    };
+    for (key, what) in named {
+        if fields.get(*key).is_some_and(stated) {
+            return Err(format!("it states {what}, which is not projected yet"));
+        }
+    }
+    for (key, value) in fields {
+        if !known.contains(&key.as_str()) && stated(value) {
+            return Err(format!("it states {key}, which is not projected yet"));
+        }
+    }
+    Ok(())
+}
+
+/// The operand keys of an extrusion that the projection reads or ignores by design.
+pub(super) const EXTRUDE_KEYS: &[&str] = &[
+    "profile",
+    "direction",
+    "origin",
+    "span",
+    "output",
+    "native_options",
+    "source_settings",
+];
+
+/// The operand keys of a revolution that the projection reads or ignores by design.
+pub(super) const REVOLVE_KEYS: &[&str] = &[
+    "profile",
+    "axis",
+    "span",
+    "output",
+    "native_options",
+    "source_settings",
+];
+
+fn extrude(operation: &Value, feature: &str, plan: &Plan, sketches: &Sketches<'_>) -> Projection {
+    refuse_stated(
+        operation,
+        EXTRUDE_KEYS,
+        &[
+            ("loops", "a loop nesting"),
+            ("draft", "a draft"),
+            ("fit", "a profile fit"),
+            ("outside", "an outside setting"),
+            ("sheet_cut", "a sheet cut"),
+        ],
+    )?;
+    let (sketch, carrier) = profile(operation.get("profile"), feature, plan, sketches)?;
+    let output = operation.get("output").unwrap_or(&Value::Null);
+    let mut row = Map::new();
+    row.insert("profile".to_owned(), profile_row(sketch));
+    // The model row cannot leave a direction or a start out; what the design does not state
+    // is written as the row's own unresolved state, which the mapper refuses by name.
+    row.insert("start".to_owned(), json!({"kind": "unresolved"}));
+    let mut reversed = match operation.get("direction") {
+        None => None,
+        Some(direction) if kind(direction) == Some("profile_normal") => {
+            match direction.get("reversed").map(literal) {
+                None => Some(false),
+                Some(Some(Value::Bool(state))) => Some(*state),
+                Some(_) => {
+                    return Err(
+                        "its direction is bound to a parameter, which is not projected yet"
+                            .to_owned(),
+                    )
+                }
+            }
+        }
+        Some(_) => {
+            return Err(
+                "its direction is not the profile normal, which is all that is projected yet"
+                    .to_owned(),
+            )
+        }
+    };
+    match operation.get("origin") {
+        None => {}
+        Some(origin) if kind(origin) == Some("profile_plane") => {
+            row.insert("start".to_owned(), json!({"kind": "profile_plane"}));
+        }
+        Some(origin) if kind(origin) == Some("offset") => {
+            let offset = number(payload(origin))?;
+            row.insert(
+                "start".to_owned(),
+                json!({"kind": "offset_profile_plane", "offset": offset}),
+            );
+        }
+        Some(_) => {
+            return Err(
+                "its origin is not the profile plane, which is all that is projected yet"
+                    .to_owned(),
+            )
+        }
+    }
+    if let Some(span) = operation.get("span") {
+        let (extent, against) = extent::extrude(span)?;
+        row.insert("extent".to_owned(), extent);
+        if against {
+            let Some(state) = reversed else {
+                return Err(
+                    "its direction is not stated, so a span against it cannot be placed".to_owned(),
+                );
+            };
+            reversed = Some(!state);
+        }
+    }
+    match reversed {
+        Some(true) => {
+            row.insert(
+                "direction".to_owned(),
+                json!({"kind": "reversed_profile_normal"}),
+            );
+        }
+        Some(false) => {
+            row.insert("direction".to_owned(), json!({"kind": "profile_normal"}));
+        }
+        None => {
+            row.insert("direction".to_owned(), json!({"kind": "unresolved"}));
+        }
+    }
+    row.insert("op".to_owned(), json!(required_op(output)?));
+    if let Some(solid) = solid(output)? {
+        row.insert("solid".to_owned(), json!(solid));
+    }
+    if !row.contains_key("extent") {
+        return Err("it states no extent".to_owned());
+    }
+    Ok((
+        json!({"kind": "extrude", "value": row}),
+        vec![carrier.to_owned()],
+    ))
+}
+
+fn revolve(operation: &Value, feature: &str, plan: &Plan, sketches: &Sketches<'_>) -> Projection {
+    refuse_stated(
+        operation,
+        REVOLVE_KEYS,
+        &[("loops", "a loop nesting"), ("fit", "a profile fit")],
+    )?;
+    let (sketch, carrier) = profile(operation.get("profile"), feature, plan, sketches)?;
+    let output = operation.get("output").unwrap_or(&Value::Null);
+    let mut construction = Map::new();
+    // A revolve names its profile without the planar wrapper an extrude puts around it.
+    construction.insert(
+        "profile".to_owned(),
+        json!({"kind": "sketch", "value": sketch}),
+    );
+    if let Some(axis) = operation.get("axis") {
+        // The design states a construction; only what it resolved to is read.
+        let resolved = axis.get("resolved");
+        let origin = resolved
+            .and_then(|axis| axis.get("origin"))
+            .and_then(vector);
+        let direction = resolved
+            .and_then(|axis| axis.get("direction"))
+            .and_then(vector);
+        if let (Some(origin), Some(direction)) = (origin, direction) {
+            construction.insert(
+                "axis".to_owned(),
+                json!({"origin": xyz(origin), "direction": xyz(direction)}),
+            );
+        }
+    }
+    if let Some(span) = operation.get("span") {
+        construction.insert("extent".to_owned(), extent::revolve(span)?);
+    }
+    if let Some(solid) = solid(output)? {
+        construction.insert("solid".to_owned(), json!(solid));
+    }
+    for (key, what) in [("axis", "an axis"), ("extent", "an extent")] {
+        if !construction.contains_key(key) {
+            return Err(format!("it states no resolved {what}"));
+        }
+    }
+    let mut row = Map::new();
+    row.insert(
+        "construction".to_owned(),
+        json!({"kind": "resolved", "value": construction}),
+    );
+    row.insert("op".to_owned(), json!(required_op(output)?));
+    Ok((
+        json!({"kind": "revolve", "value": row}),
+        vec![carrier.to_owned()],
+    ))
+}
+
+/// Preserve resolved blend groups; never infer historical picks from the final body.
+fn blend(kind: &str, operation: &Value, feature: &str, topologies: &[Value]) -> Projection {
+    refuse_stated(
+        operation,
+        &[
+            "groups",
+            "flip_direction",
+            "native_options",
+            "source_settings",
+        ],
+        &[("setbacks", "vertex setbacks, which are not supported yet")],
+    )?;
+    let groups = operation
+        .get("groups")
+        .and_then(Value::as_array)
+        .filter(|groups| !groups.is_empty() && groups.len() <= 256)
+        .ok_or("its edge groups are missing or exceed the blend limit")?;
+    let mut rows = Vec::new();
+    for group in groups {
+        refuse_stated(
+            group,
+            &["edges", "radius", "spec", "tangency_weight"],
+            &[("setbacks", "vertex setbacks, which are not supported yet")],
+        )?;
+        let edges = group.get("edges").ok_or("its input edges are not given")?;
+        let mut row = group
+            .as_object()
+            .ok_or("its edge group is malformed")?
+            .clone();
+        row.insert("edges".to_owned(), blend_edges(edges, feature, topologies)?);
+        let key = if kind == "fillet" { "radius" } else { "spec" };
+        let dimension = group
+            .get(key)
+            .ok_or_else(|| format!("its {key} is not given"))?;
+        let fields: &[&str] = match super::json::kind(dimension) {
+            Some("constant") if kind == "fillet" => &["radius"],
+            Some("chordal") if kind == "fillet" => &["chord_length"],
+            Some("distance") if kind == "chamfer" => &["distance"],
+            Some("two_distances") if kind == "chamfer" => &["first", "second"],
+            Some("distance_angle") if kind == "chamfer" => &["distance", "angle"],
+            Some("variable") => {
+                return Err(
+                    "variable rounds need a proven chain direction, which is not supported yet"
+                        .to_owned(),
+                )
+            }
+            _ => return Err("its blend dimension law is not supported yet".to_owned()),
+        };
+        let mut converted = dimension
+            .as_object()
+            .ok_or("its blend dimension is malformed")?
+            .clone();
+        for field in fields {
+            let value = dimension
+                .get(*field)
+                .ok_or("its blend dimension is missing")?;
+            converted.insert((*field).to_owned(), json!(number(value)?));
+        }
+        row.insert(key.to_owned(), Value::Object(converted));
+        if let Some(weight) = group.get("tangency_weight").filter(|v| !v.is_null()) {
+            row.insert("tangency_weight".to_owned(), json!(number(weight)?));
+        }
+        rows.push(row);
+    }
+    let mut result = Map::new();
+    result.insert("groups".to_owned(), json!(rows));
+    if let Some(flip) = operation.get("flip_direction") {
+        result.insert(
+            "flip_direction".to_owned(),
+            literal(flip)
+                .filter(|v| v.is_boolean())
+                .ok_or("its chamfer direction is bound to a parameter, which is not projected yet")?
+                .clone(),
+        );
+    }
+    Ok((json!({"kind": kind, "value": result}), Vec::new()))
+}
+
+fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result<Value, String> {
+    if kind(selection) == Some("historical") {
+        return Ok(selection.clone());
+    }
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || selection.get("native").is_some()
+        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+    {
+        return Err("its blend selection has no resolved historical input topology; native or final-body edge picks are not projected yet".to_owned());
+    }
+    let picks = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .filter(|picks| !picks.is_empty() && picks.len() <= 256)
+        .ok_or("its input edge selection is empty or exceeds the blend limit")?;
+    let mut edges = Vec::new();
+    for pick in picks {
+        let target = pick.get("target").unwrap_or(&Value::Null);
+        if kind(target) != Some("edge") || !pick.as_object().is_some_and(|p| p.len() == 1) {
+            return Err(
+                "its blend selection is not a whole named edge, which is all that is projected yet"
+                    .to_owned(),
+            );
+        }
+        edges.push(
+            payload(target)
+                .as_str()
+                .ok_or("its input edge name is missing")?,
+        );
+    }
+    if topologies.len() > 10_000 {
+        return Err("its input topology exceeds the blend resolution limit".to_owned());
+    }
+    let mut states = topologies
+        .iter()
+        .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
+    let state = states
+        .next()
+        .ok_or("its resolved historical input topology is missing")?;
+    if states.next().is_some() {
+        return Err("its historical input topology is ambiguous".to_owned());
+    }
+    let members = state
+        .get("edges")
+        .and_then(Value::as_array)
+        .filter(|members| members.len() <= 10_000)
+        .ok_or("its input edges are missing")?;
+    if !edges
+        .iter()
+        .all(|edge| members.iter().any(|member| member.as_str() == Some(edge)))
+    {
+        return Err("its selected edges are not in its historical input topology".to_owned());
+    }
+    Ok(
+        json!({"kind": "historical", "value": {"state": state.get("id").ok_or("its input topology has no id")?, "edges": edges, "native": "design input edges"}}),
+    )
+}
+
+#[cfg(test)]
+mod blend_tests {
+    use super::*;
+
+    #[test]
+    fn named_blend_edges_use_only_the_features_own_input_state() {
+        let selection = json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{"target": {"kind": "edge", "value": "edge"}}]}});
+        let state = json!({"id": "input", "input_of": "blend", "edges": ["edge"]});
+        let mapped = blend_edges(&selection, "blend", std::slice::from_ref(&state)).unwrap();
+        assert_eq!(mapped["value"]["state"], "input");
+        assert_eq!(mapped["value"]["edges"], json!(["edge"]));
+        assert!(
+            blend_edges(&selection, "other", std::slice::from_ref(&state))
+                .unwrap_err()
+                .contains("missing")
+        );
+        assert!(blend_edges(&selection, "blend", &[state.clone(), state])
+            .unwrap_err()
+            .contains("ambiguous"));
+        assert!(blend_edges(
+            &selection,
+            "blend",
+            &[json!({"id": "input", "input_of": "blend", "edges": []})]
+        )
+        .unwrap_err()
+        .contains("not in"));
+    }
+
+    #[test]
+    fn design_blends_keep_input_selections_and_literal_dimensions() {
+        for (kind, key, law) in [
+            (
+                "fillet",
+                "radius",
+                json!({"kind": "constant", "radius": {"kind": "literal", "value": 2.0}}),
+            ),
+            (
+                "chamfer",
+                "spec",
+                json!({"kind": "distance", "distance": {"kind": "literal", "value": 1.0}}),
+            ),
+        ] {
+            let edges =
+                json!({"kind": "historical", "value": {"state": "input", "edges": ["edge"]}});
+            let mut group = json!({"edges": edges});
+            group[key] = law;
+            let operation = json!({"groups": [group]});
+            let (mapped, _) = blend(kind, &operation, "blend", &[]).unwrap();
+            assert_eq!(mapped["value"]["groups"][0]["edges"], edges);
+            assert!(mapped["value"]["groups"][0][key][if kind == "fillet" {
+                "radius"
+            } else {
+                "distance"
+            }]
+            .is_number());
+            let mut missing = operation.clone();
+            missing["groups"][0]["edges"] = json!({"kind": "native", "value": "pick"});
+            assert!(blend(kind, &missing, "blend", &[])
+                .unwrap_err()
+                .contains("historical input topology"));
+            let mut setback = operation.clone();
+            setback["setbacks"] = json!([{"vertex": "corner"}]);
+            assert!(blend(kind, &setback, "blend", &[])
+                .unwrap_err()
+                .contains("vertex setbacks"));
+            let mut bound = operation;
+            bound["groups"][0][key][if kind == "fillet" {
+                "radius"
+            } else {
+                "distance"
+            }] = json!({"kind": "parameter", "value": "size"});
+            assert!(blend(kind, &bound, "blend", &[])
+                .unwrap_err()
+                .contains("parameter"));
+        }
+    }
+}

@@ -40,6 +40,12 @@ pub struct PartSearch {
     /// More folders, searched with their subfolders, in order, for files the project folder
     /// does not hold.
     pub also: Vec<PathBuf>,
+    /// Which copper layers a circuit board is read with (the electronics module's `--copper`).
+    pub copper: crate::module::CopperLayers,
+    pub board_bodies: crate::module::BoardBodies,
+    pub board_mask: crate::module::BoardMask,
+    pub board_variant: Option<String>,
+    pub models_dir: Option<std::path::PathBuf>,
 }
 
 impl PartSearch {
@@ -50,6 +56,11 @@ impl PartSearch {
             part_positions: crate::PartPositions::Smart,
             project: Some(project.into()),
             also: Vec::new(),
+            copper: Default::default(),
+            board_bodies: Default::default(),
+            board_mask: Default::default(),
+            board_variant: None,
+            models_dir: None,
         }
     }
 }
@@ -234,6 +245,66 @@ impl<'a> Finder<'a> {
         resolve(&folder, &[*file])
             .map(found)
             .ok_or_else(|| self.not_found(root))
+    }
+
+    /// Inventor may be uploaded with only numbered OldVersions copies.
+    /// Search all current copies before accepting a backup, even at the stored path.
+    pub(crate) fn inventor(&self, stored: &str, folder: &Path) -> Result<Found, NotFound> {
+        if self.source.is_some() {
+            return self.source_file(stored, folder);
+        }
+        let original = self.locate(stored, folder);
+        if original
+            .as_ref()
+            .is_ok_and(|found| !inventor_backup(&found.path))
+        {
+            return original;
+        }
+        let folder = absolute(folder);
+        let project = self.project.get_or_init(|| self.project(&folder));
+        let (_, components) = split(stored);
+        let Some(file) = components.last() else {
+            return original;
+        };
+        let name = inventor_name(file);
+        let mut wanted = components.clone();
+        wanted.pop();
+        wanted.push(&name);
+        let roots: Vec<&Path> = std::iter::once(project.root.as_path())
+            .chain(
+                project
+                    .named
+                    .iter()
+                    .filter_map(|(named, _)| named.path.as_deref()),
+            )
+            .chain(self.also.iter().map(|(root, _)| root.as_path()))
+            .collect();
+        let indexes: Vec<_> = roots.iter().map(|root| Index::inventor(root)).collect();
+        for backup in [false, true] {
+            for (root, index) in roots.iter().zip(&indexes) {
+                let filtered = Index {
+                    by_name: index
+                        .by_name
+                        .iter()
+                        .map(|(name, paths)| {
+                            (
+                                name.clone(),
+                                paths
+                                    .iter()
+                                    .filter(|path| inventor_backup(path) == backup)
+                                    .cloned()
+                                    .collect(),
+                            )
+                        })
+                        .collect(),
+                    truncated: index.truncated,
+                };
+                if let Some(found) = pick(&filtered, &wanted, &folder, root) {
+                    return Ok(found);
+                }
+            }
+        }
+        original
     }
 
     /// FreeCAD links prefer the copy beside the assembly before relocated stored paths.
@@ -480,11 +551,45 @@ fn pick(index: &Index, components: &[&str], folder: &Path, base: &Path) -> Optio
     })
 }
 
+/// The logical Inventor file name, with a four-digit backup revision removed.
+fn inventor_name(name: &str) -> String {
+    let lower = name.to_lowercase();
+    if let Some((stem, ext)) = lower.rsplit_once('.') {
+        if matches!(ext, "ipt" | "iam") {
+            if let Some((base, revision)) = stem.rsplit_once('.') {
+                if revision.len() == 4 && revision.bytes().all(|b| b.is_ascii_digit()) {
+                    return format!("{base}.{ext}");
+                }
+            }
+        }
+    }
+    lower
+}
+
+pub(crate) fn inventor_backup(path: &Path) -> bool {
+    path.components().any(|part| {
+        part.as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case("oldversions")
+    }) || path.file_name().is_some_and(|name| {
+        let name = name.to_string_lossy();
+        inventor_name(&name) != name.to_lowercase()
+    })
+}
+
 impl Index {
     /// The part and assembly files under `root`, leaving out Inventor's backup folders (`OldVersions`),
     /// folders holding another project file, hidden folders and symbolic links, so a link
     /// cannot make the search loop.
     fn of(root: &Path) -> Index {
+        Self::scan(root, false)
+    }
+
+    fn inventor(root: &Path) -> Index {
+        Self::scan(root, true)
+    }
+
+    fn scan(root: &Path, backups: bool) -> Index {
         let mut index = Index::default();
         let mut seen = 0usize;
         let mut folders = vec![(root.to_path_buf(), 0usize)];
@@ -519,7 +624,10 @@ impl Index {
                 };
                 let name = entry.file_name().to_string_lossy().to_lowercase();
                 if kind.is_dir() {
-                    if depth < MAX_SEARCH_DEPTH && !name.starts_with('.') && name != "oldversions" {
+                    if depth < MAX_SEARCH_DEPTH
+                        && !name.starts_with('.')
+                        && (backups || name != "oldversions")
+                    {
                         folders.push((entry.path(), depth + 1));
                     }
                 } else if kind.is_file()
@@ -529,6 +637,7 @@ impl Index {
                         || name.ends_with(".sldasm")
                         || name.ends_with(".fcstd"))
                 {
+                    let name = if backups { inventor_name(&name) } else { name };
                     index.by_name.entry(name).or_default().push(entry.path());
                 }
             }
@@ -951,6 +1060,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn inventor_backups_are_fallbacks_only() {
+        let dir = project(true);
+        let root = dir.path().join("Robot");
+        std::fs::write(root.join("OldVersions/Plate.0003.ipt"), b"").unwrap();
+        std::fs::write(root.join("Lost.0003.ipt"), b"").unwrap();
+        let finder = Finder::new(&PartSearch::project(&root));
+        for stored in [r"C:\Old\Plate.ipt", r"OldVersions\Plate.0003.ipt"] {
+            assert!(finder
+                .inventor(stored, &root)
+                .unwrap()
+                .path
+                .ends_with("Parts/Plate.ipt"));
+        }
+        for stored in [r"C:\Old\Lost.ipt", "Lost.0009.ipt"] {
+            assert!(inventor_backup(
+                &finder.inventor(stored, &root).unwrap().path
+            ));
+        }
+        std::fs::write(root.join("Parts/Lost.ipt"), b"").unwrap();
+        let finder = Finder::new(&PartSearch::project(&root));
+        assert!(finder
+            .inventor("Lost.0003.ipt", &root)
+            .unwrap()
+            .path
+            .ends_with("Parts/Lost.ipt"));
+    }
+
+    #[test]
     fn backups_are_not_searched_and_a_miss_names_the_project_folder() {
         let dir = project(true);
         let finder = Finder::new(&PartSearch::default());
@@ -985,6 +1122,11 @@ pub(crate) mod tests {
             part_positions: crate::PartPositions::Smart,
             project: None,
             also: vec![dir.path().join("Library")],
+            copper: Default::default(),
+            board_bodies: Default::default(),
+            board_mask: Default::default(),
+            board_variant: None,
+            models_dir: None,
         });
         let screw = finder.locate(r"C:\Lib\Screw.ipt", &arm(&dir)).unwrap();
         assert!(

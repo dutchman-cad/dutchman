@@ -1,0 +1,1244 @@
+//! The desktop app's translations.
+//!
+//! Every translated string has a stable id, listed once in [`Text`]. The English text for each
+//! id is in `locales/en.json`, the source catalog. Each other language has two files:
+//! `locales/<tag>.json` holds the translations, each with the English it was made from, and
+//! `locales/<tag>.pending.json` lists the ids still waiting for one, with their English. The
+//! app shows English for a pending id, and for a translation whose English has since changed,
+//! so a reworded string never shows a stale translation.
+//!
+//! The language is never global state: the code that draws text is handed the [`Locale`].
+//! Windows move over to the catalog one at a time; see `docs/translations.md`.
+
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+use serde::Deserialize;
+
+macro_rules! texts {
+    ($($(#[$doc:meta])* $variant:ident => $id:literal $([$($arg:ident),+])?,)*) => {
+        /// A translated string, by its stable id in the catalogs.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum Text {
+            $($(#[$doc])* $variant,)*
+        }
+
+        impl Text {
+            /// Every string, in catalog order.
+            #[cfg(test)]
+            pub(crate) const ALL: &'static [Text] = &[$(Text::$variant,)*];
+
+            /// The id the catalogs file this string under.
+            pub(crate) fn id(self) -> &'static str {
+                match self {
+                    $(Text::$variant => $id,)*
+                }
+            }
+
+            /// The `{name}` placeholders the code fills in, as listed after the id.
+            #[cfg(test)]
+            pub(crate) fn placeholders(self) -> &'static [&'static str] {
+                match self {
+                    $(Text::$variant => &[$($(stringify!($arg)),+)?],)*
+                }
+            }
+        }
+    };
+}
+
+texts! {
+    OnshapeLinkKeys => "onshape.link_keys",
+    UpdatesPromptAppName => "updates.prompt_app_name",
+    UpdatesPromptElectronicsName => "updates.prompt_electronics_name",
+    UpdatesPromptFusionName => "updates.prompt_fusion_name",
+    UpdatesFusionNote => "updates.fusion_note",
+    UpdatesLifeboatInstalled => "updates.lifeboat_installed",
+    UpdatesLifeboatUnknown => "updates.lifeboat_unknown",
+    UpdatesPromptSolidCraftName => "updates.prompt_solidcraft_name",
+    UpdatesSettingsAppName => "updates.settings_app_name",
+    UpdatesSettingsElectronicsName => "updates.settings_electronics_name",
+    UpdatesSettingsFusionName => "updates.settings_fusion_name",
+    UpdatesSettingsSolidCraftName => "updates.settings_solidcraft_name",
+    UpdatesProgressAppName => "updates.progress_app_name",
+    UpdatesProgressElectronicsName => "updates.progress_electronics_name",
+    UpdatesProgressFusionName => "updates.progress_fusion_name",
+    UpdatesProgressSolidCraftName => "updates.progress_solidcraft_name",
+    UpdatesPromptFallback => "updates.prompt_fallback",
+    UpdatesSettingsFallback => "updates.settings_fallback",
+    UpdatesPromptVersions => "updates.prompt_versions" [installed, version],
+    UpdatesAutomatic => "updates.automatic",
+    SettingsShowButtons => "settings.show_buttons",
+    SettingsDonate => "settings.donate",
+    SettingsDiscord => "settings.discord",
+    SettingsDonateAccessibility => "settings.donate_accessibility",
+    SettingsDiscordAccessibility => "settings.discord_accessibility",
+    UpdatesRowUpdate => "updates.row_update",
+    UpdatesRowSkip => "updates.row_skip",
+    UpdatesRowUpdateAccessible => "updates.row_update_accessible" [name],
+    UpdatesRowSkipAccessible => "updates.row_skip_accessible" [name],
+    UpdatesSettingsVersions => "updates.settings_versions" [installed, version],
+    UpdatesInstalling => "updates.installing" [name],
+    UpdatesStopped => "updates.stopped",
+    UpdatesExportBusy => "updates.exportbusy",
+    UpdatesChooseModule => "updates.choosemodule",
+    UpdatesModuleDownload => "updates.moduledownload",
+    UpdatesModulePlatform => "updates.moduleplatform",
+    UpdatesModuleFolder => "updates.modulefolder",
+
+    UpdatesClose => "updates.close",
+    UpdatesTitle => "updates.title",
+    UpdatesRestart => "updates.restart",
+    UpdatesSolidCraftHint => "updates.solidcrafthint",
+    UpdatesUpdate => "updates.update",
+    UpdatesRemind => "updates.remind",
+    UpdatesSkip => "updates.skip",
+    UpdatesCheck => "updates.check",
+    UpdatesCurrent => "updates.current",
+    UpdatesCurrentRecommended => "updates.current_recommended" [version],
+    UpdatesUnchecked => "updates.unchecked",
+    UpdatesSkipped => "updates.skipped" [version],
+    // The update check's and the CAD Lifeboat update's own reasons; a system reason inside
+    // one stays English.
+    UpdatesCheckFailed => "updates.check_failed" [reason],
+    UpdatesCheckTimedOut => "updates.check_timed_out",
+    UpdatesCacheBusy => "updates.cache_busy",
+    UpdatesStateFileUnsupported => "updates.state_file_unsupported",
+    UpdatesCacheFolderUnavailable => "updates.cache_folder_unavailable",
+    UpdatesCacheFolderChoose => "updates.cache_folder_choose",
+    UpdatesLifeboatReleaseUnsupported => "updates.lifeboat_release_unsupported",
+    UpdatesLifeboatDownloadUnsupported => "updates.lifeboat_download_unsupported",
+    UpdatesLifeboatOpenFailed => "updates.lifeboat_open_failed" [reason],
+    UpdatesLifeboatStartFailed => "updates.lifeboat_start_failed" [reason],
+    UpdatesLifeboatUnfinished => "updates.lifeboat_unfinished",
+    UpdatesLifeboatAppImageMissing => "updates.lifeboat_appimage_missing",
+    UpdatesLifeboatAppImageNoFolder => "updates.lifeboat_appimage_no_folder",
+    UpdatesLifeboatWriteFailed => "updates.lifeboat_write_failed" [reason],
+    // Each update source's own reasons, and the SolidCraft offer's summary.
+    UpdatesAppReleaseUnread => "updates.app_release_unread",
+    UpdatesElectronicsPlatformUnsupported => "updates.electronics_platform_unsupported",
+    UpdatesLifeboatNoInstaller => "updates.lifeboat_no_installer",
+    UpdatesLifeboatChecksumMissing => "updates.lifeboat_checksum_missing",
+    UpdatesSolidCraftNewer => "updates.solidcraft_newer",
+    // The Dutchman update window: checking, the offered release and installing it.
+    /// The update window's title bar, while it checks and once a release is offered.
+    UpdateWindowTitle => "update_window.title",
+    UpdateWindowChecking => "update_window.checking",
+    /// The heading when the check for a new release failed; the reason follows, in English.
+    UpdateWindowCheckFailed => "update_window.check_failed",
+    /// Checks for a new release again after a failed check.
+    UpdateWindowRetry => "update_window.retry",
+    /// A link to the download page after a failed check.
+    UpdateWindowDownloadPage => "update_window.download_page",
+    UpdateWindowInstalled => "update_window.installed" [version],
+    UpdateWindowAvailable => "update_window.available" [version],
+    UpdateWindowNotesUnread => "update_window.notes_unread",
+    /// A link to the release's page when its notes could not be read.
+    UpdateWindowReleasePage => "update_window.release_page",
+    /// The button that opens the release's download, beside Skip and Remind.
+    UpdateWindowDownload => "update_window.download",
+    UpdateWindowSkipVersion => "update_window.skip_version",
+    UpdateWindowRemindLater => "update_window.remind_later",
+    /// The tooltip of Remind me later.
+    UpdateWindowRemindLaterHint => "update_window.remind_later_hint",
+    UpdateWindowScoopConfirm => "update_window.scoop_confirm",
+    UpdateWindowUpdateAndRestart => "update_window.update_and_restart",
+    /// Leaves the Scoop confirmation without updating.
+    UpdateWindowCancel => "update_window.cancel",
+    UpdateWindowFinishBeforeUpdating => "update_window.finish_before_updating",
+    /// While a package manager updates Dutchman.
+    UpdateWindowUpdating => "update_window.updating",
+    /// While Dutchman restarts after a package manager updated it.
+    UpdateWindowRestarting => "update_window.restarting",
+    UpdateWindowCloseWindowHint => "update_window.close_window_hint",
+    /// Shown when Dutchman is asked to close while a package manager updates it.
+    UpdateWindowFinishBeforeClosing => "update_window.finish_before_closing",
+    UpdateWindowFinished => "update_window.finished",
+    /// The folded section with the package manager's output, in English.
+    UpdateWindowOutput => "update_window.output",
+    UpdateWindowRestartDutchman => "update_window.restart_dutchman",
+    /// Under Restart Dutchman, after a package manager's update.
+    UpdateWindowFinishBeforeRestarting => "update_window.finish_before_restarting",
+    /// Before the package manager's command, shown in code.
+    UpdateWindowRunYourself => "update_window.run_yourself",
+    UpdateWindowPowerShell => "update_window.powershell",
+    UpdateWindowCopyCommand => "update_window.copy_command",
+    /// What happens before the Windows installer runs.
+    UpdateWindowInstallerSteps => "update_window.installer_steps",
+    UpdateWindowAppImageSteps => "update_window.appimage_steps",
+    UpdateWindowZipSteps => "update_window.zip_steps",
+    UpdateWindowPreparing => "update_window.preparing",
+    UpdateWindowFinishingFiles => "update_window.finishing_files",
+    UpdateWindowInstallerVerified => "update_window.installer_verified",
+    UpdateWindowCloseAndInstall => "update_window.close_and_install",
+    /// Instead of Close and install while files are still converting.
+    UpdateWindowFinishFilesAndInstall => "update_window.finish_files_and_install",
+    UpdateWindowCancelInstall => "update_window.cancel_install",
+    UpdateWindowProgramsReady => "update_window.programs_ready",
+    UpdateWindowRestartNow => "update_window.restart_now",
+    /// Under Restart now, once new programs are ready.
+    UpdateWindowProgramsRestartWait => "update_window.programs_restart_wait",
+    /// After Restart now, once new programs are ready.
+    UpdateWindowProgramsRestarting => "update_window.programs_restarting",
+    /// Starts a failed download and install over; the reason it failed is in English.
+    UpdateWindowTryAgain => "update_window.try_again",
+    UpdateWindowDownloadManually => "update_window.download_manually",
+    /// The link to the release under the Windows, ZIP and AppImage steps.
+    UpdateWindowDownloadLink => "update_window.download_link",
+    // The Dutchman update window's install button and the reasons a package manager's update,
+    // the Windows installer's hand-off or a restart stops; the package manager's output and a
+    // system reason inside one stay English.
+    /// The install button's label, by how this copy was installed; a direct download's
+    /// button uses update_window.download.
+    UpdatePackageWithHomebrew => "update_package.with_homebrew",
+    UpdatePackageWithScoop => "update_package.with_scoop",
+    UpdatePackageInstallCloses => "update_package.install_closes",
+    /// For a portable ZIP copy and an AppImage.
+    UpdatePackageUpdateNow => "update_package.update_now",
+    UpdatePackageAppImageHelper => "update_package.appimage_helper",
+    UpdatePackageDirectDownload => "update_package.direct_download",
+    UpdatePackageMetadataTooLarge => "update_package.metadata_too_large",
+    UpdatePackageMetadataUnread => "update_package.metadata_unread",
+    UpdatePackageNoStableVersion => "update_package.no_stable_version",
+    UpdatePackageScoopNotFound => "update_package.scoop_not_found",
+    UpdatePackageHomebrewNotFound => "update_package.homebrew_not_found",
+    /// Names the button update_package.install_closes.
+    UpdatePackageMsiNeedsClose => "update_package.msi_needs_close",
+    /// Names the button update_window.update_and_restart.
+    UpdatePackageScoopNeedsClose => "update_package.scoop_needs_close",
+    /// Names the button update_package.update_now.
+    UpdatePackageZipUpdateNow => "update_package.zip_update_now",
+    UpdatePackageAppImageUpdateNow => "update_package.appimage_update_now",
+    UpdatePackageUseDownload => "update_package.use_download",
+    /// The reason is the system's, in English.
+    UpdatePackageOutputUnread => "update_package.output_unread" [reason],
+    UpdatePackageOutputUncaptured => "update_package.output_uncaptured" [reason],
+    /// The program is the package manager's path.
+    UpdatePackageStartFailed => "update_package.start_failed" [program, reason],
+    UpdatePackageStdoutUncaptured => "update_package.stdout_uncaptured",
+    UpdatePackageStderrUncaptured => "update_package.stderr_uncaptured",
+    UpdatePackageTimedOut => "update_package.timed_out",
+    UpdatePackageOutputWorkerStopped => "update_package.output_worker_stopped",
+    /// The status is the system's, in English, such as "exit status: 1".
+    UpdatePackageExited => "update_package.exited" [program, status],
+    UpdatePackageWaitFailed => "update_package.wait_failed" [reason],
+    UpdatePackageWorkerStopped => "update_package.worker_stopped",
+    UpdatePackageWorkerStartFailed => "update_package.worker_start_failed" [reason],
+    UpdatePackageDownloadWorkerStopped => "update_package.download_worker_stopped",
+    UpdatePackageDownloadWorkerStartFailed => "update_package.download_worker_start_failed" [reason],
+    UpdatePackageInstallerWorkerStopped => "update_package.installer_worker_stopped",
+    UpdatePackageDownloadFirst => "update_package.download_first",
+    UpdatePackageHelperStartFailed => "update_package.helper_start_failed" [reason],
+    UpdatePackageRestartFailed => "update_package.restart_failed" [reason],
+    UpdatePackageRestartWorkerStartFailed => "update_package.restart_worker_start_failed" [reason],
+    BoardLeftOutMany => "board_models.left_out_many",
+    BoardLeftOutOne => "board_models.left_out_one",
+    BoardFromFile => "board_models.from_file",
+    BoardCircuitBoards => "board_models.circuit_boards",
+    BoardChooseShort => "board_models.choose_short",
+    BoardDialog => "board_models.dialog",
+    BoardFolder => "board_models.folder",
+    BoardChoose => "board_models.choose",
+    BoardFileHelp => "board_models.file_help",
+    BoardKicad => "board_models.kicad",
+    BoardModelsOne => "board_models.models_one",
+    BoardModelsMany => "board_models.models_many",
+    BoardProject => "board_models.project",
+    BoardEmbedded => "board_models.embedded",
+    BoardUser => "board_models.user",
+    BoardBoard => "board_models.board",
+    BoardMissing => "board_models.missing",
+    BoardStandinOne => "board_models.standin_one",
+    BoardStandinMany => "board_models.standin_many",
+    BoardFallback => "board_models.fallback",
+    BoardNotFound => "board_models.not_found",
+    BoardMore => "board_models.more" [count],
+    BoardLibrary => "board_models.library",
+    BoardHelp => "board_models.help",
+
+    OnshapeAssemblyStep => "onshape.assembly_step",
+    OnshapeAssemblyStepHelp => "onshape.assembly_step_help",
+    OnshapeNoKeyHeading => "onshape.no_key_heading",
+    OnshapeNoKeyWhy => "onshape.no_key_why",
+    OnshapeNoKeyButton => "onshape.no_key_button",
+    OnshapeApiHeading => "onshape.api_heading",
+    OnshapeApiEstimate => "onshape.api_estimate" [calls],
+    // The Connect Onshape window: the link field, the API keys form and the bearer token file.
+    OnshapeWindowTitle => "onshape.window_title",
+    /// Said once, before Dutchman first reads the system credential store.
+    OnshapeKeychainNote => "onshape.keychain_note",
+    /// The link field's label once keys are saved.
+    OnshapeLinkLabelKeyed => "onshape.link_label_keyed",
+    /// The same, before any keys are saved.
+    OnshapeLinkLabel => "onshape.link_label",
+    /// The link field's hint; `<company>` stands for an Enterprise address.
+    OnshapeLinkHint => "onshape.link_hint",
+    /// The title of the folder dialog for a CAD Lifeboat export with no output folder.
+    OnshapeBundleFolderTitle => "onshape.bundle_folder_title",
+    OnshapeBearerInUse => "onshape.bearer_in_use",
+    OnshapeConnected => "onshape.connected",
+    /// `{name}` is the Onshape account's own name.
+    OnshapeConnectedAs => "onshape.connected_as" [name],
+    OnshapeChangeKeys => "onshape.change_keys",
+    OnshapeDisconnect => "onshape.disconnect",
+    OnshapeKeysHost => "onshape.keys_host",
+    /// The API route's button that fetches the pasted link.
+    OnshapeOpenLink => "onshape.open_link",
+    OnshapeBearerFile => "onshape.bearer_file",
+    /// The title of the file dialog for the bearer token file.
+    OnshapeBearerFileTitle => "onshape.bearer_file_title",
+    OnshapeClearBearerFile => "onshape.clear_bearer_file",
+    /// Where to create API keys; the menu names are Onshape's own.
+    OnshapeKeysWhere => "onshape.keys_where",
+    OnshapeKeysPage => "onshape.keys_page",
+    OnshapeCompany => "onshape.company",
+    OnshapeAccessKey => "onshape.access_key",
+    OnshapeSecretKey => "onshape.secret_key",
+    OnshapeKeysStay => "onshape.keys_stay",
+    OnshapeTestConnection => "onshape.test_connection",
+    OnshapeSave => "onshape.save",
+    /// After Test connection; `{user}` is the Onshape account's own name.
+    OnshapeKeysWork => "onshape.keys_work" [user],
+
+    OnshapeSaveStep => "onshape.save_step",
+    OnshapeNoStep => "onshape.no_step",
+
+    // The CAD Lifeboat export's lines and buttons in the Onshape window.
+    OnshapeLifeboatWaitingToOpen => "onshape_lifeboat.waiting_to_open",
+    OnshapeLifeboatNotStarted => "onshape_lifeboat.not_started",
+    OnshapeLifeboatDownload => "onshape_lifeboat.download",
+    OnshapeLifeboatQueued => "onshape_lifeboat.queued",
+    OnshapeLifeboatRunningOf => "onshape_lifeboat.running_of" [done, total],
+    OnshapeLifeboatRunning => "onshape_lifeboat.running" [done],
+    OnshapeLifeboatPausedUntil => "onshape_lifeboat.paused_until" [wait],
+    OnshapeLifeboatPaused => "onshape_lifeboat.paused",
+    OnshapeLifeboatWaitUnderMinute => "onshape_lifeboat.wait_under_minute",
+    OnshapeLifeboatWaitOneMinute => "onshape_lifeboat.wait_one_minute",
+    OnshapeLifeboatWaitMinutes => "onshape_lifeboat.wait_minutes" [minutes],
+    OnshapeLifeboatWaitOneHour => "onshape_lifeboat.wait_one_hour",
+    OnshapeLifeboatWaitHours => "onshape_lifeboat.wait_hours" [hours],
+    OnshapeLifeboatDone => "onshape_lifeboat.done",
+    OnshapeLifeboatCanceled => "onshape_lifeboat.canceled",
+    OnshapeLifeboatReasonInvalidJob => "onshape_lifeboat.reason_invalid_job",
+    OnshapeLifeboatReasonUnsupportedProtocol => "onshape_lifeboat.reason_unsupported_protocol",
+    OnshapeLifeboatReasonOutputUnwritable => "onshape_lifeboat.reason_output_unwritable",
+    OnshapeLifeboatReasonError => "onshape_lifeboat.reason_error",
+    OnshapeLifeboatReasonCanceled => "onshape_lifeboat.reason_canceled",
+    OnshapeLifeboatStatusUnsupported => "onshape_lifeboat.status_unsupported",
+    OnshapeLifeboatStatusUnknownState => "onshape_lifeboat.status_unknown_state",
+    OnshapeLifeboatStop => "onshape_lifeboat.stop",
+    OnshapeLifeboatMoreSaved => "onshape_lifeboat.more_saved",
+    OnshapeLifeboatOpen => "onshape_lifeboat.open",
+
+    // The Export from Fusion window.
+    FusionWindowTitle => "fusion_window.title",
+    FusionWindowListFailed => "fusion_window.list_failed",
+    FusionWindowTryAgain => "fusion_window.try_again",
+    FusionWindowReadingList => "fusion_window.reading_list",
+    FusionWindowListing => "fusion_window.listing",
+    FusionWindowAsking => "fusion_window.asking",
+    FusionWindowStopping => "fusion_window.stopping",
+    FusionWindowStop => "fusion_window.stop",
+    FusionWindowStopWaiting => "fusion_window.stop_waiting",
+    FusionWindowStopWaitingHelp => "fusion_window.stop_waiting_help",
+    FusionWindowNoDesigns => "fusion_window.no_designs",
+    FusionWindowChoose => "fusion_window.choose",
+    FusionWindowSearch => "fusion_window.search",
+    FusionWindowSearchHint => "fusion_window.search_hint",
+    FusionWindowSelectAllShown => "fusion_window.select_all_shown",
+    FusionWindowClear => "fusion_window.clear",
+    FusionWindowShown => "fusion_window.shown" [shown, total],
+    FusionWindowUnreadable => "fusion_window.unreadable" [count],
+    FusionWindowListStopped => "fusion_window.list_stopped",
+    FusionWindowExportOne => "fusion_window.export_one",
+    FusionWindowExportMany => "fusion_window.export_many" [count],
+    FusionWindowListAgain => "fusion_window.list_again",
+    FusionWindowAppMissingTitle => "fusion_window.app_missing_title",
+    FusionWindowAppMissingBody => "fusion_window.app_missing_body",
+    FusionWindowAppInstall => "fusion_window.app_install",
+    FusionWindowAppInstallNote => "fusion_window.app_install_note",
+    FusionWindowAppReleases => "fusion_window.app_releases",
+    FusionWindowAppInstalledTitle => "fusion_window.app_installed_title",
+    FusionWindowAppInstalledBody => "fusion_window.app_installed_body",
+    FusionWindowAppOpen => "fusion_window.app_open",
+    FusionWindowAppOpenFailed => "fusion_window.app_open_failed",
+    FusionWindowAppInstalling => "fusion_window.app_installing",
+    FusionWindowAppDoneOpened => "fusion_window.app_done_opened",
+    FusionWindowAppDoneInstaller => "fusion_window.app_done_installer",
+    FusionWindowAppDoneInstallerBody => "fusion_window.app_done_installer_body",
+    FusionWindowAppWaiting => "fusion_window.app_waiting",
+    FusionWindowDesignOf => "fusion_window.design_of" [number, total],
+    FusionWindowDesign => "fusion_window.design" [number],
+    FusionWindowDone => "fusion_window.done" [count],
+    FusionWindowFailedSoFar => "fusion_window.failed_so_far" [count],
+    FusionWindowWaiting => "fusion_window.waiting",
+    FusionWindowWaitingHint => "fusion_window.waiting_hint",
+    FusionWindowStoppingAfter => "fusion_window.stopping_after",
+    FusionWindowSomeFailed => "fusion_window.some_failed" [failed, exported],
+    FusionWindowTryFailedAgain => "fusion_window.try_failed_again",
+    FusionWindowConvert => "fusion_window.convert",
+    FusionWindowChooseOther => "fusion_window.choose_other",
+    FusionWindowContinue => "fusion_window.continue",
+    // The Export from Fusion window while it looks for the Fusion exporter.
+    FusionWindowExporterRunning => "fusion_window.exporter_running",
+    FusionWindowExporterVersion => "fusion_window.exporter_version" [version],
+    FusionWindowExporterVersionIn => "fusion_window.exporter_version_in" [version, fusion],
+    FusionWindowBusyTitle => "fusion_window.busy_title",
+    FusionWindowBusyBody => "fusion_window.busy_body" [version],
+    FusionWindowNeedsFusion => "fusion_window.needs_fusion",
+    FusionWindowSwitchedOffTitle => "fusion_window.switched_off_title",
+    FusionWindowSwitchedOffBody => "fusion_window.switched_off_body" [version],
+    FusionWindowSwitchOnTitle => "fusion_window.switch_on_title",
+    FusionWindowSwitchOnStep1 => "fusion_window.switch_on_step_1",
+    FusionWindowSwitchOnStep2 => "fusion_window.switch_on_step_2",
+    FusionWindowSwitchOnStep3 => "fusion_window.switch_on_step_3",
+    FusionWindowSwitchOnStep4 => "fusion_window.switch_on_step_4",
+    FusionWindowSwitchOnManual => "fusion_window.switch_on_manual",
+    FusionWindowSwitchOnWaiting => "fusion_window.switch_on_waiting",
+
+    PrivacyNoticeTitle => "privacy.notice_title",
+    PrivacyNotice => "privacy.notice",
+    PrivacyNoticeSettings => "privacy.notice_settings",
+    PrivacyNoticeYes => "privacy.notice_yes",
+    PrivacyNoticeNo => "privacy.notice_no",
+    PrivacyHeading => "privacy.heading",
+    PrivacyShare => "privacy.share",
+    PrivacyExplain => "privacy.explain",
+    PrivacySourceBuild => "privacy.source_build",
+    PrivacyDoNotTrack => "privacy.do_not_track",
+    PrivacyNoTelemetry => "privacy.no_telemetry",
+    PrivacyPolicy => "privacy.policy",
+    PrivacyUpdatesOff => "privacy.updates_off",
+    PrivacyShowPending => "privacy.show_pending",
+    PrivacyHidePending => "privacy.hide_pending",
+    PrivacyPendingTitle => "privacy.pending_title",
+    PrivacyPendingIntro => "privacy.pending_intro",
+    PrivacyPendingDay => "privacy.pending_day" [day],
+    PrivacyNothingPending => "privacy.nothing_pending",
+    PrivacyResetId => "privacy.reset_id",
+    PrivacyResetHelp => "privacy.reset_help",
+    PrivacyReadError => "privacy.read_error" [error],
+    /// The title of the diagnosis window.
+    DiagnoseTitle => "diagnose.title",
+    DiagnoseWorksLocally => "diagnose.works_locally",
+    DiagnoseResumesFromCheckpoint => "diagnose.resumes_from_checkpoint",
+    /// Shown while the diagnosis starts, before its first progress line.
+    DiagnoseStarting => "diagnose.starting",
+    /// The title of the file dialog for the small rebuilt file.
+    DiagnoseChooseSmallFile => "diagnose.choose_small_file",
+    DiagnoseResume => "diagnose.resume",
+    DiagnoseCheckSmallFile => "diagnose.check_small_file",
+    DiagnoseMakeReport => "diagnose.make_report",
+    DiagnoseReportReady => "diagnose.report_ready",
+    DiagnoseOpenFolder => "diagnose.open_folder",
+    DiagnoseClose => "diagnose.close",
+    /// The "Is there a problem?" panel's heading, also pinned at the top while it scrolls away.
+    ReportPanelQuestion => "report_panel.question",
+    /// The file the panel is about, by name.
+    ReportPanelAbout => "report_panel.about" [name],
+    /// Under the heading before any file has been converted.
+    ReportPanelNoFileIntro => "report_panel.no_file_intro",
+    /// Under the heading while the file it is about is still converting.
+    ReportPanelRunningIntro => "report_panel.running_intro",
+    /// The private file or bundle the panel's steps would send.
+    ReportPanelPrivateAttachment => "report_panel.private_attachment" [name],
+    /// The STEP card's advice when no finished file is chosen.
+    ReportPanelStepHint => "report_panel.step_hint",
+    /// The DM card's hint when no finished file is chosen.
+    ReportPanelDmGeneral => "report_panel.dm_general",
+    /// Shown on the Discord card once its invite has opened.
+    ReportPanelJoinDone => "report_panel.join_done",
+    /// Shown on the DM card once its message is copied, for a file dragged into the DM.
+    ReportPanelDmDoneDrag => "report_panel.dm_done_drag",
+    /// Shown on the DM card once its message is copied, for a file sent by upload link.
+    ReportPanelDmDoneLink => "report_panel.dm_done_link",
+    /// Shown on the DM card once its message is copied, with no file to send.
+    ReportPanelDmDone => "report_panel.dm_done",
+    /// Shown under the GitHub link once the blank form opened.
+    ReportPanelGithubOpened => "report_panel.github_opened",
+    /// The muted label that starts the row of report buttons.
+    ReportPanelNotOnDiscord => "report_panel.not_on_discord",
+    /// The button that reviews a report, then sends it.
+    ReportPanelCloudReport => "report_panel.cloud_report",
+    /// Why that button is disabled while the file is still converting.
+    ReportPanelCloudReportWait => "report_panel.cloud_report_wait",
+    /// The folded section with the anonymous summary, the prompt and Diagnose.
+    ReportPanelMore => "report_panel.more",
+    /// Shown in the report review once a claim code is copied for updates on a sent report.
+    ReportPanelUpdatesCopied => "report_panel.updates_copied",
+    /// The heading of the folder check page.
+    DoctorTitle => "doctor.title",
+    /// The title of the folder dialog.
+    DoctorFolderDialogTitle => "doctor.folder_dialog_title",
+    DoctorIntro => "doctor.intro",
+    DoctorPrivacy => "doctor.privacy",
+    DoctorChooseFolder => "doctor.choose_folder",
+    DoctorConcurrentDesigns => "doctor.concurrent_designs",
+    DoctorTotalMemory => "doctor.total_memory",
+    /// The button that adds a STEP export of the same design.
+    DoctorAddMatchingStep => "doctor.add_matching_step",
+    /// The title of the file dialog for the STEP export.
+    DoctorStepDialogTitle => "doctor.step_dialog_title",
+    /// The file type the STEP file dialog shows.
+    DoctorStepFilter => "doctor.step_filter",
+    DoctorMatchingStepPath => "doctor.matching_step_path" [path],
+    DoctorPartToCheck => "doctor.part_to_check",
+    DoctorStart => "doctor.start",
+    DoctorBack => "doctor.back",
+    DoctorChecking => "doctor.checking",
+    DoctorProgress => "doctor.progress" [done, total],
+    DoctorFinished => "doctor.finished",
+    DoctorTargetPart => "doctor.target_part" [number],
+    /// One checked file, with one of the three statuses below.
+    DoctorFileStatus => "doctor.file_status" [number, status],
+    DoctorStatusNeedsReview => "doctor.status_needs_review",
+    DoctorStatusIncomplete => "doctor.status_incomplete",
+    DoctorStatusConverted => "doctor.status_converted",
+    DoctorPlacements => "doctor.placements" [placed, placements, placed_empty, left_out],
+    /// The title over the comparison with the STEP export.
+    DoctorComparisonStep => "doctor.comparison_step",
+    DoctorComparisonGeometry => "doctor.comparison_geometry",
+    DoctorAdvisory => "doctor.advisory",
+    DoctorMeasurementsUnavailable => "doctor.measurements_unavailable",
+    DoctorUnmatchedReference => "doctor.unmatched_reference",
+    DoctorBody => "doctor.body" [number],
+    /// One compared body, with one of the three statuses below.
+    DoctorBodyStatus => "doctor.body_status" [body, status],
+    DoctorReviewDifference => "doctor.review_difference",
+    DoctorMeasurementsIncomplete => "doctor.measurements_incomplete",
+    DoctorWithinThresholds => "doctor.within_thresholds",
+    /// The volume has two decimals and the position three.
+    DoctorDifferences => "doctor.differences" [volume, placement],
+    /// A finding: how often it happened and its error codes.
+    DoctorOccurrences => "doctor.occurrences" [count, codes],
+    /// Shown in place of the error codes when a finding has none.
+    DoctorConversionStopped => "doctor.conversion_stopped",
+    DoctorReportDetails => "doctor.report_details",
+    /// Names a preview picture's file in a folder check.
+    DoctorPreviewFile => "doctor.preview_file" [number],
+    /// Names a preview picture's design in a one-file check.
+    DoctorPreviewDesign => "doctor.preview_design",
+    DoctorPreviewCaption => "doctor.preview_caption" [label, side],
+    /// The preview of the geometry stored in the original file.
+    DoctorStoredSource => "doctor.stored_source",
+    /// The preview of the STEP export.
+    DoctorPreviewStep => "doctor.preview_step",
+    /// The preview of the converted design.
+    DoctorPreviewConverted => "doctor.preview_converted",
+    /// The heading of the problem report review.
+    ReportConsentTitle => "report_consent.title",
+    ReportConsentReportId => "report_consent.report_id" [id],
+    ReportConsentConvertedWrong => "report_consent.converted_wrong",
+    ReportConsentNoDescriptions => "report_consent.no_descriptions",
+    ReportConsentLogPrivacy => "report_consent.log_privacy",
+    ReportConsentBundlePrivacy => "report_consent.bundle_privacy",
+    /// The choice to send the bundle.
+    ReportConsentSendBundle => "report_consent.send_bundle",
+    /// The choice to send only the summary.
+    ReportConsentSummaryOnly => "report_consent.summary_only",
+    ReportConsentNoBundle => "report_consent.no_bundle",
+    ReportConsentBundleSize => "report_consent.bundle_size" [size, limit],
+    ReportConsentRequestSize => "report_consent.request_size" [size],
+    ReportConsentOnshapeBundle => "report_consent.onshape_bundle",
+    /// One part of the bundle and its size.
+    ReportConsentPart => "report_consent.part" [role, bytes],
+    /// One kind of record in the bundle.
+    ReportConsentManifestEntry => "report_consent.manifest_entry" [arena, rows, bytes, description],
+    /// Shown in place of a record kind's name when the bundle has none.
+    ReportConsentUnnamedArena => "report_consent.unnamed_arena",
+    /// Shown in place of a record kind's description when the bundle has none.
+    ReportConsentRetainedRecords => "report_consent.retained_records",
+    ReportConsentPublicTest => "report_consent.public_test",
+    ReportConsentSummarySize => "report_consent.summary_size" [bytes],
+    ReportConsentExactMetadata => "report_consent.exact_metadata",
+    ReportConsentKeptLocally => "report_consent.kept_locally" [path],
+    ReportConsentSend => "report_consent.send",
+    /// Takes the place of Send after a send did not go through.
+    ReportConsentRetry => "report_consent.retry",
+    ReportConsentClose => "report_consent.close",
+    ReportConsentSending => "report_consent.sending",
+    ReportConsentSent => "report_consent.sent",
+    ReportConsentNotSent => "report_consent.not_sent",
+    ReportConsentSendFilePrivately => "report_consent.send_file_privately",
+    ReportConsentSendBundlePrivately => "report_consent.send_bundle_privately",
+    ReportConsentDiscordUpdates => "report_consent.discord_updates",
+    // The run log line and buttons on result cards and in the problem report review.
+    /// `{path}` is the log's path, shortened to fit.
+    RunLogPath => "run_log.path" [path],
+    RunLogShow => "run_log.show",
+    /// The hover text of the disabled Show button while the run goes on.
+    RunLogShowWaiting => "run_log.show_waiting",
+    RunLogCopy => "run_log.copy",
+    /// The hover text of the disabled Copy button while the run goes on.
+    RunLogCopyWaiting => "run_log.copy_waiting",
+    /// The title of the save dialog that copies the log.
+    RunLogCopyDialog => "run_log.copy_dialog",
+    /// The title of the message shown when the copy did not work.
+    RunLogCopyErrorTitle => "run_log.copy_error_title",
+    /// `{error}` is the system's reason, in English.
+    RunLogReadFailed => "run_log.read_failed" [error],
+    RunLogCopyFailed => "run_log.copy_failed" [error],
+    // The link download errors, from paste.rs.
+    DownloadCannotOpen => "download.cannot_open",
+    DownloadUnreachable => "download.unreachable",
+    DownloadHttpsOnly => "download.https_only",
+    DownloadTooManyRedirects => "download.too_many_redirects",
+    DownloadBadRedirect => "download.bad_redirect",
+    DownloadHttpStatus => "download.http_status" [status],
+    DownloadNotFollowed => "download.not_followed",
+    DownloadTooLarge => "download.too_large",
+    DownloadCannotSave => "download.cannot_save",
+    DownloadStopped => "download.stopped",
+    DownloadNoFolder => "download.no_folder",
+    DownloadFetchStopped => "download.fetch_stopped",
+    // The "These files already exist" window before a conversion that would replace files.
+    ReplaceWindowHeading => "replace_window.heading",
+    ReplaceWindowExplain => "replace_window.explain",
+    ReplaceWindowReplaceAll => "replace_window.replace_all",
+    ReplaceWindowKeepAll => "replace_window.keep_all",
+    ReplaceWindowReplace => "replace_window.replace",
+    ReplaceWindowKeepBoth => "replace_window.keep_both",
+    ReplaceWindowStart => "replace_window.start",
+    ReplaceWindowCancel => "replace_window.cancel",
+    /// The Electronics module's line in Settings when no module is found.
+    ModuleUpdateNotFound => "module_update.not_found",
+    ModuleUpdateIncluded => "module_update.included" [version],
+    ModuleUpdateModulesFolder => "module_update.modules_folder" [version],
+    // Retain main's catalog ID; the combined pass replaces this separate control.
+    #[allow(dead_code)]
+    ModuleUpdateCheck => "module_update.check",
+    #[allow(dead_code)] // Retained catalog id for the translated module panel.
+    ModuleUpdateUpToDate => "module_update.up_to_date",
+    #[allow(dead_code)] // Retained catalog id for the translated module panel.
+    ModuleUpdateAvailable => "module_update.available" [version],
+    // Retain main's catalog ID; the combined pass replaces this separate control.
+    #[allow(dead_code)]
+    ModuleUpdateInstall => "module_update.install",
+    #[allow(dead_code)] // Retained catalog id for the translated module panel.
+    ModuleUpdateUpdated => "module_update.updated" [version],
+    ModuleUpdateFailed => "module_update.failed",
+    // Why an Electronics module update can't be offered or installed; a system reason, a failed
+    // download or a checksum mismatch inside one stays English.
+    ModuleUpdateNeedsOtherDutchman => "module_update.needs_other_dutchman",
+    ModuleUpdateReleaseVersionUnsupported => "module_update.release_version_unsupported",
+    ModuleUpdateInstalledVersionUnsupported => "module_update.installed_version_unsupported",
+    ModuleUpdateAssetUnsupported => "module_update.asset_unsupported",
+    ModuleUpdateAlreadyUpToDate => "module_update.already_up_to_date",
+    ModuleUpdateInstalledNotRunnable => "module_update.installed_not_runnable",
+    ModuleUpdateDownloadedNotRunnable => "module_update.downloaded_not_runnable",
+    ModuleUpdateDownloadMismatch => "module_update.download_mismatch",
+    ModuleUpdateDownloadEndedEarly => "module_update.download_ended_early",
+    ModuleUpdateArchiveTooManyEntries => "module_update.archive_too_many_entries",
+    ModuleUpdateArchiveTooLarge => "module_update.archive_too_large",
+    ModuleUpdateArchiveUnreadable => "module_update.archive_unreadable",
+    ModuleUpdateProgramMissing => "module_update.program_missing",
+    ModuleUpdateProgramTooLarge => "module_update.program_too_large",
+    ModuleUpdateProgramNotRegular => "module_update.program_not_regular",
+    ModuleUpdateIncludedFolderMissing => "module_update.included_folder_missing",
+    ModuleUpdateFolderNotCreated => "module_update.folder_not_created",
+    ModuleUpdateFolderNotResolved => "module_update.folder_not_resolved",
+    ModuleUpdateWouldReplaceIncluded => "module_update.would_replace_included",
+    ModuleUpdateDownloadPrepareFailed => "module_update.download_prepare_failed",
+    ModuleUpdateStageFailed => "module_update.stage_failed",
+    #[cfg_attr(not(unix), allow(dead_code))] // Only Unix marks the module program as runnable.
+    ModuleUpdatePrepareFailed => "module_update.prepare_failed",
+    ModuleUpdateWriteFailed => "module_update.write_failed",
+    ModuleUpdateReplaceFailed => "module_update.replace_failed",
+    // Dutchman Sync's desktop notifications.
+    SyncNotifyUpdatedTitle => "sync_notify.updated_title",
+    SyncNotifyUpdatedBody => "sync_notify.updated_body" [name],
+    SyncNotifyFailedTitle => "sync_notify.failed_title",
+    /// `{reason}` is the converter's message, in English.
+    SyncNotifyFailedBody => "sync_notify.failed_body" [name, reason],
+    /// The reason when the converter gave none.
+    SyncNotifyFailedNoReason => "sync_notify.failed_no_reason",
+    SyncNotifyChangedTitle => "sync_notify.changed_title",
+    SyncNotifyChangedBody => "sync_notify.changed_body" [name],
+    SyncNotifyCannotWatchTitle => "sync_notify.cannot_watch_title",
+    /// `{reason}` is the engine's message, in English.
+    SyncNotifyCannotWatchBody => "sync_notify.cannot_watch_body" [folder, reason],
+    /// The Sync tray menu's pause item while syncing; it names the next action.
+    SyncTrayPause => "sync_tray.pause",
+    SyncTrayResume => "sync_tray.resume",
+    SyncTrayOpenSync => "sync_tray.open_sync",
+    SyncTrayAddFolder => "sync_tray.add_folder",
+    SyncTrayOpenApp => "sync_tray.open_app",
+    SyncTrayQuit => "sync_tray.quit",
+    /// The tray icon's tooltip, and its title on Linux.
+    SyncTrayTooltip => "sync_tray.tooltip",
+    // The Dutchman Sync window: its folder list and the add-folder page.
+    /// The window's title bar and the name beside the mark.
+    SyncWindowTitle => "sync_window.title",
+    SyncWindowAddFolder => "sync_window.add_folder",
+    SyncWindowAutoUpdate => "sync_window.auto_update",
+    /// A folder's pause button while it syncs; it names the next action.
+    SyncWindowPause => "sync_window.pause",
+    SyncWindowResume => "sync_window.resume",
+    /// `{when}` is one of the `sync_window.*_ago` strings or `sync_window.never`.
+    SyncWindowLastChecked => "sync_window.last_checked" [when],
+    SyncWindowNever => "sync_window.never",
+    SyncWindowSecondsAgo => "sync_window.seconds_ago" [count],
+    SyncWindowMinutesAgo => "sync_window.minutes_ago" [count],
+    SyncWindowHoursAgo => "sync_window.hours_ago" [count],
+    SyncWindowDaysAgo => "sync_window.days_ago" [count],
+    SyncWindowUpdateAll => "sync_window.update_all",
+    SyncWindowNoDesigns => "sync_window.no_designs",
+    SyncWindowColumnDesign => "sync_window.column_design",
+    SyncWindowColumnProgram => "sync_window.column_program",
+    SyncWindowColumnStatus => "sync_window.column_status",
+    SyncWindowColumnAction => "sync_window.column_action",
+    SyncWindowStatusChanged => "sync_window.status_changed",
+    SyncWindowStatusUpdating => "sync_window.status_updating" [percent],
+    SyncWindowStatusFailed => "sync_window.status_failed",
+    SyncWindowStatusMissing => "sync_window.status_missing",
+    SyncWindowStatusUpToDate => "sync_window.status_up_to_date",
+    SyncWindowStatusUnchecked => "sync_window.status_unchecked",
+    SyncWindowFetchAgain => "sync_window.fetch_again",
+    SyncWindowUpdate => "sync_window.update",
+    /// Opens a failed design's report.
+    SyncWindowWhy => "sync_window.why",
+    /// `{reason}` is the system's message, in English.
+    SyncWindowCannotOpenApp => "sync_window.cannot_open_app" [reason],
+    SyncWindowBack => "sync_window.back",
+    SyncWindowHeading => "sync_window.heading",
+    SyncWindowSourceFolder => "sync_window.source_folder",
+    /// The title of the folder dialog the source folder's button opens.
+    SyncWindowSourceDialog => "sync_window.source_dialog",
+    SyncWindowOutputFolder => "sync_window.output_folder",
+    /// The title of the folder dialog the output folder's button opens.
+    SyncWindowOutputDialog => "sync_window.output_dialog",
+    SyncWindowChoose => "sync_window.choose",
+    SyncWindowStart => "sync_window.start",
+    SyncWindowStartAtLogin => "sync_window.start_at_login",
+    /// `{reason}` is the system's message, in English.
+    SyncWindowCannotSaveSetting => "sync_window.cannot_save_setting" [reason],
+    SyncWindowFolders => "sync_window.folders",
+    /// `{reason}` is the system's message, in English.
+    SyncWindowCannotSaveSwitch => "sync_window.cannot_save_switch" [reason],
+    SyncWindowChooseSource => "sync_window.choose_source",
+    SyncWindowChooseOutput => "sync_window.choose_output",
+    SyncWindowNotAFolder => "sync_window.not_a_folder" [folder],
+    SyncWindowNested => "sync_window.nested",
+    /// `{reason}` is the system's message, in English.
+    SyncWindowCannotCreate => "sync_window.cannot_create" [folder, reason],
+    /// The notification shown when a folder is added.
+    SyncWindowStartedTitle => "sync_window.started_title",
+    SyncWindowStartedBody => "sync_window.started_body" [folder],
+    /// Why a Fusion export or design list stopped, by the exporter's reason code.
+    FusionExportInvalidJob => "fusion_export.invalid_job",
+    FusionExportUnsupportedProtocol => "fusion_export.unsupported_protocol",
+    FusionExportFolderBusy => "fusion_export.folder_busy",
+    FusionExportOutputUnusable => "fusion_export.output_unusable",
+    FusionExportNotFound => "fusion_export.not_found",
+    FusionExportNotSignedIn => "fusion_export.not_signed_in",
+    FusionExportFailing => "fusion_export.failing",
+    FusionExportDiskFull => "fusion_export.disk_full",
+    FusionExportOutputMissing => "fusion_export.output_missing",
+    FusionExportOutputUnwritable => "fusion_export.output_unwritable",
+    FusionExportMemory => "fusion_export.memory",
+    FusionExportAccountChanged => "fusion_export.account_changed",
+    FusionExportInterrupted => "fusion_export.interrupted",
+    FusionExportCanceled => "fusion_export.canceled",
+    /// Found by Dutchman itself: the exporter went away during a job.
+    FusionExportAgentGone => "fusion_export.agent_gone",
+    /// Found by Dutchman itself: the exporter never took the job.
+    FusionExportNoAnswer => "fusion_export.no_answer",
+    /// A reason code this version doesn't know, with no error name from the exporter.
+    FusionExportUnexpectedError => "fusion_export.unexpected_error",
+    /// The same, with the error name the exporter gave (never a design or path).
+    FusionExportUnexpectedErrorNamed => "fusion_export.unexpected_error_named" [message],
+    // The Fusion export window's stop-waiting lines, the notices it leaves when closed, and why a
+    // request can't be written or the design list can't be shown.
+    /// "Stop waiting" while Fusion lists your designs.
+    FusionExportStoppedWaitingList => "fusion_export.stopped_waiting_list",
+    /// "Stop waiting" during an export.
+    FusionExportStoppedWaitingExport => "fusion_export.stopped_waiting_export",
+    FusionExportListCanceled => "fusion_export.list_canceled",
+    FusionExportNoList => "fusion_export.no_list",
+    /// Shown outside the window, when it was closed, as an export stops or ends.
+    FusionExportClosedGone => "fusion_export.closed_gone",
+    FusionExportClosedProblems => "fusion_export.closed_problems",
+    /// `{reason}` is the system's message, in English. When listing designs.
+    FusionExportListFolder => "fusion_export.list_folder" [reason],
+    /// The same, when an export starts.
+    FusionExportExportFolder => "fusion_export.export_folder" [reason],
+    /// `{feature}` is the code name of the exporter feature that is missing.
+    FusionExportTooOld => "fusion_export.too_old" [feature],
+    FusionExportJobsFolder => "fusion_export.jobs_folder" [reason],
+    FusionExportWriteJob => "fusion_export.write_job" [reason],
+    FusionExportRequestGone => "fusion_export.request_gone",
+    /// Why the list of designs the exporter wrote can't be shown.
+    FusionExportListUnread => "fusion_export.list_unread" [reason],
+    FusionExportListMissing => "fusion_export.list_missing",
+    FusionExportListUnreadable => "fusion_export.list_unreadable",
+    FusionExportListNewer => "fusion_export.list_newer",
+    FusionExportListNoHubs => "fusion_export.list_no_hubs",
+    FusionExportListTooMany => "fusion_export.list_too_many" [limit],
+    FusionExportListTooDeep => "fusion_export.list_too_deep" [limit],
+    // Why the Fusion exporter's agent file or another of its files can't be used, and the names
+    // the design list gives a hub, project or design that has none. The system's reason inside
+    // one stays English.
+    FusionExportAgentUnusable => "fusion_export.agent_unusable" [reason],
+    FusionExportAgentJobsOutside => "fusion_export.agent_jobs_outside",
+    /// Fills in the reason of an agent file, design list or CAD Lifeboat status it can't read.
+    FusionExportFileUnread => "fusion_export.file_unread" [reason],
+    FusionExportFileNotPlain => "fusion_export.file_not_plain",
+    FusionExportFileTooLarge => "fusion_export.file_too_large",
+    FusionExportNotRunning => "fusion_export.not_running",
+    FusionExportUntitledHub => "fusion_export.untitled_hub",
+    FusionExportUntitledProject => "fusion_export.untitled_project",
+    FusionExportUntitledDesign => "fusion_export.untitled_design",
+    // The From SolidCraft dialog, shown when SolidCraft sends a design to Dutchman.
+    SendToAppTitle => "send_to_app.title",
+    /// The hover text of the dialog's × button.
+    SendToAppCloseDialog => "send_to_app.close_dialog",
+    /// The status badge of a design without a link record.
+    SendToAppNotMade => "send_to_app.not_made",
+    /// The status badge of a design that matches its source.
+    SendToAppStatusUpToDate => "send_to_app.status_up_to_date",
+    SendToAppSourceChanged => "send_to_app.source_changed",
+    SendToAppInputMissing => "send_to_app.input_missing",
+    SendToAppInputChanged => "send_to_app.input_changed",
+    SendToAppSourceUnavailable => "send_to_app.source_unavailable",
+    /// `{source}` and `{record}` are paths.
+    SendToAppSourceMissing => "send_to_app.source_missing" [source, record],
+    SendToAppNotMadeExplained => "send_to_app.not_made_explained",
+    /// `{saved}` and `{converted}` are dates, formatted in English.
+    SendToAppEvidenceChanged => "send_to_app.evidence_changed" [saved, converted],
+    SendToAppEvidence => "send_to_app.evidence" [converted],
+    SendToAppShowSource => "send_to_app.show_source",
+    SendToAppFetchAgain => "send_to_app.fetch_again",
+    /// The disabled update button of a design that matches its source.
+    SendToAppUpToDateButton => "send_to_app.up_to_date_button",
+    SendToAppUpdate => "send_to_app.update",
+    SendToAppChecking => "send_to_app.checking",
+    SendToAppConvertAgain => "send_to_app.convert_again",
+    SendToAppReport => "send_to_app.report",
+    SendToAppClose => "send_to_app.close",
+}
+
+/// A language the app has a catalog for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Locale {
+    #[default]
+    En,
+    /// German; board controls use the explicit app language override.
+    De,
+}
+
+impl Locale {
+    /// Every language with a catalog.
+    #[cfg(test)]
+    pub(crate) const ALL: &'static [Locale] = &[Locale::En, Locale::De];
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Entry {
+    /// The English the translation was made from.
+    source: String,
+    text: String,
+}
+
+#[derive(Debug, Default)]
+struct Translation {
+    done: BTreeMap<String, Entry>,
+    pending: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Default)]
+struct Catalogs {
+    en: BTreeMap<String, String>,
+    de: Translation,
+}
+
+impl Catalogs {
+    fn translation(&self, locale: Locale) -> Option<&Translation> {
+        match locale {
+            Locale::En => None,
+            Locale::De => Some(&self.de),
+        }
+    }
+}
+
+const EN: &str = include_str!("../locales/en.json");
+const DE: &str = include_str!("../locales/de.json");
+const DE_PENDING: &str = include_str!("../locales/de.pending.json");
+
+fn catalogs() -> &'static Catalogs {
+    static CATALOGS: OnceLock<Catalogs> = OnceLock::new();
+    // The catalogs are built into the app and the tests read every one, so an empty map
+    // here (showing ids) can only come from a catalog edit that skipped the tests.
+    CATALOGS.get_or_init(|| Catalogs {
+        en: serde_json::from_str(EN).unwrap_or_default(),
+        de: Translation {
+            done: serde_json::from_str(DE).unwrap_or_default(),
+            pending: serde_json::from_str(DE_PENDING).unwrap_or_default(),
+        },
+    })
+}
+
+fn lookup<'a>(catalogs: &'a Catalogs, locale: Locale, id: &'a str) -> &'a str {
+    let english = catalogs.en.get(id).map_or(id, String::as_str);
+    let Some(translation) = catalogs.translation(locale) else {
+        return english;
+    };
+    if translation.pending.contains_key(id) {
+        return english;
+    }
+    match translation.done.get(id) {
+        Some(entry) if entry.source == english => &entry.text,
+        _ => english,
+    }
+}
+
+/// A string in `locale`, or in English when it has no current translation.
+pub(crate) fn text(locale: Locale, text: Text) -> &'static str {
+    lookup(catalogs(), locale, text.id())
+}
+
+/// A string in `locale` with each `{name}` placeholder filled in from `values`.
+///
+/// Placeholders have names, not positions, so a translation can put them in any order.
+/// Numbers are formatted by the caller.
+pub(crate) fn format(locale: Locale, text: Text, values: &[(&str, &str)]) -> String {
+    fill(self::text(locale, text), values)
+}
+
+/// Replaces each `{name}` in `template` with its value, in one pass: a value is never searched
+/// for placeholders itself, and a placeholder without a value stays as written.
+fn fill(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some((before, after)) = rest.split_once('{') {
+        out.push_str(before);
+        let Some((name, tail)) = after.split_once('}') else {
+            out.push('{');
+            out.push_str(after);
+            return out;
+        };
+        match values.iter().find(|(key, _)| *key == name) {
+            Some((_, value)) => out.push_str(value),
+            None => {
+                out.push('{');
+                out.push_str(name);
+                out.push('}');
+            }
+        }
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Explicit app language override; LANG does not select Dutchman's UI language.
+pub(crate) fn current_locale() -> Locale {
+    if std::env::var("DUTCHMAN_LANGUAGE").is_ok_and(|v| v == "de" || v == "de-DE") {
+        Locale::De
+    } else {
+        Locale::En
+    }
+}
+
+pub(crate) fn board_text(source: &str) -> String {
+    board_text_in(current_locale(), source)
+}
+
+fn board_text_in(locale: Locale, source: &str) -> String {
+    let ids = [
+        Text::BoardLeftOutMany,
+        Text::BoardLeftOutOne,
+        Text::BoardFromFile,
+        Text::BoardCircuitBoards,
+        Text::BoardChooseShort,
+        Text::BoardDialog,
+        Text::BoardFolder,
+        Text::BoardChoose,
+        Text::BoardFileHelp,
+        Text::BoardKicad,
+        Text::BoardModelsOne,
+        Text::BoardModelsMany,
+        Text::BoardProject,
+        Text::BoardEmbedded,
+        Text::BoardUser,
+        Text::BoardBoard,
+        Text::BoardMissing,
+        Text::BoardStandinOne,
+        Text::BoardStandinMany,
+        Text::BoardFallback,
+        Text::BoardNotFound,
+        Text::BoardMore,
+        Text::BoardLibrary,
+        Text::BoardHelp,
+    ];
+    ids.iter()
+        .find_map(|id| (text(Locale::En, *id) == source).then(|| text(locale, *id).to_owned()))
+        .unwrap_or_else(|| source.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    fn en() -> BTreeMap<String, String> {
+        serde_json::from_str(EN).unwrap()
+    }
+
+    /// Each language other than English, with its translations and its pending file.
+    fn translations() -> Vec<(Locale, &'static str, &'static str)> {
+        vec![(Locale::De, DE, DE_PENDING)]
+    }
+
+    #[test]
+    fn german_model_source_summary_has_a_subject_for_every_mix() {
+        for (sources, expected) in [
+            (serde_json::json!({"project":2,"embedded":1,"user":1}), "4 Bauteile haben 3D-Modelle: 2 aus Ihrem Projekt, 1 aus der Platinendatei, 1 aus Ihrem Modellordner."),
+            (serde_json::json!({"kicad":2}), "2 Bauteile haben 3D-Modelle: 2 aus KiCads eigener Bibliothek."),
+            (serde_json::json!({"kicad":2,"project":2,"file":1,"user":1}), "6 Bauteile haben 3D-Modelle: 2 aus KiCads eigener Bibliothek, 2 aus Ihrem Projekt, 1 aus der Platinendatei, 1 aus Ihrem Modellordner."),
+            (serde_json::json!({"user":1}), "1 Bauteil hat ein 3D-Modell: 1 aus Ihrem Modellordner."),
+        ] {
+            let report = serde_json::json!({"board_model_sources":sources});
+            assert_eq!(dutchman::present::board_model_text_with(&report, &|source| board_text_in(Locale::De, source)).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn german_board_card_translates_messages_and_preserves_model_paths() {
+        let report = serde_json::json!({
+            "board_model_sources": {"standard": 2, "missing": 2},
+            "board_missing_models": [{"designator":"U1", "footprint":"QFN", "link":"${KIPRJMOD}/3dmodels/chip.step", "fallback":"standard"}]
+        });
+        let card = dutchman::present::board_model_text_with(&report, &|source| {
+            board_text_in(Locale::De, source)
+        })
+        .unwrap();
+        assert!(card.starts_with("2 Bauteile verwenden Ersatzkörper"));
+        assert!(card.contains("\n    U1 (QFN): Ersatzkörper; KiCad-Modell nicht gefunden unter ${KIPRJMOD}/3dmodels/chip.step"));
+        assert!(card
+            .contains("2 Bauteile wurden weggelassen, weil ihre 3D-Modelle nicht gefunden wurden"));
+        let singular = serde_json::json!({"board_model_sources":{"missing":1}});
+        assert_eq!(
+            dutchman::present::board_model_text_with(&singular, &|source| board_text_in(
+                Locale::De,
+                source
+            ))
+            .unwrap(),
+            "1 Bauteil wurde weggelassen, weil sein 3D-Modell nicht gefunden wurde"
+        );
+        assert!(!card.contains("stand-in"));
+    }
+
+    #[test]
+    fn every_language_but_english_has_its_two_files() {
+        let tested: BTreeSet<_> = translations()
+            .iter()
+            .map(|(locale, ..)| format!("{locale:?}"))
+            .collect();
+        let all: BTreeSet<_> = Locale::ALL
+            .iter()
+            .filter(|locale| **locale != Locale::En)
+            .map(|locale| format!("{locale:?}"))
+            .collect();
+        assert_eq!(tested, all);
+    }
+
+    #[test]
+    fn every_id_in_code_has_english_and_the_english_catalog_has_no_others() {
+        let en = en();
+        let code: BTreeSet<&str> = Text::ALL.iter().map(|text| text.id()).collect();
+        assert_eq!(code.len(), Text::ALL.len(), "an id is used twice");
+        let catalog: BTreeSet<&str> = en.keys().map(String::as_str).collect();
+        assert_eq!(code, catalog);
+        for value in en.values() {
+            assert!(!value.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn each_language_translates_or_lists_as_pending_every_english_id() {
+        let en = en();
+        for (locale, done, pending) in translations() {
+            let done: BTreeMap<String, Entry> = serde_json::from_str(done).unwrap();
+            let pending: BTreeMap<String, String> = serde_json::from_str(pending).unwrap();
+            for id in done.keys() {
+                assert!(
+                    !pending.contains_key(id),
+                    "{locale:?}: {id} is both done and pending"
+                );
+            }
+            let covered: BTreeSet<&String> = done.keys().chain(pending.keys()).collect();
+            let english: BTreeSet<&String> = en.keys().collect();
+            assert_eq!(
+                covered, english,
+                "{locale:?} does not cover the English ids"
+            );
+            for (id, entry) in &done {
+                assert_eq!(
+                    &entry.source, &en[id],
+                    "{locale:?}: {id} was translated from older English; translate it again"
+                );
+                assert!(!entry.text.trim().is_empty(), "{locale:?}: {id} is empty");
+            }
+            for (id, english) in &pending {
+                assert_eq!(
+                    english, &en[id],
+                    "{locale:?}: pending {id} is not the current English"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_built_in_catalogs_load() {
+        let catalogs = catalogs();
+        assert_eq!(catalogs.en.len(), Text::ALL.len());
+        assert_eq!(
+            catalogs.de.done.len() + catalogs.de.pending.len(),
+            Text::ALL.len()
+        );
+    }
+
+    #[test]
+    fn english_is_the_english_catalog_word_for_word() {
+        let en = en();
+        for &id in Text::ALL {
+            assert_eq!(text(Locale::En, id), en[id.id()]);
+        }
+        assert_eq!(text(Locale::En, Text::DiagnoseTitle), "Diagnose this file");
+    }
+
+    #[test]
+    fn a_language_shows_english_for_every_pending_id() {
+        let pending: BTreeMap<String, String> = serde_json::from_str(DE_PENDING).unwrap();
+        for &id in Text::ALL {
+            if pending.contains_key(id.id()) {
+                assert_eq!(text(Locale::De, id), text(Locale::En, id));
+            }
+        }
+    }
+
+    /// The `{name}` placeholders in a catalog string.
+    fn placeholders_in(template: &str) -> BTreeSet<&str> {
+        let mut names = BTreeSet::new();
+        let mut rest = template;
+        while let Some((_, after)) = rest.split_once('{') {
+            let Some((name, tail)) = after.split_once('}') else {
+                break;
+            };
+            names.insert(name);
+            rest = tail;
+        }
+        names
+    }
+
+    #[test]
+    fn english_has_exactly_the_placeholders_the_code_fills_in() {
+        let en = en();
+        for &id in Text::ALL {
+            let declared: BTreeSet<&str> = id.placeholders().iter().copied().collect();
+            assert_eq!(
+                placeholders_in(&en[id.id()]),
+                declared,
+                "{} has other placeholders than the code fills in",
+                id.id()
+            );
+        }
+    }
+
+    #[test]
+    fn each_translation_keeps_the_placeholders_of_its_english() {
+        for (locale, done, _) in translations() {
+            let done: BTreeMap<String, Entry> = serde_json::from_str(done).unwrap();
+            for (id, entry) in &done {
+                assert_eq!(
+                    placeholders_in(&entry.text),
+                    placeholders_in(&entry.source),
+                    "{locale:?}: {id} must keep every {{name}} of its English, unchanged"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fill_replaces_named_placeholders_once_in_any_order() {
+        let values = [("done", "3"), ("total", "{done}")];
+        assert_eq!(
+            fill("Checked {done} of {total}", &values),
+            "Checked 3 of {done}"
+        );
+        assert_eq!(fill("{total} / {done}", &values), "{done} / 3");
+        assert_eq!(fill("{other} and {", &values), "{other} and {");
+        assert_eq!(fill("No placeholders", &values), "No placeholders");
+        assert_eq!(fill("", &values), "");
+    }
+
+    #[test]
+    fn english_placeholders_read_as_before() {
+        assert_eq!(
+            format(
+                Locale::En,
+                Text::DoctorPlacements,
+                &[
+                    ("placed", "67"),
+                    ("placements", "88"),
+                    ("placed_empty", "13"),
+                    ("left_out", "8"),
+                ],
+            ),
+            "67 of 88 placements placed; 13 placed empty; 8 left out"
+        );
+        assert_eq!(
+            format(
+                Locale::De,
+                Text::DoctorDifferences,
+                &[("volume", "1.25"), ("placement", "0.040")],
+            ),
+            "Volume difference 1.25%; position difference 0.040 mm"
+        );
+    }
+
+    #[test]
+    fn lookup_falls_back_to_english_for_pending_stale_and_missing_strings() {
+        let english = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(id, text)| ((*id).to_owned(), (*text).to_owned()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let entry = |source: &str, text: &str| Entry {
+            source: source.to_owned(),
+            text: text.to_owned(),
+        };
+        // Synthetic catalog entries: placeholder translations, not app text.
+        let catalogs = Catalogs {
+            en: english(&[
+                ("a.done", "Save"),
+                ("a.pending", "Open"),
+                ("a.stale", "Close the window"),
+                ("a.untranslated", "Help"),
+            ]),
+            de: Translation {
+                done: [
+                    ("a.done".to_owned(), entry("Save", "[Save]")),
+                    ("a.stale".to_owned(), entry("Close", "[Close]")),
+                    ("a.pending".to_owned(), entry("Open", "[Open]")),
+                ]
+                .into_iter()
+                .collect(),
+                pending: english(&[("a.pending", "Open")]),
+            },
+        };
+        assert_eq!(lookup(&catalogs, Locale::De, "a.done"), "[Save]");
+        assert_eq!(lookup(&catalogs, Locale::En, "a.done"), "Save");
+        // Pending wins over a leftover translation.
+        assert_eq!(lookup(&catalogs, Locale::De, "a.pending"), "Open");
+        // The English changed after the translation was made.
+        assert_eq!(lookup(&catalogs, Locale::De, "a.stale"), "Close the window");
+        assert_eq!(lookup(&catalogs, Locale::De, "a.untranslated"), "Help");
+        // No English at all shows the id, never an empty label.
+        assert_eq!(lookup(&catalogs, Locale::De, "a.missing"), "a.missing");
+        assert_eq!(lookup(&Catalogs::default(), Locale::En, "a.done"), "a.done");
+    }
+}

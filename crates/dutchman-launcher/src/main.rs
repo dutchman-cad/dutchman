@@ -9,7 +9,7 @@ fn main() -> ExitCode {
         None if first.is_none() => help(),
         Some("--help" | "-h") => help(),
         Some("--version" | "-V") => {
-            println!("dutchman launcher {}", env!("CARGO_PKG_VERSION"));
+            println!("dutchman launcher {}", dutchman_launcher::BUILD_VERSION);
             ExitCode::SUCCESS
         }
         _ => {

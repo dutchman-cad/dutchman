@@ -148,6 +148,12 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
     }
     if kind == "sketch" {
         let sketch = value.as_str().ok_or("its profile sketch is malformed")?;
+        if !sketch_entities(ctx, sketch).into_iter().any(profile_curve) {
+            return Err(
+                "its profile sketch has no resolved non-construction curves; the source must state its profile geometry before this feature can be mapped"
+                    .to_owned(),
+            );
+        }
         // Every loop of the sketch, as the extrude takes them: loops inside loops are holes.
         if let Some(mapped) = ctx.sketches.get(sketch) {
             let every: Vec<usize> = (0..profile_count(ctx, sketch)).collect();
@@ -231,7 +237,12 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
                     .iter()
                     .filter_map(|member| member.get("entity").and_then(Value::as_str))
                     .collect();
-                let demoted = super::crossing::demoted(source, &entities, ctx.arena("features"));
+                let demoted = super::crossing::demoted(
+                    source,
+                    &entities,
+                    ctx.arena("features"),
+                    crate::VersionGate::PinchedRegion.supported(ctx.target_version),
+                );
                 if entities.iter().any(|entity| {
                     entity.get("construction").and_then(Value::as_bool) != Some(true)
                         && entity.pointer("/geometry/kind").and_then(Value::as_str)
@@ -278,7 +289,8 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
 
 /// A whole source region may span subdivisions needed by another feature's trimmed picks:
 /// lines across it, or unused curves (a notch drawn from its edge, say) that touch or enter
-/// it. Give that explicit whole-loop consumer a copy with its unused curves construction,
+/// it. Give that whole-loop consumer, or a native pick read as the loops' one region, a copy
+/// with its unused curves construction,
 /// while the shared sketch retains every trimmed boundary. Geometry, constraints, and curve ids
 /// are copied unchanged; SolidCraft still has to match the selected boundaries uniquely.
 pub(super) fn whole_region_sketch(
@@ -289,7 +301,10 @@ pub(super) fn whole_region_sketch(
 ) -> Option<u64> {
     let reference = planar(super::operation(feature).get("profile")?);
     match reference.get("kind")?.as_str()? {
-        "sketch_profiles" => {}
+        // A native pick of a several-loop sketch is read as the one region its loops bound,
+        // with curves that cross them taken as construction: its copy must agree. (A one-loop
+        // pick maps as `all` or is refused, and then needs no copy.)
+        "sketch_profiles" | "sketch_selection" => {}
         "sketch_regions"
             if reference
                 .pointer("/value/regions")?
@@ -300,9 +315,10 @@ pub(super) fn whole_region_sketch(
     }
     let source = ctx.row("sketches", sketch)?;
     let entities = sketch_entities(ctx, sketch);
-    let demoted = super::crossing::demoted(source, &entities, std::slice::from_ref(feature));
+    let pinch = crate::VersionGate::PinchedRegion.supported(ctx.target_version);
+    let demoted = super::crossing::demoted(source, &entities, std::slice::from_ref(feature), pinch);
     let mapped = ctx.sketches.get(sketch)?;
-    let dividing = super::crossing::dividing(source, &entities, feature, &demoted.stray);
+    let dividing = super::crossing::dividing(source, &entities, feature, &demoted.stray, pinch);
     let splitting_ids: BTreeSet<String> = demoted
         .crossing
         .iter()
@@ -380,6 +396,108 @@ pub(super) fn swept_area(profile: Option<&Value>, ctx: &Context) -> Option<f64> 
     let row = ctx.row("sketches", sketch)?;
     let entities = sketch_entities(ctx, sketch);
     super::crossing::selected_area(row, &entities, &wanted)
+}
+
+/// Selected boundary samples in the source sketch's resolved model-space frame.
+pub(super) fn sweep_samples(
+    profile: Option<&Value>,
+    ctx: &Context,
+) -> Option<Vec<super::sketch::V3>> {
+    let profile = profile?;
+    let value = profile.get("value")?;
+    let (sketch, wanted): (&str, Vec<usize>) = match profile.get("kind")?.as_str()? {
+        "sketch" => {
+            let sketch = value.as_str()?;
+            let count = profile_count(ctx, sketch);
+            if count > LOOP_LIMIT {
+                return None;
+            }
+            (sketch, (0..count).collect())
+        }
+        "sketch_profiles" => (
+            value.get("sketch")?.as_str()?,
+            value
+                .get("profiles")?
+                .as_array()
+                .filter(|profiles| profiles.len() <= LOOP_LIMIT)?
+                .iter()
+                .map(|index| index.as_u64().and_then(|i| usize::try_from(i).ok()))
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        _ => return None,
+    };
+    let row = ctx.row("sketches", sketch)?;
+    let entities = sketch_entities(ctx, sketch);
+    let points = super::crossing::selected_samples(row, &entities, &wanted)?;
+    super::sketch::source_points(row, &points)
+}
+
+/// An enclosure of every primitive curve in the source sketch. Whole carriers
+/// deliberately overbound selected or trimmed regions; they never underbound an
+/// arc bulge between samples. The caller uses this only as a conservative proof.
+pub(super) fn sweep_enclosure(
+    profile: Option<&Value>,
+    ctx: &Context,
+) -> Option<Vec<super::sketch::V3>> {
+    let profile = profile?;
+    let value = profile.get("value")?;
+    let sketch = match profile.get("kind")?.as_str()? {
+        "sketch" => value.as_str()?,
+        "sketch_profiles" => value.get("sketch")?.as_str()?,
+        _ => return None,
+    };
+    let row = ctx.row("sketches", sketch)?;
+    let entities = sketch_entities(ctx, sketch);
+    if entities.is_empty() || entities.len() > 10_000 {
+        return None;
+    }
+    let (mut low_u, mut low_v) = (f64::INFINITY, f64::INFINITY);
+    let (mut high_u, mut high_v) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let mut include = |[u, v]: P2| {
+        if !u.is_finite() || !v.is_finite() {
+            return None;
+        }
+        low_u = low_u.min(u);
+        low_v = low_v.min(v);
+        high_u = high_u.max(u);
+        high_v = high_v.max(v);
+        Some(())
+    };
+    for entity in entities {
+        let geometry = entity.get("geometry")?;
+        match geometry.get("kind")?.as_str()? {
+            "line" => {
+                include(super::sketch::p2(geometry.get("start"))?)?;
+                include(super::sketch::p2(geometry.get("end"))?)?;
+            }
+            kind @ ("arc" | "circle" | "ellipse") => {
+                let [u, v] = super::sketch::p2(geometry.get("center"))?;
+                let radius = if kind == "ellipse" {
+                    let major = super::sketch::number(geometry.get("major_radius"))?;
+                    let minor = super::sketch::number(geometry.get("minor_radius"))?;
+                    if major <= 0.0 || minor <= 0.0 {
+                        return None;
+                    }
+                    major.max(minor)
+                } else {
+                    super::sketch::number(geometry.get("radius"))?
+                };
+                if radius <= 0.0 {
+                    return None;
+                }
+                include([u - radius, v - radius])?;
+                include([u + radius, v + radius])?;
+            }
+            _ => return None,
+        }
+    }
+    let points = [
+        [low_u, low_v],
+        [high_u, low_v],
+        [high_u, high_v],
+        [low_u, high_v],
+    ];
+    super::sketch::source_points(row, &points)
 }
 
 /// The selected source loops as whole boundaries when some lie inside others: a loop inside
@@ -691,11 +809,13 @@ fn split_loop(
         sketch,
         &source,
         ctx.arena("features"),
+        crate::VersionGate::PinchedRegion.supported(ctx.target_version),
     ));
     construction.extend(super::crossing::stray_curves(
         sketch,
         &source,
         ctx.arena("features"),
+        crate::VersionGate::PinchedRegion.supported(ctx.target_version),
     ));
     let entities: Vec<&Value> = source
         .into_iter()
@@ -1009,7 +1129,12 @@ fn shares_an_edge(regions: &[Value], ctx: &Context, sketch: &str) -> bool {
         return false;
     };
     let entities = sketch_entities(ctx, sketch);
-    let demoted = super::crossing::demoted(row, &entities, ctx.arena("features"));
+    let demoted = super::crossing::demoted(
+        row,
+        &entities,
+        ctx.arena("features"),
+        crate::VersionGate::PinchedRegion.supported(ctx.target_version),
+    );
     let demoted: BTreeSet<String> = demoted.crossing.into_iter().chain(demoted.stray).collect();
     regions.iter().any(|region| {
         let holes = region
@@ -1108,6 +1233,12 @@ fn region_points_at(
                 .collect::<Option<Vec<_>>>()
         })
         .collect::<Option<Vec<_>>>()?;
+    // Only a region's outer boundary may be pinched where a hole touches it from inside.
+    let gate = crate::VersionGate::PinchedRegion.supported(ctx.target_version);
+    let pinched: Vec<bool> = boundaries
+        .iter()
+        .flat_map(|rings| (0..rings.len()).map(|index| gate && index == 0))
+        .collect();
     let boundaries: Vec<&[Value]> = boundaries.into_iter().flatten().collect();
     let mut used: BTreeSet<&str> = boundaries
         .iter()
@@ -1143,7 +1274,7 @@ fn region_points_at(
     let (resolved, mut error) = if boundaries.is_empty() {
         (Vec::new(), 0.0)
     } else {
-        super::crossing::sampled_trimmed_rings(&boundaries, &entities, refined)?
+        super::crossing::sampled_trimmed_rings(&boundaries, &entities, refined, &pinched)?
     };
     if !refined {
         error = super::crossing::boundary_error(&used_entities)?;

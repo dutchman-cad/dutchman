@@ -129,7 +129,12 @@ pub(crate) fn map(
     let super::crossing::Demoted {
         mut crossing,
         stray,
-    } = super::crossing::demoted(sketch, &entities, ctx.arena("features"));
+    } = super::crossing::demoted(
+        sketch,
+        &entities,
+        ctx.arena("features"),
+        crate::VersionGate::PinchedRegion.supported(ctx.target_version),
+    );
     let stray_count = stray.difference(&crossing).count();
     let crossing_count = crossing.len();
     crossing.extend(stray);
@@ -242,17 +247,33 @@ pub(crate) fn map(
             shapes: builder.shapes.clone(),
         },
     );
+    let mut sketch = json!({
+        "points": builder.points,
+        "curves": builder.curves,
+        "constraints": constraints,
+    });
+    if !builder.links.is_empty() {
+        // The letters' own ids come after every id written here.
+        let counter = |prefix: &str| builder.counters.get(prefix).copied().unwrap_or(0);
+        if let Some(fields) = sketch.as_object_mut() {
+            fields.insert("links".to_owned(), Value::Array(builder.links.clone()));
+            fields.insert(
+                "counters".to_owned(),
+                json!({
+                    "j": builder.links.len(),
+                    "l": counter("l"),
+                    "p": counter("p"),
+                }),
+            );
+        }
+    }
     Ok(json!({
         "id": id,
         "name": name,
         "type": "sketch",
         "suppressed": false,
         "plane": plane,
-        "sketch": {
-            "points": builder.points,
-            "curves": builder.curves,
-            "constraints": constraints,
-        },
+        "sketch": sketch,
     }))
 }
 
@@ -626,6 +647,25 @@ fn at_projected_origin(plane: Value, frame: Frame, ctx: &Context) -> (Value, Fra
     )
 }
 
+/// Convert native sketch samples to model space before any emitted-plane rotation.
+/// `follow_plane` may turn the written axes and coordinates together; native UV samples
+/// must keep the original resolved frame when they are used for geometric ray proofs.
+pub(super) fn source_points(sketch: &Value, points: &[P2]) -> Option<Vec<V3>> {
+    let (_, Frame { origin, x, y, .. }) = plane(sketch).ok()?;
+    Some(
+        points
+            .iter()
+            .map(|&[u, v]| {
+                let mut point = origin;
+                for ((coordinate, x), y) in point.iter_mut().zip(x).zip(y) {
+                    *coordinate += u * x + v * y;
+                }
+                point
+            })
+            .collect(),
+    )
+}
+
 /// What a source sketch entity became.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Shape {
@@ -673,6 +713,8 @@ pub(crate) struct Builder {
     curves: Vec<Value>,
     /// Continuity relations introduced between exact spline pieces.
     joints: Vec<Value>,
+    /// Text links: SolidCraft sets the letters as outlines when it opens the sketch.
+    links: Vec<Value>,
     /// The last number used per point or curve id prefix (conics use `q` to avoid constraint ids).
     counters: BTreeMap<&'static str, u64>,
     /// Largest displacement of a defining point when reusing an emitted point (mm).
@@ -689,6 +731,7 @@ impl Default for Builder {
             endpoint_refs: Vec::new(),
             curves: Vec::new(),
             joints: Vec::new(),
+            links: Vec::new(),
             counters: BTreeMap::new(),
             point_displacement: 0.0,
             shapes: BTreeMap::new(),
@@ -1207,10 +1250,26 @@ impl Builder {
                 ),
                 Err(why) => return Err(why),
             },
-            "text" | "external_reference" | "native" => {
+            "text" => {
+                if let Some(mut link) = text_link(geometry, report)? {
+                    if let Some(fields) = link.as_object_mut() {
+                        fields.insert("id".to_owned(), json!(format!("j{}", self.links.len() + 1)));
+                    }
+                    if construction {
+                        report.push(
+                            Severity::Degraded,
+                            "sketch",
+                            "a construction sketch text is written as solid text".to_owned(),
+                        );
+                    }
+                    self.links.push(link);
+                }
+            }
+            "external_reference" | "native" => {
                 let why = match kind {
-                    "text" => "sketch text is not supported yet: source font metrics, width scaling and vertical anchoring cannot be preserved as solved outlines",
-                    "external_reference" => "an external sketch reference has no solved sketch-space geometry",
+                    "external_reference" => {
+                        "an external sketch reference has no solved sketch-space geometry"
+                    }
                     _ => "source-native sketch geometry has no resolved neutral curve",
                 };
                 if construction {
@@ -1232,6 +1291,108 @@ impl Builder {
         }
         Ok(())
     }
+}
+
+/// A SolidCraft text link for a source sketch text, reporting what it cannot state.
+///
+/// SolidCraft sets the letters when it opens the sketch, from the text, the font, the height
+/// (the capital height), the baseline start, the angle and the alignment. The source's
+/// width scaling and a medium weight have no counterpart.
+fn text_link(geometry: &Value, report: &mut Report) -> Result<Option<Value>, String> {
+    let bad = || "its text sketch curve is malformed".to_owned();
+    let text = geometry
+        .get("text")
+        .and_then(Value::as_str)
+        .ok_or_else(bad)?;
+    let height = number(geometry.get("height"))
+        .filter(|height| *height > 0.0)
+        .ok_or_else(bad)?;
+    // A text laid out by references (along a curve, say) carries no placement of its own.
+    let Some(placement) = geometry.get("placement").filter(|value| !value.is_null()) else {
+        report.push(
+            Severity::Degraded,
+            "sketch",
+            "a sketch text has no stored placement (it follows a reference the reader does not \
+             resolve), so it is left out"
+                .to_owned(),
+        );
+        return Ok(None);
+    };
+    let at = p2(placement.get("anchor")).ok_or_else(bad)?;
+    let angle = number(placement.get("rotation")).unwrap_or(0.0);
+    let mut style = serde_json::Map::new();
+    let mut notes: Vec<&str> = Vec::new();
+    match number(geometry.get("font_weight")) {
+        Some(weight) if weight >= 700.0 => {
+            style.insert("bold".to_owned(), json!(true));
+        }
+        Some(weight) if weight > 450.0 => {
+            notes.push("a medium weight is set in the regular weight");
+        }
+        _ => {}
+    }
+    let kind_of = |key: &str| {
+        geometry
+            .get(key)
+            .filter(|value| !value.is_null())
+            .map(|value| value.get("kind").and_then(Value::as_str))
+    };
+    match kind_of("horizontal_alignment") {
+        Some(Some(kind @ ("left" | "center" | "right"))) => {
+            style.insert("align".to_owned(), json!(kind));
+        }
+        Some(_) => {
+            notes.push("a source horizontal alignment with no neutral meaning is set from the left")
+        }
+        None => {}
+    }
+    match kind_of("vertical_alignment") {
+        Some(Some(kind @ ("top" | "middle" | "bottom"))) => {
+            if kind != "middle" {
+                notes.push(
+                    "the source's top or bottom anchoring is set at the capitals' top or the \
+                     descenders' bottom, which can differ from the source's font box",
+                );
+            }
+            style.insert("vertical_align".to_owned(), json!(kind));
+        }
+        Some(_) => {
+            notes.push("a source vertical alignment with no neutral meaning is set on the baseline")
+        }
+        None => {}
+    }
+    if let Some(factor) = number(geometry.get("width_factor")) {
+        if (factor - 1.0).abs() > 1e-9 {
+            notes.push(
+                "the source's width scaling is not carried; the letters keep their natural width",
+            );
+        }
+    }
+    for note in notes {
+        report.push(Severity::Degraded, "sketch", format!("sketch text: {note}"));
+    }
+    let mut source = json!({
+        "type": "text",
+        "text": text,
+        "at": at,
+        "height": height,
+        "angle": angle,
+    });
+    if let Some(font) = geometry
+        .get("font_family")
+        .and_then(Value::as_str)
+        .filter(|font| !font.trim().is_empty())
+    {
+        if let Some(fields) = source.as_object_mut() {
+            fields.insert("font".to_owned(), json!(font));
+        }
+    }
+    if !style.is_empty() {
+        if let Some(fields) = source.as_object_mut() {
+            fields.insert("style".to_owned(), Value::Object(style));
+        }
+    }
+    Ok(Some(json!({"kind": "text", "source": source})))
 }
 
 /// A single rational quadratic Bézier has the same locus after normalizing its
@@ -1392,6 +1553,10 @@ struct Spline {
 /// A CADIR spline as one uniform control spline or exact Bézier pieces. Periodic
 /// curves are clamped first; nonuniform knots are inserted to full degree multiplicity.
 fn spline(curve: Option<&Value>) -> Result<Spline, String> {
+    spline_parts(curve, false)
+}
+
+fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline, String> {
     let curve = curve.ok_or("its spline is malformed")?;
     let periodic = curve.get("periodic").and_then(Value::as_bool) == Some(true);
     let poles = curve.get("poles").ok_or("its spline is malformed")?;
@@ -1483,7 +1648,7 @@ fn spline(curve: Option<&Value>) -> Result<Spline, String> {
     if knots.iter().any(|k| !k.is_finite()) || knots.windows(2).any(|w| w.first() > w.get(1)) {
         return Err("its spline knots are not finite and nondecreasing".to_owned());
     }
-    if clamped && even {
+    if clamped && even && !bezier {
         return Ok(Spline {
             degree,
             pieces: vec![points],
@@ -1538,6 +1703,70 @@ fn spline(curve: Option<&Value>) -> Result<Spline, String> {
         pieces,
         smooth,
     })
+}
+
+/// Nesting-only polyline. Each Bézier span lies in its control hull; the
+/// maximum pole distance to its chord bounds the entire span's chord error.
+/// Subdivision preserves the curve and makes this bound tighter.
+pub(super) fn spline_boundary(curve: Option<&Value>) -> Option<(Vec<P2>, f64)> {
+    let converted = spline_parts(curve, true).ok()?;
+    let mut pending: Vec<_> = converted.pieces.into_iter().rev().map(|p| (p, 0)).collect();
+    let mut out = Vec::new();
+    let mut error = 0.0_f64;
+    while let Some((poles, depth)) = pending.pop() {
+        let a = *poles.first()?;
+        let b = *poles.last()?;
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let length2 = dx * dx + dy * dy;
+        let bound = poles
+            .iter()
+            .map(|p| {
+                let t = if length2 > 0.0 {
+                    (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                distance(*p, [a[0] + t * dx, a[1] + t * dy])
+            })
+            .fold(0.0_f64, f64::max);
+        if !bound.is_finite() {
+            return None;
+        }
+        if bound <= 1e-4 {
+            if out.is_empty() {
+                out.push(a);
+            }
+            out.push(b);
+            error = error.max(bound);
+            if out.len() > 2048 {
+                return None;
+            }
+        } else {
+            if depth >= 20 || pending.len() > 2048 {
+                return None;
+            }
+            let mut row = poles;
+            let mut left = vec![a];
+            let mut right = vec![b];
+            while row.len() > 1 {
+                row = row
+                    .windows(2)
+                    .map(|w| {
+                        let a = w.first()?;
+                        let b = w.get(1)?;
+                        Some([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0])
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                left.push(*row.first()?);
+                right.push(*row.last()?);
+            }
+            right.reverse();
+            pending.push((right, depth + 1));
+            pending.push((left, depth + 1));
+        }
+    }
+    Some((out, error + 2.0 * COINCIDENT))
 }
 
 /// Restrict the full CADIR knot vector to [U[p], U[pole_count]]. Repeating each
@@ -1691,6 +1920,43 @@ mod tests {
         json!({"placement": {"kind": "resolved", "frame": {
             "origin": v(origin), "normal": v(normal), "u_axis": v(u)
         }}})
+    }
+
+    #[test]
+    fn nesting_spline_boundary_bounds_the_exact_quadratic() {
+        let curve = json!({"degree":2,"knots":[0,0,0,1,1,1],
+            "poles":{"kind":"non_rational","points":[
+                {"u":0,"v":0},{"u":2,"v":8},{"u":4,"v":0}]}});
+        let (ring, error) = spline_boundary(Some(&curve)).unwrap();
+        assert!(error > 0.0 && error < 0.00011);
+        assert_eq!(ring.first(), Some(&[0.0, 0.0]));
+        assert_eq!(ring.last(), Some(&[4.0, 0.0]));
+        for i in 0..=1000 {
+            let t = f64::from(i) / 1000.0;
+            let p = [4.0 * t, 16.0 * t * (1.0 - t)];
+            let distance_to_boundary = ring
+                .windows(2)
+                .map(|w| {
+                    let a = w[0];
+                    let b = w[1];
+                    let dx = b[0] - a[0];
+                    let dy = b[1] - a[1];
+                    let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy))
+                        .clamp(0.0, 1.0);
+                    distance(p, [a[0] + t * dx, a[1] + t * dy])
+                })
+                .fold(f64::INFINITY, f64::min);
+            assert!(distance_to_boundary <= error);
+        }
+    }
+
+    #[test]
+    fn ray_samples_keep_the_native_frame_and_origin() {
+        let sketch = frame([2.0, 3.0, 7.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+        assert_eq!(
+            source_points(&sketch, &[[4.0, 5.0], [0.0, 0.0]]),
+            Some(vec![[-3.0, 7.0, 7.0], [2.0, 3.0, 7.0]])
+        );
     }
 
     #[test]
@@ -2213,6 +2479,83 @@ mod tests {
         );
     }
 
+    fn text(extra: Value) -> Value {
+        let mut geometry = json!({"kind": "text", "text": "Hi", "font_family": "Arial",
+            "font_weight": 400, "height": 5.0,
+            "placement": {"anchor": {"u": 1.0, "v": 2.0}, "rotation": 0.5}});
+        for (key, value) in extra.as_object().into_iter().flatten() {
+            geometry[key] = value.clone();
+        }
+        entity(geometry)
+    }
+
+    #[test]
+    fn sketch_text_becomes_a_text_link_with_its_stated_fields() {
+        let mut report = Report::default();
+        let mut builder = Builder::default();
+        builder
+            .entity(
+                &text(json!({"font_weight": 750,
+                    "horizontal_alignment": {"kind": "center"},
+                    "vertical_alignment": {"kind": "middle"}})),
+                &mut report,
+            )
+            .unwrap();
+        assert_eq!(
+            builder.links,
+            vec![json!({"id": "j1", "kind": "text", "source": {
+                "type": "text", "text": "Hi", "at": [1.0, 2.0], "height": 5.0, "angle": 0.5,
+                "font": "Arial",
+                "style": {"bold": true, "align": "center", "vertical_align": "middle"}}})]
+        );
+        assert!(builder.curves.is_empty());
+        assert!(report.losses().is_empty());
+    }
+
+    #[test]
+    fn sketch_text_width_scaling_and_medium_weight_are_noted_not_refused() {
+        let mut report = Report::default();
+        let mut builder = Builder::default();
+        builder
+            .entity(
+                &text(json!({"width_factor": 0.8, "font_weight": 500,
+                    "vertical_alignment": {"kind": "top"}})),
+                &mut report,
+            )
+            .unwrap();
+        assert_eq!(builder.links.len(), 1);
+        let notes: Vec<&str> = report.losses().iter().map(|l| l.detail.as_str()).collect();
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert!(notes.iter().any(|n| n.contains("width scaling")));
+        assert!(notes.iter().any(|n| n.contains("medium weight")));
+        assert!(notes.iter().any(|n| n.contains("top or bottom anchoring")));
+        assert!(report
+            .losses()
+            .iter()
+            .all(|loss| loss.severity == Severity::Degraded));
+        // A width factor of one states nothing the target cannot.
+        let mut quiet = Report::default();
+        Builder::default()
+            .entity(&text(json!({"width_factor": 1.0})), &mut quiet)
+            .unwrap();
+        assert!(quiet.losses().is_empty());
+    }
+
+    #[test]
+    fn sketch_text_without_a_placement_is_left_out_with_a_note() {
+        let mut geometry = text(json!({}));
+        geometry["geometry"]
+            .as_object_mut()
+            .unwrap()
+            .remove("placement");
+        let mut report = Report::default();
+        let mut builder = Builder::default();
+        builder.entity(&geometry, &mut report).unwrap();
+        assert!(builder.links.is_empty());
+        assert_eq!(report.losses().len(), 1);
+        assert!(report.losses()[0].detail.contains("no stored placement"));
+    }
+
     /// The sketch of cadmpeg's synthetic `design_sketch_constraints.f3d`, compared with a
     /// golden copy. Set `UPDATE_GOLDEN=1` to rewrite it after an intended change.
     #[test]
@@ -2224,7 +2567,7 @@ mod tests {
             &mut Report::default(),
         )
         .unwrap();
-        let wire = serde_json::to_value(&model.ir.model).unwrap();
+        let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"].clone();
         let mut ctx = Context::testing(&wire);
         ctx.params = super::super::params::map(&model, &mut Report::default()).1;
         let feature = ctx.arena("features").first().unwrap();

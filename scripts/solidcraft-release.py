@@ -6,19 +6,39 @@ import sys
 from pathlib import Path
 
 
+def _version(tag):
+    """The (major, minor, patch) of a tag that is exactly vX.Y.Z, else None."""
+    match = re.fullmatch(r"v([0-9]+)\.([0-9]+)\.([0-9]+)", tag)
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
 def newest(minor, releases):
+    """The newest patch of `minor`: its newest full release. SolidCraft ships each X.Y.0 as a
+    GitHub pre-release and marks a later patch as the full release, so for the newest minor only,
+    while no full release of it exists yet, an announced pre-release tagged exactly vX.Y.Z is
+    taken instead. Nightlies (any tag with a suffix) and drafts are never taken."""
     if not re.fullmatch(r"[0-9]+\.[0-9]+", minor):
         raise ValueError("Use a newest minor in x.y form")
-    candidates = []
+    wanted = tuple(int(part) for part in minor.split("."))
+    stable, announced, newest_minor = [], [], (0, 0)
     for release in releases:
-        if release.get("draft") or release.get("prerelease"):
+        version = _version(release.get("tag_name", ""))
+        if release.get("draft") or version is None:
             continue
-        match = re.fullmatch(r"v([0-9]+\.[0-9]+)\.([0-9]+)", release.get("tag_name", ""))
-        if match and match[1] == minor:
-            candidates.append(int(match[2]))
-    if not candidates:
-        raise ValueError(f"No published stable SolidCraft {minor} patch found")
-    return f"{minor}.{max(candidates)}"
+        newest_minor = max(newest_minor, version[:2])
+        if version[:2] != wanted:
+            continue
+        (announced if release.get("prerelease") else stable).append(version[2])
+    if stable:
+        return f"{minor}.{max(stable)}"
+    if announced and wanted >= newest_minor:
+        patch = max(announced)
+        print(
+            f"using announced pre-release v{minor}.{patch}; no stable {minor} patch yet",
+            file=sys.stderr,
+        )
+        return f"{minor}.{patch}"
+    raise ValueError(f"No published stable SolidCraft {minor} patch found")
 
 
 def checksum(archive, contents):

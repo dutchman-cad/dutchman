@@ -4,7 +4,7 @@ Copyright 2026 Dutchman contributors
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
 The disk image background in assets/dmg/ is original Dutchman artwork, provided
-under the same licence; its SVG source and rendering instructions are included there.
+under the same license; its SVG source and rendering instructions are included there.
 
 dutchman-gui bundles these fonts, each under the SIL Open Font License 1.1 (texts in
 crates/dutchman-gui/assets/fonts/, and in licences/ in the release archives):
@@ -20,3 +20,8 @@ to read a secret key without showing it, on its own command line (MIT OR Apache-
 keyring, which Dutchman uses under the Apache License, Version 2.0; Apache-2.0 for rpassword):
 - keyring, Copyright (c) Walther Chen and Daniel Brotsky.
 - rpassword, Copyright (c) Conrad Kleinespel.
+
+Dutchman reads OpenSCAD scripts with solidcraft-scad (MIT OR Apache-2.0; used under the Apache
+License, Version 2.0), a reader written from the OpenSCAD language manual alone, from
+https://github.com/raykholo/solidcraft:
+- solidcraft-scad, by the SolidCraft project.

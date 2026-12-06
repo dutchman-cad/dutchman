@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 #[cfg(test)]
 use crate::Format;
 use crate::{Error, Model, Progress, Report, Severity};
-use archive::{Bundle, SCHEMA};
+use archive::Bundle;
 
 type Mapping<T> = Result<T, String>;
 const ROWS: usize = 10_000;
@@ -116,58 +116,77 @@ fn loss(report: &mut Report, subject: &str, reason: &str, has_step: bool, code: 
 /// A Part Studio is one design: its parts share one feature list and one frame. Its STEP
 /// export still states each part as a root product of its own, which would convert as an
 /// assembly whose parts hold none of that history. Parts that are each placed once, at the
-/// identity, become the design's own bodies, unless anything else names those placements.
+/// identity, become the design's own bodies, held by the root definition, unless anything
+/// else names those placements.
 fn part_studio_bodies(model: &mut Model) {
-    use cadmpeg_ir::products::{OccurrenceParent, PrototypeReference};
+    use cadmpeg_ir::products::Storage;
     let rows = &model.ir.model;
     if rows.occurrences.len() < 2 || !rows.assembly_joints.is_empty() {
         return;
     }
+    let mut roots = rows.product_definitions.iter().filter(|d| d.is_root());
+    let Some(root) = roots.next() else {
+        return;
+    };
+    if roots.next().is_some()
+        || !root.bodies.is_empty()
+        || !root.sketches.is_empty()
+        || rows.tessellations.iter().any(|mesh| {
+            matches!(&mesh.of, cadmpeg_ir::tessellation::Meshed::Display { definition } if *definition == root.id)
+        })
+        || !root.instance_bodies.is_empty()
+        || root.occurrences.len() != rows.occurrences.len()
+    {
+        return;
+    }
     let mut placed = std::collections::BTreeSet::new();
     for occurrence in &rows.occurrences {
-        let PrototypeReference::Local { definition } = &occurrence.prototype else {
-            return;
-        };
-        if !matches!(occurrence.parent, OccurrenceParent::Root {})
-            || occurrence.transform != cadmpeg_ir::transform::Transform::identity()
-            || occurrence.scale.iter().any(|s| s.get() != 1.0)
-            || occurrence.linked_prototype.is_some()
-            || occurrence.link.is_some()
+        if !root.occurrences.contains(&occurrence.id)
+            || occurrence.transform != Some(cadmpeg_ir::transform::Transform::identity())
+            || occurrence.suppressed == Some(true)
             || occurrence.visible == Some(false)
-            || !placed.insert(definition.as_str())
+            || !occurrence.overrides.is_empty()
+            || !placed.insert(occurrence.prototype.as_str())
         {
             return;
         }
     }
-    if rows.product_definitions.len() != placed.len()
-        || rows
-            .product_definitions
-            .iter()
-            .any(|definition| !placed.contains(definition.id.as_str()))
+    if rows.product_definitions.len() != placed.len().saturating_add(1)
+        || rows.product_definitions.iter().any(|definition| {
+            definition.id != root.id
+                && (!placed.contains(definition.id.as_str())
+                    || !matches!(definition.storage, Storage::Embedded)
+                    || !definition.occurrences.is_empty()
+                    || !definition.instance_bodies.is_empty())
+        })
     {
         return;
     }
-    // Each placement is named only by its own row; any other mention keeps the product
-    // structure as decoded. The products themselves stay, with their names and bodies.
-    let Ok(text) = serde_json::to_string(&model.ir) else {
+    // Each placement is named by its row and its owner; any other mention keeps the
+    // product structure as decoded. The file wrapper must also have no other users.
+    let Ok(text) = crate::ir_wire::to_string(&model.ir) else {
         return;
     };
     let named = |id: &str| text.matches(&format!("\"{id}\"")).count();
     if rows
         .occurrences
         .iter()
-        .any(|occurrence| named(occurrence.id.as_str()) != 1)
+        .any(|occurrence| named(occurrence.id.as_str()) != 2)
+        || named(root.id.as_str()) != 1
+        || placed.iter().any(|id| named(id) != 2)
     {
         return;
     }
-    model.ir.model.occurrences.clear();
-    // The STEP export names each part on its product. A body that is its product's only
-    // body and has no name of its own takes the part's name, which the written body keeps.
-    let names: std::collections::BTreeMap<String, String> = model
-        .ir
-        .model
+    // The decode's root file is the design's one product: it takes over every part's bodies,
+    // sketches and tessellations, so the document keeps the root definition it must state
+    // and the design stays one product scope. The STEP export names each part on its
+    // product. A body that is its product's only body and has no name of its own takes the
+    // part's name, which the written body keeps.
+    let root_id = root.id.clone();
+    let names: std::collections::BTreeMap<String, String> = rows
         .product_definitions
         .iter()
+        .filter(|definition| definition.id != root_id)
         .filter_map(|definition| {
             let [body] = definition.bodies.as_slice() else {
                 return None;
@@ -180,6 +199,39 @@ fn part_studio_bodies(model: &mut Model) {
             Some((body.as_str().to_owned(), name.clone()))
         })
         .collect();
+    let mut bodies = Vec::new();
+    let mut sketches = Vec::new();
+    for definition in model
+        .ir
+        .model
+        .product_definitions
+        .iter()
+        .filter(|definition| definition.id != root_id)
+    {
+        bodies.extend(definition.bodies.iter().cloned());
+        sketches.extend(definition.sketches.iter().cloned());
+    }
+    model.ir.model.occurrences.clear();
+    // A mesh names the definition it shows or is; the parts' meshes now belong to the root.
+    for mesh in &mut model.ir.model.tessellations {
+        match &mut mesh.of {
+            cadmpeg_ir::tessellation::Meshed::Display { definition }
+            | cadmpeg_ir::tessellation::Meshed::Definition { definition, .. } => {
+                *definition = root_id.clone();
+            }
+            _ => {}
+        }
+    }
+    model
+        .ir
+        .model
+        .product_definitions
+        .retain(|definition| definition.id == root_id);
+    if let Some(root) = model.ir.model.product_definitions.first_mut() {
+        root.occurrences.clear();
+        root.bodies.extend(bodies);
+        root.sketches.extend(sketches);
+    }
     for body in &mut model.ir.geometry.bodies {
         if body.name.as_ref().is_none_or(|name| name.trim().is_empty()) {
             if let Some(name) = names.get(body.id.as_str()) {
@@ -361,7 +413,7 @@ fn read_studio(
     report: &mut Report,
     progress: Option<&Progress<'_>>,
 ) -> Result<Model, Error> {
-    if manifest.get("schema").and_then(Value::as_str) != Some(SCHEMA) {
+    if !archive::supported_schema(manifest.get("schema").and_then(Value::as_str)) {
         return Err(Error::Decode(
             "Onshape bundle schema is not supported yet; fetch a format 1 bundle".into(),
         ));
@@ -453,6 +505,9 @@ fn read_studio(
         source_file: path.file_name().map(|s| s.to_string_lossy().into_owned()),
         assembly: None,
         source_step: None,
+        configuration_geometry: Default::default(),
+        merge_bodies: false,
+        openscad: None,
     };
     let mut model = if bundle.contains(&step_path) {
         let source = bundle.bytes(&step_path)?;
@@ -533,7 +588,7 @@ fn read_studio(
                 "onshape/history.part-not-matched",
                 format!(
                     "{} of {} parts could not be matched by name to the feature that made \
-                     them; SolidCraft names those parts, and their colours are left out",
+                     them; SolidCraft names those parts, and their colors are left out",
                     parts.saturating_sub(bound.len()),
                     parts
                 ),
@@ -972,7 +1027,13 @@ fn read_studio(
             .iter()
             .map(|feature| feature.id.clone())
             .collect();
-        if let Err(reason) = thin::install_scope(&mut model.ir, report) {
+        if let Err(reason) = thin::install_scope(ctx, &mut model.ir, report) {
+            if let Some(resource) = ctx.resource_refusal() {
+                return Err(Error::Decode(format!(
+                    "{reason} during {}",
+                    resource.operation
+                )));
+            }
             model.ir.design = Default::default();
             for feature in &mut model.ir.model.features {
                 if refused.contains(&feature.id)
@@ -987,7 +1048,9 @@ fn read_studio(
                         json!({"kind":format!("Onshape design scope: {reason}"),"parameters":{}}),
                     )) {
                         feature.evaluation =
-                            cadmpeg_ir::features::FeatureEvaluation::from_definition(native);
+                            cadmpeg_ir::features::evaluation::FeatureEvaluation::from_definition(
+                                native,
+                            );
                     }
                     feature.dependencies = Default::default();
                     loss(
@@ -1004,6 +1067,13 @@ fn read_studio(
     annotate(&mut model, features, report);
     model.ir.finalize();
     Ok(model)
+}
+
+/// The annotation key of the top-level entity `id`.
+fn annotation_key(id: &str) -> Result<cadmpeg_ir::annotations::AnnotationKey, String> {
+    cadmpeg_ir::ids::Identity::try_from(id)
+        .map(|identity| cadmpeg_ir::annotations::AnnotationKey::from(&identity))
+        .map_err(|err| err.to_string())
 }
 
 fn annotation_result<T, E: std::fmt::Display>(
@@ -1121,15 +1191,19 @@ fn annotate(model: &mut Model, features: &[Value], report: &mut Report) {
                         })
             });
             annotation_result(
-                annotations.field_exactness(
-                    &sketch_id,
-                    "placement",
-                    if inferred {
-                        Exactness::Inferred
-                    } else {
-                        Exactness::Derived
-                    },
-                ),
+                annotation_key(&sketch_id).and_then(|key| {
+                    annotations
+                        .field_exactness(
+                            key,
+                            "placement",
+                            if inferred {
+                                Exactness::Inferred
+                            } else {
+                                Exactness::Derived
+                            },
+                        )
+                        .map_err(|err| err.to_string())
+                }),
                 report,
                 sketch_id.as_str(),
                 has_step,
@@ -1137,11 +1211,11 @@ fn annotate(model: &mut Model, features: &[Value], report: &mut Report) {
         }
         if source.get("suppressed").is_none() && source.get("parentSuppressed").is_none() {
             annotation_result(
-                annotations.field_exactness(
-                    id("feature", native),
-                    "suppressed",
-                    Exactness::Inferred,
-                ),
+                annotation_key(&id("feature", native)).and_then(|key| {
+                    annotations
+                        .field_exactness(key, "suppressed", Exactness::Inferred)
+                        .map_err(|err| err.to_string())
+                }),
                 report,
                 id("feature", native).as_str(),
                 has_step,

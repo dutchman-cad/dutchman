@@ -30,7 +30,7 @@ pub(crate) fn map(
     let extent = definition.get("extent").unwrap_or(&Value::Null);
     let through_all = matches!(
         extent.get("kind").and_then(Value::as_str),
-        None | Some("through_all")
+        Some("through_all")
     );
     let drilled_recess = form.get("kind").and_then(Value::as_str) == Some("counterbore_drilled");
     let pointed = drilled_recess
@@ -48,7 +48,9 @@ pub(crate) fn map(
     {
         return Err("SolidCraft holes take a drill point only on a plain drilled hole".to_owned());
     }
-    let diameter = number(shape.get("diameter")).ok_or("its diameter is not given")?;
+    let diameter = number(shape.get("diameter"))
+        .filter(|diameter| *diameter > 0.0)
+        .ok_or("its positive bore diameter is not given")?;
     let tapped = cosmetic_thread(construction.pointer("/value/specification"), diameter)?;
     let mut hole = match (
         construction.get("kind").and_then(Value::as_str),
@@ -120,7 +122,8 @@ pub(crate) fn map(
     let mut depth = None;
     let mut to = None;
     match extent.get("kind").and_then(Value::as_str) {
-        None | Some("through_all") => {}
+        Some("through_all") => {}
+        None => return Err("its hole extent is not resolved".to_owned()),
         Some("blind") => {
             let length = number(extent.get("length"))
                 .filter(|length| *length > 0.0)
@@ -133,11 +136,15 @@ pub(crate) fn map(
             if number(extent.get("offset")).is_some_and(|offset| offset != 0.0) {
                 return Err("a hole that ends offset from a face is not mapped yet".to_owned());
             }
-            let face = earlier_face(feature, extent.get("face"), ctx)?;
+            // A face with arcs or inner loops is proven by replay, like an entry face.
+            let mut face = entry_face(feature, extent.get("face"), ctx)?;
             if dot(sub(face.point, position), direction) <= 0.0
                 || dot(face.normal, direction).abs() < 1.0 - 1e-9
             {
                 return Err("its terminating face is not ahead of the hole".to_owned());
+            }
+            if let Some(entry) = face.entry.take() {
+                ctx.blends.push(entry.existing());
             }
             if drilled_recess
                 || hole.get("type").and_then(Value::as_str) == Some("drilled")
@@ -154,7 +161,9 @@ pub(crate) fn map(
                 to = Some(face.point);
             }
         }
-        Some("unresolved") => return Err("its hole termination is not resolved".to_owned()),
+        Some("unresolved") => {
+            return Err("its hole end condition is not supported yet: the source decoder did not resolve its termination; keep the imported shape".to_owned())
+        }
         Some("through_next") => {
             return Err("a hole through the next material region is not mapped yet".to_owned())
         }
@@ -530,9 +539,9 @@ fn placement(
                     .and_then(unit)
                     .ok_or("its direction is zero")?;
                 if let Some(round) = round_face(feature, definition.get("face"), ctx)? {
-                    if !round.on_radius(position, direction) {
+                    if !round.drills_inward(position, direction) {
                         return Err(
-                            "its placement does not drill along a radius into its entry cylinder"
+                            "a hole referring to a curved face needs a placement on its entry cylinder pointing inward; not supported yet for this placement"
                                 .to_owned(),
                         );
                     }
@@ -819,12 +828,11 @@ impl Round {
             && along <= self.high + ON
     }
 
-    /// Whether a hole from `position` along `direction` starts on the cylinder, on a radius,
-    /// heading for the axis.
-    fn on_radius(&self, position: V3, direction: V3) -> bool {
+    /// A directed placement supplies the entry point and drilling direction exactly.
+    /// Its radial component must enter the material; tangencies have no entry.
+    fn drills_inward(&self, position: V3, direction: V3) -> bool {
         self.on_face(position)
-            && unit(self.radial(position).0)
-                .is_some_and(|outward| dot(outward, direction) < -1.0 + 1e-9)
+            && unit(self.radial(position).0).is_some_and(|outward| dot(outward, direction) < -1e-9)
     }
 
     /// Where a hole axis along a radius meets the cylinder, and the way it drills in. An axis
@@ -1429,6 +1437,22 @@ mod tests {
             &mut ctx,
             &mut Report::default(),
         )
+    }
+
+    #[test]
+    fn missing_source_facts_do_not_become_through_all_holes() {
+        assert_eq!(
+            mapped(&hole(json!({"extent": null}))).unwrap_err(),
+            "its hole extent is not resolved"
+        );
+        for diameter in [0.0, -1.0] {
+            let mut definition = hole(json!({}));
+            definition["shape"]["diameter"] = json!(diameter);
+            assert_eq!(
+                mapped(&definition).unwrap_err(),
+                "its positive bore diameter is not given"
+            );
+        }
     }
 
     #[test]

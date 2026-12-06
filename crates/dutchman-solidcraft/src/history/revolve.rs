@@ -14,6 +14,11 @@ use super::profile::profile;
 use super::sketch::{cross, dot, number, p2, unit, v3, Mapped};
 use super::{name, Context};
 
+/// Marks a one-sided partial revolve of a face, whose angle was signed for the side its face
+/// sketch was assumed to be on: the replay that proves the face's side negates the angle when
+/// the sketch has to be mirrored. Removed once the replay has run.
+pub(super) const FACE_SIDE: &str = "_face_side";
+
 /// How far from a full turn (radians) a one-sided revolve may be and still be one.
 const FULL_TURN: f64 = 1e-9;
 
@@ -52,9 +57,44 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     } else {
         None
     };
-    let (sketch_id, profiles) = match &open {
-        Some((sketch, _)) => (sketch.clone(), Value::Null),
-        None => profile(construction.get("profile"), ctx)?,
+    let face_profile = construction
+        .get("profile")
+        .map(super::profile::planar)
+        .filter(|reference| {
+            reference.get("kind").and_then(Value::as_str) == Some("historical_faces")
+        });
+    let (sketch_id, profiles) = match (&open, face_profile) {
+        (Some((sketch, _)), _) => (sketch.clone(), Value::Null),
+        (None, Some(reference)) => {
+            if surface {
+                return Err(
+                    "a surface revolve of a face is not mapped yet (its profile is not a closed sketch region)"
+                        .to_owned(),
+                );
+            }
+            if feature
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| ctx.reapplied.contains(id))
+            {
+                // Its body was imported as the design ends, so the face is not the one the
+                // revolve turned.
+                return Err(
+                    "a revolve of a face, re-applied to a base body stored only as the design \
+                     ends, is not mapped yet: the face is known only on the body before it"
+                        .to_owned(),
+                );
+            }
+            // The sketch of the face's boundary: its side is assumed and the replay corrects
+            // it, negating a one-sided partial angle signed for the assumed side.
+            super::face_profile::map(
+                feature,
+                reference.get("value").unwrap_or(&Value::Null),
+                ctx,
+                None,
+            )?
+        }
+        (None, None) => profile(construction.get("profile"), ctx)?,
     };
     let sketch = ctx
         .sketches
@@ -66,18 +106,24 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         sketch_line(construction.get("axis"), &sketch_id, sketch).unwrap_or_else(|| placed.clone());
     let (mut angle, symmetric) = sweep(construction.get("extent"))?;
     let mut bound = None;
+    let mut face_side = false;
     if !symmetric && TAU - angle > FULL_TURN {
         if surface {
             return Err("one-sided partial surface revolves are not mapped yet (their sweep side is not proven)".to_owned());
         }
-        angle *= sweep_sign(
-            &placed,
-            sketch,
-            &sketch_id,
-            &profiles,
-            construction.get("profile"),
-            ctx,
-        )?;
+        angle *= if face_profile.is_some() {
+            face_sweep_sign(&placed, sketch, ctx)?
+        } else {
+            sweep_sign(
+                &placed,
+                sketch,
+                &sketch_id,
+                &profiles,
+                construction.get("profile"),
+                ctx,
+            )?
+        };
+        face_side = face_profile.is_some();
         bound = ctx.owned_parameter(feature, "AlongAngle", angle.abs());
     }
     if surface && TAU - angle <= FULL_TURN {
@@ -122,11 +168,65 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         if symmetric {
             fields.insert("symmetric".to_owned(), json!(true));
         }
+        if face_side {
+            fields.insert(FACE_SIDE.to_owned(), json!(true));
+        }
         if let Some(names) = body_names {
             fields.insert("body_names".to_owned(), json!(names));
         }
     }
     Ok(out)
+}
+
+/// The sweep sign of a face profile on the side its sketch was assumed to be on: the face's
+/// boundary must lie on one side of the oriented axis.
+fn face_sweep_sign(axis: &Value, sketch: &Mapped, ctx: &Context) -> Result<f64, String> {
+    let missing = "its one-sided revolve sweep side is not proven (the face must lie on one side of the oriented axis)";
+    let vector = |key| -> Option<[f64; 3]> {
+        let values = axis.get(key)?.as_array()?;
+        Some([
+            number(values.first())?,
+            number(values.get(1))?,
+            number(values.get(2))?,
+        ])
+    };
+    let origin = vector("origin").ok_or(missing)?;
+    let direction = vector("dir").ok_or(missing)?;
+    let radial = unit(cross(sketch.normal, direction)).ok_or(missing)?;
+    let (low, high) = super::face_profile::bounds_by(ctx, |point| {
+        dot(
+            radial,
+            [
+                point[0] - origin[0],
+                point[1] - origin[1],
+                point[2] - origin[2],
+            ],
+        )
+    })
+    .ok_or(missing)?;
+    if low >= -IN_PLANE && high > IN_PLANE {
+        Ok(1.0)
+    } else if high <= IN_PLANE && low < -IN_PLANE {
+        Ok(-1.0)
+    } else {
+        Err(missing.to_owned())
+    }
+}
+
+/// The angle of a revolve turned the other way, as `map` writes it.
+pub(super) fn negated(angle: &str) -> String {
+    if let Some(inner) = angle
+        .strip_prefix("-(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        inner.to_owned()
+    } else if let Some(rest) = angle.strip_prefix('-') {
+        rest.to_owned()
+    } else if angle.ends_with(" deg") {
+        format!("-{angle}")
+    } else {
+        format!("-({angle})")
+    }
 }
 
 /// SolidCraft's positive angle turns each profile toward the sketch normal, regardless
@@ -382,6 +482,14 @@ mod tests {
 
     fn angle(a: f64) -> Value {
         json!({"kind": "angle", "angle": a})
+    }
+
+    #[test]
+    fn a_negated_angle_turns_the_other_way() {
+        assert_eq!(negated("90 deg"), "-90 deg");
+        assert_eq!(negated("-90 deg"), "90 deg");
+        assert_eq!(negated("AlongAngle"), "-(AlongAngle)");
+        assert_eq!(negated("-(AlongAngle)"), "AlongAngle");
     }
 
     #[test]

@@ -10,14 +10,18 @@
 //! - The input edge must be a straight line (its midpoint on the segment between its ends and
 //!   its tangent along that segment) or a circular arc (its tangent square to the radius of
 //!   the circle through its ends and midpoint, in that circle's plane). Other curves and
-//!   closed curves other than circles are refused. A closed circle requires its exact stored
-//!   source carrier, full-turn parameter range, and earlier named owning body.
+//!   closed curves other than circles are refused. A closed circle requires the exact carrier
+//!   its input edge stores in the input topology, with a full-turn parameter range.
 //! - Closed circles additionally require inspect.measure to confirm each rebuilt circular
 //!   carrier's centre, axis, radius and analytic length. A circle must have one complete,
 //!   non-overlapping covering by rebuilt circular pieces
-//!   on exactly one body. Their geometry, not their seams, identifies the circle. Picks use
+//!   on exactly one body (a history edge id names no body, so two bodies with the same rim are
+//!   refused). Their geometry, not their seams, identifies the circle. Picks use
 //!   each proven piece's midpoint.
-//! - An open edge's midpoint must lie on exactly one rebuilt edge across every body: within the segment
+//! - A straight edge may match a complete non-overlapping rebuilt partition on one body.
+//!   A measured open circular arc may match both ends, carrier and analytic length even
+//!   when its display midpoint differs. Otherwise an open edge's midpoint must lie on
+//!   exactly one rebuilt edge across every body: within the segment
 //!   of a straight one (a length equal to its chord proves it straight), or at the midpoint of
 //!   a curved one. Anything else, including two rebuilt edges through it, is refused.
 //! - That edge must have the input edge's ends, in either order, and its length. A line's is
@@ -26,6 +30,12 @@
 //!   `radius × angle`; with the ends and the midpoint matched, that circle is the input's.
 //!   A straight rebuilt edge then lies along the input tangent; a curved one is not checked
 //!   for a tangent SolidCraft does not report.
+//! - A 45-degree chamfer has equal setbacks only where its faces meet square ([`square`]). A
+//!   straight edge's neighbors must be straight and square, or, on SolidCraft 0.46.1 or newer,
+//!   SolidCraft's replay must name two square planes as its faces. A curved edge's faces must
+//!   be a plane square to its circle's axis and a coaxial cylinder of its radius. An edge proven
+//!   from its faces also needs every edge SolidCraft's tangent chain carries the chamfer on to
+//!   proven the same way ([`chain_square`]).
 //!
 //! A chamfer with unequal setbacks also needs the face its distance runs along. The source
 //! does not say which; [`cuts`] takes the order that puts the chamfer where the source's final
@@ -35,6 +45,8 @@
 //! first unless the chamfer is flipped, so the history then replays each body's chamfer and
 //! keeps whichever way puts its edges there, on that body and along its input edges
 //! ([`cut_as`]).
+
+use std::collections::BTreeSet;
 
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Map, Value};
@@ -72,6 +84,9 @@ const PLANES: usize = 100_000;
 const LINES: usize = 1_000_000;
 const SIDES: &str = "the two faces of its input edge cannot be told apart on SolidCraft's replay before it, so which face takes the distance cannot be proven yet";
 const RING_SIDES: &str = "the faces of its circular input edge are not proven to be a plane square to its axis and a coaxial cylinder on SolidCraft's replay before it, so where the chamfer runs cannot be proven yet";
+const SQUARE: &str =
+    "distance-and-angle chamfers on non-perpendicular input faces are not supported yet";
+const BESIDE_CURVE: &str = "45-degree distance-and-angle chamfers on straight edges beside curved edges need SolidCraft 0.46.1 or newer; choose a newer target to keep this feature editable";
 const UNSHOWN: &str = "the source's final body has no chamfer face where either face order puts it, so which face takes the distance cannot be proven yet";
 const BOTH: &str = "the source's final body has a chamfer face both ways round, so which face takes the distance cannot be proven yet";
 
@@ -89,6 +104,10 @@ pub(crate) struct Pending {
     pub(super) edges: Vec<Input>,
     /// A 45-degree chamfer, written as an equal-distance one.
     pub(super) angle_chamfer: bool,
+    /// Its edges may be proven square from SolidCraft's replayed faces
+    /// ([`crate::VersionGate::SquareFaceChamfer`]), with every edge its tangent chain carries
+    /// it on to; otherwise a straight edge needs square straight neighbors.
+    pub(super) square_faces: bool,
     /// A chamfer with unequal setbacks, whose faces wait for [`cuts`] and SolidCraft's cut.
     pub(super) unequal: Option<Unequal>,
     /// For an extrude of a face of the model as it was earlier, instead of a blend: the face
@@ -105,14 +124,23 @@ pub(crate) struct Pending {
 impl Pending {
     pub(crate) fn needs_circle_carriers(&self) -> bool {
         self.edges.iter().any(|edge| near(edge.ends.0, edge.ends.1))
-            || (self.path && self.edges.iter().any(|edge| !edge.straight))
+            || self.edges.iter().any(|edge| !edge.straight)
     }
 
     /// Whether proving it needs SolidCraft's faces of the bodies before it: a chamfer that
-    /// depends on which faces meet at a full circle.
+    /// depends on which faces meet at a full circle, or a 45-degree chamfer on a curved edge.
     pub(super) fn needs_faces(&self) -> bool {
-        (self.angle_chamfer || self.unequal.is_some())
-            && self.edges.iter().any(|input| input.circle.is_some())
+        (self.angle_chamfer && self.square_faces && self.edges.iter().any(|input| !input.straight))
+            || ((self.angle_chamfer || self.unequal.is_some())
+                && self.edges.iter().any(|input| input.circle.is_some()))
+    }
+
+    /// Whether SolidCraft's faces may prove it where its edges alone cannot: a 45-degree chamfer
+    /// of a straight edge beside a curve, which has no straight neighbors to show it square, on
+    /// a target that proves it from faces. A replay that cannot give them is retried without,
+    /// so a chamfer its edges prove keeps its history ([`super::replay_for`]).
+    pub(super) fn may_use_faces(&self) -> bool {
+        self.angle_chamfer && self.square_faces
     }
 }
 
@@ -177,8 +205,9 @@ pub(super) struct Input {
     /// Its length: the chord of a line, the arc's, or the circumference.
     length: f64,
     straight: bool,
-    /// Authoritative closed source circle and its owning replay body.
-    circle: Option<(Circle, String)>,
+    /// Authoritative closed source circle, from its input edge's own carrier, and its owning
+    /// replay body when the input topology holds exactly one body that is a unique earlier name.
+    circle: Option<(Circle, Option<String>)>,
 }
 
 impl Input {
@@ -256,8 +285,13 @@ pub(super) fn map(
     // SolidCraft blends take one size each: one feature per group, in source order. A later
     // group's edges may be shortened by an earlier one where they meet.
     let mut mapped = Vec::new();
-    for (index, group) in groups.iter().enumerate() {
-        mapped.push(self::group(feature, kind, group, ctx, report, index > 0)?);
+    let mut taken: Vec<(Value, BTreeSet<(String, String)>)> = Vec::new();
+    for group in &folded(feature, groups, ctx) {
+        let Some(group) = without_taken(group, &mut taken) else {
+            continue;
+        };
+        let trimmed = !mapped.is_empty();
+        mapped.push(self::group(feature, kind, &group, ctx, report, trimmed)?);
     }
     let last = mapped.len().saturating_sub(1);
     let mut main = None;
@@ -271,6 +305,172 @@ pub(super) fn map(
         ctx.blends.push(pending);
     }
     main.ok_or_else(|| "its edge groups are missing".to_owned())
+}
+
+/// `groups` with each group folded into the group before it when both have the same size, select
+/// edges of one input topology, and an edge of each runs on smoothly into an edge of the other.
+/// The source blends such groups together. As two SolidCraft blends, the first would run its
+/// round on along the second group's edges and leave the second no edge to pick.
+fn folded(feature: &Value, groups: &[Value], ctx: &Context) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for group in groups {
+        if let Some(last) = out.last_mut() {
+            if let Some(ids) = smooth_continuation(feature, last, group, ctx) {
+                if let Some(list) = last
+                    .pointer_mut("/edges/value/edges")
+                    .and_then(Value::as_array_mut)
+                {
+                    for id in ids {
+                        if !list.contains(&id) {
+                            list.push(id);
+                        }
+                    }
+                    continue;
+                }
+            }
+        }
+        out.push(group.clone());
+    }
+    out
+}
+
+/// The edge ids of `later` when it continues `earlier` smoothly ([`folded`]), else `None`.
+fn smooth_continuation(
+    feature: &Value,
+    earlier: &Value,
+    later: &Value,
+    ctx: &Context,
+) -> Option<Vec<Value>> {
+    let size = |group: &Value| {
+        json!([
+            group.get("radius"),
+            group.get("spec"),
+            group.get("tangency_weight")
+        ])
+    };
+    let selection = |group: &Value| {
+        group
+            .get("edges")
+            .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
+            .cloned()
+    };
+    let (first, mut second) = (selection(earlier)?, selection(later)?);
+    let state = |s: &Value| s.pointer("/value/state").cloned();
+    if size(earlier) != size(later) || state(&first)? != state(&second)? {
+        return None;
+    }
+    // Only the later group's own edges can continue the earlier ones: an edge both list runs on
+    // into itself, and is left to `without_taken`.
+    let held = first.pointer("/value/edges").and_then(Value::as_array)?;
+    let own: Vec<Value> = second
+        .pointer("/value/edges")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter(|id| !held.contains(id))
+        .cloned()
+        .collect();
+    if own.is_empty() {
+        return None;
+    }
+    *second.pointer_mut("/value/edges")? = Value::Array(own);
+    let (a, _) = historical(feature, &first, ctx).ok()?;
+    let (b, _) = historical(feature, &second, ctx).ok()?;
+    let ends = |input: &Input| -> Option<[(V3, V3); 2]> {
+        Some([
+            (input.ends.0, end_tangent(input, input.ends.0)?),
+            (input.ends.1, end_tangent(input, input.ends.1)?),
+        ])
+    };
+    let meets = a.iter().filter_map(ends).any(|x| {
+        b.iter().filter_map(ends).any(|y| {
+            x.iter().any(|(p, t)| {
+                y.iter()
+                    .any(|(q, u)| near(*p, *q) && unit(*u).is_some_and(|u| parallel(*t, u)))
+            })
+        })
+    });
+    if !meets {
+        return None;
+    }
+    second
+        .pointer("/value/edges")
+        .and_then(Value::as_array)
+        .cloned()
+}
+
+/// The direction of open `input` at its end `end`: a line's own, or an arc's tangent there.
+/// `None` for a closed edge, which runs on into nothing else.
+fn end_tangent(input: &Input, end: V3) -> Option<V3> {
+    if input.is_closed() || near(input.ends.0, input.ends.1) {
+        return None;
+    }
+    if input.straight {
+        return Some(sub(input.ends.1, input.ends.0));
+    }
+    let (center, normal) = circle_through(input.point, input.ends)?;
+    Some(cross(normal, sub(end, center)))
+}
+
+/// `group` without the historical edges an earlier group of the same size already takes, or
+/// `None` when it takes no edge of its own. A source can list an edge twice, once by itself and
+/// once through a face set; blending it twice would ask SolidCraft for a second blend on an
+/// edge the first has already replaced. Groups of different sizes keep every edge.
+fn without_taken(
+    group: &Value,
+    taken: &mut Vec<(Value, BTreeSet<(String, String)>)>,
+) -> Option<Value> {
+    let size = json!([
+        group.get("radius"),
+        group.get("spec"),
+        group.get("tangency_weight")
+    ]);
+    let selection = group.get("edges");
+    let state = selection
+        .and_then(|s| s.pointer("/value/state"))
+        .and_then(Value::as_str);
+    let edges = selection
+        .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
+        .and_then(|s| s.pointer("/value/edges"))
+        .and_then(Value::as_array);
+    let (Some(state), Some(edges)) = (state, edges) else {
+        return Some(group.clone());
+    };
+    let ids: Vec<(String, String)> = edges
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|edge| (state.to_owned(), edge.to_owned()))
+        .collect();
+    if ids.len() != edges.len() {
+        return Some(group.clone());
+    }
+    let slot = match taken.iter().position(|(known, _)| *known == size) {
+        Some(slot) => slot,
+        None => {
+            taken.push((size, BTreeSet::new()));
+            taken.len().saturating_sub(1)
+        }
+    };
+    let seen = &mut taken.get_mut(slot)?.1;
+    let own: Vec<(String, String)> = ids.into_iter().filter(|id| !seen.contains(id)).collect();
+    if own.is_empty() {
+        return None;
+    }
+    if own.len() == edges.len() {
+        seen.extend(own);
+        return Some(group.clone());
+    }
+    let mut kept = group.clone();
+    if let Some(list) = kept
+        .pointer_mut("/edges/value/edges")
+        .and_then(Value::as_array_mut)
+    {
+        list.retain(|edge| {
+            edge.as_str()
+                .is_some_and(|edge| own.iter().any(|(_, id)| id == edge))
+        });
+    }
+    seen.extend(own);
+    Some(kept)
 }
 
 /// One edge group of a blend as a SolidCraft blend, with the proof its edges wait for.
@@ -302,6 +502,12 @@ fn group(
                 out.insert("radius".to_owned(), json!(length(law.get("radius"))?));
                 out.insert("style".to_owned(), json!({"type": "constant"}));
             }
+            Some("chordal") => {
+                // SolidCraft's chord style takes the same width the source gives: the distance
+                // between the fillet's two contact lines, whatever angle the faces meet at.
+                out.insert("radius".to_owned(), json!(length(law.get("chord_length"))?));
+                out.insert("style".to_owned(), json!({"type": "chord"}));
+            }
             Some("variable") => {
                 // A radius law needs a source binding to an ordered, directed
                 // chain. Carrier sample order alone does not supply that binding.
@@ -311,7 +517,10 @@ fn group(
                 );
             }
             _ => {
-                return Err("fillets other than constant-radius are not supported yet".to_owned());
+                return Err(
+                    "fillets other than constant-radius or chord-length are not supported yet"
+                        .to_owned(),
+                );
             }
         }
     }
@@ -374,7 +583,7 @@ fn group(
     let angle_chamfer = setbacks.is_none()
         && group.pointer("/spec/kind").and_then(Value::as_str) == Some("distance_angle");
     let (inputs, points) = match selection.get("kind").and_then(Value::as_str) {
-        Some("historical") => historical(feature, selection, ctx, angle_chamfer)?,
+        Some("historical") => historical(feature, selection, ctx)?,
         Some("generated") => generated(selection, ctx)?,
         found @ Some("native" | "unresolved") => {
             return Err(super::unsupported_selection("edge", found))
@@ -387,6 +596,18 @@ fn group(
         }
         _ => return Err("blends require edges from their own feature input topology; edges of the final body are not supported yet".to_owned()),
     };
+    let square_faces = crate::VersionGate::SquareFaceChamfer.supported(ctx.target_version);
+    if angle_chamfer
+        && !square_faces
+        && inputs
+            .iter()
+            .any(|input| !input.straight && input.circle.is_none())
+    {
+        return Err(format!(
+            "45-degree distance-and-angle chamfers on open circular arcs need SolidCraft 0.46.1 or newer (target {})",
+            ctx.target_version.minor()
+        ));
+    }
     let unequal = match setbacks {
         Some(_) if inputs.iter().any(|input| !input.straight && input.circle.is_none()) => return Err(
             "unequal chamfers on curved input edges other than full circles are not supported yet"
@@ -425,6 +646,7 @@ fn group(
         subject: String::new(),
         edges: inputs,
         angle_chamfer,
+        square_faces,
         unequal,
         face: None,
         extra: None,
@@ -446,7 +668,6 @@ pub(super) fn historical(
     feature: &Value,
     selection: &Value,
     ctx: &Context,
-    angle_chamfer: bool,
 ) -> Result<(Vec<Input>, Vec<V3>), String> {
     let state_id = selection
         .pointer("/value/state")
@@ -480,6 +701,18 @@ pub(super) fn historical(
     if members.len() > 10_000 || geometry.len() > 10_000 {
         return Err("its input topology exceeds the blend resolution limit".to_owned());
     }
+    // An input edge id names no body. Ownership is known only when the input topology
+    // holds a single body and that body is a unique earlier named one.
+    let owner = state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .filter(|bodies| bodies.len() == 1)
+        .and_then(|bodies| bodies.first())
+        .and_then(Value::as_str)
+        .and_then(|body| ctx.named_bodies.iter().find(|(known, _)| known == body))
+        .map(|(_, name)| name)
+        .filter(|name| ctx.named_bodies.iter().filter(|(_, n)| n == *name).count() == 1)
+        .cloned();
     let mut inputs = Vec::new();
     let mut points = Vec::new();
     for edge in ids {
@@ -520,26 +753,21 @@ pub(super) fn historical(
                         .to_owned(),
                 );
             }
-            let id = edge.as_str().ok_or(INPUT_SOURCE)?;
-            if ctx
-                .row("edges", id)
-                .and_then(|edge| edge.pointer("/carrier/curve"))
-                .and_then(Value::as_str)
-                .and_then(|id| ctx.row("curves", id))
-                .is_none()
-            {
+            // History input ids never address the geometry edge arena: the carrier is
+            // the one the input topology stores beside the edge's samples.
+            if sample.pointer("/carrier/curve").is_none() {
                 return Err("its closed input edge has no resolved historical curve carrier, which is not supported yet".to_owned());
             }
-            let circle = Circle::stored(id, ends.0, point, tangent, ctx).ok_or(
+            let circle = Circle::stored(sample, ends.0, point, tangent).ok_or(
                 "blends on closed input curves other than proven circles are not supported yet",
             )?;
             Input {
                 point,
                 ends,
                 tangent,
-                length: std::f64::consts::TAU * circle.0.radius,
+                length: std::f64::consts::TAU * circle.radius,
                 straight: false,
-                circle: Some(circle),
+                circle: Some((circle, owner.clone())),
             }
         } else if on_segment(point, ends) {
             if !parallel(sub(ends.1, ends.0), tangent) {
@@ -566,10 +794,7 @@ pub(super) fn historical(
                 circle: None,
             }
         };
-        // A full circle's faces are proven square on SolidCraft's replay ([`prove`]).
-        if angle_chamfer && !input.straight && input.circle.is_none() {
-            return Err("distance-and-angle chamfers on non-perpendicular input faces are not supported yet".to_owned());
-        }
+        // A curved edge's faces are proven square on SolidCraft's replay ([`prove`]).
         inputs.push(input);
         points.push(point);
     }
@@ -796,13 +1021,21 @@ pub(crate) fn prove(
 ) -> Result<Vec<Selection>, String> {
     let mut chosen: Vec<(usize, usize)> = Vec::new();
     let mut picks = Vec::new();
+    // The faces a 45-degree chamfer's edges may be proven square from.
+    let square_faces = |b: usize| -> &[ReplayedFace] {
+        if pending.square_faces {
+            faces.get(b).map_or(&[], Vec::as_slice)
+        } else {
+            &[]
+        }
+    };
     for input in &pending.edges {
         if chosen.len() >= LIMIT {
             return Err("its rebuilt edge path exceeds the blend limit".to_owned());
         }
         if near(input.ends.0, input.ends.1) {
             let (circle, body) = input.circle.as_ref().ok_or(INPUT_SOURCE)?;
-            for (b, e, point) in circle.prove(bodies, body)? {
+            for (b, e, point) in circle.prove(bodies, body.as_deref())? {
                 if chosen.len() >= LIMIT {
                     return Err("its rebuilt edge path exceeds the blend limit".to_owned());
                 }
@@ -825,7 +1058,7 @@ pub(crate) fn prove(
                         return Err(if pending.unequal.is_some() {
                             RING_SIDES.to_owned()
                         } else {
-                            "distance-and-angle chamfers on non-perpendicular input faces are not supported yet".to_owned()
+                            SQUARE.to_owned()
                         });
                     }
                 }
@@ -834,13 +1067,47 @@ pub(crate) fn prove(
             }
             continue;
         }
+        if input.straight && !pending.path && !pending.trimmed && pending.unequal.is_none() {
+            if let Some(chain) = straight_chain(input, bodies)? {
+                for (b, e) in chain {
+                    let edges = &bodies.get(b).ok_or(INPUT)?.1;
+                    let edge = edges.get(e).ok_or(INPUT)?;
+                    if chosen.len() >= LIMIT || chosen.contains(&(b, e)) {
+                        return Err(
+                            "its rebuilt edge path exceeds the blend limit or repeats an edge"
+                                .to_owned(),
+                        );
+                    }
+                    if pending.angle_chamfer && !square(input, edge, edges, square_faces(b)) {
+                        return Err(unsquare(pending, input, edge, edges));
+                    }
+                    let hits = bodies
+                        .iter()
+                        .flat_map(|(_, edges)| edges)
+                        .filter(|other| {
+                            if straight(other) {
+                                on_segment(edge.mid, (other.start, other.end))
+                            } else {
+                                near(edge.mid, other.mid)
+                            }
+                        })
+                        .count();
+                    if hits != 1 {
+                        return Err(INPUT_MANY.to_owned());
+                    }
+                    chosen.push((b, e));
+                    picks.push(edge.mid);
+                }
+                continue;
+            }
+        }
         let mut on = Vec::new();
         for (b, (_, edges)) in bodies.iter().enumerate() {
             for (e, edge) in edges.iter().enumerate() {
                 let hit = if straight(edge) {
                     on_segment(input.point, (edge.start, edge.end))
                 } else {
-                    near(input.point, edge.mid)
+                    near(input.point, edge.mid) || measured_open_arc(input, edge)
                 };
                 if hit {
                     on.push((b, e));
@@ -896,15 +1163,19 @@ pub(crate) fn prove(
         if input.straight && !parallel(sub(edge.end, edge.start), input.tangent) {
             return Err(INPUT_TANGENT.to_owned());
         }
-        // A 45-degree chamfer has equal setbacks only at a right-angle corner.
-        if pending.angle_chamfer && !right_angle(edge, edges) {
-            return Err("distance-and-angle chamfers on non-perpendicular input faces are not supported yet".to_owned());
+        // A 45-degree chamfer has equal setbacks only where its faces meet square.
+        if pending.angle_chamfer && !square(input, edge, edges, square_faces(*b)) {
+            return Err(unsquare(pending, input, edge, edges));
         }
         if chosen.contains(&(*b, *e)) {
             return Err("its input edge selection repeats a rebuilt edge".to_owned());
         }
         chosen.push((*b, *e));
-        picks.push(input.point);
+        picks.push(if measured_open_arc(input, edge) {
+            edge.mid
+        } else {
+            input.point
+        });
     }
     if chosen.is_empty() {
         return Err(INPUT.to_owned());
@@ -934,6 +1205,102 @@ pub(crate) fn prove(
     Ok(selections)
 }
 
+/// A measured carrier can prove an arc even when its display samples use another parameter.
+fn measured_open_arc(input: &Input, edge: &ReplayedEdge) -> bool {
+    if input.straight || !same(input.ends, (edge.start, edge.end)) {
+        return false;
+    }
+    let Some(carrier) = edge.circle.as_ref() else {
+        return false;
+    };
+    let center = carrier.center;
+    let Some(normal) = unit(carrier.axis) else {
+        return false;
+    };
+    let Some(x) = unit(sub(input.ends.0, center)) else {
+        return false;
+    };
+    let Some(y) = unit(cross(normal, x)) else {
+        return false;
+    };
+    let circle = Circle {
+        center,
+        radius: carrier.radius,
+        normal,
+        x,
+        y,
+    };
+    circle.interval(edge).is_some_and(|(start, end)| {
+        circle.angle(input.point).is_some_and(|angle| {
+            (angle - start).rem_euclid(std::f64::consts::TAU) <= end - start + ANGLE
+        })
+    }) && measured_arc_length(edge).is_some_and(|length| same_length(length, input.length))
+}
+
+/// Accept only a complete, non-overlapping partition on exactly one body. Never extend a
+/// source edge to a longer rebuilt edge or bridge a gap with a tolerance scaled by position.
+fn straight_chain(
+    input: &Input,
+    bodies: &ReplayedBodies,
+) -> Result<Option<Vec<(usize, usize)>>, String> {
+    let direction = unit(sub(input.ends.1, input.ends.0)).ok_or(INPUT_SOURCE)?;
+    let mut chains = Vec::new();
+    for (b, (_, edges)) in bodies.iter().enumerate() {
+        let mut pieces = Vec::new();
+        for (e, edge) in edges.iter().enumerate() {
+            if straight(edge)
+                && on_segment_tolerant(edge.start, input.ends)
+                && on_segment_tolerant(edge.end, input.ends)
+                && on_segment(edge.mid, (edge.start, edge.end))
+                && parallel(sub(edge.end, edge.start), input.tangent)
+            {
+                let a = dot(sub(edge.start, input.ends.0), direction);
+                let z = dot(sub(edge.end, input.ends.0), direction);
+                pieces.push((a.min(z), a.max(z), e));
+            }
+        }
+        if pieces.len() < 2 {
+            continue;
+        }
+        if pieces.len() > LIMIT {
+            return Err(INPUT_MANY.to_owned());
+        }
+        pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut end = 0.0;
+        let mut chain = Vec::new();
+        for (a, z, e) in pieces {
+            if (a - end).abs() > TOLERANCE {
+                chain.clear();
+                break;
+            }
+            end = z;
+            chain.push((b, e));
+        }
+        if !chain.is_empty() && (end - input.length).abs() <= TOLERANCE {
+            chains.push(chain);
+        }
+    }
+    if chains.len() > 1 {
+        return Err(INPUT_MANY.to_owned());
+    }
+    // A coincident edge on another body still makes the selection ambiguous.
+    if let Some(chain) = chains.first() {
+        if bodies.iter().enumerate().any(|(b, (_, edges))| {
+            b != chain.first().map_or(usize::MAX, |p| p.0)
+                && edges.iter().any(|edge| {
+                    if straight(edge) {
+                        on_segment(input.point, (edge.start, edge.end))
+                    } else {
+                        near(input.point, edge.mid)
+                    }
+                })
+        }) {
+            return Err(INPUT_MANY.to_owned());
+        }
+    }
+    Ok(chains.pop())
+}
+
 /// Which face of each input edge an unequal chamfer takes its distance on. Of the two faces on
 /// either side of the edge, as SolidCraft rebuilt them before the chamfer, exactly one order must
 /// put the chamfer where the source's final body has it: its face on a planar face of that body,
@@ -959,7 +1326,7 @@ pub(crate) fn cuts(
                     if input
                         .circle
                         .as_ref()
-                        .is_some_and(|(_, owner)| owner != body)
+                        .is_some_and(|(_, owner)| owner.as_ref().is_some_and(|o| o != body))
                     {
                         return None;
                     }
@@ -1003,7 +1370,7 @@ pub(crate) fn cut_as(cuts: &[Cut], body: &str, bodies: &ReplayedBodies) -> bool 
             None => edges().any(|edge| straight(edge) && cut.runs((edge.start, edge.end), point)),
             Some((circle, outward)) => circle
                 .ring(point, outward)
-                .is_some_and(|ring| ring.carrier(outward).prove(bodies, body).is_ok()),
+                .is_some_and(|ring| ring.carrier(outward).prove(bodies, Some(body)).is_ok()),
         })
     })
 }
@@ -1018,16 +1385,7 @@ fn circle_sides(
     edge: &ReplayedEdge,
     faces: &[ReplayedFace],
 ) -> Option<[V3; 2]> {
-    let mut names = edge.name.split('|');
-    let (Some(a), Some(b), None) = (names.next(), names.next(), names.next()) else {
-        return None;
-    };
-    let face = |name: &str| -> Option<&ReplayedFace> {
-        let mut found = faces.iter().filter(|face| face.name == name);
-        let face = found.next()?;
-        found.next().is_none().then_some(face)
-    };
-    let (a, b) = (face(a)?, face(b)?);
+    let [a, b] = edge_faces(edge, faces)?;
     let (plane, cylinder) = if a.normal.is_some() { (a, b) } else { (b, a) };
     let normal = plane.normal.and_then(unit)?;
     let barrel = cylinder.cylinder?;
@@ -1054,6 +1412,177 @@ fn circle_sides(
         scale(outward, across.signum()),
         scale(circle.axis, along.signum()),
     ])
+}
+
+/// The two faces of its body that SolidCraft names in a rebuilt `edge`'s name, `A|B`; `None`
+/// unless each name is that of exactly one face. A face a blend made names the edge it rounds,
+/// as in `F2:blend(F1:-x|F1:-y)`, so the split ignores a bar inside brackets.
+fn edge_faces<'a>(edge: &ReplayedEdge, faces: &'a [ReplayedFace]) -> Option<[&'a ReplayedFace; 2]> {
+    let mut depth = 0usize;
+    let mut split = None;
+    for (at, c) in edge.name.char_indices() {
+        match c {
+            '(' => depth = depth.checked_add(1)?,
+            ')' => depth = depth.checked_sub(1)?,
+            '|' if depth == 0 && split.replace(at).is_some() => return None,
+            _ => {}
+        }
+    }
+    let at = split.filter(|_| depth == 0)?;
+    let face = |name: &str| -> Option<&'a ReplayedFace> {
+        let mut found = faces.iter().filter(|face| face.name == name);
+        let face = found.next()?;
+        found.next().is_none().then_some(face)
+    };
+    Some([
+        face(edge.name.get(..at)?)?,
+        face(edge.name.get(at.checked_add(1)?..)?)?,
+    ])
+}
+
+/// Whether the faces of the rebuilt `edge` the `input` edge matched meet square, so a 45-degree
+/// chamfer there has equal setbacks. A straight edge's neighbors at both ends are straight and
+/// square to each other, or its two faces are planes square to each other. An open arc's faces
+/// are a plane square to the axis of the circle through its ends and midpoint, and a coaxial
+/// cylinder of its radius ([`circle_sides`]). An edge proven from its faces also needs its
+/// tangent chain square ([`chain_square`]). `faces` are those of the edge's body.
+fn square(
+    input: &Input,
+    edge: &ReplayedEdge,
+    edges: &[ReplayedEdge],
+    faces: &[ReplayedFace],
+) -> bool {
+    if input.straight {
+        return right_angle(edge, edges)
+            || (square_planes(edge, faces) && chain_square(edge, edges, faces));
+    }
+    let circle = match &input.circle {
+        Some((circle, _)) => CutCircle::from(circle),
+        None => {
+            let Some((centre, axis)) = circle_through(input.point, input.ends) else {
+                return false;
+            };
+            CutCircle {
+                centre,
+                axis,
+                radius: distance(input.point, centre),
+            }
+        }
+    };
+    circle_sides(circle, input.point, edge, faces).is_some() && chain_square(edge, edges, faces)
+}
+
+/// Why a 45-degree chamfer of the rebuilt `edge` is refused when [`square`] fails: a straight
+/// edge beside a curved one on a target older than
+/// [`crate::VersionGate::SquareFaceChamfer`] names the release that proves it from its faces.
+fn unsquare(
+    pending: &Pending,
+    input: &Input,
+    edge: &ReplayedEdge,
+    edges: &[ReplayedEdge],
+) -> String {
+    let beside_curve = edges.iter().any(|other| {
+        !straight(other)
+            && [edge.start, edge.end]
+                .into_iter()
+                .any(|vertex| near(vertex, other.start) || near(vertex, other.end))
+    });
+    if input.straight && !pending.square_faces && beside_curve {
+        BESIDE_CURVE.to_owned()
+    } else {
+        SQUARE.to_owned()
+    }
+}
+
+/// Whether SolidCraft names two planes square to each other as a rebuilt `edge`'s faces.
+fn square_planes(edge: &ReplayedEdge, faces: &[ReplayedFace]) -> bool {
+    edge_faces(edge, faces).is_some_and(|[a, b]| match (a.normal, b.normal) {
+        (Some(a), Some(b)) => unit(a)
+            .zip(unit(b))
+            .is_some_and(|(a, b)| dot(a, b).abs() <= ANGLE),
+        _ => false,
+    })
+}
+
+/// The circle a curved rebuilt `edge` lies on: SolidCraft's measured carrier when the replay
+/// gives one, else the circle through its ends and midpoint. `None` for a curve too flat to
+/// give a circle.
+fn edge_circle(edge: &ReplayedEdge) -> Option<CutCircle> {
+    if let Some(circle) = &edge.circle {
+        return Some(CutCircle {
+            centre: circle.center,
+            axis: unit(circle.axis)?,
+            radius: circle.radius,
+        });
+    }
+    let (centre, axis) = circle_through(edge.mid, (edge.start, edge.end))?;
+    Some(CutCircle {
+        centre,
+        axis,
+        radius: distance(edge.mid, centre),
+    })
+}
+
+/// The unit tangent of a rebuilt `edge` at its end `vertex`: along a straight one, or square to
+/// the radius of its circle ([`edge_circle`]) for a curved one. `None` for a closed or
+/// degenerate edge, or a curve too flat to give a circle.
+fn end_direction(edge: &ReplayedEdge, vertex: V3) -> Option<V3> {
+    if straight(edge) {
+        return unit(sub(edge.end, edge.start));
+    }
+    let circle = edge_circle(edge)?;
+    unit(cross(circle.axis, sub(vertex, circle.centre)))
+}
+
+/// Most a neighbor's direction may lean towards an edge's, as the cosine of the angle between
+/// them, for [`chain_square`] to take it as plainly not run on to (about 10 degrees).
+const TRANSVERSE: f64 = 0.985;
+
+/// Whether every edge SolidCraft's tangent chain carries a chamfer of the rebuilt `edge` on to,
+/// among its body's `edges`, meets its faces square: a line between two square planes, a curve
+/// between a plane square to its circle's axis and a coaxial cylinder of its radius. Only a
+/// neighbor that plainly turns away ([`TRANSVERSE`]) is left out; one near the edge's direction
+/// must be proven, and one whose direction cannot be told stops the proof, as does a chain
+/// longer than the blend limit. `faces` are those of the body.
+fn chain_square(edge: &ReplayedEdge, edges: &[ReplayedEdge], faces: &[ReplayedFace]) -> bool {
+    let is = |a: &ReplayedEdge, b: &ReplayedEdge| {
+        same((a.start, a.end), (b.start, b.end)) && near(a.mid, b.mid)
+    };
+    let mut seen: Vec<&ReplayedEdge> = vec![edge];
+    let mut queue: Vec<&ReplayedEdge> = vec![edge];
+    while let Some(current) = queue.pop() {
+        for vertex in [current.start, current.end] {
+            let Some(along) = end_direction(current, vertex) else {
+                return false;
+            };
+            for other in edges {
+                if !(near(vertex, other.start) || near(vertex, other.end))
+                    || seen.iter().any(|known| is(known, other))
+                {
+                    continue;
+                }
+                let Some(direction) = end_direction(other, vertex) else {
+                    return false;
+                };
+                if dot(direction, along).abs() <= TRANSVERSE {
+                    continue;
+                }
+                let proven = if straight(other) {
+                    square_planes(other, faces)
+                } else {
+                    edge_circle(other).is_some_and(|circle| {
+                        circle_sides(circle, other.mid, other, faces).is_some()
+                    })
+                };
+                if !proven || seen.len() >= LIMIT {
+                    return false;
+                }
+                seen.push(other);
+                queue.push(other);
+            }
+        }
+    }
+    true
 }
 
 /// The directions, square to a straight `edge`, in which its two faces run away from it: those
@@ -1364,26 +1893,16 @@ struct Circle {
 const CLOSED: &str = "its closed input edge cannot be proven to have a circular carrier and exactly one complete, non-overlapping rebuilt edge path yet";
 
 impl Circle {
-    fn stored(
-        id: &str,
-        seam: V3,
-        opposite: V3,
-        tangent: V3,
-        ctx: &Context,
-    ) -> Option<(Self, String)> {
-        let edge = ctx.row("edges", id)?;
-        let range = edge.pointer("/carrier/param_range")?.as_array()?;
+    fn stored(sample: &Value, seam: V3, opposite: V3, tangent: V3) -> Option<Self> {
+        let carrier = sample.get("carrier")?;
+        let range = carrier.get("range")?.as_array()?;
         let [a, b] = range.as_slice() else {
             return None;
         };
         if (number(Some(b))? - number(Some(a))? - std::f64::consts::TAU).abs() > ANGLE {
             return None;
         }
-        let curve = ctx.row("curves", edge.pointer("/carrier/curve")?.as_str()?)?;
-        if curve.pointer("/geometry/kind")?.as_str()? != "solved" {
-            return None;
-        }
-        let geometry = curve.pointer("/geometry/value")?;
+        let geometry = carrier.get("curve")?;
         if geometry.get("kind")?.as_str()? != "circle" {
             return None;
         }
@@ -1407,33 +1926,7 @@ impl Circle {
         {
             return None;
         }
-        // Ownership comes from stored topology, not proximity or the blend's result bodies.
-        let mut owners = Vec::new();
-        let mut budget = 10_000usize;
-        for row in ctx.arena("bodies") {
-            let body = row.get("id")?.as_str()?;
-            if owns_edge(ctx, body, id, &mut budget)? {
-                let (_, name) = ctx.named_bodies.iter().find(|(known, _)| known == body)?;
-                // Transformed source carriers need a separate proof in placed coordinates.
-                if row.get("transform").is_some_and(|t| !t.is_null()) {
-                    return None;
-                }
-                owners.push(name.clone());
-            }
-        }
-        let [body] = owners.as_slice() else {
-            return None;
-        };
-        if ctx
-            .named_bodies
-            .iter()
-            .filter(|(_, name)| name == body)
-            .count()
-            != 1
-        {
-            return None;
-        }
-        Some((circle, body.clone()))
+        Some(circle)
     }
 
     fn angle(&self, point: V3) -> Option<f64> {
@@ -1503,14 +1996,14 @@ impl Circle {
     fn prove(
         &self,
         bodies: &ReplayedBodies,
-        selected_body: &str,
+        selected_body: Option<&str>,
     ) -> Result<Vec<(usize, usize, V3)>, String> {
         let tau = std::f64::consts::TAU;
         let mut chosen = Vec::new();
         let mut intervals = Vec::new();
         let mut body = None;
         for (b, (name, edges)) in bodies.iter().enumerate() {
-            if name != selected_body {
+            if selected_body.is_some_and(|selected| name != selected) {
                 continue;
             }
             for (e, edge) in edges.iter().enumerate() {
@@ -1552,71 +2045,6 @@ impl Circle {
         }
         Ok(chosen)
     }
-}
-
-/// Bounded walk through the source body's topology, including wire rims.
-fn owns_edge(ctx: &Context, body: &str, selected: &str, budget: &mut usize) -> Option<bool> {
-    let mut queue = vec![(ctx.row("bodies", body)?, 0)];
-    let mut seen = std::collections::BTreeSet::new();
-    let mut found = false;
-    while let Some((row, level)) = queue.pop() {
-        *budget = budget.checked_sub(1)?;
-        if level == 5 {
-            found |= row.get("edge")?.as_str()? == selected;
-            continue;
-        }
-        let mut next = Vec::new();
-        let arena = match level {
-            0 | 2 => {
-                let (arena, parent) = if level == 0 {
-                    ("regions", "body")
-                } else {
-                    ("faces", "shell")
-                };
-                let children = ctx.children(arena, parent, row.get("id")?.as_str()?);
-                if children.len() > *budget {
-                    return None;
-                }
-                next.extend(children.iter().copied());
-                if level == 2 {
-                    let members = row.get("members")?.as_array()?;
-                    if members.len() > *budget {
-                        return None;
-                    }
-                    *budget = budget.checked_sub(members.len())?;
-                    for member in members {
-                        if member.get("kind")?.as_str()? == "wire_edge" {
-                            found |= member.get("id")?.as_str()? == selected;
-                        }
-                    }
-                }
-                None
-            }
-            1 => Some(("shells", "/shells")),
-            3 => Some(("loops", "/loops/loops")),
-            4 => Some(("coedges", "/boundary/coedges")),
-            _ => return None,
-        };
-        if let Some((arena, path)) = arena {
-            let ids = row.pointer(path)?.as_array()?;
-            if ids.len() > *budget {
-                return None;
-            }
-            *budget = budget.checked_sub(ids.len())?;
-            for id in ids {
-                next.push(ctx.row(arena, id.as_str()?)?);
-            }
-        }
-        if next.len() > *budget {
-            return None;
-        }
-        for child in next {
-            if seen.insert(child.get("id")?.as_str()?) {
-                queue.push((child, level + 1));
-            }
-        }
-    }
-    Some(found)
 }
 
 /// How far (mm) a rebuilt edge may be from an input edge's midpoint and still be a candidate
@@ -1690,18 +2118,30 @@ pub(crate) fn candidates(
             });
         if distinct && square && picked.len() == per_input.len() {
             let mut selections: Vec<Selection> = Vec::new();
-            for (b, _, at) in picked {
-                let name = bodies.get(b).map(|(name, _)| name.clone())?;
-                if let Some(selection) = selections.iter_mut().find(|s| s.body == name) {
-                    selection.points.push(at);
-                } else {
-                    selections.push(Selection {
-                        body: name,
-                        points: vec![at],
-                    });
+            // A pick must lie on exactly one rebuilt edge, or SolidCraft refuses it up front.
+            let alone = picked.iter().all(|&(b, e, at)| {
+                bodies.iter().enumerate().all(|(ob, (_, edges))| {
+                    edges.iter().enumerate().all(|(oe, edge)| {
+                        (ob, oe) == (b, e)
+                            || !(straight(edge) && on_segment(at, (edge.start, edge.end)))
+                    })
+                })
+            });
+            // Skip only this combination; the advance below must still run.
+            if alone {
+                for (b, _, at) in picked {
+                    let name = bodies.get(b).map(|(name, _)| name.clone())?;
+                    if let Some(selection) = selections.iter_mut().find(|s| s.body == name) {
+                        selection.points.push(at);
+                    } else {
+                        selections.push(Selection {
+                            body: name,
+                            points: vec![at],
+                        });
+                    }
                 }
+                out.push(selections);
             }
-            out.push(selections);
         }
         // The next combination, the last input edge turning fastest.
         let mut position = choice.len();
@@ -1731,8 +2171,9 @@ fn closest(point: V3, edge: &ReplayedEdge) -> (f64, V3) {
         let length2 = dot(direction, direction).max(f64::MIN_POSITIVE);
         let t = dot(sub(point, edge.start), direction) / length2;
         let gap = distance(point, add(edge.start, scale(direction, t.clamp(0.0, 1.0))));
-        // The pick is kept off the ends, where it would touch the neighbouring edges too.
-        (gap, add(edge.start, scale(direction, t.clamp(0.25, 0.75))))
+        // The pick is the edge's own midpoint: on the edge, off the ends where it would touch
+        // the neighbouring edges, and never between two parallel edges.
+        (gap, add(edge.start, scale(direction, 0.5)))
     } else {
         let gap = [edge.start, edge.mid, edge.end]
             .into_iter()
@@ -1807,19 +2248,10 @@ fn right_angle(edge: &ReplayedEdge, edges: &[ReplayedEdge]) -> bool {
 /// The length of the circular arc from `ends.0` through `point` to `ends.1`, when `tangent`
 /// is the tangent at `point` of the circle through the three; `None` for any other curve.
 fn arc_length(point: V3, ends: Segment, tangent: V3) -> Option<f64> {
-    let a = sub(ends.0, point);
-    let b = sub(ends.1, point);
-    let normal = cross(a, b);
-    let n2 = dot(normal, normal);
-    if !n2.is_finite() || n2 <= TOLERANCE * TOLERANCE * dot(a, a) * dot(b, b) {
-        return None;
-    }
-    let towards = sub(scale(b, dot(a, a)), scale(a, dot(b, b)));
-    let offset = scale(cross(towards, normal), 1.0 / (2.0 * n2));
-    let center = add(point, offset);
+    let (center, normal) = circle_through(point, ends)?;
     let radius = distance(point, center);
     let out = unit(sub(point, center))?;
-    if dot(out, tangent).abs() > ANGLE || dot(unit(normal)?, tangent).abs() > ANGLE {
+    if dot(out, tangent).abs() > ANGLE || dot(normal, tangent).abs() > ANGLE {
         return None;
     }
     let angle = |p: V3, q: V3| {
@@ -1829,6 +2261,21 @@ fn arc_length(point: V3, ends: Segment, tangent: V3) -> Option<f64> {
     };
     let length = radius * (angle(ends.0, point) + angle(point, ends.1));
     (length.is_finite() && length > 0.0).then_some(length)
+}
+
+/// The center and unit normal of the circle through `ends.0`, `point` and `ends.1`; `None`
+/// when the three are too close to a line.
+fn circle_through(point: V3, ends: Segment) -> Option<(V3, V3)> {
+    let a = sub(ends.0, point);
+    let b = sub(ends.1, point);
+    let normal = cross(a, b);
+    let n2 = dot(normal, normal);
+    if !n2.is_finite() || n2 <= TOLERANCE * TOLERANCE * dot(a, a) * dot(b, b) {
+        return None;
+    }
+    let towards = sub(scale(b, dot(a, a)), scale(a, dot(b, b)));
+    let offset = scale(cross(towards, normal), 1.0 / (2.0 * n2));
+    Some((add(point, offset), unit(normal)?))
 }
 
 /// Whether SolidCraft's edge is straight: as long as its chord.
@@ -1874,6 +2321,17 @@ fn length(value: Option<&Value>) -> Result<String, String> {
 
 fn near(a: V3, b: V3) -> bool {
     a.iter().zip(b).all(|(a, b)| (a - b).abs() <= TOLERANCE)
+}
+
+// Clamp only the projection used for the distance test, retaining the fixed position tolerance.
+fn on_segment_tolerant(point: V3, (a, b): Segment) -> bool {
+    let direction = sub(b, a);
+    let length2 = dot(direction, direction);
+    if !length2.is_finite() || length2 <= 0.0 {
+        return false;
+    }
+    let t = (dot(sub(point, a), direction) / length2).clamp(0.0, 1.0);
+    near(point, add(a, scale(direction, t)))
 }
 
 fn on_segment(point: V3, (a, b): Segment) -> bool {
@@ -1928,6 +2386,7 @@ mod tests {
             subject: "Treatment".to_owned(),
             edges,
             angle_chamfer: false,
+            square_faces: false,
             unequal: None,
             face: None,
             extra: None,
@@ -1974,7 +2433,7 @@ mod tests {
                     y: [0.0, 1.0, 0.0],
                     normal: [0.0, 0.0, 1.0],
                 },
-                "Rim".to_owned(),
+                Some("Rim".to_owned()),
             )),
         }
     }
@@ -2003,6 +2462,45 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn split_straight_blend_edges_require_one_complete_unambiguous_partition() {
+        let input = straight_input(0.0);
+        let mut a = rebuilt(&input);
+        a.end[2] = 5.0;
+        a.mid[2] = 2.5;
+        a.length = 5.0;
+        let mut b = a.clone();
+        b.start[2] = 5.0;
+        b.end[2] = 10.0;
+        b.mid[2] = 7.5;
+        let pending = proof(vec![input]);
+        let bodies = vec![("A".to_owned(), vec![a.clone(), b.clone()])];
+        let picks = super::prove(&pending, &bodies, &[]).unwrap();
+        assert_eq!(picks[0].points, vec![a.mid, b.mid]);
+        // Gaps, overlaps, and pieces on separate bodies cannot prove a partition.
+        for start in [4.0, 6.0] {
+            let mut changed = b.clone();
+            changed.start[2] = start;
+            changed.length = 10.0 - start;
+            changed.mid[2] = (10.0 + start) / 2.0;
+            assert!(
+                super::prove(&pending, &vec![("A".into(), vec![a.clone(), changed])], &[]).is_err()
+            );
+        }
+        assert!(super::prove(
+            &pending,
+            &vec![("A".into(), vec![a.clone()]), ("B".into(), vec![b.clone()])],
+            &[]
+        )
+        .is_err());
+        assert!(super::prove(
+            &pending,
+            &vec![("A".into(), vec![a.clone(), b.clone(), b])],
+            &[]
+        )
+        .is_err());
     }
 
     #[test]
@@ -2096,7 +2594,7 @@ mod tests {
     }
 
     #[test]
-    fn closed_circles_select_only_the_source_body_with_coincident_rims() {
+    fn closed_circles_select_only_a_known_source_body_and_refuse_ambiguous_rims() {
         let edges = circle_pieces(3);
         let bodies = vec![
             ("Other".to_owned(), edges.clone()),
@@ -2112,89 +2610,65 @@ mod tests {
         // A circle on another body cannot stand in for the selected body's missing rim.
         assert!(super::prove(
             &proof(vec![circle_input()]),
-            &vec![("Other".to_owned(), edges)],
+            &vec![("Other".to_owned(), edges.clone())],
             &[]
         )
         .is_err());
+        // Without a known owner (the input topology holds several bodies), a rim that two
+        // bodies both have does not say which one the selection means.
+        let mut unowned = circle_input();
+        unowned.circle.as_mut().unwrap().1 = None;
+        assert!(super::prove(&proof(vec![unowned.clone()]), &bodies, &[]).is_err());
+        assert!(super::prove(&proof(vec![unowned]), &vec![bodies[1].clone()], &[]).is_ok());
     }
 
     #[test]
-    fn source_circle_requires_an_exact_carrier_full_turn_and_unique_owner() {
-        let model = json!({
-            "bodies": [{"id": "body", "kind": "wire"}],
-            "regions": [{"id": "region", "body": "body", "shells": ["shell"]}],
-            "shells": [{"id": "shell", "region": "region", "members": [{"kind": "wire_edge", "id": "edge"}]}],
-            "edges": [{"id": "edge", "carrier": {"curve": "curve", "param_range": [0.0, std::f64::consts::TAU]}}],
-            "curves": [{"id": "curve", "geometry": {"kind": "solved", "value": {
-                "kind": "circle", "center": {"x": 0.0, "y": 0.0, "z": 10.0},
-                "axis": {"x": 0.0, "y": 0.0, "z": 1.0}, "radius": 5.0}}}]
-        });
-        let stored = |model: &Value| {
-            let mut ctx = Context::testing(model);
-            ctx.named_bodies = vec![("body".to_owned(), "Rim".to_owned())];
+    fn source_circle_requires_the_input_edges_own_full_turn_circle_carrier() {
+        let sample = json!({"edge": "edge", "carrier": {"range": [0.0, std::f64::consts::TAU],
+            "curve": {"kind": "circle", "center": {"x": 0.0, "y": 0.0, "z": 10.0},
+                "axis": {"x": 0.0, "y": 0.0, "z": 1.0}, "radius": 5.0}}});
+        let stored = |sample: &Value| {
             let input = circle_input();
-            super::Circle::stored("edge", input.ends.0, input.point, input.tangent, &ctx)
+            super::Circle::stored(sample, input.ends.0, input.point, input.tangent)
         };
-        assert!(stored(&model).is_some());
+        assert!(stored(&sample).is_some());
+        // The range may also run from zero around from the other side of the seam.
+        let mut shifted = sample.clone();
+        shifted["carrier"]["range"] = json!([-std::f64::consts::PI, std::f64::consts::PI]);
+        assert!(stored(&shifted).is_some());
         for (path, value) in [
-            ("/curves/0/geometry/value/kind", json!("ellipse")),
-            ("/curves/0/geometry/value/radius", json!(3.0)),
-            ("/curves/0/geometry/value/center/x", json!(1.0)),
-            ("/curves/0/geometry/value/axis/y", json!(1.0)),
-            (
-                "/edges/0/carrier/param_range/1",
-                json!(std::f64::consts::PI),
-            ),
-            ("/shells/0/members/0/id", json!("another edge")),
+            ("/carrier/curve/kind", json!("ellipse")),
+            ("/carrier/curve/radius", json!(3.0)),
+            ("/carrier/curve/center/x", json!(1.0)),
+            ("/carrier/curve/axis/y", json!(1.0)),
+            ("/carrier/range/1", json!(std::f64::consts::PI)),
         ] {
-            let mut changed = model.clone();
+            let mut changed = sample.clone();
             *changed.pointer_mut(path).unwrap() = value;
             assert!(stored(&changed).is_none(), "{path}");
         }
-        let mut solid = model.clone();
-        solid["shells"][0]["members"] = json!([{ "kind": "face", "id": "face" }]);
-        solid["faces"] = json!([{ "id": "face", "shell": "shell", "loops": {"loops": ["loop"]}}]);
-        solid["loops"] = json!([{ "id": "loop", "boundary": {"coedges": ["coedge"]}}]);
-        solid["coedges"] = json!([{ "id": "coedge", "edge": "edge" }]);
-        assert!(stored(&solid).is_some());
-        let mut absent = model.clone();
-        absent["curves"] = json!([]);
+        let mut absent = sample.clone();
+        absent.as_object_mut().unwrap().remove("carrier");
         assert!(stored(&absent).is_none());
-        let mut shared = model.clone();
-        shared["bodies"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"id": "other", "kind": "wire"}));
-        shared["regions"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"id": "other-region", "body": "other", "shells": ["shell"]}));
-        assert!(stored(&shared).is_none());
-        // The ellipse's samples equal the radius-5 circle's, while a quarter-turn
-        // replay seam puts the ellipse's endpoints at radius 3. It must be refused
-        // before the competing body's measured circle can enter the path proof.
-        let mut ellipse = model.clone();
-        ellipse["curves"][0]["geometry"]["value"]["kind"] = json!("ellipse");
-        assert!(stored(&ellipse).is_none());
     }
 
     #[test]
     fn an_ellipse_selection_cannot_choose_another_bodys_circle_after_seams_move() {
-        let model = json!({
-            "feature_input_topologies": [{"id": "state", "input_of": "blend", "edges": ["ellipse"],
-                "edge_geometry": [{"edge": "ellipse", "start": {"x": 5, "y": 0, "z": 10},
-                    "end": {"x": 5, "y": 0, "z": 10}, "interior": {"x": -5, "y": 0, "z": 10},
-                    "tangent": {"x": 0, "y": -1, "z": 0}}]}],
-            "bodies": [{"id": "a"}, {"id": "b"}],
-            "regions": [{"id": "ra", "body": "a", "shells": ["sa"]}, {"id": "rb", "body": "b", "shells": ["sb"]}],
-            "shells": [{"id": "sa", "members": [{"kind": "wire_edge", "id": "ellipse"}]},
-                {"id": "sb", "members": [{"kind": "wire_edge", "id": "circle"}]}],
-            "edges": [{"id": "ellipse", "carrier": {"curve": "ellipse-curve", "param_range": [0, std::f64::consts::TAU]}}],
-            "curves": [{"id": "ellipse-curve", "geometry": {"kind": "solved", "value": {
-                "kind": "ellipse", "center": {"x": 0, "y": 0, "z": 10},
-                "axis": {"x": 0, "y": 0, "z": 1}, "major_direction": {"x": 1, "y": 0, "z": 0},
-                "major_radius": 5, "minor_radius": 3}}}]
-        });
+        let model = |curve: Value| {
+            json!({
+                "feature_input_topologies": [{"id": "state", "input_of": "blend", "edges": ["ellipse"], "bodies": ["a"],
+                    "edge_geometry": [{"edge": "ellipse", "start": {"x": 5, "y": 0, "z": 10},
+                        "end": {"x": 5, "y": 0, "z": 10}, "interior": {"x": -5, "y": 0, "z": 10},
+                        "tangent": {"x": 0, "y": -1, "z": 0},
+                        "carrier": {"range": [0, std::f64::consts::TAU], "curve": curve}}]}],
+                // Not the history ids: nothing in the geometry arenas names this edge.
+                "bodies": [{"id": "a"}, {"id": "b"}],
+            })
+        };
+        let model = model(json!({
+            "kind": "ellipse", "center": {"x": 0, "y": 0, "z": 10},
+            "axis": {"x": 0, "y": 0, "z": 1}, "major_direction": {"x": 1, "y": 0, "z": 0},
+            "major_radius": 5, "minor_radius": 3}));
         let mut ctx = Context::testing(&model);
         ctx.target_version = crate::SolidCraftVersion::V0_44_1;
         ctx.named_bodies = vec![
@@ -2202,18 +2676,21 @@ mod tests {
             ("b".to_owned(), "Rim".to_owned()),
         ];
         let selection = json!({"value": {"state": "state", "edges": ["ellipse"]}});
-        let reason =
-            super::historical(&json!({"id": "blend"}), &selection, &ctx, false).unwrap_err();
+        let reason = super::historical(&json!({"id": "blend"}), &selection, &ctx).unwrap_err();
         assert!(reason.contains("closed input curves other than proven circles"));
         let mut circular_source = model.clone();
-        circular_source["curves"][0]["geometry"]["value"] = json!({"kind": "circle",
+        circular_source["feature_input_topologies"][0]["edge_geometry"][0]["carrier"]["curve"] = json!({"kind": "circle",
             "center": {"x": 0, "y": 0, "z": 10}, "axis": {"x": 0, "y": 0, "z": 1}, "radius": 5});
         let mut circular_ctx = Context::testing(&circular_source);
         circular_ctx.target_version = ctx.target_version;
         circular_ctx.named_bodies = ctx.named_bodies.clone();
         let (inputs, _) =
-            super::historical(&json!({"id": "blend"}), &selection, &circular_ctx, false).unwrap();
-        assert_eq!(inputs[0].circle.as_ref().unwrap().1, "Ellipse");
+            super::historical(&json!({"id": "blend"}), &selection, &circular_ctx).unwrap();
+        // The state's one body is the unique earlier named owner.
+        assert_eq!(
+            inputs[0].circle.as_ref().unwrap().1.as_deref(),
+            Some("Ellipse")
+        );
         let mut ellipse = rebuilt(&circle_input());
         ellipse.start = [0.0, 3.0, 10.0];
         ellipse.mid = [0.0, -3.0, 10.0];
@@ -2424,6 +2901,274 @@ mod tests {
     }
 
     #[test]
+    fn candidates_between_two_parallel_edges_are_picked_on_the_edges_themselves() {
+        // Two parallel straight edges 1 mm apart, different lengths, as on a 1 mm land; the
+        // source's pick lies halfway between them.
+        let long = crate::verify::ReplayedEdge {
+            start: [54.0, 0.75, 18.0],
+            end: [54.0, 12.25, 18.0],
+            mid: [54.0, 6.5, 18.0],
+            length: 11.5,
+            name: String::new(),
+            index: None,
+            circle: None,
+        };
+        let short = crate::verify::ReplayedEdge {
+            start: [55.0, 2.0, 18.0],
+            end: [55.0, 11.0, 18.0],
+            mid: [55.0, 6.5, 18.0],
+            length: 9.0,
+            name: String::new(),
+            index: None,
+            circle: None,
+        };
+        let between = super::Input {
+            point: [54.5, 3.75, 18.0],
+            ends: ([54.5, 2.0, 18.0], [54.5, 5.5, 18.0]),
+            tangent: [0.0, 1.0, 0.0],
+            length: 3.5,
+            straight: true,
+            circle: None,
+        };
+        let bodies = vec![("B".to_owned(), vec![long.clone(), short.clone()])];
+        let found = super::candidates(&proof(vec![between]), &bodies, 24).unwrap();
+        assert_eq!(found.len(), 2);
+        let picks: Vec<_> = found
+            .iter()
+            .flat_map(|s| s.iter().flat_map(|s| s.points.clone()))
+            .collect();
+        assert!(
+            picks.contains(&long.mid) && picks.contains(&short.mid),
+            "{picks:?}"
+        );
+        for pick in picks {
+            let hits = [&long, &short]
+                .iter()
+                .filter(|e| super::on_segment(pick, (e.start, e.end)))
+                .count();
+            assert_eq!(hits, 1, "{pick:?} must lie on exactly one edge");
+        }
+    }
+
+    #[test]
+    fn split_straight_edges_require_complete_unique_coverage() {
+        let input = straight_input(0.0);
+        let mut a = rebuilt(&input);
+        a.end[2] = 4.0;
+        a.mid[2] = 2.0;
+        a.length = 4.0;
+        let mut b = rebuilt(&input);
+        b.start[2] = 4.0;
+        b.mid[2] = 7.0;
+        b.length = 6.0;
+        let pending = proof(vec![input]);
+        let bodies = vec![("B".to_owned(), vec![a.clone(), b.clone()])];
+        let selected = super::prove(&pending, &bodies, &[]).unwrap();
+        assert_eq!(selected[0].points, vec![a.mid, b.mid]);
+        b.start[2] += 0.1;
+        b.length -= 0.1;
+        assert!(super::prove(&pending, &vec![("B".to_owned(), vec![a, b])], &[]).is_err());
+        let mut duplicate = bodies.clone();
+        duplicate.push(("Other".to_owned(), bodies[0].1.clone()));
+        assert!(super::prove(&pending, &duplicate, &[]).is_err());
+    }
+
+    #[test]
+    fn measured_arc_matches_ends_and_carrier_without_matching_display_midpoint() {
+        let mut input = circle_input();
+        input.ends = ([5.0, 0.0, 10.0], [-5.0, 0.0, 10.0]);
+        input.point = [0.0, 5.0, 10.0];
+        input.tangent = [-1.0, 0.0, 0.0];
+        input.length = 5.0 * std::f64::consts::PI;
+        input.circle = None;
+        let mut edge = circle_pieces(2).remove(0);
+        edge.start = input.ends.0;
+        edge.end = input.ends.1;
+        edge.mid = [3.0, 4.0, 10.0];
+        edge.length = 14.0;
+        let carrier = edge.circle.as_mut().unwrap();
+        carrier.whole = false;
+        carrier.length = input.length;
+        let pending = proof(vec![input]);
+        assert!(super::measured_open_arc(&pending.edges[0], &edge));
+        assert_eq!(
+            super::prove(&pending, &vec![("B".to_owned(), vec![edge.clone()])], &[]).unwrap()[0]
+                .points,
+            vec![edge.mid]
+        );
+        edge.mid[1] = -4.0;
+        assert!(!super::measured_open_arc(&pending.edges[0], &edge));
+    }
+
+    #[test]
+    fn split_chain_handles_noise_reversal_and_rejects_ambiguous_coverage() {
+        let input = straight_input(0.0);
+        let piece = |a: f64, b: f64| {
+            let mut edge = rebuilt(&input);
+            edge.start[2] = a;
+            edge.end[2] = b;
+            edge.mid[2] = (a + b) / 2.0;
+            edge.length = (b - a).abs();
+            edge
+        };
+        let edges = vec![piece(3.0, -1e-9), piece(7.0, 3.0), piece(10.0 + 1e-9, 7.0)];
+        let bodies = vec![("B".to_owned(), edges.clone())];
+        let mut pending = proof(vec![input.clone()]);
+        assert_eq!(
+            super::prove(&pending, &bodies, &[]).unwrap()[0].points,
+            edges.iter().map(|e| e.mid).collect::<Vec<_>>()
+        );
+        for pieces in [
+            vec![piece(0.0, 6.0), piece(4.0, 10.0)],
+            vec![piece(0.0, 10.0), piece(2.0, 4.0)],
+            vec![piece(-0.01, 3.0), piece(3.0, 10.0)],
+        ] {
+            assert!(
+                super::straight_chain(&input, &vec![("B".to_owned(), pieces)])
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let mut ambiguous = bodies.clone();
+        ambiguous.push(("Other".to_owned(), vec![rebuilt(&input)]));
+        assert!(super::straight_chain(&input, &ambiguous).is_err());
+        let many = (0..=super::LIMIT)
+            .map(|i| {
+                let n = (super::LIMIT + 1) as f64;
+                piece(10.0 * i as f64 / n, 10.0 * (i + 1) as f64 / n)
+            })
+            .collect();
+        assert!(super::straight_chain(&input, &vec![("B".to_owned(), many)]).is_err());
+        pending.path = true;
+        assert!(super::prove(&pending, &bodies, &[]).is_err());
+        pending.path = false;
+        pending.trimmed = true;
+        let selected = super::prove(&pending, &bodies, &[]).unwrap();
+        assert_eq!(selected[0].points, vec![input.point]);
+        pending.trimmed = false;
+        pending.unequal = Some(unequal(super::Second::Distance(2.0), Vec::new()));
+        assert!(super::prove(&pending, &bodies, &[]).is_err());
+        pending.unequal = None;
+        pending.angle_chamfer = true;
+        assert!(super::prove(&pending, &bodies, &[]).is_err());
+    }
+
+    #[test]
+    fn measured_arcs_reject_noisy_complements_and_keep_the_correct_half() {
+        let mut input = circle_input();
+        input.ends = ([5.0, 0.0, 10.0], [-5.0, 0.0, 10.0]);
+        input.point = [0.0, 5.0, 10.0];
+        input.length = 5.0 * std::f64::consts::PI;
+        input.circle = None;
+        let mut edge = circle_pieces(2).remove(0);
+        edge.start = input.ends.0;
+        edge.end = input.ends.1;
+        edge.mid = [3.0, 4.0, 10.0];
+        edge.length = 15.0;
+        edge.circle.as_mut().unwrap().whole = false;
+        edge.circle.as_mut().unwrap().length = input.length;
+        let mut wrong = edge.clone();
+        wrong.start[1] = 1e-8;
+        wrong.mid = [0.0, -5.0, 10.0];
+        assert!(!super::measured_open_arc(&input, &wrong));
+        let pending = proof(vec![input.clone()]);
+        assert!(pending.needs_circle_carriers());
+        assert_eq!(
+            super::prove(
+                &pending,
+                &vec![("B".to_owned(), vec![wrong, edge.clone()])],
+                &[]
+            )
+            .unwrap()[0]
+                .points,
+            vec![edge.mid]
+        );
+        std::mem::swap(&mut edge.start, &mut edge.end);
+        assert!(super::measured_open_arc(&input, &edge));
+        edge.circle = None;
+        assert!(!super::measured_open_arc(&input, &edge));
+        assert!(super::prove(&pending, &vec![("B".to_owned(), vec![edge.clone()])], &[]).is_err());
+        edge.mid = input.point;
+        assert!(super::prove(&pending, &vec![("B".to_owned(), vec![edge])], &[]).is_ok());
+    }
+
+    #[test]
+    fn measured_arcs_accept_major_and_shallow_arcs() {
+        for (radius, sweep) in [
+            (5.0, 1.5 * std::f64::consts::PI),
+            (1000.0, 5.0_f64.to_radians()),
+        ] {
+            let at = |a: f64| [radius * a.cos(), radius * a.sin(), 10.0];
+            let mut input = circle_input();
+            input.ends = (at(0.0), at(sweep));
+            input.point = at(sweep / 2.0);
+            input.point[0] += 1e-9;
+            input.length = radius * sweep;
+            input.circle = None;
+            let mut edge = circle_pieces(2).remove(0);
+            edge.start = input.ends.0;
+            edge.end = input.ends.1;
+            edge.mid = at(sweep * 0.4);
+            edge.length = input.length;
+            let carrier = edge.circle.as_mut().unwrap();
+            carrier.radius = radius;
+            carrier.whole = false;
+            carrier.length = input.length;
+            assert!(super::measured_open_arc(&input, &edge));
+        }
+    }
+
+    #[test]
+    fn main_split_straight_edges_require_complete_unique_coverage() {
+        let input = straight_input(0.0);
+        let mut a = rebuilt(&input);
+        a.end[2] = 4.0;
+        a.mid[2] = 2.0;
+        a.length = 4.0;
+        let mut b = rebuilt(&input);
+        b.start[2] = 4.0;
+        b.mid[2] = 7.0;
+        b.length = 6.0;
+        let pending = proof(vec![input]);
+        let bodies = vec![("B".to_owned(), vec![a.clone(), b.clone()])];
+        let selected = super::prove(&pending, &bodies, &[]).unwrap();
+        assert_eq!(selected[0].points, vec![a.mid, b.mid]);
+        b.start[2] += 0.1;
+        b.length -= 0.1;
+        assert!(super::prove(&pending, &vec![("B".to_owned(), vec![a, b])], &[]).is_err());
+        let mut duplicate = bodies.clone();
+        duplicate.push(("Other".to_owned(), bodies[0].1.clone()));
+        assert!(super::prove(&pending, &duplicate, &[]).is_err());
+    }
+
+    #[test]
+    fn main_measured_arc_matches_ends_and_carrier_without_matching_display_midpoint() {
+        let mut input = circle_input();
+        input.ends = ([5.0, 0.0, 10.0], [-5.0, 0.0, 10.0]);
+        input.point = [0.0, 5.0, 10.0];
+        input.tangent = [-1.0, 0.0, 0.0];
+        input.length = 5.0 * std::f64::consts::PI;
+        input.circle = None;
+        let mut edge = circle_pieces(2).remove(0);
+        edge.start = input.ends.0;
+        edge.end = input.ends.1;
+        edge.mid = [3.0, 4.0, 10.0];
+        edge.length = 14.0;
+        let carrier = edge.circle.as_mut().unwrap();
+        carrier.whole = false;
+        carrier.length = input.length;
+        let pending = proof(vec![input]);
+        assert!(super::measured_open_arc(&pending.edges[0], &edge));
+        assert_eq!(
+            super::prove(&pending, &vec![("B".to_owned(), vec![edge.clone()])], &[]).unwrap()[0]
+                .points,
+            vec![edge.mid]
+        );
+        edge.mid[1] = -4.0;
+        assert!(!super::measured_open_arc(&pending.edges[0], &edge));
+    }
+
+    #[test]
     fn a_refused_midpoint_says_which_proof_failed() {
         let (a, b) = (straight_input(0.0), straight_input(20.0));
         let pending = proof(vec![a.clone()]);
@@ -2581,7 +3326,6 @@ mod tests {
     fn unsupported_radius_laws_never_reach_body_splitting() {
         for radius in [
             json!({"kind": "variable"}),
-            json!({"kind": "chordal"}),
             json!({"kind": "asymmetric"}),
             json!({"kind": "unresolved"}),
             json!({"kind": "setback"}),
@@ -2678,6 +3422,155 @@ mod tests {
         assert_ne!(first["id"], main["id"]);
         let pending: Vec<_> = ctx.blends.iter().map(|p| (p.extra, p.trimmed)).collect();
         assert_eq!(pending, [(Some(0), false), (None, true)]);
+    }
+
+    #[test]
+    fn a_group_of_the_same_size_drops_the_edges_an_earlier_one_took() {
+        let sample = |edge: &str, start: [f64; 3], end: [f64; 3]| {
+            let p = |c: [f64; 3]| json!({"x": c[0], "y": c[1], "z": c[2]});
+            let mid = [(start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0, 0.0];
+            json!({"edge": edge, "start": p(start), "end": p(end), "interior": p(mid), "tangent": p([end[0] - start[0], end[1] - start[1], 0.0]), "faces": []})
+        };
+        let model = json!({"feature_input_topologies": [{"id": "st", "input_of": "f", "edges": ["a", "b"], "edge_geometry": [sample("a", [0.0; 3], [10.0, 0.0, 0.0]),
+                sample("b", [10.0, 0.0, 0.0], [10.0, 10.0, 0.0])], "bodies": [], "faces": [], "vertices": []}]});
+        let group = |edges: &[&str], radius: f64| {
+            json!({"edges": {"kind": "historical", "value": {"state": "st", "edges": edges, "native": "n"}},
+                "radius": {"kind": "constant", "radius": radius}})
+        };
+        let map = |groups: Value| {
+            let definition = json!({"kind": "fillet", "value": {"groups": groups}});
+            let mut ctx = Context::testing(&model);
+            let feature = json!({"id": "f", "name": "Fillet", "definition": {"kind": "operation", "value": definition}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": [], "ordinal": 0});
+            let main = super::map(
+                &feature,
+                super::super::operation(&feature),
+                &mut ctx,
+                &mut dutchman_core::Report::default(),
+            )
+            .unwrap();
+            (main, ctx.extra.clone(), ctx.blends.len())
+        };
+        // A face set that repeats the first group's edges adds nothing: one blend.
+        let (main, extra, pending) = map(json!([group(&["a", "b"], 3.0), group(&["a", "b"], 3.0)]));
+        assert_eq!(main["edges"], json!([[5.0, 0.0, 0.0], [10.0, 5.0, 0.0]]));
+        assert!(extra.is_empty(), "{extra:?}");
+        assert_eq!(pending, 1);
+        // One repeated edge: the later group keeps only its own.
+        let (main, extra, _) = map(json!([group(&["a"], 3.0), group(&["a", "b"], 3.0)]));
+        assert_eq!(main["edges"], json!([[10.0, 5.0, 0.0]]));
+        assert_eq!(extra.len(), 1);
+        // A different size is another blend, even on the same edge.
+        let (main, extra, _) = map(json!([group(&["a"], 3.0), group(&["a"], 2.0)]));
+        assert_eq!(main["radius"], "2 mm");
+        assert_eq!(main["edges"], json!([[5.0, 0.0, 0.0]]));
+        assert_eq!(extra.len(), 1);
+    }
+
+    #[test]
+    fn same_size_groups_that_run_on_smoothly_into_each_other_are_one_blend() {
+        // The top edges of a box whose vertical corner edge at the origin was rounded at 2 mm:
+        // the front edge, the corner round's top arc and the left edge run on smoothly into
+        // each other; the right edge meets the front edge at a right angle.
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let p = |c: [f64; 3]| json!({"x": c[0], "y": c[1], "z": c[2]});
+        let line = |edge: &str, start: [f64; 3], end: [f64; 3]| {
+            let mid = [0, 1, 2].map(|i| (start[i] + end[i]) / 2.0);
+            json!({"edge": edge, "start": p(start), "end": p(end), "interior": p(mid), "tangent": p([0, 1, 2].map(|i| end[i] - start[i])), "faces": []})
+        };
+        let arc = json!({"edge": "arc", "start": p([2.0, 0.0, 10.0]), "end": p([0.0, 2.0, 10.0]),
+            "interior": p([2.0 - 2.0 * h, 2.0 - 2.0 * h, 10.0]), "tangent": p([-h, h, 0.0]), "faces": []});
+        let model = json!({"feature_input_topologies": [{"id": "st", "input_of": "f",
+            "edges": ["front", "arc", "left", "right"],
+            "edge_geometry": [line("front", [2.0, 0.0, 10.0], [10.0, 0.0, 10.0]), arc,
+                line("left", [0.0, 2.0, 10.0], [0.0, 10.0, 10.0]),
+                line("right", [10.0, 0.0, 10.0], [10.0, 10.0, 10.0])],
+            "bodies": [], "faces": [], "vertices": []}]});
+        let group = |edges: &[&str], radius: f64| {
+            json!({"edges": {"kind": "historical", "value": {"state": "st", "edges": edges, "native": "n"}},
+                "radius": {"kind": "constant", "radius": radius}})
+        };
+        let map = |groups: Value| {
+            let definition = json!({"kind": "fillet", "value": {"groups": groups}});
+            let mut ctx = Context::testing(&model);
+            let feature = json!({"id": "f", "name": "Fillet", "definition": {"kind": "operation", "value": definition}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": [], "ordinal": 0});
+            let main = super::map(
+                &feature,
+                super::super::operation(&feature),
+                &mut ctx,
+                &mut dutchman_core::Report::default(),
+            )
+            .unwrap();
+            (main, ctx.extra.len(), ctx.blends.len())
+        };
+        let (main, extra, pending) = map(json!([
+            group(&["front"], 1.0),
+            group(&["arc", "left"], 1.0)
+        ]));
+        assert_eq!(
+            main["edges"],
+            json!([
+                [6.0, 0.0, 10.0],
+                [2.0 - 2.0 * h, 2.0 - 2.0 * h, 10.0],
+                [0.0, 6.0, 10.0]
+            ])
+        );
+        assert_eq!(main["radius"], "1 mm");
+        assert!(main.get("tangent_chain").is_none(), "{main}");
+        assert_eq!((extra, pending), (0, 1));
+        // A chain told in three groups is still one blend.
+        let (main, extra, _) = map(json!([
+            group(&["left"], 1.0),
+            group(&["arc"], 1.0),
+            group(&["front"], 1.0)
+        ]));
+        assert_eq!(main["edges"].as_array().map(Vec::len), Some(3));
+        assert_eq!(extra, 0);
+        // Another size stays its own blend, as does an edge met at a corner.
+        assert_eq!(
+            map(json!([
+                group(&["front"], 1.0),
+                group(&["arc", "left"], 0.5)
+            ]))
+            .1,
+            1
+        );
+        assert_eq!(
+            map(json!([group(&["front"], 1.0), group(&["right"], 1.0)])).1,
+            1
+        );
+        // An edge the later group repeats does not run on into itself: the corner stays two.
+        assert_eq!(
+            map(json!([
+                group(&["front"], 1.0),
+                group(&["front", "right"], 1.0)
+            ]))
+            .1,
+            1
+        );
+        // Only the group just before is folded into: a group of another size between keeps
+        // the source order.
+        let (_, extra, pending) = map(json!([
+            group(&["front"], 1.0),
+            group(&["right"], 2.0),
+            group(&["arc"], 1.0)
+        ]));
+        assert_eq!((extra, pending), (2, 3));
+
+        // An arc's end runs along its circle's tangent there.
+        let quarter = super::Input {
+            point: [2.0 - 2.0 * h, 2.0 - 2.0 * h, 10.0],
+            ends: ([2.0, 0.0, 10.0], [0.0, 2.0, 10.0]),
+            tangent: [-h, h, 0.0],
+            length: std::f64::consts::PI,
+            straight: false,
+            circle: None,
+        };
+        let along = |end: [f64; 3], direction: [f64; 3]| {
+            super::end_tangent(&quarter, end).is_some_and(|t| super::parallel(t, direction))
+        };
+        assert!(along(quarter.ends.0, [1.0, 0.0, 0.0]));
+        assert!(along(quarter.ends.1, [0.0, 1.0, 0.0]));
+        assert!(!along(quarter.ends.0, [0.0, 1.0, 0.0]));
     }
 
     #[test]
@@ -2976,7 +3869,7 @@ mod tests {
                     x: [1.0, 0.0, 0.0],
                     y: [0.0, 1.0, 0.0],
                 },
-                "A".to_owned(),
+                Some("A".to_owned()),
             )),
         }
     }
@@ -3053,33 +3946,24 @@ mod tests {
         // A tangent along the diameter: not a circle through these points.
         let along = super::CutCircle::closed([7.5, 5.0, 10.0], [2.5, 5.0, 10.0], [1.0, 0.0, 0.0]);
         assert!(along.is_none());
-        let model = json!({
-            // Resolve the carrier so this case reaches the inconsistent-tangent proof.
-            "bodies": [{"id": "body", "kind": "wire"}],
-            "regions": [{"id": "region", "body": "body", "shells": ["shell"]}],
-            "shells": [{"id": "shell", "region": "region", "members": [{"kind": "wire_edge", "id": "e"}]}],
-            "edges": [{"id": "e", "carrier": {"curve": "c", "param_range": [0, std::f64::consts::TAU]}}],
-            "curves": [{"id": "c", "geometry": {"kind": "solved", "value": {
-                "kind": "circle", "center": {"x": 5.0, "y": 5.0, "z": 10.0},
-                "axis": {"x": 0.0, "y": 0.0, "z": 1.0}, "radius": 2.5}}}],
-            "feature_input_topologies": [{"id": "st", "input_of": "f", "edges": ["e"],
+        // The carrier is the one the input topology stores; nothing in the geometry arenas
+        // carries the history edge id.
+        let model = |tangent: [f64; 3]| {
+            json!({"feature_input_topologies": [{"id": "st", "input_of": "f", "edges": ["e"],
             "edge_geometry": [{"edge": "e", "start": {"x": 7.5, "y": 5.0, "z": 10.0}, "end": {"x": 7.5, "y": 5.0, "z": 10.0},
-                "interior": {"x": 2.5, "y": 5.0, "z": 10.0}, "tangent": {"x": 1.0, "y": 0.0, "z": 0.0}, "faces": []}],
-            "bodies": [], "faces": [], "vertices": []}]});
+                "interior": {"x": 2.5, "y": 5.0, "z": 10.0},
+                "tangent": {"x": tangent[0], "y": tangent[1], "z": tangent[2]}, "faces": [],
+                "carrier": {"range": [-std::f64::consts::PI, std::f64::consts::PI], "curve": {
+                    "kind": "circle", "center": {"x": 5.0, "y": 5.0, "z": 10.0},
+                    "axis": {"x": 0.0, "y": 0.0, "z": 1.0}, "radius": 2.5}}}],
+            "bodies": [], "faces": [], "vertices": []}]})
+        };
         let group = json!({"edges": {"kind": "historical", "value": {"state": "st", "edges": ["e"], "native": "n"}},
             "radius": {"kind": "constant", "radius": 1.0}});
         let feature = json!({"id": "f", "name": "Fillet", "definition": {"kind": "operation", "value": {"kind": "fillet", "value": {"groups": [group]}}}});
-        let mut ctx = Context::testing(&model);
+        let wrong = model([1.0, 0.0, 0.0]);
+        let mut ctx = Context::testing(&wrong);
         ctx.target_version = crate::SolidCraftVersion::V0_44_1;
-        ctx.named_bodies.push(("body".into(), "Body 1".into()));
-        assert!(super::Circle::stored(
-            "e",
-            [7.5, 5.0, 10.0],
-            [2.5, 5.0, 10.0],
-            [0.0, 1.0, 0.0],
-            &ctx,
-        )
-        .is_some());
         let error = super::map(
             &feature,
             super::super::operation(&feature),
@@ -3088,6 +3972,36 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("other than proven circles"), "{error}");
+        // The consistent tangent maps the fillet from the input topology alone.
+        let right = model([0.0, 1.0, 0.0]);
+        let mut ctx = Context::testing(&right);
+        ctx.target_version = crate::SolidCraftVersion::V0_44_1;
+        let mapped = super::map(
+            &feature,
+            super::super::operation(&feature),
+            &mut ctx,
+            &mut dutchman_core::Report::default(),
+        );
+        assert!(mapped.is_ok(), "{mapped:?}");
+        // Without a stored carrier the closed edge is refused.
+        let mut bare = right.clone();
+        bare["feature_input_topologies"][0]["edge_geometry"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("carrier");
+        let mut ctx = Context::testing(&bare);
+        ctx.target_version = crate::SolidCraftVersion::V0_44_1;
+        let error = super::map(
+            &feature,
+            super::super::operation(&feature),
+            &mut ctx,
+            &mut dutchman_core::Report::default(),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("no resolved historical curve carrier"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -3277,5 +4191,282 @@ mod tests {
             "A",
             &vec![("Other".to_owned(), after[0].1.clone())]
         ));
+    }
+
+    /// The quarter arc a 2 mm fillet leaves on the top of a 10 mm cube at its edge through the
+    /// origin, as Fusion stores it and as SolidCraft rebuilds and names it.
+    fn arc_input() -> super::Input {
+        let h = std::f64::consts::FRAC_1_SQRT_2 * 2.0;
+        super::Input {
+            point: [2.0 - h, 2.0 - h, 10.0],
+            ends: ([2.0, 0.0, 10.0], [0.0, 2.0, 10.0]),
+            tangent: [
+                -std::f64::consts::FRAC_1_SQRT_2,
+                std::f64::consts::FRAC_1_SQRT_2,
+                0.0,
+            ],
+            length: std::f64::consts::PI,
+            straight: false,
+            circle: None,
+        }
+    }
+
+    fn arc_edge() -> crate::verify::ReplayedEdge {
+        crate::verify::ReplayedEdge {
+            name: "F1:+z|F2:blend(F1:-x|F1:-y)".to_owned(),
+            ..rebuilt(&arc_input())
+        }
+    }
+
+    /// SolidCraft's faces beside that arc and the straight top edge after it: the top, the
+    /// front and the rounded corner.
+    fn arc_faces() -> Vec<crate::verify::ReplayedFace> {
+        let face = |name: &str, normal, cylinder, point| crate::verify::ReplayedFace {
+            name: name.to_owned(),
+            area: 1.0,
+            normal,
+            cylinder,
+            point,
+        };
+        vec![
+            face("F1:+z", Some([0.0, 0.0, 1.0]), None, [5.0, 5.0, 10.0]),
+            face("F1:-y", Some([0.0, -1.0, 0.0]), None, [6.0, 0.0, 5.0]),
+            face(
+                "F2:blend(F1:-x|F1:-y)",
+                None,
+                Some(crate::verify::ReplayedCylinder {
+                    origin: [2.0, 2.0, 0.0],
+                    axis: [0.0, 0.0, 1.0],
+                    radius: 2.0,
+                }),
+                [0.6, 0.6, 5.0],
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_rebuilt_edge_names_its_two_faces_around_a_blend_face_name() {
+        let faces = arc_faces();
+        let [a, b] = super::edge_faces(&arc_edge(), &faces).unwrap();
+        assert_eq!(a.name, "F1:+z");
+        assert_eq!(b.name, "F2:blend(F1:-x|F1:-y)");
+        for name in [
+            "F1:+z",
+            "F1:+z|F1:-y|F1:-x",
+            "F1:+z|F2:blend(F1:-x|F1:-y",
+            "F1:+z|F2:blend)F1:-x|F1:-y(",
+            "F1:+z|F9:missing",
+        ] {
+            let edge = crate::verify::ReplayedEdge {
+                name: name.to_owned(),
+                ..arc_edge()
+            };
+            assert!(super::edge_faces(&edge, &faces).is_none(), "{name}");
+        }
+        // A name two faces share does not say which one the edge lies on.
+        let mut twice = arc_faces();
+        twice.push(twice[0].clone());
+        assert!(super::edge_faces(&arc_edge(), &twice).is_none());
+    }
+
+    #[test]
+    fn a_45_degree_chamfer_on_an_open_arc_needs_a_plane_and_a_coaxial_cylinder() {
+        let input = arc_input();
+        let edge = arc_edge();
+        let edges = vec![edge.clone()];
+        assert!(super::square(&input, &edge, &edges, &arc_faces()));
+        assert!(!super::square(&input, &edge, &edges, &[]));
+        let mut wider = arc_faces();
+        if let Some(cylinder) = wider[2].cylinder.as_mut() {
+            cylinder.radius = 3.0;
+        }
+        assert!(!super::square(&input, &edge, &edges, &wider));
+        let mut shifted = arc_faces();
+        if let Some(cylinder) = shifted[2].cylinder.as_mut() {
+            cylinder.origin = [3.0, 2.0, 0.0];
+        }
+        assert!(!super::square(&input, &edge, &edges, &shifted));
+        let mut tilted = arc_faces();
+        tilted[0].normal = Some([0.0, 0.6, 0.8]);
+        assert!(!super::square(&input, &edge, &edges, &tilted));
+        // The proof of the whole selection: refused without SolidCraft's faces, kept with them.
+        let mut pending = proof(vec![input]);
+        pending.angle_chamfer = true;
+        let bodies = vec![("unit cube".to_owned(), edges)];
+        // A target before the support window never proves it from faces.
+        assert!(!pending.needs_faces());
+        let error = super::prove(&pending, &bodies, &[arc_faces()]).unwrap_err();
+        assert!(error.contains("non-perpendicular"), "{error}");
+        pending.square_faces = true;
+        assert!(pending.needs_faces());
+        let error = super::prove(&pending, &bodies, &[]).unwrap_err();
+        assert!(error.contains("non-perpendicular"), "{error}");
+        let selected = super::prove(&pending, &bodies, &[arc_faces()]).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].body, "unit cube");
+    }
+
+    #[test]
+    fn a_straight_edge_beside_an_arc_is_square_when_its_two_planes_are() {
+        let input = super::Input {
+            point: [6.0, 0.0, 10.0],
+            ends: ([2.0, 0.0, 10.0], [10.0, 0.0, 10.0]),
+            tangent: [1.0, 0.0, 0.0],
+            length: 8.0,
+            straight: true,
+            circle: None,
+        };
+        let edge = crate::verify::ReplayedEdge {
+            name: "F1:+z|F1:-y".to_owned(),
+            ..rebuilt(&input)
+        };
+        // Its neighbor at one end is the arc, so the edges alone cannot show it square.
+        let edges = vec![edge.clone(), arc_edge()];
+        assert!(!super::right_angle(&edge, &edges));
+        assert!(super::square(&input, &edge, &edges, &arc_faces()));
+        assert!(!super::square(&input, &edge, &edges, &[]));
+        let mut oblique = arc_faces();
+        oblique[1].normal = Some([0.0, -0.8, 0.6]);
+        assert!(!super::square(&input, &edge, &edges, &oblique));
+        // A plane beside a cylinder is not two planes.
+        let curved = crate::verify::ReplayedEdge {
+            name: "F1:+z|F2:blend(F1:-x|F1:-y)".to_owned(),
+            ..edge
+        };
+        assert!(!super::square(&input, &curved, &edges, &arc_faces()));
+    }
+
+    /// The straight top edge along the front of that cube, from the arc to the far corner.
+    fn front_input() -> super::Input {
+        super::Input {
+            point: [6.0, 0.0, 10.0],
+            ends: ([2.0, 0.0, 10.0], [10.0, 0.0, 10.0]),
+            tangent: [1.0, 0.0, 0.0],
+            length: 8.0,
+            straight: true,
+            circle: None,
+        }
+    }
+
+    fn front_edge() -> crate::verify::ReplayedEdge {
+        crate::verify::ReplayedEdge {
+            name: "F1:+z|F1:-y".to_owned(),
+            ..rebuilt(&front_input())
+        }
+    }
+
+    #[test]
+    fn a_45_degree_chamfer_of_only_straight_edges_beside_an_arc_is_proven_from_faces() {
+        let mut pending = proof(vec![front_input()]);
+        pending.angle_chamfer = true;
+        // Straight edges alone ask for SolidCraft's faces only on a target that proves them.
+        assert!(!pending.needs_faces() && !pending.may_use_faces());
+        let bodies = vec![("unit cube".to_owned(), vec![front_edge(), arc_edge()])];
+        // An older target keeps the original geometry and names the release that maps it.
+        let error = super::prove(&pending, &bodies, &[arc_faces()]).unwrap_err();
+        assert!(error.contains("need SolidCraft 0.46.1 or newer"), "{error}");
+        pending.square_faces = true;
+        assert!(!pending.needs_faces() && pending.may_use_faces());
+        let error = super::prove(&pending, &bodies, &[]).unwrap_err();
+        assert!(error.contains("non-perpendicular"), "{error}");
+        let selected = super::prove(&pending, &bodies, &[arc_faces()]).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].body, "unit cube");
+        // A straight edge with no curve beside it keeps the plain reason on an older target.
+        let mut older = proof(vec![front_input()]);
+        older.angle_chamfer = true;
+        let bare = vec![("unit cube".to_owned(), vec![front_edge()])];
+        let error = super::prove(&older, &bare, &[]).unwrap_err();
+        assert!(error.contains("non-perpendicular"), "{error}");
+    }
+
+    #[test]
+    fn a_45_degree_chamfer_needs_every_edge_its_tangent_chain_carries_it_to_square() {
+        let edge = front_edge();
+        let faces = arc_faces();
+        let edges = vec![edge.clone(), arc_edge()];
+        assert!(super::chain_square(&edge, &edges, &faces));
+        // The arc it runs on to is not proven without its cylinder, or on a wider one.
+        let flat: Vec<_> = faces.iter().take(2).cloned().collect();
+        assert!(super::square_planes(&edge, &flat));
+        assert!(!super::chain_square(&edge, &edges, &flat));
+        let mut wider = arc_faces();
+        if let Some(cylinder) = wider[2].cylinder.as_mut() {
+            cylinder.radius = 3.0;
+        }
+        assert!(!super::chain_square(&edge, &edges, &wider));
+        // An edge that leaves a vertex at an angle stops the chain, so it needs no proof: a
+        // vertical side edge and a curve going down the far end, both without known faces.
+        let side = crate::verify::ReplayedEdge {
+            start: [10.0, 0.0, 10.0],
+            end: [10.0, 0.0, 0.0],
+            mid: [10.0, 0.0, 5.0],
+            length: 10.0,
+            name: "F1:-y|F1:+x".to_owned(),
+            index: None,
+            circle: None,
+        };
+        let h = std::f64::consts::FRAC_1_SQRT_2 * 2.0;
+        let down = crate::verify::ReplayedEdge {
+            start: [10.0, 0.0, 10.0],
+            end: [10.0, -2.0, 8.0],
+            mid: [10.0, -h, 8.0 + h],
+            length: std::f64::consts::PI,
+            name: "F9:a|F9:b".to_owned(),
+            index: None,
+            circle: None,
+        };
+        let around = vec![edge.clone(), arc_edge(), side, down];
+        assert!(super::chain_square(&edge, &around, &faces));
+        // A straight edge carried on past the arc must be two square planes too.
+        let left = crate::verify::ReplayedEdge {
+            start: [0.0, 2.0, 10.0],
+            end: [0.0, 10.0, 10.0],
+            mid: [0.0, 6.0, 10.0],
+            length: 8.0,
+            name: "F1:+z|F1:-x".to_owned(),
+            index: None,
+            circle: None,
+        };
+        let chained = vec![edge.clone(), arc_edge(), left];
+        assert!(!super::chain_square(&edge, &chained, &faces));
+        let mut sided = arc_faces();
+        sided.push(crate::verify::ReplayedFace {
+            name: "F1:-x".to_owned(),
+            area: 1.0,
+            normal: Some([-1.0, 0.0, 0.0]),
+            cylinder: None,
+            point: [0.0, 6.0, 5.0],
+        });
+        assert!(super::chain_square(&edge, &chained, &sided));
+        // A neighbor only a few degrees off the edge's direction may still be carried on to, so
+        // without its faces it stops the proof rather than being left out.
+        let (c, s) = (5f64.to_radians().cos(), 5f64.to_radians().sin());
+        let leaning = crate::verify::ReplayedEdge {
+            start: [10.0, 0.0, 10.0],
+            end: [10.0 + 8.0 * c, -8.0 * s, 10.0],
+            mid: [10.0 + 4.0 * c, -4.0 * s, 10.0],
+            length: 8.0,
+            name: "F9:c|F9:d".to_owned(),
+            index: None,
+            circle: None,
+        };
+        let near_tangent = vec![edge.clone(), arc_edge(), leaning];
+        assert!(!super::chain_square(&edge, &near_tangent, &faces));
+        // A curve's direction comes from SolidCraft's measured carrier when the replay has one,
+        // not from a display midpoint that sits off it.
+        let mut measured = arc_edge();
+        let true_mid = measured.mid;
+        measured.mid = [true_mid[0] + 0.3, true_mid[1] + 0.3, true_mid[2]];
+        let carrier = super::edge_circle(&arc_edge()).unwrap();
+        measured.circle = Some(crate::verify::ReplayedCircle {
+            center: carrier.centre,
+            axis: carrier.axis,
+            radius: carrier.radius,
+            length: measured.length,
+            whole: false,
+        });
+        let from_carrier = super::edge_circle(&measured).unwrap();
+        assert_eq!(from_carrier, carrier);
     }
 }

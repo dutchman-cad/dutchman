@@ -10,15 +10,33 @@ const LIMIT: usize = 10_000;
 
 /// Resolved edges of a hidden, earlier dependency result become feature input edges.
 /// Final-body selections are left alone. The writer still has to prove each pick on replay.
+#[cfg(test)]
 pub(crate) fn preserve(document: &mut Value, ir: &cadmpeg_ir::CadIr) {
+    let changes = plan(document, ir);
+    apply_json(document, &changes);
+}
+
+/// One feature's stored input edges: its position in the feature list and the feature, the
+/// input state that holds them, the selection that now names them, and whether the feature
+/// is a sweep (its path) rather than a blend.
+pub(crate) struct Change {
+    index: usize,
+    feature: String,
+    state: Value,
+    selection: Value,
+    path: bool,
+}
+
+/// The features whose resolved blend edges or sweep path become stored input edges.
+pub(crate) fn plan(document: &Value, ir: &cadmpeg_ir::CadIr) -> Vec<Change> {
     let Some(wire) = document.get("model").and_then(Value::as_object) else {
-        return;
+        return Vec::new();
     };
     let Some(features) = wire.get("features").and_then(Value::as_array) else {
-        return;
+        return Vec::new();
     };
     if features.len() > LIMIT {
-        return;
+        return Vec::new();
     }
     let available = LIMIT.saturating_sub(
         wire.get("feature_input_topologies")
@@ -156,15 +174,102 @@ pub(crate) fn preserve(document: &mut Value, ir: &cadmpeg_ir::CadIr) {
             .filter_map(|edge| sample(ir, edge.as_str()?, body))
             .collect();
         let bodies: Vec<&str> = if path { vec![body] } else { Vec::new() };
-        let state = json!({"id": state_id, "input_of": id, "edges": edges, "edge_geometry": geometry, "bodies": bodies, "faces": [], "vertices": []});
+        let state = json!({"id": state_id, "input_of": id, "edges": edges, "edge_geometry": geometry, "bodies": bodies, "faces": [], "face_owners": [], "face_geometry": [], "body_writers": [], "vertices": []});
         let selection = json!({"kind": if path { "historical_edges" } else { "historical" }, "value": {
             "state": state_id, "edges": edges, "native": native}});
-        changes.push((index, state, selection, path));
+        changes.push(Change {
+            index,
+            feature: id.to_owned(),
+            state,
+            selection,
+            path,
+        });
     }
+    changes
+}
+
+/// `changes` written into the document: each feature's selection names its stored input edges,
+/// and the input state that holds them joins the document's. Only these small rows are read
+/// from JSON; the rest of the document stays typed.
+pub(crate) fn apply(ir: &mut cadmpeg_ir::CadIr, changes: Vec<Change>) -> Result<(), String> {
+    use cadmpeg_ir::features::{
+        edge_treatments::{ChamferGroup, FilletGroup},
+        evaluation::FeatureInputTopology,
+        profiles::PathRef,
+        selections::{EdgeSelection, NonEmptyMembers},
+        FeatureDefinition, FeatureOperation,
+    };
+    fn read<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, String> {
+        serde_json::from_value(value).map_err(|err| err.to_string())
+    }
+    for Change {
+        index,
+        feature,
+        state,
+        selection,
+        path,
+    } in changes
+    {
+        let state: FeatureInputTopology = read(state)?;
+        let target = ir
+            .model
+            .features
+            .get_mut(index)
+            .filter(|row| row.id.as_str() == feature)
+            .ok_or("a feature moved while its input edges were stored")?;
+        let mut outcome = Ok(());
+        target.evaluation.edit(|definition, _| {
+            let operation = match definition {
+                FeatureDefinition::PostProcess { operation, .. } => operation,
+                FeatureDefinition::Operation(operation) => operation,
+            };
+            outcome = (|| -> Result<(), String> {
+                match operation {
+                    FeatureOperation::Fillet { groups } if !path => {
+                        let mut group: FilletGroup = groups
+                            .first()
+                            .cloned()
+                            .ok_or("a blend names no edge group")?;
+                        group.edges = read::<EdgeSelection>(selection)?;
+                        *groups = NonEmptyMembers::one(group);
+                    }
+                    FeatureOperation::Chamfer { groups, .. } if !path => {
+                        let mut group: ChamferGroup = groups
+                            .first()
+                            .cloned()
+                            .ok_or("a blend names no edge group")?;
+                        group.edges = read::<EdgeSelection>(selection)?;
+                        *groups = NonEmptyMembers::one(group);
+                    }
+                    FeatureOperation::Sweep { path: along, .. } if path => {
+                        *along = Some(read::<PathRef>(selection)?);
+                    }
+                    _ => {}
+                }
+                Ok(())
+            })();
+        });
+        outcome?;
+        ir.model.feature_input_topologies.push(state);
+    }
+    Ok(())
+}
+
+/// `changes` written into the JSON of a document.
+#[cfg(test)]
+pub(crate) fn apply_json(document: &mut Value, changes: &[Change]) {
     let Some(wire) = document.get_mut("model").and_then(Value::as_object_mut) else {
         return;
     };
-    for (index, state, selection, path) in changes {
+    for Change {
+        index,
+        state,
+        selection,
+        path,
+        ..
+    } in changes
+    {
+        let (index, state, selection, path) = (*index, state.clone(), selection.clone(), *path);
         if let Some(feature) = wire
             .get_mut("features")
             .and_then(Value::as_array_mut)
@@ -319,7 +424,7 @@ fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Value> {
         if !rigid(transform) {
             return None;
         }
-        let placed = |point: cadmpeg_ir::features::FinitePoint3| transform.apply_point(point.get());
+        let placed = |point: cadmpeg_ir::features::geometry::FinitePoint3| transform.apply_point(point.get());
         let edge = ir
             .geometry
             .edges
@@ -353,7 +458,7 @@ fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Value> {
                 .map(|p| p.position())
         };
         let sample = json!({"edge": id, "interior": placed(interior)?, "tangent": tangent,
-            "faces": [], "start": placed(position(edge.start()?)?)?, "end": placed(position(edge.end()?)?)?});
+            "faces": [], "supports": [], "start": placed(position(edge.start()?)?)?, "end": placed(position(edge.end()?)?)?});
         ctx.finish_session().ok()?;
         Some(sample)
     }))
@@ -408,7 +513,7 @@ mod tests {
     }
 
     fn selection(ir: &cadmpeg_ir::CadIr) -> Value {
-        let mut wire = serde_json::to_value(ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(ir).unwrap();
         let body = wire["geometry"]["bodies"][0]["id"].clone();
         let edge = wire["geometry"]["edges"][0]["id"].clone();
         wire["geometry"].get_mut("bodies").unwrap()[0]["visible"] = json!(false);
@@ -557,7 +662,7 @@ mod tests {
     #[test]
     fn stored_circular_arcs_keep_the_parameter_midpoint_and_tangent() {
         let ir = cube();
-        let mut wire = serde_json::to_value(&ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
         let geometry = json!({"kind": "circle", "center": {"x": 0.0, "y": 0.0, "z": 0.0},
             "axis": {"x": 0.0, "y": 0.0, "z": 1.0},
             "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "radius": 2.0});
@@ -579,7 +684,7 @@ mod tests {
             }
         }
         model.extend(arc.as_object().unwrap().clone());
-        let ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+        let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
         let sampled = sample_edge(&ir, "test:arc:edge#1").unwrap();
         let root = 2.0_f64.sqrt();
         assert!((sampled["interior"]["x"].as_f64().unwrap() - root).abs() < 1e-12);
@@ -594,7 +699,7 @@ mod tests {
             "transform": [[1.0, 0.0, 0.0, 3.0], [0.0, 1.0, 0.0, -4.0], [0.0, 0.0, 1.0, 2.0]]});
         wire["geometry"]["points"][0]["position"] = json!({"x": 5.0, "y": -4.0, "z": 2.0});
         wire["geometry"]["points"][1]["position"] = json!({"x": 3.0, "y": -2.0, "z": 2.0});
-        let placed = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+        let placed = crate::ir_wire::from_str(&wire.to_string()).unwrap();
         let sampled = sample_edge(&placed, "test:arc:edge#1").unwrap();
         assert!((sampled["interior"]["x"].as_f64().unwrap() - root - 3.0).abs() < 1e-12);
         assert!((sampled["interior"]["y"].as_f64().unwrap() - root + 4.0).abs() < 1e-12);
@@ -602,7 +707,7 @@ mod tests {
         wire["geometry"]["edges"][0]["carrier"]["param_range"] =
             json!([0.0, 2.0 * std::f64::consts::TAU]);
         wire["geometry"]["edges"][0]["ends"]["end"] = json!("test:arc:vertex#0");
-        let ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+        let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
         assert!(sample_edge(&ir, "test:arc:edge#1").is_none());
         wire["geometry"]["edges"][0]["carrier"]["param_range"] =
             json!([0.0, std::f64::consts::TAU]);
@@ -610,7 +715,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("ends");
-        let ring = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+        let ring = crate::ir_wire::from_str(&wire.to_string()).unwrap();
         assert!(ring.geometry.edges[0].vertices().next().is_none());
         assert!(sample_edge(&ring, "test:arc:edge#1").is_none());
     }
@@ -618,7 +723,7 @@ mod tests {
     #[test]
     fn missing_or_unsupported_carriers_are_not_sampled() {
         let ir = cube();
-        let mut wire = serde_json::to_value(&ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
         let edge = wire["geometry"]["edges"][0].clone();
         wire["geometry"]["curves"]
             .as_array_mut()
@@ -626,10 +731,10 @@ mod tests {
             .iter_mut()
             .find(|row| row["id"] == edge["carrier"]["curve"])
             .unwrap()["geometry"] = json!({"kind": "solved", "value": {"kind": "unknown"}});
-        let unsupported = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+        let unsupported = crate::ir_wire::from_str(&wire.to_string()).unwrap();
         assert!(sample_edge(&unsupported, edge["id"].as_str().unwrap()).is_none());
         wire["geometry"]["edges"][0]["carrier"] = json!({});
-        let missing = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+        let missing = crate::ir_wire::from_str(&wire.to_string()).unwrap();
         assert!(sample_edge(&missing, edge["id"].as_str().unwrap()).is_none());
     }
 
@@ -638,13 +743,13 @@ mod tests {
         let ir = cube();
         let id = ir.geometry.edges.first().unwrap().id.as_str();
         let before = sample_edge(&ir, id).unwrap();
-        let mut wire = serde_json::to_value(&ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
         wire["geometry"]["bodies"][0]["transform"] = json!([
             [0.0, -1.0, 0.0, 3.0],
             [1.0, 0.0, 0.0, -4.0],
             [0.0, 0.0, 1.0, 2.0]
         ]);
-        let placed = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+        let placed = crate::ir_wire::from_str(&wire.to_string()).unwrap();
         let after = sample_edge(&placed, id).unwrap();
         for key in ["interior", "start", "end"] {
             assert_eq!(
@@ -673,7 +778,7 @@ mod tests {
             [0.0, 1.0, 0.0, -4.0],
             [0.0, 0.0, 1.0, 2.0]
         ]);
-        let mirrored = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+        let mirrored = crate::ir_wire::from_str(&wire.to_string()).unwrap();
         let after = sample_edge(&mirrored, id).unwrap();
         assert_eq!(
             after["interior"]["x"].as_f64().unwrap(),
@@ -684,7 +789,7 @@ mod tests {
             -before["tangent"]["x"].as_f64().unwrap()
         );
         wire["geometry"]["bodies"][0]["transform"][0][0] = json!(2.0);
-        let scaled = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+        let scaled = crate::ir_wire::from_str(&wire.to_string()).unwrap();
         assert!(sample_edge(&scaled, id).is_none());
     }
 

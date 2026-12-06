@@ -1,7 +1,6 @@
 //! Local, deterministic folder summaries. No CAD files are opened or sent anywhere.
 
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -172,8 +171,9 @@ pub fn render(reports: &[Value], folder: &Path) -> (String, String) {
     }
     let count = reports.len();
     let files = if count == 1 { "file" } else { "files" };
-    let mut md = format!("# Batch report\n\n{count} {files}: {full} full history, {partial} partial, {geometry} geometry only, {failed} failed\n\n| Input path | Output path | Outcome | First reason |\n|---|---|---|---|\n");
-    let mut csv_text = String::from("Input path,Output path,Outcome,First reason\r\n");
+    let identity = crate::identity::header(&serde_json::json!({"results": reports}));
+    let mut md = format!("{identity}\n# Batch report\n\n{count} {files}: {full} full history, {partial} partial, {geometry} geometry only, {failed} failed\n\n| Input path | Output path | Outcome | First reason |\n|---|---|---|---|\n");
+    let mut csv_text = format!("{identity}\r\nInput path,Output path,Outcome,First reason\r\n");
     for row in rows {
         md.push_str(&format!(
             "| {} |\n",
@@ -235,11 +235,9 @@ pub fn write_reports(reports: &[Value], folder: &Path) -> Result<usize, String> 
         ("dutchman-batch-report.md", md),
         ("dutchman-batch-report.csv", csv),
     ] {
-        let save = || -> Result<(), Box<dyn std::error::Error>> {
-            let mut file = tempfile::NamedTempFile::new_in(folder)?;
-            file.write_all(content.as_bytes())?;
-            file.persist(folder.join(name))?;
-            Ok(())
+        let save = || -> std::io::Result<()> {
+            // The summary names are Dutchman's own, rewritten whole by every run.
+            dutchman_core::safe_output::write_own(&folder.join(name), content.as_bytes())
         };
         save().map_err(|err| format!("Could not write {name}: {err}. Check the output folder's permissions and free space."))?;
     }
