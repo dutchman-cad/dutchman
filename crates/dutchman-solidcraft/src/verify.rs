@@ -4212,11 +4212,16 @@ mod cli_tests {
         assert!(value.get("evaluation_failed").is_none(), "{value}");
         assert_eq!(value["bodies"][1]["error"], "nonpositive mass or volume");
 
-        let unnamed =
-            "echo '{\"bodies\":[{\"name\":\"Body\",\"volume_mm3\":1000}],\"timeline\":[]}'; exit 1";
-        let cli = fake_cli(dir.path(), unnamed);
-        let value = evaluate_json(&cli, DEFAULT_TIMEOUT, dir.path(), "design", b"design").unwrap();
-        assert!(value.get("evaluation_failed").is_some(), "{value}");
+        // No error, an empty one or a null one names no failure: the exit stands.
+        for error in ["", ",\"error\":\"\"", ",\"error\":null"] {
+            let unnamed = format!(
+                "echo '{{\"bodies\":[{{\"name\":\"Body\",\"volume_mm3\":1000{error}}}],\"timeline\":[]}}'; exit 1"
+            );
+            let cli = fake_cli(dir.path(), &unnamed);
+            let value =
+                evaluate_json(&cli, DEFAULT_TIMEOUT, dir.path(), "design", b"design").unwrap();
+            assert!(value.get("evaluation_failed").is_some(), "{value}");
+        }
     }
 
     fn eval(volume: f64, error: &str) -> String {
