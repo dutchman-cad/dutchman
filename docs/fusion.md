@@ -28,6 +28,10 @@ extended tool, when the historical input faces have resolved boundaries and lie 
 uniquely named earlier body. A flat tool face extended is its plane, so the partition is
 written as a split by that plane. Sketch, edge, and curved-face tools, several planes, and
 incomplete face selections retain the imported final shape with a named reason.
+After a later extrude cut, SolidCraft 0.55 can report one more merged analytic
+face for the replay than for the source checkpoint. When these counts differ, Dutchman keeps
+the imported final shape and reports the mismatch; matching volume and area alone
+do not establish the same face topology.
 
 Linked components whose designs are absent from the file are left out and reported,
 including unresolved placeholders in definition-owned product structure. Export the
