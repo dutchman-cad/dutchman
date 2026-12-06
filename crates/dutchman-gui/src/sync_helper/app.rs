@@ -1,7 +1,7 @@
 //! Dutchman Sync as a program: the tray process, and the window it opens.
 
+use dutchman_core::activity::Process;
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::sync::mpsc::channel;
 use std::sync::Arc;
 
@@ -53,7 +53,7 @@ pub fn dutchman_app(exe: &Path) -> Option<PathBuf> {
 struct TrayShell {
     exe: PathBuf,
     control: Arc<dyn TrayControl>,
-    window: Option<Child>,
+    window: Option<Process>,
 }
 
 impl Shell for TrayShell {
@@ -70,9 +70,7 @@ impl Shell for TrayShell {
         // visible: Open the app, file, folder or installer requested by the user.
         let mut command = dutchman_launcher::visible_command(&self.exe);
         command.arg(WINDOW_ARG);
-        dutchman_core::activity::start(&command, "open the Sync window");
-        self.window = command
-            .spawn()
+        self.window = dutchman_core::activity::spawn(&mut command, "open the Sync window")
             .map_err(|e| eprintln!("dutchman-sync: cannot open the window: {e}"))
             .ok();
     }
@@ -82,14 +80,12 @@ impl Shell for TrayShell {
         let started = if let Some(app) = dutchman_app(&self.exe) {
             // visible: Open the app, file, folder or installer requested by the user.
             let mut command = dutchman_launcher::visible_command(app);
-            dutchman_core::activity::start(&command, OPEN_APP);
-            command.spawn().map(|_| ())
+            dutchman_core::activity::launch(&mut command, OPEN_APP)
         } else if cfg!(target_os = "macos") {
             // visible: Open the app, file, folder or installer requested by the user.
             let mut command = dutchman_launcher::visible_command("open");
             command.args(["-a", "Dutchman Convert"]);
-            dutchman_core::activity::start(&command, OPEN_APP);
-            command.spawn().map(|_| ())
+            dutchman_core::activity::launch(&mut command, OPEN_APP)
         } else {
             Err(std::io::Error::other(
                 "the Dutchman app is not installed beside Dutchman Sync",
@@ -164,7 +160,7 @@ pub fn run_tray(background: bool) -> Result<(), String> {
     result
 }
 
-fn close_window(window: &mut Option<Child>) {
+fn close_window(window: &mut Option<Process>) {
     if let Some(mut child) = window.take() {
         let _ = child.kill();
         let _ = child.wait();
@@ -181,7 +177,11 @@ mod tests {
             .arg("60")
             .spawn()
             .unwrap();
-        let mut window = Some(child);
+        let mut window = Some(Process::started(
+            child,
+            std::path::Path::new("sleep"),
+            "open the Sync window",
+        ));
         close_window(&mut window);
         assert!(window.is_none());
     }

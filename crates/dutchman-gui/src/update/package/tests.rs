@@ -142,7 +142,7 @@ fn restart_uses_stable_paths_and_argument_lists() {
     let mut upgrade = Spec::new("brew", &["upgrade", "dutchman-cad/tap/dutchman"]);
     upgrade.no_auto_update = true;
     assert!(upgrade
-        .command(UPDATE)
+        .command()
         .get_envs()
         .any(|(key, value)| key == "HOMEBREW_NO_AUTO_UPDATE"
             && value == Some(std::ffi::OsStr::new("1"))));
