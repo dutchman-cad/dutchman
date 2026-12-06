@@ -158,7 +158,7 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
         if let Some(mapped) = ctx.sketches.get(sketch) {
             let every: Vec<usize> = (0..profile_count(ctx, sketch)).collect();
             if let Some(selection) = nested(ctx, sketch, &every, mapped) {
-                return Ok((sketch.to_owned(), selection?));
+                return Ok((sketch.to_owned(), selection));
             }
         }
         return Ok((sketch.to_owned(), json!({"type": "all"})));
@@ -187,7 +187,7 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
                 .collect();
             if let Some(selection) = wanted.and_then(|wanted| nested(ctx, sketch, &wanted, mapped))
             {
-                return Ok((sketch.to_owned(), selection?));
+                return Ok((sketch.to_owned(), selection));
             }
             let mut selected = Vec::new();
             for (index, ring) in indices.iter().zip(loops) {
@@ -504,12 +504,7 @@ pub(super) fn sweep_enclosure(
 /// one selected loop is its hole, as Fusion's even-odd profile nesting has it, so concentric
 /// circles are a ring, not a disc. `None` when nothing nests, a loop is not followed whole, or
 /// the loops touch or cross.
-fn nested(
-    ctx: &Context,
-    sketch: &str,
-    wanted: &[usize],
-    mapped: &Mapped,
-) -> Option<Result<Value, String>> {
+fn nested(ctx: &Context, sketch: &str, wanted: &[usize], mapped: &Mapped) -> Option<Value> {
     let row = ctx.row("sketches", sketch)?;
     let entities = sketch_entities(ctx, sketch);
     let nesting = super::crossing::nesting(row, &entities, wanted)?;
@@ -525,19 +520,19 @@ fn nested(
             .ok()?;
         whole.push(json!({"outer": canonical_loop(outer, mapped), "holes": holes}));
     }
-    Some(sorted_whole(
-        json!({"type": "whole_boundaries", "profiles": whole}),
-    ))
+    // `crossing::nesting` takes at most `MAX_LINES` (128) loops, none repeated, so this pick is
+    // always within what SolidCraft loads.
+    sorted_whole(json!({"type": "whole_boundaries", "profiles": whole})).ok()
 }
+
+/// SolidCraft refuses to load a whole-boundary pick of more than this many profiles, or a
+/// profile with more than this many holes (`format_offsets.rs`, every release since 0.2).
+const MAX_WHOLE_PROFILES: usize = 128;
 
 /// A whole-boundary selection in the form every SolidCraft release validates when it loads a
 /// design: each boundary's curve ids in ascending order, and its holes in ascending order. The
 /// identity SolidCraft matches is the set of curves in each loop, so sorting changes no match;
 /// a hole list out of order (`c10` sorts before `c2`) is refused as damaged by 0.18.2 to 0.22.1.
-/// SolidCraft refuses to load a whole-boundary pick of more than this many profiles, or a
-/// profile with more than this many holes (`format_offsets.rs`, every release since 0.2).
-const MAX_WHOLE_PROFILES: usize = 128;
-
 fn sorted_whole(mut selection: Value) -> Result<Value, String> {
     let sort = |boundary: &mut Value| {
         if let Some(ids) = boundary.as_array_mut() {
@@ -576,20 +571,22 @@ fn sorted_whole(mut selection: Value) -> Result<Value, String> {
         profiles.retain(|profile| seen.insert(profile.to_string()));
         if profiles.len() > MAX_WHOLE_PROFILES {
             return Err(format!(
-                "its profile picks {} regions; SolidCraft takes at most {MAX_WHOLE_PROFILES} in \
-                 one feature, so this is not supported yet",
+                "its profile picks {} regions, more than the {MAX_WHOLE_PROFILES} SolidCraft takes \
+                 in one feature; split it into features of at most {MAX_WHOLE_PROFILES} regions",
                 profiles.len()
             ));
         }
-        if profiles.iter().any(|profile| {
-            profile
-                .get("holes")
-                .and_then(Value::as_array)
-                .is_some_and(|holes| holes.len() > MAX_WHOLE_PROFILES)
-        }) {
+        let most_holes = profiles
+            .iter()
+            .filter_map(|profile| profile.get("holes").and_then(Value::as_array))
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0);
+        if most_holes > MAX_WHOLE_PROFILES {
             return Err(format!(
-                "a region of its profile has more than {MAX_WHOLE_PROFILES} holes, more than \
-                 SolidCraft takes in one feature, so this is not supported yet"
+                "a region of its profile has {most_holes} holes, more than the \
+                 {MAX_WHOLE_PROFILES} SolidCraft takes in one region; split the profile so no \
+                 region has more than {MAX_WHOLE_PROFILES}"
             ));
         }
     }
@@ -1710,7 +1707,7 @@ mod tests {
             {"outer": ["l1", "l2"], "holes": holes},
         ]}))
         .unwrap_err();
-        assert!(why.contains("holes"), "{why}");
+        assert!(why.contains("129 holes"), "{why}");
     }
 
     #[test]
@@ -1720,6 +1717,23 @@ mod tests {
             &model,
             json!({"kind": "sketch_regions", "value": {"sketch": "s",
             "regions": [{"kind": "loops", "outer": 0, "holes": [1]}]}}),
+        );
+        assert_eq!(
+            selection.unwrap(),
+            json!({"type": "whole_boundaries", "profiles": [
+                {"outer": ["l1", "l2", "l3"], "holes": [["c1"]]}
+            ]})
+        );
+    }
+
+    #[test]
+    fn a_region_picked_twice_is_written_once() {
+        let model = model();
+        let selection = select(
+            &model,
+            json!({"kind": "sketch_regions", "value": {"sketch": "s",
+            "regions": [{"kind": "loops", "outer": 0, "holes": [1]},
+                        {"kind": "loops", "outer": 0, "holes": [1]}]}}),
         );
         assert_eq!(
             selection.unwrap(),
