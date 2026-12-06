@@ -15,6 +15,8 @@
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+mod screenshot_state;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -240,20 +242,14 @@ fn header_checkbox_clicks_survive_module_controls_changing() {
 #[test]
 #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
 fn app_layout_screenshots() {
-    let demo = PathBuf::from("/tmp/demo");
+    let demo = screenshot_state::demo();
     if std::env::var_os("DUTCHMAN_LAYOUT_SHOTS_CHILD").is_none() {
         std::fs::create_dir_all(&demo).unwrap();
+        let screenshot_state = screenshot_state::State::new();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "app_layout_screenshots"])
             .env("DUTCHMAN_LAYOUT_SHOTS_CHILD", "1")
-            .env_remove("DUTCHMAN_USER_DIR")
-            .env("HOME", &demo)
-            .env_remove("DUTCHMAN_USER_DIR")
-            .env("LOCALAPPDATA", &demo)
-            .env("XDG_CONFIG_HOME", demo.join("config"))
-            .env("XDG_CACHE_HOME", demo.join("cache"))
-            .env("XDG_DATA_HOME", demo.join("data"))
-            .env("XDG_STATE_HOME", demo.join("state"))
+            .envs(screenshot_state.env())
             .status()
             .unwrap();
         assert!(status.success());
@@ -708,18 +704,14 @@ fn fusion_install_screenshots() {
     let Some(language) = std::env::var_os("DUTCHMAN_FUSION_SHOT_LANGUAGE") else {
         std::fs::create_dir_all("/tmp/demo").unwrap();
         for language in ["en", "de"] {
+            let screenshot_state = screenshot_state::State::new();
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--ignored", "--exact", "fusion_install_screenshots"])
                 .env("DUTCHMAN_FUSION_SHOT_LANGUAGE", language)
                 .env("DUTCHMAN_LANGUAGE", language)
                 .env("DUTCHMAN_GUI_SCREENSHOTS", &dir)
-                .env_remove("DUTCHMAN_USER_DIR")
-                .env("HOME", "/tmp/demo")
-                .env_remove("DUTCHMAN_USER_DIR")
-                .env("XDG_CONFIG_HOME", "/tmp/demo/config")
-                .env("XDG_CACHE_HOME", "/tmp/demo/cache")
-                .env("XDG_STATE_HOME", "/tmp/demo/state")
                 .current_dir("/tmp/demo")
+                .envs(screenshot_state.env())
                 .status()
                 .unwrap();
             assert!(status.success());
@@ -1167,20 +1159,14 @@ fn converting_again_never_overwrites_a_file_changed_since_it_was_written() {
 #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
 fn replace_existing_files_screenshots() {
     // Settings and paths are neutral, so the images show nothing of this machine.
-    let demo = PathBuf::from("/tmp/demo");
+    let demo = screenshot_state::demo();
     if std::env::var_os("DUTCHMAN_REPLACE_SHOTS_CHILD").is_none() {
         std::fs::create_dir_all(&demo).unwrap();
+        let screenshot_state = screenshot_state::State::new();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "replace_existing_files_screenshots"])
             .env("DUTCHMAN_REPLACE_SHOTS_CHILD", "1")
-            .env_remove("DUTCHMAN_USER_DIR")
-            .env("HOME", &demo)
-            .env_remove("DUTCHMAN_USER_DIR")
-            .env("LOCALAPPDATA", &demo)
-            .env("XDG_CONFIG_HOME", demo.join("config"))
-            .env("XDG_CACHE_HOME", demo.join("cache"))
-            .env("XDG_DATA_HOME", demo.join("data"))
-            .env("XDG_STATE_HOME", demo.join("state"))
+            .envs(screenshot_state.env())
             .status()
             .unwrap();
         assert!(status.success());
@@ -1255,19 +1241,15 @@ fn replace_existing_files_screenshots() {
 #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
 fn openscad_screenshots() {
     // Settings and paths are neutral, so the image shows nothing of this machine.
-    let demo = PathBuf::from("/tmp/demo");
+    let demo = screenshot_state::demo();
     if std::env::var_os("DUTCHMAN_OPENSCAD_SHOTS_CHILD").is_none() {
         std::fs::create_dir_all(demo.join("tmp")).unwrap();
+        let screenshot_state = screenshot_state::State::new();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "openscad_screenshots"])
             .env("DUTCHMAN_OPENSCAD_SHOTS_CHILD", "1")
-            .env("HOME", &demo)
-            .env("LOCALAPPDATA", &demo)
-            .env("XDG_CONFIG_HOME", demo.join("config"))
-            .env("XDG_CACHE_HOME", demo.join("cache"))
-            .env("XDG_DATA_HOME", demo.join("data"))
-            .env("XDG_STATE_HOME", demo.join("state"))
             .env("TMPDIR", demo.join("tmp"))
+            .envs(screenshot_state.env())
             .status()
             .unwrap();
         assert!(status.success());
@@ -8091,16 +8073,13 @@ fn failed_card_for_drawing(name: &str) -> (Harness<'static, App>, tempfile::Temp
 fn drawing_screenshots() {
     if std::env::var_os("DUTCHMAN_DRAWING_SCREENSHOT_CHILD").is_none() {
         // Neutral paths, so no screenshot shows the machine that rendered it.
-        let state = PathBuf::from("/tmp/demo");
+        let state = screenshot_state::demo();
         std::fs::create_dir_all(&state).unwrap();
+        let screenshot_state = screenshot_state::State::new();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "drawing_screenshots"])
             .env("DUTCHMAN_DRAWING_SCREENSHOT_CHILD", "1")
-            .env_remove("DUTCHMAN_USER_DIR")
-            .env("HOME", &state)
-            .env_remove("DUTCHMAN_USER_DIR")
-            .env("LOCALAPPDATA", &state)
-            .env("XDG_STATE_HOME", &state)
+            .envs(screenshot_state.env())
             .status()
             .unwrap();
         assert!(status.success());
@@ -8108,7 +8087,7 @@ fn drawing_screenshots() {
     }
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
-    let work = PathBuf::from("/tmp/demo/in");
+    let work = screenshot_state::demo().join("in");
     std::fs::create_dir_all(&work).unwrap();
     let mut index = String::new();
     // The app has no German text yet: the German set shows a long German file name.
@@ -8137,15 +8116,18 @@ fn drawing_screenshots() {
             harness.state_mut().add_inputs([input.clone()]);
             harness
                 .state_mut()
-                .set_out_dir(PathBuf::from("/tmp/demo/out"));
+                .set_out_dir(screenshot_state::demo().join("out"));
             harness
                 .state_mut()
-                .set_diagnostic_log(PathBuf::from("/tmp/demo/log.jsonl"));
+                .set_diagnostic_log(screenshot_state::demo().join("log.jsonl"));
             harness.state_mut().preview_solidcraft(Some("0.50.0"));
             harness.state_mut().set_verify(false);
             convert(&mut harness);
             assert_eq!(harness.state().rows()[0].status, Status::Failed);
             harness.run_steps(8);
+            assert!(harness
+                .query_by_label("Changed since last convert")
+                .is_none());
             shot(
                 &mut harness,
                 &dir,
@@ -8242,9 +8224,20 @@ fn up_axis_screenshots() {
 #[test]
 #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
 fn inner_copper_screenshots() {
+    if std::env::var_os("DUTCHMAN_COPPER_SHOTS_CHILD").is_none() {
+        let screenshot_state = screenshot_state::State::new();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "inner_copper_screenshots"])
+            .env("DUTCHMAN_COPPER_SHOTS_CHILD", "1")
+            .envs(screenshot_state.env())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
-    let demo = PathBuf::from("/tmp/demo");
+    let demo = screenshot_state::demo();
     let designs = demo.join("Designs");
     std::fs::create_dir_all(&designs).unwrap();
     let mut index = String::new();
@@ -8304,13 +8297,25 @@ fn settings_names_the_electronics_module() {
 #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
 fn electronics_settings_screenshots() {
     if std::env::var_os("DUTCHMAN_MODULE_SHOTS_CHILD").is_none() {
-        let demo = PathBuf::from("/tmp/demo");
+        let screenshot_state = screenshot_state::State::new();
+        let demo = screenshot_state
+            .env()
+            .into_iter()
+            .find(|(key, _)| *key == "DUTCHMAN_SCREENSHOT_DEMO")
+            .unwrap()
+            .1;
         let app = demo.join("app");
         std::fs::create_dir_all(&app).unwrap();
         let child = app.join("settings-ui");
         std::fs::copy(std::env::current_exe().unwrap(), &child).unwrap();
         for state in ["missing", "bundled", "user-newer"] {
-            let modules = demo.join("data/dutchman/modules");
+            let modules = screenshot_state
+                .env()
+                .into_iter()
+                .find(|(key, _)| *key == "DUTCHMAN_USER_DIR")
+                .unwrap()
+                .1
+                .join("modules");
             std::fs::create_dir_all(&modules).unwrap();
             let module = modules.join("dutchman-electronics");
             let bundled = app.join("dutchman-electronics");
@@ -8345,13 +8350,8 @@ fn electronics_settings_screenshots() {
             let status = std::process::Command::new(&child)
                 .args(["--ignored", "--exact", "electronics_settings_screenshots"])
                 .env("DUTCHMAN_MODULE_SHOTS_CHILD", state)
-                .env_remove("DUTCHMAN_USER_DIR")
-                .env("HOME", &demo)
-                .env_remove("DUTCHMAN_USER_DIR")
-                .env("XDG_DATA_HOME", demo.join("data"))
-                .env("XDG_CONFIG_HOME", demo.join("config"))
-                .env("XDG_STATE_HOME", demo.join("state"))
-                .env("PATH", "/tmp/demo/bin")
+                .env("PATH", demo.join("bin"))
+                .envs(screenshot_state.env())
                 .status()
                 .unwrap();
             assert!(status.success());
@@ -8361,10 +8361,12 @@ fn electronics_settings_screenshots() {
     }
     let state = std::env::var("DUTCHMAN_MODULE_SHOTS_CHILD").unwrap();
     let expected = match state.as_str() {
-        "bundled" => Some(PathBuf::from("/tmp/demo/app/dutchman-electronics")),
-        "user-newer" => Some(PathBuf::from(
-            "/tmp/demo/data/dutchman/modules/dutchman-electronics",
-        )),
+        "bundled" => Some(screenshot_state::demo().join("app/dutchman-electronics")),
+        "user-newer" => Some(
+            PathBuf::from(std::env::var_os("DUTCHMAN_USER_DIR").unwrap())
+                .join("modules/dutchman-electronics"),
+        ),
+
         "missing" => None,
         _ => panic!("unknown screenshot state"),
     };
@@ -8514,21 +8516,17 @@ fn settings_panel_height_is_the_same_before_and_after_a_module_check() {
 #[test]
 #[ignore = "renders settings update screenshots"]
 fn settings_updates_screenshots() {
-    let demo = PathBuf::from("/tmp/demo");
+    let demo = screenshot_state::demo();
     if std::env::var_os("DUTCHMAN_SETTINGS_SHOTS_CHILD").is_none() {
         std::fs::create_dir_all(&demo).unwrap();
         for locale in ["en-US", "de-DE"] {
+            let screenshot_state = screenshot_state::State::new();
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--ignored", "--exact", "settings_updates_screenshots"])
                 .env("DUTCHMAN_SETTINGS_SHOTS_CHILD", locale)
                 .env("LANG", format!("{locale}.UTF-8"))
                 .env("LC_ALL", format!("{locale}.UTF-8"))
-                .env_remove("DUTCHMAN_USER_DIR")
-                .env("HOME", &demo)
-                .env_remove("DUTCHMAN_USER_DIR")
-                .env("XDG_CONFIG_HOME", demo.join(locale).join("config"))
-                .env("XDG_DATA_HOME", demo.join(locale).join("data"))
-                .env("XDG_STATE_HOME", demo.join(locale).join("state"))
+                .envs(screenshot_state.env())
                 .status()
                 .unwrap();
             assert!(status.success());
@@ -8602,17 +8600,14 @@ fn settings_updates_screenshots() {
 #[test]
 #[ignore = "renders module update screenshots"]
 fn module_update_screenshots() {
-    let demo = PathBuf::from("/tmp/demo");
+    let demo = screenshot_state::demo();
     if std::env::var_os("DUTCHMAN_MODULE_SHOTS_CHILD").is_none() {
         std::fs::create_dir_all(&demo).unwrap();
+        let screenshot_state = screenshot_state::State::new();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "module_update_screenshots"])
             .env("DUTCHMAN_MODULE_SHOTS_CHILD", "1")
-            .env_remove("DUTCHMAN_USER_DIR")
-            .env("HOME", &demo)
-            .env_remove("DUTCHMAN_USER_DIR")
-            .env("XDG_DATA_HOME", demo.join("data"))
-            .env("XDG_STATE_HOME", demo.join("state"))
+            .envs(screenshot_state.env())
             .status()
             .unwrap();
         assert!(status.success());
