@@ -17,6 +17,8 @@
 mod extent;
 mod json;
 mod ops;
+#[allow(dead_code)]
+mod parameters;
 mod sketch;
 mod timeline;
 
