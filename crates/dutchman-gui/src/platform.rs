@@ -6,6 +6,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::i18n::{self, Locale, Text};
+
 /// The environment variable that names the SolidCraft app, when it is not on `PATH`.
 pub const APP_ENV: &str = "SOLIDCRAFT_APP";
 
@@ -120,13 +122,23 @@ pub fn open_in_solidcraft(design: &Path, chosen_cli: Option<&Path>) -> Result<Op
     if let Some(cli) = chosen_cli {
         return match launch_for(Os::current(), cli, design, &|p| p.is_file()) {
             Launch::Run(program, args) => {
-                spawn(Command::new(program).args(args)).map(|()| Opened::SolidCraft)
+                // visible: Open the app, file, folder or installer requested by the user.
+                spawn(
+                    dutchman_launcher::visible_command(program).args(args),
+                    "open the design in SolidCraft",
+                )
+                .map(|()| Opened::SolidCraft)
             }
             Launch::CliOnly(message) => Err(message),
         };
     }
     match solidcraft_app() {
-        Some(app) => spawn(Command::new(app).arg(design)).map(|()| Opened::SolidCraft),
+        // visible: Open the app, file, folder or installer requested by the user.
+        Some(app) => spawn(
+            dutchman_launcher::visible_command(app).arg(design),
+            "open the design in SolidCraft",
+        )
+        .map(|()| Opened::SolidCraft),
         None => open(design).map(|()| Opened::SystemDefault),
     }
 }
@@ -158,14 +170,23 @@ fn on_path(name: &OsString) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
+/// Why [`open`] and [`reveal`] start a program, for the activity log.
+const OPEN: &str = "open a file with its default app";
+const REVEAL: &str = "show a file in its folder";
+
 /// Opens `path` with the system's default app for it.
 pub fn open(path: &Path) -> Result<(), String> {
     if cfg!(target_os = "macos") {
-        spawn(Command::new("open").arg(path))
+        // visible: Open the app, file, folder or installer requested by the user.
+        spawn(dutchman_launcher::visible_command("open").arg(path), OPEN)
     } else if cfg!(windows) {
-        explorer(path, false)
+        explorer(path, false, OPEN)
     } else {
-        spawn(Command::new("xdg-open").arg(path))
+        // visible: Open the app, file, folder or installer requested by the user.
+        spawn(
+            dutchman_launcher::visible_command("xdg-open").arg(path),
+            OPEN,
+        )
     }
 }
 
@@ -173,17 +194,18 @@ pub fn open(path: &Path) -> Result<(), String> {
 /// else its folder.
 pub fn reveal(path: &Path) -> Result<(), String> {
     if cfg!(target_os = "macos") {
-        spawn(&mut unix_reveal_command(path, true))
+        spawn(&mut unix_reveal_command(path, true), REVEAL)
     } else if cfg!(windows) {
-        explorer(path, true)
+        explorer(path, true, REVEAL)
     } else {
-        spawn(&mut unix_reveal_command(path, false))
+        spawn(&mut unix_reveal_command(path, false), REVEAL)
     }
 }
 
 // Keep paths as single arguments, including spaces and shell metacharacters.
 fn unix_reveal_command(path: &Path, macos: bool) -> Command {
-    let mut command = Command::new(if macos { "open" } else { "xdg-open" });
+    // visible: Open the app, file, folder or installer requested by the user.
+    let mut command = dutchman_launcher::visible_command(if macos { "open" } else { "xdg-open" });
     if macos {
         command.arg("-R").arg(path);
     } else {
@@ -192,8 +214,9 @@ fn unix_reveal_command(path: &Path, macos: bool) -> Command {
     command
 }
 
-/// Starts `command` and reaps it in the background.
-fn spawn(command: &mut Command) -> Result<(), String> {
+/// Starts `command` to do `purpose` and reaps it in the background.
+fn spawn(command: &mut Command, purpose: &str) -> Result<(), String> {
+    dutchman_core::activity::start(command, purpose);
     let program = command.get_program().to_string_lossy().into_owned();
     let mut child = command
         .spawn()
@@ -224,8 +247,9 @@ pub fn explorer_argument(path: &str, select: bool) -> String {
     format!("{}\"{path}\"", if select { "/select," } else { "" })
 }
 
-fn explorer(path: &Path, select: bool) -> Result<(), String> {
-    let mut command = Command::new("explorer");
+fn explorer(path: &Path, select: bool, purpose: &str) -> Result<(), String> {
+    // visible: Open the app, file, folder or installer requested by the user.
+    let mut command = dutchman_launcher::visible_command("explorer");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -233,7 +257,7 @@ fn explorer(path: &Path, select: bool) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     command.arg(explorer_argument(&path.to_string_lossy(), select));
-    spawn(&mut command)
+    spawn(&mut command, purpose)
 }
 
 /// Copy the complete run log; report a filesystem error without changing the conversion.
@@ -247,7 +271,7 @@ pub fn copy_log(source: &Path, destination: &Path) -> Result<(), String> {
         return Ok(());
     }
     let text = std::fs::read_to_string(source)
-        .map_err(|e| format!("Could not read the log: {e}. Try again."))?;
+        .map_err(|e| log_error(Locale::default(), Text::RunLogReadFailed, &e))?;
     let header = text
         .lines()
         .find_map(|line| {
@@ -256,14 +280,24 @@ pub fn copy_log(source: &Path, destination: &Path) -> Result<(), String> {
         })
         .unwrap_or_else(|| dutchman::identity::header(&serde_json::Value::Null));
     std::fs::write(destination, format!("{header}\n{text}"))
-        .map_err(|e| format!("Could not copy the log: {e}. Choose another location."))
+        .map_err(|e| log_error(Locale::default(), Text::RunLogCopyFailed, &e))
+}
+
+/// A failed read or copy of the log, with the system's reason, which stays English.
+fn log_error(locale: Locale, text: Text, error: &std::io::Error) -> String {
+    i18n::format(locale, text, &[("error", &error.to_string())])
+}
+
+/// The small line that names a card's run log: "Run log: /tmp/diagnostics/run.jsonl".
+fn run_log_line(locale: Locale, shown: &str) -> String {
+    i18n::format(locale, Text::RunLogPath, &[("path", shown)])
 }
 
 pub fn save_log(source: PathBuf) {
     std::thread::spawn(move || {
         let picked = pollster::block_on(
             rfd::AsyncFileDialog::new()
-                .set_title("Copy log to…")
+                .set_title(i18n::text(Locale::default(), Text::RunLogCopyDialog))
                 .set_file_name(source.file_name().unwrap_or_default().to_string_lossy())
                 .save_file(),
         );
@@ -271,7 +305,7 @@ pub fn save_log(source: PathBuf) {
             if let Err(message) = copy_log(&source, file.path()) {
                 pollster::block_on(
                     rfd::AsyncMessageDialog::new()
-                        .set_title("Copy log")
+                        .set_title(i18n::text(Locale::default(), Text::RunLogCopyErrorTitle))
                         .set_description(message)
                         .set_level(rfd::MessageLevel::Error)
                         .show(),
@@ -306,10 +340,12 @@ fn log_controls_in(
 ) -> Result<(), String> {
     // Named as the run log, so the path doesn't read as stray text; long paths are cut and
     // shown whole on hover.
+    let locale = Locale::default();
+    let t = |text| i18n::text(locale, text);
     let shown = display_path(path);
     ui.add(
         eframe::egui::Label::new(
-            eframe::egui::RichText::new(format!("Run log: {shown}"))
+            eframe::egui::RichText::new(run_log_line(locale, &shown))
                 .small()
                 .weak(),
         )
@@ -334,15 +370,15 @@ fn log_controls_in(
     let mut result = Ok(());
     ui.horizontal_wrapped(|ui| {
         if ui
-            .add_enabled(ready, eframe::egui::Button::new("Show this run's log"))
-            .on_disabled_hover_text("Available when this run ends.")
+            .add_enabled(ready, eframe::egui::Button::new(t(Text::RunLogShow)))
+            .on_disabled_hover_text(t(Text::RunLogShowWaiting))
             .clicked()
         {
             result = reveal(path);
         }
         if ui
-            .add_enabled(ready, eframe::egui::Button::new("Copy log to…"))
-            .on_disabled_hover_text("Available when this run ends.")
+            .add_enabled(ready, eframe::egui::Button::new(t(Text::RunLogCopy)))
+            .on_disabled_hover_text(t(Text::RunLogCopyWaiting))
             .clicked()
         {
             save_log(path.into());
@@ -490,7 +526,8 @@ mod tests {
     #[test]
     fn explorer_raw_selection_is_not_requoted_by_command() {
         use std::os::windows::process::CommandExt;
-        let mut command = Command::new("explorer");
+        // visible: Open the app, file, folder or installer requested by the user.
+        let mut command = dutchman_launcher::visible_command("explorer");
         command.raw_arg(explorer_argument(
             r"C:\Users\A B/Dutchman/diagnostics\run.jsonl",
             true,
@@ -499,7 +536,7 @@ mod tests {
         assert!(format!("{command:?}").contains("/select,"));
         assert_eq!(command.get_args().count(), 1);
         let argument = explorer_argument(r"C:\Users\A B/Dutchman/diagnostics\run.jsonl", true);
-        let output = Command::new("cmd.exe")
+        let output = dutchman_core::background_command("cmd.exe")
             .args(["/D", "/C", "echo"])
             .raw_arg(&argument)
             .output()
@@ -531,5 +568,67 @@ mod tests {
         );
         copy_log(&source, &source).unwrap();
         assert!(copy_log(&source, &dir.path().join("missing/copy")).is_err());
+    }
+
+    /// Each string of the run log controls with the English it had before it moved to the
+    /// catalogs.
+    const PLAIN: &[(Text, &str)] = &[
+        (Text::RunLogShow, "Show this run's log"),
+        (Text::RunLogShowWaiting, "Available when this run ends."),
+        (Text::RunLogCopy, "Copy log to…"),
+        (Text::RunLogCopyWaiting, "Available when this run ends."),
+        (Text::RunLogCopyDialog, "Copy log to…"),
+        (Text::RunLogCopyErrorTitle, "Copy log"),
+    ];
+
+    #[test]
+    fn the_run_log_controls_read_as_before_in_a_language_with_every_string_pending() {
+        let missing = std::io::Error::new(std::io::ErrorKind::NotFound, "no such file");
+        for locale in [Locale::En, Locale::De] {
+            for (text, english) in PLAIN {
+                assert_eq!(i18n::text(locale, *text), *english, "{text:?}");
+            }
+            assert_eq!(
+                run_log_line(locale, "/tmp/diagnostics/run.jsonl"),
+                "Run log: /tmp/diagnostics/run.jsonl"
+            );
+            assert_eq!(
+                log_error(locale, Text::RunLogReadFailed, &missing),
+                "Could not read the log: no such file. Try again."
+            );
+            assert_eq!(
+                log_error(locale, Text::RunLogCopyFailed, &missing),
+                "Could not copy the log: no such file. Choose another location."
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_copy_says_what_to_do_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("run.jsonl");
+        std::fs::write(&source, "synthetic diagnostic\n").unwrap();
+        let message = copy_log(&source, &dir.path().join("missing/copy")).unwrap_err();
+        assert!(message.starts_with("Could not copy the log: "), "{message}");
+        assert!(message.ends_with(". Choose another location."), "{message}");
+        let message = copy_log(&dir.path().join("gone.jsonl"), &source).unwrap_err();
+        assert!(message.starts_with("Could not read the log: "), "{message}");
+        assert!(message.ends_with(". Try again."), "{message}");
+    }
+
+    #[test]
+    fn the_run_log_controls_draw_their_text_from_the_catalog() {
+        use egui_kittest::kittest::Queryable;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("run.jsonl");
+        let shown = display_path(&log);
+        let drawn = log.clone();
+        let mut h = egui_kittest::Harness::builder().build_ui(move |ui| {
+            let _ = log_controls(ui, &drawn, false);
+        });
+        h.run_steps(3);
+        h.get_by_label(&run_log_line(Locale::En, &shown));
+        h.get_by_label(i18n::text(Locale::En, Text::RunLogShow));
+        h.get_by_label(i18n::text(Locale::En, Text::RunLogCopy));
     }
 }

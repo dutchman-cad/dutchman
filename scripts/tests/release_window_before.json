@@ -15,5 +15,6 @@
   "fixture-score.yml:build": "true",
   "nightly.yml:changes": "true",
   "nightly.yml:report": "always() && needs.changes.result != 'skipped'",
-  "solidcraft-window.yml:refresh": "true"
+  "solidcraft-window.yml:refresh": "true",
+  "ci.yml:schedule-skip": "github.event_name == 'schedule'"
 }

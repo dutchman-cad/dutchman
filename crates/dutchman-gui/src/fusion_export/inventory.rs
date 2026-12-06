@@ -5,6 +5,9 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use super::say;
+use crate::i18n::Text;
+
 /// The deepest folder nesting the picker takes.
 pub const MAX_DEPTH: usize = 32;
 /// The most designs the picker takes.
@@ -134,10 +137,10 @@ impl Inventory {
     /// Reads `inventory.json`. Only Fusion designs (`.f3d`) are offered.
     pub fn read(path: &Path) -> Result<Self, String> {
         let text = super::agent::read_small(path, MAX_FILE)
-            .map_err(|why| format!("Cannot read the list of your Fusion designs: {why}."))?
-            .ok_or("The Fusion exporter did not write the list of your designs.")?;
-        let value: Value = serde_json::from_str(&text)
-            .map_err(|_| "The list of your Fusion designs is not readable.".to_owned())?;
+            .map_err(|why| say(Text::FusionExportListUnread, &[("reason", &why)]))?
+            .ok_or_else(|| say(Text::FusionExportListMissing, &[]))?;
+        let value: Value =
+            serde_json::from_str(&text).map_err(|_| say(Text::FusionExportListUnreadable, &[]))?;
         Self::from_value(&value)
     }
 
@@ -149,13 +152,13 @@ impl Inventory {
                 .and_then(|id| id.strip_prefix("cad-export-inventory/"))
                 .and_then(|major| major.parse::<u32>().ok());
             if major != Some(1) {
-                return Err("This Fusion exporter lists your designs in a newer form than this version of Dutchman understands. Update Dutchman, then try again.".to_owned());
+                return Err(say(Text::FusionExportListNewer, &[]));
             }
         }
         let hubs = value
             .get("hubs")
             .and_then(Value::as_object)
-            .ok_or("The list of your Fusion designs has no hubs.")?;
+            .ok_or_else(|| say(Text::FusionExportListNoHubs, &[]))?;
         let mut designs = 0usize;
         let mut inventory = Inventory {
             unreadable: value
@@ -198,10 +201,16 @@ impl Inventory {
                         .collect();
                     designs += 1;
                     if designs > MAX_DESIGNS {
-                        return Err(format!("Your Fusion account lists more than {MAX_DESIGNS} designs, more than Dutchman can show. Export part of it from Fusion instead."));
+                        return Err(say(
+                            Text::FusionExportListTooMany,
+                            &[("limit", &MAX_DESIGNS.to_string())],
+                        ));
                     }
                     if path.len() > MAX_DEPTH {
-                        return Err(format!("A design in your Fusion account sits more than {MAX_DEPTH} folders deep, which Dutchman cannot show."));
+                        return Err(say(
+                            Text::FusionExportListTooDeep,
+                            &[("limit", &MAX_DEPTH.to_string())],
+                        ));
                     }
                     root.insert(
                         &path,

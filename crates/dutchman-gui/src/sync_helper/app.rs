@@ -1,7 +1,7 @@
 //! Dutchman Sync as a program: the tray process, and the window it opens.
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Child;
 use std::sync::mpsc::channel;
 use std::sync::Arc;
 
@@ -67,21 +67,29 @@ impl Shell for TrayShell {
                 return;
             }
         }
-        self.window = Command::new(&self.exe)
-            .arg(WINDOW_ARG)
+        // visible: Open the app, file, folder or installer requested by the user.
+        let mut command = dutchman_launcher::visible_command(&self.exe);
+        command.arg(WINDOW_ARG);
+        dutchman_core::activity::start(&command, "open the Sync window");
+        self.window = command
             .spawn()
             .map_err(|e| eprintln!("dutchman-sync: cannot open the window: {e}"))
             .ok();
     }
 
     fn open_app(&mut self) {
+        const OPEN_APP: &str = "open Dutchman";
         let started = if let Some(app) = dutchman_app(&self.exe) {
-            Command::new(app).spawn().map(|_| ())
+            // visible: Open the app, file, folder or installer requested by the user.
+            let mut command = dutchman_launcher::visible_command(app);
+            dutchman_core::activity::start(&command, OPEN_APP);
+            command.spawn().map(|_| ())
         } else if cfg!(target_os = "macos") {
-            Command::new("open")
-                .args(["-a", "Dutchman Convert"])
-                .spawn()
-                .map(|_| ())
+            // visible: Open the app, file, folder or installer requested by the user.
+            let mut command = dutchman_launcher::visible_command("open");
+            command.args(["-a", "Dutchman Convert"]);
+            dutchman_core::activity::start(&command, OPEN_APP);
+            command.spawn().map(|_| ())
         } else {
             Err(std::io::Error::other(
                 "the Dutchman app is not installed beside Dutchman Sync",
@@ -110,6 +118,7 @@ pub fn run_tray(background: bool) -> Result<(), String> {
         .parent()
         .ok_or("the state file has no folder")?
         .to_path_buf();
+    dutchman_core::activity::set_default(dir.join(dutchman_core::activity::FILE_NAME));
     let guard = match instance::launch(&dir) {
         Ok(instance::Launch::First(guard)) => guard,
         // The running copy was asked to open its window.
@@ -168,7 +177,10 @@ mod tests {
     use super::*;
     #[test]
     fn quitting_reaps_the_window_child() {
-        let child = Command::new("sleep").arg("60").spawn().unwrap();
+        let child = dutchman_core::background_command("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
         let mut window = Some(child);
         close_window(&mut window);
         assert!(window.is_none());

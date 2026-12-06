@@ -17,6 +17,7 @@ mod crossing;
 mod datum;
 mod delete_face;
 mod dof;
+mod draft;
 mod edge_path;
 mod extrude;
 mod face_profile;
@@ -828,6 +829,9 @@ struct Context<'a> {
     profile_unverified: bool,
     /// Set by the feature being mapped: its profile region disagrees with the source.
     profile_mismatch: bool,
+    /// Set by the feature being mapped: its to-face or to-shape end was refused on one curved
+    /// face, so its stored result may stand in for it.
+    curved_end: bool,
     /// Source ids of later features that re-apply to a base body already holding their result.
     reapplied: BTreeSet<String>,
     /// Set by a base feature being mapped with its body as the design ends.
@@ -891,6 +895,7 @@ impl<'a> Context<'a> {
             sole_builder: false,
             profile_unverified: false,
             profile_mismatch: false,
+            curved_end: false,
             reapplied: BTreeSet::new(),
             final_body: false,
             inferred: None,
@@ -1726,7 +1731,10 @@ fn map_into(
         let before = history.features.len();
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
-        let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses) {
+        ctx.curved_end = false;
+        let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
+            .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
+        {
             Err(reason)
         } else {
             infer::map(
@@ -1752,8 +1760,11 @@ fn map_into(
         let mut imported_body = false;
         let mapped = mapped.or_else(|reason| {
             // Measured inference above has already had its chance. Only a source input
-            // proven absent can replace a refused recipe with its retained result.
-            if !base::missing_input(feature, &ctx, source_losses) {
+            // proven absent, or an end on a curved face SolidCraft can't take here, can
+            // replace a refused recipe with its retained result.
+            let absent = base::missing_input(feature, &ctx, source_losses);
+            let curved = std::mem::take(&mut ctx.curved_end);
+            if !absent && !curved {
                 return Err(reason);
             }
             ctx.builds = builds;
@@ -1764,22 +1775,34 @@ fn map_into(
             ctx.terminal_faces.truncate(terminal_faces);
             history.features.truncate(before);
             let imported = base::fallback(feature, &mut ctx).map_err(|why| {
-                format!(
-                    "{reason}; the source states no sketch for its profile (it is absent from this design), and {why}"
-                )
+                if absent {
+                    format!(
+                        "{reason}; the source states no sketch for its profile (it is absent from this design), and {why}"
+                    )
+                } else {
+                    reason.clone()
+                }
             })?;
             ctx.profile_unverified = false;
             ctx.profile_mismatch = false;
             ctx.inferred = None;
             ctx.measured = None;
-            report.push_coded(
-                Severity::Degraded,
-                describe(feature),
-                "history/body-fallback-imported",
-                format!(
-                    "Stored result imported because its required profile or path is absent from this design ({reason}); later features continue on this body"
-                ),
-            );
+            let (code, detail) = if absent {
+                (
+                    "history/body-fallback-imported",
+                    format!(
+                        "Stored result imported because its required profile or path is absent from this design ({reason}); later features continue on this body"
+                    ),
+                )
+            } else {
+                (
+                    "history/curved-end-imported",
+                    format!(
+                        "Stored result imported because its extrude end on a curved face can't be rebuilt ({reason}); later features continue on this body"
+                    ),
+                )
+            };
+            report.push_coded(Severity::Degraded, describe(feature), code, detail);
             imported_body = true;
             Ok(Mapped::Feature(imported))
         });
@@ -1901,6 +1924,7 @@ fn map_into(
                         subject: describe(feature),
                         edges: Vec::new(),
                         angle_chamfer: false,
+                        square_faces: false,
                         unequal: None,
                         face: Some(proof),
                         extra: None,
@@ -2388,6 +2412,26 @@ enum Proven {
     Hole(sketch::V3),
 }
 
+/// `replay` of the history at `steps` for proving `blends`, with SolidCraft's faces when one of
+/// them needs or may use them. When faces only may help ([`blend::Pending::may_use_faces`]) and
+/// the replay with them fails, it is replayed without, so blends their edges prove still map.
+fn replay_for(
+    replay: &mut impl FnMut(&History, &[u64], bool) -> Replayed,
+    history: &History,
+    steps: &[u64],
+    blends: &[blend::Pending],
+) -> Replayed {
+    let needed = blends
+        .iter()
+        .any(|pending| pending.face.is_some() || pending.needs_faces());
+    let optional = !needed && blends.iter().any(blend::Pending::may_use_faces);
+    let replayed = replay(history, steps, needed || optional);
+    if optional && replayed.is_err() {
+        return replay(history, steps, false);
+    }
+    replayed
+}
+
 /// Proves the input edges of every blend of a history that maps, on the bodies `replay`
 /// gives for the history before each blend (`replay(history, after)` with the ids of the
 /// features each blend follows), and names its body. A blend that cannot be proven blocks
@@ -2420,11 +2464,7 @@ pub(crate) fn prove_blends(
     let mut replayed = if steps.is_empty() {
         Ok(Vec::new())
     } else {
-        let faces = history
-            .blends
-            .iter()
-            .any(|pending| pending.face.is_some() || pending.needs_faces());
-        replay(history, &steps, faces)
+        replay_for(&mut replay, history, &steps, &history.blends)
     };
     let blends = std::mem::take(&mut history.blends);
     let mut step = 0usize;
@@ -2573,11 +2613,8 @@ pub(crate) fn prove_blends(
                         .flatten()
                         .copied()
                         .collect();
-                    let faces = blends
-                        .iter()
-                        .skip(index.saturating_add(1))
-                        .any(|p| p.face.is_some() || p.needs_faces());
-                    replayed = replay(history, &remaining, faces);
+                    let later = blends.get(index.saturating_add(1)..).unwrap_or_default();
+                    replayed = replay_for(&mut replay, history, &remaining, later);
                     step = 0;
                 }
             }
@@ -2617,11 +2654,8 @@ pub(crate) fn prove_blends(
                             .flatten()
                             .copied()
                             .collect();
-                        let faces = blends
-                            .iter()
-                            .skip(index.saturating_add(1))
-                            .any(|pending| pending.face.is_some() || pending.needs_faces());
-                        replayed = replay(history, &remaining, faces);
+                        let later = blends.get(index.saturating_add(1)..).unwrap_or_default();
+                        replayed = replay_for(&mut replay, history, &remaining, later);
                         step = 0;
                     }
                 }
@@ -2641,11 +2675,8 @@ pub(crate) fn prove_blends(
                             .flatten()
                             .copied()
                             .collect();
-                        let faces = blends
-                            .iter()
-                            .skip(index.saturating_add(1))
-                            .any(|p| p.face.is_some() || p.needs_faces());
-                        replayed = replay(history, &remaining, faces);
+                        let later = blends.get(index.saturating_add(1)..).unwrap_or_default();
+                        replayed = replay_for(&mut replay, history, &remaining, later);
                         step = 0;
                     }
                 }
@@ -2974,8 +3005,7 @@ fn map_feature(
         Some("primitive") => primitive::placed(feature, definition, ctx).map(Mapped::Feature),
         Some("block") => primitive::block(feature, definition, ctx).map(Mapped::Feature),
         Some("shell") => shell::map(feature, definition, ctx).map(Mapped::Feature),
-        // Draft still needs the geometry of its own input faces.
-        Some("draft") => Err("draft waits on input face geometry".to_owned()),
+        Some("draft") => draft::map(feature, definition, ctx).map(Mapped::Feature),
         Some("combine") => modify::combine(feature, definition, ctx).map(Mapped::Feature),
         Some("split_face") => modify::split_face(feature, definition, ctx).map(Mapped::Feature),
         Some("split_body") => modify::split(feature, definition, ctx).map(Mapped::Feature),

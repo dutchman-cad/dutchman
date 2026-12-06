@@ -88,6 +88,17 @@ pub(crate) fn map(
     if !features.is_empty() && !bodies.is_empty() {
         return Err("patterns mixing feature and body seeds are not supported yet: SolidCraft requires one seed kind".to_owned());
     }
+    // A repeated draft finds its faces by points on the seed's faces; the copies' faces are
+    // only there when SolidCraft repeats their making features first, which is not proven yet.
+    if preceding.iter().any(|mapped| {
+        mapped.get("type").and_then(Value::as_str) == Some("draft")
+            && mapped
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| features.iter().any(|seed| seed == name))
+    }) {
+        return Err("patterns and mirrors of a draft are not supported yet".to_owned());
+    }
     // SolidCraft names the copies of a body pattern, or of a feature that makes a new body,
     // itself; the history does not know them.
     let copies_bodies = !bodies.is_empty()

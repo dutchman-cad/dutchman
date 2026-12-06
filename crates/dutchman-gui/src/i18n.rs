@@ -47,6 +47,7 @@ macro_rules! texts {
 }
 
 texts! {
+    OnshapeLinkKeys => "onshape.link_keys",
     UpdatesPromptAppName => "updates.prompt_app_name",
     UpdatesPromptElectronicsName => "updates.prompt_electronics_name",
     UpdatesPromptFusionName => "updates.prompt_fusion_name",
@@ -96,6 +97,133 @@ texts! {
     UpdatesCurrentRecommended => "updates.current_recommended" [version],
     UpdatesUnchecked => "updates.unchecked",
     UpdatesSkipped => "updates.skipped" [version],
+    // The update check's and the CAD Lifeboat update's own reasons; a system reason inside
+    // one stays English.
+    UpdatesCheckFailed => "updates.check_failed" [reason],
+    UpdatesCheckTimedOut => "updates.check_timed_out",
+    UpdatesCacheBusy => "updates.cache_busy",
+    UpdatesStateFileUnsupported => "updates.state_file_unsupported",
+    UpdatesCacheFolderUnavailable => "updates.cache_folder_unavailable",
+    UpdatesCacheFolderChoose => "updates.cache_folder_choose",
+    UpdatesLifeboatReleaseUnsupported => "updates.lifeboat_release_unsupported",
+    UpdatesLifeboatDownloadUnsupported => "updates.lifeboat_download_unsupported",
+    UpdatesLifeboatOpenFailed => "updates.lifeboat_open_failed" [reason],
+    UpdatesLifeboatStartFailed => "updates.lifeboat_start_failed" [reason],
+    UpdatesLifeboatUnfinished => "updates.lifeboat_unfinished",
+    UpdatesLifeboatAppImageMissing => "updates.lifeboat_appimage_missing",
+    UpdatesLifeboatAppImageNoFolder => "updates.lifeboat_appimage_no_folder",
+    UpdatesLifeboatWriteFailed => "updates.lifeboat_write_failed" [reason],
+    // The Dutchman update window: checking, the offered release and installing it.
+    /// The update window's title bar, while it checks and once a release is offered.
+    UpdateWindowTitle => "update_window.title",
+    UpdateWindowChecking => "update_window.checking",
+    /// The heading when the check for a new release failed; the reason follows, in English.
+    UpdateWindowCheckFailed => "update_window.check_failed",
+    /// Checks for a new release again after a failed check.
+    UpdateWindowRetry => "update_window.retry",
+    /// A link to the download page after a failed check.
+    UpdateWindowDownloadPage => "update_window.download_page",
+    UpdateWindowInstalled => "update_window.installed" [version],
+    UpdateWindowAvailable => "update_window.available" [version],
+    UpdateWindowNotesUnread => "update_window.notes_unread",
+    /// A link to the release's page when its notes could not be read.
+    UpdateWindowReleasePage => "update_window.release_page",
+    /// The button that opens the release's download, beside Skip and Remind.
+    UpdateWindowDownload => "update_window.download",
+    UpdateWindowSkipVersion => "update_window.skip_version",
+    UpdateWindowRemindLater => "update_window.remind_later",
+    /// The tooltip of Remind me later.
+    UpdateWindowRemindLaterHint => "update_window.remind_later_hint",
+    UpdateWindowScoopConfirm => "update_window.scoop_confirm",
+    UpdateWindowUpdateAndRestart => "update_window.update_and_restart",
+    /// Leaves the Scoop confirmation without updating.
+    UpdateWindowCancel => "update_window.cancel",
+    UpdateWindowFinishBeforeUpdating => "update_window.finish_before_updating",
+    /// While a package manager updates Dutchman.
+    UpdateWindowUpdating => "update_window.updating",
+    /// While Dutchman restarts after a package manager updated it.
+    UpdateWindowRestarting => "update_window.restarting",
+    UpdateWindowCloseWindowHint => "update_window.close_window_hint",
+    /// Shown when Dutchman is asked to close while a package manager updates it.
+    UpdateWindowFinishBeforeClosing => "update_window.finish_before_closing",
+    UpdateWindowFinished => "update_window.finished",
+    /// The folded section with the package manager's output, in English.
+    UpdateWindowOutput => "update_window.output",
+    UpdateWindowRestartDutchman => "update_window.restart_dutchman",
+    /// Under Restart Dutchman, after a package manager's update.
+    UpdateWindowFinishBeforeRestarting => "update_window.finish_before_restarting",
+    /// Before the package manager's command, shown in code.
+    UpdateWindowRunYourself => "update_window.run_yourself",
+    UpdateWindowPowerShell => "update_window.powershell",
+    UpdateWindowCopyCommand => "update_window.copy_command",
+    /// What happens before the Windows installer runs.
+    UpdateWindowInstallerSteps => "update_window.installer_steps",
+    UpdateWindowAppImageSteps => "update_window.appimage_steps",
+    UpdateWindowZipSteps => "update_window.zip_steps",
+    UpdateWindowPreparing => "update_window.preparing",
+    UpdateWindowFinishingFiles => "update_window.finishing_files",
+    UpdateWindowInstallerVerified => "update_window.installer_verified",
+    UpdateWindowCloseAndInstall => "update_window.close_and_install",
+    /// Instead of Close and install while files are still converting.
+    UpdateWindowFinishFilesAndInstall => "update_window.finish_files_and_install",
+    UpdateWindowCancelInstall => "update_window.cancel_install",
+    UpdateWindowProgramsReady => "update_window.programs_ready",
+    UpdateWindowRestartNow => "update_window.restart_now",
+    /// Under Restart now, once new programs are ready.
+    UpdateWindowProgramsRestartWait => "update_window.programs_restart_wait",
+    /// After Restart now, once new programs are ready.
+    UpdateWindowProgramsRestarting => "update_window.programs_restarting",
+    /// Starts a failed download and install over; the reason it failed is in English.
+    UpdateWindowTryAgain => "update_window.try_again",
+    UpdateWindowDownloadManually => "update_window.download_manually",
+    /// The link to the release under the Windows, ZIP and AppImage steps.
+    UpdateWindowDownloadLink => "update_window.download_link",
+    // The Dutchman update window's install button and the reasons a package manager's update,
+    // the Windows installer's hand-off or a restart stops; the package manager's output and a
+    // system reason inside one stay English.
+    /// The install button's label, by how this copy was installed; a direct download's
+    /// button uses update_window.download.
+    UpdatePackageWithHomebrew => "update_package.with_homebrew",
+    UpdatePackageWithScoop => "update_package.with_scoop",
+    UpdatePackageInstallCloses => "update_package.install_closes",
+    /// For a portable ZIP copy and an AppImage.
+    UpdatePackageUpdateNow => "update_package.update_now",
+    UpdatePackageAppImageHelper => "update_package.appimage_helper",
+    UpdatePackageDirectDownload => "update_package.direct_download",
+    UpdatePackageMetadataTooLarge => "update_package.metadata_too_large",
+    UpdatePackageMetadataUnread => "update_package.metadata_unread",
+    UpdatePackageNoStableVersion => "update_package.no_stable_version",
+    UpdatePackageScoopNotFound => "update_package.scoop_not_found",
+    UpdatePackageHomebrewNotFound => "update_package.homebrew_not_found",
+    /// Names the button update_package.install_closes.
+    UpdatePackageMsiNeedsClose => "update_package.msi_needs_close",
+    /// Names the button update_window.update_and_restart.
+    UpdatePackageScoopNeedsClose => "update_package.scoop_needs_close",
+    /// Names the button update_package.update_now.
+    UpdatePackageZipUpdateNow => "update_package.zip_update_now",
+    UpdatePackageAppImageUpdateNow => "update_package.appimage_update_now",
+    UpdatePackageUseDownload => "update_package.use_download",
+    /// The reason is the system's, in English.
+    UpdatePackageOutputUnread => "update_package.output_unread" [reason],
+    UpdatePackageOutputUncaptured => "update_package.output_uncaptured" [reason],
+    /// The program is the package manager's path.
+    UpdatePackageStartFailed => "update_package.start_failed" [program, reason],
+    UpdatePackageStdoutUncaptured => "update_package.stdout_uncaptured",
+    UpdatePackageStderrUncaptured => "update_package.stderr_uncaptured",
+    UpdatePackageTimedOut => "update_package.timed_out",
+    UpdatePackageOutputWorkerStopped => "update_package.output_worker_stopped",
+    /// The status is the system's, in English, such as "exit status: 1".
+    UpdatePackageExited => "update_package.exited" [program, status],
+    UpdatePackageWaitFailed => "update_package.wait_failed" [reason],
+    UpdatePackageWorkerStopped => "update_package.worker_stopped",
+    UpdatePackageWorkerStartFailed => "update_package.worker_start_failed" [reason],
+    UpdatePackageDownloadWorkerStopped => "update_package.download_worker_stopped",
+    UpdatePackageDownloadWorkerStartFailed => "update_package.download_worker_start_failed" [reason],
+    UpdatePackageInstallerWorkerStopped => "update_package.installer_worker_stopped",
+    UpdatePackageDownloadFirst => "update_package.download_first",
+    UpdatePackageHelperStartFailed => "update_package.helper_start_failed" [reason],
+    UpdatePackageRestartFailed => "update_package.restart_failed" [reason],
+    UpdatePackageRestartWorkerStartFailed => "update_package.restart_worker_start_failed" [reason],
     BoardLeftOutMany => "board_models.left_out_many",
     BoardLeftOutOne => "board_models.left_out_one",
     BoardFromFile => "board_models.from_file",
@@ -128,9 +256,72 @@ texts! {
     OnshapeNoKeyButton => "onshape.no_key_button",
     OnshapeApiHeading => "onshape.api_heading",
     OnshapeApiEstimate => "onshape.api_estimate" [calls],
+    // The Connect Onshape window: the link field, the API keys form and the bearer token file.
+    OnshapeWindowTitle => "onshape.window_title",
+    /// Said once, before Dutchman first reads the system credential store.
+    OnshapeKeychainNote => "onshape.keychain_note",
+    /// The link field's label once keys are saved.
+    OnshapeLinkLabelKeyed => "onshape.link_label_keyed",
+    /// The same, before any keys are saved.
+    OnshapeLinkLabel => "onshape.link_label",
+    /// The link field's hint; `<company>` stands for an Enterprise address.
+    OnshapeLinkHint => "onshape.link_hint",
+    /// The title of the folder dialog for a CAD Lifeboat export with no output folder.
+    OnshapeBundleFolderTitle => "onshape.bundle_folder_title",
+    OnshapeBearerInUse => "onshape.bearer_in_use",
+    OnshapeConnected => "onshape.connected",
+    /// `{name}` is the Onshape account's own name.
+    OnshapeConnectedAs => "onshape.connected_as" [name],
+    OnshapeChangeKeys => "onshape.change_keys",
+    OnshapeDisconnect => "onshape.disconnect",
+    OnshapeKeysHost => "onshape.keys_host",
+    /// The API route's button that fetches the pasted link.
+    OnshapeOpenLink => "onshape.open_link",
+    OnshapeBearerFile => "onshape.bearer_file",
+    /// The title of the file dialog for the bearer token file.
+    OnshapeBearerFileTitle => "onshape.bearer_file_title",
+    OnshapeClearBearerFile => "onshape.clear_bearer_file",
+    /// Where to create API keys; the menu names are Onshape's own.
+    OnshapeKeysWhere => "onshape.keys_where",
+    OnshapeKeysPage => "onshape.keys_page",
+    OnshapeCompany => "onshape.company",
+    OnshapeAccessKey => "onshape.access_key",
+    OnshapeSecretKey => "onshape.secret_key",
+    OnshapeKeysStay => "onshape.keys_stay",
+    OnshapeTestConnection => "onshape.test_connection",
+    OnshapeSave => "onshape.save",
+    /// After Test connection; `{user}` is the Onshape account's own name.
+    OnshapeKeysWork => "onshape.keys_work" [user],
 
     OnshapeSaveStep => "onshape.save_step",
     OnshapeNoStep => "onshape.no_step",
+
+    // The CAD Lifeboat export's lines and buttons in the Onshape window.
+    OnshapeLifeboatWaitingToOpen => "onshape_lifeboat.waiting_to_open",
+    OnshapeLifeboatNotStarted => "onshape_lifeboat.not_started",
+    OnshapeLifeboatDownload => "onshape_lifeboat.download",
+    OnshapeLifeboatQueued => "onshape_lifeboat.queued",
+    OnshapeLifeboatRunningOf => "onshape_lifeboat.running_of" [done, total],
+    OnshapeLifeboatRunning => "onshape_lifeboat.running" [done],
+    OnshapeLifeboatPausedUntil => "onshape_lifeboat.paused_until" [wait],
+    OnshapeLifeboatPaused => "onshape_lifeboat.paused",
+    OnshapeLifeboatWaitUnderMinute => "onshape_lifeboat.wait_under_minute",
+    OnshapeLifeboatWaitOneMinute => "onshape_lifeboat.wait_one_minute",
+    OnshapeLifeboatWaitMinutes => "onshape_lifeboat.wait_minutes" [minutes],
+    OnshapeLifeboatWaitOneHour => "onshape_lifeboat.wait_one_hour",
+    OnshapeLifeboatWaitHours => "onshape_lifeboat.wait_hours" [hours],
+    OnshapeLifeboatDone => "onshape_lifeboat.done",
+    OnshapeLifeboatCanceled => "onshape_lifeboat.canceled",
+    OnshapeLifeboatReasonInvalidJob => "onshape_lifeboat.reason_invalid_job",
+    OnshapeLifeboatReasonUnsupportedProtocol => "onshape_lifeboat.reason_unsupported_protocol",
+    OnshapeLifeboatReasonOutputUnwritable => "onshape_lifeboat.reason_output_unwritable",
+    OnshapeLifeboatReasonError => "onshape_lifeboat.reason_error",
+    OnshapeLifeboatReasonCanceled => "onshape_lifeboat.reason_canceled",
+    OnshapeLifeboatStatusUnsupported => "onshape_lifeboat.status_unsupported",
+    OnshapeLifeboatStatusUnknownState => "onshape_lifeboat.status_unknown_state",
+    OnshapeLifeboatStop => "onshape_lifeboat.stop",
+    OnshapeLifeboatMoreSaved => "onshape_lifeboat.more_saved",
+    OnshapeLifeboatOpen => "onshape_lifeboat.open",
 
     // The Export from Fusion window.
     FusionWindowTitle => "fusion_window.title",
@@ -181,6 +372,22 @@ texts! {
     FusionWindowConvert => "fusion_window.convert",
     FusionWindowChooseOther => "fusion_window.choose_other",
     FusionWindowContinue => "fusion_window.continue",
+    // The Export from Fusion window while it looks for the Fusion exporter.
+    FusionWindowExporterRunning => "fusion_window.exporter_running",
+    FusionWindowExporterVersion => "fusion_window.exporter_version" [version],
+    FusionWindowExporterVersionIn => "fusion_window.exporter_version_in" [version, fusion],
+    FusionWindowBusyTitle => "fusion_window.busy_title",
+    FusionWindowBusyBody => "fusion_window.busy_body" [version],
+    FusionWindowNeedsFusion => "fusion_window.needs_fusion",
+    FusionWindowSwitchedOffTitle => "fusion_window.switched_off_title",
+    FusionWindowSwitchedOffBody => "fusion_window.switched_off_body" [version],
+    FusionWindowSwitchOnTitle => "fusion_window.switch_on_title",
+    FusionWindowSwitchOnStep1 => "fusion_window.switch_on_step_1",
+    FusionWindowSwitchOnStep2 => "fusion_window.switch_on_step_2",
+    FusionWindowSwitchOnStep3 => "fusion_window.switch_on_step_3",
+    FusionWindowSwitchOnStep4 => "fusion_window.switch_on_step_4",
+    FusionWindowSwitchOnManual => "fusion_window.switch_on_manual",
+    FusionWindowSwitchOnWaiting => "fusion_window.switch_on_waiting",
 
     PrivacyNoticeTitle => "privacy.notice_title",
     PrivacyNotice => "privacy.notice",
@@ -348,6 +555,22 @@ texts! {
     ReportConsentSendFilePrivately => "report_consent.send_file_privately",
     ReportConsentSendBundlePrivately => "report_consent.send_bundle_privately",
     ReportConsentDiscordUpdates => "report_consent.discord_updates",
+    // The run log line and buttons on result cards and in the problem report review.
+    /// `{path}` is the log's path, shortened to fit.
+    RunLogPath => "run_log.path" [path],
+    RunLogShow => "run_log.show",
+    /// The hover text of the disabled Show button while the run goes on.
+    RunLogShowWaiting => "run_log.show_waiting",
+    RunLogCopy => "run_log.copy",
+    /// The hover text of the disabled Copy button while the run goes on.
+    RunLogCopyWaiting => "run_log.copy_waiting",
+    /// The title of the save dialog that copies the log.
+    RunLogCopyDialog => "run_log.copy_dialog",
+    /// The title of the message shown when the copy did not work.
+    RunLogCopyErrorTitle => "run_log.copy_error_title",
+    /// `{error}` is the system's reason, in English.
+    RunLogReadFailed => "run_log.read_failed" [error],
+    RunLogCopyFailed => "run_log.copy_failed" [error],
     // The link download errors, from paste.rs.
     DownloadCannotOpen => "download.cannot_open",
     DownloadUnreachable => "download.unreachable",
@@ -361,6 +584,15 @@ texts! {
     DownloadStopped => "download.stopped",
     DownloadNoFolder => "download.no_folder",
     DownloadFetchStopped => "download.fetch_stopped",
+    // The "These files already exist" window before a conversion that would replace files.
+    ReplaceWindowHeading => "replace_window.heading",
+    ReplaceWindowExplain => "replace_window.explain",
+    ReplaceWindowReplaceAll => "replace_window.replace_all",
+    ReplaceWindowKeepAll => "replace_window.keep_all",
+    ReplaceWindowReplace => "replace_window.replace",
+    ReplaceWindowKeepBoth => "replace_window.keep_both",
+    ReplaceWindowStart => "replace_window.start",
+    ReplaceWindowCancel => "replace_window.cancel",
     /// The Electronics module's line in Settings when no module is found.
     ModuleUpdateNotFound => "module_update.not_found",
     ModuleUpdateIncluded => "module_update.included" [version],
@@ -378,6 +610,33 @@ texts! {
     #[allow(dead_code)] // Retained catalog id for the translated module panel.
     ModuleUpdateUpdated => "module_update.updated" [version],
     ModuleUpdateFailed => "module_update.failed",
+    // Why an Electronics module update can't be offered or installed; a system reason, a failed
+    // download or a checksum mismatch inside one stays English.
+    ModuleUpdateNeedsOtherDutchman => "module_update.needs_other_dutchman",
+    ModuleUpdateReleaseVersionUnsupported => "module_update.release_version_unsupported",
+    ModuleUpdateInstalledVersionUnsupported => "module_update.installed_version_unsupported",
+    ModuleUpdateAssetUnsupported => "module_update.asset_unsupported",
+    ModuleUpdateAlreadyUpToDate => "module_update.already_up_to_date",
+    ModuleUpdateInstalledNotRunnable => "module_update.installed_not_runnable",
+    ModuleUpdateDownloadedNotRunnable => "module_update.downloaded_not_runnable",
+    ModuleUpdateDownloadMismatch => "module_update.download_mismatch",
+    ModuleUpdateDownloadEndedEarly => "module_update.download_ended_early",
+    ModuleUpdateArchiveTooManyEntries => "module_update.archive_too_many_entries",
+    ModuleUpdateArchiveTooLarge => "module_update.archive_too_large",
+    ModuleUpdateArchiveUnreadable => "module_update.archive_unreadable",
+    ModuleUpdateProgramMissing => "module_update.program_missing",
+    ModuleUpdateProgramTooLarge => "module_update.program_too_large",
+    ModuleUpdateProgramNotRegular => "module_update.program_not_regular",
+    ModuleUpdateIncludedFolderMissing => "module_update.included_folder_missing",
+    ModuleUpdateFolderNotCreated => "module_update.folder_not_created",
+    ModuleUpdateFolderNotResolved => "module_update.folder_not_resolved",
+    ModuleUpdateWouldReplaceIncluded => "module_update.would_replace_included",
+    ModuleUpdateDownloadPrepareFailed => "module_update.download_prepare_failed",
+    ModuleUpdateStageFailed => "module_update.stage_failed",
+    #[cfg_attr(not(unix), allow(dead_code))] // Only Unix marks the module program as runnable.
+    ModuleUpdatePrepareFailed => "module_update.prepare_failed",
+    ModuleUpdateWriteFailed => "module_update.write_failed",
+    ModuleUpdateReplaceFailed => "module_update.replace_failed",
     // Dutchman Sync's desktop notifications.
     SyncNotifyUpdatedTitle => "sync_notify.updated_title",
     SyncNotifyUpdatedBody => "sync_notify.updated_body" [name],
@@ -481,6 +740,61 @@ texts! {
     FusionExportUnexpectedError => "fusion_export.unexpected_error",
     /// The same, with the error name the exporter gave (never a design or path).
     FusionExportUnexpectedErrorNamed => "fusion_export.unexpected_error_named" [message],
+    // The Fusion export window's stop-waiting lines, the notices it leaves when closed, and why a
+    // request can't be written or the design list can't be shown.
+    /// "Stop waiting" while Fusion lists your designs.
+    FusionExportStoppedWaitingList => "fusion_export.stopped_waiting_list",
+    /// "Stop waiting" during an export.
+    FusionExportStoppedWaitingExport => "fusion_export.stopped_waiting_export",
+    FusionExportListCanceled => "fusion_export.list_canceled",
+    FusionExportNoList => "fusion_export.no_list",
+    /// Shown outside the window, when it was closed, as an export stops or ends.
+    FusionExportClosedGone => "fusion_export.closed_gone",
+    FusionExportClosedProblems => "fusion_export.closed_problems",
+    /// `{reason}` is the system's message, in English. When listing designs.
+    FusionExportListFolder => "fusion_export.list_folder" [reason],
+    /// The same, when an export starts.
+    FusionExportExportFolder => "fusion_export.export_folder" [reason],
+    /// `{feature}` is the code name of the exporter feature that is missing.
+    FusionExportTooOld => "fusion_export.too_old" [feature],
+    FusionExportJobsFolder => "fusion_export.jobs_folder" [reason],
+    FusionExportWriteJob => "fusion_export.write_job" [reason],
+    FusionExportRequestGone => "fusion_export.request_gone",
+    /// Why the list of designs the exporter wrote can't be shown.
+    FusionExportListUnread => "fusion_export.list_unread" [reason],
+    FusionExportListMissing => "fusion_export.list_missing",
+    FusionExportListUnreadable => "fusion_export.list_unreadable",
+    FusionExportListNewer => "fusion_export.list_newer",
+    FusionExportListNoHubs => "fusion_export.list_no_hubs",
+    FusionExportListTooMany => "fusion_export.list_too_many" [limit],
+    FusionExportListTooDeep => "fusion_export.list_too_deep" [limit],
+    // The From SolidCraft dialog, shown when SolidCraft sends a design to Dutchman.
+    SendToAppTitle => "send_to_app.title",
+    /// The hover text of the dialog's × button.
+    SendToAppCloseDialog => "send_to_app.close_dialog",
+    /// The status badge of a design without a link record.
+    SendToAppNotMade => "send_to_app.not_made",
+    /// The status badge of a design that matches its source.
+    SendToAppStatusUpToDate => "send_to_app.status_up_to_date",
+    SendToAppSourceChanged => "send_to_app.source_changed",
+    SendToAppInputMissing => "send_to_app.input_missing",
+    SendToAppInputChanged => "send_to_app.input_changed",
+    SendToAppSourceUnavailable => "send_to_app.source_unavailable",
+    /// `{source}` and `{record}` are paths.
+    SendToAppSourceMissing => "send_to_app.source_missing" [source, record],
+    SendToAppNotMadeExplained => "send_to_app.not_made_explained",
+    /// `{saved}` and `{converted}` are dates, formatted in English.
+    SendToAppEvidenceChanged => "send_to_app.evidence_changed" [saved, converted],
+    SendToAppEvidence => "send_to_app.evidence" [converted],
+    SendToAppShowSource => "send_to_app.show_source",
+    SendToAppFetchAgain => "send_to_app.fetch_again",
+    /// The disabled update button of a design that matches its source.
+    SendToAppUpToDateButton => "send_to_app.up_to_date_button",
+    SendToAppUpdate => "send_to_app.update",
+    SendToAppChecking => "send_to_app.checking",
+    SendToAppConvertAgain => "send_to_app.convert_again",
+    SendToAppReport => "send_to_app.report",
+    SendToAppClose => "send_to_app.close",
 }
 
 /// A language the app has a catalog for.

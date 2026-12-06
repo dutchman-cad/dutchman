@@ -62,10 +62,31 @@ fn root_up(entry: &Path) -> Option<usize> {
     )
 }
 
-/// `source`'s project root, `up` folders above its folder.
+/// `source`'s project root, `up` folders above its folder. The source is resolved first, as
+/// [`root_up`] counted it: a record names its source relative to the record's folder, so the
+/// path often runs through `..` (`out/../board.tsx`), and counting folders up through that
+/// would land in the wrong one.
 fn root(source: &Path, up: usize) -> Option<PathBuf> {
-    let dir = std::path::absolute(source).ok()?.parent()?.to_path_buf();
+    let source = std::fs::canonicalize(source)
+        .or_else(|_| std::path::absolute(source).map(|path| lexical(&path)))
+        .ok()?;
+    let dir = source.parent()?.to_path_buf();
     dir.ancestors().nth(up).map(Path::to_path_buf)
+}
+
+/// `path` with `.` and `..` applied without touching the disk.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// `path` under `root`, `..` applied; `None` for anything that is not a plain relative path.
@@ -222,11 +243,44 @@ mod tests {
         assert_eq!(root_up(&entry), Some(2));
         assert_eq!(
             root(&entry, 2).unwrap(),
-            std::path::absolute(dir.path()).unwrap()
+            std::fs::canonicalize(dir.path()).unwrap()
         );
         std::fs::remove_file(dir.path().join("package.json")).unwrap();
         // No package.json anywhere above (the temp folder's parents have none): own folder.
         assert_eq!(root_up(&entry), Some(0));
+    }
+
+    #[test]
+    fn a_source_named_through_dot_dot_finds_its_inputs() {
+        // A record in `out/` names its source `../board.tsx`; the root is still the project.
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(project.join("boards/out")).unwrap();
+        std::fs::write(project.join("package.json"), "{}").unwrap();
+        std::fs::write(project.join("boards/board.tsx"), "board").unwrap();
+        std::fs::write(project.join("boards/parts.tsx"), "parts").unwrap();
+        let source = project.join("boards/out/../board.tsx");
+        let report = json!({"board_source_inputs": {"files": [
+            {"path": "boards/board.tsx", "sha256": digest(b"board")},
+            {"path": "boards/parts.tsx", "sha256": digest(b"parts")},
+            {"path": "package.json", "sha256": digest(b"{}")},
+        ], "incomplete": false}});
+        let record = json!({"source": {"inputs": recorded(&source, &report).unwrap()}});
+        assert_eq!(changed(&record, &source), None);
+        let (stamps, _) = stamps(&record, &source);
+        assert!(stamps.iter().all(|(_, stamp)| stamp.is_some()));
+        std::fs::write(project.join("boards/parts.tsx"), "parts, moved").unwrap();
+        assert_eq!(
+            changed(&record, &source),
+            Some(Change {
+                path: "boards/parts.tsx".to_owned(),
+                missing: false
+            })
+        );
+        assert_eq!(
+            lexical(Path::new("/a/b/out/../c.tsx")),
+            Path::new("/a/b/c.tsx")
+        );
     }
 
     #[test]

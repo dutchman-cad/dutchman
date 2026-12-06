@@ -354,7 +354,7 @@ pub fn tool_version(path: &Path) -> Option<String> {
 }
 
 fn query(path: &Path, args: &[&str], first_line: bool) -> Option<String> {
-    let mut child = Command::new(path)
+    let mut child = background_command(path)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -405,7 +405,7 @@ fn query(path: &Path, args: &[&str], first_line: bool) -> Option<String> {
 /// Replace this process on Unix; elsewhere wait with inherited standard streams.
 /// Exit codes outside 0 through 255 become 1.
 pub fn exec(path: &Path, args: &[OsString]) -> io::Result<i32> {
-    let mut command = Command::new(path);
+    let mut command = background_command(path);
     command.args(args);
     #[cfg(unix)]
     {
@@ -546,4 +546,38 @@ mod folder_tests {
             Some(PathBuf::from("/data/dutchman/modules"))
         );
     }
+}
+
+/// Create a command for background work without a new Windows console.
+/// Use `background_command_with_flags` when additional Windows flags are needed;
+/// `CommandExt::creation_flags` replaces flags rather than adding them.
+pub fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    background_command_with_flags(program, 0)
+}
+
+/// Create a background command, preserving additional Windows creation flags.
+#[allow(clippy::disallowed_methods)] // The one place background commands are built.
+pub fn background_command_with_flags(
+    program: impl AsRef<std::ffi::OsStr>,
+    extra_flags: u32,
+) -> Command {
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000 | extra_flags);
+    }
+    #[cfg(not(windows))]
+    let _ = extra_flags;
+    // Keep the binding mutable on Windows without platform-specific declarations.
+    let _ = &mut command;
+    command
+}
+
+/// Create a command that opens something the person asked to see (a file, a folder, a web page,
+/// an app or an installer), so it may show its own window. Everything else uses
+/// `background_command`.
+#[allow(clippy::disallowed_methods)] // The one place visible commands are built.
+pub fn visible_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    Command::new(program)
 }

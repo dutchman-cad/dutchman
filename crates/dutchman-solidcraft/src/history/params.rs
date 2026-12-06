@@ -223,6 +223,11 @@ fn display_unit(parameter: &DesignParameter) -> Option<&str> {
 /// Axis dimensions in SolidCraft measure magnitudes. Keep a signed source parameter
 /// unchanged for its other uses, and drive the magnitude with its negation on the
 /// negative branch. The solved points retain which side of the axis they occupy.
+///
+/// A distance marked `half_of` a source parameter (an Inventor dimension measured to an axis
+/// line, whose parameter is twice the distance) is driven the same way, by a parameter that
+/// holds half the source. The marker is always removed; a source that is not one of the
+/// design's parameters leaves the distance at its measured value.
 pub(super) fn unsigned_dimensions(history: &mut super::History, ctx: &super::Context<'_>) {
     let negative: BTreeSet<&str> = ctx
         .arena("parameters")
@@ -244,6 +249,7 @@ pub(super) fn unsigned_dimensions(history: &mut super::History, ctx: &super::Con
         .map(str::to_owned)
         .collect();
     let mut magnitudes = BTreeMap::new();
+    let mut halves = BTreeMap::new();
     for feature in &mut history.features {
         let Some(constraints) = feature
             .pointer_mut("/sketch/constraints")
@@ -252,6 +258,29 @@ pub(super) fn unsigned_dimensions(history: &mut super::History, ctx: &super::Con
             continue;
         };
         for constraint in constraints {
+            let half_of = constraint
+                .as_object_mut()
+                .and_then(|fields| fields.remove("half_of"));
+            if let Some(source) = half_of.as_ref().and_then(Value::as_str) {
+                if !names.contains(source) {
+                    continue;
+                }
+                let half = halves.entry(source.to_owned()).or_insert_with(|| {
+                    let name = usable_name(&format!("{source}_half"), &names);
+                    names.insert(name.clone());
+                    history.params.push(json!({
+                        "name": name,
+                        "expr": format!("({source}) / 2"),
+                        "unit": "mm",
+                        "model": true,
+                    }));
+                    name
+                });
+                if let Some(fields) = constraint.as_object_mut() {
+                    fields.insert("param".to_owned(), json!(half));
+                }
+                continue;
+            }
             if !matches!(
                 constraint.get("type").and_then(Value::as_str),
                 Some("distance_x" | "distance_y")
@@ -1548,5 +1577,51 @@ mod map_tests {
         assert_eq!(kept.len(), 3);
         assert_eq!(kept[0]["name"], "offset");
         assert_eq!(kept[1]["name"], "width");
+    }
+
+    #[test]
+    fn axis_distances_share_a_half_parameter_and_drop_the_marker() {
+        let wire = json!({"parameters": []});
+        let ctx = super::super::Context::testing(&wire);
+        let mut history = super::super::History {
+            params: vec![
+                json!({"name": "diameter", "expr": "2 * radius", "unit": "mm", "model": true}),
+                json!({"name": "radius", "expr": "10 mm", "unit": "mm", "model": false}),
+                json!({"name": "diameter_half", "expr": "7 mm", "unit": "mm", "model": false}),
+            ],
+            features: vec![json!({"sketch": {"constraints": [
+                {"type": "point_line_distance", "p": 1, "l": 0, "value": 10.0, "half_of": "diameter"},
+                {"type": "point_line_distance", "p": 2, "l": 0, "value": 10.0, "half_of": "diameter", "driven": true},
+                {"type": "point_line_distance", "p": 3, "l": 0, "value": 4.0, "half_of": "missing"},
+                {"type": "length", "l": 0, "value": 20.0, "param": "diameter"}
+            ]}})],
+            ..Default::default()
+        };
+        unsigned_dimensions(&mut history, &ctx);
+        assert_eq!(history.params.len(), 4);
+        assert_eq!(history.params[3]["name"], "diameter_half_2");
+        assert_eq!(history.params[3]["expr"], "(diameter) / 2");
+        assert_eq!(history.params[3]["unit"], "mm");
+        let constraints = &history.features[0]["sketch"]["constraints"];
+        assert_eq!(constraints[0]["param"], "diameter_half_2");
+        assert_eq!(constraints[1]["param"], "diameter_half_2");
+        assert_eq!(constraints[1]["driven"], true);
+        // A source the design doesn't have leaves the measured value, with no marker.
+        assert!(constraints[2].get("param").is_none());
+        assert_eq!(constraints[3]["param"], "diameter");
+        for constraint in constraints.as_array().unwrap() {
+            assert!(constraint.get("half_of").is_none(), "{constraint}");
+        }
+        // Running it again changes nothing.
+        let before = history.features.clone();
+        unsigned_dimensions(&mut history, &ctx);
+        assert_eq!(history.features, before);
+        assert_eq!(history.params.len(), 4);
+        let kept = needed(
+            history.params,
+            BTreeSet::from(["diameter_half_2".to_owned()]),
+        );
+        let names: Vec<&str> = kept.iter().filter_map(|p| p["name"].as_str()).collect();
+        assert_eq!(names, ["diameter", "radius", "diameter_half_2"]);
     }
 }

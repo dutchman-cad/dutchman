@@ -305,8 +305,10 @@ curves retain a named refusal; older targets keep the original geometry. A refus
 proof failed: no rebuilt edge through the midpoint (with how far the nearest rebuilt edge is, which
 tells a rebuilt body that differs from the source from a rounding gap), more than one, or one with
 other ends, another length, another kind of curve or another direction. Equal two-distance chamfers also map; distance-and-angle chamfers map at
-45 degrees on perpendicular faces: at a full circle, a plane square to its axis and a coaxial
-cylinder of its radius, as SolidCraft's replay reports them. Unequal distances and other angles
+45 degrees on perpendicular faces: at a full circle, or an open circular arc on SolidCraft 0.46.1 or
+newer, a plane square to its axis and a coaxial cylinder of its radius; at a straight edge of a
+chamfer that also runs along a curve, or of one beside a curve,
+on 0.46.1 or newer, two square planes, with every edge SolidCraft's tangent chain carries the chamfer on to square too (older targets name the release); as SolidCraft's replay reports them. Unequal distances and other angles
 map on straight edges when the source's final body still has the chamfer's face: the face order
 that puts it there, between that face's own boundary edges along the input edge, is taken. On a
 full circle between such a plane and cylinder, the order is taken that puts both of the
@@ -319,7 +321,12 @@ chain direction. Their radius positions need a binding to an ordered, directed i
 carrier sample order alone does not establish that binding. A fillet with several radius
 groups becomes one SolidCraft blend per group,
 in the source's order; a later group's straight edge may be shorter than the source edge where
-an earlier group rounded its end. Final-body edge selections never stand in for input geometry.
+an earlier group rounded its end. Final-body edge selections never stand in for input geometry. A fillet whose decoder
+loss says it picked one of its edges as the likeliest of several possible edges
+(`history.fillet-edge-ambiguous`, named with that fillet's id) is refused before mapping with the
+Degraded loss `history/fillet-edge-ambiguous`: a mirror-image edge rounds to the same volume, area
+and bounds, so the final comparison cannot always catch a wrong pick. An edge inferred from its only
+candidate still maps and is proven as usual.
 
 For targets 0.44 and newer, a sweep path can name connected topological edges from its
 own input state. Resolved edges are preserved only from one hidden earlier dependency
@@ -597,7 +604,10 @@ hidden **Editable history (unverified)** component beside the visible original, 
 `mode: partial_history` and verification `unverified`. In an assembly each part with a mapped
 history is written that way, inside the part's own component.
 
-A trimmed profile region, including a revolve's, is selected by a point inside its boundary. When a
+A trimmed profile region, including a revolve's, is selected by a point inside its boundary. A
+region whose boundary is pinched where a hole touches it from inside, such as a circle tangent to a
+side of the square it lies in, is selected the same way when the target is SolidCraft 0.54 or
+newer; older targets pick the hole too, so they keep the refusal. When a
 native profile selection can't be resolved, Dutchman tries the selected curves and then the whole
 sketch, and keeps the feature only when SolidCraft's body check confirms it; the loss
 `history/profile-region-inferred` says so. Otherwise the feature stays blocked with its reason.
@@ -624,6 +634,13 @@ this fallback: replacing them would discard earlier body history. No geometry is
 reconstructed from an unavailable sketch. The feature is `mapped`, written as an Import, and
 `history/body-fallback-imported` reports the lost recipe as Degraded. Later features
 and verification use the imported body as usual.
+
+A new-body extrude that ends on a curved face Dutchman cannot rebuild for the target (a
+surface kind other than a cylinder, cone, sphere or torus, a target older than SolidCraft
+0.52, or a face it cannot pin down) is also written as its stored result: the source's
+history body for that feature, or its final body when no later feature changes it. The
+Degraded loss `history/curved-end-imported` keeps the refusal reason, and later features
+continue. Joins, cuts and extrudes with no stored result still stop there.
 
 A sketch whose plane or 3D curves the source does not state (a Fusion sketch on a non-planar
 face can read this way) is left out with the Degraded loss `history/sketch-unresolved` instead
@@ -748,3 +765,9 @@ split into thirds back into one face and names rational B-spline cones as cones,
 so face counts in Dutchman's reports can be lower on 0.55 for the same design.
 The default Dutchman target remains 0.52 pending performance measurements on
 representative designs.
+
+SolidCraft 0.56.0 saves design format 79 and drawing format 16. Older SolidCraft
+versions warn on a design saved in 0.56.0 and open what they can. Dutchman
+still writes design format 23; drawings are created through SolidCraft's drawing
+commands, so SolidCraft writes its own drawing format. The default Dutchman
+target remains 0.52 pending performance measurements on representative designs.

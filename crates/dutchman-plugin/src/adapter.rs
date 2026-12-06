@@ -178,22 +178,7 @@ mod guest {
                 ));
             }
             let stored = user_storage::get(crate::settings::KEY).ok().flatten();
-            // The selected file's extension picks that format's saved choices; a context without
-            // one offers the latest choice.
-            let extension = serde_json::from_str::<serde_json::Value>(&context)
-                .ok()
-                .and_then(|context| {
-                    context
-                        .get("file")?
-                        .get("extension")?
-                        .as_str()
-                        .map(str::to_owned)
-                })
-                .unwrap_or_default();
-            Ok(crate::settings::field_defaults(
-                stored.as_deref(),
-                &extension,
-            ))
+            Ok(crate::settings::field_updates(stored.as_deref(), &context))
         }
     }
     impl exports::craft::plugin::importer::Guest for Importer {

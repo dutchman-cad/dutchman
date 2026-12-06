@@ -305,20 +305,20 @@ impl PartsLoad {
     }
 }
 
-/// Fusion work envelope: 3 * (500M + 16K * expanded bytes + 100M * outer
-/// entries + 500M * indexed documents). Bytes are max(outer expanded bytes,
-/// summed inner expanded bytes); documents are not placed occurrences. No feature
-/// or B-rep payload is decoded. Saturation refuses counts whose cost overflows.
+/// Fusion work envelope: 500M + 45K * expanded bytes + 100M * outer entries + 500M * indexed
+/// documents. Bytes are max(outer expanded bytes, summed inner expanded bytes); documents are
+/// not placed occurrences. No feature or B-rep payload is decoded. Saturation refuses counts
+/// whose cost overflows.
 ///
-/// Calibrated at f174dac3 before this update in Wasmtime 50.0.2, history enabled and real CLI
-/// evaluation: arm (11,718,465 bytes / 4 entries / 2 documents),
-/// 167,740,144,095 fuel; MIC6 bed (261,515 / 17 / 1), 4,710,741,081;
-/// Mini inlet plate (260,519 / 17 / 1), 3,350,956,153; switch plate
-/// (198,568 / 17 / 1), 2,412,586,136. The unmultiplied model bounds all four;
-/// 3x reserves room for runtime differences and unseen feature complexity. The
-/// manifest requests SolidCraft's default cap. RailCore Mini (110,045,607 / 45 / 43)
-/// and 300ZL (74,341,274 / 71 / 69) exceed this budget as well as the old gate.
-/// Other formats retain their existing memory/time checks until measured.
+/// Measured with the 0.5.0 release component in Wasmtime 51.0.0, history enabled and real CLI
+/// evaluation, on 13 public Voron Trident parts, the fusion2URDF arm and two synthetic
+/// fixtures (docs/plugin.md lists the public ones). Work per expanded byte ranged from about 7K to
+/// 36K. The per-byte rate is 1.25x the hungriest part's, so every measured design is bounded
+/// with at least 1.27x to spare; the fixed terms are far above a unit cube's 69M. The old
+/// envelope, 3 * (500M + 16K * B + 100M * E + 500M * D), refused a 2 MB part that used 41.7
+/// billion steps. The manifest requests SolidCraft's default cap. The arm (11,718,465 / 4 / 2,
+/// 166 billion steps), RailCore Mini (110,045,607 / 45 / 43) and 300ZL (74,341,274 / 71 / 69)
+/// exceed this budget. Other formats retain their existing memory/time checks until measured.
 fn estimated_fuel(sizes: Sizes, parts: u64) -> Option<u64> {
     if !matches!(
         sizes.format,
@@ -328,10 +328,9 @@ fn estimated_fuel(sizes: Sizes, parts: u64) -> Option<u64> {
     }
     Some(
         500_000_000u64
-            .saturating_add(sizes.bytes.saturating_mul(16_000))
+            .saturating_add(sizes.bytes.saturating_mul(45_000))
             .saturating_add(sizes.members.saturating_mul(100_000_000))
-            .saturating_add(parts.saturating_mul(500_000_000))
-            .saturating_mul(3),
+            .saturating_add(parts.saturating_mul(500_000_000)),
     )
 }
 
@@ -560,7 +559,7 @@ mod tests {
         // Synthetic metadata: 40 documents is above 1e11 fuel, one is below it.
         let sizes = Sizes {
             format: Format::FusionArchive,
-            bytes: 1_000_000,
+            bytes: 2_000_000,
             members: 4,
         };
         let budget = Budget {
@@ -583,7 +582,8 @@ mod tests {
 
     #[test]
     fn fuel_envelope_accepts_calibration_metadata() {
-        // Numeric metadata only: no third-party design is a test fixture.
+        // Numeric metadata only: no third-party design is a test fixture. Each row is
+        // (format, expanded bytes, outer entries, documents, measured fuel) from docs/plugin.md.
         for (format, bytes, members, parts, measured) in [
             (
                 Format::FusionMultiDocument,
@@ -595,23 +595,47 @@ mod tests {
             (Format::FusionArchive, 261_515, 17, 1, 4_710_741_081),
             (Format::FusionArchive, 260_519, 17, 1, 3_350_956_153),
             (Format::FusionArchive, 198_568, 17, 1, 2_412_586_136),
+            (Format::FusionArchive, 2_014_550, 25, 1, 41_665_360_211),
+            (Format::FusionArchive, 1_431_564, 31, 1, 14_712_102_503),
+            (Format::FusionArchive, 577_728, 25, 1, 11_737_816_005),
+            (Format::FusionArchive, 13_221_126, 40, 1, 200_467_372_713),
+            (Format::FusionArchive, 2_671_910, 34, 1, 37_151_653_237),
+            (Format::FusionArchive, 12_716_421, 61, 1, 351_429_752_245),
+            (Format::FusionArchive, 8_795_657, 41, 1, 122_987_187_290),
+            (Format::FusionArchive, 19_899_473, 48, 1, 257_443_406_433),
+            (Format::FusionArchive, 5_196_135, 38, 1, 77_531_919_118),
+            (Format::FusionArchive, 26_353_573, 82, 1, 320_930_565_087),
+            (Format::FusionArchive, 3_841_091, 28, 1, 106_461_805_026),
+            (Format::FusionArchive, 6_363_790, 31, 1, 229_361_828_059),
+            (Format::FusionArchive, 16_543_475, 96, 1, 491_296_430_705),
+            (
+                Format::FusionMultiDocument,
+                11_718_465,
+                4,
+                2,
+                165_967_121_204,
+            ),
+            (Format::FusionArchive, 9_804, 4, 1, 69_058_852),
+            (Format::FusionArchive, 12_592, 8, 1, 116_905_861),
         ] {
             let sizes = Sizes {
                 format,
                 bytes,
                 members,
             };
-            assert!(estimated_fuel(sizes, parts).unwrap() >= 3 * measured);
+            let estimated = estimated_fuel(sizes, parts).unwrap();
+            // Every measured design needs less than the estimate, with a quarter to spare.
+            assert!(
+                estimated / 5 * 4 >= measured,
+                "{bytes} bytes: {estimated} < {measured}"
+            );
+            let fits = estimated <= PLUGIN_BUDGET.fuel;
+            if measured > PLUGIN_BUDGET.fuel {
+                assert!(!fits);
+            }
             for history in [false, true] {
-                // The arm's estimate is above the 1e11 budget, so it is routed to the app.
-                let fits = estimated_fuel(sizes, parts).unwrap() <= PLUGIN_BUDGET.fuel;
-                assert_eq!(fits, measured < 100_000_000_000);
                 let verdict = check_sizes(sizes, parts, history, PLUGIN_BUDGET);
-                if fits {
-                    assert!(verdict.is_ok());
-                } else {
-                    assert!(verdict.is_err());
-                }
+                assert_eq!(verdict.is_ok(), fits);
             }
         }
     }
@@ -765,7 +789,7 @@ mod tests {
         );
         // Fuel.
         let message = check_sizes(
-            sizes(Format::FusionArchive, 1_000_000),
+            sizes(Format::FusionArchive, 2_000_000),
             40,
             true,
             PLUGIN_BUDGET,

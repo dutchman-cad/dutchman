@@ -1,4 +1,6 @@
 //! Checks the archive's programs with synthetic executables, without a release build.
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
 

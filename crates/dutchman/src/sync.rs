@@ -620,7 +620,7 @@ fn convert_part(
             message,
         )
     };
-    let mut command = std::process::Command::new(program);
+    let mut command = dutchman_core::background_command(program);
     command.env("DUTCHMAN_INTERNAL_TELEMETRY_PARENT", "1");
     command.args(["convert", "--json"]);
     command.args(options.to_args());
@@ -637,6 +637,8 @@ fn convert_part(
     command
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    dutchman_core::activity::pass_on(&mut command);
+    dutchman_core::activity::start(&command, "convert a synced design");
     let result = command.spawn().and_then(|mut child| {
         let stderr = child.stderr.take();
         std::thread::scope(|scope| {

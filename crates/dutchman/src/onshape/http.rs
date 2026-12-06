@@ -71,6 +71,7 @@ impl NetworkClient {
             format!("?{}", request.query)
         };
         let url = format!("{origin}{}{}", request.path, query);
+        dutchman_core::activity::request(origin, purpose(&request.path));
         let mut call = self.agent.request(&request.method, &url);
         for (key, value) in &request.headers {
             call = call.set(key, value);
@@ -111,6 +112,16 @@ impl NetworkClient {
             headers,
             body,
         })
+    }
+}
+
+/// Why the activity log says a request went to Onshape: checking the account's connection,
+/// or fetching a design.
+fn purpose(path: &str) -> &'static str {
+    if path.ends_with("/users/sessioninfo") {
+        "check the Onshape connection"
+    } else {
+        "fetch an Onshape design"
     }
 }
 
@@ -422,6 +433,40 @@ mod bearer_tests {
             .unwrap()
             .iter()
             .all(|line| !line.contains(TOKEN)));
+    }
+
+    #[test]
+    fn an_onshape_request_is_in_the_activity_log_by_host_only() {
+        use dutchman_core::activity;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join(activity::FILE_NAME);
+        let (mut client, server) = server(vec![(401, json!({"error": "denied"}).to_string())]);
+        let result = activity::with_log(Some(log.clone()), || {
+            fetch_authenticated(
+                &mut client,
+                &auth(),
+                &source(),
+                &dir.path().join("output.onshape-bundle"),
+                &dir.path().join("cache"),
+                5,
+            )
+        });
+        server.join().unwrap();
+        assert_eq!(result.err().unwrap().kind, ErrorKind::Auth);
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(
+            text.ends_with(" network request: 127.0.0.1 to fetch an Onshape design\n"),
+            "{text}"
+        );
+        let details = text.split_once(' ').unwrap().1;
+        for private in [TOKEN, DID, VID, EID, "/api", "http"] {
+            assert!(!details.contains(private), "{private} in {text}");
+        }
+        assert_eq!(
+            purpose("/api/v10/users/sessioninfo"),
+            "check the Onshape connection"
+        );
     }
 
     #[test]

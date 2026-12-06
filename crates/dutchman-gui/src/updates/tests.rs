@@ -427,3 +427,127 @@ fn legacy_reminder_survives_restart_until_the_offered_version_is_known() {
     preferences.bind_legacy_app_reminder("v0.4.5");
     assert!(preferences.eligible("app", "v0.4.5", 199));
 }
+
+#[test]
+fn update_messages_keep_their_english_in_every_locale() {
+    use crate::i18n::{self, Locale, Text};
+    const PLAIN: &[(Text, &str)] = &[
+        (
+            Text::UpdatesCheckTimedOut,
+            "The update check timed out. Try again later.",
+        ),
+        (Text::UpdatesCacheBusy, "Update cache is busy. Try again."),
+        (
+            Text::UpdatesStateFileUnsupported,
+            "This update state file is not supported yet.",
+        ),
+        (
+            Text::UpdatesCacheFolderUnavailable,
+            "The update cache folder is unavailable.",
+        ),
+        (
+            Text::UpdatesCacheFolderChoose,
+            "Choose the app's update cache folder.",
+        ),
+        (
+            Text::UpdatesLifeboatReleaseUnsupported,
+            "This CAD Lifeboat release is not supported yet.",
+        ),
+        (
+            Text::UpdatesLifeboatDownloadUnsupported,
+            "This CAD Lifeboat download is not supported yet. Open its release page.",
+        ),
+        (
+            Text::UpdatesLifeboatUnfinished,
+            "The CAD Lifeboat installer did not finish. Open its release page to update by hand.",
+        ),
+        (
+            Text::UpdatesLifeboatAppImageMissing,
+            "The installed CAD Lifeboat AppImage was not found. Open its release page.",
+        ),
+        (
+            Text::UpdatesLifeboatAppImageNoFolder,
+            "The installed CAD Lifeboat AppImage has no folder.",
+        ),
+    ];
+    let reason = "permission denied";
+    let formatted: &[(Text, String)] = &[
+        (
+            Text::UpdatesCheckFailed,
+            format!("The update check could not finish: {reason} Try again later."),
+        ),
+        (
+            Text::UpdatesLifeboatOpenFailed,
+            format!("Could not open the CAD Lifeboat installer: {reason}. Open its release page."),
+        ),
+        (
+            Text::UpdatesLifeboatStartFailed,
+            format!("Could not start the CAD Lifeboat installer: {reason}. Open its release page."),
+        ),
+        (
+            Text::UpdatesLifeboatWriteFailed,
+            format!("Could not write the new CAD Lifeboat: {reason}"),
+        ),
+    ];
+    for locale in [Locale::En, Locale::De] {
+        for (text, english) in PLAIN {
+            assert_eq!(i18n::text(locale, *text), *english, "{text:?}");
+        }
+        for (text, english) in formatted {
+            assert_eq!(
+                i18n::format(locale, *text, &[("reason", reason)]),
+                *english,
+                "{text:?}"
+            );
+        }
+    }
+    for (text, english) in PLAIN {
+        assert_eq!(super::say(*text, &[]), *english, "{text:?}");
+    }
+}
+
+#[test]
+fn failed_and_timed_out_checks_keep_their_english_reasons() {
+    let mut scheduler = Scheduler::new(
+        context(),
+        vec![Arc::new(Fake("broken", true))],
+        Preferences::default(),
+        std::time::Duration::from_secs(1),
+    );
+    scheduler.tick(true, true);
+    for _ in 0..1000 {
+        if scheduler.snapshot.generation > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        scheduler.tick(true, true);
+    }
+    assert_eq!(
+        scheduler.snapshot.errors.get("broken").map(String::as_str),
+        Some("The update check could not finish: Try again later. Try again later.")
+    );
+
+    struct Stuck(Mutex<std::sync::mpsc::Receiver<()>>);
+    impl Source for Stuck {
+        fn id(&self) -> &'static str {
+            "stuck"
+        }
+        fn check(&self, _: &Context) -> Result<Checked, String> {
+            let _ = self.0.lock().unwrap().recv();
+            Ok(Checked::Current)
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut scheduler = Scheduler::new(
+        context(),
+        vec![Arc::new(Stuck(Mutex::new(rx)))],
+        Preferences::default(),
+        std::time::Duration::ZERO,
+    );
+    scheduler.tick(true, true);
+    assert_eq!(
+        scheduler.snapshot.errors.get("stuck").map(String::as_str),
+        Some("The update check timed out. Try again later.")
+    );
+    tx.send(()).unwrap();
+}

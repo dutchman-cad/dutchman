@@ -1,4 +1,6 @@
 //! Synthetic Send to App window interaction and screenshot evidence.
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::panic)]
 use dutchman_gui::send_to_app::{Action, Design};
 use eframe::egui;

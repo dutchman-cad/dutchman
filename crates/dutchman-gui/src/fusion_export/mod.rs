@@ -29,6 +29,13 @@ use installer::Installer;
 use inventory::Inventory;
 use job::{Kind, Next, Status, Update};
 
+use crate::i18n::{self, Locale, Text};
+
+/// One of the window's own messages, in the app's language, with `values` filled in.
+pub(crate) fn say(text: Text, values: &[(&str, &str)]) -> String {
+    i18n::format(Locale::default(), text, values)
+}
+
 /// Where things live and how long to wait; replaced in tests and screenshots.
 #[derive(Clone, Debug)]
 pub struct Env {
@@ -335,7 +342,12 @@ impl Panel {
         self.stage = Stage::Listing;
         let folder = self.inventory_folder();
         let started = std::fs::create_dir_all(&folder)
-            .map_err(|why| format!("Cannot use Dutchman's folder for Fusion exports: {why}"))
+            .map_err(|why| {
+                say(
+                    Text::FusionExportListFolder,
+                    &[("reason", &why.to_string())],
+                )
+            })
             .and_then(|()| {
                 let _ = std::fs::remove_file(folder.join("inventory.json"));
                 let id = job::new_id();
@@ -381,7 +393,12 @@ impl Panel {
         self.agent = Some(agent.clone());
         self.ended = None;
         let started = std::fs::create_dir_all(&folder)
-            .map_err(|why| format!("Cannot use Dutchman's folder for Fusion exports: {why}"))
+            .map_err(|why| {
+                say(
+                    Text::FusionExportExportFolder,
+                    &[("reason", &why.to_string())],
+                )
+            })
             .and_then(|()| {
                 let id = job::new_id();
                 let request = job::build_job(&id, Kind::Export, &folder, &designs);
@@ -462,9 +479,7 @@ impl Panel {
             return;
         };
         match running.kind {
-            Kind::Inventory => {
-                self.list_failed("Stopped waiting for the list of your designs.".into())
-            }
+            Kind::Inventory => self.list_failed(say(Text::FusionExportStoppedWaitingList, &[])),
             Kind::Export => {
                 self.stage = if self.inventory.is_some() {
                     Stage::Picking
@@ -472,7 +487,7 @@ impl Panel {
                     Stage::ListFailed
                 };
                 self.error = Some((
-                    "Stopped waiting. If Fusion is still exporting, it carries on; choose the same designs again to follow on where it stops.".into(),
+                    say(Text::FusionExportStoppedWaitingExport, &[]),
                     Next::Nothing,
                 ));
             }
@@ -501,14 +516,14 @@ impl Panel {
                 };
                 self.stage = Stage::Finished;
                 self.ended = Some(Ended { status, folder });
-                self.tell_if_closed("The export from Fusion stopped: Fusion went away. Open Export from Fusion to carry on.");
+                self.tell_if_closed(Text::FusionExportClosedGone);
             }
         }
     }
 
-    fn tell_if_closed(&mut self, text: &str) {
+    fn tell_if_closed(&mut self, text: Text) {
         if !self.open {
-            self.notice = Some(text.to_owned());
+            self.notice = Some(say(text, &[]));
         }
     }
 
@@ -635,7 +650,7 @@ impl Panel {
                         }
                     });
                 } else if status.state == "canceled" {
-                    self.list_failed("Listing your designs was stopped.".into());
+                    self.list_failed(say(Text::FusionExportListCanceled, &[]));
                 } else {
                     let (text, _) = job::reason_info(
                         status.reason.as_deref().unwrap_or("error"),
@@ -658,9 +673,7 @@ impl Panel {
                 }
                 self.stage = Stage::Finished;
                 self.ended = Some(Ended { status, folder });
-                self.tell_if_closed(
-                    "The export from Fusion ended with problems. Open Export from Fusion to see them.",
-                );
+                self.tell_if_closed(Text::FusionExportClosedProblems);
                 None
             }
         }
@@ -685,7 +698,7 @@ impl Panel {
         };
         if self.inventory.is_none() {
             self.list_error
-                .get_or_insert_with(|| "There is no list of your designs yet.".into());
+                .get_or_insert_with(|| say(Text::FusionExportNoList, &[]));
         }
     }
 }
