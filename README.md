@@ -69,7 +69,7 @@ The [Dutchman add-on for FreeCAD](https://github.com/dutchman-cad/freecad-addon)
 - **Gerber fabrication ZIPs open as boards:** The bundled electronics module reads recognized Gerber sets.
 - **More history stays editable:** Fusion fixed-plane drafts, Split Face by flat faces, and extrudes ending at work planes now rebuild.
 - **Onshape downloads explain the choices:** The Onshape panel offers CAD Lifeboat first, and the API-key route shows the estimated API calls before a download starts.
-- **SolidCraft 0.55 is supported:** 0.52 stays the default target.
+- **SolidCraft 0.54 and 0.55 were supported at release:** 0.52 stays the default target.
 
 [v0.5.1 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.1) · [Changelog](CHANGELOG.md)
 
@@ -132,10 +132,10 @@ Early development: **Reads** says whether a format's geometry can be read, and e
 | Rhino | `.3dm` | Reads geometry | L2 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | ACIS | `.sat`, `.sab`, `.smt`, `.smb` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | STEP | `.step`, `.stp` | Reads geometry | L8 | Geometry through STEP; solids and surfaces SolidCraft can import |
-| Onshape bundle | `.onshape-bundle` | Reads geometry | – | One offline Part Studio; geometry and editable history where features map |
+| Onshape | `.onshape-bundle` | Reads geometry | – | Download documents via CAD Lifeboat, then convert bundles offline: a root Part Studio plus captured Derived studios, with geometry and editable history where features map; assemblies are not supported yet ([scope](docs/onshape.md)) |
 | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
 | OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
-| Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the electronics module (`dutchman-electronics`, included in every Dutchman download; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards) |
+| Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx`, recognized Gerber `.zip` | Reads geometry with the bundled electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards; recognized Gerber fabrication ZIPs). Building `.tsx` boards needs the tscircuit CLI (`tsci`) unless a saved build is available |
 | Unidentified part (Creo or NX) | `.prt` | Recognized, not read yet | – | Not yet |
 | Inventor drawing | `.idw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
 | SolidWorks drawing | `.slddrw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
@@ -154,9 +154,9 @@ Fusion tool libraries (`.tools`, `.json`) also convert to CamCraft's `.camtools`
 Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro (`.FCMacro`, `--to freecad`).
 <!-- /formats -->
 
-Electronics module updates are available from the [module releases](https://github.com/dutchman-cad/dutchman-electronics/releases).
+v0.5.1 shipped electronics module 0.2.0-rc.3. Electronics module updates are available from the [module releases](https://github.com/dutchman-cad/dutchman-electronics/releases).
 
-Designs open in SolidCraft 0.18.2 to 0.56 (0.56 support is newer than v0.5.1). v0.5.1 targets 0.52 by default because 0.53's evaluation is slow; 0.53 stays supported. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
+Designs open in SolidCraft 0.18.2 to 0.56 (0.56 support is newer than v0.5.1). v0.5.1 supports 0.54 and 0.55 and targets 0.52 by default while newer releases' evaluation performance is assessed; 0.53 stays supported. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
 
 A design Dutchman can't finish reading is stopped after 20 minutes with no progress (60 in all); in a Fusion `.f3z` archive it's left out and named, and the rest converts. Set `DUTCHMAN_DESIGN_TIME_LIMIT` to more minutes to give a large design longer.
 
@@ -290,7 +290,7 @@ The plugin opens one Fusion, Inventor, SolidWorks, Solid Edge, FreeCAD or downlo
 | Open a Fusion or Google Drive share link | No | Yes |
 | Open a folder, a zip or a batch of files at once | No (one file at a time) | Yes |
 | Keep converted designs up to date when the source changes (Sync) | No | Yes |
-| Electronics boards (KiCad, Altium, tscircuit) | No | Yes |
+| Electronics boards (KiCad, Altium, tscircuit, recognized Gerber fabrication ZIPs) | No | Yes, through the bundled electronics module; building `.tsx` needs `tsci` unless a saved build is available |
 | Other formats (STEP, CATIA, Creo, NX, Rhino, drawings) | No | Yes |
 | An assembly whose linked or missing parts must be found or downloaded | Only parts already in the folder you give it | Yes: folders, zips, share links, export from Fusion |
 | A very large assembly or long history | Up to what SolidCraft allows a plugin ([details](docs/solidcraft-plugin.md#the-memory-ceiling)) | Yes |
