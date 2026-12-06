@@ -2214,7 +2214,12 @@ mod tests {
             isolated_within("sleep 30", Duration::from_secs(1));
         });
         let text = std::fs::read_to_string(&log).unwrap();
-        let processes: Vec<&str> = text.lines().filter(|l| l.contains(" process ")).collect();
+        // Other programs Dutchman starts on the way (such as the memory check on macOS)
+        // log their own start lines; only the converter's lines are checked here.
+        let processes: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains(" process ") && l.contains(": fake-worker (pid "))
+            .collect();
         assert!(processes.len() >= 4, "{text}");
         assert!(
             processes[0].contains(" process start: fake-worker (pid ")
