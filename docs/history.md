@@ -771,3 +771,11 @@ versions warn on a design saved in 0.56.0 and open what they can. Dutchman
 still writes design format 23; drawings are created through SolidCraft's drawing
 commands, so SolidCraft writes its own drawing format. The default Dutchman
 target remains 0.52 pending performance measurements on representative designs.
+
+SolidCraft 0.57.0 saves design format 80 and drawing format 17. Dutchman
+still writes design format 23; drawings are created through SolidCraft's drawing
+commands, so SolidCraft writes its own drawing format. The default Dutchman
+target remains 0.52 pending performance measurements on representative designs.
+The app ID is now `io.tangencylabs.solidcraft`; Dutchman already recognizes both
+app IDs. SolidCraft 0.57 removes `solvecraft-cli` and the `SOLVECRAFT_*` variables;
+use `solidcraft-cli` and `SOLIDCRAFT_*` instead. Older `.solvecraft` files still open.
