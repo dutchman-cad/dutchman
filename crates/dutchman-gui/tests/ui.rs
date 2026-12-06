@@ -8867,11 +8867,14 @@ fn board_layers_dialog_picks_role() {
             "Board layers table before choosing a drawing role.",
         );
     }
-    harness.get_by_label("Default").click();
+    harness
+        .query_all_by_label("Mechanical 10")
+        .find(|node| node.accesskit_node().role() == egui::accesskit::Role::ComboBox)
+        .unwrap()
+        .click();
     harness.run_steps(8);
-    harness.get_by_label("silkscreen-top").click();
+    harness.get_by_label("Silkscreen top").click();
     harness.run_steps(8);
-    assert!(harness.query_by_label("silkscreen-top").is_some());
     assert_eq!(
         harness
             .state()

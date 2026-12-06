@@ -3895,17 +3895,17 @@ impl App {
                                             .get("name")
                                             .and_then(serde_json::Value::as_str)
                                             .unwrap_or("");
-                                        ui.label(name);
+                                        let name_label = ui.label(name);
                                         ui.label(
                                             row.get("kind")
                                                 .and_then(serde_json::Value::as_str)
                                                 .unwrap_or("—"),
                                         );
-                                        ui.label(
+                                        ui.label(layer_role_label(
                                             row.get("drawn_as")
                                                 .and_then(serde_json::Value::as_str)
-                                                .unwrap_or("—"),
-                                        );
+                                                .unwrap_or(""),
+                                        ));
                                         let mut role = self
                                             .layer_file
                                             .as_ref()
@@ -3918,9 +3918,9 @@ impl App {
                                         let before = role.clone();
                                         egui::ComboBox::from_id_salt(("layer_role", name))
                                             .selected_text(if role.is_empty() {
-                                                "Default"
+                                                "Default".to_owned()
                                             } else {
-                                                &role
+                                                layer_role_label(&role)
                                             })
                                             .show_ui(ui, |ui| {
                                                 for choice in [
@@ -3938,9 +3938,9 @@ impl App {
                                                         &mut role,
                                                         choice.to_owned(),
                                                         if choice.is_empty() {
-                                                            "Default"
+                                                            "Default".to_owned()
                                                         } else {
-                                                            choice
+                                                            layer_role_label(choice)
                                                         },
                                                     );
                                                 }
@@ -3959,13 +3959,12 @@ impl App {
                                                     })
                                                 {
                                                     let choice = format!("copper-{copper}");
-                                                    ui.selectable_value(
-                                                        &mut role,
-                                                        choice.clone(),
-                                                        choice,
-                                                    );
+                                                    let text = layer_role_label(&choice);
+                                                    ui.selectable_value(&mut role, choice, text);
                                                 }
-                                            });
+                                            })
+                                            .response
+                                            .labelled_by(name_label.id);
                                         if before != role {
                                             if let Some(path) = &self.layer_file {
                                                 let mappings = self
@@ -6468,6 +6467,28 @@ fn preset_help(response: &egui::Response, description: &str) {
     response.ctx.accesskit_node_builder(response.id, |node| {
         node.set_description(description);
     });
+}
+
+/// A drawing role in plain words: `silkscreen-top` is "Silkscreen top", a copper role names
+/// its layer, and anything else is shown as the module wrote it.
+fn layer_role_label(role: &str) -> String {
+    match role {
+        "" => "—".to_owned(),
+        "left-out" | "none" => "Left out".to_owned(),
+        "silkscreen-top" => "Silkscreen top".to_owned(),
+        "silkscreen-bottom" => "Silkscreen bottom".to_owned(),
+        "mask-top" => "Solder mask top".to_owned(),
+        "mask-bottom" => "Solder mask bottom".to_owned(),
+        "paste-top" => "Paste top".to_owned(),
+        "paste-bottom" => "Paste bottom".to_owned(),
+        "mechanical" => "Mechanical".to_owned(),
+        "outline" => "Board outline".to_owned(),
+        "copper-all" => "Copper, every layer".to_owned(),
+        other => match other.strip_prefix("copper-") {
+            Some(layer) => format!("Copper ({layer})"),
+            None => other.to_owned(),
+        },
+    }
 }
 
 fn board_no_bodies_supported() -> bool {
