@@ -547,8 +547,9 @@ pub(crate) fn start() -> std::io::Result<()> {
             // visible: Open the app, file, folder or installer requested by the user.
             let mut command = dutchman_launcher::visible_command("open");
             command.args(args);
-            dutchman_core::activity::start(&command, OPEN_LIFEBOAT);
-            if command.status().is_ok_and(|status| status.success()) {
+            if dutchman_core::activity::status(&mut command, OPEN_LIFEBOAT)
+                .is_ok_and(|status| status.success())
+            {
                 return Ok(());
             }
         }
@@ -566,16 +567,14 @@ pub(crate) fn start() -> std::io::Result<()> {
             .ok_or_else(|| std::io::Error::other("CAD Lifeboat is not installed"))?;
         // visible: Open the app, file, folder or installer requested by the user.
         let mut command = dutchman_launcher::visible_command(exe);
-        dutchman_core::activity::start(&command, OPEN_LIFEBOAT);
-        command.spawn().map(|_| ())
+        dutchman_core::activity::launch(&mut command, OPEN_LIFEBOAT)
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         // The binary keeps its name `lifeboat` under both app names.
         // visible: Open the app, file, folder or installer requested by the user.
         let mut command = dutchman_launcher::visible_command("lifeboat");
-        dutchman_core::activity::start(&command, OPEN_LIFEBOAT);
-        command.spawn().map(|_| ())
+        dutchman_core::activity::launch(&mut command, OPEN_LIFEBOAT)
     }
 }
 

@@ -216,15 +216,12 @@ fn unix_reveal_command(path: &Path, macos: bool) -> Command {
 
 /// Starts `command` to do `purpose` and reaps it in the background.
 fn spawn(command: &mut Command, purpose: &str) -> Result<(), String> {
-    dutchman_core::activity::start(command, purpose);
-    let program = command.get_program().to_string_lossy().into_owned();
-    let mut child = command
-        .spawn()
-        .map_err(|err| format!("could not start {program}: {err}"))?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    dutchman_core::activity::launch(command, purpose).map_err(|err| {
+        format!(
+            "could not start {}: {err}",
+            command.get_program().to_string_lossy()
+        )
+    })
 }
 
 /// Explorer requires native separators, including when an app built a mixed path.

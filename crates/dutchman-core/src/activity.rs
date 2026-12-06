@@ -15,7 +15,7 @@ use std::cell::RefCell;
 #[cfg(not(target_family = "wasm"))]
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
@@ -128,9 +128,6 @@ pub enum Event<'a> {
         purpose: &'a str,
         pid: u32,
     },
-    /// A process is about to start: its program's file name and why. Written before the
-    /// start, so it has no process id yet.
-    Starting { program: &'a str, purpose: &'a str },
     /// A process Dutchman started ended, or stopped being watched, and how.
     End {
         program: &'a str,
@@ -166,9 +163,6 @@ pub fn line(time: SystemTime, event: &Event<'_>) -> String {
             "process start",
             format!("{program} (pid {pid}) to {purpose}"),
         ),
-        Event::Starting { program, purpose } => {
-            ("process start", format!("{program} to {purpose}"))
-        }
         Event::End {
             program,
             purpose,
@@ -242,17 +236,51 @@ pub fn request(url: &str, purpose: &str) {
     }
 }
 
-/// Records that `command`'s program is about to start to do `purpose`, before it starts. Only
-/// the program's file name is kept: never its folder, arguments or environment, so no path the
-/// person chose, file contents or key reaches the log. Looks at `command` only while recording.
-/// A process watched to its end is wrapped in [`Process`] instead, which records both.
-pub fn start(command: &Command, purpose: &str) {
-    if recording() {
-        record(&Event::Starting {
-            program: &program_name(Path::new(command.get_program())),
-            purpose,
+/// Starts `command` to do `purpose`, recording its start with its process id, or that it could
+/// not start and why. Only the program's file name is kept: never its folder, arguments or
+/// environment, so no path the person chose, file contents or key reaches the log. Its end is
+/// recorded when it is waited for, stopped, or no longer watched.
+pub fn spawn(command: &mut Command, purpose: &str) -> std::io::Result<Process> {
+    let spawned = command.spawn();
+    Process::from_spawn(spawned, Path::new(command.get_program()), purpose)
+}
+
+/// Runs `command` to do `purpose` to its end, like [`Command::status`], recording its start
+/// and how it ended.
+pub fn status(command: &mut Command, purpose: &str) -> std::io::Result<ExitStatus> {
+    spawn(command, purpose)?.wait()
+}
+
+/// Runs `command` to do `purpose` to its end, like [`Command::output`]: with no input and both
+/// outputs captured, recording its start and how it ended.
+pub fn output(command: &mut Command, purpose: &str) -> std::io::Result<Output> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    spawn(command, purpose)?.wait_with_output()
+}
+
+/// Starts `command` to do `purpose` and waits for it on a thread of its own, for a program that
+/// goes on by itself, such as an app or a folder window: the caller goes on at once, and the end
+/// is recorded, in the same log, when it comes.
+pub fn launch(command: &mut Command, purpose: &str) -> std::io::Result<()> {
+    let mut process = spawn(command, purpose)?;
+    let Some(log) = destination() else {
+        // Nothing to record: leave it running unwatched, as before the activity log.
+        return Ok(());
+    };
+    let log = Some(log);
+    // Without a thread to wait on, the process is still running: dropping it records that it
+    // is no longer watched.
+    let _ = std::thread::Builder::new()
+        .name("activity-wait".to_owned())
+        .spawn(move || {
+            with_log(log, || {
+                let _ = process.wait();
+            });
         });
-    }
+    Ok(())
 }
 
 /// Records a request that ended at `reached` after redirects from `requested`, when that is
@@ -427,6 +455,30 @@ impl Process {
         waited
     }
 
+    /// Like [`Child::wait_with_output`], recording the end once the process has exited. Its
+    /// input is closed first, and its outputs are read only when they were captured.
+    pub fn wait_with_output(mut self) -> std::io::Result<Output> {
+        drop(self.child.stdin.take());
+        let stdout = self.child.stdout.take();
+        let stderr = self.child.stderr.take();
+        let (stdout, stderr) = std::thread::scope(|scope| {
+            let stderr = scope.spawn(move || read_all(stderr));
+            let stdout = read_all(stdout);
+            let stderr = stderr.join().unwrap_or_else(|_| {
+                Err(std::io::Error::other(
+                    "the program's error output could not be read",
+                ))
+            });
+            (stdout, stderr)
+        });
+        let status = self.wait()?;
+        Ok(Output {
+            status,
+            stdout: stdout?,
+            stderr: stderr?,
+        })
+    }
+
     /// Like [`Child::kill`], recording that Dutchman stopped it.
     pub fn kill(&mut self) -> std::io::Result<()> {
         let killed = self.child.kill();
@@ -466,6 +518,15 @@ impl Drop for Process {
     fn drop(&mut self) {
         self.end("no longer watched");
     }
+}
+
+/// Everything left in `pipe`, if there is one.
+fn read_all(pipe: Option<impl std::io::Read>) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if let Some(mut pipe) = pipe {
+        pipe.read_to_end(&mut bytes)?;
+    }
+    Ok(bytes)
 }
 
 /// A program's file name only: never its folder or arguments.
@@ -579,13 +640,6 @@ mod tests {
                 "process start: solidcraft-cli (pid 42) to check the written design",
             ),
             (
-                Event::Starting {
-                    program: "xdg-open",
-                    purpose: "open a folder",
-                },
-                "process start: xdg-open to open a folder",
-            ),
-            (
                 Event::End {
                     program: "solidcraft-cli",
                     purpose: "check the written design",
@@ -685,35 +739,143 @@ mod tests {
         }
     }
 
+    /// The lines `log` holds for `program`: other programs, such as a memory check, may start
+    /// while a test runs.
+    fn lines_for(log: &Path, program: &str) -> Vec<String> {
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        text.lines()
+            .filter(|line| line.contains(&format!(": {program} ")))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[cfg(unix)]
     #[test]
-    fn a_start_is_recorded_by_program_name_only_while_recording() {
+    fn a_run_is_recorded_by_program_name_with_its_exit_status() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join(FILE_NAME);
-        let mut command = crate::background_command("/home/acme/tools/helper-secret-folder/gio");
+        let mut command = crate::background_command("sh");
         command
-            .args(["trash", "--", "/home/acme/designs/bracket.sc"])
+            .args(["-c", "exit 3", "/home/acme/designs/bracket.sc"])
             .env("TOKEN", "secret-key");
-        with_log(None, || start(&command, "move a file to the trash"));
-        assert!(!log.exists());
-        with_log(Some(log.clone()), || {
-            start(&command, "move a file to the trash")
+        let status = with_log(Some(log.clone()), || {
+            status(&mut command, "move a file to the trash").unwrap()
         });
-        let text = std::fs::read_to_string(&log).unwrap();
-        assert_eq!(text.lines().count(), 1, "{text}");
+        assert_eq!(status.code(), Some(3));
+        let lines = lines_for(&log, "sh");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let pid = lines[0]
+            .split_once(" process start: sh (pid ")
+            .and_then(|(_, rest)| rest.split_once(')'))
+            .map(|(pid, _)| pid.to_owned())
+            .unwrap();
         assert!(
-            text.ends_with(" process start: gio to move a file to the trash\n"),
-            "{text}"
+            lines[0].ends_with(&format!(
+                " process start: sh (pid {pid}) to move a file to the trash"
+            )),
+            "{lines:?}"
         );
-        for secret in [
-            "acme",
-            "helper-secret-folder",
-            "trash --",
-            "bracket",
-            "TOKEN",
-            "secret-key",
-        ] {
+        assert!(
+            lines[1].ends_with(&format!(
+                " process end: sh (pid {pid}) to move a file to the trash: exit code 3"
+            )),
+            "{lines:?}"
+        );
+        let text = std::fs::read_to_string(&log).unwrap();
+        for secret in ["acme", "bracket", "exit 3", "TOKEN", "secret-key"] {
             assert!(!text.contains(secret), "{secret} in {text}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_is_captured_and_its_end_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join(FILE_NAME);
+        let mut command = crate::background_command("sh");
+        command.args(["-c", "echo out; echo err >&2; exit 2"]);
+        let output = with_log(Some(log.clone()), || {
+            output(&mut command, "read the system version").unwrap()
+        });
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(output.stdout, b"out\n");
+        assert_eq!(output.stderr, b"err\n");
+        let lines = lines_for(&log, "sh");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains(" process start: sh (pid "), "{lines:?}");
+        assert!(
+            lines[1].ends_with(" to read the system version: exit code 2"),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_is_recorded_without_a_start_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join(FILE_NAME);
+        let missing = dir.path().join("acme-tools").join("missing-tool");
+        let failed = with_log(Some(log.clone()), || {
+            status(
+                &mut crate::background_command(&missing),
+                "run a missing tool",
+            )
+        });
+        assert!(failed.is_err());
+        let lines = lines_for(&log, "missing-tool");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains(" process did not start: missing-tool to run a missing tool: "),
+            "{lines:?}"
+        );
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(!text.contains("process start"), "{text}");
+        assert!(!text.contains("acme-tools"), "{text}");
+    }
+
+    #[test]
+    fn nothing_is_written_for_processes_while_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing-tool");
+        with_log(None, || {
+            assert!(status(&mut crate::background_command(&missing), "run it").is_err());
+            assert!(output(&mut crate::background_command(&missing), "run it").is_err());
+            assert!(launch(&mut crate::background_command(&missing), "run it").is_err());
+            #[cfg(unix)]
+            {
+                let mut command = crate::background_command("sh");
+                command.args(["-c", "exit 0"]);
+                assert!(status(&mut command, "run it").unwrap().success());
+                assert!(output(&mut command, "run it").unwrap().status.success());
+                launch(&mut command, "run it").unwrap();
+            }
+        });
+        // A launched program's end is recorded from another thread: give it time to come.
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_launched_program_ends_in_the_same_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join(FILE_NAME);
+        let mut command = crate::background_command("sh");
+        command.args(["-c", "exit 4"]);
+        with_log(Some(log.clone()), || {
+            launch(&mut command, "open a folder").unwrap();
+        });
+        let deadline = crate::time::Instant::now() + Duration::from_secs(30);
+        let mut lines = lines_for(&log, "sh");
+        while lines.len() < 2 && crate::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            lines = lines_for(&log, "sh");
+        }
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains(" process start: sh (pid "), "{lines:?}");
+        assert!(
+            lines[1].ends_with(" to open a folder: exit code 4"),
+            "{lines:?}"
+        );
     }
 
     #[test]

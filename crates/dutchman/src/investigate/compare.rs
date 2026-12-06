@@ -460,10 +460,9 @@ pub fn convert_with(
         .stdout(file)
         .stderr(Stdio::null());
     dutchman_core::activity::pass_on(&mut command);
-    dutchman_core::activity::start(&command, "convert the design with a build to compare");
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("could not start it: {e}"))?;
+    let mut child =
+        dutchman_core::activity::spawn(&mut command, "convert the design with a build to compare")
+            .map_err(|e| format!("could not start it: {e}"))?;
     let started = Instant::now();
     loop {
         match child.try_wait() {
@@ -645,15 +644,26 @@ mod tests {
             let _ = convert_with(&program, &input, &dir.path().join("on"), limit);
         });
         let text = std::fs::read_to_string(&log).unwrap();
-        let starts: Vec<&str> = text
+        // Only this program's lines: a memory check may start meanwhile.
+        let lines: Vec<&str> = text
             .lines()
-            .filter(|line| line.contains(" process start: "))
+            .filter(|line| line.contains(": dutchman-older (pid "))
             .collect();
-        assert_eq!(starts.len(), 1, "{text}");
+        assert_eq!(lines.len(), 2, "{text}");
         assert!(
-            starts[0].ends_with(
-                " process start: dutchman-older to convert the design with a build to compare"
-            ),
+            lines[0].contains(" process start: dutchman-older (pid "),
+            "{text}"
+        );
+        assert!(
+            lines[0].ends_with(") to convert the design with a build to compare"),
+            "{text}"
+        );
+        assert!(
+            lines[1].contains(" process end: dutchman-older (pid "),
+            "{text}"
+        );
+        assert!(
+            lines[1].ends_with(") to convert the design with a build to compare: exit code 0"),
             "{text}"
         );
         assert!(!text.contains("bracket"), "{text}");

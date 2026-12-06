@@ -50,11 +50,12 @@ pub(super) fn spawn(install: &Install, tag: &str) -> Result<(), String> {
     // Initialize before launch so an interrupted helper is reported on the next start too.
     std::fs::write(folder.join(LOG), "Scoop update is starting.\n")
         .map_err(|e| format!("Could not create the Scoop update log: {e}"))?;
-    let result = handoff(std::process::id(), &scoop, shims, &folder, tag)
-        .command("start the Scoop update helper")
-        .spawn();
+    let result = dutchman_core::activity::launch(
+        &mut handoff(std::process::id(), &scoop, shims, &folder, tag).command(),
+        "start the Scoop update helper",
+    );
     match result {
-        Ok(_) => Ok(()),
+        Ok(()) => Ok(()),
         Err(e) => {
             let _ = std::fs::remove_file(folder.join(LOG));
             Err(format!("Could not start the Scoop update helper: {e}. Copy the command to retry in PowerShell."))

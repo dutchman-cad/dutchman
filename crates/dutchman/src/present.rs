@@ -167,8 +167,8 @@ pub const SEND_STEP_TEXT: &str = "Strongly recommended: a STEP export of the exa
      (same version, part positions and state) lets us check every part. It really helps us fix it.";
 /// The third card for a drawing, which has no STEP export: the same drawing as a PDF or DXF.
 pub const SEND_DRAWING_TITLE: &str = "Please add a PDF or DXF export";
-pub const SEND_DRAWING_TEXT: &str = "Strongly recommended: a PDF or DXF export of the same \
-     drawing lets us check what the sheets should show. It really helps us fix it.";
+pub const SEND_DRAWING_TEXT: &str = "If you have one, a PDF or DXF export of the same drawing \
+     lets us check what the sheets should show. It really helps us fix it.";
 pub const SEND_SMALL_PRINT: &str = "Only the Dutchman team sees it. It's never published or \
      used in public tests, and we delete it on request.";
 pub const SEND_COPIED: &str = "The message is copied: paste it into the DM with Dutchy.";
@@ -262,7 +262,7 @@ fn drawing_intro(report: &Value) -> Option<String> {
         .into_iter()
         .find(|f| f.id() == id)?;
     Some(format!(
-        "Dutchman doesn't read {} drawings yet. Sending it helps us build that:",
+        "Dutchman doesn't read {} drawings yet. If you can share the file, these steps send it privately; you don't have to:",
         format.family()
     ))
 }
@@ -1097,7 +1097,7 @@ mod tests {
         );
         assert_eq!(
             steps.intro,
-            "Dutchman doesn't read Inventor drawings yet. Sending it helps us build that:"
+            "Dutchman doesn't read Inventor drawings yet. If you can share the file, these steps send it privately; you don't have to:"
         );
         assert_eq!(steps.step_title, SEND_DRAWING_TITLE);
         assert_eq!(steps.step_note, Some(SEND_DRAWING_TEXT));

@@ -92,8 +92,8 @@ only its suffix.
 | Onshape drawing export | `.dwg`, `.dxf` | Accepted as DWG or DXF; not decoded yet. A PDF export carries no geometry Dutchman can use and is not accepted. |
 
 A drawing that cannot be read yet is reported as a failed conversion with the section's
-`status: "not_decoded"`; the report says what was identified so the reader can be built
-from it. The plugin converts models only and does not list drawings.
+`status: "not_decoded"`; the report says what was identified and that reading it isn't supported
+yet. The plugin converts models only and does not list drawings.
 
 ## Solid Edge
 
