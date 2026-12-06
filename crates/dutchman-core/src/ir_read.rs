@@ -72,6 +72,11 @@ pub(crate) struct Scope<'a> {
 }
 
 impl ReadView {
+    #[cfg(test)]
+    pub(crate) fn from_test_document(document: Value) -> Self {
+        Self { document }
+    }
+
     pub(crate) fn new(ir: &CadIr) -> Result<Self, serde_json::Error> {
         Ok(Self {
             document: crate::ir_wire::to_value(ir)?,
