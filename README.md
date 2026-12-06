@@ -69,7 +69,7 @@ The [Dutchman add-on for FreeCAD](https://github.com/dutchman-cad/freecad-addon)
 - **Gerber fabrication ZIPs open as boards:** The bundled electronics module reads recognized Gerber sets.
 - **More history stays editable:** Fusion fixed-plane drafts, Split Face by flat faces, and extrudes ending at work planes now rebuild.
 - **Onshape downloads explain the choices:** The Onshape panel offers CAD Lifeboat first, and the API-key route shows the estimated API calls before a download starts.
-- **SolidCraft 0.54 and 0.55 were supported at release:** 0.52 stays the default target.
+- **SolidCraft 0.54 and 0.55 are supported:** 0.52 stays the default target.
 
 [v0.5.1 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.1) · [Changelog](CHANGELOG.md)
 
@@ -156,7 +156,7 @@ Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro
 
 v0.5.1 shipped electronics module 0.2.0-rc.3. Electronics module updates are available from the [module releases](https://github.com/dutchman-cad/dutchman-electronics/releases).
 
-Designs open in SolidCraft 0.18.2 to 0.56 (0.56 support is newer than v0.5.1). v0.5.1 supports 0.54 and 0.55 and targets 0.52 by default while newer releases' evaluation performance is assessed; 0.53 stays supported. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
+Designs open in SolidCraft 0.18.2 to 0.56 (0.56 support is newer than v0.5.1). v0.5.1 supports 0.54 and 0.55 and targets 0.52 by default because 0.53's evaluation is slow; 0.53 stays supported. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
 
 A design Dutchman can't finish reading is stopped after 20 minutes with no progress (60 in all); in a Fusion `.f3z` archive it's left out and named, and the rest converts. Set `DUTCHMAN_DESIGN_TIME_LIMIT` to more minutes to give a large design longer.
 
