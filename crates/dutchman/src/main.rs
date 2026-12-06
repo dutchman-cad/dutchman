@@ -340,6 +340,12 @@ enum Command {
         #[arg(long, conflicts_with = "json")]
         markdown: bool,
     },
+    /// List board source layers and their default drawing roles as JSON.
+    Layers {
+        file: PathBuf,
+        #[arg(long)]
+        board: Option<String>,
+    },
     /// List a native CAD file's bodies, features and parameters, and what Dutchman can map of
     /// each feature, without converting or writing anything.
     Contents {
@@ -521,6 +527,29 @@ fn run_cli() -> ExitCode {
         return contents_command(&cli.command, quiet, verbose);
     }
     match cli.command {
+        Command::Layers { file, board } => {
+            let result = dutchman_core::module::find()
+                .ok_or_else(dutchman_core::module::missing_message)
+                .and_then(|program| {
+                    dutchman_core::module::layers(
+                        &program,
+                        &file,
+                        board.as_deref(),
+                        &Default::default(),
+                    )
+                    .map_err(|e| e.to_string())
+                });
+            match result {
+                Ok(value) => {
+                    println!("{value}");
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("{message}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::FromSolidcraft { file } => {
             let program = dutchman_launcher::find_tool("gui").or_else(|| {
                 let executable = std::env::current_exe().ok()?;
@@ -1331,6 +1360,7 @@ fn run_cli() -> ExitCode {
                 also: search,
                 copper: Default::default(),
                 board_bodies: Default::default(),
+                layers: Default::default(),
                 board_mask: Default::default(),
                 board_variant: None,
                 models_dir: None,
@@ -1949,6 +1979,7 @@ fn contents_command(command: &Command, quiet: bool, verbose: bool) -> ExitCode {
         also: search.clone(),
         copper: Default::default(),
         board_bodies: Default::default(),
+        layers: Default::default(),
         board_mask: Default::default(),
         board_variant: None,
         models_dir: None,
@@ -2463,3 +2494,26 @@ mod output_tests {
 #[cfg(test)]
 #[path = "../tests/support/net.rs"]
 mod test_support;
+
+#[cfg(test)]
+mod layer_parsing_tests {
+    use super::*;
+    #[test]
+    fn repeated_board_layers() {
+        let cli = Cli::try_parse_from([
+            "dutchman",
+            "convert",
+            "board.PcbDoc",
+            "out.sc",
+            "--layer",
+            "Mechanical 10=silkscreen-top",
+            "--layer",
+            "purpose:CourtyardTop=none",
+        ])
+        .unwrap();
+        let Command::Convert { options, .. } = cli.command else {
+            panic!("convert expected")
+        };
+        assert_eq!(options.layers.len(), 2);
+    }
+}

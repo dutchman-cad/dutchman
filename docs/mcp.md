@@ -1550,3 +1550,9 @@ If no usable geometry can be read, export STEP from Alibre Design and convert th
 file instead. See [Alibre Design](alibre.md).
 
 For circuit boards, we accept `board_bodies: "none"` to place parts without 3D bodies or missing-model notes. We send it only when the installed module advertises that value in `info --json`; older modules keep their behavior and the report explains the unsupported selection.
+
+Board conversion accepts `layers`, an array of objects with `source` and `role`
+strings, for example
+`[{"source":"purpose:CourtyardTop","role":"silkscreen-top"}]`.
+The roles and precedence match the CLI's repeatable `--layer SOURCE=ROLE`.
+An electronics module that does not advertise layer mapping returns an error.

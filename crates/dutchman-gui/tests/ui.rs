@@ -8831,3 +8831,70 @@ fn a_file_dropped_during_a_conversion_joins_the_list() {
         }
     }
 }
+
+#[test]
+fn board_layers_dialog_picks_role() {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1280.0, 900.0))
+        .build_eframe(|cc| test_app(cc));
+    harness
+        .state_mut()
+        .add_inputs([PathBuf::from("synthetic.PcbDoc")]);
+    harness.run_steps(8);
+    harness.get_by_label("Advanced").click_accesskit();
+    harness.run_steps(8);
+    harness.get_by_label("Layers…").scroll_to_me();
+    harness.run_steps(8);
+    harness.get_by_label("Layers…").click();
+    harness
+        .state_mut()
+        .offer_layers_for_test(serde_json::json!({
+            "schema":"dutchman.module-layers/1",
+            "format":"altium_pcbdoc",
+            "layers":[{"name":"Mechanical 10","kind":"courtyard","drawn_as":"left-out"}]
+        }));
+    harness.run_steps(8);
+    assert!(harness.query_by_label("Mechanical 10").is_some());
+    if let Some(dir) = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS") {
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        shot(
+            &mut harness,
+            &dir,
+            &mut String::new(),
+            "board-layers-open",
+            "day",
+            "Board layers table before choosing a drawing role.",
+        );
+    }
+    harness.get_by_label("Default").click();
+    harness.run_steps(8);
+    harness.get_by_label("silkscreen-top").click();
+    harness.run_steps(8);
+    assert!(harness.query_by_label("silkscreen-top").is_some());
+    assert_eq!(
+        harness
+            .state()
+            .layer_choices_for_test(Path::new("synthetic.PcbDoc")),
+        &["Mechanical 10=silkscreen-top"
+            .parse::<dutchman_core::module::LayerMapping>()
+            .unwrap()]
+    );
+    assert!(harness
+        .state()
+        .layer_choices_for_test(Path::new("another.PcbDoc"))
+        .is_empty());
+
+    if let Some(dir) = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS") {
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        shot(
+            &mut harness,
+            &dir,
+            &mut String::new(),
+            "board-layers-role",
+            "day",
+            "Mechanical 10 drawn as silkscreen-top.",
+        );
+    }
+}

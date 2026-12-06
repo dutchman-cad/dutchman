@@ -206,6 +206,11 @@ pub struct App {
     onshape_locale: crate::i18n::Locale,
     onshape_note: Option<String>,
     board_mask_capability: Option<bool>,
+    layer_dialog: bool,
+    layer_list: Option<Result<serde_json::Value, String>>,
+    layer_file: Option<PathBuf>,
+    layer_query: Option<std::sync::mpsc::Receiver<Result<serde_json::Value, String>>>,
+
     consent: crate::report_consent::Consent,
     /// The row whose file the DM step sends privately, and the saved bundle to send instead of
     /// the original, once "Send the whole file privately" was chosen in the review.
@@ -685,6 +690,11 @@ impl App {
             onshape_locale: crate::i18n::Locale::default(),
             onshape_note: None,
             board_mask_capability: None,
+            layer_dialog: false,
+            layer_list: None,
+            layer_file: None,
+            layer_query: None,
+
             inputs: Vec::new(),
             share_link: String::new(),
             pending_links: Vec::new(),
@@ -1468,7 +1478,15 @@ impl App {
         };
     }
 
-    /// Supplies the module mask capability for synthetic UI review.
+    /// Supplies a synthetic layer list for UI review.
+    #[doc(hidden)]
+    pub fn offer_layers_for_test(&mut self, value: serde_json::Value) {
+        self.layer_dialog = true;
+        self.layer_query = None;
+        self.layer_file = self.inputs.first().cloned();
+        self.layer_list = Some(Ok(value));
+    }
+
     #[cfg(feature = "test-support")]
     pub fn offer_board_mask_for_test(&mut self, supported: bool) {
         self.board_mask_capability = Some(supported);
@@ -3613,6 +3631,38 @@ impl App {
         ui.end_row();
     }
 
+    /// Query board layers without blocking the window.
+    fn request_layer_list(&mut self, ctx: &egui::Context) {
+        self.layer_list = None;
+        self.layer_query = None;
+        let Some(path) = self.layer_file.clone() else {
+            return;
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.layer_query = Some(receiver);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = dutchman_core::module::find()
+                .ok_or_else(dutchman_core::module::missing_message)
+                .and_then(|program| {
+                    dutchman_core::module::layers(&program, &path, None, &Default::default())
+                        .map_err(|e| e.to_string())
+                });
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+    }
+
+    /// The per-file layer choices, for UI review.
+    #[doc(hidden)]
+    pub fn layer_choices_for_test(&self, path: &Path) -> &[dutchman_core::module::LayerMapping] {
+        self.options
+            .file_layers
+            .get(path)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
     /// The options everything is converted with: Preset, then Advanced, then the output format,
     /// replacing and the checks. Labels stand in one column, before their controls, and the
     /// same rows serve a mechanical design and a circuit board.
@@ -3784,6 +3834,176 @@ impl App {
                     .labelled_by(label.id);
             });
             ui.end_row();
+        }
+        ui.label("Artwork layers");
+        if ui
+            .add_enabled(board, egui::Button::new("Layers…"))
+            .clicked()
+        {
+            self.layer_dialog = true;
+            self.layer_file = self.inputs.first().cloned();
+            self.request_layer_list(ui.ctx());
+        }
+        ui.end_row();
+        if let Some(result) = self
+            .layer_query
+            .as_ref()
+            .and_then(|query| query.try_recv().ok())
+        {
+            self.layer_list = Some(result);
+            self.layer_query = None;
+        }
+        let mut query_requested = false;
+        if self.layer_dialog {
+            egui::Window::new("Layers")
+                .open(&mut self.layer_dialog)
+                .show(ui.ctx(), |ui| {
+                    if self.inputs.len() > 1 {
+                        let before = self.layer_file.clone();
+                        egui::ComboBox::from_id_salt("layer_file")
+                            .selected_text(
+                                self.layer_file
+                                    .as_ref()
+                                    .map(|p| p.display().to_string())
+                                    .unwrap_or_default(),
+                            )
+                            .show_ui(ui, |ui| {
+                                for path in &self.inputs {
+                                    ui.selectable_value(
+                                        &mut self.layer_file,
+                                        Some(path.clone()),
+                                        path.display().to_string(),
+                                    );
+                                }
+                            });
+                        if before != self.layer_file {
+                            query_requested = true;
+                        }
+                    }
+                    match &self.layer_list {
+                        Some(Ok(value)) => {
+                            if let Some(rows) =
+                                value.get("layers").and_then(serde_json::Value::as_array)
+                            {
+                                egui::Grid::new("layer_table").striped(true).show(ui, |ui| {
+                                    for header in ["Layer", "Type", "Default drawing", "Draw as"] {
+                                        ui.label(header);
+                                    }
+                                    ui.end_row();
+                                    for row in rows {
+                                        let name = row
+                                            .get("name")
+                                            .and_then(serde_json::Value::as_str)
+                                            .unwrap_or("");
+                                        ui.label(name);
+                                        ui.label(
+                                            row.get("kind")
+                                                .and_then(serde_json::Value::as_str)
+                                                .unwrap_or("—"),
+                                        );
+                                        ui.label(
+                                            row.get("drawn_as")
+                                                .and_then(serde_json::Value::as_str)
+                                                .unwrap_or("—"),
+                                        );
+                                        let mut role = self
+                                            .layer_file
+                                            .as_ref()
+                                            .and_then(|path| self.options.file_layers.get(path))
+                                            .into_iter()
+                                            .flatten()
+                                            .find(|m| m.source == name)
+                                            .map(|m| m.role.clone())
+                                            .unwrap_or_default();
+                                        let before = role.clone();
+                                        egui::ComboBox::from_id_salt(("layer_role", name))
+                                            .selected_text(if role.is_empty() {
+                                                "Default"
+                                            } else {
+                                                &role
+                                            })
+                                            .show_ui(ui, |ui| {
+                                                for choice in [
+                                                    "",
+                                                    "silkscreen-top",
+                                                    "silkscreen-bottom",
+                                                    "mask-top",
+                                                    "mask-bottom",
+                                                    "paste-top",
+                                                    "paste-bottom",
+                                                    "mechanical",
+                                                    "none",
+                                                ] {
+                                                    ui.selectable_value(
+                                                        &mut role,
+                                                        choice.to_owned(),
+                                                        if choice.is_empty() {
+                                                            "Default"
+                                                        } else {
+                                                            choice
+                                                        },
+                                                    );
+                                                }
+                                                for copper in rows
+                                                    .iter()
+                                                    .filter(|r| {
+                                                        r.get("drawn_as")
+                                                            .and_then(serde_json::Value::as_str)
+                                                            .is_some_and(|s| {
+                                                                s.starts_with("copper")
+                                                            })
+                                                    })
+                                                    .filter_map(|r| {
+                                                        r.get("name")
+                                                            .and_then(serde_json::Value::as_str)
+                                                    })
+                                                {
+                                                    let choice = format!("copper-{copper}");
+                                                    ui.selectable_value(
+                                                        &mut role,
+                                                        choice.clone(),
+                                                        choice,
+                                                    );
+                                                }
+                                            });
+                                        if before != role {
+                                            if let Some(path) = &self.layer_file {
+                                                let mappings = self
+                                                    .options
+                                                    .file_layers
+                                                    .entry(path.clone())
+                                                    .or_default();
+                                                mappings.retain(|m| m.source != name);
+                                                if !role.is_empty() {
+                                                    mappings.push(
+                                                        dutchman_core::module::LayerMapping {
+                                                            source: name.to_owned(),
+                                                            role,
+                                                        },
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        ui.end_row();
+                                    }
+                                });
+                            }
+                        }
+                        Some(Err(message)) => {
+                            ui.label(message);
+                        }
+                        None => {
+                            ui.label(if self.layer_query.is_some() {
+                                "Reading board layers…"
+                            } else {
+                                "Choose a board file to list its layers."
+                            });
+                        }
+                    }
+                });
+        }
+        if query_requested {
+            self.request_layer_list(ui.ctx());
         }
         let bodies_text = ui.fonts_mut(|fonts| {
             fonts.layout(
