@@ -2889,9 +2889,12 @@ fn empty_external_configuration_uses_the_default_query_and_reference_prefix() {
     let output = dir.path().join("empty-config.onshape-bundle");
     let report = fetch_approved(&mut mock, &auth, &source(AS), &output, &cache, &estimate).unwrap();
     assert!(mock.replies.is_empty());
-    assert_eq!(mock.sent.len() - calls_before_fetch, 5);
-    assert_eq!(report.calls, 12); // Seven estimate calls plus the five calls after approval.
-    assert_eq!(report.calls, u32::try_from(mock.sent.len()).unwrap());
+    assert_eq!(mock.sent.len() - calls_before_fetch, 12);
+    assert_eq!(report.calls, 12); // Estimate-time calls are not part of the fetch report.
+    assert_eq!(
+        report.calls,
+        u32::try_from(mock.sent.len() - calls_before_fetch).unwrap()
+    );
     assert!(mock
         .sent
         .iter()
