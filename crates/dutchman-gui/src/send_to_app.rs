@@ -341,8 +341,7 @@ fn local_time(value: &str) -> Option<String> {
         // Values come from a sidecar: pass as an environment value, never as script code.
         let mut command = dutchman_core::background_command("powershell.exe");
         command.env("DUTCHMAN_DATE", value).args(["-NoProfile", "-Command", "$v=$env:DUTCHMAN_DATE; if ($v.StartsWith('@')) { $d=[DateTimeOffset]::FromUnixTimeSeconds([long]$v.Substring(1)) } else { $d=[DateTimeOffset]::Parse($v) }; $d.LocalDateTime.ToString('MMM d HH:mm', [Globalization.CultureInfo]::InvariantCulture)"]);
-        dutchman_core::activity::start(&command, LOCAL_TIME);
-        command.output().ok()?
+        dutchman_core::activity::output(&mut command, LOCAL_TIME).ok()?
     };
     #[cfg(target_os = "macos")]
     let output = {
@@ -359,8 +358,7 @@ fn local_time(value: &str) -> Option<String> {
             ]);
         }
         command.arg("+%b %e %H:%M");
-        dutchman_core::activity::start(&command, LOCAL_TIME);
-        command.output().ok()?
+        dutchman_core::activity::output(&mut command, LOCAL_TIME).ok()?
     };
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let output = {
@@ -368,8 +366,7 @@ fn local_time(value: &str) -> Option<String> {
         command
             .env("LC_ALL", "C")
             .args(["-d", value, "+%b %-d %H:%M"]);
-        dutchman_core::activity::start(&command, LOCAL_TIME);
-        command.output().ok()?
+        dutchman_core::activity::output(&mut command, LOCAL_TIME).ok()?
     };
     if !output.status.success() {
         return None;

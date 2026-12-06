@@ -1200,8 +1200,7 @@ fn run(program: &Path, args: &[&OsStr], timeout: Duration, purpose: &str) -> std
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    crate::activity::start(&command, purpose);
-    let mut child = command.spawn()?;
+    let mut child = crate::activity::spawn(&mut command, purpose)?;
     let stdout = child.stdout.take().map(|p| drain(p, MAX_STDOUT_BYTES));
     let stderr = child.stderr.take().map(|p| drain(p, MAX_STDERR_BYTES));
     let deadline = Instant::now() + timeout;

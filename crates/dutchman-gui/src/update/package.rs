@@ -336,8 +336,8 @@ impl Spec {
             detached: false,
         }
     }
-    /// The command to run, recorded in the activity log as started to do `purpose`.
-    fn command(&self, purpose: &str) -> Command {
+    /// The command to run, started through the activity log.
+    fn command(&self) -> Command {
         // DETACHED_PROCESS keeps the installer independent of the updater.
         let mut command = dutchman_core::background_command_with_flags(
             &self.program,
@@ -350,7 +350,6 @@ impl Spec {
         if self.no_auto_update {
             command.env("HOMEBREW_NO_AUTO_UPDATE", "1");
         }
-        dutchman_core::activity::start(&command, purpose);
         command
     }
 }
@@ -471,20 +470,17 @@ fn run_command(spec: &Spec, deadline: Instant, output: Output) -> Result<(), Str
 }
 
 fn run_for(spec: &Spec, purpose: &str, deadline: Instant, output: Output) -> Result<(), String> {
-    let mut child = spec
-        .command(purpose)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            say(
-                Text::UpdatePackageStartFailed,
-                &[
-                    ("program", &spec.program.display().to_string()),
-                    ("reason", &e.to_string()),
-                ],
-            )
-        })?;
+    let mut command = spec.command();
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = dutchman_core::activity::spawn(&mut command, purpose).map_err(|e| {
+        say(
+            Text::UpdatePackageStartFailed,
+            &[
+                ("program", &spec.program.display().to_string()),
+                ("reason", &e.to_string()),
+            ],
+        )
+    })?;
     let readers = (|| {
         let stdout = child
             .stdout
@@ -810,17 +806,14 @@ impl Job {
                         if matches!(install, Install::Cask(_)) {
                             run_for(&spec, RESTART, Instant::now() + TIMEOUT, Arc::new(|_| {}))
                         } else {
-                            spec.command(RESTART)
-                                .stdout(Stdio::null())
-                                .stderr(Stdio::null())
-                                .spawn()
-                                .map(|_| ())
-                                .map_err(|e| {
-                                    say(
-                                        Text::UpdatePackageRestartFailed,
-                                        &[("reason", &e.to_string())],
-                                    )
-                                })
+                            let mut command = spec.command();
+                            command.stdout(Stdio::null()).stderr(Stdio::null());
+                            dutchman_core::activity::launch(&mut command, RESTART).map_err(|e| {
+                                say(
+                                    Text::UpdatePackageRestartFailed,
+                                    &[("reason", &e.to_string())],
+                                )
+                            })
                         }
                     })
                 };

@@ -1040,7 +1040,7 @@ struct Children<'a> {
 
 /// A child that has read the design and takes trials.
 struct Child {
-    process: std::process::Child,
+    process: dutchman_core::activity::Process,
     stdin: std::process::ChildStdin,
     messages: mpsc::Receiver<Value>,
 }
@@ -1098,10 +1098,11 @@ impl<'a> Children<'a> {
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         dutchman_core::activity::pass_on(&mut command);
-        dutchman_core::activity::start(&command, "narrow down where the design stops converting");
-        let mut process = command
-            .spawn()
-            .map_err(|err| format!("cannot start the converter: {err}"))?;
+        let mut process = dutchman_core::activity::spawn(
+            &mut command,
+            "narrow down where the design stops converting",
+        )
+        .map_err(|err| format!("cannot start the converter: {err}"))?;
         let stderr = process.stderr.take();
         let stdin = process.stdin.take().ok_or("cannot talk to the converter")?;
         let (send, messages) = mpsc::channel::<Value>();

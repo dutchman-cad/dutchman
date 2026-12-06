@@ -112,15 +112,14 @@ pub(super) fn restart(install: &Install) -> Result<(), String> {
         std::process::id().to_string().into(),
     ]);
     spec.detached = true;
-    spec.command(super::RESTART)
+    let mut command = spec.command();
+    command
         .env_remove("ARGV0")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| {
-            format!("Could not restart Dutchman: {e}. Close it and open the updated AppImage.")
-        })
+        .stderr(Stdio::null());
+    dutchman_core::activity::launch(&mut command, super::RESTART).map_err(|e| {
+        format!("Could not restart Dutchman: {e}. Close it and open the updated AppImage.")
+    })
 }
 
 #[cfg(test)]
