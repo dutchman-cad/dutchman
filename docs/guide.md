@@ -1534,7 +1534,10 @@ For circuit boards, we also offer `none` (app: **None (placed parts only)**) for
 
 We keep each board's default layer drawing unless you supply a mapping. Run
 `dutchman layers board.PcbDoc` (or a KiCad board) to list source names, types,
-purposes, counts, and default drawing roles as JSON. For an Altium project,
+and default drawing roles in an aligned table, followed by a mapping example.
+Gerber sets show where each role came from instead of a layer type. Use
+`dutchman layers board.PcbDoc --json` for the complete, pretty-printed module
+JSON, including purposes and counts, for scripts. For an Altium project,
 `--board NAME` chooses its board.
 
 Use repeatable conversion options such as

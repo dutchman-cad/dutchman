@@ -18,6 +18,39 @@ use serde_json::Value;
 use crate::package::read_package;
 use crate::{Error, Format, Model, Report, Severity, Stage};
 
+/// A layer's type in plain words: `courtyard` is "Courtyard", `3D body` stays "3D body".
+pub fn layer_kind_label(kind: Option<&str>) -> String {
+    let Some(kind) = kind.filter(|k| !k.is_empty()) else {
+        return "—".to_owned();
+    };
+    let mut chars = kind.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// A drawing role in the plain words used by the desktop and command line.
+pub fn layer_role_label(role: &str) -> String {
+    match role {
+        "" => "—".to_owned(),
+        "left-out" | "none" => "Left out".to_owned(),
+        "silkscreen-top" => "Silkscreen top".to_owned(),
+        "silkscreen-bottom" => "Silkscreen bottom".to_owned(),
+        "mask-top" => "Solder mask top".to_owned(),
+        "mask-bottom" => "Solder mask bottom".to_owned(),
+        "paste-top" => "Paste top".to_owned(),
+        "paste-bottom" => "Paste bottom".to_owned(),
+        "mechanical" => "Mechanical".to_owned(),
+        "outline" => "Board outline".to_owned(),
+        "copper-all" => "Copper, every layer".to_owned(),
+        other => match other.strip_prefix("copper-") {
+            Some(layer) => format!("Copper ({layer})"),
+            None => other.to_owned(),
+        },
+    }
+}
+
 /// The command name of the electronics module: `dutchman-electronics`.
 pub const ELECTRONICS: &str = "electronics";
 
@@ -2539,5 +2572,21 @@ mod board_option_tests {
         assert!(board_variants(&serde_json::json!({})).is_empty());
         assert_eq!("flat".parse::<BoardMask>().unwrap(), BoardMask::Flat);
         assert!("sheet".parse::<BoardMask>().is_err());
+    }
+}
+
+#[cfg(test)]
+mod module_layer_label_tests {
+    use super::*;
+
+    #[test]
+    fn module_layer_labels_use_plain_words() {
+        assert_eq!(layer_kind_label(Some("courtyard")), "Courtyard");
+        assert_eq!(layer_kind_label(Some("3D body")), "3D body");
+        assert_eq!(layer_kind_label(None), "—");
+        assert_eq!(layer_role_label("silkscreen-top"), "Silkscreen top");
+        assert_eq!(layer_role_label("left-out"), "Left out");
+        assert_eq!(layer_role_label("copper-1"), "Copper (1)");
+        assert_eq!(layer_role_label("future-role"), "future-role");
     }
 }

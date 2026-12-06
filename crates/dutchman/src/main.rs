@@ -340,9 +340,12 @@ enum Command {
         #[arg(long, conflicts_with = "json")]
         markdown: bool,
     },
-    /// List board source layers and their default drawing roles as JSON.
+    /// List board source layers and their default drawing roles.
     Layers {
         file: PathBuf,
+        /// Print the module report as pretty-printed JSON for scripts.
+        #[arg(long)]
+        json: bool,
         #[arg(long)]
         board: Option<String>,
     },
@@ -527,7 +530,7 @@ fn run_cli() -> ExitCode {
         return contents_command(&cli.command, quiet, verbose);
     }
     match cli.command {
-        Command::Layers { file, board } => {
+        Command::Layers { file, board, json } => {
             let result = dutchman_core::module::find()
                 .ok_or_else(dutchman_core::module::missing_message)
                 .and_then(|program| {
@@ -541,7 +544,13 @@ fn run_cli() -> ExitCode {
                 });
             match result {
                 Ok(value) => {
-                    println!("{value}");
+                    match layers_output(&value, json) {
+                        Ok(output) => print!("{output}"),
+                        Err(error) => {
+                            eprintln!("Could not format the layer listing: {error}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
                     ExitCode::SUCCESS
                 }
                 Err(message) => {
@@ -2515,5 +2524,154 @@ mod layer_parsing_tests {
             panic!("convert expected")
         };
         assert_eq!(options.layers.len(), 2);
+    }
+}
+
+/// Render the module report without changing its script-facing fields.
+fn layers_output(value: &serde_json::Value, json: bool) -> Result<String, serde_json::Error> {
+    use dutchman_core::module::{layer_kind_label, layer_role_label};
+    use std::fmt::Write;
+
+    if json {
+        return serde_json::to_string_pretty(value).map(|text| format!("{text}\n"));
+    }
+    let layers = value.get("layers").and_then(serde_json::Value::as_array);
+    let layers = layers.map(Vec::as_slice).unwrap_or_default();
+    let gerber = layers.iter().any(|row| row.get("role_source").is_some());
+    let mut rows = vec![[
+        "Layer".to_owned(),
+        if gerber { "Role from" } else { "Type" }.to_owned(),
+        "Default drawing".to_owned(),
+        "Side".to_owned(),
+    ]];
+    for layer in layers {
+        let field = |name| layer.get(name).and_then(serde_json::Value::as_str);
+        let kind = if gerber {
+            match field("role_source").unwrap_or_default() {
+                "attribute" => "attribute",
+                "job" | "job-file" | "job_file" => "job file",
+                "filename" | "file-name" | "file_name" => "file name",
+                other => other,
+            }
+            .to_owned()
+        } else {
+            layer_kind_label(field("kind"))
+        };
+        rows.push([
+            field("name").unwrap_or("—").to_owned(),
+            kind,
+            layer_role_label(field("drawn_as").unwrap_or_default()),
+            layer_kind_label(field("side")),
+        ]);
+    }
+    let widths: [usize; 4] = std::array::from_fn(|column| {
+        rows.iter()
+            .filter_map(|row| row.get(column))
+            .map(|cell| cell.chars().count())
+            .max()
+            .unwrap_or(0)
+    });
+    let mut output = String::new();
+    for row in rows {
+        for (column, cell) in row.iter().enumerate() {
+            output.push_str(cell);
+            if column < 3 {
+                let width = widths.get(column).copied().unwrap_or_default();
+                output.extend(std::iter::repeat_n(
+                    ' ',
+                    width.saturating_sub(cell.chars().count()).saturating_add(2),
+                ));
+            }
+        }
+        output.push('\n');
+    }
+    let name = layers
+        .iter()
+        .find(|row| {
+            matches!(
+                row.get("drawn_as").and_then(serde_json::Value::as_str),
+                Some("left-out" | "none")
+            )
+        })
+        .and_then(|row| row.get("name"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("LAYER");
+    // Quote the example for a shell, including source names containing quotes or dollars.
+    let mapping = format!("{name}=silkscreen-top")
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('$', "\\$")
+        .replace('`', "\\`");
+    let _ = writeln!(
+        output,
+        "Map one with: dutchman convert <board> <out> --layer \"{mapping}\""
+    );
+    Ok(output)
+}
+
+#[cfg(test)]
+mod layers_output_tests {
+    use super::*;
+
+    #[test]
+    fn layers_table_mechanical_types() {
+        let value = serde_json::from_str(include_str!(
+            "../tests/fixtures/mech-layer-kinds.layers.json"
+        ))
+        .unwrap();
+        assert_eq!(
+            layers_output(&value, false).unwrap(),
+            include_str!("../tests/fixtures/mech-layer-kinds.layers.txt")
+        );
+    }
+
+    #[test]
+    fn layers_table_gerber_role_sources() {
+        let value = serde_json::json!({"layers": [
+            {"name":"top.gbr", "role_source":"attribute", "drawn_as":"copper-1", "side":"top"},
+            {"name":"mask.gbr", "role_source":"job-file", "drawn_as":"mask-top", "side":"top"},
+            {"name":"bottom.gbr", "role_source":"file-name", "drawn_as":"silkscreen-bottom", "side":"bottom"}
+        ]});
+        let output = layers_output(&value, false).unwrap();
+        assert!(output.starts_with("Layer       Role from  Default drawing    Side\n"));
+        assert!(output.contains("top.gbr     attribute  Copper (1)         Top\n"));
+        assert!(output.contains("mask.gbr    job file   Solder mask top    Top\n"));
+        assert!(output.contains("bottom.gbr  file name  Silkscreen bottom  Bottom\n"));
+    }
+
+    #[test]
+    fn layers_json_passthrough() {
+        let value: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/mech-layer-kinds.layers.json"
+        ))
+        .unwrap();
+        let output = layers_output(&value, true).unwrap();
+        assert_eq!(
+            output,
+            format!("{}\n", serde_json::to_string_pretty(&value).unwrap())
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&output).unwrap(),
+            value
+        );
+        let cli = Cli::try_parse_from([
+            "dutchman",
+            "layers",
+            "board.PcbDoc",
+            "--json",
+            "--board",
+            "Main",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Layers {
+                json: true,
+                board: Some(_),
+                ..
+            }
+        ));
+        let cli = Cli::try_parse_from(["dutchman", "layers", "board.PcbDoc"]).unwrap();
+        assert!(matches!(cli.command, Command::Layers { json: false, .. }));
     }
 }
