@@ -871,12 +871,70 @@ fn local_components_with_threads(
     let packed = crate::ir_wire::to_string(&model.ir).map_err(|err| err.to_string())?;
     let source = slicing::Packed::read(&packed)?;
     let mut document = source.document()?;
+    restore_sketch_profiles(&mut document, &source.sketch_profile_counts()?);
     if let Some(model) = document.get_mut("model") {
         products::project(model)?;
     }
     local_components_in_document(
         model, external, threads, positions, report, &source, document,
     )
+}
+
+/// A decoder may retain a sketch selection beside a fallback historical face.
+/// Restore that resolved selection before slicing so its sketch comes along too.
+fn restore_sketch_profiles(document: &mut Value, sketches: &BTreeMap<String, usize>) {
+    let Some(features) = document
+        .pointer_mut("/model/features")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for feature in features {
+        let replacement = (|| {
+            let profile = feature.pointer("/definition/value/value/profile/value")?;
+            if profile.get("kind")?.as_str()? != "historical_faces" {
+                return None;
+            }
+            let properties = feature.get("source_properties")?;
+            let sketch = properties.get("historical_face_sketch")?.as_str()?;
+            let namespace = feature
+                .get("id")?
+                .as_str()?
+                .split_once('@')
+                .map(|(prefix, _)| prefix);
+            let qualified = namespace.and_then(|prefix| {
+                sketch
+                    .strip_prefix("f3d:")
+                    .map(|suffix| format!("{prefix}@{suffix}"))
+            });
+            let sketch = if sketches.contains_key(sketch) {
+                sketch.to_owned()
+            } else {
+                qualified?
+            };
+            let count = *sketches.get(&sketch)?;
+            let indices = properties.get("historical_face_profiles")?.as_str()?;
+            if indices.len() > 100_000 {
+                return None;
+            }
+            let profiles = indices
+                .split(',')
+                .map(|n| n.parse::<usize>().ok().filter(|i| *i < count))
+                .collect::<Option<Vec<_>>>()?;
+            if profiles.is_empty() {
+                return None;
+            }
+            Some(
+                serde_json::json!({"kind": "sketch_profiles", "value": {"sketch": sketch, "profiles": profiles}}),
+            )
+        })();
+        if let (Some(replacement), Some(profile)) = (
+            replacement,
+            feature.pointer_mut("/definition/value/value/profile/value"),
+        ) {
+            *profile = replacement;
+        }
+    }
 }
 
 fn local_components_in_document(
@@ -6287,6 +6345,65 @@ mod tests {
         assert_eq!(feature_ids(&folded).len(), 2);
         assert_eq!(parameters(&folded) + parameters(&loose), 1);
         assert_eq!(parameters(&folded), 1);
+    }
+
+    #[test]
+    fn historical_face_metadata_restores_the_selected_sketch_before_slicing() {
+        let selection = json!({"kind": "historical_faces", "value": {"state": "synthetic:state#input", "faces": ["synthetic:face#top"]}});
+        let mut model = repeated_sketch_part([100.0, 10.0], selection);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["features"][1]["source_properties"] = json!({
+            "historical_face_sketch": "synthetic:model:sketch#layout",
+            "historical_face_profiles": "0"
+        });
+        model.ir = crate::test_products::read(&wire);
+        let assembly = local_assembly(&model).unwrap().unwrap();
+        let part = assembly
+            .parts
+            .iter()
+            .find(|p| feature_ids(p).contains(&"synthetic:model:feature#extrude".to_owned()))
+            .unwrap();
+        let wire = crate::ir_wire::to_value(&part.ir).unwrap();
+        let features = wire["model"]["features"].as_array().unwrap();
+        assert!(feature_ids(part).contains(&"synthetic:model:feature#sketch".to_owned()));
+        let extrude = features
+            .iter()
+            .find(|f| f["id"] == "synthetic:model:feature#extrude")
+            .unwrap();
+        assert_eq!(
+            extrude["definition"]["value"]["value"]["profile"]["value"],
+            selected_layout_profile()
+        );
+    }
+
+    #[test]
+    fn historical_face_metadata_requires_a_resolved_sketch_and_profile_indices() {
+        for (reference, indices, restored) in [
+            ("f3d:model:sketch#ring", "0,1", true),
+            ("f3d:model:sketch#missing", "0,1", false),
+            ("f3d:model:sketch#ring", "0,2", false),
+            ("f3d:model:sketch#ring", "0,no", false),
+            ("f3d:model:sketch#ring", "", false),
+        ] {
+            let original = json!({"kind": "historical_faces", "value": {"faces": ["top"]}});
+            let mut document = json!({"model": {"features": [{"id": "f3d:public@model:feature#cut", "source_properties": {
+                "historical_face_sketch": reference, "historical_face_profiles": indices
+            }, "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {"profile": {"kind": "planar", "value": original}}}}}]}});
+            restore_sketch_profiles(
+                &mut document,
+                &BTreeMap::from([("f3d:public@model:sketch#ring".to_owned(), 2)]),
+            );
+            let result = &document["model"]["features"][0]["definition"]["value"]["value"]
+                ["profile"]["value"];
+            if restored {
+                assert_eq!(
+                    result,
+                    &json!({"kind": "sketch_profiles", "value": {"sketch": "f3d:public@model:sketch#ring", "profiles": [0,1]}})
+                );
+            } else {
+                assert_eq!(result, &original);
+            }
+        }
     }
 
     #[test]

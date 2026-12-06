@@ -1481,7 +1481,9 @@ Multiple unnamed producers, intervening body operations, and stored result bodie
 that do not resolve to one body retain the named
 `history/through-all-body-unresolved` loss. A face-profile extrude starting from
 the same historical input face with zero offset uses its proven profile plane;
-the existing boundary and outward-normal replay checks still apply. Other
+the existing boundary and outward-normal replay checks still apply. When the decoder
+retains a resolved sketch selection alongside a fallback face selection, component
+extraction carries that sketch and its selected profiles into the part. Other
 face-profile object starts and ends retain `history/face-extrude-object`. Older
 targets retain both previous refusals and the original geometry.
 

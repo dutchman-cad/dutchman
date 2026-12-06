@@ -27745,6 +27745,8 @@ fn imported_thread_without_input_keeps_the_unproven_note() {
             .any(|l| l.code.as_deref() == Some("history/thread-face-resize-unproven")),
         "{report:?}"
     );
+}
+
 #[test]
 fn drafts_require_selected_faces_on_the_target_body() {
     for other in [false, true] {
