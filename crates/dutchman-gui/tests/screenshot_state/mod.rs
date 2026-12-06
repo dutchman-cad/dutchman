@@ -5,12 +5,9 @@ pub struct State(tempfile::TempDir, tempfile::TempDir);
 
 impl State {
     pub fn new() -> Self {
-        // Keep lane scratch in the checkout, including on shared build workers.
-        let scratch = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.lane");
-        std::fs::create_dir_all(&scratch).unwrap();
         std::fs::create_dir_all("/tmp/demo").unwrap();
         Self(
-            tempfile::tempdir_in(scratch).unwrap(),
+            tempfile::tempdir().unwrap(),
             tempfile::Builder::new()
                 .prefix("screenshot-")
                 .tempdir_in("/tmp/demo")
