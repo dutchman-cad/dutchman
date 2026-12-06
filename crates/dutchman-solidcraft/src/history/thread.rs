@@ -12,6 +12,9 @@ pub(super) fn map(
     ctx: &mut Context,
     report: &mut Report,
 ) -> Result<Value, String> {
+    let face_definition = definition;
+    let bridged = design_definition(feature, definition, ctx)?;
+    let definition = bridged.as_ref().unwrap_or(definition);
     if definition.get("modeled").and_then(Value::as_bool) == Some(true) {
         // A nominal designation is not a helical construction recipe. Hand, class
         // and diameters alone do not establish the exact groove profile. The nominal
@@ -116,7 +119,7 @@ pub(super) fn map(
     let on_axis = [0, 1, 2].map(|i| {
         face.get(i).copied().unwrap_or(0.0) - radial.get(i).copied().unwrap_or(0.0) * radius
     });
-    let target_key = if thread_face_reversed(definition, ctx) {
+    let target_key = if thread_face_reversed(face_definition, ctx) {
         "minor_diameter"
     } else {
         "major_diameter"
@@ -156,7 +159,7 @@ pub(super) fn map(
         // the retained source geometry.
         ctx.topological_replay_required = true;
         let radial_offset = ((after - radius) * 1e9).round() / 1e9;
-        let offset = if thread_face_reversed(definition, ctx) {
+        let offset = if thread_face_reversed(face_definition, ctx) {
             -radial_offset
         } else {
             radial_offset
@@ -194,7 +197,7 @@ pub(super) fn map(
         // thread changes nothing, so the same resize is written as its own offset-face
         // feature on the sketched cylinder, just before the annotation.
         let radial_offset = ((radius - sketched) * 1e9).round() / 1e9;
-        let offset = if thread_face_reversed(definition, ctx) {
+        let offset = if thread_face_reversed(face_definition, ctx) {
             -radial_offset
         } else {
             radial_offset
@@ -262,10 +265,114 @@ pub(super) fn map(
     Ok(out)
 }
 
+/// Pair the richer design record with its legacy projection by identity. Only literal
+/// class dimensions and an explicitly identified input face can establish a resize.
+fn design_definition(
+    feature: &Value,
+    definition: &Value,
+    ctx: &Context,
+) -> Result<Option<Value>, String> {
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let mut records = ctx
+        .design
+        .get("features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| row.get("id").and_then(Value::as_str) == Some(id));
+    let Some(record) = records.next() else {
+        return Ok(None);
+    };
+    if record
+        .pointer("/definition/operation/kind")
+        .and_then(Value::as_str)
+        != Some("thread")
+    {
+        return Ok(None);
+    }
+    let refused = "its design thread and model-history projection disagree; reconstructing its class diameter is not supported yet";
+    if records.next().is_some() {
+        return Err(refused.to_owned());
+    }
+    let thread = record
+        .pointer("/definition/operation/value")
+        .ok_or(refused)?;
+    fn literal(value: &Value) -> Option<&Value> {
+        (value.get("kind").and_then(Value::as_str) == Some("literal"))
+            .then(|| value.get("value"))
+            .flatten()
+    }
+    for (source, target) in [
+        ("/spec/standard/size", "designation"),
+        ("/spec/pitch", "pitch"),
+        ("/spec/modeled", "modeled"),
+    ] {
+        if let Some(value) = thread.pointer(source) {
+            if literal(value) != definition.get(target) {
+                return Err(refused.to_owned());
+            }
+        }
+    }
+    let mut out = definition.clone();
+    for key in ["major_diameter", "minor_diameter"] {
+        if let Some(value) = thread.pointer(&format!("/spec/{key}")) {
+            let value = literal(value)
+                .filter(|v| number(Some(v)).is_some_and(|n| n > 0.0))
+                .ok_or(refused)?;
+            if definition.get(key).is_some_and(|old| old != value) {
+                return Err(refused.to_owned());
+            }
+            if let Some(fields) = out.as_object_mut() {
+                fields.insert(key.to_owned(), value.clone());
+            }
+        }
+    }
+    let selection = thread.get("face").ok_or(refused)?;
+    let input = selection.pointer("/at/kind").and_then(Value::as_str) == Some("input");
+    let picks = selection.pointer("/picks/value").and_then(Value::as_array);
+    let resolved = picks
+        .filter(|picks| picks.len() == 1)
+        .and_then(|picks| picks.first())
+        .and_then(|pick| pick.get("resolved"))
+        .and_then(Value::as_array);
+    let ids = definition
+        .pointer("/face/value/faces")
+        .or_else(|| {
+            (definition.pointer("/face/kind").and_then(Value::as_str) == Some("faces"))
+                .then(|| definition.pointer("/face/value"))
+                .flatten()
+        })
+        .and_then(Value::as_array);
+    let same_face = selection.pointer("/picks/kind").and_then(Value::as_str) == Some("named")
+        && resolved.zip(ids).is_some_and(|(resolved, ids)| {
+            resolved.len() == 1
+                && ids.len() == 1
+                && resolved.first().is_some_and(|face| {
+                    face.get("kind").and_then(Value::as_str) == Some("face")
+                        && face.get("value") == ids.first()
+                })
+        });
+    if resolved.is_some() && ids.is_some() && !same_face {
+        return Err(refused.to_owned());
+    }
+    // The legacy face is final geometry even when this input pick resolves to it.
+    // Its radius can already be the class radius. The captured witness, not that
+    // final surface, establishes the cylinder SolidCraft must resize.
+    if input && input_witness(selection, ctx).is_some() {
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert("face".to_owned(), selection.clone());
+        }
+    }
+    Ok(Some(out))
+}
+
 // The outward normal of an internal cylindrical face points toward its axis.
 fn thread_face_reversed(definition: &Value, ctx: &Context) -> bool {
     definition
-        .pointer("/face/value")
+        .pointer("/face/value/faces")
+        .or_else(|| definition.pointer("/face/value"))
         .and_then(Value::as_array)
         .and_then(|ids| ids.first())
         .and_then(Value::as_str)
@@ -849,6 +956,98 @@ mod tests {
     fn definition() -> Value {
         json!({"modeled": false, "face": {"kind": "faces", "value": ["f"]}, "diameter": 3.0,
             "pitch": 0.5, "extent": {"kind": "blind", "length": 6.0}})
+    }
+
+    #[test]
+    fn design_class_diameter_uses_the_witness_even_when_the_input_pick_resolves() {
+        let mut model = model();
+        let witness = model["surfaces"][0]["geometry"]["value"].clone();
+        model["surfaces"][0]["geometry"]["value"]["radius"] = json!(1.48);
+        for curve in model["curves"].as_array_mut().unwrap() {
+            curve["geometry"]["value"]["radius"] = json!(1.48);
+        }
+        let mut d = definition();
+        d["designation"] = json!("M3x0.5");
+        d["face"] = json!({"kind":"resolved","value":{"faces":["f"]}});
+        let feature = json!({"id":"thread"});
+        let design = json!({"features":[{"id":"thread", "definition":{"operation":{
+            "kind":"thread", "value":{
+                "face":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                    "target":{"kind":"native","value":{}},
+                    "resolved":[{"kind":"face","value":"f"}],
+                    "witness":{"surface":witness}
+                }]}},
+                "spec":{"major_diameter":{"kind":"literal","value":2.96},
+                    "pitch":{"kind":"literal","value":0.5},
+                    "modeled":{"kind":"literal","value":false},
+                    "standard":{"size":{"kind":"literal","value":"M3x0.5"}}}
+            }
+        }}}]});
+        for target in ["0.55.0", "0.53.0"] {
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = target.parse().unwrap();
+            ctx.design = &design;
+            let mut report = Report::default();
+            let out = map(&feature, &d, &mut ctx, &mut report).unwrap();
+            if target == "0.55.0" {
+                assert_eq!(ctx.extra.len(), 1);
+                assert_eq!(ctx.extra[0]["distance"], "-0.02 mm");
+                assert_eq!(ctx.extra[0]["faces"][0], json!([1.5, 0.0, 4.0]));
+                assert_eq!(out["face"], json!([1.48, 0.0, 4.0]));
+                assert!(ctx.topological_replay_required);
+                assert!(report.losses().is_empty());
+            } else {
+                assert!(ctx.extra.is_empty());
+                assert!(format!("{report:?}").contains("thread-face-resize-unproven"));
+            }
+        }
+        {
+            let mut model = model.clone();
+            model["faces"][0]["reversed"] = json!(true);
+            let mut design = design.clone();
+            design["features"][0]["definition"]["operation"]["value"]["spec"]["major_diameter"]
+                ["value"] = json!(3.02);
+            design["features"][0]["definition"]["operation"]["value"]["spec"]["minor_diameter"] =
+                json!({"kind":"literal","value":2.96});
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            ctx.target_version = "0.55.0".parse().unwrap();
+            map(&feature, &d, &mut ctx, &mut Report::default()).unwrap();
+            assert_eq!(ctx.extra[0]["distance"], "0.02 mm");
+        }
+        // A different identity, a result-state selection, or an unresolved dimension
+        // cannot establish the input-to-class resize.
+        {
+            let mut design = design.clone();
+            design["features"][0]["definition"]["operation"]["value"]["face"]["at"]["kind"] =
+                json!("result");
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            ctx.target_version = "0.55.0".parse().unwrap();
+            map(&feature, &d, &mut ctx, &mut Report::default()).unwrap();
+            assert!(ctx.extra.is_empty());
+        }
+        for (pointer, value) in [
+            (
+                "/features/0/definition/operation/value/face/picks/value/0/resolved/0/value",
+                json!("other"),
+            ),
+            (
+                "/features/0/definition/operation/value/spec/major_diameter",
+                json!({"kind":"parameter","value":"p"}),
+            ),
+            (
+                "/features/0/definition/operation/value/spec/pitch/value",
+                json!(0.6),
+            ),
+        ] {
+            let mut design = design.clone();
+            *design.pointer_mut(pointer).unwrap() = value;
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            assert!(map(&feature, &d, &mut ctx, &mut Report::default()).is_err());
+            assert!(ctx.extra.is_empty());
+        }
     }
 
     #[test]

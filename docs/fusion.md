@@ -984,12 +984,19 @@ secondary numeric values are compared at their serialized decimal precision. Uns
 class or hand suffixes in a designation are still reported. See [cosmetic threads](history.md)
 for rounding, inch units, and target limits.
 
-On SolidCraft 0.54.1 and newer, a cosmetic thread can also resize a slightly smaller
-sketched cylinder to its stored class diameter: the external major diameter or internal
-minor diameter must agree with the resolved face. Dutchman inserts an offset-face step
-before the annotation and requires complete replay verification. Cylinders already at that
-radius keep their size; older targets keep the existing behavior and report an unproven
-resize as `history/thread-face-resize-unproven`.
+On SolidCraft 0.54.1 and newer, a cosmetic thread can also resize a cylinder to its
+stored class diameter: the external major diameter or internal minor diameter.
+Dutchman proves the change from the resolved class-sized face and an earlier cylinder,
+or pairs a design-layer ThreadSpec with its model-history projection by feature identity.
+In the latter case, literal class dimensions and the captured input-cylinder witness
+establish the resize even when the legacy projection omits those dimensions. A resolved
+face identity still describes final geometry; it must not replace the input witness
+when the thread changed the cylinder's radius. The face still needs
+a complete cylindrical band, and the radius change must stay within 3 %.
+Dutchman inserts an offset-face step before the annotation and requires complete replay
+verification. Cylinders already at the class radius keep their size; older targets keep
+the existing behavior and report an unproven resize as
+`history/thread-face-resize-unproven`.
 
 A captured base import can name the same body by its final and historical geometry
 identities. A Move selecting the sole body in its own input state resolves those
