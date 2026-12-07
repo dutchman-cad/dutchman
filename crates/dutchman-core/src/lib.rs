@@ -31,10 +31,10 @@ mod hidden;
 mod input_edges;
 #[allow(dead_code)] // Internal port boundary; converters retain their existing readers.
 mod ir_read;
-#[allow(dead_code)]
-mod joints;
 mod ir_retain;
 pub mod ir_wire;
+#[allow(dead_code)]
+mod joints;
 mod locate;
 mod memory;
 pub mod module;
