@@ -22,7 +22,7 @@ mod parameters;
 mod sketch;
 #[allow(dead_code)]
 mod spreadsheets;
-mod timeline;
+pub(crate) mod timeline;
 
 #[cfg(test)]
 mod tests;
