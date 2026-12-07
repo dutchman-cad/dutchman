@@ -375,7 +375,7 @@ the stored geometry and name the release. Tilted plane ends and native,
 generated, or historical vertex selections are not supported yet. Symmetric To Object ends
 remain unsupported. A two-sided extrude whose end against the sketch normal reaches a face or
 plane, with a blind other side, runs against the normal to that end with the blind side as its
-second distance. Two-sided extrudes with two non-blind ends, or through all against the normal,
+second distance. On SolidCraft 0.52 and newer targets, two-sided extrudes with two non-blind ends, or through all against the normal,
 use two one-sided features from the same profile, keeping each side’s draft. New-body
 extrudes join the second side to the first body; joins and cuts apply both sides.
 The report counts one source feature. Intersections remain unsupported because successive

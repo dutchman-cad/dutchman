@@ -113,7 +113,9 @@ pub(crate) fn map(
         .ok_or("its sketch is not an earlier mapped sketch")?;
     let sketch_feature = profile_sketch.unwrap_or(sketch.feature);
     let forward = forward(definition.get("direction"), sketch.normal)?;
-    if split_extent(definition, forward) {
+    if split_extent(definition, forward)
+        && crate::VersionGate::SplitTwoSidedExtrude.supported(ctx.target_version)
+    {
         return map_split(feature, definition, ctx, preceding);
     }
     let mut reduced_definition = definition.clone();
@@ -598,13 +600,8 @@ fn map_split(
             }
         }
     }
+    // SplitTwoSidedExtrude targets all have scoped body selection.
     let earlier_bodies = ctx.builds;
-    if op == "new_body"
-        && earlier_bodies
-        && !crate::VersionGate::ScopedBodies.supported(ctx.target_version)
-    {
-        return Err("a two-sided non-blind new-body extrude beside earlier bodies is not supported yet on this target: its second side needs scoped body selection".to_owned());
-    }
     let mut a = map(feature, &first, ctx, preceding)?;
     if op == "new_body" && earlier_bodies && a.get("body_names").is_none() {
         return Err("a two-sided non-blind new-body extrude cannot resolve its first side's body for the second side to join".to_owned());
@@ -625,10 +622,8 @@ fn map_split(
     }
     if a.get("operation").and_then(Value::as_str) == Some("new_body") {
         if let Some(names) = a.get("body_names") {
-            if crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
-                if let Some(fields) = b.as_object_mut() {
-                    fields.insert("targets".to_owned(), names.clone());
-                }
+            if let Some(fields) = b.as_object_mut() {
+                fields.insert("targets".to_owned(), names.clone());
             }
         }
     }
