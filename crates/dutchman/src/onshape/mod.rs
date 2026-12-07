@@ -2317,6 +2317,7 @@ mod external_reference_tests {
     }
 }
 
+#[cfg(test)]
 mod reference_queue_tests {
     use super::*;
 
