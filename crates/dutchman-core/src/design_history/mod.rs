@@ -20,6 +20,8 @@ mod ops;
 #[allow(dead_code)]
 mod parameters;
 mod sketch;
+#[allow(dead_code)]
+mod spreadsheets;
 mod timeline;
 
 #[cfg(test)]
