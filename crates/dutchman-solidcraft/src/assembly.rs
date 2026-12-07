@@ -623,10 +623,53 @@ fn sketches_check(writer: &SolidCraftWriter) -> Check {
 /// An assembly whose own history is held only in its root's design layer (CADIR v11), which no
 /// part's slice carries: when nothing else was written, that unmapped history is the stop.
 fn rooted(model: &Model, mut result: Outcome) -> Outcome {
-    if matches!(result.check, Check::NotApplicable(_)) && crate::design_history_to_rebuild(model) {
+    if !matches!(result.check, Check::NotApplicable(_)) {
+        return result;
+    }
+    if crate::design_history_to_rebuild(model) {
         result.check = Check::Flattened(crate::history::DESIGN_ONLY_UNMAPPED.to_owned());
+    } else if let Some(why) = unassigned_root_history(model) {
+        result.check = Check::Flattened(why);
     }
     result
+}
+
+/// Why an assembly root's own body-building features are a stop when no part's history was
+/// written: the root holds a history, and no part it writes takes any of it. Sketches (kept as
+/// the design's own), stored bodies, joints, inserts and work geometry build no body here.
+fn unassigned_root_history(model: &Model) -> Option<String> {
+    let rows = serde_json::to_value(&model.ir.model.features).ok()?;
+    let names: Vec<String> = rows
+        .as_array()?
+        .iter()
+        .filter(|row| row.get("suppressed").and_then(Value::as_bool) != Some(true))
+        .filter(|row| {
+            let kind = row
+                .pointer("/definition/value/kind")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            !(kind == "sketch"
+                || kind.starts_with("stored")
+                || ["joint", "insert", "occurrence", "plane", "axis", "point"]
+                    .iter()
+                    .any(|word| kind.contains(word)))
+        })
+        .map(|row| {
+            row.get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("unnamed")
+                .to_owned()
+        })
+        .collect();
+    let first = names.first()?;
+    let more = match names.len() {
+        1 => String::new(),
+        n => format!(" and {} more", n - 1),
+    };
+    Some(format!(
+        "the assembly's own history ({first}{more}) builds bodies that no part it writes takes, \
+         so none of it is rebuilt; the parts are placed as geometry"
+    ))
 }
 
 fn plan_parts(

@@ -357,13 +357,24 @@ fn import_only_and_unmapped_features_keep_step_and_report_each_feature() {
     wire["model"]["features"][1]["definition"] = json!({"kind":"operation", "value": {"kind": "native", "value": {"kind": "Synthetic unsupported feature", "parameters": {}}}});
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     let (_, report) = written(&model, FreeCadWriter::new());
-    // The source has a history and nothing of it was rebuilt: a named stop, not "no history".
+    // The sketch is kept and the solid after it stopped: a partial history that names the stop.
+    assert!(
+        matches!(&report.outcome().unwrap().check, Check::Partial(why) if why.contains("history stopped at feature \"Solid\"")),
+        "{:?}",
+        report.outcome().unwrap().check
+    );
+    assert_eq!(report.outcome().unwrap().features.len(), 2);
+    // With nothing of the history rebuilt, it is a named stop, not "no history".
+    let mut none = model.clone();
+    let mut wire = dutchman_core::ir_wire::to_value(&none.ir).unwrap();
+    wire["model"]["features"][0]["definition"] = json!({"kind":"operation", "value": {"kind": "native", "value": {"kind": "Synthetic unsupported sketch", "parameters": {}}}});
+    none.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (_, report) = written(&none, FreeCadWriter::new());
     assert!(
         matches!(&report.outcome().unwrap().check, Check::Flattened(why) if why.contains("history stopped at feature")),
         "{:?}",
         report.outcome().unwrap().check
     );
-    assert_eq!(report.outcome().unwrap().features.len(), 2);
     assert!(report
         .outcome()
         .unwrap()

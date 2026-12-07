@@ -209,7 +209,12 @@ impl Writer for FreeCadWriter {
                 Mode::Import
             },
             check: if rebuilt {
-                Check::Unverified("run the macro in FreeCAD; original STEP is retained for comparison and recovery".to_owned())
+                const RUN: &str = "run the macro in FreeCAD; original STEP is retained for comparison and recovery";
+                match self.first_stop(model, &features) {
+                    // A prefix was kept and a later feature stopped: say where.
+                    Some(stop) => Check::Partial(format!("{stop}; {RUN}")),
+                    None => Check::Unverified(RUN.to_owned()),
+                }
             } else if let Some(stop) = self.first_stop(model, &features) {
                 // The source has a history and nothing of it was rebuilt: that is a stop,
                 // named, not a design without history.
