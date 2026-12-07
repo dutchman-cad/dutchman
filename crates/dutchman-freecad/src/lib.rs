@@ -202,6 +202,8 @@ impl Writer for FreeCadWriter {
         let mut features = Vec::new();
         let rebuilt = self.part(model, &mut script, report, &mut features, 0)?;
         script.push_str("doc.recompute()\nif App.GuiUp:\n    Gui.activeDocument().activeView().viewAxonometric()\n    Gui.activeDocument().activeView().fitAll()\n");
+        // A recovered prefix in which no feature mapped rebuilds nothing: report it as such.
+        let rebuilt = rebuilt && features.iter().any(|f| f.status == FeatureStatus::Mapped);
         report.set_outcome(Outcome {
             mode: if rebuilt {
                 Mode::History

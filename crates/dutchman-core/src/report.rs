@@ -400,6 +400,11 @@ pub enum Mode {
     Import,
 }
 
+/// Loss code for a feature history the decoder read and left out, writing the geometry alone,
+/// because the full model failed cadmpeg's checks. A writer's outcome is then never
+/// `NotApplicable`: [`Report::set_outcome`] makes it `Flattened` with this loss's detail.
+pub const HISTORY_LEFT_OUT: &str = "history/left-out-for-checks";
+
 /// What became of the history's check, with the reason where there is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Check {
@@ -789,6 +794,24 @@ impl Report {
     }
 
     /// Records a loss that arose at `stage`.
+    /// [`Report::push_at`] with a loss code.
+    pub fn push_coded_at(
+        &mut self,
+        stage: Stage,
+        severity: Severity,
+        subject: impl Into<String>,
+        code: &str,
+        detail: impl Into<String>,
+    ) {
+        self.losses.push(Loss {
+            severity,
+            subject: subject.into(),
+            code: Some(code.to_owned()),
+            detail: detail.into(),
+            stage,
+        });
+    }
+
     pub fn push_at(
         &mut self,
         stage: Stage,
@@ -1083,6 +1106,17 @@ impl Report {
 
     /// Records what the writer made of the design.
     pub fn set_outcome(&mut self, mut outcome: Outcome) {
+        // A history the decoder had and left out (its full model failed cadmpeg's checks, so the
+        // geometry was written alone) is a stop, not a design without history.
+        if matches!(outcome.check, Check::NotApplicable(_)) {
+            if let Some(loss) = self
+                .losses
+                .iter()
+                .find(|loss| loss.code.as_deref() == Some(HISTORY_LEFT_OUT))
+            {
+                outcome.check = Check::Flattened(loss.detail.clone());
+            }
+        }
         // A design missing linked components is never verified complete, whatever its replay says.
         if let (Some((_, why)), Check::Verified) = (&self.missing_links, &outcome.check) {
             outcome.check = Check::Unverified(why.clone());
@@ -1529,6 +1563,45 @@ mod rest_imported_tests {
             rest.sentence(),
             "b.ipt: feature 1 is editable; from Loft 1 on, the part is one imported body. \
              Loft 1: lofts are not mapped."
+        );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod history_left_out_tests {
+    use super::*;
+
+    fn none_applies() -> Outcome {
+        Outcome {
+            mode: Mode::Import,
+            check: Check::NotApplicable("the design carries no feature history".to_owned()),
+            features: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_history_left_out_for_cadmpegs_checks_is_a_stop_not_an_absence_of_history() {
+        let mut report = Report::default();
+        report.set_outcome(none_applies());
+        assert!(matches!(
+            report.outcome().unwrap().check,
+            Check::NotApplicable(_)
+        ));
+
+        let mut report = Report::default();
+        report.push_coded_at(
+            Stage::Project,
+            Severity::Degraded,
+            "history",
+            HISTORY_LEFT_OUT,
+            "the feature history, sketches and parameters are left out and the geometry is written alone: a reason",
+        );
+        report.set_outcome(none_applies());
+        assert!(
+            matches!(&report.outcome().unwrap().check, Check::Flattened(why) if why.contains("left out") && why.contains("a reason")),
+            "{:?}",
+            report.outcome().unwrap().check
         );
     }
 }
