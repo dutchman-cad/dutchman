@@ -70,6 +70,7 @@ pub struct Error {
     /// The system's own reason, when there is one (an I/O error's text; std's io errors carry no paths).
     pub detail: Option<String>,
     pub calls: u32,
+    pub response: Option<(Call, Problem)>,
     /// For [`ErrorKind::Approval`]: the calls the whole fetch is estimated to need.
     pub estimate: Option<u32>,
 }
@@ -79,6 +80,7 @@ impl Error {
             kind,
             message: message.into(),
             detail: None,
+            response: None,
             calls: 0,
             estimate: None,
         }
@@ -101,12 +103,101 @@ fn io_error(cause: impl std::fmt::Display) -> Error {
     error.detail = Some(cause.to_string());
     error
 }
-fn response_error() -> Error {
-    Error::new(
-        ErrorKind::Response,
-        "Onshape returned an unexpected response; check document access, update Dutchman, and retry.",
-    )
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Call {
+    Sessioninfo,
+    Document,
+    Elements,
+    Features,
+    Featurescript,
+    Bodydetails,
+    Export,
+    Translation,
+    Derived,
+    Assembly,
+    Other,
 }
+impl Call {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Sessioninfo => "sessioninfo",
+            Self::Document => "document",
+            Self::Elements => "elements",
+            Self::Features => "features",
+            Self::Featurescript => "featurescript",
+            Self::Bodydetails => "bodydetails",
+            Self::Export => "export",
+            Self::Translation => "translation",
+            Self::Derived => "derived",
+            Self::Assembly => "assembly",
+            Self::Other => "other",
+        }
+    }
+    fn from_path(path: &str) -> Self {
+        // Inspect endpoint names only, never opaque identifiers.
+        if path.contains("/export/") || path.contains("/externaldata/") {
+            return Self::Export;
+        }
+        if path.contains("/translations/") {
+            return Self::Translation;
+        }
+        match path.rsplit('/').next() {
+            Some("sessioninfo") => Self::Sessioninfo,
+            Some("elements") => Self::Elements,
+            Some("features") => Self::Features,
+            Some("featurescript") => Self::Featurescript,
+            Some("bodydetails") => Self::Bodydetails,
+            _ if path.contains("/assemblies/") => Self::Assembly,
+            _ if path.contains("/documents/") => Self::Document,
+            _ => Self::Other,
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Problem {
+    Status(u16),
+    NotJson,
+    Shape(&'static str),
+    Size,
+}
+impl Problem {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Status(_) => "HTTP status",
+            Self::NotJson => "body not JSON",
+            Self::Shape(label) => label,
+            Self::Size => "size or overflow",
+        }
+    }
+    pub fn status(self) -> Option<u16> {
+        if let Self::Status(status) = self {
+            Some(status)
+        } else {
+            None
+        }
+    }
+}
+fn response_error(call: Call, problem: Problem) -> Error {
+    let detail = match problem {
+        Problem::Status(status) => format!("HTTP {status}"),
+        _ => problem.label().to_owned(),
+    };
+    let hint = match problem {
+        Problem::Status(400 | 404) => "check that the link's tab exists in this workspace or version, update Dutchman, and retry",
+        Problem::Status(500..=599) => "Onshape server error, retry later",
+        Problem::NotJson => "retry, and report it if it repeats",
+        Problem::Size => "fetch a smaller element, update Dutchman, and retry",
+        _ => "check document access, update Dutchman, and retry",
+    };
+    let mut error = Error::new(ErrorKind::Response, "");
+    error.message = format!(
+        "Onshape returned an unexpected response ({} call, {detail}); {hint}.",
+        call.label()
+    );
+    error.response = Some((call, problem));
+    error
+}
+
 fn hash(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -610,16 +701,15 @@ pub fn estimate_calls<C: HttpClient>(
         ),
         "",
     )?;
-    let tabs = tabs.as_array().ok_or_else(response_error)?;
+    let tabs = tabs
+        .as_array()
+        .ok_or_else(|| response_error(Call::Elements, Problem::Shape("tab list not an array")))?;
     let kind_of = |tab: &Value| {
         tab.get("elementType")
             .and_then(Value::as_str)
             .map(str::to_owned)
     };
-    let linked = tabs
-        .iter()
-        .find(|tab| tab.get("id").and_then(Value::as_str) == Some(&source.element))
-        .ok_or_else(response_error)?;
+    let linked = linked_tab(tabs, &source.element)?;
     let studios = |tabs: &[Value]| {
         tabs.iter()
             .filter(|tab| matches!(kind_of(tab).as_deref(), Some("PARTSTUDIO" | "ASSEMBLY")))
@@ -820,12 +910,13 @@ pub fn session_user<C: HttpClient>(client: &mut C, credentials: &Credentials) ->
             error
         })?;
     if !(200..300).contains(&response.status) {
-        return Err(Error::new(
-            ErrorKind::Response,
-            "Onshape could not check the keys right now; retry in a moment.",
+        return Err(response_error(
+            Call::Sessioninfo,
+            Problem::Status(response.status),
         ));
     }
-    let value: Value = serde_json::from_slice(&response.body).map_err(|_| response_error())?;
+    let value: Value = serde_json::from_slice(&response.body)
+        .map_err(|_| response_error(Call::Sessioninfo, Problem::NotJson))?;
     Ok(value
         .get("name")
         .and_then(Value::as_str)
@@ -1104,7 +1195,8 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         if cache_file.exists() {
             let bytes = read_bounded(&cache_file, MAX_RESPONSE)?;
             self.session.credentials.check_bytes(&bytes)?;
-            let value: Value = serde_json::from_slice(&bytes).map_err(|_| response_error())?;
+            let value: Value = serde_json::from_slice(&bytes)
+                .map_err(|_| response_error(Call::from_path(path), Problem::NotJson))?;
             self.session.credentials.check_json(&value)?;
             privacy(&value)?;
             check_microversion(&value, &self.microversion)?;
@@ -1119,9 +1211,13 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
             return Ok(None);
         }
         if !(200..300).contains(&response.status) {
-            return Err(response_error());
+            return Err(response_error(
+                Call::from_path(path),
+                Problem::Status(response.status),
+            ));
         }
-        let value: Value = serde_json::from_slice(&response.body).map_err(|_| response_error())?;
+        let value: Value = serde_json::from_slice(&response.body)
+            .map_err(|_| response_error(Call::from_path(path), Problem::NotJson))?;
         self.session.credentials.check_json(&value)?;
         privacy(&value)?;
         if path.contains("/w/") && check_microversion(&value, &self.microversion).is_err() {
@@ -1134,15 +1230,18 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         Ok(Some(response.body))
     }
     fn json(&mut self, path: &str, query: &str) -> Result<Value> {
-        let bytes = self.get(path, query, false)?.ok_or_else(response_error)?;
-        serde_json::from_slice(&bytes).map_err(|_| response_error())
+        let bytes = self
+            .get(path, query, false)?
+            .ok_or_else(|| response_error(Call::from_path(path), Problem::NotJson))?;
+        serde_json::from_slice(&bytes)
+            .map_err(|_| response_error(Call::from_path(path), Problem::NotJson))
     }
     fn add(&mut self, name: String, bytes: Vec<u8>) -> Result<()> {
         self.session.credentials.check_bytes(&bytes)?;
         let total = self
             .total
             .checked_add(bytes.len())
-            .ok_or_else(response_error)?;
+            .ok_or_else(|| response_error(Call::Other, Problem::Size))?;
         if total > MAX_TOTAL || self.files.len() >= 10000 {
             return Err(Error::new(
                 ErrorKind::Limit,
@@ -1162,10 +1261,19 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
             .collect();
         let script = include_str!("snapshot.fs").replace(
             "__FEATURE_IDS__",
-            &serde_json::to_string(&ids).map_err(|_| response_error())?,
+            &serde_json::to_string(&ids).map_err(|_| {
+                response_error(
+                    Call::Featurescript,
+                    Problem::Shape("snapshot shape unexpected"),
+                )
+            })?,
         );
-        let body = serde_json::to_vec(&serde_json::json!({"script": script}))
-            .map_err(|_| response_error())?;
+        let body = serde_json::to_vec(&serde_json::json!({"script": script})).map_err(|_| {
+            response_error(
+                Call::Featurescript,
+                Problem::Shape("snapshot shape unexpected"),
+            )
+        })?;
         let path = format!("{base}/featurescript");
         let cache = self.cache_file(&path, &hash(&body));
         let bytes = if cache.exists() {
@@ -1174,16 +1282,28 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         } else {
             let response = self.session.request("POST", &path, "", &body)?;
             if response.status != 200 {
-                return Err(response_error());
+                return Err(response_error(
+                    Call::Featurescript,
+                    Problem::Status(response.status),
+                ));
             }
             response.body
         };
         self.session.credentials.check_bytes(&bytes)?;
-        let reply: Value = serde_json::from_slice(&bytes).map_err(|_| response_error())?;
+        let reply: Value = serde_json::from_slice(&bytes)
+            .map_err(|_| response_error(Call::Featurescript, Problem::NotJson))?;
         self.session.credentials.check_json(&reply)?;
         privacy(&reply)?;
         check_microversion(&reply, &self.microversion)?;
-        let snapshot = decode_fs_value(reply.get("result").ok_or_else(response_error)?, 0)?;
+        let snapshot = decode_fs_value(
+            reply.get("result").ok_or_else(|| {
+                response_error(
+                    Call::Featurescript,
+                    Problem::Shape("snapshot result missing"),
+                )
+            })?,
+            0,
+        )?;
         privacy(&snapshot)?;
         self.session.credentials.check_json(&snapshot)?;
         if snapshot.get("schemaVersion").and_then(Value::as_f64) != Some(1.0)
@@ -1192,7 +1312,10 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
                 .and_then(Value::as_array)
                 .is_none()
         {
-            return Err(response_error());
+            return Err(response_error(
+                Call::Featurescript,
+                Problem::Shape("snapshot shape unexpected"),
+            ));
         }
         self.cache_response(&cache, &bytes)?;
         self.add(format!("{prefix}/featurescript.json"), bytes)?;
@@ -1208,7 +1331,8 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         let Some(bytes) = self.get(path, query, optional)? else {
             return Ok(None);
         };
-        let value: Value = serde_json::from_slice(&bytes).map_err(|_| response_error())?;
+        let value: Value = serde_json::from_slice(&bytes)
+            .map_err(|_| response_error(Call::from_path(path), Problem::NotJson))?;
         privacy(&value)?;
         let kind = if path.contains("/w/") {
             "w"
@@ -1259,9 +1383,19 @@ fn resolve<C: HttpClient>(
     // The closing microversion check then proves the workspace never moved, or starts over.
     let unfinished = unfinished_path(&scope, source);
     let mid = if source.kind == "v" && resolution.exists() {
-        String::from_utf8(read_bounded(&resolution, 128)?).map_err(|_| response_error())?
+        String::from_utf8(read_bounded(&resolution, 128)?).map_err(|_| {
+            response_error(
+                Call::Features,
+                Problem::Shape("cached microversion unexpected"),
+            )
+        })?
     } else if source.kind == "w" && unfinished.exists() {
-        String::from_utf8(read_bounded(&unfinished, 128)?).map_err(|_| response_error())?
+        String::from_utf8(read_bounded(&unfinished, 128)?).map_err(|_| {
+            response_error(
+                Call::Features,
+                Problem::Shape("cached microversion unexpected"),
+            )
+        })?
     } else {
         let mid = resolve_features(session, source, &scope)?;
         if source.kind == "v" {
@@ -1269,7 +1403,15 @@ fn resolve<C: HttpClient>(
         }
         mid
     };
-    Ok((scope, id(&mid).map_err(|_| response_error())?))
+    Ok((
+        scope,
+        id(&mid).map_err(|_| {
+            response_error(
+                Call::Features,
+                Problem::Shape("cached microversion unexpected"),
+            )
+        })?,
+    ))
 }
 
 const FEATURES_QUERY: &str = "rollbackBarIndex=-1&includeGeometryIds=true&noSketchGeometry=false";
@@ -1306,10 +1448,14 @@ fn resolve_features<C: HttpClient>(
         return Ok(mid);
     }
     if response.status != 200 {
-        return Err(response_error());
+        return Err(response_error(
+            Call::Features,
+            Problem::Status(response.status),
+        ));
     }
     session.credentials.check_bytes(&response.body)?;
-    let value: Value = serde_json::from_slice(&response.body).map_err(|_| response_error())?;
+    let value: Value = serde_json::from_slice(&response.body)
+        .map_err(|_| response_error(Call::Features, Problem::NotJson))?;
     session.credentials.check_json(&value)?;
     privacy(&value)?;
     let mid = value
@@ -1318,8 +1464,18 @@ fn resolve_features<C: HttpClient>(
             v.as_str()
                 .or_else(|| v.get("theId").and_then(Value::as_str))
         })
-        .ok_or_else(response_error)?;
-    let mid = id(mid).map_err(|_| response_error())?;
+        .ok_or_else(|| {
+            response_error(
+                Call::Features,
+                Problem::Shape("source microversion missing or unexpected"),
+            )
+        })?;
+    let mid = id(mid).map_err(|_| {
+        response_error(
+            Call::Features,
+            Problem::Shape("source microversion missing or unexpected"),
+        )
+    })?;
     check_microversion(&value, &mid)?;
     let kind = if source.kind == "v" { "v" } else { "m" };
     let pinned = if source.kind == "v" {
@@ -1422,15 +1578,40 @@ fn current_microversion<C: HttpClient>(
     );
     let response = session.request("GET", &path, "", &[])?;
     if response.status != 200 {
-        return Err(response_error());
+        return Err(response_error(
+            Call::Document,
+            Problem::Status(response.status),
+        ));
     }
-    let value: Value = serde_json::from_slice(&response.body).map_err(|_| response_error())?;
+    let value: Value = serde_json::from_slice(&response.body)
+        .map_err(|_| response_error(Call::Document, Problem::NotJson))?;
     session.credentials.check_json(&value)?;
     id(value
         .get("microversion")
         .and_then(Value::as_str)
-        .ok_or_else(response_error)?)
-    .map_err(|_| response_error())
+        .ok_or_else(|| {
+            response_error(
+                Call::Document,
+                Problem::Shape("microversion missing or unexpected"),
+            )
+        })?)
+    .map_err(|_| {
+        response_error(
+            Call::Document,
+            Problem::Shape("microversion missing or unexpected"),
+        )
+    })
+}
+
+fn linked_tab<'a>(tabs: &'a [Value], element: &str) -> Result<&'a Value> {
+    tabs.iter()
+        .find(|tab| tab.get("id").and_then(Value::as_str) == Some(element))
+        .ok_or_else(|| {
+            response_error(
+                Call::Elements,
+                Problem::Shape("element not in the document's tab list"),
+            )
+        })
 }
 
 fn fetch_tabs<C: HttpClient>(
@@ -1446,7 +1627,9 @@ fn fetch_tabs<C: HttpClient>(
         ),
         "",
     )?;
-    let tabs = value.as_array().ok_or_else(response_error)?;
+    let tabs = value
+        .as_array()
+        .ok_or_else(|| response_error(Call::Elements, Problem::Shape("tab list not an array")))?;
     if tabs.len() > 10000 {
         return Err(Error::new(
             ErrorKind::Limit,
@@ -1507,19 +1690,23 @@ fn capture<C: HttpClient>(
         {
             tabs = fetch_tabs(&mut fetcher, source, content_kind, content_id)?;
         }
-        let tab = tabs
-            .iter()
-            .find(|t| t.get("id").and_then(Value::as_str) == Some(&eid))
-            .ok_or_else(response_error)?;
+        let tab = linked_tab(&tabs, &eid)?;
         let kind = tab
             .get("elementType")
             .and_then(Value::as_str)
-            .ok_or_else(response_error)?;
+            .ok_or_else(|| {
+                response_error(
+                    Call::Elements,
+                    Problem::Shape("tab fields missing or unexpected"),
+                )
+            })?;
         fetcher.session.allow(http::AUTO_ELEMENT_CALLS);
-        let tab_name = tab
-            .get("name")
-            .and_then(Value::as_str)
-            .ok_or_else(response_error)?;
+        let tab_name = tab.get("name").and_then(Value::as_str).ok_or_else(|| {
+            response_error(
+                Call::Assembly,
+                Problem::Shape("tab fields missing or unexpected"),
+            )
+        })?;
         if visited.len() == 1 {
             title = bundle_title(&name, Some(tab_name));
             if let (Some(title), Some(progress)) = (&title, fetcher.session.progress.as_mut()) {
@@ -1542,12 +1729,22 @@ fn capture<C: HttpClient>(
                         file.clone(),
                         false,
                     )?
-                    .ok_or_else(response_error)?;
+                    .ok_or_else(|| {
+                        response_error(
+                            Call::Assembly,
+                            Problem::Shape("tab fields missing or unexpected"),
+                        )
+                    })?;
                 paths.insert("features", file);
                 let list = features
                     .get("features")
                     .and_then(Value::as_array)
-                    .ok_or_else(response_error)?;
+                    .ok_or_else(|| {
+                        response_error(
+                            Call::Assembly,
+                            Problem::Shape("tab fields missing or unexpected"),
+                        )
+                    })?;
                 if list.len() > 10000 {
                     return Err(Error::new(
                         ErrorKind::Limit,
@@ -1560,9 +1757,21 @@ fn capture<C: HttpClient>(
                 let final_ids: BTreeSet<String> = snapshot
                     .get("entityIds")
                     .and_then(Value::as_array)
-                    .ok_or_else(response_error)?
+                    .ok_or_else(|| {
+                        response_error(
+                            Call::Assembly,
+                            Problem::Shape("tab fields missing or unexpected"),
+                        )
+                    })?
                     .iter()
-                    .map(|id| id.as_str().map(str::to_owned).ok_or_else(response_error))
+                    .map(|id| {
+                        id.as_str().map(str::to_owned).ok_or_else(|| {
+                            response_error(
+                                Call::Assembly,
+                                Problem::Shape("tab fields missing or unexpected"),
+                            )
+                        })
+                    })
                     .collect::<Result<_>>()?;
                 let mut wanted = BTreeSet::new();
                 for (i, feature) in list.iter().enumerate() {
@@ -1603,7 +1812,12 @@ fn capture<C: HttpClient>(
                 let index = format!("{prefix}/bodydetails/index.json");
                 fetcher.add(
                     index.clone(),
-                    serde_json::to_vec(&indices).map_err(|_| response_error())?,
+                    serde_json::to_vec(&indices).map_err(|_| {
+                        response_error(
+                            Call::Assembly,
+                            Problem::Shape("tab fields missing or unexpected"),
+                        )
+                    })?,
                 )?;
                 paths.insert("bodydetails", index);
                 if !sketch_only(list) {
@@ -1626,7 +1840,12 @@ fn capture<C: HttpClient>(
                         definition.clone(),
                         false,
                     )?
-                    .ok_or_else(response_error)?;
+                    .ok_or_else(|| {
+                        response_error(
+                            Call::Assembly,
+                            Problem::Shape("tab fields missing or unexpected"),
+                        )
+                    })?;
                 paths.insert("definition", definition);
                 let file = format!("assemblies/{eid}/features.json");
                 fetcher.raw(&format!("{base}/features"), "", file.clone(), false)?;
@@ -1672,7 +1891,12 @@ fn capture<C: HttpClient>(
     privacy(&manifest)?;
     fetcher.add(
         "manifest.json".into(),
-        serde_json::to_vec_pretty(&manifest).map_err(|_| response_error())?,
+        serde_json::to_vec_pretty(&manifest).map_err(|_| {
+            response_error(
+                Call::Assembly,
+                Problem::Shape("tab fields missing or unexpected"),
+            )
+        })?,
     )?;
     write_bundle(output, &fetcher.files)?;
     let mut assembly_step = None;
@@ -1735,8 +1959,14 @@ fn document_name<C: HttpClient>(
     private_dir(&fetcher.cache)?;
     let document_path = fetcher.cache.join("document-name.json");
     if document_path.exists() {
-        return serde_json::from_slice(&read_bounded(&document_path, MAX_RESPONSE)?)
-            .map_err(|_| response_error());
+        return serde_json::from_slice(&read_bounded(&document_path, MAX_RESPONSE)?).map_err(
+            |_| {
+                response_error(
+                    Call::Document,
+                    Problem::Shape("document name missing or unexpected"),
+                )
+            },
+        );
     }
     let response = fetcher.session.request(
         "GET",
@@ -1745,16 +1975,30 @@ fn document_name<C: HttpClient>(
         &[],
     )?;
     if response.status != 200 {
-        return Err(response_error());
+        return Err(response_error(
+            Call::Document,
+            Problem::Status(response.status),
+        ));
     }
-    let value: Value = serde_json::from_slice(&response.body).map_err(|_| response_error())?;
+    let value: Value = serde_json::from_slice(&response.body)
+        .map_err(|_| response_error(Call::Document, Problem::NotJson))?;
     let name = value
         .get("name")
         .and_then(Value::as_str)
-        .ok_or_else(response_error)?
+        .ok_or_else(|| {
+            response_error(
+                Call::Document,
+                Problem::Shape("document name missing or unexpected"),
+            )
+        })?
         .to_owned();
     fetcher.session.credentials.check_bytes(name.as_bytes())?;
-    let bytes = serde_json::to_vec(&name).map_err(|_| response_error())?;
+    let bytes = serde_json::to_vec(&name).map_err(|_| {
+        response_error(
+            Call::Document,
+            Problem::Shape("document name missing or unexpected"),
+        )
+    })?;
     fetcher.session.credentials.check_bytes(&bytes)?;
     private_write(&document_path, &bytes)?;
     Ok(name)
@@ -1778,7 +2022,10 @@ fn check_microversion(value: &Value, expected: &str) -> Result<()> {
     if value.get("microversionSkew").and_then(Value::as_bool) == Some(true)
         || value.get("isComplete").and_then(Value::as_bool) == Some(false)
     {
-        return Err(response_error());
+        return Err(response_error(
+            Call::Other,
+            Problem::Shape("microversion shape unexpected"),
+        ));
     }
     for field in ["sourceMicroversion", "microversionId"] {
         if let Some(version) = value.get(field) {
@@ -1786,7 +2033,10 @@ fn check_microversion(value: &Value, expected: &str) -> Result<()> {
                 .as_str()
                 .or_else(|| version.get("theId").and_then(Value::as_str));
             if actual != Some(expected) {
-                return Err(response_error());
+                return Err(response_error(
+                    Call::Other,
+                    Problem::Shape("microversion shape unexpected"),
+                ));
             }
         }
     }
@@ -1810,31 +2060,77 @@ fn sketch_only(features: &[Value]) -> bool {
 /// FeatureScript REST values carry typed maps as key/value entries.
 fn decode_fs_value(value: &Value, depth: usize) -> Result<Value> {
     if depth > 100 {
-        return Err(response_error());
+        return Err(response_error(
+            Call::Featurescript,
+            Problem::Shape("snapshot value shape unexpected"),
+        ));
     }
     let kind = value
         .get("typeName")
         .and_then(Value::as_str)
-        .ok_or_else(response_error)?;
+        .ok_or_else(|| {
+            response_error(
+                Call::Featurescript,
+                Problem::Shape("snapshot value shape unexpected"),
+            )
+        })?;
     if kind == "undefined" {
         return Ok(Value::Null);
     }
-    let inner = value.get("value").ok_or_else(response_error)?;
+    let inner = value.get("value").ok_or_else(|| {
+        response_error(
+            Call::Featurescript,
+            Problem::Shape("snapshot value shape unexpected"),
+        )
+    })?;
     match kind {
         "Map" => {
             let mut map = serde_json::Map::new();
-            for entry in inner.as_array().ok_or_else(response_error)? {
-                let key = decode_fs_value(entry.get("key").ok_or_else(response_error)?, depth + 1)?;
+            for entry in inner.as_array().ok_or_else(|| {
+                response_error(
+                    Call::Featurescript,
+                    Problem::Shape("snapshot value shape unexpected"),
+                )
+            })? {
+                let key = decode_fs_value(
+                    entry.get("key").ok_or_else(|| {
+                        response_error(
+                            Call::Featurescript,
+                            Problem::Shape("snapshot value shape unexpected"),
+                        )
+                    })?,
+                    depth + 1,
+                )?;
                 map.insert(
-                    key.as_str().ok_or_else(response_error)?.to_owned(),
-                    decode_fs_value(entry.get("value").ok_or_else(response_error)?, depth + 1)?,
+                    key.as_str()
+                        .ok_or_else(|| {
+                            response_error(
+                                Call::Featurescript,
+                                Problem::Shape("snapshot value shape unexpected"),
+                            )
+                        })?
+                        .to_owned(),
+                    decode_fs_value(
+                        entry.get("value").ok_or_else(|| {
+                            response_error(
+                                Call::Featurescript,
+                                Problem::Shape("snapshot value shape unexpected"),
+                            )
+                        })?,
+                        depth + 1,
+                    )?,
                 );
             }
             Ok(Value::Object(map))
         }
         "Array" => inner
             .as_array()
-            .ok_or_else(response_error)?
+            .ok_or_else(|| {
+                response_error(
+                    Call::Featurescript,
+                    Problem::Shape("snapshot value shape unexpected"),
+                )
+            })?
             .iter()
             .map(|v| decode_fs_value(v, depth + 1))
             .collect::<Result<Vec<_>>>()
@@ -1847,14 +2143,27 @@ fn decode_fs_value(value: &Value, depth: usize) -> Result<Value> {
 /// Unknown query forms keep their rollback snapshot; only proven final IDs skip it.
 fn missing_selection(value: &Value, final_ids: &BTreeSet<String>, depth: usize) -> Result<bool> {
     if depth > 100 {
-        return Err(response_error());
+        return Err(response_error(
+            Call::Other,
+            Problem::Shape("selection IDs shape unexpected"),
+        ));
     }
     match value {
         Value::Object(map) => {
             if let Some(ids) = map.get("deterministicIds") {
-                let ids = ids.as_array().ok_or_else(response_error)?;
+                let ids = ids.as_array().ok_or_else(|| {
+                    response_error(
+                        Call::Other,
+                        Problem::Shape("selection IDs shape unexpected"),
+                    )
+                })?;
                 for id in ids {
-                    if !final_ids.contains(id.as_str().ok_or_else(response_error)?) {
+                    if !final_ids.contains(id.as_str().ok_or_else(|| {
+                        response_error(
+                            Call::Other,
+                            Problem::Shape("selection IDs shape unexpected"),
+                        )
+                    })?) {
                         return Ok(true);
                     }
                 }
@@ -1894,7 +2203,10 @@ fn references(
     depth: usize,
 ) -> Result<()> {
     if depth > 100 {
-        return Err(response_error());
+        return Err(response_error(
+            Call::Other,
+            Problem::Shape("assembly reference shape unexpected"),
+        ));
     }
     match value {
         Value::Object(map) => {
@@ -1902,8 +2214,18 @@ fn references(
                 map.get("documentId").and_then(Value::as_str),
                 map.get("elementId").and_then(Value::as_str),
             ) {
-                let d = id(d).map_err(|_| response_error())?;
-                let e = id(e).map_err(|_| response_error())?;
+                let d = id(d).map_err(|_| {
+                    response_error(
+                        Call::Other,
+                        Problem::Shape("assembly reference shape unexpected"),
+                    )
+                })?;
+                let e = id(e).map_err(|_| {
+                    response_error(
+                        Call::Other,
+                        Problem::Shape("assembly reference shape unexpected"),
+                    )
+                })?;
                 let m = map
                     .get("documentMicroversion")
                     .or_else(|| map.get("microversionId"))
@@ -1914,7 +2236,10 @@ fn references(
                         return Err(Error::new(ErrorKind::Unsupported, "An assembly reference uses a different microversion; a single-microversion bundle is not supported yet for this assembly."));
                     }
                     if queue.len() >= 10000 {
-                        return Err(response_error());
+                        return Err(response_error(
+                            Call::Other,
+                            Problem::Shape("assembly reference shape unexpected"),
+                        ));
                     }
                     queue.push_back(e);
                 } else {
@@ -1922,8 +2247,22 @@ fn references(
                         .get("documentMicroversion")
                         .or_else(|| map.get("microversionId"))
                         .and_then(Value::as_str)
-                        .ok_or_else(response_error)?;
-                    external.insert((d, e, id(m).map_err(|_| response_error())?));
+                        .ok_or_else(|| {
+                            response_error(
+                                Call::Other,
+                                Problem::Shape("assembly reference shape unexpected"),
+                            )
+                        })?;
+                    external.insert((
+                        d,
+                        e,
+                        id(m).map_err(|_| {
+                            response_error(
+                                Call::Other,
+                                Problem::Shape("assembly reference shape unexpected"),
+                            )
+                        })?,
+                    ));
                 }
             }
             for child in map.values() {
@@ -2102,6 +2441,68 @@ pub fn fetch_authenticated_with_assembly_step<C: HttpClient>(
 mod optional_step_tests {
     use super::*;
 
+    #[test]
+    fn response_details_identify_calls_without_request_ids() {
+        struct Mock(Response);
+        impl HttpClient for Mock {
+            fn send(&mut self, _: &Request) -> Result<Response> {
+                Ok(self.0.clone())
+            }
+            fn sleep(&mut self, _: std::time::Duration) {}
+        }
+        let credentials =
+            Credentials::new("testACCESS123456".into(), "testSECRET567890".into()).unwrap();
+        let source = DocumentUrl {
+            host: DEFAULT_HOST.into(),
+            document: "1".repeat(24),
+            kind: "v".into(),
+            version: "2".repeat(24),
+            element: "3".repeat(24),
+        };
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.lane");
+        std::fs::create_dir_all(&root).unwrap();
+        for (endpoint, status, body, call, problem, message) in [
+            ("features", 404, "{}", Call::Features, Problem::Status(404), "Onshape returned an unexpected response (features call, HTTP 404); check that the link's tab exists in this workspace or version, update Dutchman, and retry."),
+            ("elements", 404, "{}", Call::Elements, Problem::Status(404), "Onshape returned an unexpected response (elements call, HTTP 404); check that the link's tab exists in this workspace or version, update Dutchman, and retry."),
+            ("featurescript", 500, "{}", Call::Featurescript, Problem::Status(500), "Onshape returned an unexpected response (featurescript call, HTTP 500); Onshape server error, retry later."),
+            ("features", 200, "not JSON: private response", Call::Features, Problem::NotJson, "Onshape returned an unexpected response (features call, body not JSON); retry, and report it if it repeats."),
+            ("elements", 200, "[]", Call::Elements, Problem::Shape("element not in the document's tab list"), "Onshape returned an unexpected response (elements call, element not in the document's tab list); check document access, update Dutchman, and retry."),
+        ] {
+            let directory = tempfile::tempdir_in(&root).unwrap();
+            let mut client = Mock(Response { status, headers: BTreeMap::new(), body: body.as_bytes().to_vec() });
+            let mut session = Session {
+                origin: format!("https://{DEFAULT_HOST}"), assembly_step: false, client: &mut client,
+                credentials: Auth::ApiKeys(&credentials), calls: 0, max_calls: 20,
+                auto: false, progress: None, needed: None,
+            };
+            let mid = "4".repeat(24);
+            let mut fetcher = Fetcher::new(&mut session, directory.path(), &source, &mid, "v");
+            let base = format!("{API}/partstudios/d/{}/v/{}/e/{}", source.document, source.version, source.element);
+            let result = if endpoint == "featurescript" {
+                fetcher.featurescript(&base, "", &[])
+            } else {
+                fetcher.json(&format!("{base}/{endpoint}"), "").and_then(|value| {
+                    if endpoint == "elements" {
+                        linked_tab(value.as_array().unwrap(), &source.element).cloned()
+                    } else { Ok(value) }
+                })
+            };
+            let error = result.unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Response);
+            assert_eq!(error.response, Some((call, problem)));
+            assert_eq!(error.response.unwrap().1.status(), problem.status());
+            assert_eq!(error.message, message);
+            for private in [&source.document, &source.version, &source.element, &mid] {
+                assert!(!error.message.contains(private));
+            }
+            assert!(!error.message.contains("private response"));
+            let report = crate::json::onshape_fetch(&Err(error));
+            assert_eq!(report.pointer("/error/code").unwrap(), "onshape/response");
+            assert_eq!(report.pointer("/error/call").unwrap(), call.label());
+            assert_eq!(report.pointer("/error/status").unwrap(), &json!(problem.status()));
+            assert_eq!(report.pointer("/error/problem").unwrap(), problem.label());
+        }
+    }
     #[test]
     fn rejected_optional_attachment_leaves_capacity_for_the_bundle_manifest() {
         let credentials =
