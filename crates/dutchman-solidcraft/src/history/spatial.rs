@@ -556,3 +556,44 @@ mod sketch_arc_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod design_port_tests {
+    use super::*;
+    use dutchman_core::design_history::design_port::{read_spatial, ReadView, Source};
+
+    #[test]
+    fn design_spatial_rows_keep_the_complete_solidcraft_feature() {
+        let entity = json!({"id":"edge","sketch":"s","construction":false,
+            "geometry":{"kind":"line","start":{"x":1.0,"y":2.0,"z":3.0},
+                "end":{"x":4.0,"y":6.0,"z":9.0}}});
+        let sketch = json!({"id":"s","name":"Spatial","profiles":[]});
+        let legacy = json!({"spatial_sketches":[sketch],"spatial_sketch_entities":[entity]});
+        let document = json!({"model":legacy,"design":{
+            "scopes":[{"definition":"part","roots":["timeline"]}],
+            "containers":[{"kind":"ordered","value":{"id":"timeline","members":[
+                {"kind":"feature","value":"owner"}],"rollback":{"kind":"end"}}}],
+            "features":[{"id":"owner"}],
+            "spatial_sketches":[{"id":"s","owner":"owner","name":"Spatial","profiles":[]}],
+            "spatial_sketch_entities":[{"id":"edge","sketch":"s","construction":false,
+                "roles":[],"definition":{"kind":"free","value":{"kind":"line","value":{
+                    "start":[1,2,3],"end":[4,6,9]}}}}]
+        }});
+        let view = ReadView::from_test_document(document);
+        let rows = read_spatial(&view, "part", |_| Vec::new());
+        assert_eq!(rows.source, Source::Design);
+        let row = &rows.rows[0];
+        let projected = json!({"spatial_sketches":[row.sketch],
+            "spatial_sketch_entities":row.entities,"spatial_sketch_constraints":row.constraints});
+        let feature = json!({"id":"owner","name":"Spatial"});
+        let definition = json!({"sketch":"s"});
+        let mut before = Context::testing(&legacy);
+        let mut after = Context::testing(&projected);
+        let mut before_report = Report::default();
+        let mut after_report = Report::default();
+        let expected = map(&feature, &definition, &mut before, &mut before_report).unwrap();
+        let actual = map(&feature, &definition, &mut after, &mut after_report).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(after_report.losses(), before_report.losses());
+    }
+}
