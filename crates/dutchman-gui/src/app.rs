@@ -3928,16 +3928,8 @@ impl App {
                                                 {
                                                     subtitle.push(dutchman_core::module::layer_row_kind_label(row));
                                                 }
-                                                if let Some(counts) = dutchman_core::module::layer_counts_label(row) {
-                                                    subtitle.push(counts);
-                                                } else if row.get("counts").is_some_and(|counts| {
-                                                    counts.as_object().is_some_and(|counts| {
-                                                        ["lines", "arcs", "areas", "texts", "pads"].iter().all(|key| {
-                                                            counts.get(*key).and_then(serde_json::Value::as_u64) == Some(0)
-                                                        })
-                                                    })
-                                                }) {
-                                                    subtitle.push("Empty".to_owned());
+                                                if let Some(holds) = dutchman_core::module::layer_holds_label(row) {
+                                                    subtitle.push(holds);
                                                 }
                                                 if !subtitle.is_empty() {
                                                     ui.add(
