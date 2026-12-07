@@ -1,16 +1,8 @@
-//! Cross-crate proof without exporting the experimental reader to converters.
-#![allow(
-    dead_code,
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    clippy::panic
-)]
-use dutchman_core::{contents, ir_wire, FeatureOutcome, Loss, Model, Report};
+//! Cross-crate proof using the real core reader behind its test-only feature.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+use dutchman_core::design_port::{read_constraints, ReadView, Source};
+use dutchman_core::{ir_wire, FeatureOutcome, Loss, Model, Report};
 use serde_json::{json, Value};
-#[path = "design_constraint_parity/mod.rs"]
-mod design_history;
-#[path = "../../dutchman-core/src/ir_read.rs"]
-mod ir_read;
 
 fn document() -> Value {
     let mut wire = ir_wire::to_value(&cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
@@ -105,11 +97,9 @@ fn constraint_rows_and_nonempty_loss_rows_match_legacy() {
         if omit_legacy {
             input.as_object_mut().unwrap().remove("model");
         }
-        let view = ir_read::ReadView::from_test_document(input);
-        let result = design_history::sketch_constraints::read(&view, "part", |_| {
-            panic!("no fallback permitted")
-        });
-        assert_eq!(result.source, ir_read::Source::Design);
+        let view = ReadView::from_test_document(input);
+        let result = read_constraints(&view, "part", |_| panic!("no fallback permitted"));
+        assert_eq!(result.source, Source::Design);
         let mut projected = baseline.clone();
         projected["model"]["sketch_constraints"] = json!(result
             .rows

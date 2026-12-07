@@ -9,13 +9,13 @@ const MAX_VALUES: usize = 1_000_000;
 
 /// The legacy-shaped rows consumed by the sketch mapper, without constraints.
 #[derive(Debug, PartialEq)]
-pub(crate) struct Geometry {
-    pub(crate) owner: String,
-    pub(crate) sketch: Value,
-    pub(crate) entities: Vec<Value>,
+pub struct Geometry {
+    pub owner: String,
+    pub sketch: Value,
+    pub entities: Vec<Value>,
 }
 
-pub(crate) fn read(
+pub fn read(
     view: &ReadView,
     definition: &str,
     legacy: impl FnOnce(Scope<'_>) -> Vec<Geometry>,
@@ -348,5 +348,4 @@ fn curve(curve: &Value) -> Result<Value, String> {
 }
 
 #[cfg(test)]
-#[path = "sketch_geometry/tests.rs"]
 mod tests;

@@ -10,14 +10,14 @@ const MAX_RECORDS: usize = 100_000;
 const MAX_VALUES: usize = 1_000_000;
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct Constraints {
-    pub(crate) owner: String,
-    pub(crate) sketch: String,
-    pub(crate) rows: Vec<Value>,
-    pub(crate) parameters: Vec<Parameter>,
+pub struct Constraints {
+    pub owner: String,
+    pub sketch: String,
+    pub rows: Vec<Value>,
+    pub parameters: Vec<Parameter>,
 }
 
-pub(crate) fn read(
+pub fn read(
     view: &ReadView,
     definition: &str,
     legacy: impl FnOnce(Scope<'_>) -> Vec<Constraints>,
@@ -324,5 +324,4 @@ impl Relations<'_> {
     }
 }
 #[cfg(test)]
-#[path = "sketch_constraints/tests.rs"]
 mod tests;

@@ -15,10 +15,10 @@ const MAX_TEXT: usize = 65_536;
 
 /// Identity stays separate from display names: two owners may both have `width`.
 #[derive(Debug, PartialEq)]
-pub(crate) struct Parameter {
-    pub(crate) id: String,
-    pub(crate) owner: Option<String>,
-    pub(crate) entry: ParameterEntry,
+pub struct Parameter {
+    pub id: String,
+    pub owner: Option<String>,
+    pub entry: ParameterEntry,
 }
 
 pub(crate) fn read(
@@ -282,5 +282,4 @@ pub(crate) fn dimension<'a>(
 }
 
 #[cfg(test)]
-#[path = "parameters/tests.rs"]
 mod tests;
