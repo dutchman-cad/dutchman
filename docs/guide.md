@@ -1564,3 +1564,10 @@ For a Gerber set it lists each artwork file, and a drill file
 that does not say whether its holes are plated offers only Plated holes and
 Unplated holes. Tscircuit boards take no mapping.
 An older electronics module must be updated before we can offer these choices.
+
+### Missing linked components
+
+The result card puts missing linked components first, with the Fusion export fix. It lists
+up to 10 known names, followed by "and N more"; when names are unknown, it shows only
+the count. The command line shows the same warning before the other result details.
+The linked-components loss remains in the detailed report.

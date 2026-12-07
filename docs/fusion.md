@@ -198,6 +198,11 @@ exporter writes stays on your computer.
 
 ## Linked components
 
+The result card puts missing linked components first, with the Fusion export fix. It lists
+up to 10 known names, followed by "and N more"; when names are unknown, it shows only
+the count. The command line shows the same warning before the other result details.
+The linked-components loss remains in the detailed report.
+
 A single .f3d whose components are linked from other files, and are not inside it, has no
 bodies of its own. Dutchman says "this Fusion design links its components from other files,
 and they aren't inside this .f3d" and asks you to export it from Fusion as .f3z (File >

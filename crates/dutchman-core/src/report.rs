@@ -307,6 +307,7 @@ pub struct Report {
     /// Linked components the source file places but doesn't contain: how many, and why the
     /// design can't be verified complete.
     missing_links: Option<(u64, String)>,
+    missing_link_names: Vec<String>,
     up_axis: Option<crate::UpAxisReport>,
 }
 
@@ -1208,6 +1209,12 @@ impl Report {
             )
         };
         self.push(Severity::Dropped, "linked components", why.clone());
+        self.missing_link_names = names
+            .iter()
+            .filter(|name| !name.is_empty())
+            .take(200)
+            .cloned()
+            .collect();
         self.missing_links = Some((count, why));
         if let Some(completeness) = self.completeness.take() {
             self.set_completeness(completeness);
@@ -1220,6 +1227,11 @@ impl Report {
     /// The sentence saying linked or inserted components are missing from the file, when some are.
     pub fn missing_links_message(&self) -> Option<&str> {
         self.missing_links.as_ref().map(|(_, why)| why.as_str())
+    }
+
+    /// Known missing component names, in source order, capped at 200.
+    pub fn missing_link_names(&self) -> &[String] {
+        &self.missing_link_names
     }
 
     /// How many linked or inserted components the file places but doesn't contain, with the
@@ -1663,5 +1675,18 @@ mod history_left_out_tests {
             report.outcome().unwrap().check,
             Check::NotApplicable(_)
         ));
+    }
+}
+
+#[cfg(test)]
+mod missing_names_tests {
+    use super::*;
+
+    #[test]
+    fn report_retains_at_most_200_known_names_without_losing_count() {
+        let mut report = Report::default();
+        report.record_missing_links(&(0..205).map(|i| format!("Bracket {i}")).collect::<Vec<_>>());
+        assert_eq!(report.missing_link_names().len(), 200);
+        assert_eq!(report.missing_links().map(|(n, _)| n), Some(205));
     }
 }

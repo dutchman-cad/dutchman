@@ -773,7 +773,7 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
     if let Some((count, message)) = report.missing_links() {
         out.insert(
             "missing_linked_components".to_owned(),
-            json!({"count": count, "message": message}),
+            json!({"count": count, "message": message, "names": report.missing_link_names()}),
         );
     }
     if let Some(message) = report
@@ -2210,7 +2210,7 @@ mod tests {
         assert!(report.get("completeness").is_none());
         assert_eq!(
             report["missing_linked_components"],
-            json!({"count": 2, "message": sentence})
+            json!({"count": 2, "message": sentence, "names": ["Pin", "Bracket"]})
         );
         assert_eq!(missing_links_message(&report).as_deref(), Some(sentence));
         assert_eq!(completeness_lines(&report), [sentence]);

@@ -5606,6 +5606,13 @@ fn row_ui(
         ui.add(egui::Label::new(RichText::new(&view.name).heading()).wrap())
             .on_hover_text(display(&row.input));
     });
+    if let Some(headline) = row
+        .report
+        .as_ref()
+        .and_then(present::linked_components_headline)
+    {
+        ui.label(RichText::new(headline).strong().color(p.ink));
+    }
     let stopped = row.status == Status::Stopped;
     let tool_library = row
         .report
@@ -5894,7 +5901,14 @@ fn row_ui(
             )
             .on_hover_text(output);
         }
-        let (outcome, history) = outcome_and_history(&view.outcome, row.report.as_ref());
+        let outcome_text = row
+            .report
+            .as_ref()
+            .filter(|r| present::linked_components_headline(r).is_some())
+            .and_then(dutchman::json::missing_links_message)
+            .map(|message| view.outcome.replace(&message, ""))
+            .unwrap_or_else(|| view.outcome.clone());
+        let (outcome, history) = outcome_and_history(&outcome_text, row.report.as_ref());
         if let Some(outcome) = row
             .report
             .as_ref()

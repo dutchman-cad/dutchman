@@ -9130,3 +9130,35 @@ fn board_layers_dialog_maps_drill_file() {
         std::fs::write(dir.join("board-layers-drill.md"), index).unwrap();
     }
 }
+
+/// Synthetic missing links, without decoding or converting a file.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn linked_components_screenshots() {
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_eframe(|cc| test_app(cc));
+    harness.state_mut().preview_result_for_test(dutchman_gui::app::Row {
+        input: PathBuf::from("/tmp/demo/Assembly.f3d"),
+        output: Some(PathBuf::from("/tmp/demo/Assembly.sc")),
+        status: Status::Converted,
+        progress: None, job: None, size: Some(4096),
+        report: Some(serde_json::json!({"ok": true, "mode": "import",
+            "missing_linked_components": {"count": 3, "names": ["Bracket", "Motor mount", "Plate"],
+                "message": "3 linked components aren't in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it"},
+            "losses": []})),
+    });
+    harness.run_steps(8);
+    let language = std::env::var("DUTCHMAN_LANGUAGE").unwrap_or_else(|_| "en".into());
+    shot(
+        &mut harness,
+        &dir,
+        &mut String::new(),
+        "linked-components",
+        &language,
+        "Three missing linked components",
+    );
+}
