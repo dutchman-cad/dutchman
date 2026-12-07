@@ -493,7 +493,7 @@ No separate Parasolid, mass-property, FeatureScript, translation-status, or
 account metadata files are included. Dutchman follows assembly references within the document
 and refuses assembly references to a different microversion of that document. Derived
 references are captured separately at their immutable versions, including other documents. It fetches at
-most 1,000 elements and 10,000 files. Responses are limited to 64 MiB; the complete
+most 1,000 distinct elements and 10,000 files; an element that many instances or subassemblies use counts once. Responses are limited to 64 MiB; the complete
 bundle's uncompressed payload has a 512 MiB cap.
 
 ### Consistency
