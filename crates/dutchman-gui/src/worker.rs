@@ -350,6 +350,7 @@ impl Run {
                     .iter()
                     .map(|entry| Job {
                         requested: None,
+                        checked_output: None,
                         project_files: None,
                         fallback: None,
                         input: entry.source.clone(),

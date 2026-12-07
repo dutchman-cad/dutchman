@@ -70,7 +70,7 @@ stay English for now.
 
 The **These files already exist** window, shown before a conversion that would replace files in
 the output folder, uses the catalogs for its heading, note and buttons. The reason given for each
-file, such as "not made by Dutchman", stays English for now.
+file, such as "not made by Dutchman", stays English for now. The late-collision prompt has its own catalog wording in English and German: a design appeared while converting, with Replace or Keep both choices.
 
 The **From SolidCraft** dialog, shown when SolidCraft sends a design to Dutchman, uses the
 catalogs for its title, status, the line with the save and conversion dates, and its buttons.

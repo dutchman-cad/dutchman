@@ -210,6 +210,62 @@ fn retire(path: &Path) -> std::io::Result<()> {
     RETIRE.get().copied().unwrap_or(keep_as_replaced)(path)
 }
 
+/// The exact file approved for automatic replacement.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CheckedOutput {
+    digest: Vec<u8>,
+    identity: String,
+}
+
+impl CheckedOutput {
+    pub fn capture(path: &Path) -> Option<Self> {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+        let mut file = std::fs::File::open(path).ok()?;
+        let metadata = file.metadata().ok()?;
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            format!("{}:{}", metadata.dev(), metadata.ino())
+        };
+        #[cfg(not(unix))]
+        let identity = format!("{:?}", metadata.created().ok()?);
+        let mut digest = Sha256::new();
+        let mut buffer = [0_u8; 65536];
+        loop {
+            let count = file.read(&mut buffer).ok()?;
+            if count == 0 {
+                break;
+            }
+            digest.update(buffer.get(..count)?);
+        }
+        Some(Self {
+            digest: digest.finalize().to_vec(),
+            identity,
+        })
+    }
+}
+
+thread_local! {
+    static CHECKED: std::cell::RefCell<Option<(std::path::PathBuf, CheckedOutput)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Keeps a checked replacement condition active through encoding and publication.
+pub fn with_checked<T>(path: &Path, checked: Option<&CheckedOutput>, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<(std::path::PathBuf, CheckedOutput)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CHECKED.with(|slot| {
+                slot.replace(self.0.take());
+            });
+        }
+    }
+    let _restore = Restore(
+        CHECKED.with(|slot| slot.replace(checked.map(|value| (path.to_path_buf(), value.clone())))),
+    );
+    run()
+}
+
 /// Fills a new temporary file beside `path` with `fill`, syncs it, and moves it to `path`:
 /// over what is there when `replace` is set (atomically), else only if nothing is there
 /// ([`std::io::ErrorKind::AlreadyExists`] otherwise). The temporary file is removed on any
@@ -280,6 +336,19 @@ fn write_unrecorded(
     }
     // A name that only matches an existing file apart from case is that file on macOS and
     // Windows, where it exists; on a case-sensitive filesystem there is nothing to move.
+    let changed = CHECKED.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|(approved_path, approved)| {
+                approved_path == path && CheckedOutput::capture(path).as_ref() != Some(approved)
+            })
+    });
+    if changed {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "The output changed while converting. Choose whether to replace it or keep both.",
+        ));
+    }
     if replace && path.try_exists().unwrap_or(true) {
         retire(path)?;
     }
@@ -576,5 +645,45 @@ mod tests {
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].ends_with(&format!(" file write: {}", path.display())));
         assert!(lines[1].ends_with(&format!(" file replace: {}", path.display())));
+    }
+}
+
+#[cfg(test)]
+mod checked_tests {
+    use super::*;
+    #[test]
+    fn checked_replacement_preserves_edits_and_foreign_swaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("design.sc");
+        for swap in [false, true] {
+            std::fs::write(&path, b"original").unwrap();
+            let checked = CheckedOutput::capture(&path).unwrap();
+            let result = with_checked(&path, Some(&checked), || {
+                write_with(&path, true, |file| {
+                    use std::io::Write;
+                    file.write_all(b"conversion")?;
+                    if swap {
+                        let foreign = dir.path().join("foreign.sc");
+                        std::fs::write(&foreign, b"foreign")?;
+                        std::fs::rename(foreign, &path)?;
+                    } else {
+                        std::fs::write(&path, b"edited")?;
+                    }
+                    Ok(())
+                })
+            });
+            assert_eq!(
+                result.unwrap_err().kind(),
+                std::io::ErrorKind::AlreadyExists
+            );
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                if swap {
+                    b"foreign".as_slice()
+                } else {
+                    b"edited".as_slice()
+                }
+            );
+        }
     }
 }

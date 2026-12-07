@@ -39,6 +39,7 @@ const DEFAULT_JOBS: usize = 8;
 /// One file to convert, and where its design goes.
 #[derive(Clone, Debug)]
 pub struct Job {
+    pub checked_output: Option<dutchman_core::safe_output::CheckedOutput>,
     /// Keeps privately extracted project files alive through conversion and retries.
     pub project_files: Option<std::sync::Arc<tempfile::TempDir>>,
     /// Same-name STEP export, used only if the native conversion fails.
@@ -966,6 +967,7 @@ fn plan_with_zip_detection(
             );
             let replace = false;
             jobs.push(Job {
+                checked_output: None,
                 project_files: project_files.clone(),
                 fallback: fallbacks
                     .get(&path.with_extension("").to_string_lossy().to_lowercase())
@@ -1776,27 +1778,29 @@ fn convert_options_job_with_progress(
     options: &ConvertOptions,
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Value {
-    crate::telemetry::conversion(
-        &job.input,
-        crate::telemetry::entry(&job.input, options),
-        || {
-            let mut result = match make_folder(job) {
-                Some(failure) => failure,
-                None => crate::convert_options_with_progress(
-                    &job.input,
-                    &job.output,
-                    options,
-                    job.replace,
-                    &job.search,
-                    on_progress,
-                ),
-            };
-            note_numbered(job, &mut result);
-            with_fallback(job, result, |fallback| {
-                convert_options_job_with_progress(fallback, options, on_progress)
-            })
-        },
-    )
+    dutchman_core::safe_output::with_checked(&job.output, job.checked_output.as_ref(), || {
+        crate::telemetry::conversion(
+            &job.input,
+            crate::telemetry::entry(&job.input, options),
+            || {
+                let mut result = match make_folder(job) {
+                    Some(failure) => failure,
+                    None => crate::convert_options_with_progress(
+                        &job.input,
+                        &job.output,
+                        options,
+                        job.replace,
+                        &job.search,
+                        on_progress,
+                    ),
+                };
+                note_numbered(job, &mut result);
+                with_fallback(job, result, |fallback| {
+                    convert_options_job_with_progress(fallback, options, on_progress)
+                })
+            },
+        )
+    })
 }
 
 fn with_fallback(job: &Job, result: Value, convert: impl FnOnce(&Job) -> Value) -> Value {
@@ -1820,6 +1824,10 @@ fn with_fallback(job: &Job, result: Value, convert: impl FnOnce(&Job) -> Value) 
         && crate::mark::made_from(&job.output, &job.input)
     {
         fallback.replace = true;
+        fallback.checked_output = dutchman_core::safe_output::CheckedOutput::capture(&job.output);
+        if fallback.checked_output.is_none() {
+            return result;
+        }
     }
     fallback.input = input.clone();
     fallback.fallback = None;
@@ -1894,39 +1902,48 @@ fn convert_isolated_job_with_stop(
     stop: Option<worker::StopSignal<'_>>,
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Value {
-    crate::telemetry::conversion(
-        &job.input,
-        crate::telemetry::entry(&job.input, options),
-        || {
-            let started = Instant::now();
-            let mut report = make_folder(job).unwrap_or_else(|| {
-                worker::convert_isolated_with_stop(program, job, options, limits, stop, on_progress)
-            });
-            report::conversion_choices(&mut report, &job.input, options);
-            note_numbered(job, &mut report);
-            if let Some(fields) = report.as_object_mut() {
-                fields.insert(
-                    "elapsed_ms".into(),
-                    json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
-                );
-            }
-            // Stop applies to the whole job, including its optional STEP recovery. Starting that
-            // recovery now would restart work the user has cancelled.
-            if stop.is_some_and(worker::StopSignal::requested) {
-                return report;
-            }
-            with_fallback(job, report, |fallback| {
-                convert_isolated_job_with_stop(
-                    program,
-                    fallback,
-                    options,
-                    limits,
-                    stop,
-                    on_progress,
-                )
-            })
-        },
-    )
+    dutchman_core::safe_output::with_checked(&job.output, job.checked_output.as_ref(), || {
+        crate::telemetry::conversion(
+            &job.input,
+            crate::telemetry::entry(&job.input, options),
+            || {
+                let started = Instant::now();
+                let mut report = make_folder(job).unwrap_or_else(|| {
+                    worker::convert_isolated_with_stop(
+                        program,
+                        job,
+                        options,
+                        limits,
+                        stop,
+                        on_progress,
+                    )
+                });
+                report::conversion_choices(&mut report, &job.input, options);
+                note_numbered(job, &mut report);
+                if let Some(fields) = report.as_object_mut() {
+                    fields.insert(
+                        "elapsed_ms".into(),
+                        json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
+                    );
+                }
+                // Stop applies to the whole job, including its optional STEP recovery. Starting that
+                // recovery now would restart work the user has cancelled.
+                if stop.is_some_and(worker::StopSignal::requested) {
+                    return report;
+                }
+                with_fallback(job, report, |fallback| {
+                    convert_isolated_job_with_stop(
+                        program,
+                        fallback,
+                        options,
+                        limits,
+                        stop,
+                        on_progress,
+                    )
+                })
+            },
+        )
+    })
 }
 
 /// Makes the folder `job`'s design goes in; a failure report when it cannot be made.
@@ -1948,6 +1965,7 @@ mod tests {
 
     fn named_job(name: &str) -> Job {
         Job {
+            checked_output: None,
             project_files: None,
             fallback: None,
             input: PathBuf::from(name),
@@ -2128,6 +2146,7 @@ mod tests {
         std::fs::write(&fallback, []).unwrap();
         let jobs: Vec<_> = (0..2)
             .map(|index| Job {
+                checked_output: None,
                 project_files: None,
                 fallback: Some(fallback.clone()),
                 input: input.clone(),
@@ -2205,6 +2224,7 @@ mod tests {
         let input = dir.path().join("synthetic.f3z");
         std::fs::write(&input, []).unwrap();
         let job = Job {
+            checked_output: None,
             project_files: None,
             fallback: None,
             input,
@@ -2913,7 +2933,7 @@ mod tests {
         let made = crate::mark::Made::of(&native, json!({}), "0.25.1".into()).unwrap();
         let stamped = crate::mark::stamp(&std::fs::read(&output).unwrap(), &made).unwrap();
         std::fs::write(&output, &stamped).unwrap();
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(stamped)).unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(stamped.clone())).unwrap();
         let mut mark_bytes = Vec::new();
         std::io::Read::read_to_end(
             &mut archive.by_name("dutchman.json").unwrap(),
@@ -2926,6 +2946,7 @@ mod tests {
             fallback: Some(step),
             replace: false,
             requested: None,
+            checked_output: None,
             project_files: None,
             search: PartSearch::default(),
         };
@@ -2942,6 +2963,30 @@ mod tests {
             ..Default::default()
         };
         assert!(collisions(std::slice::from_ref(&job.input), dir.path(), &options).is_empty());
+        for swap in [false, true] {
+            with_fallback(&job, report.clone(), |fallback| {
+                let checked = fallback.checked_output.as_ref().unwrap();
+                if swap {
+                    let foreign = dir.path().join("foreign.sc");
+                    std::fs::write(&foreign, b"foreign").unwrap();
+                    std::fs::rename(foreign, &output).unwrap();
+                } else {
+                    std::fs::write(&output, b"edited").unwrap();
+                }
+                let before = std::fs::read(&output).unwrap();
+                let result =
+                    dutchman_core::safe_output::with_checked(&output, Some(checked), || {
+                        dutchman_core::safe_output::write(&output, b"STEP result", true)
+                    });
+                assert_eq!(
+                    result.unwrap_err().kind(),
+                    std::io::ErrorKind::AlreadyExists
+                );
+                assert_eq!(std::fs::read(&output).unwrap(), before);
+                json!({"ok":false})
+            });
+            std::fs::write(&output, &stamped).unwrap();
+        }
         let recovered = with_fallback(&job, report.clone(), |fallback| {
             assert!(fallback.replace);
             assert_eq!(fallback.output, output);
@@ -3098,6 +3143,7 @@ mod tests {
                 .map(|name| Job {
                     input: dir.path().join(name),
                     output: dir.path().join("Base v1.sc"),
+                    checked_output: None,
                     project_files: None,
                     fallback: None,
                     requested: None,
@@ -3130,6 +3176,7 @@ mod tests {
         std::fs::write(dir.path().join("a.sc"), b"mine").unwrap();
         std::fs::write(dir.path().join("b.report.json"), b"mine").unwrap();
         let job = |name: &str| Job {
+            checked_output: None,
             project_files: None,
             fallback: None,
             input: PathBuf::from(name),

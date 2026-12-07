@@ -1,4 +1,3 @@
 ### Desktop app
-- Replace an unchanged partial native design when recovering with its matching STEP export.
-- Give inputs that share an output name separate numbered designs, including when replacing existing designs.
-- Ask whether to replace a design that appears during conversion instead of showing a failed conversion or offering to report the file.
+- Ask whether to replace a design that appears during conversion; preserve edits or files swapped in after an automatic replacement check.
+- Reuse an unchanged partial native design for matching STEP recovery, and give duplicate batch output names separate numbered designs even when replacement is enabled.

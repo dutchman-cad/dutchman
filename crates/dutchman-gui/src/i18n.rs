@@ -592,6 +592,7 @@ texts! {
     DownloadFetchStopped => "download.fetch_stopped",
     // The "These files already exist" window before a conversion that would replace files.
     ReplaceWindowHeading => "replace_window.heading",
+    ReplaceWindowLateExplain => "replace_window.late_explain",
     ReplaceWindowExplain => "replace_window.explain",
     ReplaceWindowReplaceAll => "replace_window.replace_all",
     ReplaceWindowKeepAll => "replace_window.keep_all",
@@ -994,13 +995,32 @@ mod tests {
     #[test]
     fn german_model_source_summary_has_a_subject_for_every_mix() {
         for (sources, expected) in [
-            (serde_json::json!({"project":2,"embedded":1,"user":1}), "4 Bauteile haben 3D-Modelle: 2 aus Ihrem Projekt, 1 aus der Platinendatei, 1 aus Ihrem Modellordner."),
-            (serde_json::json!({"kicad":2}), "2 Bauteile haben 3D-Modelle: 2 aus KiCads eigener Bibliothek."),
-            (serde_json::json!({"kicad":2,"project":2,"file":1,"user":1}), "6 Bauteile haben 3D-Modelle: 2 aus KiCads eigener Bibliothek, 2 aus Ihrem Projekt, 1 aus der Platinendatei, 1 aus Ihrem Modellordner."),
-            (serde_json::json!({"user":1}), "1 Bauteil hat ein 3D-Modell: 1 aus Ihrem Modellordner."),
+            (
+                serde_json::json!({"project":2,"embedded":1,"user":1}),
+                "4 Bauteile haben 3D-Modelle: 2 aus Ihrem Projekt, 1 aus der Platinendatei, 1 aus Ihrem Modellordner.",
+            ),
+            (
+                serde_json::json!({"kicad":2}),
+                "2 Bauteile haben 3D-Modelle: 2 aus KiCads eigener Bibliothek.",
+            ),
+            (
+                serde_json::json!({"kicad":2,"project":2,"file":1,"user":1}),
+                "6 Bauteile haben 3D-Modelle: 2 aus KiCads eigener Bibliothek, 2 aus Ihrem Projekt, 1 aus der Platinendatei, 1 aus Ihrem Modellordner.",
+            ),
+            (
+                serde_json::json!({"user":1}),
+                "1 Bauteil hat ein 3D-Modell: 1 aus Ihrem Modellordner.",
+            ),
         ] {
             let report = serde_json::json!({"board_model_sources":sources});
-            assert_eq!(dutchman::present::board_model_text_with(&report, &|source| board_text_in(Locale::De, source)).unwrap(), expected);
+            assert_eq!(
+                dutchman::present::board_model_text_with(&report, &|source| board_text_in(
+                    Locale::De,
+                    source
+                ))
+                .unwrap(),
+                expected
+            );
         }
     }
 

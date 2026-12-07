@@ -1599,7 +1599,9 @@ impl App {
                 .is_some_and(|now| self.written.get(&job.output) == Some(&now))
                 || dutchman::mark::made_from(&job.output, &job.input)
             {
-                job.replace = true;
+                job.checked_output =
+                    dutchman_core::safe_output::CheckedOutput::capture(&job.output);
+                job.replace = job.checked_output.is_some();
             } else {
                 job.output = dutchman_core::safe_output::free_slot(&job.output);
             }
@@ -2369,6 +2371,11 @@ impl App {
                                 if own {
                                     let mut retry = job.clone();
                                     retry.replace = true;
+                                    retry.checked_output =
+                                        dutchman_core::safe_output::CheckedOutput::capture(
+                                            &job.output,
+                                        );
+                                    retry.replace = retry.checked_output.is_some();
                                     self.collision_retries.push((retry, index));
                                     continue;
                                 }
@@ -3229,7 +3236,11 @@ impl App {
         egui::Modal::new(egui::Id::new("existing-outputs")).show(ctx, |ui| {
             ui.set_width(560.0_f32.min(ctx.content_rect().width() - 48.0));
             ui.heading(t(crate::i18n::Text::ReplaceWindowHeading));
-            ui.label(t(crate::i18n::Text::ReplaceWindowExplain));
+            ui.label(t(if self.collision_rows.is_empty() {
+                crate::i18n::Text::ReplaceWindowExplain
+            } else {
+                crate::i18n::Text::ReplaceWindowLateExplain
+            }));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui
@@ -7027,6 +7038,7 @@ mod tests {
             replace: false,
             requested: None,
             fallback: None,
+            checked_output: None,
             project_files: None,
             search: Default::default(),
         };
@@ -7067,6 +7079,7 @@ mod tests {
             replace: false,
             requested: None,
             fallback: None,
+            checked_output: None,
             project_files: None,
             search: Default::default(),
         };
@@ -7106,6 +7119,7 @@ mod tests {
                 replace: false,
                 requested: None,
                 fallback: None,
+                checked_output: None,
                 project_files: None,
                 search: Default::default(),
             }),
@@ -7122,6 +7136,26 @@ mod tests {
         assert!(app.collision_retries[0].0.replace);
         assert_eq!(app.collision_retries[0].0.output, output);
         assert_eq!(app.rows[0].status, Status::NotStarted);
+        let retry = &app.collision_retries[0].0;
+        let checked = retry.checked_output.as_ref().unwrap();
+        for swap in [false, true] {
+            if swap {
+                let foreign = dir.path().join("foreign.sc");
+                std::fs::write(&foreign, b"foreign").unwrap();
+                std::fs::rename(foreign, &output).unwrap();
+            } else {
+                std::fs::write(&output, b"edited").unwrap();
+            }
+            let before = std::fs::read(&output).unwrap();
+            let result = dutchman_core::safe_output::with_checked(&output, Some(checked), || {
+                dutchman_core::safe_output::write(&output, b"retry", true)
+            });
+            assert_eq!(
+                result.unwrap_err().kind(),
+                std::io::ErrorKind::AlreadyExists
+            );
+            assert_eq!(std::fs::read(&output).unwrap(), before);
+        }
     }
 
     #[test]
@@ -7143,6 +7177,7 @@ mod tests {
                 replace: false,
                 requested: None,
                 fallback: None,
+                checked_output: None,
                 project_files: None,
                 search: Default::default(),
             }),
@@ -7177,6 +7212,7 @@ mod tests {
         let mut h = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc));
         let input = PathBuf::from("/tmp/demo/board.kicad_pcb");
         let job = Job {
+            checked_output: None,
             project_files: None,
             fallback: None,
             input: input.clone(),
@@ -8870,7 +8906,7 @@ mod tests {
                 .build_eframe(|cc| {
                     let mut app = App::new(cc);
                     app.onshape_locale = locale;
-                    app.preview_solidcraft(Some("0.52.0"));
+                    app.preview_solidcraft(Some("0.57.0"));
                     app.checker = Ok(PathBuf::from("/tmp/demo/solidcraft-cli"));
                     app.out_dir = Some(PathBuf::from("/tmp/demo"));
                     app.rows.push(Row {
@@ -9074,7 +9110,7 @@ mod replace_screenshots {
                 .join(directory)
         };
         std::fs::create_dir_all(&directory).unwrap();
-        for case in 0..3 {
+        for case in 0..4 {
             let finished = case == 1;
             let mut harness = egui_kittest::Harness::builder()
                 .with_size(egui::vec2(1280.0, 800.0))
@@ -9083,7 +9119,7 @@ mod replace_screenshots {
                     crate::set_diagnostics_folder(PathBuf::from("/tmp/demo/diagnostics"));
                     let mut app = App::new(cc);
                     app.sync_state_path = None;
-                    app.preview_solidcraft(Some("0.52.0"));
+                    app.preview_solidcraft(Some("0.57.0"));
                     app.checker = Ok(PathBuf::from("/tmp/demo/solidcraft-cli"));
                     app.inputs = ["bracket", "plate", "pin"].map(|name| PathBuf::from(format!("/tmp/demo/{name}.step"))).to_vec();
                     app.size_inputs = Some(app.inputs.clone());
@@ -9096,7 +9132,7 @@ mod replace_screenshots {
                             input: input.clone(), output: Some(output.clone()), status: Status::Converted,
                             progress: None, size: Some(4096),
                             report: Some(serde_json::json!({"ok":true,"mode":"import","losses":[],"input":{"path":"/tmp/demo/bracket.step","format":"step"}})),
-                            job: Some(Job { project_files: None, fallback: None, input, output, replace: false,
+                            job: Some(Job { checked_output: None, project_files: None, fallback: None, input, output, replace: false,
                                 requested: Some(PathBuf::from("/tmp/demo/Converted/bracket.sc")), search: Default::default() }),
                         }];
                     } else {
@@ -9108,6 +9144,7 @@ mod replace_screenshots {
                             output: PathBuf::from(format!("/tmp/demo/Converted/{name}.sc")), reason, replace,
                         }).to_vec());
                     }
+                    if case == 3 { app.collision_rows.push(0); }
                     if case == 2 {
                         app.replace_confirm = Some((1..=12).map(|n| dutchman::batch::Collision {
                             output: PathBuf::from(format!("/tmp/demo/Converted/part-{n:02}.sc")),
@@ -9123,6 +9160,8 @@ mod replace_screenshots {
             image
                 .save(directory.join(if finished {
                     "result.png"
+                } else if case == 3 {
+                    "late-collision.png"
                 } else if case == 2 {
                     "many.png"
                 } else {
