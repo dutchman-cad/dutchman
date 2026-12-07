@@ -1556,8 +1556,10 @@ drawing choices. Under each layer name we show what it holds (lines, arcs, areas
 texts, and pads, or holes for drill files, and 3D bodies when the module counts them), as
 the electronics module counts them. A layer with nothing counted shows no contents: the
 counts leave out the mask openings Altium makes from pads, and electronics modules up to
-0.3.0 don't count 3D bodies. The command line table shows these counts in its
-**Holds** column.
+0.3.0 don't count 3D bodies. A layer whose bodies are its only contents says **Via Part
+bodies** as its default drawing: its bodies become part bodies, set by **Part bodies**,
+rather than layer artwork. The command line table shows these counts in its **Holds**
+column.
 For a Gerber set it lists each artwork file, and a drill file
 that does not say whether its holes are plated offers only Plated holes and
 Unplated holes. Tscircuit boards take no mapping.

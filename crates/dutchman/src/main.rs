@@ -2529,7 +2529,7 @@ mod layer_parsing_tests {
 
 /// Render the module report without changing its script-facing fields.
 fn layers_output(value: &serde_json::Value, json: bool) -> Result<String, serde_json::Error> {
-    use dutchman_core::module::{layer_kind_label, layer_role_label};
+    use dutchman_core::module::layer_kind_label;
     use std::fmt::Write;
 
     if json {
@@ -2557,7 +2557,7 @@ fn layers_output(value: &serde_json::Value, json: bool) -> Result<String, serde_
         rows.push([
             field("name").unwrap_or("—").to_owned(),
             kind,
-            layer_role_label(field("drawn_as").unwrap_or_default()),
+            dutchman_core::module::layer_drawing_label(layer),
             layer_kind_label(field("side")),
             dutchman_core::module::layer_counts_label(layer).unwrap_or_else(|| "—".to_owned()),
         ]);

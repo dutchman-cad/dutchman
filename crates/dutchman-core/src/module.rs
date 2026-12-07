@@ -55,6 +55,31 @@ pub fn layer_row_kind_label(row: &Value) -> String {
     label
 }
 
+/// How a listed layer is drawn with no mapping, in plain words. A layer whose artwork is left
+/// out but which holds 3D bodies says where the bodies go: they become part bodies (the Part
+/// bodies setting), not layer artwork.
+pub fn layer_drawing_label(row: &Value) -> String {
+    let drawn_as = row.get("drawn_as").and_then(Value::as_str).unwrap_or("");
+    let counts = row.get("counts").and_then(Value::as_object);
+    let count = |key: &str| {
+        counts
+            .and_then(|c| c.get(key))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+    if matches!(drawn_as, "left-out" | "none") && count("bodies") > 0 {
+        let artwork = ["lines", "arcs", "areas", "texts", "pads"]
+            .iter()
+            .any(|key| count(key) > 0);
+        return if artwork {
+            "Left out; bodies via Part bodies".to_owned()
+        } else {
+            "Via Part bodies".to_owned()
+        };
+    }
+    layer_role_label(drawn_as)
+}
+
 /// What a listed layer holds, as the desktop and command line say it: its nonzero counts in
 /// plain words, or no label when the module counted nothing or sent no counts. We never say
 /// "Empty": the counts leave out what a layer can still hold, such as the mask openings Altium
@@ -2631,6 +2656,32 @@ mod board_option_tests {
 #[cfg(test)]
 mod module_layer_label_tests {
     use super::*;
+
+    #[test]
+    fn a_body_layer_says_its_bodies_are_part_bodies() {
+        let row = |drawn_as: &str, counts: serde_json::Value| serde_json::json!({"drawn_as": drawn_as, "counts": counts});
+        for (row, expected) in [
+            (
+                row("left-out", serde_json::json!({"bodies": 1})),
+                "Via Part bodies",
+            ),
+            (
+                row("left-out", serde_json::json!({"lines": 4, "bodies": 1})),
+                "Left out; bodies via Part bodies",
+            ),
+            (
+                row("left-out", serde_json::json!({"bodies": 0})),
+                "Left out",
+            ),
+            (row("left-out", serde_json::json!({})), "Left out"),
+            (
+                row("silkscreen-top", serde_json::json!({"bodies": 1})),
+                "Silkscreen top",
+            ),
+        ] {
+            assert_eq!(layer_drawing_label(&row), expected);
+        }
+    }
 
     #[test]
     fn layer_counts_use_plain_words() {
