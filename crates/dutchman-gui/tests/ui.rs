@@ -5726,6 +5726,66 @@ mod paste_inputs {
         }
     }
 
+    const UNPINNED_NOTE: &str = "2 parts or subassemblies from other Onshape documents (for example standard content) have no fixed version; the bundle lists them, but their geometry is not fetched.";
+
+    /// Reports the unpinned-reference note, then holds until the shot is taken.
+    fn noted_fetch(
+        link: String,
+        folder: &Path,
+        progress: &mut dyn dutchman::onshape::FetchProgress,
+    ) -> Result<PathBuf, String> {
+        progress.note(UNPINNED_NOTE);
+        let started = Instant::now();
+        while !NOTE_SHOT_TAKEN.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(started.elapsed() < Duration::from_secs(60), "never shot");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        fetch(link, folder, progress)
+    }
+    static NOTE_SHOT_TAKEN: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    #[test]
+    #[ignore = "renders real GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn onshape_unpinned_note_screenshots() {
+        let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+        std::fs::create_dir_all(&dir).unwrap();
+        for (theme, name) in [
+            (ThemePreference::Light, "day"),
+            (ThemePreference::Dark, "night"),
+        ] {
+            NOTE_SHOT_TAKEN.store(false, std::sync::atomic::Ordering::SeqCst);
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(1280.0, 800.0))
+                .build_eframe(|cc| test_app(cc));
+            h.state_mut().preview_onshape(Some("Test designer"));
+            h.state_mut()
+                .set_clipboard_for_test(|| (vec![], String::new()));
+            h.run_steps(8);
+            h.ctx.set_theme(theme);
+            h.state_mut().set_checker_for_test(true);
+            h.state_mut().preview_solidcraft(Some("0.50.0"));
+            h.state_mut()
+                .set_out_dir(PathBuf::from("/Users/demo/Documents/Converted"));
+            h.state_mut().set_verify(false);
+            h.state_mut()
+                .set_link_transport_for_test(Arc::new(MockNetwork::default()), noted_fetch);
+            paste(&mut h, LINK);
+            let started = Instant::now();
+            while h.query_by_label_contains("have no fixed version").is_none() {
+                assert!(started.elapsed() < Duration::from_secs(30), "no note");
+                std::thread::sleep(Duration::from_millis(10));
+                h.step();
+            }
+            h.run_steps(3);
+            h.render()
+                .unwrap()
+                .save(dir.join(format!("onshape-unpinned-note-{name}.png")))
+                .unwrap();
+            NOTE_SHOT_TAKEN.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
     /// Names the design after 12 calls, then holds until released.
     fn named_fetch(
         link: String,

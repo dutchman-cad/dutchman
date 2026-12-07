@@ -3358,9 +3358,9 @@ fn assembly_fetch_records_unpinned_standard_content_and_reports_the_gap() {
     }));
     mock.replies.get_mut(4).unwrap().body = serde_json::to_vec(&definition).unwrap();
     let report = run(&mut mock, &dir, AS, 50).unwrap();
-    assert_eq!(report.notes, vec!["2 references to other documents carry no microversion (for example standard content); they are recorded unpinned and their geometry is not fetched."]);
+    assert_eq!(report.notes, vec!["2 parts or subassemblies from other Onshape documents (for example standard content) have no fixed version; the bundle lists them, but their geometry is not fetched."]);
     let json_report = dutchman::json::onshape_fetch(&Ok(report));
-    assert_eq!(json_report["notes"][0], "2 references to other documents carry no microversion (for example standard content); they are recorded unpinned and their geometry is not fetched.");
+    assert_eq!(json_report["notes"][0], "2 parts or subassemblies from other Onshape documents (for example standard content) have no fixed version; the bundle lists them, but their geometry is not fetched.");
     let mut zip = open_bundle(&dir);
     let manifest = assert_sources(&mut zip, MID, "v");
     let external = manifest["external"].as_array().unwrap();

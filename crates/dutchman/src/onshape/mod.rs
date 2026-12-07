@@ -1913,7 +1913,11 @@ fn external_notes(external: &BTreeSet<ExternalReference>) -> Vec<String> {
     if count == 0 {
         Vec::new()
     } else {
-        vec![format!("{count} references to other documents carry no microversion (for example standard content); they are recorded unpinned and their geometry is not fetched.")]
+        vec![if count == 1 {
+            "1 part or subassembly from another Onshape document (for example standard content) has no fixed version; the bundle lists it, but its geometry is not fetched.".to_owned()
+        } else {
+            format!("{count} parts or subassemblies from other Onshape documents (for example standard content) have no fixed version; the bundle lists them, but their geometry is not fetched.")
+        }]
     }
 }
 
@@ -2223,7 +2227,7 @@ mod external_reference_tests {
             rows.contains(&json!({"documentId": other, "elementId": eid, "versionId": version}))
         );
         assert!(rows.contains(&json!({"documentId": other, "elementId": eid})));
-        assert_eq!(external_notes(&external), vec!["2 references to other documents carry no microversion (for example standard content); they are recorded unpinned and their geometry is not fetched."]);
+        assert_eq!(external_notes(&external), vec!["2 parts or subassemblies from other Onshape documents (for example standard content) have no fixed version; the bundle lists them, but their geometry is not fetched."]);
         assert!(external_notes(&BTreeSet::new()).is_empty());
 
         for key in [
