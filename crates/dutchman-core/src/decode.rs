@@ -592,11 +592,12 @@ fn decode_unguarded(
     {
         return Err(error);
     }
-    // Assemblies may carry only placements; their geometry lives in linked designs.
+    // Assemblies may carry only placements; their geometry lives in linked designs. A Solid Edge
+    // assembly counts as one only when it lists occurrences (`has_assembly_content`).
     if !drawings
         && !meshes_only
         && !decode_report.geometry_transferred()
-        && !format.is_assembly()
+        && (!format.is_assembly() || format == Format::SolidEdgeAssembly)
         && !has_assembly_content(&ir, &decode_report.losses)
     {
         if format == Format::Step && step_holds_no_shapes(bytes) {
