@@ -3870,7 +3870,6 @@ impl App {
                 // A board can have dozens of layers: the table scrolls inside a window that
                 // stays below the header and above the Convert bar.
                 .max_height((screen.height() - 280.0).max(200.0))
-                .vscroll(true)
                 .constrain(true)
                 .open(&mut self.layer_dialog)
                 .show(ui.ctx(), |ui| {
@@ -3896,7 +3895,10 @@ impl App {
                             query_requested = true;
                         }
                     }
-                    match &self.layer_list {
+                    // A solid scroll bar takes its own width, beside the Draw as column,
+                    // where a floating one would cover the choices' right edge.
+                    ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                    egui::ScrollArea::vertical().show(ui, |ui| match &self.layer_list {
                         Some(Ok(value)) => {
                             if let Some(rows) =
                                 value.get("layers").and_then(serde_json::Value::as_array)
@@ -3944,11 +3946,7 @@ impl App {
                                                 label
                                             })
                                             .inner;
-                                        ui.label(layer_role_label(
-                                            row.get("drawn_as")
-                                                .and_then(serde_json::Value::as_str)
-                                                .unwrap_or(""),
-                                        ));
+                                        ui.label(dutchman_core::module::layer_drawing_label(row));
                                         let mut role = self
                                             .layer_file
                                             .as_ref()
@@ -4054,7 +4052,7 @@ impl App {
                                 "Choose a board file to list its layers."
                             });
                         }
-                    }
+                    });
                 });
         }
         if query_requested {

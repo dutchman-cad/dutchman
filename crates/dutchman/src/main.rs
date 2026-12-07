@@ -2529,7 +2529,7 @@ mod layer_parsing_tests {
 
 /// Render the module report without changing its script-facing fields.
 fn layers_output(value: &serde_json::Value, json: bool) -> Result<String, serde_json::Error> {
-    use dutchman_core::module::{layer_kind_label, layer_role_label};
+    use dutchman_core::module::layer_kind_label;
     use std::fmt::Write;
 
     if json {
@@ -2557,7 +2557,7 @@ fn layers_output(value: &serde_json::Value, json: bool) -> Result<String, serde_
         rows.push([
             field("name").unwrap_or("—").to_owned(),
             kind,
-            layer_role_label(field("drawn_as").unwrap_or_default()),
+            dutchman_core::module::layer_drawing_label(layer),
             layer_kind_label(field("side")),
             dutchman_core::module::layer_counts_label(layer).unwrap_or_else(|| "—".to_owned()),
         ]);
@@ -2647,6 +2647,30 @@ mod layers_output_tests {
             layers_output(&value, false).unwrap(),
             include_str!("../tests/fixtures/mech-layer-kinds.layers.txt")
         );
+    }
+
+    #[test]
+    fn layers_table_counts_vias() {
+        // The electronics module's listing of our CC0 Altium board vias-blind-buried: a through
+        // via and four blind or buried vias, each counted on the copper layers of its span.
+        let value = serde_json::from_str(include_str!(
+            "../tests/fixtures/vias-blind-buried.layers.json"
+        ))
+        .unwrap();
+        let output = layers_output(&value, false).unwrap();
+        for (layer, holds) in [
+            ("Top Layer ", "3 vias"),
+            ("Layer 1 ", "1 line, 4 vias"),
+            ("Layer 2 ", "1 line, 4 vias"),
+            ("Bottom Layer ", "2 vias"),
+            ("Multi-Layer ", "5 vias"),
+        ] {
+            let row = output
+                .lines()
+                .find(|l| l.starts_with(layer))
+                .unwrap_or_else(|| panic!("{layer}"));
+            assert!(row.trim_end().ends_with(holds), "{row}");
+        }
     }
 
     #[test]

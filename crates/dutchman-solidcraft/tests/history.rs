@@ -11431,8 +11431,9 @@ fn a_corner_that_leaves_its_body_unchanged_needs_no_feature() {
 }
 
 #[test]
-fn a_design_cadmpeg_decodes_no_feature_of_has_no_history_to_flatten() {
-    // An Inventor part made of a base solid: its one feature is kept in its native form.
+fn a_design_cadmpeg_decodes_no_feature_of_is_a_stop_not_a_design_without_history() {
+    // An Inventor part made of a base solid: its one feature is kept in its native form. The
+    // source has a history and nothing of it is rebuilt, so the report names that stop.
     let native =
         json!({"kind": "native", "value": {"kind": "InventorClass:0843c7c2", "parameters": {}}});
     let model = cube_under(&[("Base1", native.clone())]);
@@ -11441,7 +11442,7 @@ fn a_design_cadmpeg_decodes_no_feature_of_has_no_history_to_flatten() {
     assert_eq!(outcome.mode, Mode::Import);
     assert_eq!(
         outcome.check,
-        Check::NotApplicable(
+        Check::Flattened(
             "no feature history cadmpeg decodes: its one feature is kept in its native form"
                 .to_owned()
         )
@@ -11459,7 +11460,7 @@ fn a_design_cadmpeg_decodes_no_feature_of_has_no_history_to_flatten() {
         .any(|loss| loss.detail.starts_with("not written: no feature history")));
     assert_eq!(
         written.check,
-        Check::NotApplicable(
+        Check::Flattened(
             "no feature history cadmpeg decodes: its 2 features are kept in their native form"
                 .to_owned()
         )
@@ -21612,6 +21613,22 @@ fn an_unprojected_design_only_history_is_refused_instead_of_silently_mapping_not
     );
     assert!(
         history_line(&report).contains("was not projected into model history"),
+        "{report:?}"
+    );
+    // A design layer holding only a stored base solid has nothing to rebuild: no stop.
+    assert!(
+        matches!(&report.outcome().unwrap().check, Check::NotApplicable(_)),
+        "{report:?}"
+    );
+    // One holding a sketch and an extrude, left unprojected, has a history nothing rebuilt:
+    // that is a stop, named, not a design without history.
+    let span = design_span(json!({"kind": "at_origin"}), design_amount(10.0));
+    let (_, report) = convert(
+        &design_block(span),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        matches!(&report.outcome().unwrap().check, Check::Flattened(why) if why.contains("design-only history")),
         "{report:?}"
     );
 }
