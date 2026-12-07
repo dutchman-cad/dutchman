@@ -799,7 +799,8 @@ fn outcome(histories: &[(String, Check)], features: Vec<FeatureOutcome>) -> Outc
         Check::Flattened(why) => Some((name, why)),
         _ => None,
     }));
-    let check = if !partial.is_empty() {
+    let some_partial = !partial.is_empty();
+    let check = if some_partial {
         Check::Partial(partial)
     } else if written.is_empty() && !flattened.is_empty() {
         // Parts with source features whose history could not be rebuilt: that is a stop,
@@ -830,7 +831,7 @@ fn outcome(histories: &[(String, Check)], features: Vec<FeatureOutcome>) -> Outc
         ))
     };
     Outcome {
-        mode: if !partial.is_empty() {
+        mode: if some_partial {
             Mode::PartialHistory
         } else if written.is_empty() {
             Mode::Import

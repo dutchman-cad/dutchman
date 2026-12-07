@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use dutchman_core::{FeatureStatus, Mode, Model, Report, Severity, Writer};
+use dutchman_core::{Check, FeatureStatus, Mode, Model, Report, Severity, Writer};
 use serde_json::{json, Value};
 
 use super::{generate, readable, FreeCadWriter};
@@ -338,6 +338,11 @@ fn import_only_and_unmapped_features_keep_step_and_report_each_feature() {
     let model = model("pad");
     let (script, report) = written(&model, FreeCadWriter::new().import_only(true));
     assert_eq!(report.outcome().unwrap().mode, Mode::Import);
+    // Asked for no history: none applies, even though every feature is reported.
+    assert!(matches!(
+        report.outcome().unwrap().check,
+        Check::NotApplicable(_)
+    ));
     assert!(report
         .outcome()
         .unwrap()
@@ -352,6 +357,12 @@ fn import_only_and_unmapped_features_keep_step_and_report_each_feature() {
     wire["model"]["features"][1]["definition"] = json!({"kind":"operation", "value": {"kind": "native", "value": {"kind": "Synthetic unsupported feature", "parameters": {}}}});
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     let (_, report) = written(&model, FreeCadWriter::new());
+    // The source has a history and nothing of it was rebuilt: a named stop, not "no history".
+    assert!(
+        matches!(&report.outcome().unwrap().check, Check::Flattened(why) if why.contains("history stopped at feature")),
+        "{:?}",
+        report.outcome().unwrap().check
+    );
     assert_eq!(report.outcome().unwrap().features.len(), 2);
     assert!(report
         .outcome()

@@ -210,6 +210,10 @@ impl Writer for FreeCadWriter {
             },
             check: if rebuilt {
                 Check::Unverified("run the macro in FreeCAD; original STEP is retained for comparison and recovery".to_owned())
+            } else if let Some(stop) = self.first_stop(model, &features) {
+                // The source has a history and nothing of it was rebuilt: that is a stop,
+                // named, not a design without history.
+                Check::Flattened(format!("{stop}; parts kept as embedded STEP geometry"))
             } else {
                 Check::NotApplicable("parts kept as embedded STEP geometry".to_owned())
             },
@@ -217,6 +221,31 @@ impl Writer for FreeCadWriter {
         });
         out.write_all(script.as_bytes())
             .map_err(|error| Error::Encode(format!("cannot write the FreeCAD macro: {error}")))
+    }
+}
+
+impl FreeCadWriter {
+    /// Why nothing of `model`'s history was rebuilt, when it has one: the first feature that
+    /// stopped, or a history held only in the design layer (CADIR v11). `None` when there was
+    /// no history, or none was asked for (`import_only`).
+    fn first_stop(&self, model: &Model, features: &[FeatureOutcome]) -> Option<String> {
+        if self.import_only {
+            return None;
+        }
+        if let Some(feature) = features
+            .iter()
+            // A stored base body is geometry already, not a history left unbuilt.
+            .find(|feature| {
+                feature.status == FeatureStatus::Blocked && feature.kind != "stored_geometry"
+            })
+        {
+            let name = feature.name.as_deref().unwrap_or(&feature.kind);
+            let why = feature.reason.as_deref().unwrap_or("not mapped");
+            return Some(format!("history stopped at feature \"{name}\": {why}"));
+        }
+        (model.ir.model.features.is_empty() && !model.ir.design.features.is_empty()).then(|| {
+            "its history is held only in the design layer, which is not mapped yet".to_owned()
+        })
     }
 }
 
