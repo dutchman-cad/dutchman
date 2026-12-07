@@ -1,0 +1,134 @@
+//! `dutchman-sync`: Dutchman Sync, a small background helper that keeps converted designs up to
+//! date with their source files. It lives in the system tray (the menu bar on macOS).
+
+// No console window behind the program on Windows.
+
+use crate as dutchman_gui;
+
+use std::ffi::OsString;
+use std::process::ExitCode;
+
+use dutchman_gui::sync_helper::{app, login, window};
+
+// A symlink's argv[0] carries the program selection; current_exe resolves its target.
+static REEXEC_PROGRAM: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Run Sync from the multi-call executable, retaining its name for child windows and login.
+pub fn run_multicall(args: Vec<OsString>) -> ExitCode {
+    if let Some(program) = args
+        .first()
+        .and_then(|name| alias_path(name, std::env::var_os("PATH").as_deref()))
+    {
+        let _ = REEXEC_PROGRAM.set(program);
+    }
+    run(args)
+}
+
+pub(crate) fn reexec_program(fallback: &std::path::Path) -> &std::path::Path {
+    REEXEC_PROGRAM
+        .get()
+        .map_or(fallback, std::path::PathBuf::as_path)
+}
+
+fn alias_path(
+    name: &std::ffi::OsStr,
+    search: Option<&std::ffi::OsStr>,
+) -> Option<std::path::PathBuf> {
+    let name = std::path::Path::new(name);
+    let existing = |path: std::path::PathBuf| {
+        let path = if cfg!(windows) && path.extension().is_none() && !path.is_file() {
+            path.with_extension("exe")
+        } else {
+            path
+        };
+        path.is_file()
+            .then(|| std::path::absolute(path).ok())
+            .flatten()
+    };
+    if name.is_absolute() || name.components().count() > 1 {
+        return existing(name.to_path_buf());
+    }
+    std::env::split_paths(search?)
+        .take(1024)
+        .find_map(|dir| existing(dir.join(name)))
+}
+
+const HELP: &str = "Keep converted designs up to date with their source files.
+
+Usage: dutchman-sync [OPTIONS]
+
+Options:
+      --window       Open only the window where a folder is chosen
+      --background   Started at login: open no window
+  -h, --help         Print help and exit
+  -V, --version      Print version and exit
+
+Run without options to start Dutchman Sync in the system tray. Starting it again opens its
+window. Folders and settings are shared with the Dutchman app (docs/keep-up-to-date.md).";
+
+pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
+    if let Some(code) = dutchman::worker::run_if_worker() {
+        return code;
+    }
+    let args: Vec<OsString> = args.into_iter().skip(1).collect();
+    let first = args.first().map(|arg| arg.to_string_lossy().into_owned());
+    let result = match first.as_deref() {
+        Some("--help" | "-h") => {
+            println!("{HELP}");
+            return ExitCode::SUCCESS;
+        }
+        Some("--version" | "-V") => {
+            println!("dutchman-sync {}", dutchman::BUILD_VERSION);
+            return ExitCode::SUCCESS;
+        }
+        Some(app::WINDOW_ARG) => window::run(),
+        Some(login::BACKGROUND_ARG) => app::run_tray(true),
+        None => app::run_tray(false),
+        Some(other) => {
+            eprintln!(
+                "dutchman-sync: unknown argument '{other}'. Run dutchman-sync --help for usage."
+            );
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("dutchman-sync: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_relaunch_keeps_the_program_name_found_on_path() {
+        let root = tempfile::tempdir().unwrap();
+        let name = if cfg!(windows) {
+            "dutchman-sync.exe"
+        } else {
+            "dutchman-sync"
+        };
+        let alias = root.path().join(name);
+        std::fs::write(&alias, b"synthetic executable").unwrap();
+        let search = std::env::join_paths([root.path()]).unwrap();
+        assert_eq!(
+            alias_path(std::ffi::OsStr::new(name), Some(&search)),
+            Some(alias)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_relaunch_keeps_a_symlink_instead_of_its_cli_target() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("dutchman");
+        let alias = root.path().join("dutchman-sync");
+        std::fs::write(&target, b"synthetic executable").unwrap();
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        assert_eq!(alias_path(alias.as_os_str(), None), Some(alias));
+    }
+}

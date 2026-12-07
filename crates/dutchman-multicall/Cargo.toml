@@ -1,0 +1,23 @@
+[package]
+name = "dutchman-multicall"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "dutchman"
+path = "src/main.rs"
+
+[features]
+default = ["multicall"]
+multicall = ["dep:dutchman-gui", "dep:dutchman-web"]
+
+[dependencies]
+dutchman = { workspace = true, features = ["freecad", "pilot"] }
+dutchman-gui = { path = "../dutchman-gui", optional = true }
+dutchman-web = { path = "../dutchman-web", optional = true }
+
+[lints]
+workspace = true
