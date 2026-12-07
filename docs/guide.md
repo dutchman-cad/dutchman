@@ -62,6 +62,12 @@ these to find the constraints to add again in SolidCraft.
 
 The desktop app also accepts pasted files, paths, Onshape links, and confirmed HTTPS
 downloads; see [pasting files and links](desktop.md#paste-files-and-links).
+
+The desktop drop zone lists CAD programs on its first format line and circuit board
+programs on a second line. The board list comes from the installed Electronics module,
+so new readers appear automatically after a module update and app restart. If the module
+cannot answer, Dutchman shows the bundled list; without a module, it omits the board line.
+
 **Onshape connected ✓** opens the account dialog with the document link field.
 This adds no CLI flags, MCP tools, or report fields.
 
