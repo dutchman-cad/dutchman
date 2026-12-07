@@ -517,6 +517,9 @@ impl SolidCraftWriter {
 
     /// Maps history without writing output or replaying geometry.
     pub fn plan(&self, model: &Model, report: &mut Report) -> Outcome {
+        if self.import_only {
+            report.mark_history_not_asked();
+        }
         if self
             .plan_deadline
             .is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline)
@@ -2119,6 +2122,9 @@ impl Writer for SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<(), Error> {
+        if self.import_only {
+            report.mark_history_not_asked();
+        }
         if let Some(document) = &model.openscad {
             return self.write_openscad(model, document, out, report);
         }

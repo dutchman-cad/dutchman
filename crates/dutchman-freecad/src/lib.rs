@@ -194,6 +194,9 @@ impl Writer for FreeCadWriter {
         out: &mut dyn std::io::Write,
         report: &mut Report,
     ) -> Result<(), Error> {
+        if self.import_only {
+            report.mark_history_not_asked();
+        }
         let mut script = generate::PRELUDE.to_owned();
         if model.assembly.is_some() {
             script.push_str(assembly::PRELUDE);
@@ -202,28 +205,43 @@ impl Writer for FreeCadWriter {
         let mut features = Vec::new();
         let rebuilt = self.part(model, &mut script, report, &mut features, 0)?;
         script.push_str("doc.recompute()\nif App.GuiUp:\n    Gui.activeDocument().activeView().viewAxonometric()\n    Gui.activeDocument().activeView().fitAll()\n");
-        // A recovered prefix in which no feature mapped rebuilds nothing: report it as such.
-        let rebuilt = rebuilt && features.iter().any(|f| f.status == FeatureStatus::Mapped);
+        // A recovered prefix in which no feature mapped rebuilds nothing; one of sketches alone
+        // keeps no body-building feature. Either way, a stop in a source with history is named.
+        let mapped = |sketches: bool| {
+            features
+                .iter()
+                .any(|f| f.status == FeatureStatus::Mapped && (sketches || f.kind != "sketch"))
+        };
+        let kept_any = rebuilt && mapped(true);
+        let kept_bodies = rebuilt && mapped(false);
+        const RUN: &str =
+            "run the macro in FreeCAD; original STEP is retained for comparison and recovery";
+        let (mode, check) = match self.first_stop(model, &features) {
+            // A body-building prefix was kept and a later feature stopped: say where. The mode
+            // keeps FreeCAD's own check from overwriting this with the original's measurement.
+            Some(stop) if kept_bodies => (
+                Mode::PartialHistory,
+                Check::Partial(format!("{stop}; {RUN}")),
+            ),
+            Some(stop) if kept_any => (
+                Mode::Import,
+                Check::Flattened(format!(
+                    "{stop}; sketches kept, parts kept as embedded STEP geometry"
+                )),
+            ),
+            Some(stop) => (
+                Mode::Import,
+                Check::Flattened(format!("{stop}; parts kept as embedded STEP geometry")),
+            ),
+            None if kept_any => (Mode::History, Check::Unverified(RUN.to_owned())),
+            None => (
+                Mode::Import,
+                Check::NotApplicable("parts kept as embedded STEP geometry".to_owned()),
+            ),
+        };
         report.set_outcome(Outcome {
-            mode: if rebuilt {
-                Mode::History
-            } else {
-                Mode::Import
-            },
-            check: if rebuilt {
-                const RUN: &str = "run the macro in FreeCAD; original STEP is retained for comparison and recovery";
-                match self.first_stop(model, &features) {
-                    // A prefix was kept and a later feature stopped: say where.
-                    Some(stop) => Check::Partial(format!("{stop}; {RUN}")),
-                    None => Check::Unverified(RUN.to_owned()),
-                }
-            } else if let Some(stop) = self.first_stop(model, &features) {
-                // The source has a history and nothing of it was rebuilt: that is a stop,
-                // named, not a design without history.
-                Check::Flattened(format!("{stop}; parts kept as embedded STEP geometry"))
-            } else {
-                Check::NotApplicable("parts kept as embedded STEP geometry".to_owned())
-            },
+            mode,
+            check,
             features,
         });
         out.write_all(script.as_bytes())

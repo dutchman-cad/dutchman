@@ -271,6 +271,9 @@ const MAX_NAMES: usize = 100_000;
 /// succeeded; the report says how faithfully.
 #[derive(Clone, Debug, Default)]
 pub struct Report {
+    /// The writer was asked for no history (`--import-only`): a history the decoder left out
+    /// is then not a stop.
+    history_not_asked: bool,
     /// Bodies mode used by the electronics module; absent when unsupported or not a board.
     pub board_bodies: Option<String>,
     pub board_summary: Option<String>,
@@ -794,6 +797,25 @@ impl Report {
     }
 
     /// Records a loss that arose at `stage`.
+    /// Records that the writer was asked for no history (`--import-only`).
+    pub fn mark_history_not_asked(&mut self) {
+        self.history_not_asked = true;
+    }
+
+    /// Why the decoder left a history out and wrote the geometry alone, when it did: the
+    /// design's own (`part` `None`), or that of the assembly part read from file `part`, whose
+    /// losses are listed under its name.
+    pub fn history_left_out(&self, part: Option<&str>) -> Option<&str> {
+        let subject = match part {
+            Some(file) => format!("{file}: history"),
+            None => "history".to_owned(),
+        };
+        self.losses
+            .iter()
+            .find(|loss| loss.code.as_deref() == Some(HISTORY_LEFT_OUT) && loss.subject == subject)
+            .map(|loss| loss.detail.as_str())
+    }
+
     /// [`Report::push_at`] with a loss code.
     pub fn push_coded_at(
         &mut self,
@@ -1107,14 +1129,11 @@ impl Report {
     /// Records what the writer made of the design.
     pub fn set_outcome(&mut self, mut outcome: Outcome) {
         // A history the decoder had and left out (its full model failed cadmpeg's checks, so the
-        // geometry was written alone) is a stop, not a design without history.
-        if matches!(outcome.check, Check::NotApplicable(_)) {
-            if let Some(loss) = self
-                .losses
-                .iter()
-                .find(|loss| loss.code.as_deref() == Some(HISTORY_LEFT_OUT))
-            {
-                outcome.check = Check::Flattened(loss.detail.clone());
+        // geometry was written alone) is a stop, not a design without history, unless no
+        // history was asked for. An assembly part's is its own stop, which the writer names.
+        if matches!(outcome.check, Check::NotApplicable(_)) && !self.history_not_asked {
+            if let Some(why) = self.history_left_out(None) {
+                outcome.check = Check::Flattened(why.to_owned());
             }
         }
         // A design missing linked components is never verified complete, whatever its replay says.

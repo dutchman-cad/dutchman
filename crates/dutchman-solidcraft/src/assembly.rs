@@ -361,7 +361,11 @@ pub(crate) fn write(
     if let (false, Some(fields)) = (visibility.is_empty(), doc.as_object_mut()) {
         fields.insert("visibility".to_owned(), Value::Object(visibility));
     }
-    let result = rooted(model, outcome(&builder.histories, builder.outcomes));
+    let result = rooted(
+        model,
+        builder.writer.import_only,
+        outcome(&builder.histories, builder.outcomes),
+    );
     crate::state_tolerances(builder.report, &result);
     builder.report.set_outcome(result);
     builder.container.finish(&doc)
@@ -595,7 +599,7 @@ pub(crate) fn plan(
             features.extend(rows);
         }
     }
-    rooted(model, outcome(&checks, features))
+    rooted(model, writer.import_only, outcome(&checks, features))
 }
 
 /// Why the design's own sketches, retained as editable sketches with no bodies, are checked.
@@ -622,54 +626,14 @@ fn sketches_check(writer: &SolidCraftWriter) -> Check {
 
 /// An assembly whose own history is held only in its root's design layer (CADIR v11), which no
 /// part's slice carries: when nothing else was written, that unmapped history is the stop.
-fn rooted(model: &Model, mut result: Outcome) -> Outcome {
-    if !matches!(result.check, Check::NotApplicable(_)) {
-        return result;
-    }
-    if crate::design_history_to_rebuild(model) {
+fn rooted(model: &Model, import_only: bool, mut result: Outcome) -> Outcome {
+    if !import_only
+        && matches!(result.check, Check::NotApplicable(_))
+        && crate::design_history_to_rebuild(model)
+    {
         result.check = Check::Flattened(crate::history::DESIGN_ONLY_UNMAPPED.to_owned());
-    } else if let Some(why) = unassigned_root_history(model) {
-        result.check = Check::Flattened(why);
     }
     result
-}
-
-/// Why an assembly root's own body-building features are a stop when no part's history was
-/// written: the root holds a history, and no part it writes takes any of it. Sketches (kept as
-/// the design's own), stored bodies, joints, inserts and work geometry build no body here.
-fn unassigned_root_history(model: &Model) -> Option<String> {
-    let rows = serde_json::to_value(&model.ir.model.features).ok()?;
-    let names: Vec<String> = rows
-        .as_array()?
-        .iter()
-        .filter(|row| row.get("suppressed").and_then(Value::as_bool) != Some(true))
-        .filter(|row| {
-            let kind = row
-                .pointer("/definition/value/kind")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            !(kind == "sketch"
-                || kind.starts_with("stored")
-                || ["joint", "insert", "occurrence", "plane", "axis", "point"]
-                    .iter()
-                    .any(|word| kind.contains(word)))
-        })
-        .map(|row| {
-            row.get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("unnamed")
-                .to_owned()
-        })
-        .collect();
-    let first = names.first()?;
-    let more = match names.len() {
-        1 => String::new(),
-        n => format!(" and {} more", n - 1),
-    };
-    Some(format!(
-        "the assembly's own history ({first}{more}) builds bodies that no part it writes takes, \
-         so none of it is rebuilt; the parts are placed as geometry"
-    ))
 }
 
 fn plan_parts(
@@ -711,7 +675,12 @@ fn plan_parts(
                 Check::Partial(crate::partial_summary(history))
             }
             Ok(_) => Check::Unverified("not checked: inspect writes nothing".to_owned()),
-            Err(reason) => unwritten(part, &mapping.features, reason.clone()),
+            Err(reason) => unwritten(
+                part,
+                &mapping.features,
+                reason.clone(),
+                report.history_left_out(Some(file)),
+            ),
         };
         report.push_part(part_history(part, &mapping.features, check));
         match mapping.result {
@@ -781,7 +750,16 @@ fn part_history(part: &Model, features: &[FeatureOutcome], check: Check) -> Part
 
 /// The check of a part whose history was not written for `reason`: flattened when it has
 /// source features, including features held only in its design layer, else none applies.
-fn unwritten(part: &Model, features: &[FeatureOutcome], reason: String) -> Check {
+fn unwritten(
+    part: &Model,
+    features: &[FeatureOutcome],
+    reason: String,
+    left_out: Option<&str>,
+) -> Check {
+    // The decoder left this part's history out and wrote its geometry alone: that is its stop.
+    if let Some(why) = left_out {
+        return Check::Flattened(why.to_owned());
+    }
     if features.is_empty() && !crate::design_history_to_rebuild(part) {
         Check::NotApplicable(reason)
     } else {
@@ -1728,7 +1706,8 @@ impl Builder<'_> {
                     part_report.push(Severity::Info, "sketches", detail);
                 }
                 self.report.append_prefixed(part_report, &file);
-                let check = unwritten(part, &mapping.features, reason);
+                let left_out = self.report.history_left_out(Some(&file)).map(str::to_owned);
+                let check = unwritten(part, &mapping.features, reason, left_out.as_deref());
                 if matches!(check, Check::Flattened(_)) {
                     self.histories.push((part.name.clone(), check.clone()));
                 }
