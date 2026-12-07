@@ -160,17 +160,69 @@ pub enum Problem {
     Shape(&'static str),
     Size,
 }
+/// The kind of body a reply carried, from its Content-Type header; never its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Body {
+    Json,
+    Html,
+    Text,
+    Other,
+    Unlabelled,
+    Cached,
+}
+impl Body {
+    pub fn of(response: &Response) -> Self {
+        let Some(kind) = response.headers.get("content-type") else {
+            return Self::Unlabelled;
+        };
+        let kind = kind.to_ascii_lowercase();
+        if kind.contains("json") {
+            Self::Json
+        } else if kind.contains("html") {
+            Self::Html
+        } else if kind.starts_with("text/") {
+            Self::Text
+        } else {
+            Self::Other
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Json => "JSON",
+            Self::Html => "HTML",
+            Self::Text => "text",
+            Self::Other => "other",
+            Self::Unlabelled => "unlabelled",
+            Self::Cached => "cached",
+        }
+    }
+    fn reply(self) -> Option<&'static str> {
+        match self {
+            Self::Json | Self::Cached => None,
+            Self::Html => Some("HTML reply"),
+            Self::Text => Some("text reply"),
+            Self::Other => Some("reply of another type"),
+            Self::Unlabelled => Some("reply without a content type"),
+        }
+    }
+}
 impl Problem {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Status(_) => "HTTP status",
-            Self::NotJson => "body not JSON",
+            Self::Status(..) => "HTTP status",
+            Self::NotJson(_) => "body not JSON",
             Self::Shape(label) => label,
             Self::Size => "size or overflow",
         }
     }
+    pub fn body(self) -> Option<Body> {
+        match self {
+            Self::Status(_, body) | Self::NotJson(body) => Some(body),
+            _ => None,
+        }
+    }
     pub fn status(self) -> Option<u16> {
-        if let Self::Status(status) = self {
+        if let Self::Status(status, _) = self {
             Some(status)
         } else {
             None
@@ -179,13 +231,22 @@ impl Problem {
 }
 fn response_error(call: Call, problem: Problem) -> Error {
     let detail = match problem {
-        Problem::Status(status) => format!("HTTP {status}"),
+        Problem::Status(status, body) => match body.reply() {
+            Some(reply) => format!("HTTP {status}, {reply}"),
+            None => format!("HTTP {status}"),
+        },
+        Problem::NotJson(Body::Cached) => "cached reply not JSON".to_owned(),
+        Problem::NotJson(body) => match body.reply() {
+            Some(reply) => format!("body not JSON, {reply}"),
+            None => "body not JSON".to_owned(),
+        },
         _ => problem.label().to_owned(),
     };
     let hint = match problem {
-        Problem::Status(400 | 404) => "check that the link's tab exists in this workspace or version, update Dutchman, and retry",
-        Problem::Status(500..=599) => "Onshape server error, retry later",
-        Problem::NotJson => "retry, and report it if it repeats",
+        Problem::Status(_, Body::Html) | Problem::NotJson(Body::Html | Body::Text | Body::Other | Body::Unlabelled) => "something between this computer and Onshape answered instead of Onshape: turn off a VPN or an antivirus or company proxy that scans HTTPS, or try another network, then retry",
+        Problem::Status(400 | 404, _) => "check that the link's tab exists in this workspace or version, update Dutchman, and retry",
+        Problem::Status(500..=599, _) => "Onshape server error, retry later",
+        Problem::NotJson(_) => "retry, and report it if it repeats",
         Problem::Size => "fetch a smaller element, update Dutchman, and retry",
         _ => "check document access, update Dutchman, and retry",
     };
@@ -912,11 +973,11 @@ pub fn session_user<C: HttpClient>(client: &mut C, credentials: &Credentials) ->
     if !(200..300).contains(&response.status) {
         return Err(response_error(
             Call::Sessioninfo,
-            Problem::Status(response.status),
+            Problem::Status(response.status, Body::of(&response)),
         ));
     }
     let value: Value = serde_json::from_slice(&response.body)
-        .map_err(|_| response_error(Call::Sessioninfo, Problem::NotJson))?;
+        .map_err(|_| response_error(Call::Sessioninfo, Problem::NotJson(Body::of(&response))))?;
     Ok(value
         .get("name")
         .and_then(Value::as_str)
@@ -1195,8 +1256,9 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         if cache_file.exists() {
             let bytes = read_bounded(&cache_file, MAX_RESPONSE)?;
             self.session.credentials.check_bytes(&bytes)?;
-            let value: Value = serde_json::from_slice(&bytes)
-                .map_err(|_| response_error(Call::from_path(path), Problem::NotJson))?;
+            let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
+                response_error(Call::from_path(path), Problem::NotJson(Body::Cached))
+            })?;
             self.session.credentials.check_json(&value)?;
             privacy(&value)?;
             check_microversion(&value, &self.microversion)?;
@@ -1213,11 +1275,12 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         if !(200..300).contains(&response.status) {
             return Err(response_error(
                 Call::from_path(path),
-                Problem::Status(response.status),
+                Problem::Status(response.status, Body::of(&response)),
             ));
         }
-        let value: Value = serde_json::from_slice(&response.body)
-            .map_err(|_| response_error(Call::from_path(path), Problem::NotJson))?;
+        let value: Value = serde_json::from_slice(&response.body).map_err(|_| {
+            response_error(Call::from_path(path), Problem::NotJson(Body::of(&response)))
+        })?;
         self.session.credentials.check_json(&value)?;
         privacy(&value)?;
         if path.contains("/w/") && check_microversion(&value, &self.microversion).is_err() {
@@ -1232,9 +1295,9 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
     fn json(&mut self, path: &str, query: &str) -> Result<Value> {
         let bytes = self
             .get(path, query, false)?
-            .ok_or_else(|| response_error(Call::from_path(path), Problem::NotJson))?;
+            .ok_or_else(|| response_error(Call::from_path(path), Problem::NotJson(Body::Cached)))?;
         serde_json::from_slice(&bytes)
-            .map_err(|_| response_error(Call::from_path(path), Problem::NotJson))
+            .map_err(|_| response_error(Call::from_path(path), Problem::NotJson(Body::Cached)))
     }
     fn add(&mut self, name: String, bytes: Vec<u8>) -> Result<()> {
         self.session.credentials.check_bytes(&bytes)?;
@@ -1276,22 +1339,23 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         })?;
         let path = format!("{base}/featurescript");
         let cache = self.cache_file(&path, &hash(&body));
-        let bytes = if cache.exists() {
+        let (bytes, kind) = if cache.exists() {
             self.hits += 1;
-            read_bounded(&cache, MAX_RESPONSE)?
+            (read_bounded(&cache, MAX_RESPONSE)?, Body::Cached)
         } else {
             let response = self.session.request("POST", &path, "", &body)?;
             if response.status != 200 {
                 return Err(response_error(
                     Call::Featurescript,
-                    Problem::Status(response.status),
+                    Problem::Status(response.status, Body::of(&response)),
                 ));
             }
-            response.body
+            let kind = Body::of(&response);
+            (response.body, kind)
         };
         self.session.credentials.check_bytes(&bytes)?;
         let reply: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| response_error(Call::Featurescript, Problem::NotJson))?;
+            .map_err(|_| response_error(Call::Featurescript, Problem::NotJson(kind)))?;
         self.session.credentials.check_json(&reply)?;
         privacy(&reply)?;
         check_microversion(&reply, &self.microversion)?;
@@ -1332,7 +1396,7 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
             return Ok(None);
         };
         let value: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| response_error(Call::from_path(path), Problem::NotJson))?;
+            .map_err(|_| response_error(Call::from_path(path), Problem::NotJson(Body::Cached)))?;
         privacy(&value)?;
         let kind = if path.contains("/w/") {
             "w"
@@ -1450,12 +1514,12 @@ fn resolve_features<C: HttpClient>(
     if response.status != 200 {
         return Err(response_error(
             Call::Features,
-            Problem::Status(response.status),
+            Problem::Status(response.status, Body::of(&response)),
         ));
     }
     session.credentials.check_bytes(&response.body)?;
     let value: Value = serde_json::from_slice(&response.body)
-        .map_err(|_| response_error(Call::Features, Problem::NotJson))?;
+        .map_err(|_| response_error(Call::Features, Problem::NotJson(Body::of(&response))))?;
     session.credentials.check_json(&value)?;
     privacy(&value)?;
     let mid = value
@@ -1580,11 +1644,11 @@ fn current_microversion<C: HttpClient>(
     if response.status != 200 {
         return Err(response_error(
             Call::Document,
-            Problem::Status(response.status),
+            Problem::Status(response.status, Body::of(&response)),
         ));
     }
     let value: Value = serde_json::from_slice(&response.body)
-        .map_err(|_| response_error(Call::Document, Problem::NotJson))?;
+        .map_err(|_| response_error(Call::Document, Problem::NotJson(Body::of(&response))))?;
     session.credentials.check_json(&value)?;
     id(value
         .get("microversion")
@@ -1977,11 +2041,11 @@ fn document_name<C: HttpClient>(
     if response.status != 200 {
         return Err(response_error(
             Call::Document,
-            Problem::Status(response.status),
+            Problem::Status(response.status, Body::of(&response)),
         ));
     }
     let value: Value = serde_json::from_slice(&response.body)
-        .map_err(|_| response_error(Call::Document, Problem::NotJson))?;
+        .map_err(|_| response_error(Call::Document, Problem::NotJson(Body::of(&response))))?;
     let name = value
         .get("name")
         .and_then(Value::as_str)
@@ -2459,17 +2523,25 @@ mod optional_step_tests {
             version: "2".repeat(24),
             element: "3".repeat(24),
         };
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.lane");
-        std::fs::create_dir_all(&root).unwrap();
-        for (endpoint, status, body, call, problem, message) in [
-            ("features", 404, "{}", Call::Features, Problem::Status(404), "Onshape returned an unexpected response (features call, HTTP 404); check that the link's tab exists in this workspace or version, update Dutchman, and retry."),
-            ("elements", 404, "{}", Call::Elements, Problem::Status(404), "Onshape returned an unexpected response (elements call, HTTP 404); check that the link's tab exists in this workspace or version, update Dutchman, and retry."),
-            ("featurescript", 500, "{}", Call::Featurescript, Problem::Status(500), "Onshape returned an unexpected response (featurescript call, HTTP 500); Onshape server error, retry later."),
-            ("features", 200, "not JSON: private response", Call::Features, Problem::NotJson, "Onshape returned an unexpected response (features call, body not JSON); retry, and report it if it repeats."),
-            ("elements", 200, "[]", Call::Elements, Problem::Shape("element not in the document's tab list"), "Onshape returned an unexpected response (elements call, element not in the document's tab list); check document access, update Dutchman, and retry."),
+        let json = "application/json;charset=UTF-8";
+        let proxy = "something between this computer and Onshape answered instead of Onshape: turn off a VPN or an antivirus or company proxy that scans HTTPS, or try another network, then retry.";
+        for (endpoint, status, content_type, body, call, problem, message) in [
+            ("features", 404, json, "{}", Call::Features, Problem::Status(404, Body::Json), "Onshape returned an unexpected response (features call, HTTP 404); check that the link's tab exists in this workspace or version, update Dutchman, and retry.".to_owned()),
+            ("elements", 404, json, "{}", Call::Elements, Problem::Status(404, Body::Json), "Onshape returned an unexpected response (elements call, HTTP 404); check that the link's tab exists in this workspace or version, update Dutchman, and retry.".to_owned()),
+            ("featurescript", 500, json, "{}", Call::Featurescript, Problem::Status(500, Body::Json), "Onshape returned an unexpected response (featurescript call, HTTP 500); Onshape server error, retry later.".to_owned()),
+            ("features", 200, json, "not JSON: private response", Call::Features, Problem::NotJson(Body::Json), "Onshape returned an unexpected response (features call, body not JSON); retry, and report it if it repeats.".to_owned()),
+            ("features", 200, "text/html; charset=utf-8", "<html>private response</html>", Call::Features, Problem::NotJson(Body::Html), format!("Onshape returned an unexpected response (features call, body not JSON, HTML reply); {proxy}")),
+            ("features", 200, "", "private response", Call::Features, Problem::NotJson(Body::Unlabelled), format!("Onshape returned an unexpected response (features call, body not JSON, reply without a content type); {proxy}")),
+            ("features", 502, "text/html", "<html>private response</html>", Call::Features, Problem::Status(502, Body::Html), format!("Onshape returned an unexpected response (features call, HTTP 502, HTML reply); {proxy}")),
+            ("elements", 200, json, "[]", Call::Elements, Problem::Shape("element not in the document's tab list"), "Onshape returned an unexpected response (elements call, element not in the document's tab list); check document access, update Dutchman, and retry.".to_owned()),
         ] {
-            let directory = tempfile::tempdir_in(&root).unwrap();
-            let mut client = Mock(Response { status, headers: BTreeMap::new(), body: body.as_bytes().to_vec() });
+            let directory = tempfile::tempdir().unwrap();
+            let headers = if content_type.is_empty() {
+                BTreeMap::new()
+            } else {
+                BTreeMap::from([("content-type".to_owned(), content_type.to_owned())])
+            };
+            let mut client = Mock(Response { status, headers, body: body.as_bytes().to_vec() });
             let mut session = Session {
                 origin: format!("https://{DEFAULT_HOST}"), assembly_step: false, client: &mut client,
                 credentials: Auth::ApiKeys(&credentials), calls: 0, max_calls: 20,

@@ -136,7 +136,7 @@ pub(super) fn capture_references<C: HttpClient>(
                 .map_err(io_error)?;
             if name == "manifest.json" {
                 let manifest: Value = serde_json::from_slice(&data)
-                    .map_err(|_| response_error(Call::Derived, Problem::NotJson))?;
+                    .map_err(|_| response_error(Call::Derived, Problem::NotJson(Body::Cached)))?;
                 if let Some(map) = manifest.get("file_sources").and_then(Value::as_object) {
                     sources.extend(map.clone());
                 }

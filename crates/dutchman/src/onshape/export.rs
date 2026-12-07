@@ -219,7 +219,7 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         if response.status != 200 {
             return Err(response_error(
                 Call::Export,
-                Problem::Status(response.status),
+                Problem::Status(response.status, Body::of(&response)),
             ));
         }
         self.cache_response(cache_file, &response.body)?;
@@ -233,11 +233,12 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         if !(200..300).contains(&response.status) {
             return Err(response_error(
                 Call::from_path(path),
-                Problem::Status(response.status),
+                Problem::Status(response.status, Body::of(&response)),
             ));
         }
-        let value: Value = serde_json::from_slice(&response.body)
-            .map_err(|_| response_error(Call::Translation, Problem::NotJson))?;
+        let value: Value = serde_json::from_slice(&response.body).map_err(|_| {
+            response_error(Call::Translation, Problem::NotJson(Body::of(&response)))
+        })?;
         self.session.credentials.check_json(&value)?;
         privacy(&value)?;
         Ok(value)

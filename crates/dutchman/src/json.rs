@@ -1787,6 +1787,10 @@ pub fn onshape_fetch(result: &crate::onshape::Result<crate::onshape::FetchReport
                 object.insert("call".into(), call.label().into());
                 object.insert("status".into(), json!(problem.status()));
                 object.insert("problem".into(), problem.label().into());
+                object.insert(
+                    "body".into(),
+                    json!(problem.body().map(|body| body.label())),
+                );
             }
             report
         }
