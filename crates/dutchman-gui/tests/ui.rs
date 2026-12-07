@@ -8986,11 +8986,11 @@ fn board_layers_dialog_maps_drill_file() {
         harness.state_mut().offer_layers_for_test(layers.clone());
         harness.run_steps(8);
         assert!(harness
-            .query_all_by_label("Drill file, plating from its name")
+            .query_all_by_label("Drill file, plating from its name · Empty")
             .next()
             .is_some());
         assert!(harness
-            .query_all_by_label("Drill file, plating unknown")
+            .query_all_by_label("Drill file, plating unknown · Empty")
             .next()
             .is_some());
         let combo = |node: &egui_kittest::Node<'_>| {
