@@ -27,6 +27,8 @@ tempfile.workspace = true
 zip.workspace = true
 
 [features]
+# Internal cross-crate reader proofs only; never enabled by normal builds.
+design-port-tests = []
 # Every input format but FreeCAD. A build may name only the formats it reads (as a
 # sandboxed importer does), so it links only those cadmpeg codecs.
 default = ["formats", "source-reader"]
