@@ -2392,8 +2392,8 @@ measured replayed body within tolerance. A checkpoint that is missing, whose rep
 whose replayed bodies lack a center or box stops the history with a `Degraded` loss coded
 `history/checkpoint-unverified` and the reason
 `source checkpoint could not be verified after this feature`.
-At a stored base import checkpoint, an explicit measurement error naming an imported
-source body leaves that body unchecked instead of blocking the feature. Measured bodies
+At any checkpoint, an explicit measurement error naming a source body from a stored
+base import at or before that checkpoint leaves that body unchecked instead of blocking the feature. Measured bodies
 must still match stored centers. Each unchecked body produces a `Degraded` loss coded
 `history/checkpoint-body-unchecked` naming the body and SolidCraft's reason.
 Errors on rebuilt bodies still stop the checkpoint; final-design verification is unchanged.

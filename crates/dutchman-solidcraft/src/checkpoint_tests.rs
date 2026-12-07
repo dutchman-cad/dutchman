@@ -16,6 +16,7 @@ enum Fault {
     RollError,
     TimelineError,
     BodyError,
+    PersistentBodyError,
 }
 
 #[derive(Debug)]
@@ -37,7 +38,9 @@ impl Host {
             body.as_object_mut().unwrap().remove("bbox");
         }
         let mut bodies = vec![body];
-        if id == 2 && matches!(self.fault, Fault::BodyError) {
+        if (id == 2 && matches!(self.fault, Fault::BodyError))
+            || matches!(self.fault, Fault::PersistentBodyError)
+        {
             bodies.push(json!({"name":"Stored shell","error":"nonpositive mass or volume"}));
         }
         json!({"bodies":bodies,"timeline":[]})
@@ -431,4 +434,65 @@ fn source_import_body_error_keeps_checkpoint_but_rebuilt_body_error_stops_it() {
         )
         .unwrap()
         .is_some());
+}
+
+#[test]
+fn earlier_source_import_body_error_is_unchecked_at_later_checkpoints() {
+    for batch in [false, true] {
+        let (model, step, mut history) = fixture();
+        // The base import survives into checkpoints after replayed edits.
+        history.features[1] = json!({"id":2,"type":"import","name":"Stored base",
+            "body_names":["Stored shell"]});
+        for stored in history.stored_bodies.values_mut() {
+            stored.push(verify::StoredBody {
+                center: [25.0; 3],
+                exact: true,
+            });
+        }
+        let host = Host {
+            batch,
+            fault: Fault::PersistentBodyError,
+            calls: Mutex::default(),
+        };
+        let writer = SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+        let mut report = Report::default();
+        assert_eq!(
+            writer.checkpoint_stop(
+                &model,
+                &history,
+                &step,
+                &host,
+                Duration::from_secs(120),
+                &mut report
+            ),
+            Some(None)
+        );
+        assert!(format!("{:?}", report.losses()).contains("Stored shell"));
+        // Naming a different imported body cannot excuse a replay-side error.
+        history.features[1]["body_names"] = json!(["Other stored body"]);
+        assert_eq!(
+            writer.checkpoint_stop(
+                &model,
+                &history,
+                &step,
+                &host,
+                Duration::from_secs(120),
+                &mut Report::default()
+            ),
+            Some(Some((0, CHECKPOINT_UNVERIFIED.into())))
+        );
+        history.features[1]["body_names"] = json!(["Stored shell"]);
+        history.stored_bodies.get_mut(&2).unwrap()[0].center = [50.0; 3];
+        assert!(writer
+            .checkpoint_stop(
+                &model,
+                &history,
+                &step,
+                &host,
+                Duration::from_secs(120),
+                &mut Report::default()
+            )
+            .unwrap()
+            .is_some());
+    }
 }
