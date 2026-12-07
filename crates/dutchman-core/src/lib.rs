@@ -33,6 +33,8 @@ mod input_edges;
 mod ir_read;
 mod ir_retain;
 pub mod ir_wire;
+#[allow(dead_code)]
+mod joints;
 mod locate;
 mod memory;
 pub mod module;

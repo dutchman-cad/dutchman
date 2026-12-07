@@ -14,28 +14,28 @@ const MAX_DEPTH: usize = 64;
 const MAX_WORK: usize = 1_000_000;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct State {
+pub(crate) struct State {
     /// Each evaluation owns its record versions, including persistent body IDs.
-    pub(super) records: BTreeMap<String, BTreeMap<String, Value>>,
-    pub(super) maps: BTreeMap<String, BTreeMap<String, Value>>,
+    pub(crate) records: BTreeMap<String, BTreeMap<String, Value>>,
+    pub(crate) maps: BTreeMap<String, BTreeMap<String, Value>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct FeatureState {
-    pub(super) feature: String,
-    pub(super) input: State,
-    pub(super) result: State,
+pub(crate) struct FeatureState {
+    pub(crate) feature: String,
+    pub(crate) input: State,
+    pub(crate) result: State,
 }
 
 /// Positions come from the timeline reader, never arena order. Configuration is
 /// explicit: an absent configuration matches only an unconfigured evaluation.
-pub(super) struct Request {
-    pub(super) feature: String,
-    pub(super) input: Value,
-    pub(super) result: Value,
+pub(crate) struct Request {
+    pub(crate) feature: String,
+    pub(crate) input: Value,
+    pub(crate) result: Value,
 }
 
-pub(super) fn read(
+pub(crate) fn read(
     view: &ReadView,
     definition: &str,
     configuration: Option<&str>,

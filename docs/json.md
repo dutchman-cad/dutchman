@@ -2480,3 +2480,5 @@ status number, or null for body/shape/size problems), `problem` (a short fixed
 label), and `body` (the reply's kind from its Content-Type header: `JSON`, `HTML`, `text`,
 `other`, `unlabeled` or `cached`; null when no reply body applies). These fields contain no
 request identifiers or response body text.
+
+Fetch reports also include `notes` (an array of strings) for non-fatal capture gaps, including the number of references to other documents whose geometry was not fetched.

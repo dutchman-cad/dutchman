@@ -1556,3 +1556,5 @@ strings, for example
 `[{"source":"purpose:CourtyardTop","role":"silkscreen-top"}]`.
 The roles and precedence match the CLI's repeatable `--layer SOURCE=ROLE`.
 An electronics module that does not advertise layer mapping returns an error.
+
+Fetch reports include `notes` for non-fatal capture gaps, including unpinned external references.
