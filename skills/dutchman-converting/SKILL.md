@@ -1532,7 +1532,10 @@ file instead. See `docs/alibre.md`.
 
 For circuit boards, we also offer `none` (app: **None (placed parts only)**) for part bodies when the installed electronics module advertises `bodies.values` containing `none` in `info --json`. This places components without 3D bodies or missing-model notes. We keep `file` as the default. Older modules receive no `--bodies none` flag; the report explains an unsupported selection. Saved settings and worker commands retain the selected mode.
 
-For board artwork, use `dutchman layers BOARD` to list the source layers, then
+For board artwork, use `dutchman layers BOARD` to list source names, types, default
+drawing roles, and sides in a table with a mapping example. Gerber sets show
+role sources instead of types. Use `dutchman layers BOARD --json` for the full
+pretty-printed module JSON in scripts. Then
 repeat `--layer "SOURCE=ROLE"` on conversion. MCP accepts `layers` as an array
 of `{"source":"Mechanical 10","role":"silkscreen-top"}` objects. Sources may
 also name a purpose, for example `purpose:CourtyardTop`. We retain mappings in

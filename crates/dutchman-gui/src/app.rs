@@ -1,5 +1,6 @@
 //! The window: designs in, an output folder, Convert, and what became of each file.
 
+use dutchman_core::module::layer_role_label;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
@@ -3900,7 +3901,11 @@ impl App {
                             if let Some(rows) =
                                 value.get("layers").and_then(serde_json::Value::as_array)
                             {
-                                egui::Grid::new("layer_table").striped(true).show(ui, |ui| {
+                                egui::Grid::new("layer_table")
+                                    .striped(true)
+                                    // A long file name keeps a clear gap before the next column.
+                                    .spacing(egui::vec2(20.0, ui.spacing().item_spacing.y))
+                                    .show(ui, |ui| {
                                     for header in ["Layer", "Default drawing", "Draw as"] {
                                         ui.label(header);
                                     }
@@ -3915,16 +3920,16 @@ impl App {
                                         let name_label = ui
                                             .vertical(|ui| {
                                                 let label = ui.add(egui::Label::new(name).extend());
-                                                if let Some(kind) = row
+                                                if row
                                                     .get("kind")
                                                     .and_then(serde_json::Value::as_str)
-                                                    .filter(|k| !k.is_empty())
+                                                    .is_some_and(|k| !k.is_empty())
                                                 {
                                                     ui.add(
                                                         egui::Label::new(
-                                                            egui::RichText::new(layer_kind_label(
-                                                                Some(kind),
-                                                            ))
+                                                            egui::RichText::new(
+                                                                dutchman_core::module::layer_row_kind_label(row),
+                                                            )
                                                             .small()
                                                             .weak(),
                                                         )
@@ -3959,17 +3964,26 @@ impl App {
                                                 layer_role_label(&role)
                                             })
                                             .show_ui(ui, |ui| {
-                                                for choice in [
-                                                    "",
-                                                    "silkscreen-top",
-                                                    "silkscreen-bottom",
-                                                    "mask-top",
-                                                    "mask-bottom",
-                                                    "paste-top",
-                                                    "paste-bottom",
-                                                    "mechanical",
-                                                    "none",
-                                                ] {
+                                                // A drill file takes only the hole roles, and an
+                                                // artwork layer never does.
+                                                let drill =
+                                                    dutchman_core::module::layer_is_drill(row);
+                                                let choices: &[&str] = if drill {
+                                                    &["", "plated-holes", "unplated-holes", "none"]
+                                                } else {
+                                                    &[
+                                                        "",
+                                                        "silkscreen-top",
+                                                        "silkscreen-bottom",
+                                                        "mask-top",
+                                                        "mask-bottom",
+                                                        "paste-top",
+                                                        "paste-bottom",
+                                                        "mechanical",
+                                                        "none",
+                                                    ]
+                                                };
+                                                for &choice in choices {
                                                     ui.selectable_value(
                                                         &mut role,
                                                         choice.to_owned(),
@@ -3982,6 +3996,7 @@ impl App {
                                                 }
                                                 for copper in rows
                                                     .iter()
+                                                    .filter(|_| !drill)
                                                     .filter(|r| {
                                                         r.get("drawn_as")
                                                             .and_then(serde_json::Value::as_str)
@@ -6503,40 +6518,6 @@ fn preset_help(response: &egui::Response, description: &str) {
     response.ctx.accesskit_node_builder(response.id, |node| {
         node.set_description(description);
     });
-}
-
-/// A drawing role in plain words: `silkscreen-top` is "Silkscreen top", a copper role names
-/// its layer, and anything else is shown as the module wrote it.
-/// A layer's type in plain words: `courtyard` is "Courtyard", `3D body` stays "3D body".
-fn layer_kind_label(kind: Option<&str>) -> String {
-    let Some(kind) = kind.filter(|k| !k.is_empty()) else {
-        return "—".to_owned();
-    };
-    let mut chars = kind.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
-}
-
-fn layer_role_label(role: &str) -> String {
-    match role {
-        "" => "—".to_owned(),
-        "left-out" | "none" => "Left out".to_owned(),
-        "silkscreen-top" => "Silkscreen top".to_owned(),
-        "silkscreen-bottom" => "Silkscreen bottom".to_owned(),
-        "mask-top" => "Solder mask top".to_owned(),
-        "mask-bottom" => "Solder mask bottom".to_owned(),
-        "paste-top" => "Paste top".to_owned(),
-        "paste-bottom" => "Paste bottom".to_owned(),
-        "mechanical" => "Mechanical".to_owned(),
-        "outline" => "Board outline".to_owned(),
-        "copper-all" => "Copper, every layer".to_owned(),
-        other => match other.strip_prefix("copper-") {
-            Some(layer) => format!("Copper ({layer})"),
-            None => other.to_owned(),
-        },
-    }
 }
 
 fn board_no_bodies_supported() -> bool {

@@ -1535,7 +1535,12 @@ For circuit boards, we also offer `none` (app: **None (placed parts only)**) for
 
 We keep each board's default layer drawing unless you supply a mapping. Run
 `dutchman layers board.PcbDoc` (or a KiCad board) to list source names, types,
-purposes, counts, and default drawing roles as JSON. For an Altium project,
+and default drawing roles in an aligned table, followed by a mapping example.
+Gerber sets show where each role came from instead of a layer type, and list a
+drill file that does not say whether its holes are plated as a Drill file: map it
+with `--layer "NAME=plated-holes"` or `"NAME=unplated-holes"`. Use
+`dutchman layers board.PcbDoc --json` for the complete, pretty-printed module
+JSON, including purposes and counts, for scripts. For an Altium project,
 `--board NAME` chooses its board.
 
 Use repeatable conversion options such as
@@ -1547,5 +1552,7 @@ at 1 on top. A source name wins over a purpose mapping; the last mapping of
 the same source wins. Link records retain these choices for `dutchman sync`.
 
 The desktop's **Advanced › Circuit boards › Layers…** table offers the same
-drawing choices. Gerber and tscircuit do not support layer mapping yet.
+drawing choices. For a Gerber set it lists each artwork file, and a drill file
+that does not say whether its holes are plated offers only Plated holes and
+Unplated holes. Tscircuit boards take no mapping.
 An older electronics module must be updated before we can offer these choices.
