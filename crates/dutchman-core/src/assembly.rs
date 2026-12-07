@@ -515,6 +515,45 @@ fn read_cached(
     Ok(model)
 }
 
+/// Preserve a Solid Edge link whose file is unavailable, including its source pose.
+#[allow(clippy::too_many_arguments)]
+fn keep_solid_edge_empty(
+    model: &Model,
+    occurrence: &Value,
+    name: &Option<String>,
+    file: &str,
+    folder: &Path,
+    reason: &str,
+    report: &mut Report,
+    parts: &mut Vec<Model>,
+    identities: &mut Vec<Option<String>>,
+    placements: &mut Vec<Placement>,
+) -> Result<(), Error> {
+    if parts.len() >= MAX_PARTS {
+        return Err(Error::Assembly(format!(
+            "over Dutchman's limit of {MAX_PARTS} part files"
+        )));
+    }
+    let mut empty = model.clone();
+    empty.ir = cadmpeg_ir::CadIr::empty();
+    empty.assembly = None;
+    empty.name = file.to_owned();
+    empty.source_file = None;
+    let part = parts.len();
+    parts.push(empty);
+    identities.push(None);
+    placements.push(Placement {
+        name: name.clone(),
+        part,
+        transform: transform(occurrence).map_err(Error::Assembly)?,
+        hidden: occurrence_hidden(occurrence, false),
+        unproven: false,
+    });
+    report.push_at(Stage::Input, Severity::Dropped, name.as_deref().unwrap_or(file),
+        format!("Solid Edge reference {file} could not be found beside {} or in the search folders: {reason}; its empty occurrence is kept", folder.display()));
+    Ok(())
+}
+
 /// Reads the parts the assembly `model`, read from `input`, places, found by `finder`. A
 /// placement whose part cannot be found or read is left out and reported; an assembly with
 /// none left is an error.
@@ -546,6 +585,7 @@ pub(crate) fn resolve(
     }
     occurrences.sort_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
 
+    let solid_edge = Format::from_path(input) == Some(Format::SolidEdgeAssembly);
     let folder = input_folder(input);
     let mut parts: Vec<Model> = Vec::new();
     let mut identities = Vec::new();
@@ -569,6 +609,21 @@ pub(crate) fn resolve(
             .pointer("/prototype/document/path")
             .and_then(Value::as_str)
         else {
+            if solid_edge {
+                keep_solid_edge_empty(
+                    model,
+                    occurrence,
+                    &name,
+                    "unread reference",
+                    folder,
+                    "the referenced file name is not supported yet",
+                    report,
+                    &mut parts,
+                    &mut identities,
+                    &mut placements,
+                )?;
+                continue;
+            }
             leave_out(
                 report,
                 &mut left_out,
@@ -580,7 +635,14 @@ pub(crate) fn resolve(
         };
         let file = file_name(stored);
         let format = match Format::from_path(Path::new(file)) {
-            Some(format @ (Format::InventorPart | Format::InventorAssembly)) => format,
+            Some(format @ (Format::InventorPart | Format::InventorAssembly)) if !solid_edge => {
+                format
+            }
+            Some(
+                format @ (Format::SolidEdgePart
+                | Format::SolidEdgeSheetMetal
+                | Format::SolidEdgeAssembly),
+            ) if solid_edge => format,
             _ => {
                 leave_out(
                     report,
@@ -593,7 +655,11 @@ pub(crate) fn resolve(
             }
         };
         let path =
-            match finder.inventor(stored, folder) {
+            match if solid_edge {
+                finder.sibling_first(file, folder)
+            } else {
+                finder.inventor(stored, folder)
+            } {
                 Ok(found) => {
                     crate::names::saw_path(&found.path, report);
                     if crate::locate::inventor_backup(&found.path) {
@@ -612,6 +678,21 @@ pub(crate) fn resolve(
                     found.path
                 }
                 Err(missing) => {
+                    if solid_edge {
+                        keep_solid_edge_empty(
+                            model,
+                            occurrence,
+                            &name,
+                            file,
+                            folder,
+                            &missing.to_string(),
+                            report,
+                            &mut parts,
+                            &mut identities,
+                            &mut placements,
+                        )?;
+                        continue;
+                    }
                     leave_out(
                         report,
                         &mut left_out,
@@ -4546,6 +4627,47 @@ mod tests {
             &compose(&world_at(&assembly, &path).unwrap(), &frame)
         ));
         assert!(same(&frame, &at([13.0, 0.0, 0.0], 0.0)));
+    }
+
+    #[test]
+    fn solid_edge_reads_siblings_nested_parts_and_keeps_missing_links() {
+        let project = Project::new(&[
+            (
+                "top.asm",
+                vec![
+                    occurrence(1, r"C:\author\child.asm", root(), 2.0),
+                    occurrence(2, "missing.psm", root(), 5.0),
+                ],
+            ),
+            ("child.asm", vec![occurrence(3, "part.par", root(), 3.0)]),
+        ]);
+        std::fs::write(project.dir.path().join("PART.PAR"), b"").unwrap();
+        let decode = |format: Format, path: &Path, report: &mut Report| {
+            if format == Format::SolidEdgePart {
+                Ok(project.cube.clone())
+            } else {
+                project.decode(format, path, report)
+            }
+        };
+        let mut report = Report::default();
+        let model = read(
+            Format::SolidEdgeAssembly,
+            &project.dir.path().join("top.asm"),
+            &mut report,
+            &decode,
+            &Finder::new(&PartSearch::project(project.dir.path())),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let counts = model.assembly.unwrap().completeness();
+        assert_eq!((counts.placed, counts.placed_empty), (2, 1));
+        let messages: Vec<&str> = report
+            .losses()
+            .iter()
+            .map(|loss| loss.detail.as_str())
+            .collect();
+        assert!(messages.iter().any(|detail| detail.contains("missing.psm")));
+        assert!(messages.iter().all(|detail| !detail.contains("Fusion")));
     }
 
     fn placed_document(model: &Model) -> Value {

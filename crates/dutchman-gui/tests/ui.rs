@@ -8868,12 +8868,18 @@ fn board_layers_dialog_picks_role() {
                 "The Layers table of a board with typed mechanical layers, beside the form.",
             );
         }
-        for label in ["Top Courtyard", "Courtyard", "Component outline"] {
+        for label in [
+            "Top Courtyard",
+            "Courtyard · 4 lines",
+            "Component outline · 4 lines",
+        ] {
             assert!(
                 harness.query_all_by_label(label).next().is_some(),
                 "{label}"
             );
         }
+        // A layer with nothing counted shows no contents line: never "Empty".
+        assert!(harness.query_all_by_label("Empty").next().is_none());
         let combo = |node: &egui_kittest::Node<'_>| {
             node.accesskit_node().role() == egui::accesskit::Role::ComboBox
         };
@@ -8931,8 +8937,14 @@ fn board_layers_dialog_picks_role() {
 #[test]
 fn board_layers_dialog_maps_drill_file() {
     // A drill file's plating comes from its name (`-PTH`, `-NPTH`) or, failing that, it is
-    // read as unplated by default; the artwork roles here come from the file names.
-    let row = |name: &str, drawn_as: &str, side: Option<&str>, kind: Option<&str>| {
+    // read as unplated by default; the artwork roles here come from the file names. The counts
+    // are electronics 0.3.0's for our plain KiCad set (kicad-all-features-plain, with the
+    // separate -PTH/-NPTH drill files); board-extra.drl stands for an unnamed drill file.
+    let row = |name: &str,
+               drawn_as: &str,
+               side: Option<&str>,
+               kind: Option<&str>,
+               [lines, arcs, areas, pads]: [u64; 4]| {
         let source = if kind.is_none() || name.contains("PTH") {
             "file name"
         } else {
@@ -8942,20 +8954,20 @@ fn board_layers_dialog_maps_drill_file() {
             "name": name, "drawn_as": drawn_as, "side": side, "kind": kind,
             "role_source": source,
             "pair": null, "user_name": null, "purpose": null,
-            "counts": {"lines": 0, "arcs": 0, "areas": 0, "texts": 0, "pads": 0}
+            "counts": {"lines": lines, "arcs": arcs, "areas": areas, "texts": 0, "pads": pads}
         })
     };
     let layers = serde_json::json!({
         "format": "gerber_x2",
         "layers": [
-            row("board-F_Cu.gtl", "copper-1", Some("top"), None),
-            row("board-B_Cu.gbl", "copper-2", Some("bottom"), None),
-            row("board-F_Silkscreen.gto", "silkscreen-top", Some("top"), None),
-            row("board-F_Mask.gts", "mask-top", Some("top"), None),
-            row("board-Edge_Cuts.gm1", "outline", None, None),
-            row("board-PTH.drl", "plated-holes", None, Some("drill")),
-            row("board-NPTH.drl", "unplated-holes", None, Some("drill")),
-            row("board-extra.drl", "unplated-holes", None, Some("drill")),
+            row("board-F_Cu.gtl", "copper-1", Some("top"), None, [5, 1, 2, 22]),
+            row("board-B_Cu.gbl", "copper-2", Some("bottom"), None, [1, 0, 0, 10]),
+            row("board-F_Silkscreen.gto", "silkscreen-top", Some("top"), None, [417, 5, 11, 0]),
+            row("board-F_Mask.gts", "mask-top", Some("top"), None, [0, 0, 1, 18]),
+            row("board-Edge_Cuts.gm1", "outline", None, None, [8, 6, 0, 0]),
+            row("board-PTH.drl", "plated-holes", None, Some("drill"), [0, 0, 0, 8]),
+            row("board-NPTH.drl", "unplated-holes", None, Some("drill"), [0, 0, 0, 2]),
+            row("board-extra.drl", "unplated-holes", None, Some("drill"), [0, 0, 0, 3]),
         ]
     });
     let screenshots = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").map(PathBuf::from);
@@ -8981,11 +8993,11 @@ fn board_layers_dialog_maps_drill_file() {
         harness.state_mut().offer_layers_for_test(layers.clone());
         harness.run_steps(8);
         assert!(harness
-            .query_all_by_label("Drill file, plating from its name")
+            .query_all_by_label("Drill file, plating from its name · 8 holes")
             .next()
             .is_some());
         assert!(harness
-            .query_all_by_label("Drill file, plating unknown")
+            .query_all_by_label("Drill file, plating unknown · 3 holes")
             .next()
             .is_some());
         let combo = |node: &egui_kittest::Node<'_>| {

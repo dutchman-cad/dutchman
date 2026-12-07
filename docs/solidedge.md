@@ -91,3 +91,10 @@ Vertex setbacks are not supported yet and receive a named refusal, keeping the s
 geometry. Variable rounds require a proven chain direction and are refused without it.
 Missing input topology, parameter-bound dimensions and native selections retain explicit
 refusal reasons. This projection does not add a native Solid Edge decoder.
+
+Solid Edge assemblies read referenced `.par`, `.psm`, and nested `.asm` files from disk.
+Dutchman first matches the stored basename beside the assembly (including differences in
+letter case), then searches the project and additional search folders with the usual search
+limits. Directories saved on another machine are not used. Keep linked files beside the
+assembly or provide their project/search folders. A missing or unreadable reference name
+keeps an empty occurrence and reports the Solid Edge reference and folder searched.

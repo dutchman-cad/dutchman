@@ -1490,6 +1490,12 @@ fn sketch_only_fetch_skips_step_and_converts_without_a_body() {
     assert!(model.source_step.is_none());
     assert!(model.ir.geometry.bodies.is_empty());
     assert_eq!(model.ir.model.sketches.len(), 1);
+    let error = dutchman_solidcraft::restate_step(&model, &mut report).unwrap_err();
+    assert_eq!(error.kind(), "no_geometry");
+    assert_eq!(
+        error.to_string(),
+        "cannot convert this design: the Part Studio has only sketches, no bodies"
+    );
     use dutchman_core::Writer;
     let mut output = Vec::new();
     dutchman_solidcraft::SolidCraftWriter::new()
