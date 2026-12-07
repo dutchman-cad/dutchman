@@ -21,6 +21,8 @@ mod ops;
 mod parameters;
 mod sketch;
 #[allow(dead_code)]
+mod sketch_constraints;
+#[allow(dead_code)]
 mod sketch_geometry;
 mod timeline;
 

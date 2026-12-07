@@ -221,4 +221,5 @@ impl Walk<'_> {
 }
 
 #[cfg(test)]
+#[path = "scoped/tests.rs"]
 mod tests;

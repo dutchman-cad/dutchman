@@ -282,4 +282,5 @@ pub(crate) fn dimension<'a>(
 }
 
 #[cfg(test)]
+#[path = "parameters/tests.rs"]
 mod tests;

@@ -170,4 +170,5 @@ impl ReadView {
 }
 
 #[cfg(test)]
+#[path = "ir_read/tests.rs"]
 mod tests;

@@ -348,4 +348,5 @@ fn curve(curve: &Value) -> Result<Value, String> {
 }
 
 #[cfg(test)]
+#[path = "sketch_geometry/tests.rs"]
 mod tests;
