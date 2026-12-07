@@ -637,7 +637,10 @@ impl Index {
                         || name.ends_with(".iam")
                         || name.ends_with(".sldprt")
                         || name.ends_with(".sldasm")
-                        || name.ends_with(".fcstd"))
+                        || name.ends_with(".fcstd")
+                        || name.ends_with(".par")
+                        || name.ends_with(".psm")
+                        || name.ends_with(".asm"))
                 {
                     let name = if backups { inventor_name(&name) } else { name };
                     index.by_name.entry(name).or_default().push(entry.path());
