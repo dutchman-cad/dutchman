@@ -55,6 +55,29 @@ pub fn layer_row_kind_label(row: &Value) -> String {
     label
 }
 
+/// What a listed layer holds, as the desktop and command line say it: its nonzero counts in
+/// plain words, or no label when the module counted nothing or sent no counts. We never say
+/// "Empty": the counts leave out what a layer can still hold, such as a 3D body, or the mask
+/// openings Altium makes from pads.
+pub fn layer_counts_label(row: &Value) -> Option<String> {
+    let counts = row.get("counts")?.as_object()?;
+    let pad = if layer_is_drill(row) { "hole" } else { "pad" };
+    let mut labels = Vec::new();
+    for (key, singular) in [
+        ("lines", "line"),
+        ("arcs", "arc"),
+        ("areas", "area"),
+        ("texts", "text"),
+        ("pads", pad),
+    ] {
+        if let Some(count) = counts.get(key).and_then(Value::as_u64).filter(|n| *n > 0) {
+            let suffix = if count == 1 { "" } else { "s" };
+            labels.push(format!("{count} {singular}{suffix}"));
+        }
+    }
+    (!labels.is_empty()).then(|| labels.join(", "))
+}
+
 /// A drawing role in the plain words used by the desktop and command line.
 pub fn layer_role_label(role: &str) -> String {
     match role {
@@ -2606,6 +2629,40 @@ mod board_option_tests {
 #[cfg(test)]
 mod module_layer_label_tests {
     use super::*;
+
+    #[test]
+    fn layer_counts_use_plain_words() {
+        for (counts, expected) in [
+            (
+                serde_json::json!({"lines":12,"arcs":3,"areas":1}),
+                "12 lines, 3 arcs, 1 area",
+            ),
+            (
+                serde_json::json!({"lines":1,"arcs":1,"areas":2,"texts":1,"pads":1}),
+                "1 line, 1 arc, 2 areas, 1 text, 1 pad",
+            ),
+            (serde_json::json!({"texts":4,"pads":18}), "4 texts, 18 pads"),
+        ] {
+            assert_eq!(
+                layer_counts_label(&serde_json::json!({"counts":counts})).as_deref(),
+                Some(expected)
+            );
+        }
+        for (count, expected) in [(1, "1 hole"), (2, "2 holes")] {
+            assert_eq!(
+                layer_counts_label(&serde_json::json!({"kind":"drill","counts":{"pads":count}}))
+                    .as_deref(),
+                Some(expected)
+            );
+        }
+        for row in [
+            serde_json::json!({}),
+            serde_json::json!({"counts":null}),
+            serde_json::json!({"counts":{"lines":0,"arcs":0,"areas":0,"texts":0,"pads":0}}),
+        ] {
+            assert_eq!(layer_counts_label(&row), None);
+        }
+    }
 
     #[test]
     fn module_layer_labels_use_plain_words() {
