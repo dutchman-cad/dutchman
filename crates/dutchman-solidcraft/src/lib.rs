@@ -1807,11 +1807,17 @@ fn only_stored_geometry(features: &[FeatureOutcome]) -> bool {
 /// holds a history only in its design layer (CADIR v11) has features nothing rebuilt: that is
 /// a stop, not a design without history.
 fn unrebuilt(model: &Model, reason: String) -> Check {
-    if model.ir.model.features.is_empty() && !model.ir.design.features.is_empty() {
+    if design_only_history(model) {
         Check::Flattened(reason)
     } else {
         Check::NotApplicable(reason)
     }
+}
+
+/// Whether `model` holds its feature history only in its design layer (CADIR v11), which
+/// Dutchman does not map yet: the same test `history::map_into` refuses on.
+pub(crate) fn design_only_history(model: &Model) -> bool {
+    model.ir.model.features.is_empty() && !model.ir.design.features.is_empty()
 }
 
 fn no_decoded_history(features: &[FeatureOutcome]) -> Option<String> {

@@ -361,7 +361,7 @@ pub(crate) fn write(
     if let (false, Some(fields)) = (visibility.is_empty(), doc.as_object_mut()) {
         fields.insert("visibility".to_owned(), Value::Object(visibility));
     }
-    let result = outcome(&builder.histories, builder.outcomes);
+    let result = rooted(model, outcome(&builder.histories, builder.outcomes));
     crate::state_tolerances(builder.report, &result);
     builder.report.set_outcome(result);
     builder.container.finish(&doc)
@@ -595,7 +595,16 @@ pub(crate) fn plan(
             features.extend(rows);
         }
     }
-    outcome(&checks, features)
+    rooted(model, outcome(&checks, features))
+}
+
+/// An assembly whose own history is held only in its root's design layer (CADIR v11), which no
+/// part's slice carries: when nothing else was written, that unmapped history is the stop.
+fn rooted(model: &Model, mut result: Outcome) -> Outcome {
+    if matches!(result.check, Check::NotApplicable(_)) && crate::design_only_history(model) {
+        result.check = Check::Flattened(crate::history::DESIGN_ONLY_UNMAPPED.to_owned());
+    }
+    result
 }
 
 fn plan_parts(
@@ -708,8 +717,7 @@ fn part_history(part: &Model, features: &[FeatureOutcome], check: Check) -> Part
 /// The check of a part whose history was not written for `reason`: flattened when it has
 /// source features, including features held only in its design layer, else none applies.
 fn unwritten(part: &Model, features: &[FeatureOutcome], reason: String) -> Check {
-    let design_only = part.ir.model.features.is_empty() && !part.ir.design.features.is_empty();
-    if features.is_empty() && !design_only {
+    if features.is_empty() && !crate::design_only_history(part) {
         Check::NotApplicable(reason)
     } else {
         Check::Flattened(reason)
