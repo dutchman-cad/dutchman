@@ -2437,3 +2437,84 @@ mod prepare_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::panic)]
+mod outcome_tests {
+    use super::*;
+
+    fn named(name: &str, check: Check) -> (String, Check) {
+        (name.to_owned(), check)
+    }
+
+    #[test]
+    fn an_assembly_says_which_parts_were_not_checked_and_why() {
+        let check = outcome(
+            &[
+                named("Bracket", Check::Verified),
+                named(
+                    "Plate",
+                    Check::Unverified("timed out after 300 s".to_owned()),
+                ),
+            ],
+            Vec::new(),
+        )
+        .check;
+        let Check::Unverified(why) = check else {
+            panic!("{check:?}")
+        };
+        assert!(why.contains("Plate: timed out after 300 s"), "{why}");
+        assert!(!why.contains("Bracket"), "{why}");
+    }
+
+    #[test]
+    fn sketches_with_no_bodies_do_not_stop_a_verified_assembly() {
+        let sketches = Check::NotApplicable("no bodies to compare".to_owned());
+        assert_eq!(
+            outcome(
+                &[
+                    named("Bracket", Check::Verified),
+                    named("Design independent sketches", sketches)
+                ],
+                Vec::new(),
+            )
+            .check,
+            Check::Verified
+        );
+    }
+
+    #[test]
+    fn parts_whose_history_could_not_be_rebuilt_are_a_stop_not_an_absence_of_history() {
+        let check = outcome(
+            &[
+                named(
+                    "Bracket",
+                    Check::Flattened("native is not mapped yet".to_owned()),
+                ),
+                named(
+                    "Screw",
+                    Check::NotApplicable("no feature history".to_owned()),
+                ),
+            ],
+            Vec::new(),
+        )
+        .check;
+        let Check::Flattened(why) = check else {
+            panic!("{check:?}")
+        };
+        assert!(why.contains("Bracket: native is not mapped yet"), "{why}");
+
+        let none = outcome(
+            &[named(
+                "Screw",
+                Check::NotApplicable("no feature history".to_owned()),
+            )],
+            Vec::new(),
+        );
+        assert!(
+            matches!(none.check, Check::NotApplicable(_)),
+            "{:?}",
+            none.check
+        );
+    }
+}
