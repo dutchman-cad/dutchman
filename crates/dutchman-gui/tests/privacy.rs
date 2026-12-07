@@ -10,6 +10,8 @@
 #![cfg(feature = "test-support")]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+mod screenshot_state;
+
 use std::path::{Path, PathBuf};
 
 use dutchman_gui::App;
@@ -278,20 +280,14 @@ fn each_control_that_turns_sharing_off_hides_the_notice_and_says_why() {
 #[test]
 #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
 fn privacy_screenshots() {
-    let demo = PathBuf::from("/tmp/demo");
+    let demo = screenshot_state::demo();
     if std::env::var_os("DUTCHMAN_PRIVACY_SHOTS_CHILD").is_none() {
         std::fs::create_dir_all(&demo).unwrap();
+        let screenshot_state = screenshot_state::State::new();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "privacy_screenshots"])
             .env("DUTCHMAN_PRIVACY_SHOTS_CHILD", "1")
-            .env_remove("DUTCHMAN_USER_DIR")
-            .env("HOME", &demo)
-            .env_remove("DUTCHMAN_USER_DIR")
-            .env("LOCALAPPDATA", &demo)
-            .env("XDG_CONFIG_HOME", demo.join("config"))
-            .env("XDG_CACHE_HOME", demo.join("cache"))
-            .env("XDG_DATA_HOME", demo.join("data"))
-            .env("XDG_STATE_HOME", demo.join("state"))
+            .envs(screenshot_state.env())
             .status()
             .unwrap();
         assert!(status.success());
