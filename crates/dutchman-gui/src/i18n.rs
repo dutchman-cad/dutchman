@@ -592,6 +592,8 @@ texts! {
     DownloadFetchStopped => "download.fetch_stopped",
     // The "These files already exist" window before a conversion that would replace files.
     ReplaceWindowHeading => "replace_window.heading",
+    ReplaceWindowLateExplainMany => "replace_window.late_explain_many",
+    ReplaceWindowContinue => "replace_window.continue",
     ReplaceWindowLateExplain => "replace_window.late_explain",
     ReplaceWindowExplain => "replace_window.explain",
     ReplaceWindowReplaceAll => "replace_window.replace_all",

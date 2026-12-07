@@ -142,6 +142,8 @@
   "download.no_folder": "Could not make a download folder. Check free disk space and retry.",
   "download.fetch_stopped": "Dutchman stopped unexpectedly while fetching. Retry; if it happens again, report it with the link's type (Part Studio or assembly).",
   "replace_window.heading": "These files already exist",
+  "replace_window.late_explain_many": "These designs appeared while converting. Replace them, or keep both?",
+  "replace_window.continue": "Continue",
   "replace_window.late_explain": "A design appeared while converting. Replace it, or keep both?",
   "replace_window.explain": "Choose what happens to each before the conversion starts. Nothing will be asked while it runs.",
   "replace_window.replace_all": "Replace all",

@@ -3238,8 +3238,10 @@ impl App {
             ui.heading(t(crate::i18n::Text::ReplaceWindowHeading));
             ui.label(t(if self.collision_rows.is_empty() {
                 crate::i18n::Text::ReplaceWindowExplain
-            } else {
+            } else if files.len() == 1 {
                 crate::i18n::Text::ReplaceWindowLateExplain
+            } else {
+                crate::i18n::Text::ReplaceWindowLateExplainMany
             }));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -3296,8 +3298,12 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add(
-                        egui::Button::new(t(crate::i18n::Text::ReplaceWindowStart))
-                            .fill(ui.visuals().selection.bg_fill),
+                        egui::Button::new(t(if self.collision_rows.is_empty() {
+                            crate::i18n::Text::ReplaceWindowStart
+                        } else {
+                            crate::i18n::Text::ReplaceWindowContinue
+                        }))
+                        .fill(ui.visuals().selection.bg_fill),
                     )
                     .clicked()
                 {
@@ -8986,31 +8992,39 @@ mod tests {
     #[test]
     fn the_replace_window_draws_its_text_from_the_catalog() {
         use egui_kittest::kittest::Queryable;
-        for locale in [crate::i18n::Locale::En, crate::i18n::Locale::De] {
-            let mut h = egui_kittest::Harness::builder()
-                .with_size(egui::vec2(1280.0, 800.0))
-                .build_eframe(move |cc| {
-                    let mut app = App::new(cc);
-                    app.sync_state_path = None;
-                    app.replace_locale = locale;
-                    app.replace_confirm = Some(vec![dutchman::batch::Collision {
-                        output: PathBuf::from("/tmp/demo/Converted/bracket.sc"),
-                        reason: "not made by Dutchman",
-                        replace: false,
-                    }]);
-                    app
-                });
-            h.run_steps(4);
-            for (text, _) in REPLACE_WINDOW_PLAIN {
-                assert!(
-                    h.query_all_by_label(crate::i18n::text(locale, *text))
-                        .next()
-                        .is_some(),
-                    "{text:?}"
-                );
+        for (locale, one, many, continue_label) in [
+            (crate::i18n::Locale::En, "A design appeared while converting. Replace it, or keep both?", "These designs appeared while converting. Replace them, or keep both?", "Continue"),
+            (crate::i18n::Locale::De, "Während der Konvertierung ist eine Konstruktion hinzugekommen. Ersetzen oder beide behalten?", "Während der Konvertierung sind diese Konstruktionen hinzugekommen. Ersetzen oder beide behalten?", "Weiter"),
+        ] {
+            for late in [false, true] {
+                for count in [1, 3] {
+                    let mut h = egui_kittest::Harness::builder()
+                        .with_size(egui::vec2(1280.0, 800.0))
+                        .build_eframe(move |cc| {
+                            let mut app = App::new(cc);
+                            app.sync_state_path = None;
+                            app.replace_locale = locale;
+                            app.replace_confirm = Some((0..count).map(|n| dutchman::batch::Collision {
+                                output: PathBuf::from(format!("/tmp/demo/Converted/part-{n}.sc")),
+                                reason: "not made by Dutchman",
+                                replace: false,
+                            }).collect());
+                            if late { app.collision_rows.push(0); }
+                            app
+                        });
+                    h.run_steps(4);
+                    if late {
+                        h.get_by_label(if count == 1 { one } else { many });
+                        h.get_by_label(continue_label);
+                        assert!(h.query_all_by_label("Start").next().is_none());
+                    } else {
+                        for (text, _) in REPLACE_WINDOW_PLAIN {
+                            assert!(h.query_all_by_label(crate::i18n::text(locale, *text)).next().is_some(), "{text:?}");
+                        }
+                        assert!(h.query_all_by_label(continue_label).next().is_none());
+                    }
+                }
             }
-            // The reason comes from the core crate and stays English.
-            h.get_by_label("not made by Dutchman");
         }
     }
 }
