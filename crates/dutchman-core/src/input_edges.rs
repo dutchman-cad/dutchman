@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 #[allow(dead_code)]
 mod stored_bodies;
 #[allow(dead_code)]
-mod stored_state;
+pub(crate) mod stored_state;
 
 const LIMIT: usize = 10_000;
 

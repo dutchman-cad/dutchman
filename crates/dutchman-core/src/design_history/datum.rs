@@ -1,0 +1,246 @@
+//! Internal datum transaction. Stored resolved values are authoritative; this is
+//! not a construction solver and never changes the production projection.
+use std::collections::BTreeMap;
+
+use serde_json::{json, Value};
+
+use super::json::{kind, payload, text};
+use crate::input_edges::stored_state::{self, Request};
+use crate::ir_read::{ReadView, Scope, ScopeRead, Source};
+
+const MAX_VALUES: usize = 100_000;
+
+#[derive(Debug, PartialEq, Clone)]
+pub struct Datum {
+    /// Keep the complete source row for identity, options and provenance proofs.
+    pub feature: Value,
+    pub element: String,
+    pub resolved: Vec<Value>,
+}
+
+/// Read all datum rows in timeline order, or keep the entire legacy scope.
+/// The caller supplies legacy rows so a failed prefix cannot alter refusals.
+pub fn read(
+    view: &ReadView,
+    definition: &str,
+    legacy: impl FnOnce(Scope<'_>) -> Vec<Datum>,
+) -> ScopeRead<Datum, String> {
+    view.read_design_first(definition, legacy, |scope, _| {
+        let timeline = super::timeline::scoped::read(view, definition, |_| vec![]);
+        if timeline.source != Source::Design {
+            return Err(format!(
+                "datum timeline is not complete: {:?}",
+                timeline.fallback
+            ));
+        }
+        let mut features = BTreeMap::new();
+        for feature in scope.design.rows("features") {
+            let id = text(feature, "id").ok_or("a datum feature has no id")?;
+            if features.insert(id, feature).is_some() {
+                return Err("a datum feature id is repeated".into());
+            }
+        }
+        let mut rows = Vec::new();
+        let mut requests = Vec::new();
+        for id in timeline.rows.iter().flat_map(|row| &row.members) {
+            let feature = features
+                .get(id.as_str())
+                .ok_or("a datum feature is missing")?;
+            let operation = feature
+                .pointer("/definition/operation")
+                .ok_or("a datum operation is missing")?;
+            if kind(operation) != Some("datum") {
+                // An unresolved operation may hide a datum. Do not silently skip it.
+                if matches!(kind(operation), Some("unresolved" | "native")) {
+                    return Err("its datum plane is not supported yet".into());
+                }
+                continue;
+            }
+            bounded(feature)?;
+            let typed: cadmpeg_ir::design::ops::datum::Datum =
+                serde_json::from_value(payload(operation).clone())
+                    .map_err(|error| format!("the datum is not completely readable: {error}"))?;
+            let _ = typed;
+            if feature.get("unstated").is_some()
+                || feature.get("placement").is_some()
+                || feature.get("driven_by").is_some()
+                || feature.pointer("/definition/assembly").is_some()
+            {
+                return Err("datum overrides are not supported yet".into());
+            }
+            let datum = payload(operation);
+            if datum.get("link").is_some()
+                || datum
+                    .get("native_options")
+                    .and_then(Value::as_object)
+                    .is_none_or(|v| !v.is_empty())
+            {
+                return Err("datum links or native options are not supported yet".into());
+            }
+            let element = datum.get("element").ok_or("a datum element is missing")?;
+            let name = kind(element).ok_or("a datum kind is missing")?;
+            let constructions: Vec<&Value> = if name == "points" {
+                payload(element)
+                    .as_array()
+                    .filter(|v| !v.is_empty())
+                    .ok_or("its datum points are not resolved")?
+                    .iter()
+                    .collect()
+            } else {
+                vec![payload(element)]
+            };
+            let mut resolved = Vec::new();
+            for construction in constructions {
+                if construction
+                    .get("resolved_in")
+                    .and_then(Value::as_object)
+                    .is_none_or(|v| !v.is_empty())
+                {
+                    return Err("datum configurations are not supported yet".into());
+                }
+                resolved.push(
+                    construction
+                        .get("resolved")
+                        .filter(|v| !v.is_null())
+                        .ok_or("its plane origin is not resolved")?
+                        .clone(),
+                );
+            }
+            requests.push(Request {
+                feature: id.clone(),
+                input: position(id, "before"),
+                result: position(id, "after"),
+            });
+            rows.push(Datum {
+                feature: (*feature).clone(),
+                element: name.to_owned(),
+                resolved,
+            });
+        }
+        if !requests.is_empty() {
+            let states = stored_state::read(view, definition, None, &requests, Vec::new);
+            if states.source != Source::Design {
+                return Err(format!(
+                    "datum state is not complete: {:?}",
+                    states.fallback
+                ));
+            }
+        }
+        Ok(rows)
+    })
+}
+
+fn position(id: &str, side: &str) -> Value {
+    json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":id}}})
+}
+
+fn bounded(value: &Value) -> Result<(), String> {
+    let mut pending = vec![(value, 0usize)];
+    let mut remaining = MAX_VALUES;
+    while let Some((value, depth)) = pending.pop() {
+        remaining = remaining.checked_sub(1).ok_or("too many datum values")?;
+        if depth > 64 {
+            return Err("datum construction exceeds the depth cap".into());
+        }
+        match value {
+            Value::Array(values) => {
+                if values.len() > remaining {
+                    return Err("too many datum values".into());
+                }
+                pending.extend(values.iter().map(|v| (v, depth + 1)));
+            }
+            Value::Object(values) => {
+                if values.len() > remaining {
+                    return Err("too many datum values".into());
+                }
+                pending.extend(values.values().map(|v| (v, depth + 1)));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn document() -> Value {
+        let construction = json!({"inputs":[],"after":[],"resolved_in":{},"resolved":{
+            "origin":{"x":0.0,"y":0.0,"z":4.0},"normal":{"x":0.0,"y":0.0,"z":1.0},
+            "x_axis":{"x":1.0,"y":0.0,"z":0.0}}});
+        let delta = json!({"records":{},"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]});
+        json!({"design":{
+            "scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[{"kind":"feature","value":"p"}]}}],
+            "features":[{"id":"p","name":"Offset","definition":{"operation":{"kind":"datum","value":{
+                "element":{"kind":"plane","value":construction},"native_options":{},"source_settings":{}}}}}],
+            "evaluations":[
+                {"id":"in","scope":"part","status":"current","of":position("p","before"),"content":{"base":{"kind":"empty"},"delta":delta}},
+                {"id":"out","scope":"part","status":"current","of":position("p","after"),"content":{"base":{"kind":"evaluation","value":"in"},"delta":delta}}]}})
+    }
+
+    #[test]
+    fn design_only_plane_keeps_complete_source_row_and_resolved_frame() {
+        let wire = document();
+        let view = ReadView::from_test_document(wire.clone());
+        let result = read(&view, "part", |_| vec![]);
+        assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+        assert_eq!(result.rows[0].feature, wire["design"]["features"][0]);
+        assert_eq!(result.rows[0].resolved[0]["origin"]["z"], 4.0);
+    }
+
+    #[test]
+    fn axes_points_and_assembly_frames_keep_resolved_values() {
+        let point = json!({"x":2.0,"y":3.0,"z":5.0});
+        for (element, resolved) in [
+            ("points", point.clone()),
+            (
+                "axis",
+                json!({"origin":point,"direction":{"x":0.0,"y":0.0,"z":1.0}}),
+            ),
+            (
+                "frame",
+                json!({"origin":point,"x_axis":{"x":1.0,"y":0.0,"z":0.0},
+                "y_axis":{"x":0.0,"y":1.0,"z":0.0},"z_axis":{"x":0.0,"y":0.0,"z":1.0}}),
+            ),
+        ] {
+            let mut wire = document();
+            let construction = json!({"inputs":[],"after":[],"resolved_in":{},"resolved":resolved});
+            wire["design"]["features"][0]["definition"]["operation"]["value"]["element"] = json!({"kind":element,"value":if element == "points" {json!([construction])} else {construction}});
+            let view = ReadView::from_test_document(wire);
+            let result = read(&view, "part", |_| vec![]);
+            assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+            assert_eq!(result.rows[0].resolved, vec![resolved]);
+        }
+    }
+
+    #[test]
+    fn incomplete_scope_keeps_legacy_rows_and_reason() {
+        for mutation in ["missing", "stale", "duplicate", "unresolved"] {
+            let mut wire = document();
+            match mutation {
+                "missing" => wire["design"]["evaluations"] = json!([]),
+                "stale" => wire["design"]["evaluations"][0]["status"] = json!("stale"),
+                "duplicate" => {
+                    let row = wire["design"]["features"][0].clone();
+                    wire["design"]["features"].as_array_mut().unwrap().push(row);
+                }
+                _ => {
+                    wire["design"]["features"][0]["definition"]["operation"]["kind"] =
+                        json!("unresolved");
+                }
+            }
+            let baseline = vec![Datum {
+                feature: json!({"name":"legacy refusal"}),
+                element: "plane".into(),
+                resolved: vec![],
+            }];
+            let view = ReadView::from_test_document(wire);
+            let result = read(&view, "part", |_| baseline.clone());
+            assert_eq!(result.source, Source::Legacy);
+            assert_eq!(result.rows, baseline);
+            assert!(result.fallback.is_some());
+        }
+    }
+}
