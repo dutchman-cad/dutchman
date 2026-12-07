@@ -20350,6 +20350,27 @@ fn an_inventor_part_keeps_its_parameter_expressions() {
         &mut Report::default(),
     )
     .unwrap();
+    // The decoder retains a chosen but unread target subset. Keep that refusal
+    // covered, then state all bodies explicitly for this parameter-binding control.
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(format!("{report:?}").contains(
+        "its target bodies are a chosen subset that the source decoder doesn't read yet; not supported yet"
+    ));
+    let mut model = model;
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    for feature in wire["design"]["features"].as_array_mut().unwrap() {
+        if let Some(targets) =
+            feature.pointer_mut("/definition/operation/value/output/boolean/targets")
+        {
+            if targets["kind"] == "selected" && targets["picks"]["kind"] == "unread" {
+                *targets = json!({"kind":"all"});
+            }
+        }
+    }
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     let (document, _) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),

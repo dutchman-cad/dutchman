@@ -1735,6 +1735,7 @@ fn map_into(
         ctx.curved_end = false;
         let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
+            .or_else(|| check_target_bodies(feature, &ctx).err())
         {
             Err(reason)
         } else {
@@ -2956,6 +2957,52 @@ fn unchanged_geometry(feature: &Value) -> bool {
         || (kind == "base_feature" && base::holds_none(definition)))
 }
 
+/// Typed design records can retain body scope that the model projection omits.
+fn check_target_bodies(feature: &Value, ctx: &Context) -> Result<(), String> {
+    unread_targets(operation(feature))?;
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    for record in ctx
+        .design
+        .get("features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|record| record.get("id").and_then(Value::as_str) == Some(id))
+    {
+        if let Some(operation) = record.pointer("/definition/operation") {
+            unread_targets(operation)?;
+        }
+    }
+    Ok(())
+}
+
+/// Do not broaden an explicitly chosen body scope when its members are unread.
+/// Check before inference as well as ordinary mapping: a volume match cannot prove
+/// which bodies the source intended to modify.
+fn unread_targets(definition: &Value) -> Result<(), String> {
+    fn unread(value: &Value) -> bool {
+        match value {
+            Value::Object(fields) => fields.iter().any(|(key, scope)| {
+                (matches!(key.as_str(), "targets" | "participants")
+                    && scope.get("kind").and_then(Value::as_str) == Some("selected")
+                    && matches!(
+                        scope.pointer("/picks/kind").and_then(Value::as_str),
+                        None | Some("unread")
+                    ))
+                    || unread(scope)
+            }),
+            Value::Array(items) => items.iter().any(unread),
+            _ => false,
+        }
+    }
+    if unread(definition) {
+        return Err("its target bodies are a chosen subset that the source decoder doesn't read yet; not supported yet".to_owned());
+    }
+    Ok(())
+}
+
 /// One source feature as a SolidCraft feature, or why it cannot be.
 fn map_feature(
     feature: &Value,
@@ -2964,6 +3011,7 @@ fn map_feature(
     preceding: &mut Vec<Value>,
 ) -> Result<Mapped, String> {
     let definition = operation(feature);
+    check_target_bodies(feature, ctx)?;
     if matches!(
         operation_kind(feature),
         Some("datum_principal_plane" | "datum_plane" | "datum_offset_plane")
@@ -4470,5 +4518,85 @@ mod tests {
         assert_eq!(replays, 3);
         assert!(history.features[0].get("flip").is_none());
         assert_eq!(history.features[1]["flip"], true);
+    }
+}
+
+#[cfg(test)]
+mod target_scope_tests {
+    use super::{map_feature, unread_targets, Context, Report};
+    use serde_json::json;
+
+    #[test]
+    fn chosen_unread_bodies_stop_before_mapping() {
+        for kind in ["extrude", "revolve", "sweep", "loft", "combine"] {
+            let operation = json!({"kind": kind, "participants": {
+                "kind": "selected", "picks": {"kind": "unread"}
+            }});
+            let feature = json!({"definition": {"kind": "operation", "value": {
+                "kind": kind, "value": operation
+            }}});
+            let model = json!({});
+            let mut ctx = Context::testing(&model);
+            assert_eq!(map_feature(
+                &feature, &mut ctx, &mut Report::default(), &mut Vec::new()
+            ).err(), Some(
+                "its target bodies are a chosen subset that the source decoder doesn't read yet; not supported yet".to_owned()
+            ));
+            assert_eq!(unread_targets(&operation), Err(
+                "its target bodies are a chosen subset that the source decoder doesn't read yet; not supported yet".to_owned()
+            ));
+        }
+        assert!(unread_targets(&json!({"result": {"targets": {"kind": "selected"}}})).is_err());
+    }
+
+    #[test]
+    fn typed_design_scope_survives_a_model_projection_without_participants() {
+        for kind in ["extrude", "revolve", "sweep", "loft", "combine"] {
+            let feature = json!({"id":"synthetic-feature", "definition": {
+                "kind":"operation", "value":{"kind":kind,"value":{"op":"cut"}}
+            }});
+            for (scope, blocked) in [
+                (
+                    json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}),
+                    true,
+                ),
+                (json!({"kind":"all"}), false),
+                (
+                    json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"body","value":"synthetic-body"}}]}}),
+                    false,
+                ),
+            ] {
+                let model = json!({});
+                let mut ctx = Context::testing(&model);
+                let design = json!({"features":[{"id":"synthetic-feature","definition":{
+                    "operation":{"kind":kind,"value":{"output":{"boolean":{
+                        "kind":"apply","op":{"kind":"cut"},"targets":scope
+                    }}}}
+                }}]});
+                ctx.design = &design;
+                assert_eq!(super::check_target_bodies(&feature, &ctx).is_err(), blocked);
+                if blocked {
+                    assert_eq!(map_feature(&feature, &mut ctx, &mut Report::default(), &mut Vec::new()).err(), Some(
+                        "its target bodies are a chosen subset that the source decoder doesn't read yet; not supported yet".to_owned()
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn read_and_all_body_scopes_keep_their_behavior() {
+        for scope in [
+            json!({"kind": "all"}),
+            json!({"kind": "selected", "picks": {"kind": "named", "value": [
+                {"target": {"kind": "body", "value": "synthetic-body"}}
+            ]}}),
+        ] {
+            let operation = json!({"participants": scope});
+            let before = operation.clone();
+            assert_eq!(unread_targets(&operation), Ok(()));
+            assert_eq!(operation, before);
+        }
+        assert_eq!(unread_targets(&json!({"op": "cut"})), Ok(()));
     }
 }

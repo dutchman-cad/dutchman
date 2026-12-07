@@ -79,6 +79,8 @@ the previous mapping. Native participant expressions are not interpreted. A join
 with several output bodies still uses the previous mapping because its surviving
 body identities are not established by those outputs.
 
+Operations whose target bodies are a chosen subset with unread picks stop at mapping: that body selection is not supported yet.
+
 On SolidCraft 0.44 and newer, a consumed boolean tool with no final body row
 keeps a name only when its identity is proved: the source retains exactly one
 history body with `produced_by` matching its single-output producer, or the
