@@ -1623,4 +1623,45 @@ mod history_left_out_tests {
             report.outcome().unwrap().check
         );
     }
+
+    fn left_out(report: &mut Report, subject: &str) {
+        report.push_coded_at(
+            Stage::Project,
+            Severity::Degraded,
+            subject,
+            HISTORY_LEFT_OUT,
+            "left out: a reason",
+        );
+    }
+
+    #[test]
+    fn no_history_asked_for_is_never_a_stop() {
+        let mut report = Report::default();
+        left_out(&mut report, "history");
+        report.mark_history_not_asked();
+        report.set_outcome(none_applies());
+        assert!(matches!(
+            report.outcome().unwrap().check,
+            Check::NotApplicable(_)
+        ));
+    }
+
+    #[test]
+    fn a_parts_left_out_history_is_found_by_its_file_and_not_taken_for_the_designs() {
+        let mut part = Report::default();
+        left_out(&mut part, "history");
+        let mut report = Report::default();
+        report.append_prefixed(part, "bracket.ipt");
+        assert_eq!(
+            report.history_left_out(Some("bracket.ipt")),
+            Some("left out: a reason")
+        );
+        assert_eq!(report.history_left_out(Some("plate.ipt")), None);
+        assert_eq!(report.history_left_out(None), None);
+        report.set_outcome(none_applies());
+        assert!(matches!(
+            report.outcome().unwrap().check,
+            Check::NotApplicable(_)
+        ));
+    }
 }
