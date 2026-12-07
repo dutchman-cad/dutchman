@@ -41,7 +41,7 @@ SolidCraft.
 The ZIP follows `dutchman.onshape-bundle/1`: `manifest.json`,
 `partstudios/<eid>/features.json`, `bodydetails/index.json` and the required
 `bodydetails/<i>.json` responses, plus `export.step` when the Part Studio has bodies.
-Sketch-only bundles omit STEP. Older fetchers also wrote `sketches.json`, the raw
+Sketch-only bundles omit STEP and convert to a design with sketches. Older fetchers also wrote `sketches.json`, the raw
 Part Studio sketch-information response. New fetches use the shared FeatureScript
 snapshot described below. Features and bodydetails remain raw REST responses.
 The reader accepts stored and deflated members, without

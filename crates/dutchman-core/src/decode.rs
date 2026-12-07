@@ -598,6 +598,7 @@ fn decode_unguarded(
         && !decode_report.geometry_transferred()
         && !format.is_assembly()
         && !has_assembly_content(&ir, &decode_report.losses)
+        && !has_sketch_content(&ir)
     {
         if format == Format::Step && step_holds_no_shapes(bytes) {
             return Err(Error::EmptyExport(EMPTY_STEP_MESSAGE.to_owned()));
@@ -875,6 +876,21 @@ fn undecoded_mesh_only_error(
 
 /// cadmpeg's loss for a Fusion design whose components live in other files.
 const COMPONENTS_EXTERNAL: (&str, &str) = ("f3d", "assembly.components-external");
+
+/// Sketch geometry is useful design content even when no feature has built a body.
+fn has_sketch_content(ir: &cadmpeg_ir::CadIr) -> bool {
+    ir.model.sketches.iter().any(|sketch| {
+        ir.model
+            .sketch_entities
+            .iter()
+            .any(|entity| entity.sketch.as_str() == sketch.id.as_str())
+    }) || ir.design.sketches.iter().any(|sketch| {
+        ir.design
+            .sketch_entities
+            .iter()
+            .any(|entity| entity.sketch.as_str() == sketch.id.as_str())
+    })
+}
 
 /// A decoder can identify linked components even when their designs are unavailable.
 fn has_assembly_content(
@@ -2227,6 +2243,37 @@ mod tests {
             }}))];
         let error = mesh_only_error(Format::FusionArchive, &model.ir, false).unwrap();
         assert!(error.to_string().contains("has mesh bodies (3)"));
+    }
+
+    #[test]
+    fn sketch_content_requires_geometry_and_accepts_design_records() {
+        let mut ir = cube().ir;
+        ir.model.sketches.clear();
+        ir.model.sketch_entities.clear();
+        ir.design.sketches.clear();
+        ir.design.sketch_entities.clear();
+        assert!(!has_sketch_content(&ir));
+        ir.design.sketches.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "test:design:sketch#1", "owner": "test:design:feature#1",
+                "plane": {"kind": "unresolved"}, "solve": {"status": "current"},
+                "native_options": {}, "source_settings": {}
+            }))
+            .unwrap(),
+        );
+        assert!(!has_sketch_content(&ir));
+        ir.design.sketch_entities.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "test:design:sketch-entity#1", "sketch": "test:design:sketch#1",
+                "definition": {"kind": "free", "value": {"kind": "line", "value": {
+                    "start": {"u": 0.0, "v": 0.0}, "end": {"u": 10.0, "v": 0.0}}}},
+                "roles": [], "native_options": {}, "source_settings": {}
+            }))
+            .unwrap(),
+        );
+        assert!(has_sketch_content(&ir));
+        ir.design.sketches.clear();
+        assert!(!has_sketch_content(&ir));
     }
 
     #[test]
