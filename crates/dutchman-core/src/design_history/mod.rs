@@ -22,6 +22,8 @@ mod parameters;
 mod sketch;
 #[allow(dead_code)]
 mod sketch_geometry;
+#[allow(dead_code)]
+mod spreadsheets;
 mod timeline;
 
 #[cfg(test)]

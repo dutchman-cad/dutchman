@@ -588,6 +588,9 @@ Source-loop candidates retain their explicit boundaries, and deduplication uses 
 identities. When the loops bound one region and a native pick is read as that region, the extrude
 gets its own copy of the sketch with the curves crossing the loops made construction, so
 SolidCraft finds that one region, while the shared sketch keeps them for other features.
+A profile that picks the same region twice is written with that region once. SolidCraft takes at
+most 128 regions in one profile, and a region with more holes than that is refused too: such a
+feature stops with a reason naming the limit instead of writing a design SolidCraft can't open.
 At most 24 candidates and one 120 s budget per feature, covering region discovery,
 including `sketch.inspect`, mapping, source, replay and surface evaluations; late results are
 refused.
