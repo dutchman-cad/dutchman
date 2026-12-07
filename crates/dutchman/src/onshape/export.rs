@@ -10,7 +10,7 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         eid: &str,
         name: &str,
     ) -> Result<()> {
-        self.export_step_kind(source, eid, name, false)
+        self.export_step_kind(source, eid, name, false, None)
     }
 
     pub(super) fn export_assembly_step(
@@ -19,7 +19,16 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         eid: &str,
         name: &str,
     ) -> Result<()> {
-        self.export_step_kind(source, eid, name, true)
+        self.export_step_kind(source, eid, name, true, None)
+    }
+
+    pub(super) fn export_external_step(
+        &mut self,
+        source: &DocumentUrl,
+        name: &str,
+        configuration: &str,
+    ) -> Result<()> {
+        self.export_step_kind(source, &source.element, name, false, Some(configuration))
     }
 
     fn export_step_kind(
@@ -28,8 +37,10 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         eid: &str,
         name: &str,
         assembly: bool,
+        configuration: Option<&str>,
     ) -> Result<()> {
-        let (path, body, cache_file) = self.step_request_kind(source, eid, assembly)?;
+        let (path, body, cache_file) =
+            self.step_request_kind(source, eid, assembly, configuration)?;
         if cache_file.exists() {
             let bytes = read_bounded(&cache_file, MAX_RESPONSE)?;
             self.session.credentials.check_bytes(&bytes)?;
@@ -157,7 +168,7 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
 
     /// The export request, its body, and where its STEP file is cached.
     fn step_request(&self, source: &DocumentUrl, eid: &str) -> Result<(String, Vec<u8>, PathBuf)> {
-        self.step_request_kind(source, eid, false)
+        self.step_request_kind(source, eid, false, None)
     }
 
     fn step_request_kind(
@@ -165,6 +176,7 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         source: &DocumentUrl,
         eid: &str,
         assembly: bool,
+        configuration: Option<&str>,
     ) -> Result<(String, Vec<u8>, PathBuf)> {
         let collection = if assembly {
             "assemblies"
@@ -175,12 +187,15 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
             "{API}/{collection}/d/{}/{}/{}/e/{eid}/export/step",
             source.document, source.kind, source.version
         );
-        let body = serde_json::to_vec(&json!({
+        let mut body = json!({
             "storeInDocument": false, "notifyUser": false, "triggerAutoDownload": false,
             "grouping": true, "isYAxisUp": false, "excludeHiddenEntities": false,
             "stepVersionString": "AP242", "stepUnit": "METER"
-        }))
-        .map_err(|_| {
+        });
+        if let Some(configuration) = configuration {
+            body["configuration"] = json!(configuration);
+        }
+        let body = serde_json::to_vec(&body).map_err(|_| {
             response_error(
                 Call::Translation,
                 Problem::Shape("export request size or encoding"),

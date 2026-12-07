@@ -46,6 +46,7 @@ pub(super) fn capture_references<C: HttpClient>(
     features: &[Value],
     scope: &Path,
     ancestry: &BTreeSet<(String, String, String)>,
+    local_document: &str,
 ) -> Result<()> {
     let mut wanted = BTreeSet::new();
     for feature in features {
@@ -61,6 +62,9 @@ pub(super) fn capture_references<C: HttpClient>(
         reference(feature, 0, &mut wanted)?;
     }
     for (document, version, element) in wanted {
+        if document != local_document {
+            continue;
+        }
         let identity = (document.clone(), version.clone(), element.clone());
         if ancestry.len() >= 8 || ancestry.contains(&identity) {
             return Err(Error::new(ErrorKind::Unsupported, "Derived Part Studios repeat a reference or exceed eight levels; fetch a Part Studio without a reference cycle."));

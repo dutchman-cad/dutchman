@@ -488,7 +488,17 @@ The ZIP contains `manifest.json` and raw response bytes without rewriting the JS
   Referenced elements in the same document are fetched too, including Part Studios.
   References to other documents appear in manifest `external` entries with
   `documentId` and `elementId`, plus `microversionId` and `versionId` when known;
-  those documents are not fetched. References without a microversion are recorded
+  configuration is copied byte for byte from assembly instances and parts records.
+  Versioned external Part Studios (including standard content and Derived references)
+  are fetched, up to 100 entries. Their entries carry `fetched: "external/<n>"`,
+  where `<n>` counts all entries in manifest order. The manifest adds
+  `external_format: 1` when any entry is fetched, keeping the schema ID unchanged.
+  Each prefix contains `features.json`, `bodydetails.json`, and `export.step`,
+  fetched at `/v/{versionId}` with the entry configuration; no rollback details
+  are included. Derived parameter records are URL-encoded in order as `id=value`
+  pairs joined by `;`, then base64-encoded. Missing access, non-Part Studios,
+  missing versions and entries beyond the cap remain listed without `fetched`.
+  References without a microversion are recorded
   without `microversionId`. Fetch report `notes` give the number of references to
   other documents, such as standard content, whose geometry the bundle lacks.
 

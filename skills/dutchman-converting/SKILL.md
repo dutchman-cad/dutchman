@@ -1543,4 +1543,4 @@ link records for sync. The desktop offers **Layers…** under **Advanced ›
 Circuit boards**. Older electronics modules require an update; Gerber and
 tscircuit do not support this mapping yet.
 
-Fetch report `notes` list non-fatal capture gaps, including the number of references to other documents (such as standard content) whose geometry was not fetched.
+Fetch report `notes` list non-fatal capture gaps, including the number of references to other documents (such as standard content) whose geometry was not fetched. Versioned external Part Studios are captured with their configuration, up to 100 entries; fetched entries do not count in this note.

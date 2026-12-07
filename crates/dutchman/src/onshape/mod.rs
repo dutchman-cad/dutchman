@@ -801,6 +801,62 @@ pub fn estimate_calls<C: HttpClient>(
         ];
         remaining = remaining.saturating_sub(u32::from(cached[0]) + u32::from(cached[1]));
     }
+    let mut external = BTreeSet::new();
+    for tab in tabs {
+        let Some(eid) = tab.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if kind_of(linked).as_deref() != Some("ASSEMBLY") && eid != source.element {
+            continue;
+        }
+        let mut queue = VecDeque::new();
+        let mut queued = BTreeSet::new();
+        let mut targets = Targets {
+            queue: &mut queue,
+            queued: &mut queued,
+        };
+        match kind_of(tab).as_deref() {
+            Some("ASSEMBLY") => {
+                let data = fetcher.json(
+                    &format!(
+                        "{API}/assemblies/d/{}/{content_kind}/{content_id}/e/{eid}",
+                        source.document
+                    ),
+                    "includeMateFeatures=true&includeMateConnectors=true",
+                )?;
+                references(
+                    &data,
+                    &source.document,
+                    &mid,
+                    &mut targets,
+                    &mut external,
+                    0,
+                )?;
+            }
+            Some("PARTSTUDIO") => {
+                let data = fetcher.json(
+                    &format!(
+                        "{API}/partstudios/d/{}/{content_kind}/{content_id}/e/{eid}/features",
+                        source.document
+                    ),
+                    FEATURES_QUERY,
+                )?;
+                collect_derived_external(&data, &source.document, &mut external, 0)?;
+            }
+            _ => {}
+        }
+    }
+    remaining = remaining.saturating_add(
+        u32::try_from(
+            external
+                .iter()
+                .filter(|entry| entry.3.is_some())
+                .take(MAX_EXTERNAL)
+                .count(),
+        )
+        .unwrap_or(u32::MAX)
+        .saturating_mul(2 + STEP_CALLS),
+    );
     let listing_calls = session.calls;
     Ok(Estimate {
         calls: listing_calls.saturating_add(remaining),
@@ -1818,7 +1874,8 @@ fn capture<C: HttpClient>(
                         "The Onshape Part Studio has too many features; fetch a smaller element.",
                     ));
                 }
-                derived::capture_references(&mut fetcher, list, scope, ancestry)?;
+                collect_derived_external(&features, &source.document, &mut external, 0)?;
+                derived::capture_references(&mut fetcher, list, scope, ancestry, &source.document)?;
                 let snapshot = fetcher.featurescript(&base, &prefix, list)?;
                 paths.insert("featurescript", format!("{prefix}/featurescript.json"));
                 let final_ids: BTreeSet<String> = snapshot
@@ -1930,6 +1987,7 @@ fn capture<C: HttpClient>(
         }
         elements.push(json!({"id": eid, "name": tab_name, "type": kind, "files": paths}));
     }
+    let fetched = fetch_external(&mut fetcher, source, &external)?;
     if root_is_assembly && fetcher.session.assembly_step {
         // Preserve the final workspace consistency check even when optional polling
         // reaches the call ceiling.
@@ -1958,8 +2016,24 @@ fn capture<C: HttpClient>(
     }
     *hits += fetcher.hits;
     fetcher.record_source("manifest.json", content_kind);
-    let notes = external_notes(&external);
-    let manifest = json!({"schema": "dutchman.onshape-bundle/1", "fetched_at": timestamp(fetcher.session.client.now()), "fetcher": format!("dutchman {}", crate::BUILD_VERSION), "api_version": "v17", "document": {"id": source.document, "name": name, "workspace_or_version": source.kind, "wvid": source.version, "microversion": mid}, "root_element": source.element, "elements": elements, "external": external.into_iter().map(external_row).collect::<Vec<_>>(), "calls": fetcher.session.calls, "consistent": true, "file_sources": fetcher.file_sources});
+    let notes = external_notes(&external.difference(&fetched).cloned().collect());
+    let external_rows: Vec<_> = external
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(n, entry)| {
+            let present = fetched.contains(&entry);
+            let mut row = external_row(entry);
+            if present {
+                row["fetched"] = json!(format!("external/{n}"));
+            }
+            row
+        })
+        .collect();
+    let mut manifest = json!({"schema": "dutchman.onshape-bundle/1", "fetched_at": timestamp(fetcher.session.client.now()), "fetcher": format!("dutchman {}", crate::BUILD_VERSION), "api_version": "v17", "document": {"id": source.document, "name": name, "workspace_or_version": source.kind, "wvid": source.version, "microversion": mid}, "root_element": source.element, "elements": elements, "external": external_rows, "calls": fetcher.session.calls, "consistent": true, "file_sources": fetcher.file_sources});
+    if !fetched.is_empty() {
+        manifest["external_format"] = json!(1);
+    }
     privacy(&manifest)?;
     fetcher.add(
         "manifest.json".into(),
@@ -2267,9 +2341,271 @@ fn missing_selection(value: &Value, final_ids: &BTreeSet<String>, depth: usize) 
     Ok(false)
 }
 
-type ExternalReference = (String, String, Option<String>, Option<String>);
+fn configuration_records(value: &Value) -> String {
+    use base64::Engine;
+    let records = value.as_array();
+    let pairs: Vec<String> = records
+        .into_iter()
+        .flatten()
+        .filter_map(|record| {
+            let record = record.get("message").unwrap_or(record);
+            let key = record.get("parameterId")?.as_str()?;
+            let value = [
+                "value",
+                "expression",
+                "enumValue",
+                "booleanValue",
+                "quantity",
+            ]
+            .iter()
+            .find_map(|key| record.get(key))?;
+            let text = value
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| value.to_string());
+            Some(format!(
+                "{}={}",
+                query_component(key),
+                query_component(&text)
+            ))
+        })
+        .collect();
+    if pairs.is_empty() {
+        String::new()
+    } else {
+        base64::engine::general_purpose::STANDARD.encode(pairs.join(";"))
+    }
+}
 
-fn external_row((document, element, microversion, version): ExternalReference) -> Value {
+#[cfg(test)]
+mod external_configuration_tests {
+    use super::*;
+    #[test]
+    fn external_geometry_reads_exports_and_caps() {
+        struct Mock {
+            missing: bool,
+            calls: usize,
+        }
+        impl HttpClient for Mock {
+            fn send(&mut self, request: &Request) -> Result<Response> {
+                self.calls += 1;
+                let mut status = 200;
+                let body = if request.path.ends_with("/features") {
+                    assert!(request.query.starts_with("configuration="));
+                    if self.missing {
+                        status = 404;
+                    }
+                    b"{\"features\":[]}".to_vec()
+                } else if request.path.ends_with("/bodydetails") {
+                    b"{\"bodies\":[]}".to_vec()
+                } else if request.method == "POST" {
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    assert_eq!(body["configuration"], "configured");
+                    assert!(request.path.contains("/v/"));
+                    b"{\"requestState\":\"DONE\",\"resultExternalDataIds\":[\"synthetic\"]}"
+                        .to_vec()
+                } else {
+                    b"ISO-10303-21;".to_vec()
+                };
+                Ok(Response {
+                    status,
+                    headers: BTreeMap::new(),
+                    body,
+                })
+            }
+        }
+        for missing in [false, true] {
+            let directory =
+                tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.lane"))
+                    .unwrap();
+            let credentials =
+                Credentials::new("testACCESS123456".into(), "testSECRET567890".into()).unwrap();
+            let mut client = Mock { missing, calls: 0 };
+            let source = DocumentUrl {
+                host: DEFAULT_HOST.into(),
+                document: "1".repeat(24),
+                kind: "v".into(),
+                version: "2".repeat(24),
+                element: "3".repeat(24),
+            };
+            let mut session = Session {
+                assembly_step: false,
+                origin: source.api_base(),
+                client: &mut client,
+                credentials: Auth::ApiKeys(&credentials),
+                calls: 0,
+                max_calls: 1000,
+                auto: false,
+                progress: None,
+                needed: None,
+            };
+            let mut fetcher =
+                Fetcher::new(&mut session, directory.path(), &source, "synthetic", "v");
+            let entries: BTreeSet<_> = (0..101)
+                .map(|n| {
+                    (
+                        "4".repeat(24),
+                        format!("{n:024x}"),
+                        None,
+                        Some("5".repeat(24)),
+                        "configured".into(),
+                    )
+                })
+                .collect();
+            let fetched = fetch_external(&mut fetcher, &source, &entries).unwrap();
+            assert_eq!(fetched.len(), if missing { 0 } else { 100 });
+            assert_eq!(fetcher.files.len(), fetched.len() * 3);
+            assert_eq!(
+                external_notes(&entries.difference(&fetched).cloned().collect()).len(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn derived_configuration_preserves_record_order_and_values() {
+        use base64::Engine;
+        let configuration = configuration_records(&json!([
+            {"parameterId":"@scp", "value":"bolt"},
+            {"parameterId":"size", "expression":"5 mm"}
+        ]));
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(configuration)
+                .unwrap(),
+            b"%40scp=bolt;size=5+mm"
+        );
+    }
+    #[test]
+    fn configuration_is_part_of_the_external_key() {
+        let entry = ("a".into(), "b".into(), None, Some("c".into()), "one".into());
+        let mut entries = BTreeSet::from([entry.clone()]);
+        entries.insert(entry.clone());
+        assert_eq!(entries.len(), 1);
+        let mut different = entry;
+        different.4 = "two".into();
+        entries.insert(different);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(MAX_EXTERNAL, 100);
+    }
+}
+
+fn query_component(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+fn collect_derived_external(
+    value: &Value,
+    did: &str,
+    found: &mut BTreeSet<ExternalReference>,
+    depth: usize,
+) -> Result<()> {
+    if depth > 100 {
+        return Err(response_error(Call::Derived, Problem::Size));
+    }
+    if let (Some(d), Some(e), Some(v)) = (
+        value.get("documentId").and_then(Value::as_str),
+        value.get("elementId").and_then(Value::as_str),
+        value.get("versionId").and_then(Value::as_str),
+    ) {
+        if d != did {
+            let configuration = value
+                .get("configuration")
+                .map(|c| {
+                    c.as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| configuration_records(c))
+                })
+                .unwrap_or_default();
+            found.insert((id(d)?, id(e)?, None, Some(id(v)?), configuration));
+        }
+    }
+    match value {
+        Value::Object(map) => {
+            for child in map.values() {
+                collect_derived_external(child, did, found, depth + 1)?;
+            }
+        }
+        Value::Array(list) => {
+            for child in list {
+                collect_derived_external(child, did, found, depth + 1)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn fetch_external<C: HttpClient>(
+    fetcher: &mut Fetcher<'_, '_, C>,
+    source: &DocumentUrl,
+    external: &BTreeSet<ExternalReference>,
+) -> Result<BTreeSet<ExternalReference>> {
+    let mut fetched = BTreeSet::new();
+    for (n, entry) in external.iter().enumerate() {
+        if fetched.len() >= MAX_EXTERNAL
+            || fetcher.session.calls.saturating_add(2 + STEP_CALLS) >= fetcher.session.max_calls
+        {
+            break;
+        }
+        let (document, element, _, version, configuration) = entry;
+        let Some(version) = version else {
+            continue;
+        };
+        let base = format!("{API}/partstudios/d/{document}/v/{version}/e/{element}");
+        let query = format!("configuration={}", query_component(configuration));
+        let mut members = Vec::new();
+        for endpoint in ["features", "bodydetails"] {
+            let response =
+                fetcher
+                    .session
+                    .request("GET", &format!("{base}/{endpoint}"), &query, &[])?;
+            if matches!(response.status, 403 | 404) {
+                break;
+            }
+            if response.status != 200 {
+                return Err(response_error(
+                    Call::Features,
+                    Problem::Status(response.status, Body::of(&response)),
+                ));
+            }
+            let value: Value = serde_json::from_slice(&response.body).map_err(|_| {
+                response_error(Call::Features, Problem::NotJson(Body::of(&response)))
+            })?;
+            fetcher.session.credentials.check_json(&value)?;
+            privacy(&value)?;
+            members.push((format!("external/{n}/{endpoint}.json"), response.body));
+        }
+        if members.len() != 2 {
+            continue;
+        }
+        let external_source = DocumentUrl {
+            document: document.clone(),
+            element: element.clone(),
+            kind: "v".into(),
+            version: version.clone(),
+            host: source.host.clone(),
+        };
+        fetcher.export_external_step(
+            &external_source,
+            &format!("external/{n}/export.step"),
+            configuration,
+        )?;
+        for (name, bytes) in members {
+            fetcher.add(name.clone(), bytes)?;
+            fetcher.record_source(&name, "v");
+        }
+        fetched.insert(entry.clone());
+    }
+    Ok(fetched)
+}
+
+type ExternalReference = (String, String, Option<String>, Option<String>, String);
+const MAX_EXTERNAL: usize = 100;
+
+fn external_row(
+    (document, element, microversion, version, configuration): ExternalReference,
+) -> Value {
     let mut row = serde_json::Map::from_iter([
         ("documentId".into(), json!(document)),
         ("elementId".into(), json!(element)),
@@ -2279,6 +2615,9 @@ fn external_row((document, element, microversion, version): ExternalReference) -
     }
     if let Some(version) = version {
         row.insert("versionId".into(), json!(version));
+    }
+    if !configuration.is_empty() {
+        row.insert("configuration".into(), json!(configuration));
     }
     Value::Object(row)
 }
@@ -2387,6 +2726,10 @@ fn references(
                         e,
                         optional_id("documentMicroversion", "microversionId"),
                         optional_id("documentVersion", "versionId"),
+                        map.get("configuration")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned(),
                     ));
                 }
             }
@@ -2700,9 +3043,21 @@ mod external_reference_tests {
         assert_eq!(
             external,
             BTreeSet::from([
-                (other.clone(), eid.clone(), Some(pinned.clone()), None),
-                (other.clone(), eid.clone(), None, Some(version.clone())),
-                (other.clone(), eid.clone(), None, None),
+                (
+                    other.clone(),
+                    eid.clone(),
+                    Some(pinned.clone()),
+                    None,
+                    String::new()
+                ),
+                (
+                    other.clone(),
+                    eid.clone(),
+                    None,
+                    Some(version.clone()),
+                    String::new()
+                ),
+                (other.clone(), eid.clone(), None, None, String::new()),
             ])
         );
         let rows: Vec<_> = external.iter().cloned().map(external_row).collect();
