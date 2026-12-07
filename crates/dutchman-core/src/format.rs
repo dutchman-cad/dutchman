@@ -394,7 +394,10 @@ impl Format {
 
     /// Whether the geometry lives in separate part files.
     pub fn is_assembly(self) -> bool {
-        matches!(self, Self::InventorAssembly | Self::SolidWorksAssembly)
+        matches!(
+            self,
+            Self::InventorAssembly | Self::SolidWorksAssembly | Self::SolidEdgeAssembly
+        )
     }
 
     /// Format named by a registry codec.
