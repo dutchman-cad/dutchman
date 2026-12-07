@@ -1780,6 +1780,18 @@ pub fn onshape_fetch(result: &crate::onshape::Result<crate::onshape::FetchReport
             if let (Some(estimate), Some(object)) = (error.estimate, report.as_object_mut()) {
                 object.insert("estimated_calls".into(), estimate.into());
             }
+            if let (Some((call, problem)), Some(object)) = (
+                error.response,
+                report.get_mut("error").and_then(Value::as_object_mut),
+            ) {
+                object.insert("call".into(), call.label().into());
+                object.insert("status".into(), json!(problem.status()));
+                object.insert("problem".into(), problem.label().into());
+                object.insert(
+                    "body".into(),
+                    json!(problem.body().map(|body| body.label())),
+                );
+            }
             report
         }
     }
