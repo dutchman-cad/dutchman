@@ -2474,4 +2474,11 @@ The `layers` command forwards the electronics module's
 `dutchman.module-layers/1` JSON list, including format, source names,
 default drawing roles, types, purposes, and item counts.
 
+For `onshape/response` errors in the Onshape fetch report (including MCP), the
+`error` object also contains `call` (a fixed endpoint category), `status` (an HTTP
+status number, or null for body/shape/size problems), `problem` (a short fixed
+label), and `body` (the reply's kind from its Content-Type header: `JSON`, `HTML`, `text`,
+`other`, `unlabeled` or `cached`; null when no reply body applies). These fields contain no
+request identifiers or response body text.
+
 Fetch reports also include `notes` (an array of strings) for non-fatal capture gaps, including the number of references to other documents whose geometry was not fetched.

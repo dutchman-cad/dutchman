@@ -287,6 +287,7 @@ impl<C: HttpClient> Session<'_, C> {
             kind,
             message: message.into(),
             detail: None,
+            response: None,
             calls: self.calls,
             // A stop at the call limit carries what the whole fetch is expected to need.
             estimate: (kind == ErrorKind::Budget).then_some(self.needed).flatten(),
