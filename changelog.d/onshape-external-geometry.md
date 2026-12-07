@@ -1,3 +1,3 @@
 ### Assemblies
 
-- Fetch versioned external Onshape Part Studio geometry, including configured standard content, into bundles.
+- Assembly fetches now include the geometry of parts from other Onshape documents that are used at a fixed version, including configured standard content such as fasteners.

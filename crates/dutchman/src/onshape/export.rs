@@ -192,8 +192,8 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
             "grouping": true, "isYAxisUp": false, "excludeHiddenEntities": false,
             "stepVersionString": "AP242", "stepUnit": "METER"
         });
-        if let Some(configuration) = configuration {
-            body["configuration"] = json!(configuration);
+        if let (Some(configuration), Some(map)) = (configuration, body.as_object_mut()) {
+            map.insert("configuration".into(), json!(configuration));
         }
         let body = serde_json::to_vec(&body).map_err(|_| {
             response_error(

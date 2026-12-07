@@ -801,62 +801,6 @@ pub fn estimate_calls<C: HttpClient>(
         ];
         remaining = remaining.saturating_sub(u32::from(cached[0]) + u32::from(cached[1]));
     }
-    let mut external = BTreeSet::new();
-    for tab in tabs {
-        let Some(eid) = tab.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        if kind_of(linked).as_deref() != Some("ASSEMBLY") && eid != source.element {
-            continue;
-        }
-        let mut queue = VecDeque::new();
-        let mut queued = BTreeSet::new();
-        let mut targets = Targets {
-            queue: &mut queue,
-            queued: &mut queued,
-        };
-        match kind_of(tab).as_deref() {
-            Some("ASSEMBLY") => {
-                let data = fetcher.json(
-                    &format!(
-                        "{API}/assemblies/d/{}/{content_kind}/{content_id}/e/{eid}",
-                        source.document
-                    ),
-                    "includeMateFeatures=true&includeMateConnectors=true",
-                )?;
-                references(
-                    &data,
-                    &source.document,
-                    &mid,
-                    &mut targets,
-                    &mut external,
-                    0,
-                )?;
-            }
-            Some("PARTSTUDIO") => {
-                let data = fetcher.json(
-                    &format!(
-                        "{API}/partstudios/d/{}/{content_kind}/{content_id}/e/{eid}/features",
-                        source.document
-                    ),
-                    FEATURES_QUERY,
-                )?;
-                collect_derived_external(&data, &source.document, &mut external, 0)?;
-            }
-            _ => {}
-        }
-    }
-    remaining = remaining.saturating_add(
-        u32::try_from(
-            external
-                .iter()
-                .filter(|entry| entry.3.is_some())
-                .take(MAX_EXTERNAL)
-                .count(),
-        )
-        .unwrap_or(u32::MAX)
-        .saturating_mul(2 + STEP_CALLS),
-    );
     let listing_calls = session.calls;
     Ok(Estimate {
         calls: listing_calls.saturating_add(remaining),
@@ -1874,8 +1818,7 @@ fn capture<C: HttpClient>(
                         "The Onshape Part Studio has too many features; fetch a smaller element.",
                     ));
                 }
-                collect_derived_external(&features, &source.document, &mut external, 0)?;
-                derived::capture_references(&mut fetcher, list, scope, ancestry, &source.document)?;
+                derived::capture_references(&mut fetcher, list, scope, ancestry)?;
                 let snapshot = fetcher.featurescript(&base, &prefix, list)?;
                 paths.insert("featurescript", format!("{prefix}/featurescript.json"));
                 let final_ids: BTreeSet<String> = snapshot
@@ -1987,7 +1930,6 @@ fn capture<C: HttpClient>(
         }
         elements.push(json!({"id": eid, "name": tab_name, "type": kind, "files": paths}));
     }
-    let fetched = fetch_external(&mut fetcher, source, &external)?;
     if root_is_assembly && fetcher.session.assembly_step {
         // Preserve the final workspace consistency check even when optional polling
         // reaches the call ceiling.
@@ -2003,6 +1945,7 @@ fn capture<C: HttpClient>(
         }
         fetcher.session.max_calls = ceiling;
     }
+    let fetched = fetch_external(&mut fetcher, source, &external)?;
     if source.kind == "w" {
         let final_mid = current_microversion(fetcher.session, source)?;
         let workspace = fetcher.cache.join("w");
@@ -2025,14 +1968,18 @@ fn capture<C: HttpClient>(
             let present = fetched.contains(&entry);
             let mut row = external_row(entry);
             if present {
-                row["fetched"] = json!(format!("external/{n}"));
+                if let Some(map) = row.as_object_mut() {
+                    map.insert("fetched".into(), json!(format!("external/{n}")));
+                }
             }
             row
         })
         .collect();
     let mut manifest = json!({"schema": "dutchman.onshape-bundle/1", "fetched_at": timestamp(fetcher.session.client.now()), "fetcher": format!("dutchman {}", crate::BUILD_VERSION), "api_version": "v17", "document": {"id": source.document, "name": name, "workspace_or_version": source.kind, "wvid": source.version, "microversion": mid}, "root_element": source.element, "elements": elements, "external": external_rows, "calls": fetcher.session.calls, "consistent": true, "file_sources": fetcher.file_sources});
     if !fetched.is_empty() {
-        manifest["external_format"] = json!(1);
+        if let Some(map) = manifest.as_object_mut() {
+            map.insert("external_format".into(), json!(1));
+        }
     }
     privacy(&manifest)?;
     fetcher.add(
@@ -2341,42 +2288,6 @@ fn missing_selection(value: &Value, final_ids: &BTreeSet<String>, depth: usize) 
     Ok(false)
 }
 
-fn configuration_records(value: &Value) -> String {
-    use base64::Engine;
-    let records = value.as_array();
-    let pairs: Vec<String> = records
-        .into_iter()
-        .flatten()
-        .filter_map(|record| {
-            let record = record.get("message").unwrap_or(record);
-            let key = record.get("parameterId")?.as_str()?;
-            let value = [
-                "value",
-                "expression",
-                "enumValue",
-                "booleanValue",
-                "quantity",
-            ]
-            .iter()
-            .find_map(|key| record.get(key))?;
-            let text = value
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| value.to_string());
-            Some(format!(
-                "{}={}",
-                query_component(key),
-                query_component(&text)
-            ))
-        })
-        .collect();
-    if pairs.is_empty() {
-        String::new()
-    } else {
-        base64::engine::general_purpose::STANDARD.encode(pairs.join(";"))
-    }
-}
-
 #[cfg(test)]
 mod external_configuration_tests {
     use super::*;
@@ -2415,9 +2326,7 @@ mod external_configuration_tests {
             }
         }
         for missing in [false, true] {
-            let directory =
-                tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.lane"))
-                    .unwrap();
+            let directory = tempfile::tempdir().unwrap();
             let credentials =
                 Credentials::new("testACCESS123456".into(), "testSECRET567890".into()).unwrap();
             let mut client = Mock { missing, calls: 0 };
@@ -2463,22 +2372,9 @@ mod external_configuration_tests {
     }
 
     #[test]
-    fn derived_configuration_preserves_record_order_and_values() {
-        use base64::Engine;
-        let configuration = configuration_records(&json!([
-            {"parameterId":"@scp", "value":"bolt"},
-            {"parameterId":"size", "expression":"5 mm"}
-        ]));
-        assert_eq!(
-            base64::engine::general_purpose::STANDARD
-                .decode(configuration)
-                .unwrap(),
-            b"%40scp=bolt;size=5+mm"
-        );
-    }
-    #[test]
     fn configuration_is_part_of_the_external_key() {
-        let entry = ("a".into(), "b".into(), None, Some("c".into()), "one".into());
+        let entry: ExternalReference =
+            ("a".into(), "b".into(), None, Some("c".into()), "one".into());
         let mut entries = BTreeSet::from([entry.clone()]);
         entries.insert(entry.clone());
         assert_eq!(entries.len(), 1);
@@ -2494,48 +2390,6 @@ fn query_component(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
-fn collect_derived_external(
-    value: &Value,
-    did: &str,
-    found: &mut BTreeSet<ExternalReference>,
-    depth: usize,
-) -> Result<()> {
-    if depth > 100 {
-        return Err(response_error(Call::Derived, Problem::Size));
-    }
-    if let (Some(d), Some(e), Some(v)) = (
-        value.get("documentId").and_then(Value::as_str),
-        value.get("elementId").and_then(Value::as_str),
-        value.get("versionId").and_then(Value::as_str),
-    ) {
-        if d != did {
-            let configuration = value
-                .get("configuration")
-                .map(|c| {
-                    c.as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| configuration_records(c))
-                })
-                .unwrap_or_default();
-            found.insert((id(d)?, id(e)?, None, Some(id(v)?), configuration));
-        }
-    }
-    match value {
-        Value::Object(map) => {
-            for child in map.values() {
-                collect_derived_external(child, did, found, depth + 1)?;
-            }
-        }
-        Value::Array(list) => {
-            for child in list {
-                collect_derived_external(child, did, found, depth + 1)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
 fn fetch_external<C: HttpClient>(
     fetcher: &mut Fetcher<'_, '_, C>,
     source: &DocumentUrl,
@@ -2543,15 +2397,17 @@ fn fetch_external<C: HttpClient>(
 ) -> Result<BTreeSet<ExternalReference>> {
     let mut fetched = BTreeSet::new();
     for (n, entry) in external.iter().enumerate() {
-        if fetched.len() >= MAX_EXTERNAL
-            || fetcher.session.calls.saturating_add(2 + STEP_CALLS) >= fetcher.session.max_calls
-        {
+        if fetched.len() >= MAX_EXTERNAL {
             break;
         }
         let (document, element, _, version, configuration) = entry;
         let Some(version) = version else {
             continue;
         };
+        fetcher.session.allow(EXTERNAL_CALLS);
+        if fetcher.session.calls.saturating_add(EXTERNAL_CALLS) >= fetcher.session.max_calls {
+            break;
+        }
         let base = format!("{API}/partstudios/d/{document}/v/{version}/e/{element}");
         let query = format!("configuration={}", query_component(configuration));
         let mut members = Vec::new();
@@ -2602,6 +2458,9 @@ fn fetch_external<C: HttpClient>(
 
 type ExternalReference = (String, String, Option<String>, Option<String>, String);
 const MAX_EXTERNAL: usize = 100;
+/// Calls one external entry usually takes: features, body details, and a STEP export
+/// with up to five status polls.
+const EXTERNAL_CALLS: u32 = 9;
 
 fn external_row(
     (document, element, microversion, version, configuration): ExternalReference,
@@ -3111,7 +2970,13 @@ mod external_reference_tests {
             0,
         )
         .unwrap();
-        assert!(external.contains(&(other, eid.clone(), Some(pinned.clone()), Some(version))));
+        assert!(external.contains(&(
+            other,
+            eid.clone(),
+            Some(pinned.clone()),
+            Some(version),
+            String::new()
+        )));
         let different =
             json!({"documentId": did, "elementId": eid, "documentMicroversion": pinned});
         assert_eq!(
