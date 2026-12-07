@@ -453,6 +453,8 @@ pub const WINDOW_OLDEST: [u64; 3] = [0, 46, 0];
 pub enum VersionGate {
     /// Independent drafts on symmetric and two-sided extrudes.
     MultiSideTaper,
+    /// Two-sided extrudes with two non-blind ends, written as two one-sided extrudes.
+    SplitTwoSidedExtrude,
     /// Rigid moves of resolved earlier bodies. This feature-specific gate does not
     /// count towards an installed release's general history notice.
     MoveBody,
@@ -530,6 +532,7 @@ impl VersionGate {
         match self {
             Self::SplitFaceHistory => SolidCraftVersion::V0_52_0,
             Self::MultiSideTaper => SolidCraftVersion::V0_52_0,
+            Self::SplitTwoSidedExtrude => SolidCraftVersion::V0_52_0,
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
             Self::MoveBody => SolidCraftVersion::V0_45_0,
