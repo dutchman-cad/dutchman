@@ -230,6 +230,7 @@ A design stores its geometry compressed, so a large assembly stays small: SolidC
 - **Linux:** [AppImages for x86_64 and ARM64](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.1), with [install instructions](install.md#linux-the-appimage).
 - **Arch Linux (x86_64):** Download the [v0.5.1 package](https://github.com/dutchman-cad/dutchman/releases/download/v0.5.1/dutchman-bin-0.5.1-x86_64.pkg.tar.zst) and install it with `sudo pacman -U dutchman-bin-0.5.1-x86_64.pkg.tar.zst`.
 - **SolidCraft plugin:** Install from the SolidCraft Workshop or download the [current plugin ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip). The current plugin requires SolidCraft 0.52 or newer; see [the plugin guide](solidcraft-plugin.md).
+- **FreeCAD add-on:** Follow the [Addon Manager custom repository instructions](freecad-addon.md#install) to open other CAD formats in FreeCAD.
 - **Any system:** a [release archive](install.md#from-a-release-archive), [Docker](docker.md),
   or [from source](install.md#from-source).
 
@@ -1021,7 +1022,7 @@ only the anonymous summary is offered and selected: version, OS, format, source 
 problem signature only. Converted results use `converted-with-problem` and never
 reuse a prior failure bundle. The review displays the exact metadata and sharing choices.
 Descriptions are not supported in the anonymous envelope; describe the problem privately
-or in the GitHub form without private names or paths. Whole files go privately to Dutchy on Discord. A separate box,
+or in the GitHub form without private names or paths. Whole files go privately to Dutchy on [Discord](https://discord.gg/yTcseBEdeu). For files larger than 10 MB, type `/upload` there to receive your own private upload link by DM, for files up to 500 MB. A separate box,
 **You may use this report in a public test case**, starts unticked.
 Nothing is sent before clicking Send. A report is sent only when a matching receipt
 arrives. A temporary failure gets one short retry, then keeps the report locally;
