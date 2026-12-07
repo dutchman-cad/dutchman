@@ -1553,10 +1553,10 @@ the same source wins. Link records retain these choices for `dutchman sync`.
 
 The desktop's **Advanced › Circuit boards › Layers…** table offers the same
 drawing choices. Under each layer name we show what it holds (lines, arcs, areas,
-texts, and pads, or holes for drill files, and 3D bodies when the module counts them), as
+texts, and pads, or holes for drill files, and vias and 3D bodies when the module counts them), as
 the electronics module counts them. A layer with nothing counted shows no contents: the
 counts leave out the mask openings Altium makes from pads, and electronics modules up to
-0.3.0 don't count 3D bodies. A layer whose bodies are its only contents says **Via Part
+0.3.0 don't count vias or 3D bodies. A layer whose bodies are its only contents says **Via Part
 bodies** as its default drawing: its bodies become part bodies, set by **Part bodies**,
 rather than layer artwork. The command line table shows these counts in its **Holds**
 column.

@@ -1517,6 +1517,9 @@ fn hidden_bodies(ctx: &Context) -> Vec<String> {
     names
 }
 
+/// Why a history held only in a CADIR v11 design layer is not rebuilt.
+pub(crate) const DESIGN_ONLY_UNMAPPED: &str = "CADIR v11 design-only history is not mapped: the design layer's history was not projected into model history (the design-history entries of the report say why)";
+
 #[allow(clippy::too_many_arguments)]
 fn map_into(
     model: &Model,
@@ -1534,10 +1537,8 @@ fn map_into(
     if deadline.is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline) {
         return Err("planning time budget reached".to_owned());
     }
-    if model.ir.model.features.is_empty() && !model.ir.design.features.is_empty() {
-        return Err(
-            "CADIR v11 design-only history is not mapped: the design layer's history was not projected into model history (the design-history entries of the report say why)".to_owned(),
-        );
+    if crate::design_only_history(model) {
+        return Err(DESIGN_ONLY_UNMAPPED.to_owned());
     }
     let mut document = dutchman_core::ir_wire::to_value(&model.ir)
         .map_err(|err| format!("cannot read the model: {err}"))?;

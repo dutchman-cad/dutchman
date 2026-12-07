@@ -517,6 +517,9 @@ impl SolidCraftWriter {
 
     /// Maps history without writing output or replaying geometry.
     pub fn plan(&self, model: &Model, report: &mut Report) -> Outcome {
+        if self.import_only {
+            report.mark_history_not_asked();
+        }
         if self
             .plan_deadline
             .is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline)
@@ -606,7 +609,7 @@ impl SolidCraftWriter {
                 report.append(history_report);
                 Outcome {
                     mode: Mode::Import,
-                    check: Check::NotApplicable(reason),
+                    check: unrebuilt(model, reason),
                     features: Vec::new(),
                 }
             }
@@ -614,7 +617,7 @@ impl SolidCraftWriter {
                 report.append(history_report);
                 Outcome {
                     mode: Mode::Import,
-                    check: Check::NotApplicable(undecoded.unwrap_or_default()),
+                    check: Check::Flattened(undecoded.unwrap_or_default()),
                     features: mapping.features,
                 }
             }
@@ -1799,10 +1802,49 @@ fn only_stored_geometry(features: &[FeatureOutcome]) -> bool {
             .all(|f| f.status != FeatureStatus::Mapped || f.kind == "stored_geometry")
 }
 
-/// Why a design has no history to write, when cadmpeg decodes none of its features: every one
-/// it keeps (suppressed ones and those SolidCraft needs none for aside) is in its native form,
-/// as a part made of imported or base bodies is. Such a design converts as geometry with no
-/// history lost, rather than as a history flattened.
+/// The check of a design whose history mapped to no feature row, for `reason`. A source that
+/// holds a history only in its design layer (CADIR v11) has features nothing rebuilt: that is
+/// a stop, not a design without history.
+fn unrebuilt(model: &Model, reason: String) -> Check {
+    if design_history_to_rebuild(model) {
+        Check::Flattened(reason)
+    } else {
+        Check::NotApplicable(reason)
+    }
+}
+
+/// Whether `model` holds its feature history only in its design layer (CADIR v11), which
+/// Dutchman does not map yet: the same test `history::map_into` refuses on.
+pub(crate) fn design_only_history(model: &Model) -> bool {
+    model.ir.model.features.is_empty() && !model.ir.design.features.is_empty()
+}
+
+/// Whether a design-only history (see [`design_only_history`]) holds anything to rebuild. A
+/// layer of stored solids alone (a base body), or of joints and component inserts, builds
+/// nothing a history could: that is a design without history, not a stop.
+pub(crate) fn design_history_to_rebuild(model: &Model) -> bool {
+    if !design_only_history(model) {
+        return false;
+    }
+    let Ok(rows) = serde_json::to_value(&model.ir.design.features) else {
+        return true;
+    };
+    rows.as_array().into_iter().flatten().any(|row| {
+        let kind = row
+            .pointer("/definition/operation/kind")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        !(kind == "stored"
+            || kind.contains("joint")
+            || kind.contains("insert")
+            || kind.contains("occurrence"))
+    })
+}
+
+/// Why nothing of a design's history is rebuilt, when cadmpeg decodes none of its features:
+/// every one it keeps (suppressed ones and those SolidCraft needs none for aside) is in its
+/// native form. The design converts as geometry, and the history is reported `flattened` with
+/// this reason: the source has one, so it is a stop, not a design without history.
 fn no_decoded_history(features: &[FeatureOutcome]) -> Option<String> {
     let kept: Vec<&FeatureOutcome> = features
         .iter()
@@ -2080,6 +2122,9 @@ impl Writer for SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<(), Error> {
+        if self.import_only {
+            report.mark_history_not_asked();
+        }
         if let Some(document) = &model.openscad {
             return self.write_openscad(model, document, out, report);
         }
@@ -2321,7 +2366,7 @@ impl Writer for SolidCraftWriter {
                     report.push(Severity::Info, HISTORY, format!("not written: {why}"));
                     let outcome = Outcome {
                         mode: Mode::Import,
-                        check: Check::NotApplicable(why),
+                        check: Check::Flattened(why),
                         features: mapping.features.clone(),
                     };
                     (
@@ -2335,7 +2380,7 @@ impl Writer for SolidCraftWriter {
                     let outcome = if mapping.features.is_empty() {
                         Outcome {
                             mode: Mode::Import,
-                            check: Check::NotApplicable(reason.clone()),
+                            check: unrebuilt(model, reason.clone()),
                             features: Vec::new(),
                         }
                     } else {

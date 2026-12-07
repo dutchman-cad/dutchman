@@ -461,6 +461,14 @@ A runtime rebuild failure restores embedded STEP and reports the specific reason
 loss and a `differs` result, even when the restored solid matches. Sheets, wires, and other
 parts without solids are reported as not checked rather than verified.
 
+Without running FreeCAD, the macro's report still says what became of the history.
+- A macro that rebuilds the whole history is `unverified` until it is run.
+- One that keeps an editable prefix before a feature it can't rebuild is
+  `mode: partial_history` and `partial`, and the reason names that feature. Running FreeCAD
+  leaves this result as it is, since the full history was not rebuilt.
+- One that keeps no body-building feature of a source history is `flattened`, with the reason.
+- `not_applicable` is only for a source with no history, or `--import-only`.
+
 Discovery uses `FREECAD_CMD` (one executable path, or the Flatpak form
 `flatpak run --command=FreeCADCmd org.freecad.FreeCAD`; no shell is involved),
 then `freecadcmd` or `FreeCADCmd` on `PATH`, the standard `/Applications/FreeCAD.app` or

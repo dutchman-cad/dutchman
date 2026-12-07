@@ -68,7 +68,7 @@ pub fn layer_drawing_label(row: &Value) -> String {
             .unwrap_or(0)
     };
     if matches!(drawn_as, "left-out" | "none") && count("bodies") > 0 {
-        let artwork = ["lines", "arcs", "areas", "texts", "pads"]
+        let artwork = ["lines", "arcs", "areas", "texts", "pads", "vias"]
             .iter()
             .any(|key| count(key) > 0);
         return if artwork {
@@ -95,6 +95,7 @@ pub fn layer_counts_label(row: &Value) -> Option<String> {
         ("areas", "area", "areas"),
         ("texts", "text", "texts"),
         ("pads", pad, pads),
+        ("vias", "via", "vias"),
         ("bodies", "body", "bodies"),
     ] {
         if let Some(count) = counts.get(key).and_then(Value::as_u64).filter(|n| *n > 0) {
@@ -2696,6 +2697,8 @@ mod module_layer_label_tests {
             ),
             (serde_json::json!({"texts":4,"pads":18}), "4 texts, 18 pads"),
             (serde_json::json!({"bodies":1}), "1 body"),
+            (serde_json::json!({"pads":10,"vias":3}), "10 pads, 3 vias"),
+            (serde_json::json!({"vias":1}), "1 via"),
             (
                 serde_json::json!({"lines":4,"bodies":2}),
                 "4 lines, 2 bodies",
@@ -2717,7 +2720,7 @@ mod module_layer_label_tests {
             serde_json::json!({}),
             serde_json::json!({"counts":null}),
             serde_json::json!({"counts":{"lines":0,"arcs":0,"areas":0,"texts":0,"pads":0}}),
-            serde_json::json!({"counts":{"pads":0,"bodies":0}}),
+            serde_json::json!({"counts":{"pads":0,"bodies":0,"vias":0}}),
         ] {
             assert_eq!(layer_counts_label(&row), None);
         }
