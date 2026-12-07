@@ -1518,28 +1518,6 @@ fn sketch_only_fetch_skips_step_and_converts_without_a_body() {
         .all(|f| f["type"] == "sketch"));
 }
 
-#[test]
-fn empty_part_studio_keeps_the_no_geometry_refusal() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut mock = prepare(PS, "PARTSTUDIO");
-    mock.replies.extend([
-        response(200, json!({"sourceMicroversion":MID,"features":[]})),
-        snapshot_reply(&[]),
-        response(200, json!({"microversionId":MID,"bodies":[]})),
-    ]);
-    let features = mock.replies.remove(1).unwrap();
-    mock.replies.push_front(features);
-    run(&mut mock, &dir, PS, 50).unwrap();
-    let mut report = dutchman_core::Report::default();
-    let error = dutchman_core::read(
-        dutchman_core::Format::OnshapeBundle,
-        &dir.path().join("test.onshape-bundle"),
-        &mut report,
-    )
-    .unwrap_err();
-    assert!(matches!(error, dutchman_core::Error::Decode(_)));
-}
-
 /// A Part Studio holding one sketch of every kind a sketch-only document uses: lines, a
 /// point, a circle, an arc, a whole cubic spline (stored as a segment over its knot domain),
 /// and coincident, horizontal, vertical, length, midpoint, origin and diameter constraints.

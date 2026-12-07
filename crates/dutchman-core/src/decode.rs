@@ -877,9 +877,32 @@ fn undecoded_mesh_only_error(
 /// cadmpeg's loss for a Fusion design whose components live in other files.
 const COMPONENTS_EXTERNAL: (&str, &str) = ("f3d", "assembly.components-external");
 
-/// Sketch geometry is useful design content even when no feature has built a body.
+/// A history of sketches and datums is design content although it builds no body. A
+/// history with a body-building feature and no geometry stays refused: its bodies were lost.
 fn has_sketch_content(ir: &cadmpeg_ir::CadIr) -> bool {
-    ir.model.sketches.iter().any(|sketch| {
+    use cadmpeg_ir::design::feature::FeatureOperation as DesignOperation;
+    use cadmpeg_ir::features::FeatureOperation;
+    let model_sketches_only = ir.model.features.iter().all(|feature| {
+        feature.suppressed == Some(true)
+            || matches!(
+                feature.evaluation.definition().operation(),
+                FeatureOperation::Sketch { .. }
+                    | FeatureOperation::TreeNode { .. }
+                    | FeatureOperation::DatumPrincipalPlane { .. }
+                    | FeatureOperation::DatumPlane { .. }
+                    | FeatureOperation::DatumOffsetPlane { .. }
+            )
+    });
+    let design_sketches_only = ir.design.features.iter().all(|feature| {
+        matches!(
+            feature.definition.operation,
+            DesignOperation::Sketch(_)
+                | DesignOperation::SpatialSketch(_)
+                | DesignOperation::Spreadsheet(_)
+                | DesignOperation::Datum(_)
+        )
+    });
+    let has_entities = ir.model.sketches.iter().any(|sketch| {
         ir.model
             .sketch_entities
             .iter()
@@ -889,7 +912,8 @@ fn has_sketch_content(ir: &cadmpeg_ir::CadIr) -> bool {
             .sketch_entities
             .iter()
             .any(|entity| entity.sketch.as_str() == sketch.id.as_str())
-    })
+    });
+    model_sketches_only && design_sketches_only && has_entities
 }
 
 /// A decoder can identify linked components even when their designs are unavailable.
@@ -2246,8 +2270,10 @@ mod tests {
     }
 
     #[test]
-    fn sketch_content_requires_geometry_and_accepts_design_records() {
+    fn sketch_content_requires_geometry_and_no_body_feature() {
         let mut ir = cube().ir;
+        ir.model.features.clear();
+        ir.design.features.clear();
         ir.model.sketches.clear();
         ir.model.sketch_entities.clear();
         ir.design.sketches.clear();
@@ -2256,7 +2282,9 @@ mod tests {
         ir.design.sketches.push(
             serde_json::from_value(serde_json::json!({
                 "id": "test:design:sketch#1", "owner": "test:design:feature#1",
-                "plane": {"kind": "unresolved"}, "solve": {"status": "current"},
+                "plane": {"kind": "placed", "inputs": [], "after": [], "resolved_in": {}, "resolved": {
+                    "origin": {"x": 0.0, "y": 0.0, "z": 0.0}, "x_axis": {"x": 1.0, "y": 0.0, "z": 0.0},
+                    "y_axis": {"x": 0.0, "y": 1.0, "z": 0.0}, "z_axis": {"x": 0.0, "y": 0.0, "z": 1.0}}}, "solve": {"status": "current"},
                 "native_options": {}, "source_settings": {}
             }))
             .unwrap(),
@@ -2272,6 +2300,11 @@ mod tests {
             .unwrap(),
         );
         assert!(has_sketch_content(&ir));
+        ir.model.features = vec![mesh_import(serde_json::json!({"kind": "native", "value": {
+            "native": "test:model:source#mesh", "members": ["17"]
+        }}))];
+        assert!(!has_sketch_content(&ir));
+        ir.model.features.clear();
         ir.design.sketches.clear();
         assert!(!has_sketch_content(&ir));
     }
