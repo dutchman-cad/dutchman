@@ -8872,6 +8872,7 @@ fn board_layers_dialog_picks_role() {
             "Top Courtyard",
             "Courtyard · 4 lines",
             "Component outline · 4 lines",
+            "3D body · 1 body",
         ] {
             assert!(
                 harness.query_all_by_label(label).next().is_some(),
