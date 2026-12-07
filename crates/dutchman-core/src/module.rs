@@ -55,24 +55,51 @@ pub fn layer_row_kind_label(row: &Value) -> String {
     label
 }
 
+/// How a listed layer is drawn with no mapping, in plain words. A layer whose artwork is left
+/// out but which holds 3D bodies says where the bodies go: they become part bodies (the Part
+/// bodies setting), not layer artwork.
+pub fn layer_drawing_label(row: &Value) -> String {
+    let drawn_as = row.get("drawn_as").and_then(Value::as_str).unwrap_or("");
+    let counts = row.get("counts").and_then(Value::as_object);
+    let count = |key: &str| {
+        counts
+            .and_then(|c| c.get(key))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+    if matches!(drawn_as, "left-out" | "none") && count("bodies") > 0 {
+        let artwork = ["lines", "arcs", "areas", "texts", "pads"]
+            .iter()
+            .any(|key| count(key) > 0);
+        return if artwork {
+            "Left out; bodies via Part bodies".to_owned()
+        } else {
+            "Via Part bodies".to_owned()
+        };
+    }
+    layer_role_label(drawn_as)
+}
+
 /// What a listed layer holds, as the desktop and command line say it: its nonzero counts in
 /// plain words, or no label when the module counted nothing or sent no counts. We never say
-/// "Empty": the counts leave out what a layer can still hold, such as a 3D body, or the mask
-/// openings Altium makes from pads.
+/// "Empty": the counts leave out what a layer can still hold, such as the mask openings Altium
+/// makes from pads, or a 3D body when the module is older than its `bodies` count.
 pub fn layer_counts_label(row: &Value) -> Option<String> {
     let counts = row.get("counts")?.as_object()?;
     let pad = if layer_is_drill(row) { "hole" } else { "pad" };
     let mut labels = Vec::new();
-    for (key, singular) in [
-        ("lines", "line"),
-        ("arcs", "arc"),
-        ("areas", "area"),
-        ("texts", "text"),
-        ("pads", pad),
+    let pads = if layer_is_drill(row) { "holes" } else { "pads" };
+    for (key, singular, plural) in [
+        ("lines", "line", "lines"),
+        ("arcs", "arc", "arcs"),
+        ("areas", "area", "areas"),
+        ("texts", "text", "texts"),
+        ("pads", pad, pads),
+        ("bodies", "body", "bodies"),
     ] {
         if let Some(count) = counts.get(key).and_then(Value::as_u64).filter(|n| *n > 0) {
-            let suffix = if count == 1 { "" } else { "s" };
-            labels.push(format!("{count} {singular}{suffix}"));
+            let word = if count == 1 { singular } else { plural };
+            labels.push(format!("{count} {word}"));
         }
     }
     (!labels.is_empty()).then(|| labels.join(", "))
@@ -2631,6 +2658,32 @@ mod module_layer_label_tests {
     use super::*;
 
     #[test]
+    fn a_body_layer_says_its_bodies_are_part_bodies() {
+        let row = |drawn_as: &str, counts: serde_json::Value| serde_json::json!({"drawn_as": drawn_as, "counts": counts});
+        for (row, expected) in [
+            (
+                row("left-out", serde_json::json!({"bodies": 1})),
+                "Via Part bodies",
+            ),
+            (
+                row("left-out", serde_json::json!({"lines": 4, "bodies": 1})),
+                "Left out; bodies via Part bodies",
+            ),
+            (
+                row("left-out", serde_json::json!({"bodies": 0})),
+                "Left out",
+            ),
+            (row("left-out", serde_json::json!({})), "Left out"),
+            (
+                row("silkscreen-top", serde_json::json!({"bodies": 1})),
+                "Silkscreen top",
+            ),
+        ] {
+            assert_eq!(layer_drawing_label(&row), expected);
+        }
+    }
+
+    #[test]
     fn layer_counts_use_plain_words() {
         for (counts, expected) in [
             (
@@ -2642,6 +2695,11 @@ mod module_layer_label_tests {
                 "1 line, 1 arc, 2 areas, 1 text, 1 pad",
             ),
             (serde_json::json!({"texts":4,"pads":18}), "4 texts, 18 pads"),
+            (serde_json::json!({"bodies":1}), "1 body"),
+            (
+                serde_json::json!({"lines":4,"bodies":2}),
+                "4 lines, 2 bodies",
+            ),
         ] {
             assert_eq!(
                 layer_counts_label(&serde_json::json!({"counts":counts})).as_deref(),
@@ -2659,6 +2717,7 @@ mod module_layer_label_tests {
             serde_json::json!({}),
             serde_json::json!({"counts":null}),
             serde_json::json!({"counts":{"lines":0,"arcs":0,"areas":0,"texts":0,"pads":0}}),
+            serde_json::json!({"counts":{"pads":0,"bodies":0}}),
         ] {
             assert_eq!(layer_counts_label(&row), None);
         }
