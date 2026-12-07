@@ -5726,7 +5726,7 @@ mod paste_inputs {
         }
     }
 
-    const UNPINNED_NOTE: &str = "2 parts or subassemblies from other Onshape documents (for example standard content) have no fixed version; the bundle lists them, but their geometry is not fetched.";
+    const UNPINNED_NOTE: &str = "2 parts or subassemblies from other Onshape documents (for example standard content) are not pinned to an exact state of their document, so their geometry is not fetched; the bundle lists them.";
 
     /// Reports the unpinned-reference note, then holds until the shot is taken.
     fn noted_fetch(
@@ -5772,7 +5772,10 @@ mod paste_inputs {
                 .set_link_transport_for_test(Arc::new(MockNetwork::default()), noted_fetch);
             paste(&mut h, LINK);
             let started = Instant::now();
-            while h.query_by_label_contains("have no fixed version").is_none() {
+            while h
+                .query_by_label_contains("are not pinned to an exact state")
+                .is_none()
+            {
                 assert!(started.elapsed() < Duration::from_secs(30), "no note");
                 std::thread::sleep(Duration::from_millis(10));
                 h.step();
