@@ -2650,6 +2650,30 @@ mod layers_output_tests {
     }
 
     #[test]
+    fn layers_table_counts_vias() {
+        // The electronics module's listing of our CC0 Altium board vias-blind-buried: a through
+        // via and four blind or buried vias, each counted on the copper layers of its span.
+        let value = serde_json::from_str(include_str!(
+            "../tests/fixtures/vias-blind-buried.layers.json"
+        ))
+        .unwrap();
+        let output = layers_output(&value, false).unwrap();
+        for (layer, holds) in [
+            ("Top Layer ", "3 vias"),
+            ("Layer 1 ", "1 line, 4 vias"),
+            ("Layer 2 ", "1 line, 4 vias"),
+            ("Bottom Layer ", "2 vias"),
+            ("Multi-Layer ", "5 vias"),
+        ] {
+            let row = output
+                .lines()
+                .find(|l| l.starts_with(layer))
+                .unwrap_or_else(|| panic!("{layer}"));
+            assert!(row.trim_end().ends_with(holds), "{row}");
+        }
+    }
+
+    #[test]
     fn layers_table_gerber_role_sources() {
         let value = serde_json::json!({"layers": [
             {"name":"top.gbr", "counts":{"lines":12,"arcs":3,"areas":1}, "kind":null, "role_source":"attribute", "drawn_as":"copper-1", "side":"top"},

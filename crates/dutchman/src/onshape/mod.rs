@@ -1487,6 +1487,7 @@ fn capture<C: HttpClient>(
         fetch_tabs(&mut fetcher, source, content_kind, content_id)?
     };
     let mut queue = VecDeque::from([source.element.clone()]);
+    let mut queued = BTreeSet::from([source.element.clone()]);
     let mut title = None;
     let mut assembly_step_note = None;
     let mut root_is_assembly = false;
@@ -1497,7 +1498,7 @@ fn capture<C: HttpClient>(
         if !visited.insert(eid.clone()) {
             continue;
         }
-        if visited.len() > 1000 {
+        if visited.len() > MAX_ELEMENTS {
             return Err(Error::new(
                 ErrorKind::Limit,
                 "The Onshape assembly references too many elements; fetch a smaller assembly.",
@@ -1633,7 +1634,11 @@ fn capture<C: HttpClient>(
                 let file = format!("assemblies/{eid}/features.json");
                 fetcher.raw(&format!("{base}/features"), "", file.clone(), false)?;
                 paths.insert("features", file);
-                references(&data, &source.document, mid, &mut queue, &mut external, 0)?;
+                let mut targets = Targets {
+                    queue: &mut queue,
+                    queued: &mut queued,
+                };
+                references(&data, &source.document, mid, &mut targets, &mut external, 0)?;
             }
             _ => return Err(Error::new(
                 ErrorKind::Unsupported,
@@ -1921,11 +1926,36 @@ fn external_notes(external: &BTreeSet<ExternalReference>) -> Vec<String> {
     }
 }
 
+const MAX_ELEMENTS: usize = 1000;
+
+/// Elements of the fetched document still to fetch; each is queued once, however often
+/// the assembly definitions refer to it.
+struct Targets<'a> {
+    queue: &'a mut VecDeque<String>,
+    queued: &'a mut BTreeSet<String>,
+}
+
+impl Targets<'_> {
+    fn push(&mut self, element: String) -> Result<()> {
+        if !self.queued.insert(element.clone()) {
+            return Ok(());
+        }
+        if self.queued.len() > MAX_ELEMENTS {
+            return Err(Error::new(
+                ErrorKind::Limit,
+                "The Onshape assembly uses more than 1,000 elements of its document; fetch a smaller assembly.",
+            ));
+        }
+        self.queue.push_back(element);
+        Ok(())
+    }
+}
+
 fn references(
     value: &Value,
     did: &str,
     mid: &str,
-    queue: &mut VecDeque<String>,
+    queue: &mut Targets<'_>,
     external: &mut BTreeSet<ExternalReference>,
     depth: usize,
 ) -> Result<()> {
@@ -1949,10 +1979,7 @@ fn references(
                     if m != mid {
                         return Err(Error::new(ErrorKind::Unsupported, "An assembly reference uses a different microversion; a single-microversion bundle is not supported yet for this assembly."));
                     }
-                    if queue.len() >= 10000 {
-                        return Err(response_error());
-                    }
-                    queue.push_back(e);
+                    queue.push(e)?;
                 } else {
                     // Check every supplied spelling, even if another spelling wins.
                     for key in [
@@ -2209,8 +2236,13 @@ mod external_reference_tests {
             {"documentId": other, "elementId": eid, "partId": "unversioned"}
         ]}});
         let mut queue = VecDeque::new();
+        let mut queued = BTreeSet::new();
         let mut external = BTreeSet::new();
-        references(&definition, &did, &mid, &mut queue, &mut external, 0).unwrap();
+        let mut targets = Targets {
+            queue: &mut queue,
+            queued: &mut queued,
+        };
+        references(&definition, &did, &mid, &mut targets, &mut external, 0).unwrap();
         assert_eq!(queue, VecDeque::from([eid.clone()]));
         assert_eq!(
             external,
@@ -2245,7 +2277,10 @@ mod external_reference_tests {
                     &bad,
                     &did,
                     &mid,
-                    &mut VecDeque::new(),
+                    &mut Targets {
+                        queue: &mut VecDeque::new(),
+                        queued: &mut BTreeSet::new(),
+                    },
                     &mut BTreeSet::new(),
                     0
                 )
@@ -2260,7 +2295,10 @@ mod external_reference_tests {
             &alternate,
             &did,
             &mid,
-            &mut VecDeque::new(),
+            &mut Targets {
+                queue: &mut VecDeque::new(),
+                queued: &mut BTreeSet::new(),
+            },
             &mut external,
             0,
         )
@@ -2273,7 +2311,10 @@ mod external_reference_tests {
                 &different,
                 &did,
                 &mid,
-                &mut VecDeque::new(),
+                &mut Targets {
+                    queue: &mut VecDeque::new(),
+                    queued: &mut BTreeSet::new(),
+                },
                 &mut external,
                 0
             )
@@ -2281,5 +2322,58 @@ mod external_reference_tests {
             .kind,
             ErrorKind::Unsupported
         );
+    }
+}
+
+mod reference_queue_tests {
+    use super::*;
+
+    fn hex(n: usize) -> String {
+        format!("{n:024x}")
+    }
+
+    fn walk(definition: &Value) -> (Result<()>, Vec<String>) {
+        let root = hex(1);
+        let mut queue = VecDeque::new();
+        let mut queued = BTreeSet::from([root]);
+        let mut external = BTreeSet::new();
+        let result = references(
+            definition,
+            &hex(0xd0c),
+            &hex(0x111),
+            &mut Targets {
+                queue: &mut queue,
+                queued: &mut queued,
+            },
+            &mut external,
+            0,
+        );
+        (result, queue.into_iter().collect())
+    }
+
+    fn part(element: usize) -> Value {
+        json!({"documentId": hex(0xd0c), "elementId": hex(element), "documentMicroversion": hex(0x111), "partId": "JHD"})
+    }
+
+    #[test]
+    fn repeated_references_queue_each_element_once() {
+        let parts: Vec<Value> = (0..20_000).map(|i| part(2 + i % 3)).collect();
+        let definition = json!({"rootAssembly": {"documentId": hex(0xd0c), "elementId": hex(1), "documentMicroversion": hex(0x111)}, "parts": parts});
+        let (result, queue) = walk(&definition);
+        assert!(result.is_ok());
+        assert_eq!(queue, vec![hex(2), hex(3), hex(4)]);
+    }
+
+    #[test]
+    fn more_distinct_elements_than_the_cap_is_a_limit_error() {
+        let parts: Vec<Value> = (0..MAX_ELEMENTS).map(|i| part(2 + i)).collect();
+        let (result, queue) = walk(&json!({ "parts": parts }));
+        let error = result.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Limit);
+        assert_eq!(
+            error.message,
+            "The Onshape assembly uses more than 1,000 elements of its document; fetch a smaller assembly."
+        );
+        assert_eq!(queue.len(), MAX_ELEMENTS - 1);
     }
 }
