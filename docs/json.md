@@ -2392,6 +2392,11 @@ measured replayed body within tolerance. A checkpoint that is missing, whose rep
 whose replayed bodies lack a center or box stops the history with a `Degraded` loss coded
 `history/checkpoint-unverified` and the reason
 `source checkpoint could not be verified after this feature`.
+At a stored base import checkpoint, an explicit measurement error naming an imported
+source body leaves that body unchecked instead of blocking the feature. Measured bodies
+must still match stored centers. Each unchecked body produces a `Degraded` loss coded
+`history/checkpoint-body-unchecked` naming the body and SolidCraft's reason.
+Errors on rebuilt bodies still stop the checkpoint; final-design verification is unchanged.
 
 Electronics modules may add `board_model_sources`, an object with all eight unsigned counts: `embedded`, `file`, `project`, `kicad`, `user`, `standard`, `board`, `missing`. Each count is capped at the package placement limit. `board_missing_models` lists bounded `designator`, `footprint`, and `link` strings with optional `fallback: "standard"`. `kicad_install_found` is a boolean; optional `kicad_version_used` is a string of at most 128 bytes. These fields are absent with older modules. Missing-model lists are bounded by the package placement limit, strings by 4096 bytes.
 

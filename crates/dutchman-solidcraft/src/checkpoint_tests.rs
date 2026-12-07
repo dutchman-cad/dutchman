@@ -15,6 +15,7 @@ enum Fault {
     MissingResult,
     RollError,
     TimelineError,
+    BodyError,
 }
 
 #[derive(Debug)]
@@ -35,7 +36,11 @@ impl Host {
         if id == 3 && matches!(self.fault, Fault::MissingBox) {
             body.as_object_mut().unwrap().remove("bbox");
         }
-        json!({"bodies":[body],"timeline":[]})
+        let mut bodies = vec![body];
+        if id == 2 && matches!(self.fault, Fault::BodyError) {
+            bodies.push(json!({"name":"Stored shell","error":"nonpositive mass or volume"}));
+        }
+        json!({"bodies":bodies,"timeline":[]})
     }
 }
 
@@ -53,7 +58,7 @@ impl SolidCraftEvaluator for Host {
             .as_array()
             .unwrap()
             .iter()
-            .filter(|f| f["type"] == "extrude")
+            .filter(|f| f["type"] == "extrude" || f["name"] == "Stored base")
             .filter_map(|f| f["id"].as_u64())
             .next_back()
             .unwrap();
@@ -163,6 +168,7 @@ fn checkpoint_batches_preserve_fixture_stops_and_skip_helper_states() {
                 &step,
                 &host,
                 Duration::from_secs(120),
+                &mut Report::default(),
             ));
             let (evals, runs) = *host.calls.lock().unwrap();
             if batch && matches!(fault, Fault::None | Fault::Difference) {
@@ -198,7 +204,14 @@ fn checkpoint_batches_do_not_jump_over_missing_source_measurements() {
     assert_eq!(
         SolidCraftWriter::default()
             .target_version(Some(SolidCraftVersion::default()))
-            .checkpoint_stop(&model, &history, &step, &host, Duration::from_secs(120)),
+            .checkpoint_stop(
+                &model,
+                &history,
+                &step,
+                &host,
+                Duration::from_secs(120),
+                &mut Report::default()
+            ),
         Some(Some((1, CHECKPOINT_UNVERIFIED.into())))
     );
     assert_eq!(*host.calls.lock().unwrap(), (1, 0));
@@ -356,4 +369,66 @@ fn checkpoint_measurement_reuse_forwards_the_verification_request() {
         first
     );
     assert_eq!(host.0.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn source_import_body_error_keeps_checkpoint_but_rebuilt_body_error_stops_it() {
+    let (model, step, mut history) = fixture();
+    history
+        .stored_bodies
+        .get_mut(&2)
+        .unwrap()
+        .push(verify::StoredBody {
+            center: [25.0; 3],
+            exact: true,
+        });
+    let host = Host {
+        batch: false,
+        fault: Fault::BodyError,
+        calls: Mutex::default(),
+    };
+    let writer = SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+    let mut report = Report::default();
+    // A body created by a replayed feature still stops the checkpoint.
+    assert_eq!(
+        writer.checkpoint_stop(
+            &model,
+            &history,
+            &step,
+            &host,
+            Duration::from_secs(120),
+            &mut report
+        ),
+        Some(Some((0, CHECKPOINT_UNVERIFIED.into())))
+    );
+    assert!(report.losses().is_empty());
+    history.features[1] = json!({"id":2,"type":"import","name":"Stored base",
+        "body_names":["Stored shell"]});
+    assert_eq!(
+        writer.checkpoint_stop(
+            &model,
+            &history,
+            &step,
+            &host,
+            Duration::from_secs(120),
+            &mut report
+        ),
+        Some(None)
+    );
+    let notes = format!("{:?}", report.losses());
+    assert!(notes.contains("Stored shell"), "{notes}");
+    assert!(notes.contains("nonpositive mass or volume"), "{notes}");
+    // The exception does not hide a mismatch in a measured source body.
+    history.stored_bodies.get_mut(&2).unwrap()[0].center = [50.0; 3];
+    assert!(writer
+        .checkpoint_stop(
+            &model,
+            &history,
+            &step,
+            &host,
+            Duration::from_secs(120),
+            &mut report
+        )
+        .unwrap()
+        .is_some());
 }

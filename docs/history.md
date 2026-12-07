@@ -740,7 +740,10 @@ of the saved face reference. The final replay check still runs.
 
 When a complete replay differs from the source, Dutchman walks the stored feature
 checkpoints before discarding body-building history. It retains the earlier
-checkpoint-confirmed prefix and reports the failing feature. A decoded face
+checkpoint-confirmed prefix and reports the failing feature. At a stored base import
+checkpoint, a named source body that SolidCraft cannot measure is reported as unchecked,
+with its name and reason, without blocking the feature. Measured bodies still have to
+match; a measurement error on a rebuilt body still stops the checkpoint. A decoded face
 reference that contradicts its checkpoint remains stopped there when no uniquely
 proved replacement is available. Dutchman does not compensate by guessing another
 face or changing the recorded distance.

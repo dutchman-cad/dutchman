@@ -1018,6 +1018,7 @@ impl SolidCraftWriter {
                                 step,
                                 cli.as_ref(),
                                 self.timeout.saturating_sub(started.elapsed()),
+                                report,
                             )
                         })
                     });
@@ -1091,7 +1092,7 @@ impl SolidCraftWriter {
                     if !checkpoint_verified && (differs.is_some() || conflict.is_some()) {
                         let budget = self.timeout.saturating_sub(started.elapsed());
                         if let Some(stop) =
-                            self.checkpoint_stop(model, history, step, cli.as_ref(), budget)
+                            self.checkpoint_stop(model, history, step, cli.as_ref(), budget, report)
                         {
                             checkpoint_verified = true;
                             let Some((source, reason)) = stop else {
@@ -1165,8 +1166,10 @@ impl SolidCraftWriter {
 
     /// Walk source checkpoints in order; never keep an edit across a missing or
     /// unverified checkpoint. It uses the endpoint comparison's tolerances, but passes a
-    /// checkpoint only when every replayed body was measured.
+    /// checkpoint only when every rebuilt body was measured. Named measurement errors
+    /// on stored base imports leave those source bodies explicitly unchecked.
     /// Outer None means no usable checkpoints; inner None means every edit passed.
+    #[allow(clippy::too_many_arguments)]
     fn checkpoint_stop(
         &self,
         model: &Model,
@@ -1174,6 +1177,7 @@ impl SolidCraftWriter {
         step: &str,
         cli: &(impl SolidCraftEvaluator + ?Sized),
         budget: Duration,
+        report: &mut Report,
     ) -> Option<Option<(usize, String)>> {
         if history.stored_bodies.is_empty() {
             return None;
@@ -1223,7 +1227,32 @@ impl SolidCraftWriter {
                             false,
                         )
                         .ok()?;
-                    verify::replay(cli, remaining, &design)
+                    let names = if feature.get("type").and_then(Value::as_str) == Some("import") {
+                        feature
+                            .get("body_names")
+                            .and_then(Value::as_array)
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[])
+                    } else {
+                        &[]
+                    };
+                    let (outcome, bodies, notes) =
+                        verify::source_checkpoint(cli, remaining, &design, names, stored);
+                    let unchecked = !notes.is_empty();
+                    for note in notes {
+                        report.push_coded(
+                            Severity::Degraded,
+                            model.name.as_str(),
+                            "history/checkpoint-body-unchecked",
+                            &note,
+                        );
+                    }
+                    // The source checkpoint helper compared all measured bodies and
+                    // accounted for the remaining centers with named source errors.
+                    if unchecked && matches!(outcome, verify::Outcome::Matches) {
+                        continue;
+                    }
+                    (outcome, bodies)
                 };
             if !matches!(outcome, verify::Outcome::Matches) || bodies.is_none() {
                 return Some(Some(unverified()));
