@@ -3338,7 +3338,7 @@ fn cold_six_feature_solid_fetch_uses_at_most_six_calls() {
 }
 
 #[test]
-fn assembly_fetch_records_unpinned_standard_content_and_reports_the_gap() {
+fn assembly_fetch_lists_external_references_and_reports_the_missing_geometry() {
     let dir = tempfile::tempdir().unwrap();
     let mut mock = assembly_mock();
     let mut definition: Value = serde_json::from_slice(&mock.replies.get(4).unwrap().body).unwrap();
@@ -3358,9 +3358,9 @@ fn assembly_fetch_records_unpinned_standard_content_and_reports_the_gap() {
     }));
     mock.replies.get_mut(4).unwrap().body = serde_json::to_vec(&definition).unwrap();
     let report = run(&mut mock, &dir, AS, 50).unwrap();
-    assert_eq!(report.notes, vec!["2 parts or subassemblies from other Onshape documents (for example standard content) are not pinned to an exact state of their document, so their geometry is not fetched; the bundle lists them."]);
+    assert_eq!(report.notes, vec!["3 parts or subassemblies from other Onshape documents (for example standard content) are listed in the bundle without their geometry."]);
     let json_report = dutchman::json::onshape_fetch(&Ok(report));
-    assert_eq!(json_report["notes"][0], "2 parts or subassemblies from other Onshape documents (for example standard content) are not pinned to an exact state of their document, so their geometry is not fetched; the bundle lists them.");
+    assert_eq!(json_report["notes"][0], "3 parts or subassemblies from other Onshape documents (for example standard content) are listed in the bundle without their geometry.");
     let mut zip = open_bundle(&dir);
     let manifest = assert_sources(&mut zip, MID, "v");
     let external = manifest["external"].as_array().unwrap();

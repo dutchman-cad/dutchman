@@ -2474,4 +2474,4 @@ The `layers` command forwards the electronics module's
 `dutchman.module-layers/1` JSON list, including format, source names,
 default drawing roles, types, purposes, and item counts.
 
-Fetch reports also include `notes` (an array of strings) for non-fatal capture gaps, including external references with no microversion.
+Fetch reports also include `notes` (an array of strings) for non-fatal capture gaps, including the number of references to other documents whose geometry was not fetched.

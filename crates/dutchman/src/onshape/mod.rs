@@ -1911,18 +1911,10 @@ fn external_row((document, element, microversion, version): ExternalReference) -
 }
 
 fn external_notes(external: &BTreeSet<ExternalReference>) -> Vec<String> {
-    let count = external
-        .iter()
-        .filter(|(_, _, mid, _)| mid.is_none())
-        .count();
-    if count == 0 {
-        Vec::new()
-    } else {
-        vec![if count == 1 {
-            "1 part or subassembly from another Onshape document (for example standard content) is not pinned to an exact state of its document, so its geometry is not fetched; the bundle lists it.".to_owned()
-        } else {
-            format!("{count} parts or subassemblies from other Onshape documents (for example standard content) are not pinned to an exact state of their document, so their geometry is not fetched; the bundle lists them.")
-        }]
+    match external.len() {
+        0 => Vec::new(),
+        1 => vec!["1 part or subassembly from another Onshape document (for example standard content) is listed in the bundle without its geometry.".to_owned()],
+        count => vec![format!("{count} parts or subassemblies from other Onshape documents (for example standard content) are listed in the bundle without their geometry.")],
     }
 }
 
@@ -2259,7 +2251,7 @@ mod external_reference_tests {
             rows.contains(&json!({"documentId": other, "elementId": eid, "versionId": version}))
         );
         assert!(rows.contains(&json!({"documentId": other, "elementId": eid})));
-        assert_eq!(external_notes(&external), vec!["2 parts or subassemblies from other Onshape documents (for example standard content) are not pinned to an exact state of their document, so their geometry is not fetched; the bundle lists them."]);
+        assert_eq!(external_notes(&external), vec!["3 parts or subassemblies from other Onshape documents (for example standard content) are listed in the bundle without their geometry."]);
         assert!(external_notes(&BTreeSet::new()).is_empty());
 
         for key in [

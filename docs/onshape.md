@@ -488,8 +488,9 @@ The ZIP contains `manifest.json` and raw response bytes without rewriting the JS
   Referenced elements in the same document are fetched too, including Part Studios.
   References to other documents appear in manifest `external` entries with
   `documentId` and `elementId`, plus `microversionId` and `versionId` when known;
-  those documents are not fetched. Standard content and other references without a
-  microversion are recorded unpinned; fetch report `notes` name this gap without ids.
+  those documents are not fetched. References without a microversion are recorded
+  without `microversionId`. Fetch report `notes` give the number of references to
+  other documents, such as standard content, whose geometry the bundle lacks.
 
 No separate Parasolid, mass-property, FeatureScript, translation-status, or
 account metadata files are included. Dutchman follows assembly references within the document

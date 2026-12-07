@@ -5726,7 +5726,7 @@ mod paste_inputs {
         }
     }
 
-    const UNPINNED_NOTE: &str = "2 parts or subassemblies from other Onshape documents (for example standard content) are not pinned to an exact state of their document, so their geometry is not fetched; the bundle lists them.";
+    const UNPINNED_NOTE: &str = "2 parts or subassemblies from other Onshape documents (for example standard content) are listed in the bundle without their geometry.";
 
     /// Reports the unpinned-reference note, then holds until the shot is taken.
     fn noted_fetch(
@@ -5773,7 +5773,7 @@ mod paste_inputs {
             paste(&mut h, LINK);
             let started = Instant::now();
             while h
-                .query_by_label_contains("are not pinned to an exact state")
+                .query_by_label_contains("listed in the bundle without their geometry")
                 .is_none()
             {
                 assert!(started.elapsed() < Duration::from_secs(30), "no note");
