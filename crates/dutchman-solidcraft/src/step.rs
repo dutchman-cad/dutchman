@@ -48,6 +48,20 @@ pub(crate) fn restatable(model: &Model) -> Result<(), Error> {
 
 /// cadmpeg's plan for restating the model as STEP, refused when it carries no geometry.
 fn plan(model: &Model) -> Result<cadmpeg_ir::codec::write::ExportPlan, Error> {
+    if crate::sketches_only(model) {
+        let subject = if model
+            .source_file
+            .as_deref()
+            .is_some_and(|name| name.ends_with(".onshape-bundle"))
+        {
+            "the Part Studio"
+        } else {
+            "the design"
+        };
+        return Err(Error::NoGeometry(format!(
+            "{subject} has only sketches, no bodies"
+        )));
+    }
     // With no bodies at all, cadmpeg plans an empty file rather than saying so. Without a face,
     // cadmpeg writes what is left (wire edges, points), none of it a solid or a surface.
     if model.ir.geometry.bodies.is_empty() || model.ir.geometry.faces.is_empty() {

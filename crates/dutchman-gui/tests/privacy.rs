@@ -222,7 +222,8 @@ fn the_viewer_shows_exactly_the_report_and_reset_id_replaces_the_id() {
         elapsed: Some(2000),
     })
     .unwrap();
-    let day = dutchman_telemetry::day_string(today());
+    // Use the day captured by the recorder, even if UTC midnight has since passed.
+    let day = dutchman_telemetry::day_string(e.today);
     let json = dutchman_telemetry::report_json(&e.peek_report(&day).unwrap().unwrap());
     h.get_by_label("Show the pending report").click_accesskit();
     // The panel rereads the file every couple of seconds.

@@ -3920,18 +3920,23 @@ impl App {
                                         let name_label = ui
                                             .vertical(|ui| {
                                                 let label = ui.add(egui::Label::new(name).extend());
+                                                let mut subtitle = Vec::new();
                                                 if row
                                                     .get("kind")
                                                     .and_then(serde_json::Value::as_str)
                                                     .is_some_and(|k| !k.is_empty())
                                                 {
+                                                    subtitle.push(dutchman_core::module::layer_row_kind_label(row));
+                                                }
+                                                if let Some(holds) = dutchman_core::module::layer_counts_label(row) {
+                                                    subtitle.push(holds);
+                                                }
+                                                if !subtitle.is_empty() {
                                                     ui.add(
                                                         egui::Label::new(
-                                                            egui::RichText::new(
-                                                                dutchman_core::module::layer_row_kind_label(row),
-                                                            )
-                                                            .small()
-                                                            .weak(),
+                                                            egui::RichText::new(subtitle.join(" · "))
+                                                                .small()
+                                                                .weak(),
                                                         )
                                                         .extend(),
                                                     );
