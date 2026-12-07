@@ -11814,6 +11814,32 @@ fn two_sided_extrude_reaching_against_the_normal(reversed: bool) {
     }
 }
 
+/// Split two-sided extrudes target SolidCraft 0.52 and newer.
+fn two_sided_split_writer() -> SolidCraftWriter {
+    SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0))
+}
+
+/// The configured CLI, when it can replay a split two-sided extrude.
+fn two_sided_split_cli() -> Option<std::path::PathBuf> {
+    let cli = solidcraft()?;
+    let version = dutchman_solidcraft::solidcraft_version(&Verification::With(cli.clone()))
+        .and_then(|line| {
+            line.split_whitespace()
+                .last()?
+                .trim_start_matches('v')
+                .parse::<dutchman_solidcraft::SolidCraftVersion>()
+                .ok()
+        })?;
+    if dutchman_solidcraft::VersionGate::SplitTwoSidedExtrude.supported(version) {
+        Some(cli)
+    } else {
+        eprintln!("skipped: split two-sided extrudes need SolidCraft 0.52 or newer");
+        None
+    }
+}
+
 #[test]
 fn split_non_blind_extrudes_keep_one_source_outcome_and_each_draft() {
     for (first, second) in [
@@ -11831,10 +11857,7 @@ fn split_non_blind_extrudes_keep_one_source_outcome_and_each_draft() {
             definition["extent"]["first"]["draft"] = json!(0.02);
             definition["extent"]["second"]["draft"] = json!(0.04);
         });
-        let (document, report) = convert(
-            &model,
-            &SolidCraftWriter::new().verification(Verification::Off),
-        );
+        let (document, report) = convert(&model, &two_sided_split_writer());
         assert!(
             history_line(&report).starts_with("2 of 2 features rebuilt"),
             "{}",
@@ -11913,10 +11936,7 @@ fn split_through_all_cuts_match_the_symmetric_volume() {
         "first":{"termination":{"kind":"through_all"}},
         "second":{"termination":{"kind":"through_all"}}});
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-    let (doc, report) = convert(
-        &model,
-        &SolidCraftWriter::new().verification(Verification::Off),
-    );
+    let (doc, report) = convert(&model, &two_sided_split_writer());
     let cuts: Vec<_> = doc["features"]
         .as_array()
         .unwrap()
@@ -11924,7 +11944,7 @@ fn split_through_all_cuts_match_the_symmetric_volume() {
         .filter(|f| f["operation"] == "cut")
         .collect();
     assert_eq!(cuts.len(), 2, "{}", history_line(&report));
-    if let Some(cli) = solidcraft() {
+    if let Some(cli) = two_sided_split_cli() {
         let actual = volumes(&cli, &written(&model).0);
         let expected = volumes(&cli, &written(&equivalent).0);
         assert_eq!(actual.len(), expected.len());
@@ -11943,10 +11963,7 @@ fn split_object_and_through_all_keep_their_ends_and_refuse_intersection() {
             definition["extent"] = json!({"kind":"two_sided", "first":first,
                 "second":{"termination":{"kind":"through_all"}}});
         });
-        let (document, report) = convert(
-            &model,
-            &SolidCraftWriter::new().verification(Verification::Off),
-        );
+        let (document, report) = convert(&model, &two_sided_split_writer());
         if op == "intersect" {
             assert!(
                 history_line(&report).contains("successive intersections cannot retain the union"),
@@ -11971,10 +11988,7 @@ fn a_later_face_end_can_select_the_first_half_of_a_split_extrude() {
         "kind":"two_sided", "first":{"termination":{"kind":"blind", "length":10.0}},
         "second":{"termination":{"kind":"through_all"}}});
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-    let (doc, report) = convert(
-        &model,
-        &SolidCraftWriter::new().verification(Verification::Off),
-    );
+    let (doc, report) = convert(&model, &two_sided_split_writer());
     assert!(
         history_line(&report).starts_with("3 of 3 features rebuilt"),
         "{}",
@@ -11991,17 +12005,14 @@ fn split_object_ends_round_trip_like_one_symmetric_sweep() {
         second["termination"]["plane"]["origin"]["z"] = json!(-10.0);
         definition["extent"] = json!({"kind":"two_sided", "first":first, "second":second});
     });
-    let (document, report) = convert(
-        &model,
-        &SolidCraftWriter::new().verification(Verification::Off),
-    );
+    let (document, report) = convert(&model, &two_sided_split_writer());
     assert!(
         history_line(&report).starts_with("2 of 2 features rebuilt"),
         "{}",
         history_line(&report)
     );
     assert_eq!(document["features"][2]["operation"], "join");
-    if let Some(cli) = solidcraft() {
+    if let Some(cli) = two_sided_split_cli() {
         let actual = volumes(&cli, &written(&model).0);
         assert_eq!(actual.len(), 1);
         assert!((actual[0] - 2000.0).abs() < 1e-4, "{actual:?}");
