@@ -718,7 +718,7 @@ pub fn linked_components_headline(report: &Value) -> Option<String> {
         return None;
     }
     let mut text = format!(
-        "{count} linked component{} {} in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it",
+        "{count} linked component{} {} in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it.",
         if count == 1 { "" } else { "s" },
         if count == 1 { "isn't" } else { "aren't" },
     );
@@ -732,11 +732,11 @@ pub fn linked_components_headline(report: &Value) -> Option<String> {
         .take(10)
         .collect();
     if !names.is_empty() {
-        text.push('\n');
+        text.push_str("\nMissing: ");
         text.push_str(&names.join(", "));
         let remaining = count.saturating_sub(u64::try_from(names.len()).unwrap_or(0));
         if remaining > 0 {
-            text.push_str(&format!(" and {remaining} more"));
+            text.push_str(&format!(" … and {remaining} more"));
         }
     }
     Some(text)
@@ -2013,12 +2013,21 @@ mod linked_headline_tests {
     use serde_json::json;
 
     #[test]
+    fn three_names_have_a_label_and_the_sentence_ends_with_a_period() {
+        let report = json!({"missing_linked_components": {"count": 3,
+            "names": ["Bracket", "Motor mount", "Plate"]}});
+        assert_eq!(linked_components_headline(&report).unwrap(),
+            "3 linked components aren't in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it.\nMissing: Bracket, Motor mount, Plate");
+    }
+
+    #[test]
     fn names_are_bounded_and_unknown_names_show_only_the_count() {
         let mut report = json!({"missing_linked_components": {"count": 12,
             "names": (0..12).map(|i| format!("Bracket {i}")).collect::<Vec<_>>()}});
         let text = linked_components_headline(&report).unwrap();
         assert!(text.starts_with("12 linked components aren't in this file. In Fusion,"));
-        assert!(text.ends_with("Bracket 9 and 2 more"));
+        assert!(text.contains("next to it.\nMissing: Bracket 0, Bracket 1"));
+        assert!(text.ends_with("Bracket 9 … and 2 more"));
         assert!(!text.contains("Bracket 10"));
         report["missing_linked_components"]["names"] = json!([]);
         assert!(!linked_components_headline(&report).unwrap().contains('\n'));

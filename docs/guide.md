@@ -1568,6 +1568,6 @@ An older electronics module must be updated before we can offer these choices.
 ### Missing linked components
 
 The result card puts missing linked components first, with the Fusion export fix. It lists
-up to 10 known names, followed by "and N more"; when names are unknown, it shows only
-the count. The command line shows the same warning before the other result details.
+up to 10 known names on a separate "Missing:" line, followed by "… and N more"; when names
+are unknown, it shows only the count. The command line shows the same warning before the other result details.
 The linked-components loss remains in the detailed report.

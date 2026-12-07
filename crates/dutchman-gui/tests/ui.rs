@@ -9148,10 +9148,11 @@ fn linked_components_screenshots() {
         progress: None, job: None, size: Some(4096),
         report: Some(serde_json::json!({"ok": true, "mode": "import",
             "missing_linked_components": {"count": 3, "names": ["Bracket", "Motor mount", "Plate"],
-                "message": "3 linked components aren't in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it"},
+                "message": "3 linked components aren't in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it."},
             "losses": []})),
     });
     harness.run_steps(8);
+    harness.get_by_label("3 linked components aren't in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it.\nMissing: Bracket, Motor mount, Plate");
     let language = std::env::var("DUTCHMAN_LANGUAGE").unwrap_or_else(|_| "en".into());
     shot(
         &mut harness,
