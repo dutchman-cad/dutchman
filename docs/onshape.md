@@ -496,7 +496,8 @@ The ZIP contains `manifest.json` and raw response bytes without rewriting the JS
   any entry is fetched, keeping the schema ID unchanged. Each prefix contains
   `features.json`, `bodydetails.json`, and `export.step`, fetched at
   `/v/{versionId}` with the entry configuration; no rollback details are included.
-  Missing access, non-Part Studios, missing versions, and entries beyond the cap or
+  Missing access, non-Part Studios, missing versions, failed STEP exports, and
+  entries beyond the cap or
   the call budget remain listed without `fetched`. Derived references are captured
   under `references/` as before.
   References without a microversion are recorded

@@ -1945,7 +1945,12 @@ fn capture<C: HttpClient>(
         }
         fetcher.session.max_calls = ceiling;
     }
-    let fetched = fetch_external(&mut fetcher, source, &external)?;
+    // Keep the final workspace consistency check's call.
+    let reserve = u32::from(source.kind == "w");
+    fetcher.session.max_calls = fetcher.session.max_calls.saturating_sub(reserve);
+    let fetched = fetch_external(&mut fetcher, source, &external);
+    fetcher.session.max_calls = fetcher.session.max_calls.saturating_add(reserve);
+    let fetched = fetched?;
     if source.kind == "w" {
         let final_mid = current_microversion(fetcher.session, source)?;
         let workspace = fetcher.cache.join("w");
@@ -2293,8 +2298,16 @@ mod external_configuration_tests {
     use super::*;
     #[test]
     fn external_geometry_reads_exports_and_caps() {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Fault {
+            None,
+            Missing,
+            Denied,
+            ExportRefused,
+            TranslationFailed,
+        }
         struct Mock {
-            missing: bool,
+            fault: Fault,
             calls: usize,
         }
         impl HttpClient for Mock {
@@ -2303,8 +2316,10 @@ mod external_configuration_tests {
                 let mut status = 200;
                 let body = if request.path.ends_with("/features") {
                     assert!(request.query.starts_with("configuration="));
-                    if self.missing {
-                        status = 404;
+                    match self.fault {
+                        Fault::Missing => status = 404,
+                        Fault::Denied => status = 403,
+                        _ => {}
                     }
                     b"{\"features\":[]}".to_vec()
                 } else if request.path.ends_with("/bodydetails") {
@@ -2313,8 +2328,17 @@ mod external_configuration_tests {
                     let body: Value = serde_json::from_slice(&request.body).unwrap();
                     assert_eq!(body["configuration"], "configured");
                     assert!(request.path.contains("/v/"));
-                    b"{\"requestState\":\"DONE\",\"resultExternalDataIds\":[\"synthetic\"]}"
-                        .to_vec()
+                    match self.fault {
+                        Fault::ExportRefused => {
+                            status = 403;
+                            b"{}".to_vec()
+                        }
+                        Fault::TranslationFailed => b"{\"requestState\":\"FAILED\"}".to_vec(),
+                        _ => {
+                            b"{\"requestState\":\"DONE\",\"resultExternalDataIds\":[\"synthetic\"]}"
+                                .to_vec()
+                        }
+                    }
                 } else {
                     b"ISO-10303-21;".to_vec()
                 };
@@ -2325,11 +2349,17 @@ mod external_configuration_tests {
                 })
             }
         }
-        for missing in [false, true] {
+        for fault in [
+            Fault::None,
+            Fault::Missing,
+            Fault::Denied,
+            Fault::ExportRefused,
+            Fault::TranslationFailed,
+        ] {
             let directory = tempfile::tempdir().unwrap();
             let credentials =
                 Credentials::new("testACCESS123456".into(), "testSECRET567890".into()).unwrap();
-            let mut client = Mock { missing, calls: 0 };
+            let mut client = Mock { fault, calls: 0 };
             let source = DocumentUrl {
                 host: DEFAULT_HOST.into(),
                 document: "1".repeat(24),
@@ -2362,7 +2392,7 @@ mod external_configuration_tests {
                 })
                 .collect();
             let fetched = fetch_external(&mut fetcher, &source, &entries).unwrap();
-            assert_eq!(fetched.len(), if missing { 0 } else { 100 });
+            assert_eq!(fetched.len(), if fault == Fault::None { 100 } else { 0 });
             assert_eq!(fetcher.files.len(), fetched.len() * 3);
             assert_eq!(
                 external_notes(&entries.difference(&fetched).cloned().collect()).len(),
@@ -2410,31 +2440,6 @@ fn fetch_external<C: HttpClient>(
         }
         let base = format!("{API}/partstudios/d/{document}/v/{version}/e/{element}");
         let query = format!("configuration={}", query_component(configuration));
-        let mut members = Vec::new();
-        for endpoint in ["features", "bodydetails"] {
-            let response =
-                fetcher
-                    .session
-                    .request("GET", &format!("{base}/{endpoint}"), &query, &[])?;
-            if matches!(response.status, 403 | 404) {
-                break;
-            }
-            if response.status != 200 {
-                return Err(response_error(
-                    Call::Features,
-                    Problem::Status(response.status, Body::of(&response)),
-                ));
-            }
-            let value: Value = serde_json::from_slice(&response.body).map_err(|_| {
-                response_error(Call::Features, Problem::NotJson(Body::of(&response)))
-            })?;
-            fetcher.session.credentials.check_json(&value)?;
-            privacy(&value)?;
-            members.push((format!("external/{n}/{endpoint}.json"), response.body));
-        }
-        if members.len() != 2 {
-            continue;
-        }
         let external_source = DocumentUrl {
             document: document.clone(),
             element: element.clone(),
@@ -2442,11 +2447,19 @@ fn fetch_external<C: HttpClient>(
             version: version.clone(),
             host: source.host.clone(),
         };
-        fetcher.export_external_step(
-            &external_source,
-            &format!("external/{n}/export.step"),
-            configuration,
-        )?;
+        let members = match read_external(fetcher, &base, &query, n).and_then(|members| {
+            fetcher.export_external_step(
+                &external_source,
+                &format!("external/{n}/export.step"),
+                configuration,
+            )?;
+            Ok(members)
+        }) {
+            Ok(members) => members,
+            Err(error) if skips_external(error.kind) => continue,
+            Err(error) if error.kind == ErrorKind::Budget => break,
+            Err(error) => return Err(error),
+        };
         for (name, bytes) in members {
             fetcher.add(name.clone(), bytes)?;
             fetcher.record_source(&name, "v");
@@ -2454,6 +2467,45 @@ fn fetch_external<C: HttpClient>(
         fetched.insert(entry.clone());
     }
     Ok(fetched)
+}
+
+/// The final features and body details of one external entry, not yet in the bundle.
+fn read_external<C: HttpClient>(
+    fetcher: &mut Fetcher<'_, '_, C>,
+    base: &str,
+    query: &str,
+    n: usize,
+) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut members = Vec::new();
+    for endpoint in ["features", "bodydetails"] {
+        let response = fetcher
+            .session
+            .request("GET", &format!("{base}/{endpoint}"), query, &[])?;
+        if response.status != 200 {
+            return Err(response_error(
+                Call::Features,
+                Problem::Status(response.status, Body::of(&response)),
+            ));
+        }
+        let value: Value = serde_json::from_slice(&response.body)
+            .map_err(|_| response_error(Call::Features, Problem::NotJson(Body::of(&response))))?;
+        fetcher.session.credentials.check_json(&value)?;
+        privacy(&value)?;
+        members.push((format!("external/{n}/{endpoint}.json"), response.body));
+    }
+    Ok(members)
+}
+
+/// Errors that concern one external entry only: it stays listed without geometry.
+fn skips_external(kind: ErrorKind) -> bool {
+    matches!(
+        kind,
+        ErrorKind::Auth
+            | ErrorKind::Response
+            | ErrorKind::Export
+            | ErrorKind::Transport
+            | ErrorKind::Unsupported
+    )
 }
 
 type ExternalReference = (String, String, Option<String>, Option<String>, String);
