@@ -11815,6 +11815,200 @@ fn two_sided_extrude_reaching_against_the_normal(reversed: bool) {
 }
 
 #[test]
+fn split_non_blind_extrudes_keep_one_source_outcome_and_each_draft() {
+    for (first, second) in [
+        (
+            json!({"termination":{"kind":"through_all"}}),
+            json!({"termination":{"kind":"through_all"}}),
+        ),
+        (
+            json!({"termination":{"kind":"blind", "length":2.0}}),
+            json!({"termination":{"kind":"through_all"}}),
+        ),
+    ] {
+        let model = changed_extrude(|definition| {
+            definition["extent"] = json!({"kind":"two_sided", "first":first, "second":second});
+            definition["extent"]["first"]["draft"] = json!(0.02);
+            definition["extent"]["second"]["draft"] = json!(0.04);
+        });
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).starts_with("2 of 2 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        let a = &document["features"][1];
+        let b = &document["features"][2];
+        assert_eq!(a["operation"], "new_body");
+        assert_eq!(b["operation"], "join");
+        assert_eq!(a["sketch"], b["sketch"]);
+        assert_eq!(a["extent"]["direction"], "positive");
+        assert_eq!(b["extent"]["direction"], "negative");
+        assert_ne!(a["extent"]["taper"], b["extent"]["taper"]);
+        assert!(a["extent"].get("distance2").is_none());
+    }
+}
+
+#[test]
+fn split_through_all_cuts_match_the_symmetric_volume() {
+    const CUT_SKETCH: &str = "test:generated:sketch#cut";
+    let body_count = 1;
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let m = &mut wire["model"];
+    m["features"][1]["outputs"] = json!([]);
+    let members: Vec<_> = (0..body_count)
+        .map(|i| json!({"kind":"body", "id":format!("test:generated:body#{i}")}))
+        .collect();
+    m["feature_result_topologies"] = if body_count == 0 {
+        json!([])
+    } else {
+        json!([{
+            "id":"test:generated:result#base", "output_of":"f3d:model:feature#2", "members":members
+        }])
+    };
+    let placement = m["sketches"][0]["placement"].clone();
+    m["sketches"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":CUT_SKETCH,
+            "name":"Cut sketch", "placement":placement,
+            "profiles":[[{"entity":"f3d:model:sketch-entity#5","reversed":false}]]}));
+    let mut cutter = circle(5, [5.0, 5.0], 1.0);
+    cutter["sketch"] = json!(CUT_SKETCH);
+    m["sketch_entities"].as_array_mut().unwrap().push(cutter);
+    let mut sketch = m["features"][0].clone();
+    sketch["id"] = json!("test:generated:feature#cut-sketch");
+    sketch["name"] = json!("Cut sketch");
+    sketch["ordinal"] = json!(2);
+    sketch["definition"]["value"]["value"]["sketch"]["sketch"] = json!(CUT_SKETCH);
+    let mut cut = m["features"][1].clone();
+    cut["id"] = json!("test:generated:feature#cut");
+    cut["name"] = json!("Through cut");
+    cut["ordinal"] = json!(3);
+    cut["dependencies"] = json!(["f3d:model:feature#2", "test:generated:feature#cut-sketch"]);
+    cut["definition"]["value"]["value"]["profile"] = json!({"kind":"planar", "value":{
+            "kind":"sketch_profiles", "value":{"sketch":CUT_SKETCH,"profiles":[0]}}});
+    cut["definition"]["value"]["value"]["op"] = json!("cut");
+    cut["definition"]["value"]["value"]["extent"] =
+        json!({"kind":"symmetric", "side":{"termination":{"kind":"through_all"}}});
+    m["features"].as_array_mut().unwrap().extend([sketch, cut]);
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+
+    let mut centered = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    centered["model"]["features"][1]["definition"]["value"]["value"]["extent"] =
+        json!({"kind":"symmetric", "side":{"termination":{"kind":"blind", "length":10.0}}});
+    model.ir = dutchman_core::ir_wire::from_str(&centered.to_string()).unwrap();
+    let equivalent = model.clone();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    let cut = features
+        .iter_mut()
+        .find(|f| f["id"] == "test:generated:feature#cut")
+        .unwrap();
+    cut["definition"]["value"]["value"]["extent"] = json!({"kind":"two_sided",
+        "first":{"termination":{"kind":"through_all"}},
+        "second":{"termination":{"kind":"through_all"}}});
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (doc, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let cuts: Vec<_> = doc["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["operation"] == "cut")
+        .collect();
+    assert_eq!(cuts.len(), 2, "{}", history_line(&report));
+    if let Some(cli) = solidcraft() {
+        let actual = volumes(&cli, &written(&model).0);
+        let expected = volumes(&cli, &written(&equivalent).0);
+        assert_eq!(actual.len(), expected.len());
+        for (a, b) in actual.iter().zip(&expected) {
+            assert!((a - b).abs() < 1e-4, "{actual:?} {expected:?}");
+        }
+    }
+}
+
+#[test]
+fn split_object_and_through_all_keep_their_ends_and_refuse_intersection() {
+    for op in ["new_body", "intersect"] {
+        let model = plane_ended_extrude(10.0, false, |definition| {
+            let first = definition["extent"]["side"].clone();
+            definition["op"] = json!(op);
+            definition["extent"] = json!({"kind":"two_sided", "first":first,
+                "second":{"termination":{"kind":"through_all"}}});
+        });
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        if op == "intersect" {
+            assert!(
+                history_line(&report).contains("successive intersections cannot retain the union"),
+                "{}",
+                history_line(&report)
+            );
+        } else {
+            assert_eq!(
+                document["features"][1]["extent"]["to"],
+                json!([37.0, -23.0, 10.0])
+            );
+            assert_eq!(document["features"][2]["extent"]["through_all"], true);
+        }
+    }
+}
+
+#[test]
+fn a_later_face_end_can_select_the_first_half_of_a_split_extrude() {
+    let mut model = face_ended_extrude(false, 0.0, true);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][1]["definition"]["value"]["value"]["extent"] = json!({
+        "kind":"two_sided", "first":{"termination":{"kind":"blind", "length":10.0}},
+        "second":{"termination":{"kind":"through_all"}}});
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (doc, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(doc["features"][3]["extent"]["to"][2], 10.0);
+}
+
+#[test]
+fn split_object_ends_round_trip_like_one_symmetric_sweep() {
+    let model = plane_ended_extrude(10.0, false, |definition| {
+        let first = definition["extent"]["side"].clone();
+        let mut second = first.clone();
+        second["termination"]["plane"]["origin"]["z"] = json!(-10.0);
+        definition["extent"] = json!({"kind":"two_sided", "first":first, "second":second});
+    });
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("2 of 2 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(document["features"][2]["operation"], "join");
+    if let Some(cli) = solidcraft() {
+        let actual = volumes(&cli, &written(&model).0);
+        assert_eq!(actual.len(), 1);
+        assert!((actual[0] - 2000.0).abs() < 1e-4, "{actual:?}");
+    }
+}
+
+#[test]
 fn unsupported_plane_and_vertex_extrude_ends_name_the_blocker() {
     for (termination, reason) in [
         (
@@ -11844,16 +12038,6 @@ fn unsupported_plane_and_vertex_extrude_ends_name_the_blocker() {
         (-10.0, "wrong_side", "not along the selected extrude side"),
         (10.0, "symmetric", "symmetric extrude to an object"),
         (10.0, "negative_end", "not along the selected extrude side"),
-        (
-            10.0,
-            "both_ends",
-            "ends both reach an object or run through all",
-        ),
-        (
-            10.0,
-            "through_all_end",
-            "running through all against the sketch normal",
-        ),
     ] {
         let model = plane_ended_extrude(z, false, |definition| {
             let side = definition["extent"]["side"].clone();

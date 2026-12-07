@@ -679,6 +679,10 @@ designs; Dutchman keeps its format 23 representation and existing writer checks.
 
 Symmetric and two-sided extrude drafts require SolidCraft 0.52 or newer.
 Symmetric distance is total thickness; two-sided drafts remain independent.
+Two non-blind ends, or through all against the sketch normal, use two one-sided
+extrudes with independent drafts and one source report outcome. Joins and cuts
+apply both sweeps; a new body joins the second sweep to the first. Intersections
+are not supported yet because successive intersections would discard both halves.
 Older targets keep the original geometry and report that draft on a symmetric
 or two-sided extrude is not supported yet. Same-side drafted extents and inner
 wires tapering like the outer wire remain unsupported.

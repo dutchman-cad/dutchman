@@ -113,6 +113,9 @@ pub(crate) fn map(
         .ok_or("its sketch is not an earlier mapped sketch")?;
     let sketch_feature = profile_sketch.unwrap_or(sketch.feature);
     let forward = forward(definition.get("direction"), sketch.normal)?;
+    if split_extent(definition, forward) {
+        return map_split(feature, definition, ctx, preceding);
+    }
     let mut reduced_definition = definition.clone();
     let mut reduced = false;
     let through_next = definition
@@ -523,6 +526,120 @@ pub(crate) fn map(
         fields.insert("body_names".to_owned(), json!(names));
     }
     Ok(out)
+}
+
+/// Only split cases the single-feature writer previously refused. Keep all existing
+/// one-feature extents byte-for-byte unchanged.
+fn split_extent(definition: &Value, forward: bool) -> bool {
+    if definition.pointer("/extent/kind").and_then(Value::as_str) != Some("two_sided") {
+        return false;
+    }
+    let first = definition
+        .pointer("/extent/first/termination/kind")
+        .and_then(Value::as_str);
+    let second = definition
+        .pointer("/extent/second/termination/kind")
+        .and_then(Value::as_str);
+    (first != Some("blind") && second != Some("blind"))
+        || (if forward { second } else { first }) == Some("through_all")
+}
+
+/// A union of opposite sweeps distributes over join and cut, but not intersection:
+/// successive intersections would retain only their common sketch plane.
+fn map_split(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    preceding: &[Value],
+) -> Result<Value, String> {
+    let op = operation(definition.get("op"))?;
+    if op == "intersect" {
+        return Err("a two-sided non-blind intersection is not supported yet: successive intersections cannot retain the union of both sides".to_owned());
+    }
+    if definition.get("solid").and_then(Value::as_bool) == Some(false) {
+        return Err("a two-sided non-blind sheet extrude is not supported yet: its two sheets cannot be joined as a solid".to_owned());
+    }
+    let mut first = definition.clone();
+    let mut second = definition.clone();
+    let first_fields = first
+        .as_object_mut()
+        .ok_or("its extrude definition is malformed")?;
+    first_fields.insert(
+        "extent".to_owned(),
+        json!({"kind":"one_sided", "side":definition.pointer("/extent/first")}),
+    );
+    let second_fields = second
+        .as_object_mut()
+        .ok_or("its extrude definition is malformed")?;
+    second_fields.insert(
+        "extent".to_owned(),
+        json!({"kind":"one_sided", "side":definition.pointer("/extent/second")}),
+    );
+    // Resolve explicit vectors too, using the same normal as the ordinary mapper.
+    let direction = definition
+        .get("direction")
+        .cloned()
+        .unwrap_or(json!({"kind":"profile_normal"}));
+    let opposite = match direction.get("kind").and_then(Value::as_str) {
+        None | Some("profile_normal") => json!({"kind":"reversed_profile_normal"}),
+        Some("reversed_profile_normal") => json!({"kind":"profile_normal"}),
+        Some("explicit") => {
+            let vector = v3(direction.get("vector")).ok_or("its direction is malformed")?;
+            let [x, y, z] = vector.map(|v| -v);
+            json!({"kind":"explicit", "vector":{"x":x,"y":y,"z":z}})
+        }
+        _ => return Err("its extrude direction is not supported yet".to_owned()),
+    };
+    second_fields.insert("direction".to_owned(), opposite);
+    if definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face") {
+        if let Some(offset) = number(definition.pointer("/start/offset")) {
+            if let Some(value) = second.pointer_mut("/start/offset") {
+                *value = json!(-offset);
+            }
+        }
+    }
+    let earlier_bodies = ctx.builds;
+    if op == "new_body"
+        && earlier_bodies
+        && !crate::VersionGate::ScopedBodies.supported(ctx.target_version)
+    {
+        return Err("a two-sided non-blind new-body extrude beside earlier bodies is not supported yet on this target: its second side needs scoped body selection".to_owned());
+    }
+    let mut a = map(feature, &first, ctx, preceding)?;
+    if op == "new_body" && earlier_bodies && a.get("body_names").is_none() {
+        return Err("a two-sided non-blind new-body extrude cannot resolve its first side's body for the second side to join".to_owned());
+    }
+    if a.get("operation").and_then(Value::as_str) == Some("new_body") {
+        second
+            .as_object_mut()
+            .ok_or("its extrude definition is malformed")?
+            .insert("op".to_owned(), json!("join"));
+    }
+    let mut b = map(feature, &second, ctx, preceding)?;
+    if let Some(fields) = b.as_object_mut() {
+        for key in ["sketch", "profiles"] {
+            if let Some(value) = a.get(key) {
+                fields.insert(key.to_owned(), value.clone());
+            }
+        }
+    }
+    if a.get("operation").and_then(Value::as_str) == Some("new_body") {
+        if let Some(names) = a.get("body_names") {
+            if crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
+                if let Some(fields) = b.as_object_mut() {
+                    fields.insert("targets".to_owned(), names.clone());
+                }
+            }
+        }
+    }
+    if let Some(fields) = a.as_object_mut() {
+        let label = name(feature).unwrap_or("Extrude");
+        fields.insert("name".to_owned(), json!(format!("{label} (first side)")));
+    }
+    // The final feature keeps the source name and body identity. Face selections use
+    // geometric points on that body, so both halves remain available to later picks.
+    ctx.extra.push(a);
+    Ok(b)
 }
 
 /// With just one body producer and no intervening operation, Through All cuts that
@@ -1196,6 +1313,27 @@ mod tests {
         let mixed = json!({"kind": "two_sided", "first": blind(3.0),
             "second": {"termination": {"kind": "through_all"}}});
         assert!(extent(Some(&mixed), true).is_err());
+    }
+
+    #[test]
+    fn split_only_the_previously_unrepresentable_extents() {
+        let blind = blind(3.0);
+        let all = json!({"termination":{"kind":"through_all"}});
+        let object = json!({"termination":{"kind":"to_face"}});
+        for (first, second, positive, negative) in [
+            (&blind, &blind, false, false),
+            (&all, &blind, false, true),
+            (&blind, &all, true, false),
+            (&object, &blind, false, false),
+            (&blind, &object, false, false),
+            (&all, &all, true, true),
+            (&object, &all, true, true),
+            (&object, &object, true, true),
+        ] {
+            let definition = json!({"extent":{"kind":"two_sided", "first":first, "second":second}});
+            assert_eq!(split_extent(&definition, true), positive);
+            assert_eq!(split_extent(&definition, false), negative);
+        }
     }
 
     #[test]
