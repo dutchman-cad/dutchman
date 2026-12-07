@@ -20,6 +20,8 @@ mod ops;
 #[allow(dead_code)]
 mod parameters;
 mod sketch;
+#[allow(dead_code)]
+mod sketch_geometry;
 mod timeline;
 
 #[cfg(test)]
