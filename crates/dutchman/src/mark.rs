@@ -296,8 +296,9 @@ mod tests {
         explicit.replace = true;
         assert!(scan(&explicit)[0].replace);
         std::fs::write(&output, stamp(&design("{}"), &made(&input)).unwrap()).unwrap();
-        assert_eq!(scan(&options)[0].reason, "made by Dutchman from this file");
-        assert!(scan(&options)[0].replace);
+        // The desktop reuses its untouched same-source design without asking.
+        assert!(scan(&options).is_empty());
+        assert!(scan(&explicit).is_empty());
         let other = dir.path().join("other.step");
         std::fs::write(&other, b"synthetic").unwrap();
         std::fs::write(&output, stamp(&design("{}"), &made(&other)).unwrap()).unwrap();

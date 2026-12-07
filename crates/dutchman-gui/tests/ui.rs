@@ -836,7 +836,7 @@ fn an_existing_file_in_the_output_folder_is_kept_and_the_new_design_is_numbered(
 
 /// All collisions are listed up front; per-file choices are applied without questions during the run.
 #[test]
-fn replacing_asks_once_and_lists_all_existing_outputs_before_start() {
+fn replacing_asks_only_for_outputs_the_user_changed() {
     std::env::set_var("DUTCHMAN_NO_TRASH", "1");
     for replace in [true, false] {
         let out = tempfile::tempdir().unwrap();
@@ -867,14 +867,10 @@ fn replacing_asks_once_and_lists_all_existing_outputs_before_start() {
             .query_by_label("These files already exist")
             .is_some());
         assert!(harness.query_by_label("synthetic_cube.sc").is_some());
-        assert!(harness.query_by_label("generated_unit_cube.sc").is_some());
+        assert!(harness.query_by_label("generated_unit_cube.sc").is_none());
         if !replace {
-            // Preserve the same-source default while keeping the edited design.
-            harness
-                .query_all_by_label("Keep both")
-                .nth(1)
-                .unwrap()
-                .click_accesskit();
+            // The unchanged same-source design is reused without asking.
+            harness.get_by_label("Keep both").click_accesskit();
             harness.run_steps(8);
         }
         harness.get_by_label("Start").click_accesskit();

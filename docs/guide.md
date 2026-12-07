@@ -1564,3 +1564,11 @@ For a Gerber set it lists each artwork file, and a drill file
 that does not say whether its holes are plated offers only Plated holes and
 Unplated holes. Tscircuit boards take no mapping.
 An older electronics module must be updated before we can offer these choices.
+
+If another file appears at an output name during desktop conversion, Dutchman asks
+whether to replace it or keep both. Keeping both saves the conversion under a
+numbered name. Inputs in the same batch always get separate output names.
+
+Matching STEP recovery replaces an unchanged partial native design automatically.
+A design you edited or put in its place still requires your replacement choice.
+Unchanged designs made from the same input are reused when you convert again.
