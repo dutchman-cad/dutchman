@@ -167,13 +167,13 @@ pub enum Body {
     Html,
     Text,
     Other,
-    Unlabelled,
+    Unlabeled,
     Cached,
 }
 impl Body {
     pub fn of(response: &Response) -> Self {
         let Some(kind) = response.headers.get("content-type") else {
-            return Self::Unlabelled;
+            return Self::Unlabeled;
         };
         let kind = kind.to_ascii_lowercase();
         if kind.contains("json") {
@@ -192,7 +192,7 @@ impl Body {
             Self::Html => "HTML",
             Self::Text => "text",
             Self::Other => "other",
-            Self::Unlabelled => "unlabelled",
+            Self::Unlabeled => "unlabeled",
             Self::Cached => "cached",
         }
     }
@@ -202,7 +202,7 @@ impl Body {
             Self::Html => Some("HTML reply"),
             Self::Text => Some("text reply"),
             Self::Other => Some("reply of another type"),
-            Self::Unlabelled => Some("reply without a content type"),
+            Self::Unlabeled => Some("reply without a content type"),
         }
     }
 }
@@ -243,7 +243,7 @@ fn response_error(call: Call, problem: Problem) -> Error {
         _ => problem.label().to_owned(),
     };
     let hint = match problem {
-        Problem::Status(_, Body::Html) | Problem::NotJson(Body::Html | Body::Text | Body::Other | Body::Unlabelled) => "something between this computer and Onshape answered instead of Onshape: turn off a VPN or an antivirus or company proxy that scans HTTPS, or try another network, then retry",
+        Problem::Status(_, Body::Html) | Problem::NotJson(Body::Html | Body::Text | Body::Other | Body::Unlabeled) => "something between this computer and Onshape answered instead of Onshape: turn off a VPN or an antivirus or company proxy that scans HTTPS, or try another network, then retry",
         Problem::Status(400 | 404, _) => "check that the link's tab exists in this workspace or version, update Dutchman, and retry",
         Problem::Status(500..=599, _) => "Onshape server error, retry later",
         Problem::NotJson(_) => "retry, and report it if it repeats",
@@ -2531,7 +2531,7 @@ mod optional_step_tests {
             ("featurescript", 500, json, "{}", Call::Featurescript, Problem::Status(500, Body::Json), "Onshape returned an unexpected response (featurescript call, HTTP 500); Onshape server error, retry later.".to_owned()),
             ("features", 200, json, "not JSON: private response", Call::Features, Problem::NotJson(Body::Json), "Onshape returned an unexpected response (features call, body not JSON); retry, and report it if it repeats.".to_owned()),
             ("features", 200, "text/html; charset=utf-8", "<html>private response</html>", Call::Features, Problem::NotJson(Body::Html), format!("Onshape returned an unexpected response (features call, body not JSON, HTML reply); {proxy}")),
-            ("features", 200, "", "private response", Call::Features, Problem::NotJson(Body::Unlabelled), format!("Onshape returned an unexpected response (features call, body not JSON, reply without a content type); {proxy}")),
+            ("features", 200, "", "private response", Call::Features, Problem::NotJson(Body::Unlabeled), format!("Onshape returned an unexpected response (features call, body not JSON, reply without a content type); {proxy}")),
             ("features", 502, "text/html", "<html>private response</html>", Call::Features, Problem::Status(502, Body::Html), format!("Onshape returned an unexpected response (features call, HTTP 502, HTML reply); {proxy}")),
             ("elements", 200, json, "[]", Call::Elements, Problem::Shape("element not in the document's tab list"), "Onshape returned an unexpected response (elements call, element not in the document's tab list); check document access, update Dutchman, and retry.".to_owned()),
         ] {
