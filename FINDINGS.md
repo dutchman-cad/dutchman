@@ -1,167 +1,196 @@
 # RailCore replay investigation
 
-## Comparison frame
-
-`assembly::prepare_history` maps and checks the leaf `part` before assembly placement.
-`SolidCraftWriter::check` builds the original with `Live::Original` and
-`stand_up = false`; the replay uses the same standalone part frame.
-`document::history_design` suppresses the history for the original comparison.
-No occurrence is selected for this check. Assembly placement is applied later.
-
-`verify::parse` derives each body's center from its bounding box, not its center
-of mass. `match_bodies` checks center placement before bounds, volume, and area.
-Consequently a different height can produce the reported position difference;
-the message alone does not establish an occurrence translation.
-
-## Extent mapping
-
-`history::extrude::extent` writes `direction = positive` or `negative` for
-`one_sided`, with `distance` holding a positive length. Only source `symmetric`
-extents write `direction = symmetric` and `convention = total_distance`.
-`side` refuses nonpositive blind lengths. `Context::bound_parameter` and
-`owned_parameter` write `abs(name)` for a negative source parameter: direction
-is carried separately. These initial code-path observations are supplemented by the source evidence
-below.
-
-## Baseline execution
-
-The first queued attempt exited 127 because worktree synchronization omitted
-the ignored `.lane/before.sh`. An explicit `.lane` dependency was not present
-on the remote worker, so that queued attempt was canceled. The replacement
-passes the same script as a shell argument and declares only the two required
-fixture/release inputs. All generated logs and conversion files go under
-`.lane/before`.
-
-Baseline job: `1796583409.460876-74f64247` (aurora), exit 0. Results below.
-
-## Root cause established from the decoded leaf part
+## Current findings (supersede the earlier annular-cut explanation)
 
 The affected source design is `8720ea4b-0a16-4bbf-91e6-afc4e5f48290.f3d`.
-The leaf holding ordinals 584/586/588 has **no base feature**. Ordinal 589,
-`Base Feature1`, belongs to the separate `Leadscrew Coupler` leaf. Before the
-fix, the affected leaf contains Sketch1 and Sketch3, but not Sketch2.
+300ZL rows 584 / 586 / 588 are Extrude1 / Extrude2 / Extrude3 of one leaf.
+The leaf has no base feature; row 589 belongs to another leaf.
 
-The decoded Extrude2 operation is already normalized to
-`direction.kind = reversed_profile_normal`,
-`extent.kind = one_sided`, `extent.side.termination.kind = blind`, and
-`extent.side.termination.length = 17.5`. Its signed source parameter `d5`
-and `source_properties.extrude_to_distance` are both -17.5. The positive
-CADIR magnitude and separate reversed direction agree: this is not symmetric
-extrusion or a double sign.
+Extrude2 is a reversed-profile-normal one-sided blind cut of 17.5 mm. Its
+historical_faces fallback has the outer cap boundary at z=25, radius 9.5.
+The decoder retains Sketch2 (reference ending `@232`) and loop indices `0,1`.
+That sketch lives in a reference-sketch leaf and has concentric circles of
+radii 9.5 and 4.0. The qualified sketch exists with two profiles. The original
+8.750 mm message is a bounding-box-center difference, not assembly translation:
+cutting the full cap removes the upper 17.5 mm of the cylinder.
 
-The problem is its `profile.value.kind = historical_faces`: that fallback
-selects input face `...Extrude2:277:4:32`. Its only decoded circular boundary
-has radius 9.5 at z=25. It is the entire cylinder cap. Meanwhile
-`source_properties.historical_face_sketch` retains
-`f3d:model:sketch#f3d%3AFusionAssetName[Active]/Design1/BulkStream.dat@232`, and
-`historical_face_profiles` retains `0,1`. The original Sketch2 has concentric
-circles of radii 9.5 and 4.0 at z=25. That sketch remains in the separate
-reference-sketch leaf, but is not reached by the historical-face profile when
-Dutchman slices the solid-producing leaf.
+The prior implementation restores the sketch selection in the traversal JSON,
+which carries Sketch2 into the slice, but typed extraction copies the original
+feature definition. Thus the historical-face fallback remains in the writer.
+This explains why Sketch2 maps while the three extrudes remain blocked.
 
-Thus the old mapper builds a full-disk cut, leaving a cylinder ending at z=7.5,
-instead of the annular cut. Its box center is z=3.75 rather than z=12.5:
-`12.5 - 3.75 = 8.75`. This explains the exact reported distance without an
-occurrence translation or a symmetric extent.
+**Retaining all restored loops as an annulus is wrong.** A real conversion with
+that change removed the position difference but produced volume 2,858.849315 mm³
+instead of the original 6,061.310326 mm³. The difference is 3,202.461011 mm³.
+Those values distinguish the annular cut from a central bore; the retained loop
+list is candidate evidence, not a resolved selection. That trial also lost
+previously mapped rows, so it is not retained as the solution.
 
-The fix restores the resolved sketch selection from those two decoded metadata
-fields **before component extraction**. It resolves the sketch in the same
-linked-design namespace, requires every index to exist, and retains the old
-fallback when metadata cannot resolve. Existing sketch placement proofs still
-choose the frame; the existing sketch profile mapper treats the nested selected
-loops as outer boundary plus hole. No verification tolerance or comparison is
-changed, and no native bytes are decoded in Dutchman.
+The final approach keeps the decoded historical-face profile and the existing
+successful output. Only when its complete replay differs, the writer retries
+subsets of one retained sketch loop list, capped at three loops / seven subsets
+and 120 seconds shared across the retry. Every candidate is checked against the
+complete original shape. Exactly one match is required. Ties, unavailable
+measurements, candidates that cannot map, offset planes, multiple ambiguous
+features, or an exhausted budget retain the original result. Existing version,
+placement, body count, bounds, volume, and area checks remain in force.
 
-### Extents written by the mapper
+Synthetic tests exercise a unique complete-shape match, ties, and unavailable
+measurements, with concentric loops sharing the same center. No native file
+bytes are interpreted in Dutchman, and neither Cargo manifest nor lockfile is
+changed in the worktree.
 
-| Row | Feature | Operation and sketch plane | SolidCraft extent |
-| --- | --- | --- | --- |
-| 584 | Extrude1 | `new_body`, XY at z=0, radius 9.5 | `direction: positive`, `distance: d2` (25 mm) |
-| 586 | Extrude2 | `cut`, z=25; old fallback disk vs restored annulus | `direction: negative`, `distance: abs(d5)` (17.5 mm) |
-| 588 | Extrude3 | `cut`, Sketch3 at z=7.5, selected radius-2.5 loop | `direction: negative`, `distance: 0 mm`, `to` on the z=0 face |
+## Synthetic fixture repairs
 
-These extent values follow the decoded definitions and mapper branches; the
-pre-fix final document clips failed extrudes, so it cannot be used as a full
-serialized dump of the failed replay. The diagnostic leaf conversion reproduces
-the mismatch, and its source dump establishes the lost Sketch2 and full-cap
-fallback. The temporary diagnostic test was removed after inspection. It exited
-101 after additionally trying to convert a reference-only leaf with no solids;
-that diagnostic failure is not a regression test failure.
+The IR reader first printed `identity is invalid: synthetic:state#input`.
+Both selected topology IDs needed a namespace segment. The next error was
+`missing field native`; the selection now supplies a synthetic native label.
+The fixture helper now prints the reader error on failure.
 
-## Initial before results
+A third problem was positional assignment: the reader sorts features by ID,
+so `features[1]` attached the metadata to the sketch builder. The test now finds
+the extrude by ID. Its metadata-free slice omits the sketch, and its metadata
+slice carries the sketch while preserving the decoded face fallback.
 
-| File | Mapped | Rebuilt | Feature rows |
+With these fixture repairs, temporarily forcing the prepared annular selection
+into the typed part made the old implementation fail exactly on historical_faces
+versus sketch_profiles. That trial passed all 694 core tests but the real file
+proved its geometric assumption wrong, as described above. Final tests instead
+cover preservation plus the writer's measured candidate choice.
+
+## Baselines saved before overwrite
+
+| File | Mapped | Rebuilt | Rows |
 | --- | ---: | ---: | ---: |
-| RailCore II 300ZL - Nov 2019 | 306 | 286 | 556 |
+| RailCore II 300ZL - Nov 2019 | 307 | 287 | 557 |
 | RailCore II 300ZLT | 264 | 242 | 480 |
 
-The initial `.r300.sh` prints the requested row interval only for the 300ZL:
+300ZL 584 / 586 / 588: blocked with the 8.750 mm position message.
+300ZL 585 (Sketch2) and 591 map. Complete per-row snapshots were printed by the
+worker, saved locally in `.lane/row-summaries.b64`, and embedded in `.check.sh`
+for the final comparison. They contain all 557 and 480 rows, not just totals.
 
-```text
-580 base_feature Base Feature1 mapped
-581 cosmetic_thread Thread1 mapped
-582 extrude Extrude1 mapped
-584 extrude Extrude1 blocked | replay differs (a body sits 8.750 mm from the original's position)
-586 extrude Extrude2 blocked | replay differs (a body sits 8.750 mm from the original's position)
-588 extrude Extrude3 blocked | replay differs (a body sits 8.750 mm from the original's position)
-589 base_feature Base Feature1 mapped
-590 base_feature Base Feature1 mapped
-592 extrude Extrude1 mapped
-585 sketch Sketch2 mapped
-591 sketch Sketch1 mapped
-```
+The failed annular trial's 300ZL totals were 300 / 280 / 550; its complete row
+snapshot is `.lane/after-row-summaries.b64`. Do not use it as the baseline.
 
-Rows 583 and 587 were absent from that report interval. The baseline job exited
-0 in 1,486 seconds. Full files were not returned: buildq classified the fixture
-input as private, allowing only counts artifacts back. Later jobs do not retain
-ignored `.lane` files from earlier runs. Follow-up scripts print the relevant
-evidence before exiting instead.
+## Validation and infrastructure
 
-## Validation status at the 90-minute wait limit
+All Cargo runs use cl-buildq. No local Cargo, git metadata writes, commits,
+pushes, GitHub calls, or messages to anyone were made. Scratch/output lives in
+`.lane`; the preexisting root scripts are retained as the batch entry points.
 
-The implementation and two synthetic regression tests are written. The temporary
-public-file diagnostic test is removed. The existing closing-brace correction in
-`crates/dutchman-solidcraft/tests/history.rs` was present on entry and is preserved.
+Several release attempts were killed by the worker's systemd-oomd, explicitly
+reported as combined worker memory pressure rather than the job's 36 GiB limit:
+1796619522.611466-c3afff6c, 1796626660.061502-73374548, and
+1796629481.469060-9cbea250. Reducing release Cargo jobs to one did not avoid it.
+The conversion harness now builds the debug CLI with one worker to avoid LTO.
 
-Passed:
+Harness corrections: partial conversions return 1 with readable JSON reports;
+print that exit status and validate the reports instead of aborting before the
+comparison. The worker has no `rg`; its summary printing uses `grep`.
 
-- Initial `.r300.sh` baseline batch: exit 0, both file totals above.
-- Formatting job `1796586388.460128-256a61c8`: `cargo fmt --all`, exit 0.
-  The final changed Rust files were also formatted with rustfmt afterward.
-- `git diff --check`: exit 0 on the final changes.
-- `python3 scripts/changelog.py check`: exit 0 on the final fragment.
-- Final `git diff -- Cargo.toml Cargo.lock`: empty; neither file was edited here.
+Before the candidate retry was added, the batches passed formatting, clippy,
+694 core library tests, 598 SolidCraft library tests, and 603 history tests.
+The rejected annular trial (1796631607.821583-b0df1f88) exited 1 after
+4,909 seconds. 300ZLT also lost seven rows (257 mapped / 235 rebuilt / 473).
+That trial is not the final implementation.
 
-**Blocked / not established:** validation batch
-`1796586495.763332-fb5265ca`, queued at 19:48:15 UTC on December 6, was still
-active at 21:18:50 UTC, more than 90 minutes later. Its last output was
-`Compiling dutchman-core`; it had not returned a test result or exit status.
-The batch contains, in order:
+Final candidate batch 1796637105.636402-157a9568 has passed the targeted unique
+shape / tie / unavailable-measurement test, formatting, clippy, all 694 core
+library tests, all 599 SolidCraft library tests, and all 603 history tests.
+The synthetic candidate history uses a square base followed by concentric cut
+candidates; constructing those circles as new bodies correctly triggers the
+existing source-area proof and was corrected during test development.
 
-```sh
-cargo test --release -j 3 -p dutchman-core historical_face_metadata -- --nocapture
-cargo fmt --all --check
-cargo clippy -j 3 -p dutchman-core -p dutchman-solidcraft --all-targets -- -D warnings
-cargo test --release -j 3 -p dutchman-solidcraft --lib --test history
-```
+The row comparison counts duplicate report rows separately (a dictionary by
+ordinal/kind/name would conflate repeated occurrences). Both original snapshots
+are restored before conversion; every row must remain present, every previously
+mapped row must remain mapped, and 300ZL 584/586/588 must map.
 
-The first command accidentally omitted `--lib`, so it may compile additional
-integration targets before running the two filtered tests. No full test suite
-was requested or run by that filter. The batch has not reported whether those
-tests pass. The later formatting check, clippy, and SolidCraft tests likewise
-have no completion result; **they must not be described as clean or passing**.
-The remote Cargo invocations resolved the supplied cadmpeg pin into their worker
-lockfile; the worktree's Cargo files remain unchanged.
+Local whitespace, shell syntax, Rust formatting, and changelog checks pass.
+Final real-file comparisons remain pending while the batch runs.
 
-**Blocked:** the after `.r300.sh` run and its mapped/rebuilt totals and rows for
-both files. The one-batched-job-at-a-time rule prevents starting it while the
-validation job is active. `.lane/after.sh` is prepared to run the supplied script
-with all artifacts under `.lane/after` and print rows 580–592 for both files.
-The original baseline script did not print that interval for 300ZLT, so its
-before rows are also unavailable. They must be obtained from another baseline
-conversion; no values have been invented or copied from the 300ZL report.
+## Assembly-specific retry path
 
-The geometry fix is therefore **not yet confirmed by a RailCore after conversion**.
-The source evidence identifies the lost annular sketch selection, and the change
-restores it without relaxing verification, but successful compilation, regression
-test results, clippy, and the final replay measurements remain required.
+Batch 1796637105.636402-157a9568 exited 1 after 3,635 seconds. Both reports
+retained all baseline rows and mapped statuses (independently compared from the
+saved snapshots), but 584/586/588 stayed blocked. The initial retry was hooked
+only into the standalone writer. **Assembly conversion uses the separate
+`assembly::prepare_history` path**, which had no retry. That path now uses the
+same complete-shape candidate confirmation before partial-history fallback.
+There is a synthetic regression test for assembly preparation itself, in addition
+to the candidate-policy test. These latest changes still need validation.
+
+Further corrections: use the normal measuring host for existing prefix proofs;
+discard subsets that the mapper cannot emit, as existing inference does; retain
+the fallback on unavailable measurements or ties. Try a retained selection when
+the face cannot map as well as when its complete replay differs. Verification
+Off skips the retry. Targets below the checked-in release window skip it. The
+candidate list stores definitions only and creates one trial model at a time,
+with a memory check before each clone.
+
+The version-window refresh command failed on DNS. The implementation uses
+`WINDOW_OLDEST`, preserves the 0.18.2 floor and all existing writer checks, and
+has a synthetic older-target refusal assertion.
+
+The first leaf-only diagnostic (1796640752.579253-3308005d) exited 101 after
+1,653 seconds because a direct-part lookup by globally qualified feature ID
+found no part. The archive's part models are nested. The replacement recurses
+and selects the leaf by the decoded sketch reference ending @232 and signed
+-17.5 distance. It will print the neutral leaf IR for `.lane` reuse and trace
+the exact standalone retry path. Active job: 1796642615.037677-a0bff5ff.
+Do not submit another job until that run prints EXIT. The temporary probe block
+in `.check.sh` and environment-gated PROFILE logs must be removed before handoff.
+
+The recursive lookup did find the leaf, but copying its large JSON through a shell argument exceeded ARG_MAX; that captured result was lost. The streaming rerun writes all output directly to `.lane/leaf-stream.log` and extracts the neutral IR into `.lane/leaf-wire.json`. It has already passed both targeted tests, including assembly preparation, before reading the archive. Active client session: 42404. buildq: queued dutchman job 1796644376.290170-177c875e (2 waiting for dutchman)
+
+## Real-leaf confirmation and final validation
+
+The streaming leaf probe 1796644376.290170-177c875e exited 0 after 1,753
+seconds. Its neutral leaf IR is saved only under `.lane/leaf-wire.json`.
+The trace reached a complete history whose original face replay differed by
+8.750 mm. It measured three candidates: full cap -> position difference;
+inner circle -> Matches; annulus -> volume difference 3,202.461011 mm³.
+The matching source/replay volumes were 6,061.310326019808 / 6,061.310326019807
+mm³, areas both 2,577.6767722704253 mm², and bounds, closed shell, analytic
+face kinds, and parameters matched. The standalone leaf replay verified.
+
+All temporary probe code and PROFILE output are removed. Confirmed regions now
+use the existing inferred-profile report object (original_shape, one match,
+number of candidates measured; no direct surface-distance value) and a Degraded
+confirmation note. No profile-area flag or tolerance is overridden.
+
+Final batch 1796646553.920283-e122007f is active (client session 10318), with
+complete output in `.lane/final-check.log`. It has demonstrated the assembly
+regression FAILS when only the new assembly retry is removed, then restored the
+source and passed formatting, clippy, 694 core library tests, 600 SolidCraft
+library tests, and 603 history tests. Both real-file conversions and the
+multiplicity-preserving row comparison are still running. Wait for EXIT.
+
+## Final status: requested validation complete
+
+Batch 1796646553.920283-e122007f exited **0** after 3,718 seconds. The temporary
+old-assembly-path run failed its named regression as expected; restored-source
+formatting, clippy, 694 core library tests, 600 SolidCraft library tests, and
+603 history tests passed. The diagnostic probe and temporary negative-test
+control block have been removed from the handoff scripts; production tracing
+is removed.
+
+| File | Before mapped / rebuilt / rows | After mapped / rebuilt / rows |
+| --- | --- | --- |
+| 300ZL | 307 / 287 / 557 | 312 / 292 / 559 |
+| 300ZLT | 264 / 242 / 480 | 269 / 247 / 482 |
+
+300ZL 584/586/588: blocked -> mapped. 300ZLT 412/414/416: blocked -> mapped.
+Additional Sketch1/Sketch3 rows are 583/587 and 411/415. Counter-based comparisons
+preserving duplicate-row multiplicity found **zero missing rows and zero lost
+mapped statuses in both files**. The individual conversion commands return 1
+for other partial histories; the validation batch exits 0 because the requested
+success conditions pass.
+
+Final row snapshots are `.lane/recovered-final-rows.json`; complete validation
+output is `.lane/final-check.log`. These diagnostic artifacts and these notes
+are not PR fixtures. The handoff description is self-contained in
+`LANE-PR-BODY.md`. Release validation and remaining CI checks still need a worker;
+release attempts were killed by shared-worker memory pressure. The dynamic
+release-window refresh failed DNS; the checked-in window guard is tested.

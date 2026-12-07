@@ -1482,8 +1482,13 @@ that do not resolve to one body retain the named
 `history/through-all-body-unresolved` loss. A face-profile extrude starting from
 the same historical input face with zero offset uses its proven profile plane;
 the existing boundary and outward-normal replay checks still apply. When the decoder
-retains a resolved sketch selection alongside a fallback face selection, component
-extraction carries that sketch and its selected profiles into the part. Other
+retains sketch loops alongside a fallback face selection, component extraction
+carries the sketch into the part without treating those loops as a resolved region.
+If the face replay differs or cannot be mapped, Dutchman can try up to seven subsets of one retained
+loop list (at most three loops). Only a unique complete-shape match replaces the
+face fallback; subsets that cannot be mapped are discarded. Ties, unavailable
+measurements, offset planes, and a 120-second retry limit keep the previous result. A confirmed choice reports
+`history/profile-selection-confirmed`. Other
 face-profile object starts and ends retain `history/face-extrude-object`. Older
 targets retain both previous refusals and the original geometry.
 

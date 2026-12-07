@@ -4341,6 +4341,9 @@ fn edit_feature(
     carried_features: &BTreeSet<String>,
     definition: Option<&str>,
 ) -> Result<(), String> {
+    // Prepared sketch references guide traversal. Keep the decoded historical-face
+    // fallback here: its retained loop list is evidence for candidate selections,
+    // not proof that all those loops bound the region the user selected.
     // A sketch feature carried in from another component is this one's now.
     if carried_features.contains(feature.id.as_str()) {
         feature.product_definition = match definition {
@@ -6348,11 +6351,24 @@ mod tests {
     }
 
     #[test]
-    fn historical_face_metadata_restores_the_selected_sketch_before_slicing() {
-        let selection = json!({"kind": "historical_faces", "value": {"state": "synthetic:state#input", "faces": ["synthetic:face#top"]}});
-        let mut model = repeated_sketch_part([100.0, 10.0], selection);
+    fn historical_face_metadata_carries_the_sketch_and_preserves_the_face_fallback() {
+        let selection = json!({"kind": "historical_faces", "value": {"state": "synthetic:model:state#input", "faces": ["synthetic:model:face#top"], "native": ["synthetic cap"]}});
+        let mut model = repeated_sketch_part([100.0, 10.0], selection.clone());
+        let baseline = local_assembly(&model).unwrap().unwrap();
+        let baseline_part = baseline
+            .parts
+            .iter()
+            .find(|p| feature_ids(p).contains(&"synthetic:model:feature#extrude".to_owned()))
+            .unwrap();
+        assert!(!feature_ids(baseline_part).contains(&"synthetic:model:feature#sketch".to_owned()));
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-        wire["model"]["features"][1]["source_properties"] = json!({
+        let extrude = wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|feature| feature["id"] == "synthetic:model:feature#extrude")
+            .unwrap();
+        extrude["source_properties"] = json!({
             "historical_face_sketch": "synthetic:model:sketch#layout",
             "historical_face_profiles": "0"
         });
@@ -6372,7 +6388,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             extrude["definition"]["value"]["value"]["profile"]["value"],
-            selected_layout_profile()
+            selection
         );
     }
 
@@ -6459,7 +6475,7 @@ mod tests {
     #[test]
     fn a_repeated_component_checks_every_curve_for_a_whole_sketch_selection() {
         let selection = json!({"kind": "sketch", "value": "synthetic:model:sketch#layout"});
-        let model = repeated_sketch_part([100.0, 10.0], selection);
+        let model = repeated_sketch_part([100.0, 10.0], selection.clone());
         let part = slice_repeated_sketch(&model);
         assert!(!feature_ids(&part).contains(&"synthetic:model:feature#sketch".to_owned()));
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
