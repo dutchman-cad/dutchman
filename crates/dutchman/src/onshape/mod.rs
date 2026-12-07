@@ -155,8 +155,8 @@ impl Call {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Problem {
-    Status(u16),
-    NotJson,
+    Status(u16, Body),
+    NotJson(Body),
     Shape(&'static str),
     Size,
 }
