@@ -9130,3 +9130,33 @@ fn board_layers_dialog_maps_drill_file() {
         std::fs::write(dir.join("board-layers-drill.md"), index).unwrap();
     }
 }
+
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn dropzone_screenshots() {
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    for (theme, name) in [
+        (ThemePreference::Light, "day"),
+        (ThemePreference::Dark, "night"),
+    ] {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| test_app(cc));
+        h.ctx.set_theme(theme);
+        h.run_steps(8);
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        h.run_steps(8);
+        assert!(
+            h.query_by_label("SolidCraft 0.57").is_some(),
+            "set SOLIDCRAFT_CLI to the 0.57 release"
+        );
+        assert!(h
+            .query_by_label("Circuit boards: Altium, KiCad, tscircuit and Gerber")
+            .is_some());
+        h.render()
+            .unwrap()
+            .save(dir.join(format!("dropzone-{name}.png")))
+            .unwrap();
+    }
+}
