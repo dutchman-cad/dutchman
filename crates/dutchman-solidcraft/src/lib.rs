@@ -1492,11 +1492,7 @@ impl SolidCraftWriter {
         if matches!(self.verification, Verification::Off) {
             return None;
         }
-        let [major, minor, patch] = WINDOW_OLDEST;
-        let oldest = format!("{major}.{minor}.{patch}")
-            .parse::<SolidCraftVersion>()
-            .ok()?;
-        if self.resolved_version() < oldest {
+        if !VersionGate::HistoricalProfileRecovery.supported(self.resolved_version()) {
             return None;
         }
         let started = dutchman_core::time::Instant::now();
