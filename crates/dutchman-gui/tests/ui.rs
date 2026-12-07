@@ -8868,7 +8868,12 @@ fn board_layers_dialog_picks_role() {
                 "The Layers table of a board with typed mechanical layers, beside the form.",
             );
         }
-        for label in ["Top Courtyard", "Courtyard", "Component outline"] {
+        for label in [
+            "Top Courtyard",
+            "Courtyard · 4 lines",
+            "Component outline · 4 lines",
+            "Empty",
+        ] {
             assert!(
                 harness.query_all_by_label(label).next().is_some(),
                 "{label}"

@@ -3920,18 +3920,31 @@ impl App {
                                         let name_label = ui
                                             .vertical(|ui| {
                                                 let label = ui.add(egui::Label::new(name).extend());
+                                                let mut subtitle = Vec::new();
                                                 if row
                                                     .get("kind")
                                                     .and_then(serde_json::Value::as_str)
                                                     .is_some_and(|k| !k.is_empty())
                                                 {
+                                                    subtitle.push(dutchman_core::module::layer_row_kind_label(row));
+                                                }
+                                                if let Some(counts) = dutchman_core::module::layer_counts_label(row) {
+                                                    subtitle.push(counts);
+                                                } else if row.get("counts").is_some_and(|counts| {
+                                                    counts.as_object().is_some_and(|counts| {
+                                                        ["lines", "arcs", "areas", "texts", "pads"].iter().all(|key| {
+                                                            counts.get(*key).and_then(serde_json::Value::as_u64) == Some(0)
+                                                        })
+                                                    })
+                                                }) {
+                                                    subtitle.push("Empty".to_owned());
+                                                }
+                                                if !subtitle.is_empty() {
                                                     ui.add(
                                                         egui::Label::new(
-                                                            egui::RichText::new(
-                                                                dutchman_core::module::layer_row_kind_label(row),
-                                                            )
-                                                            .small()
-                                                            .weak(),
+                                                            egui::RichText::new(subtitle.join(" · "))
+                                                                .small()
+                                                                .weak(),
                                                         )
                                                         .extend(),
                                                     );

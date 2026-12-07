@@ -2543,6 +2543,7 @@ fn layers_output(value: &serde_json::Value, json: bool) -> Result<String, serde_
         if gerber { "Role from" } else { "Type" }.to_owned(),
         "Default drawing".to_owned(),
         "Side".to_owned(),
+        "Holds".to_owned(),
     ]];
     for layer in layers {
         let field = |name| layer.get(name).and_then(serde_json::Value::as_str);
@@ -2558,9 +2559,10 @@ fn layers_output(value: &serde_json::Value, json: bool) -> Result<String, serde_
             kind,
             layer_role_label(field("drawn_as").unwrap_or_default()),
             layer_kind_label(field("side")),
+            dutchman_core::module::layer_counts_label(layer).unwrap_or_else(|| "—".to_owned()),
         ]);
     }
-    let widths: [usize; 4] = std::array::from_fn(|column| {
+    let widths: [usize; 5] = std::array::from_fn(|column| {
         rows.iter()
             .filter_map(|row| row.get(column))
             .map(|cell| cell.chars().count())
@@ -2571,7 +2573,7 @@ fn layers_output(value: &serde_json::Value, json: bool) -> Result<String, serde_
     for row in rows {
         for (column, cell) in row.iter().enumerate() {
             output.push_str(cell);
-            if column < 3 {
+            if column < 4 {
                 let width = widths.get(column).copied().unwrap_or_default();
                 output.extend(std::iter::repeat_n(
                     ' ',
@@ -2650,16 +2652,16 @@ mod layers_output_tests {
     #[test]
     fn layers_table_gerber_role_sources() {
         let value = serde_json::json!({"layers": [
-            {"name":"top.gbr", "kind":null, "role_source":"attribute", "drawn_as":"copper-1", "side":"top"},
+            {"name":"top.gbr", "counts":{"lines":12,"arcs":3,"areas":1}, "kind":null, "role_source":"attribute", "drawn_as":"copper-1", "side":"top"},
             {"name":"mask.gbr", "kind":null, "role_source":"job file", "drawn_as":"mask-top", "side":"top"},
             {"name":"bottom.gbr", "kind":null, "role_source":"file name", "drawn_as":"silkscreen-bottom", "side":"bottom"},
-            {"name":"board.drl", "kind":"drill", "role_source":null, "drawn_as":"left-out", "side":null}
+            {"name":"board.drl", "counts":{"pads":2}, "kind":"drill", "role_source":null, "drawn_as":"left-out", "side":null}
         ]});
         let output = layers_output(&value, false).unwrap();
         // The only layer left out is the drill file, so the example plates its holes.
         assert_eq!(
             output,
-            "Layer       Role from   Default drawing    Side\ntop.gbr     attribute   Copper (1)         Top\nmask.gbr    job file    Solder mask top    Top\nbottom.gbr  file name   Silkscreen bottom  Bottom\nboard.drl   Drill file  Left out           —\nMap one with: dutchman convert <board> <out> --layer \"board.drl=plated-holes\"\n"
+            "Layer       Role from   Default drawing    Side    Holds\ntop.gbr     attribute   Copper (1)         Top     12 lines, 3 arcs, 1 area\nmask.gbr    job file    Solder mask top    Top     —\nbottom.gbr  file name   Silkscreen bottom  Bottom  —\nboard.drl   Drill file  Left out           —       2 holes\nMap one with: dutchman convert <board> <out> --layer \"board.drl=plated-holes\"\n"
         );
     }
 
