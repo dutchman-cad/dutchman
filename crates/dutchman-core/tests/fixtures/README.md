@@ -482,3 +482,5 @@ The CLI fixture `crates/dutchman/tests/fixtures/mech-layer-kinds.layers.json` is
 electronics module's layer report (after 0.3.0, with its 3D body counts) for our CC0 `mech-layer-kinds.PcbDoc`
 Altium test board, supplied with the layer-table task. Its neighboring `.txt`
 file records the expected terminal table; no native board bytes are included.
+`vias-blind-buried.layers.json` beside it is the module's report (with its via counts, after
+0.3.0) for our CC0 `vias-blind-buried.PcbDoc` Altium test board.
