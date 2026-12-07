@@ -2473,3 +2473,5 @@ for synchronization. An absent field means the original default layer drawing.
 The `layers` command forwards the electronics module's
 `dutchman.module-layers/1` JSON list, including format, source names,
 default drawing roles, types, purposes, and item counts.
+
+Fetch reports also include `notes` (an array of strings) for non-fatal capture gaps, including external references with no microversion.

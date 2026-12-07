@@ -1542,3 +1542,5 @@ also name a purpose, for example `purpose:CourtyardTop`. We retain mappings in
 link records for sync. The desktop offers **Layers…** under **Advanced ›
 Circuit boards**. Older electronics modules require an update; Gerber and
 tscircuit do not support this mapping yet.
+
+Fetch report `notes` list non-fatal capture gaps, including unpinned external references whose geometry was not fetched.
