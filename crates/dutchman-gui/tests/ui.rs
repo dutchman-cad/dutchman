@@ -8872,13 +8872,14 @@ fn board_layers_dialog_picks_role() {
             "Top Courtyard",
             "Courtyard · 4 lines",
             "Component outline · 4 lines",
-            "Empty",
         ] {
             assert!(
                 harness.query_all_by_label(label).next().is_some(),
                 "{label}"
             );
         }
+        // A layer with nothing counted shows no contents line: never "Empty".
+        assert!(harness.query_all_by_label("Empty").next().is_none());
         let combo = |node: &egui_kittest::Node<'_>| {
             node.accesskit_node().role() == egui::accesskit::Role::ComboBox
         };

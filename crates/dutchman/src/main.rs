@@ -2559,7 +2559,7 @@ fn layers_output(value: &serde_json::Value, json: bool) -> Result<String, serde_
             kind,
             layer_role_label(field("drawn_as").unwrap_or_default()),
             layer_kind_label(field("side")),
-            dutchman_core::module::layer_holds_label(layer).unwrap_or_else(|| "—".to_owned()),
+            dutchman_core::module::layer_counts_label(layer).unwrap_or_else(|| "—".to_owned()),
         ]);
     }
     let widths: [usize; 5] = std::array::from_fn(|column| {

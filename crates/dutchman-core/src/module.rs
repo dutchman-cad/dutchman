@@ -56,18 +56,9 @@ pub fn layer_row_kind_label(row: &Value) -> String {
 }
 
 /// What a listed layer holds, as the desktop and command line say it: its nonzero counts in
-/// plain words, "Empty" when the module counted nothing on it, and no label when the module sent
-/// no counts (an older module).
-pub fn layer_holds_label(row: &Value) -> Option<String> {
-    layer_counts_label(row).or_else(|| {
-        row.get("counts")
-            .and_then(Value::as_object)
-            .is_some()
-            .then(|| "Empty".to_owned())
-    })
-}
-
-/// Nonzero layer contents in plain words, or no label when counts are absent or zero.
+/// plain words, or no label when the module counted nothing or sent no counts. We never say
+/// "Empty": the counts leave out what a layer can still hold, such as a 3D body, or the mask
+/// openings Altium makes from pads.
 pub fn layer_counts_label(row: &Value) -> Option<String> {
     let counts = row.get("counts")?.as_object()?;
     let pad = if layer_is_drill(row) { "hole" } else { "pad" };
@@ -2671,13 +2662,6 @@ mod module_layer_label_tests {
         ] {
             assert_eq!(layer_counts_label(&row), None);
         }
-        let empty = serde_json::json!({"counts":{"lines":0,"arcs":0,"areas":0,"texts":0,"pads":0}});
-        assert_eq!(layer_holds_label(&empty).as_deref(), Some("Empty"));
-        assert_eq!(layer_holds_label(&serde_json::json!({})), None);
-        assert_eq!(
-            layer_holds_label(&serde_json::json!({"counts":{"pads":2}})).as_deref(),
-            Some("2 pads")
-        );
     }
 
     #[test]

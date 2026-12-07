@@ -3928,7 +3928,7 @@ impl App {
                                                 {
                                                     subtitle.push(dutchman_core::module::layer_row_kind_label(row));
                                                 }
-                                                if let Some(holds) = dutchman_core::module::layer_holds_label(row) {
+                                                if let Some(holds) = dutchman_core::module::layer_counts_label(row) {
                                                     subtitle.push(holds);
                                                 }
                                                 if !subtitle.is_empty() {
