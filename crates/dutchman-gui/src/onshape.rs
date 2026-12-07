@@ -893,6 +893,11 @@ pub(crate) fn fetch_with_step(
         {
             progress.note(note);
         }
+        if let Some(notes) = report.get("notes").and_then(serde_json::Value::as_array) {
+            for note in notes.iter().filter_map(serde_json::Value::as_str) {
+                progress.note(note);
+            }
+        }
         // The bundle was written under the link's id; it goes by the design's name once
         // it is whole. The cache of fetched replies is elsewhere, so a resumed fetch
         // does not depend on this name. A failed rename keeps the complete id-named file.

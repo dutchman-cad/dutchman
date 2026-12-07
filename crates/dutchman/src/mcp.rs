@@ -451,6 +451,7 @@ fn tools() -> Value {
             "outputSchema": {"type": "object", "properties": {
                 "schema": {"const": "dutchman.onshape-fetch/1"}, "ok": {"type": "boolean"},
                 "assembly_step": {"type": ["string", "null"], "description": "Written assembly STEP sidecar, when available."},
+                "notes": {"type": "array", "items": {"type": "string"}, "description": "Non-fatal gaps in captured references."},
                 "assembly_step_note": {"type": ["string", "null"], "description": "Non-fatal optional assembly STEP export or save note."},
                 "calls": {"type": "integer", "minimum": 0}, "cache_hits": {"type": "integer", "minimum": 0},
                 "output": {"type": "string"}, "microversion": {"type": "string"},

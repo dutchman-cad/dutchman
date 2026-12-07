@@ -1043,6 +1043,8 @@ pub fn login<C: HttpClient>(
 }
 
 pub struct FetchReport {
+    /// Non-fatal gaps in the captured references.
+    pub notes: Vec<String>,
     pub assembly_step_note: Option<String>,
     /// Sidecar written by this fetch, if any.
     pub assembly_step: Option<PathBuf>,
@@ -1956,7 +1958,8 @@ fn capture<C: HttpClient>(
     }
     *hits += fetcher.hits;
     fetcher.record_source("manifest.json", content_kind);
-    let manifest = json!({"schema": "dutchman.onshape-bundle/1", "fetched_at": timestamp(fetcher.session.client.now()), "fetcher": format!("dutchman {}", crate::BUILD_VERSION), "api_version": "v17", "document": {"id": source.document, "name": name, "workspace_or_version": source.kind, "wvid": source.version, "microversion": mid}, "root_element": source.element, "elements": elements, "external": external.into_iter().map(|(d,e,m)| json!({"documentId":d,"elementId":e,"microversionId":m})).collect::<Vec<_>>(), "calls": fetcher.session.calls, "consistent": true, "file_sources": fetcher.file_sources});
+    let notes = external_notes(&external);
+    let manifest = json!({"schema": "dutchman.onshape-bundle/1", "fetched_at": timestamp(fetcher.session.client.now()), "fetcher": format!("dutchman {}", crate::BUILD_VERSION), "api_version": "v17", "document": {"id": source.document, "name": name, "workspace_or_version": source.kind, "wvid": source.version, "microversion": mid}, "root_element": source.element, "elements": elements, "external": external.into_iter().map(external_row).collect::<Vec<_>>(), "calls": fetcher.session.calls, "consistent": true, "file_sources": fetcher.file_sources});
     privacy(&manifest)?;
     fetcher.add(
         "manifest.json".into(),
@@ -1983,6 +1986,7 @@ fn capture<C: HttpClient>(
         }
     }
     Ok(Capture::Complete(FetchReport {
+        notes,
         assembly_step_note,
         assembly_step,
         output: output.into(),
@@ -2263,6 +2267,30 @@ fn missing_selection(value: &Value, final_ids: &BTreeSet<String>, depth: usize) 
     Ok(false)
 }
 
+type ExternalReference = (String, String, Option<String>, Option<String>);
+
+fn external_row((document, element, microversion, version): ExternalReference) -> Value {
+    let mut row = serde_json::Map::from_iter([
+        ("documentId".into(), json!(document)),
+        ("elementId".into(), json!(element)),
+    ]);
+    if let Some(microversion) = microversion {
+        row.insert("microversionId".into(), json!(microversion));
+    }
+    if let Some(version) = version {
+        row.insert("versionId".into(), json!(version));
+    }
+    Value::Object(row)
+}
+
+fn external_notes(external: &BTreeSet<ExternalReference>) -> Vec<String> {
+    match external.len() {
+        0 => Vec::new(),
+        1 => vec!["1 part or subassembly from another Onshape document (for example standard content) is listed in the bundle without its geometry.".to_owned()],
+        count => vec![format!("{count} parts or subassemblies from other Onshape documents (for example standard content) are listed in the bundle without their geometry.")],
+    }
+}
+
 const MAX_ELEMENTS: usize = 1000;
 
 /// Elements of the fetched document still to fetch; each is queued once, however often
@@ -2293,7 +2321,7 @@ fn references(
     did: &str,
     mid: &str,
     queue: &mut Targets<'_>,
-    external: &mut BTreeSet<(String, String, String)>,
+    external: &mut BTreeSet<ExternalReference>,
     depth: usize,
 ) -> Result<()> {
     if depth > 100 {
@@ -2331,25 +2359,34 @@ fn references(
                     }
                     queue.push(e)?;
                 } else {
-                    let m = map
-                        .get("documentMicroversion")
-                        .or_else(|| map.get("microversionId"))
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| {
-                            response_error(
-                                Call::Other,
-                                Problem::Shape("assembly reference shape unexpected"),
-                            )
-                        })?;
+                    let shape = || {
+                        response_error(
+                            Call::Other,
+                            Problem::Shape("assembly reference shape unexpected"),
+                        )
+                    };
+                    // Check every supplied spelling, even if another spelling wins.
+                    for key in [
+                        "documentMicroversion",
+                        "microversionId",
+                        "documentVersion",
+                        "versionId",
+                    ] {
+                        if let Some(value) = map.get(key) {
+                            id(value.as_str().ok_or_else(shape)?).map_err(|_| shape())?;
+                        }
+                    }
+                    let optional_id = |primary, alternate| {
+                        map.get(primary)
+                            .or_else(|| map.get(alternate))
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    };
                     external.insert((
                         d,
                         e,
-                        id(m).map_err(|_| {
-                            response_error(
-                                Call::Other,
-                                Problem::Shape("assembly reference shape unexpected"),
-                            )
-                        })?,
+                        optional_id("documentMicroversion", "microversionId"),
+                        optional_id("documentVersion", "versionId"),
                     ));
                 }
             }
@@ -2630,6 +2667,114 @@ mod optional_step_tests {
         assert!(!fetcher.files.contains_key("assembly.step"));
         fetcher.add("manifest.json".into(), b"{}".to_vec()).unwrap();
         assert_eq!(fetcher.total, MAX_TOTAL - 30);
+    }
+}
+
+#[cfg(test)]
+mod external_reference_tests {
+    use super::*;
+
+    #[test]
+    fn mixed_references_preserve_pins_versions_and_local_queue() {
+        let did = "1".repeat(24);
+        let mid = "2".repeat(24);
+        let eid = "3".repeat(24);
+        let other = "4".repeat(24);
+        let pinned = "5".repeat(24);
+        let version = "6".repeat(24);
+        let definition = json!({"rootAssembly": {"instances": [
+            {"documentId": did, "elementId": eid},
+            {"documentId": other, "elementId": eid, "documentMicroversion": pinned},
+            {"documentId": other, "elementId": eid, "documentVersion": version, "partId": "standard"},
+            {"documentId": other, "elementId": eid, "partId": "unversioned"}
+        ]}});
+        let mut queue = VecDeque::new();
+        let mut queued = BTreeSet::new();
+        let mut external = BTreeSet::new();
+        let mut targets = Targets {
+            queue: &mut queue,
+            queued: &mut queued,
+        };
+        references(&definition, &did, &mid, &mut targets, &mut external, 0).unwrap();
+        assert_eq!(queue, VecDeque::from([eid.clone()]));
+        assert_eq!(
+            external,
+            BTreeSet::from([
+                (other.clone(), eid.clone(), Some(pinned.clone()), None),
+                (other.clone(), eid.clone(), None, Some(version.clone())),
+                (other.clone(), eid.clone(), None, None),
+            ])
+        );
+        let rows: Vec<_> = external.iter().cloned().map(external_row).collect();
+        assert!(rows
+            .contains(&json!({"documentId": other, "elementId": eid, "microversionId": pinned})));
+        assert!(
+            rows.contains(&json!({"documentId": other, "elementId": eid, "versionId": version}))
+        );
+        assert!(rows.contains(&json!({"documentId": other, "elementId": eid})));
+        assert_eq!(external_notes(&external), vec!["3 parts or subassemblies from other Onshape documents (for example standard content) are listed in the bundle without their geometry."]);
+        assert!(external_notes(&BTreeSet::new()).is_empty());
+
+        for key in [
+            "documentId",
+            "elementId",
+            "documentMicroversion",
+            "microversionId",
+            "documentVersion",
+            "versionId",
+        ] {
+            let mut bad = json!({"documentId": other, "elementId": eid});
+            bad[key] = json!("malformed");
+            assert_eq!(
+                references(
+                    &bad,
+                    &did,
+                    &mid,
+                    &mut Targets {
+                        queue: &mut VecDeque::new(),
+                        queued: &mut BTreeSet::new(),
+                    },
+                    &mut BTreeSet::new(),
+                    0
+                )
+                .unwrap_err()
+                .kind,
+                ErrorKind::Response
+            );
+        }
+        let alternate = json!({"documentId": other, "elementId": eid, "microversionId": pinned, "versionId": version});
+        let mut external = BTreeSet::new();
+        references(
+            &alternate,
+            &did,
+            &mid,
+            &mut Targets {
+                queue: &mut VecDeque::new(),
+                queued: &mut BTreeSet::new(),
+            },
+            &mut external,
+            0,
+        )
+        .unwrap();
+        assert!(external.contains(&(other, eid.clone(), Some(pinned.clone()), Some(version))));
+        let different =
+            json!({"documentId": did, "elementId": eid, "documentMicroversion": pinned});
+        assert_eq!(
+            references(
+                &different,
+                &did,
+                &mid,
+                &mut Targets {
+                    queue: &mut VecDeque::new(),
+                    queued: &mut BTreeSet::new(),
+                },
+                &mut external,
+                0
+            )
+            .unwrap_err()
+            .kind,
+            ErrorKind::Unsupported
+        );
     }
 }
 
