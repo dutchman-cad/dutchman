@@ -21615,7 +21615,18 @@ fn an_unprojected_design_only_history_is_refused_instead_of_silently_mapping_not
         history_line(&report).contains("was not projected into model history"),
         "{report:?}"
     );
-    // The source holds a history that nothing rebuilt: a stop, not a design without one.
+    // A design layer holding only a stored base solid has nothing to rebuild: no stop.
+    assert!(
+        matches!(&report.outcome().unwrap().check, Check::NotApplicable(_)),
+        "{report:?}"
+    );
+    // One holding a sketch and an extrude, left unprojected, has a history nothing rebuilt:
+    // that is a stop, named, not a design without history.
+    let span = design_span(json!({"kind": "at_origin"}), design_amount(10.0));
+    let (_, report) = convert(
+        &design_block(span),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
     assert!(
         matches!(&report.outcome().unwrap().check, Check::Flattened(why) if why.contains("design-only history")),
         "{report:?}"

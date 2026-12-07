@@ -1799,15 +1799,11 @@ fn only_stored_geometry(features: &[FeatureOutcome]) -> bool {
             .all(|f| f.status != FeatureStatus::Mapped || f.kind == "stored_geometry")
 }
 
-/// Why a design has no history to write, when cadmpeg decodes none of its features: every one
-/// it keeps (suppressed ones and those SolidCraft needs none for aside) is in its native form,
-/// as a part made of imported or base bodies is. Such a design converts as geometry with no
-/// history lost, rather than as a history flattened.
 /// The check of a design whose history mapped to no feature row, for `reason`. A source that
 /// holds a history only in its design layer (CADIR v11) has features nothing rebuilt: that is
 /// a stop, not a design without history.
 fn unrebuilt(model: &Model, reason: String) -> Check {
-    if design_only_history(model) {
+    if design_history_to_rebuild(model) {
         Check::Flattened(reason)
     } else {
         Check::NotApplicable(reason)
@@ -1820,6 +1816,32 @@ pub(crate) fn design_only_history(model: &Model) -> bool {
     model.ir.model.features.is_empty() && !model.ir.design.features.is_empty()
 }
 
+/// Whether a design-only history (see [`design_only_history`]) holds anything to rebuild. A
+/// layer of stored solids alone (a base body), or of joints and component inserts, builds
+/// nothing a history could: that is a design without history, not a stop.
+pub(crate) fn design_history_to_rebuild(model: &Model) -> bool {
+    if !design_only_history(model) {
+        return false;
+    }
+    let Ok(rows) = serde_json::to_value(&model.ir.design.features) else {
+        return true;
+    };
+    rows.as_array().into_iter().flatten().any(|row| {
+        let kind = row
+            .pointer("/definition/operation/kind")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        !(kind == "stored"
+            || kind.contains("joint")
+            || kind.contains("insert")
+            || kind.contains("occurrence"))
+    })
+}
+
+/// Why nothing of a design's history is rebuilt, when cadmpeg decodes none of its features:
+/// every one it keeps (suppressed ones and those SolidCraft needs none for aside) is in its
+/// native form. The design converts as geometry, and the history is reported `flattened` with
+/// this reason: the source has one, so it is a stop, not a design without history.
 fn no_decoded_history(features: &[FeatureOutcome]) -> Option<String> {
     let kept: Vec<&FeatureOutcome> = features
         .iter()
