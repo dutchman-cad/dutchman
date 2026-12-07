@@ -5726,8 +5726,10 @@ mod paste_inputs {
         }
     }
 
+    #[cfg(feature = "test-support")]
     const UNPINNED_NOTE: &str = "2 parts or subassemblies from other Onshape documents (for example standard content) are listed in the bundle without their geometry.";
 
+    #[cfg(feature = "test-support")]
     /// Reports the unpinned-reference note, then holds until the shot is taken.
     fn noted_fetch(
         link: String,
@@ -5742,9 +5744,11 @@ mod paste_inputs {
         }
         fetch(link, folder, progress)
     }
+    #[cfg(feature = "test-support")]
     static NOTE_SHOT_TAKEN: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
 
+    #[cfg(feature = "test-support")]
     #[test]
     #[ignore = "renders real GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
     fn onshape_unpinned_note_screenshots() {
