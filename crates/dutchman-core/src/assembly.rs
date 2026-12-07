@@ -2711,6 +2711,27 @@ fn group_member(id: &str) -> Option<(&str, u64)> {
 /// The joints that can be written between placed parts, and a note for each that cannot.
 /// `paths` gives where each occurrence is placed; `worlds`, its placement in the world as
 /// cadmpeg stores it.
+/// Internal linkage proof for the design port; the conversion path above keeps
+/// reading assembly_joints. Resolve either complete reading with the same mapper.
+#[allow(dead_code)]
+fn design_joints(
+    rows: crate::ir_read::ScopeRead<Value, String>,
+    paths: &BTreeMap<&str, Located>,
+    worlds: &BTreeMap<&str, Placement3x4>,
+    inserted: &BTreeMap<&str, &str>,
+) -> (crate::ir_read::ScopeRead<Joint, String>, Vec<JointNote>) {
+    let references: Vec<_> = rows.rows.iter().collect();
+    let (joints, notes) = joints(&references, paths, worlds, inserted);
+    (
+        crate::ir_read::ScopeRead {
+            rows: joints,
+            source: rows.source,
+            fallback: rows.fallback,
+        },
+        notes,
+    )
+}
+
 fn joints(
     rows: &[&Value],
     paths: &BTreeMap<&str, Located>,
@@ -10403,6 +10424,51 @@ mod tests {
                 "{mode:?}"
             );
             assert_eq!(report.part_positions().unwrap().1.holder_conflicts, 1);
+        }
+    }
+    #[test]
+    fn design_joint_rows_resolve_like_legacy_fixed_revolute_and_slider_rows() {
+        use crate::joints::tests::{document, expected, feature, joint as design_joint};
+        for (motion, family) in [
+            (json!({"kind":"rigid"}), "fixed"),
+            (json!({"kind":"revolute","value":{"axis":"z"}}), "revolute"),
+            (json!({"kind":"slider","value":{"axis":"z"}}), "slider"),
+        ] {
+            let view = crate::ir_read::ReadView::from_test_document(document(vec![feature(
+                "joint",
+                design_joint(motion),
+            )]));
+            let rows = crate::joints::read(&view, "assembly", Vec::new);
+            assert_eq!(rows.source, crate::ir_read::Source::Design);
+            let paths = BTreeMap::from([
+                (
+                    "a",
+                    Located {
+                        path: vec![0],
+                        own: vec![0],
+                        shared: None,
+                    },
+                ),
+                (
+                    "b",
+                    Located {
+                        path: vec![1],
+                        own: vec![1],
+                        shared: None,
+                    },
+                ),
+            ]);
+            let worlds = BTreeMap::from([
+                ("a", at([10.0, 0.0, 0.0], 0.0)),
+                ("b", at([10.0, 0.0, 25.0], 0.3)),
+            ]);
+            let legacy = expected("joint", family);
+            let (baseline, baseline_notes) = joints(&[&legacy], &paths, &worlds, &BTreeMap::new());
+            let (result, notes) = design_joints(rows, &paths, &worlds, &BTreeMap::new());
+            assert_eq!(result.rows, baseline);
+            assert_eq!(result.rows.len(), 1);
+            assert!(baseline_notes.is_empty());
+            assert!(notes.is_empty());
         }
     }
 }

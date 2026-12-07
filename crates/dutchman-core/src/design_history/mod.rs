@@ -28,7 +28,7 @@ mod sketch_geometry;
 mod spatial;
 #[allow(dead_code)]
 mod spreadsheets;
-mod timeline;
+pub(crate) mod timeline;
 
 #[cfg(test)]
 mod tests;
