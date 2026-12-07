@@ -449,7 +449,7 @@ fn with_fallback(
     };
     match validate_decoded(ir, DecodeDepth::Geometry, policy, input_bytes, report) {
         Ok(()) => {
-            report.push_at(Stage::Project, Severity::Degraded, "history", format!(
+            report.push_coded_at(Stage::Project, Severity::Degraded, "history", crate::report::HISTORY_LEFT_OUT, format!(
                 "the feature history, sketches and parameters are left out and the geometry is written alone: {why}"
             ));
             Ok(())

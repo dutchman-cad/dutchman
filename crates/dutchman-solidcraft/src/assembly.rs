@@ -361,7 +361,11 @@ pub(crate) fn write(
     if let (false, Some(fields)) = (visibility.is_empty(), doc.as_object_mut()) {
         fields.insert("visibility".to_owned(), Value::Object(visibility));
     }
-    let result = outcome(&builder.histories, builder.outcomes);
+    let result = rooted(
+        model,
+        builder.writer.import_only,
+        outcome(&builder.histories, builder.outcomes),
+    );
     crate::state_tolerances(builder.report, &result);
     builder.report.set_outcome(result);
     builder.container.finish(&doc)
@@ -586,22 +590,57 @@ pub(crate) fn plan(
         let mut rows = independent_sketch_outcomes(model, &emitted, &features);
         if !rows.is_empty() {
             crate::output_links::not_written(&mut rows);
-            let check = Check::Unverified("not checked: inspect writes nothing".to_owned());
+            let check = sketches_check(writer);
             let mut part = part_history(model, &rows, check.clone());
             part.name = format!("{} independent sketches", model.name);
+            let name = part.name.clone();
             report.push_part(part);
-            checks.push(check);
+            checks.push((name, check));
             features.extend(rows);
         }
     }
-    outcome(&checks, features)
+    rooted(model, writer.import_only, outcome(&checks, features))
+}
+
+/// Why the design's own sketches, retained as editable sketches with no bodies, are checked.
+const SKETCHES_AT_OPENING: &str = "independent editable sketches retained: no bodies to compare; \
+     the final check that the design opens replays them";
+
+/// The design's own retained sketches have no source bodies to compare with. They are in the
+/// written design, so when SolidCraft checks it, the final opening check replays them and names
+/// any that fails: they are then no reason to call the assembly's history unchecked. With no
+/// such check, nothing replays them, and that is said.
+fn sketches_check(writer: &SolidCraftWriter) -> Check {
+    if let Some(why) = writer.memory_refusal() {
+        return Check::Unverified(format!(
+            "independent editable sketches retained; not replayed: {why}"
+        ));
+    }
+    match writer.selected_evaluator(&writer.verification) {
+        Ok(_) => Check::NotApplicable(SKETCHES_AT_OPENING.to_owned()),
+        Err(why) => Check::Unverified(format!(
+            "independent editable sketches retained; not replayed: {why}"
+        )),
+    }
+}
+
+/// An assembly whose own history is held only in its root's design layer (CADIR v11), which no
+/// part's slice carries: when nothing else was written, that unmapped history is the stop.
+fn rooted(model: &Model, import_only: bool, mut result: Outcome) -> Outcome {
+    if !import_only
+        && matches!(result.check, Check::NotApplicable(_))
+        && crate::design_history_to_rebuild(model)
+    {
+        result.check = Check::Flattened(crate::history::DESIGN_ONLY_UNMAPPED.to_owned());
+    }
+    result
 }
 
 fn plan_parts(
     writer: &SolidCraftWriter,
     parts: &[&Model],
     report: &mut Report,
-    checks: &mut Vec<Check>,
+    checks: &mut Vec<(String, Check)>,
     features: &mut Vec<FeatureOutcome>,
 ) {
     for part in parts {
@@ -636,7 +675,12 @@ fn plan_parts(
                 Check::Partial(crate::partial_summary(history))
             }
             Ok(_) => Check::Unverified("not checked: inspect writes nothing".to_owned()),
-            Err(reason) => unwritten(&mapping.features, reason.clone()),
+            Err(reason) => unwritten(
+                part,
+                &mapping.features,
+                reason.clone(),
+                report.history_left_out(Some(file)),
+            ),
         };
         report.push_part(part_history(part, &mapping.features, check));
         match mapping.result {
@@ -647,15 +691,19 @@ fn plan_parts(
                     HISTORY,
                     format!("{file}: {}", crate::partial_summary(history)),
                 );
-                checks.push(Check::Partial(format!(
-                    "{file}: {}; prefix unverified: inspect writes nothing",
-                    crate::partial_summary(history)
-                )));
+                checks.push((
+                    part.name.clone(),
+                    Check::Partial(format!(
+                        "{}; prefix unverified: inspect writes nothing",
+                        crate::partial_summary(history)
+                    )),
+                ));
             }
             Ok(_) => {
                 report.append_prefixed(part_report, file);
-                checks.push(Check::Unverified(
-                    "not checked: inspect writes nothing".to_owned(),
+                checks.push((
+                    part.name.clone(),
+                    Check::Unverified("not checked: inspect writes nothing".to_owned()),
                 ));
             }
             Err(reason) if !mapping.features.is_empty() => {
@@ -665,7 +713,7 @@ fn plan_parts(
                     HISTORY,
                     format!("{file}: flattened: {reason}"),
                 );
-                checks.push(Check::Flattened(reason));
+                checks.push((part.name.clone(), Check::Flattened(reason)));
             }
             Err(_) => report.append_prefixed(part_report, file),
         }
@@ -701,42 +749,110 @@ fn part_history(part: &Model, features: &[FeatureOutcome], check: Check) -> Part
 }
 
 /// The check of a part whose history was not written for `reason`: flattened when it has
-/// source features, else none applies.
-fn unwritten(features: &[FeatureOutcome], reason: String) -> Check {
-    if features.is_empty() {
+/// source features, including features held only in its design layer, else none applies.
+fn unwritten(
+    part: &Model,
+    features: &[FeatureOutcome],
+    reason: String,
+    left_out: Option<&str>,
+) -> Check {
+    // The decoder left this part's history out and wrote its geometry alone: that is its stop.
+    if let Some(why) = left_out {
+        return Check::Flattened(why.to_owned());
+    }
+    if features.is_empty() && !crate::design_history_to_rebuild(part) {
         Check::NotApplicable(reason)
     } else {
         Check::Flattened(reason)
     }
 }
 
-/// What became of the parts' histories, as one outcome for the design.
-fn outcome(histories: &[Check], features: Vec<FeatureOutcome>) -> Outcome {
-    let written: Vec<&Check> = histories
+/// Parts and why, grouped by reason in first-seen order: at most [`LISTED`] names to a reason
+/// and [`LISTED`] reasons, the rest counted, so a large assembly gets a short line.
+fn parts_by_reason<'a>(parts: impl Iterator<Item = (&'a String, &'a String)>) -> String {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (name, why) in parts {
+        match groups
+            .iter_mut()
+            .find(|(reason, _)| *reason == why.as_str())
+        {
+            Some((_, names)) => names.push(name),
+            None => groups.push((why, vec![name])),
+        }
+    }
+    let more = |count: usize| {
+        if count > LISTED {
+            format!(" and {} more", count - LISTED)
+        } else {
+            String::new()
+        }
+    };
+    let mut lines: Vec<String> = groups
         .iter()
-        .filter(|check| matches!(check, Check::Verified | Check::Unverified(_)))
-        .collect();
-    let partial: Vec<&str> = histories
-        .iter()
-        .filter_map(|check| match check {
-            Check::Partial(why) => Some(why.as_str()),
-            Check::Flattened(why) if !written.is_empty() => Some(why.as_str()),
-            _ => None,
+        .take(LISTED)
+        .map(|(why, names)| {
+            let shown: Vec<&str> = names.iter().take(LISTED).copied().collect();
+            format!("{}{}: {why}", shown.join(", "), more(names.len()))
         })
         .collect();
-    let check = if !partial.is_empty() {
-        Check::Partial(partial.join("; "))
+    if groups.len() > LISTED {
+        lines.push(format!("and {} more reasons", groups.len() - LISTED));
+    }
+    lines.join("; ")
+}
+
+/// How many part names, and reasons, a history reason lists before counting the rest.
+const LISTED: usize = 3;
+
+/// What became of the parts' histories, as one outcome for the design. Each check comes with
+/// the part's name, so a design that is not wholly verified says which parts and why.
+fn outcome(histories: &[(String, Check)], features: Vec<FeatureOutcome>) -> Outcome {
+    let written: Vec<&(String, Check)> = histories
+        .iter()
+        .filter(|(_, check)| matches!(check, Check::Verified | Check::Unverified(_)))
+        .collect();
+    let partial = parts_by_reason(histories.iter().filter_map(|(name, check)| match check {
+        Check::Partial(why) => Some((name, why)),
+        Check::Flattened(why) if !written.is_empty() => Some((name, why)),
+        _ => None,
+    }));
+    let flattened = parts_by_reason(histories.iter().filter_map(|(name, check)| match check {
+        Check::Flattened(why) => Some((name, why)),
+        _ => None,
+    }));
+    let some_partial = !partial.is_empty();
+    let check = if some_partial {
+        Check::Partial(partial)
+    } else if written.is_empty() && !flattened.is_empty() {
+        // Parts with source features whose history could not be rebuilt: that is a stop,
+        // not an assembly with no history to write.
+        Check::Flattened(format!(
+            "no part's history could be rebuilt; the parts are placed as geometry: {flattened}"
+        ))
     } else if written.is_empty() {
-        Check::NotApplicable(
-            "no part's history was written; the parts are placed as geometry".to_owned(),
-        )
-    } else if written.iter().all(|check| **check == Check::Verified) {
+        let sketches = histories.iter().any(
+            |(_, check)| matches!(check, Check::NotApplicable(why) if why == SKETCHES_AT_OPENING),
+        );
+        Check::NotApplicable(if sketches {
+            "no part's history was written; the parts are placed as geometry, and the design's \
+             own sketches are kept: the final check that the design opens replays them"
+                .to_owned()
+        } else {
+            "no part's history was written; the parts are placed as geometry".to_owned()
+        })
+    } else if written.iter().all(|(_, check)| *check == Check::Verified) {
         Check::Verified
     } else {
-        Check::Unverified("not every part's history was checked in SolidCraft".to_owned())
+        let unchecked = parts_by_reason(written.iter().filter_map(|(name, check)| match check {
+            Check::Unverified(why) => Some((name, why)),
+            _ => None,
+        }));
+        Check::Unverified(format!(
+            "not every part's history was checked in SolidCraft: {unchecked}"
+        ))
     };
     Outcome {
-        mode: if !partial.is_empty() {
+        mode: if some_partial {
             Mode::PartialHistory
         } else if written.is_empty() {
             Mode::Import
@@ -1006,7 +1122,7 @@ struct Builder<'r> {
     /// Body names the parts' histories use so far, kept unique across parts.
     bodies: history::BodyNames,
     /// What became of each part's history.
-    histories: Vec<Check>,
+    histories: Vec<(String, Check)>,
     /// Every part's features, for the outcome.
     outcomes: Vec<FeatureOutcome>,
     /// Component names given so far, kept unique.
@@ -1548,7 +1664,6 @@ impl Builder<'_> {
                         HISTORY,
                         format!("{file}: flattened: {reason}"),
                     );
-                    self.histories.push(Check::Flattened(reason.clone()));
                 }
                 let mut references = mapping.references;
                 if !self.writer.sketches {
@@ -1591,11 +1706,13 @@ impl Builder<'_> {
                     part_report.push(Severity::Info, "sketches", detail);
                 }
                 self.report.append_prefixed(part_report, &file);
-                self.report.push_part(part_history(
-                    part,
-                    &mapping.features,
-                    unwritten(&mapping.features, reason),
-                ));
+                let left_out = self.report.history_left_out(Some(&file)).map(str::to_owned);
+                let check = unwritten(part, &mapping.features, reason, left_out.as_deref());
+                if matches!(check, Check::Flattened(_)) {
+                    self.histories.push((part.name.clone(), check.clone()));
+                }
+                self.report
+                    .push_part(part_history(part, &mapping.features, check));
                 return Ok(Replay::None);
             }
         };
@@ -1656,7 +1773,8 @@ impl Builder<'_> {
                         &mapping.features,
                         Check::Flattened(reason.clone()),
                     ));
-                    self.histories.push(Check::Flattened(reason));
+                    self.histories
+                        .push((part.name.clone(), Check::Flattened(reason)));
                     return Ok(Replay::None);
                 }
             }
@@ -1672,7 +1790,7 @@ impl Builder<'_> {
             );
             self.report
                 .push_part(part_history(part, &mapping.features, check.clone()));
-            self.histories.push(check);
+            self.histories.push((part.name.clone(), check));
             return Ok(Replay::None);
         }
         if history.rename_bodies(name, &mut self.bodies) && partial {
@@ -1779,7 +1897,7 @@ impl Builder<'_> {
         self.face_looks.append(&mut history.face_looks);
         self.report
             .push_part(part_history(part, &mapping.features, check.clone()));
-        self.histories.push(check);
+        self.histories.push((part.name.clone(), check));
         Ok(match (hidden, whole) {
             (true, _) => Replay::None,
             (false, _) if rest => {
@@ -1899,13 +2017,12 @@ impl Builder<'_> {
         if !self.writer.import_only {
             let rows = independent_sketch_outcomes(model, &self.emitted_sketches, &self.outcomes);
             if !rows.is_empty() {
-                let check = Check::Unverified(
-                    "independent editable sketches retained; not replayed separately".to_owned(),
-                );
+                let check = sketches_check(self.writer);
                 let mut part = part_history(model, &rows, check.clone());
                 part.name = format!("{} independent sketches", model.name);
+                let name = part.name.clone();
                 self.report.push_part(part);
-                self.histories.push(check);
+                self.histories.push((name, check));
                 self.outcomes.extend(rows);
             }
         }
@@ -2396,5 +2513,121 @@ mod prepare_tests {
                 assert_eq!(levels.last().unwrap().done, levels.last().unwrap().total);
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::panic)]
+mod outcome_tests {
+    use super::*;
+
+    fn named(name: &str, check: Check) -> (String, Check) {
+        (name.to_owned(), check)
+    }
+
+    #[test]
+    fn an_assembly_says_which_parts_were_not_checked_and_why() {
+        let check = outcome(
+            &[
+                named("Bracket", Check::Verified),
+                named(
+                    "Plate",
+                    Check::Unverified("timed out after 300 s".to_owned()),
+                ),
+            ],
+            Vec::new(),
+        )
+        .check;
+        let Check::Unverified(why) = check else {
+            panic!("{check:?}")
+        };
+        assert!(why.contains("Plate: timed out after 300 s"), "{why}");
+        assert!(!why.contains("Bracket"), "{why}");
+    }
+
+    #[test]
+    fn sketches_with_no_bodies_do_not_stop_a_verified_assembly() {
+        let sketches = Check::NotApplicable("no bodies to compare".to_owned());
+        assert_eq!(
+            outcome(
+                &[
+                    named("Bracket", Check::Verified),
+                    named("Design independent sketches", sketches)
+                ],
+                Vec::new(),
+            )
+            .check,
+            Check::Verified
+        );
+    }
+
+    #[test]
+    fn parts_whose_history_could_not_be_rebuilt_are_a_stop_not_an_absence_of_history() {
+        let check = outcome(
+            &[
+                named(
+                    "Bracket",
+                    Check::Flattened("native is not mapped yet".to_owned()),
+                ),
+                named(
+                    "Screw",
+                    Check::NotApplicable("no feature history".to_owned()),
+                ),
+            ],
+            Vec::new(),
+        )
+        .check;
+        let Check::Flattened(why) = check else {
+            panic!("{check:?}")
+        };
+        assert!(why.contains("Bracket: native is not mapped yet"), "{why}");
+
+        let none = outcome(
+            &[named(
+                "Screw",
+                Check::NotApplicable("no feature history".to_owned()),
+            )],
+            Vec::new(),
+        );
+        assert!(
+            matches!(none.check, Check::NotApplicable(_)),
+            "{:?}",
+            none.check
+        );
+    }
+    #[test]
+    fn many_unchecked_parts_are_grouped_by_reason_and_counted() {
+        let mut histories: Vec<(String, Check)> = (0..500)
+            .map(|n| named(&format!("P{n}"), Check::Unverified("timed out".to_owned())))
+            .collect();
+        histories.push(named("Q", Check::Unverified("no SolidCraft".to_owned())));
+        let Check::Unverified(why) = outcome(&histories, Vec::new()).check else {
+            panic!("not unverified")
+        };
+        assert!(why.contains("P0, P1, P2 and 497 more: timed out"), "{why}");
+        assert!(why.contains("Q: no SolidCraft"), "{why}");
+        assert!(why.len() < 200, "{why}");
+    }
+
+    #[test]
+    fn an_assembly_whose_only_history_is_its_own_sketches_says_they_are_kept() {
+        let check = outcome(
+            &[
+                named(
+                    "Screw",
+                    Check::NotApplicable("no feature history".to_owned()),
+                ),
+                named(
+                    "Design independent sketches",
+                    Check::NotApplicable(SKETCHES_AT_OPENING.to_owned()),
+                ),
+            ],
+            Vec::new(),
+        )
+        .check;
+        assert!(
+            matches!(&check, Check::NotApplicable(why) if why.contains("own sketches are kept")),
+            "{check:?}"
+        );
     }
 }

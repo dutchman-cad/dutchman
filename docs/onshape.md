@@ -493,7 +493,7 @@ No separate Parasolid, mass-property, FeatureScript, translation-status, or
 account metadata files are included. Dutchman follows assembly references within the document
 and refuses assembly references to a different microversion of that document. Derived
 references are captured separately at their immutable versions, including other documents. It fetches at
-most 1,000 elements and 10,000 files. Responses are limited to 64 MiB; the complete
+most 1,000 distinct elements and 10,000 files; an element that many instances or subassemblies use counts once. Responses are limited to 64 MiB; the complete
 bundle's uncompressed payload has a 512 MiB cap.
 
 ### Consistency
@@ -696,3 +696,5 @@ Offline conversion uses sketch planes from the stored FeatureScript snapshot whe
 with legacy `sketches.json` attachment information as a fallback for older bundles.
 
 In the desktop app, open the Part Studio tab in Onshape and copy the browser address, including `/w/<workspace>/e/<element>` or `/v/<version>/e/<element>`; query strings and fragments are accepted. Paste it anywhere or use **From a link**: Dutchman opens the Onshape panel with the link filled in, where you choose to export it without an API key or with your own API keys. A document-only link shows which address to copy.
+
+Unexpected response errors identify the call (for example, features or elements) and its HTTP status or response problem without including document identifiers. For HTTP 400 or 404, check that the linked tab exists in that workspace or version; for server errors, retry later. When the reply is HTML, text or has no content type, something between the computer and Onshape answered (a VPN, or an antivirus or company proxy that scans HTTPS); the message says so. Turn it off or try another network.

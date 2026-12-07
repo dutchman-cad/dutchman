@@ -18,6 +18,9 @@ pub mod contents;
 mod decode;
 pub use decode::mesh_only_refusal;
 pub mod design_history;
+#[cfg(feature = "design-port-tests")]
+#[doc(hidden)]
+pub use design_history::design_port;
 pub mod drawing;
 mod error;
 pub mod estimate;

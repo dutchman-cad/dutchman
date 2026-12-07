@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use dutchman_core::{FeatureStatus, Mode, Model, Report, Severity, Writer};
+use dutchman_core::{Check, FeatureStatus, Mode, Model, Report, Severity, Writer};
 use serde_json::{json, Value};
 
 use super::{generate, readable, FreeCadWriter};
@@ -111,7 +111,13 @@ fn synthetic_histories_match_macro_goldens() {
         ("partial", include_str!("../tests/golden/partial.FCMacro")),
     ] {
         let (script, report) = written(&model(kind), FreeCadWriter::new());
-        assert_eq!(report.outcome().unwrap().mode, Mode::History);
+        // A kept prefix with a later stop is a partial history; the macro text is the same.
+        let mode = if kind == "partial" {
+            Mode::PartialHistory
+        } else {
+            Mode::History
+        };
+        assert_eq!(report.outcome().unwrap().mode, mode);
         // STEP has encoder metadata unrelated to macro generation. Replace only its
         // single escaped literal; compare every other byte of the executable macro.
         let normalized: String = script
@@ -148,7 +154,14 @@ fn partial_history_keeps_pad_and_sketch_beside_the_final_step() {
     let model = with_unmapped_suffix(model("pad"));
     let (script, report) = written(&model, FreeCadWriter::new());
     let outcome = report.outcome().unwrap();
-    assert_eq!(outcome.mode, Mode::History);
+    // A body-building prefix kept before a stop: a partial history that names the stop, in a
+    // mode FreeCAD's own check leaves as it is.
+    assert_eq!(outcome.mode, Mode::PartialHistory);
+    assert!(
+        matches!(&outcome.check, Check::Partial(why) if why.contains("history stopped at feature")),
+        "{:?}",
+        outcome.check
+    );
     assert_eq!(outcome.features[0].status, FeatureStatus::Mapped);
     assert_eq!(outcome.features[1].status, FeatureStatus::Mapped);
     assert_eq!(outcome.features[2].status, FeatureStatus::Blocked);
@@ -338,6 +351,11 @@ fn import_only_and_unmapped_features_keep_step_and_report_each_feature() {
     let model = model("pad");
     let (script, report) = written(&model, FreeCadWriter::new().import_only(true));
     assert_eq!(report.outcome().unwrap().mode, Mode::Import);
+    // Asked for no history: none applies, even though every feature is reported.
+    assert!(matches!(
+        report.outcome().unwrap().check,
+        Check::NotApplicable(_)
+    ));
     assert!(report
         .outcome()
         .unwrap()
@@ -352,7 +370,25 @@ fn import_only_and_unmapped_features_keep_step_and_report_each_feature() {
     wire["model"]["features"][1]["definition"] = json!({"kind":"operation", "value": {"kind": "native", "value": {"kind": "Synthetic unsupported feature", "parameters": {}}}});
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     let (_, report) = written(&model, FreeCadWriter::new());
+    // Only the sketch is kept and the solid after it stopped: no body-building prefix, so the
+    // history is flattened, and the stop is named.
+    assert!(
+        matches!(&report.outcome().unwrap().check, Check::Flattened(why) if why.contains("history stopped at feature \"Solid\"")),
+        "{:?}",
+        report.outcome().unwrap().check
+    );
     assert_eq!(report.outcome().unwrap().features.len(), 2);
+    // With nothing of the history rebuilt, it is a named stop, not "no history".
+    let mut none = model.clone();
+    let mut wire = dutchman_core::ir_wire::to_value(&none.ir).unwrap();
+    wire["model"]["features"][0]["definition"] = json!({"kind":"operation", "value": {"kind": "native", "value": {"kind": "Synthetic unsupported sketch", "parameters": {}}}});
+    none.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (_, report) = written(&none, FreeCadWriter::new());
+    assert!(
+        matches!(&report.outcome().unwrap().check, Check::Flattened(why) if why.contains("history stopped at feature")),
+        "{:?}",
+        report.outcome().unwrap().check
+    );
     assert!(report
         .outcome()
         .unwrap()

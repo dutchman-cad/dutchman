@@ -45,13 +45,21 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         // A finished job whose download was interrupted goes straight to the download.
         let result_file = cache_file.with_extension("result");
         if result_file.exists() {
-            let fid = String::from_utf8(read_bounded(&result_file, 256)?)
-                .map_err(|_| response_error())?;
+            let fid = String::from_utf8(read_bounded(&result_file, 256)?).map_err(|_| {
+                response_error(
+                    Call::Translation,
+                    Problem::Shape("translation result shape unexpected"),
+                )
+            })?;
             return self.download_step(source, &resource_id(&fid)?, &cache_file, name);
         }
         let (mut info, resumed_tid) = if job_file.exists() {
-            let tid =
-                String::from_utf8(read_bounded(&job_file, 256)?).map_err(|_| response_error())?;
+            let tid = String::from_utf8(read_bounded(&job_file, 256)?).map_err(|_| {
+                response_error(
+                    Call::Translation,
+                    Problem::Shape("translation result shape unexpected"),
+                )
+            })?;
             let tid = resource_id(&tid)?;
             (
                 self.translation("GET", &format!("{API}/translations/{tid}"), &[])?,
@@ -70,7 +78,10 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
             .or(resumed_tid)
             .unwrap_or_default();
         if tid.is_empty() && info.get("requestState").and_then(Value::as_str) == Some("ACTIVE") {
-            return Err(response_error());
+            return Err(response_error(
+                Call::Translation,
+                Problem::Shape("translation result shape unexpected"),
+            ));
         }
         if !tid.is_empty() {
             self.cache_response(&job_file, tid.as_bytes())?;
@@ -103,12 +114,20 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
                         .filter(|s| !s.is_empty())
                     {
                         if actual != tid {
-                            return Err(response_error());
+                            return Err(response_error(
+                                Call::Translation,
+                                Problem::Shape("translation result shape unexpected"),
+                            ));
                         }
                     }
                 }
                 Some("ACTIVE") => break,
-                _ => return Err(response_error()),
+                _ => {
+                    return Err(response_error(
+                        Call::Translation,
+                        Problem::Shape("translation result shape unexpected"),
+                    ))
+                }
             }
         }
         if !done {
@@ -117,11 +136,21 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         let files = info
             .get("resultExternalDataIds")
             .and_then(Value::as_array)
-            .ok_or_else(response_error)?;
+            .ok_or_else(|| {
+                response_error(
+                    Call::Translation,
+                    Problem::Shape("translation result shape unexpected"),
+                )
+            })?;
         let [file] = files.as_slice() else {
             return Err(Error::new(ErrorKind::Export, "Onshape returned more or fewer than one STEP file; export the element as one grouped STEP file and retry."));
         };
-        let fid = resource_id(file.as_str().ok_or_else(response_error)?)?;
+        let fid = resource_id(file.as_str().ok_or_else(|| {
+            response_error(
+                Call::Translation,
+                Problem::Shape("translation result shape unexpected"),
+            )
+        })?)?;
         self.cache_response(&result_file, fid.as_bytes())?;
         self.download_step(source, &fid, &cache_file, name)
     }
@@ -151,7 +180,12 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
             "grouping": true, "isYAxisUp": false, "excludeHiddenEntities": false,
             "stepVersionString": "AP242", "stepUnit": "METER"
         }))
-        .map_err(|_| response_error())?;
+        .map_err(|_| {
+            response_error(
+                Call::Translation,
+                Problem::Shape("export request size or encoding"),
+            )
+        })?;
         let cache_file = self.cache_dir(&path).join(hash(
             format!("POST {path}\n{}", String::from_utf8_lossy(&body)).as_bytes(),
         ));
@@ -183,7 +217,10 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         let download = format!("{API}/documents/d/{}/externaldata/{fid}", source.document);
         let response = self.session.request("GET", &download, "", &[])?;
         if response.status != 200 {
-            return Err(response_error());
+            return Err(response_error(
+                Call::Export,
+                Problem::Status(response.status, Body::of(&response)),
+            ));
         }
         self.cache_response(cache_file, &response.body)?;
         self.add(name.into(), response.body)?;
@@ -194,9 +231,14 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
     fn translation(&mut self, method: &str, path: &str, body: &[u8]) -> Result<Value> {
         let response = self.session.request(method, path, "", body)?;
         if !(200..300).contains(&response.status) {
-            return Err(response_error());
+            return Err(response_error(
+                Call::from_path(path),
+                Problem::Status(response.status, Body::of(&response)),
+            ));
         }
-        let value: Value = serde_json::from_slice(&response.body).map_err(|_| response_error())?;
+        let value: Value = serde_json::from_slice(&response.body).map_err(|_| {
+            response_error(Call::Translation, Problem::NotJson(Body::of(&response)))
+        })?;
         self.session.credentials.check_json(&value)?;
         privacy(&value)?;
         Ok(value)
@@ -211,7 +253,10 @@ fn resource_id(value: &str) -> Result<String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
     {
-        return Err(response_error());
+        return Err(response_error(
+            Call::Translation,
+            Problem::Shape("export resource ID shape unexpected"),
+        ));
     }
     Ok(value.into())
 }
@@ -231,9 +276,17 @@ fn validate_job(value: &Value, source: &DocumentUrl, eid: &str) -> Result<()> {
         ("resultDocumentId", source.document.as_str()),
     ] {
         if let Some(actual) = value.get(key).filter(|v| !v.is_null()) {
-            let actual = actual.as_str().ok_or_else(response_error)?;
+            let actual = actual.as_str().ok_or_else(|| {
+                response_error(
+                    Call::Translation,
+                    Problem::Shape("translation source shape unexpected"),
+                )
+            })?;
             if !actual.is_empty() && actual != expected {
-                return Err(response_error());
+                return Err(response_error(
+                    Call::Translation,
+                    Problem::Shape("translation source shape unexpected"),
+                ));
             }
         }
     }
