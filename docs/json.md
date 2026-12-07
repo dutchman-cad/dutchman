@@ -518,6 +518,14 @@ the source body check`. Trimmed regions select interior points from their direct
 intervals; an unclosed or ambiguous boundary blocks with `its trimmed profile boundary does not
 close unambiguously or has no unambiguous interior point`. These add no report fields.
 
+Retained sketch loops beside a historical-face fallback are candidate regions, not an exact
+selection. When the fallback cannot map or its replay differs, a unique loop subset may be kept
+after the complete final-body comparison. `history/profile-selection-confirmed` has level
+`Degraded` and names the extrude. Its existing `inferred` object uses `selection: "profile_region"`,
+`measured_against: "original_shape"`, `matches: 1`, and the number of mapped candidates measured;
+subsets that cannot map are discarded. `deviation_mm` is null because this retry uses the ordinary
+body comparison rather than a direct surface-distance measurement. It adds no report fields.
+
 An extrude starting on a planar face at a slant to its sketch has no single flat
 end-cap height, so it retains `profile_unverified` and uses the existing replay check.
 Slanted face starts and ends require a target of SolidCraft 0.44 or newer; older
