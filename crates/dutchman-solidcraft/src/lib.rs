@@ -606,7 +606,7 @@ impl SolidCraftWriter {
                 report.append(history_report);
                 Outcome {
                     mode: Mode::Import,
-                    check: Check::NotApplicable(reason),
+                    check: unrebuilt(model, reason),
                     features: Vec::new(),
                 }
             }
@@ -614,7 +614,7 @@ impl SolidCraftWriter {
                 report.append(history_report);
                 Outcome {
                     mode: Mode::Import,
-                    check: Check::NotApplicable(undecoded.unwrap_or_default()),
+                    check: Check::Flattened(undecoded.unwrap_or_default()),
                     features: mapping.features,
                 }
             }
@@ -1803,6 +1803,17 @@ fn only_stored_geometry(features: &[FeatureOutcome]) -> bool {
 /// it keeps (suppressed ones and those SolidCraft needs none for aside) is in its native form,
 /// as a part made of imported or base bodies is. Such a design converts as geometry with no
 /// history lost, rather than as a history flattened.
+/// The check of a design whose history mapped to no feature row, for `reason`. A source that
+/// holds a history only in its design layer (CADIR v11) has features nothing rebuilt: that is
+/// a stop, not a design without history.
+fn unrebuilt(model: &Model, reason: String) -> Check {
+    if model.ir.model.features.is_empty() && !model.ir.design.features.is_empty() {
+        Check::Flattened(reason)
+    } else {
+        Check::NotApplicable(reason)
+    }
+}
+
 fn no_decoded_history(features: &[FeatureOutcome]) -> Option<String> {
     let kept: Vec<&FeatureOutcome> = features
         .iter()
@@ -2321,7 +2332,7 @@ impl Writer for SolidCraftWriter {
                     report.push(Severity::Info, HISTORY, format!("not written: {why}"));
                     let outcome = Outcome {
                         mode: Mode::Import,
-                        check: Check::NotApplicable(why),
+                        check: Check::Flattened(why),
                         features: mapping.features.clone(),
                     };
                     (
@@ -2335,7 +2346,7 @@ impl Writer for SolidCraftWriter {
                     let outcome = if mapping.features.is_empty() {
                         Outcome {
                             mode: Mode::Import,
-                            check: Check::NotApplicable(reason.clone()),
+                            check: unrebuilt(model, reason.clone()),
                             features: Vec::new(),
                         }
                     } else {
