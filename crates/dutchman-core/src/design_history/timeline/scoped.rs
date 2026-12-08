@@ -183,10 +183,14 @@ impl Walk<'_> {
                 productive += 1;
             }
         }
-        // A group's members are independent, each with its own result, so any order builds
-        // the same history. Another unordered container states no order to read.
-        let group = text(body, "kind") == Some("group");
-        if !ordered && !group && productive > 1 {
+        // A group nested in a history, holding features only, is the Fusion decoder's set of
+        // sketch owners that no timeline item places: independent members, so any order builds
+        // the same history. A group at the root, or one holding containers, can order features
+        // that depend on each other, and like any other unordered container states no order.
+        let feature_group = depth > 0
+            && text(body, "kind") == Some("group")
+            && entries.iter().all(|entry| kind(entry) == Some("feature"));
+        if !ordered && !feature_group && productive > 1 {
             return Err(format!(
                 "order is not established in unordered container {id}"
             ));

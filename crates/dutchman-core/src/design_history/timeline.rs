@@ -46,7 +46,16 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
         .filter_map(|container| Some((text(payload(container), "id")?, container)))
         .collect();
     let root_id = root.as_str().ok_or("the scope's root is not an id")?;
-    let mut flat = Flat::default();
+    let mut flat = Flat {
+        sketches: rows(design, "features")
+            .filter(|feature| {
+                let operation = feature.get("definition").and_then(|d| d.get("operation"));
+                matches!(operation.and_then(kind), Some("sketch" | "spatial_sketch"))
+            })
+            .filter_map(|feature| text(feature, "id").map(str::to_owned))
+            .collect(),
+        ..Flat::default()
+    };
     let rollback = timeline(&containers, root_id, 0, &mut flat)?;
     let mut rolled_back = BTreeSet::new();
     if let Some(start) = rollback {
@@ -61,13 +70,15 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
 #[derive(Default)]
 struct Flat {
     members: Vec<String>,
+    /// The features that only own a sketch, which is all a group may hold.
+    sketches: BTreeSet<String>,
     seen: BTreeSet<String>,
     containers: BTreeSet<String>,
 }
 
 /// Whether a container is a group: an unordered container of independent members, each with
-/// its own result. A Fusion decoder holds sketches that no timeline item places in one, as the
-/// first member of the timeline.
+/// its own result. The Fusion decoder holds the owners of sketches that no timeline item
+/// places in one, as the first member of the timeline.
 fn is_group(container: Option<&Value>) -> bool {
     container.is_some_and(|container| {
         kind(container) == Some("unordered") && text(payload(container), "kind") == Some("group")
@@ -75,8 +86,9 @@ fn is_group(container: Option<&Value>) -> bool {
 }
 
 /// Flattens a group inside a timeline: its features take its place in the history, in the
-/// order the source lists them. Its members are independent, so any order builds the same
-/// result. A group holds features only.
+/// order the wire form lists them (id order, as a group states no order). Only a group of
+/// sketch owners is projected: a sketch builds nothing another sketch reads, so their order
+/// changes no result. A group of other features could depend on an order it does not state.
 fn group(containers: &BTreeMap<&str, &Value>, id: &str, flat: &mut Flat) -> Result<(), String> {
     if !flat.containers.insert(id.to_owned()) {
         return Err(format!("the group {id} is repeated"));
@@ -93,6 +105,11 @@ fn group(containers: &BTreeMap<&str, &Value>, id: &str, flat: &mut Flat) -> Resu
         if what != "feature" {
             return Err(format!(
                 "a member of the group {id} is a {what}, and only features in a group are projected"
+            ));
+        }
+        if !flat.sketches.contains(target) {
+            return Err(format!(
+                "the group {id} holds {target}, which is not a sketch, and only a group of sketches is projected"
             ));
         }
         if !flat.seen.insert(target.to_owned()) {

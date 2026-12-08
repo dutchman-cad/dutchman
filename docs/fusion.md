@@ -531,6 +531,11 @@ Fusion keeps some sketches with no Sketch step in the timeline; cadmpeg then lis
 alone. A feature whose profile uses such a sketch gets it written just before itself, so the
 feature finds it; any other such sketch is kept for reference after the timeline, as before.
 
+Some designs, such as Fusion Electronics board models, hold many such sketches. cadmpeg can
+give their owners as a group at the start of the timeline; Dutchman then writes those sketches
+first in the history, before every timeline feature. A group that holds anything other than
+sketches is not projected yet, and the design keeps its final geometry with a named reason.
+
 ## Sketches on construction planes
 
 A Fusion sketch starts at the model origin projected onto its plane. When the decoder gives a

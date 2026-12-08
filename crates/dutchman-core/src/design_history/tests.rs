@@ -641,13 +641,24 @@ fn an_input_profile_cannot_read_a_later_owned_sketch() {
     assert_eq!(operation(projected.last().unwrap())["kind"], "extrude");
 }
 
-/// A design whose root timeline holds the containers `root_members` names, with `extra`
-/// containers beside it.
+/// A design whose root timeline holds `root_members`, with `extra` containers beside it. The
+/// features named `sketch-…` only own a sketch; the others build something.
 fn ordered_with(root_members: Value, extra: Vec<Value>) -> Value {
     let mut containers = vec![json!({"kind": "ordered", "value": {"id": "root",
         "kind": "timeline", "members": root_members}})];
     containers.extend(extra);
-    json!({"scopes": [{"roots": ["root"]}], "containers": containers})
+    let features: Vec<Value> = ["sketch-a", "sketch-b", "extrude", "base"]
+        .iter()
+        .map(|id| {
+            let operation = if id.starts_with("sketch-") {
+                json!({"kind": "sketch", "value": format!("{id}/geometry")})
+            } else {
+                json!({"kind": "extrude", "value": {}})
+            };
+            json!({"id": id, "definition": {"operation": operation}})
+        })
+        .collect();
+    json!({"scopes": [{"roots": ["root"]}], "containers": containers, "features": features})
 }
 
 fn group(id: &str, members: Value) -> Value {
@@ -655,9 +666,9 @@ fn group(id: &str, members: Value) -> Value {
 }
 
 #[test]
-fn a_group_at_the_start_of_the_timeline_takes_its_place_in_the_history() {
-    // A Fusion decoder holds sketches no timeline item places in a group, first in the
-    // timeline.
+fn a_group_of_sketches_at_the_start_of_the_timeline_takes_its_place_in_the_history() {
+    // The Fusion decoder holds the owners of sketches no timeline item places in a group, first
+    // in the timeline.
     let design = ordered_with(
         json!([{"kind": "container", "value": "sketches"},
             {"kind": "feature", "value": "extrude"}]),
@@ -690,91 +701,116 @@ fn a_rollback_before_a_group_rolls_back_its_members() {
 }
 
 #[test]
-fn a_group_holds_features_only_and_other_unordered_containers_are_declined() {
-    let nested = ordered_with(
-        json!([{"kind": "container", "value": "sketches"}]),
-        vec![
-            group("sketches", json!([{"kind": "container", "value": "inner"}])),
-            json!({"kind": "ordered", "value": {"id": "inner", "kind": "timeline",
-                "members": []}}),
-        ],
+fn only_a_group_of_sketches_inside_a_timeline_is_projected() {
+    let declined = |design: Value, reason: &str| {
+        let error = super::timeline::order(&design).err().unwrap();
+        assert!(error.contains(reason), "{error}");
+    };
+    // A feature that builds something could depend on an order the group does not state.
+    declined(
+        ordered_with(
+            json!([{"kind": "container", "value": "sketches"}]),
+            vec![group(
+                "sketches",
+                json!([{"kind": "feature", "value": "sketch-a"},
+                    {"kind": "feature", "value": "extrude"}]),
+            )],
+        ),
+        "only a group of sketches is projected",
     );
-    assert!(super::timeline::order(&nested)
-        .err()
-        .unwrap()
-        .contains("only features in a group are projected"));
-
-    let set = ordered_with(
-        json!([{"kind": "container", "value": "set"}]),
-        vec![json!({"kind": "unordered", "value": {"id": "set",
-            "kind": "geometrical_set", "members": []}})],
+    declined(
+        ordered_with(
+            json!([{"kind": "container", "value": "sketches"}]),
+            vec![
+                group("sketches", json!([{"kind": "container", "value": "inner"}])),
+                json!({"kind": "ordered", "value": {"id": "inner", "kind": "timeline",
+                    "members": []}}),
+            ],
+        ),
+        "only features in a group are projected",
     );
-    assert!(super::timeline::order(&set)
-        .err()
-        .unwrap()
-        .contains("is not a timeline"));
-
+    declined(
+        ordered_with(
+            json!([{"kind": "container", "value": "set"}]),
+            vec![json!({"kind": "unordered", "value": {"id": "set",
+                "kind": "geometrical_set", "members": []}})],
+        ),
+        "is not a timeline",
+    );
     // A group is never the root: only a timeline is.
-    let root = json!({"scopes": [{"roots": ["sketches"]}],
-        "containers": [group("sketches", json!([{"kind": "feature", "value": "a"}]))]});
-    assert!(super::timeline::order(&root)
-        .err()
-        .unwrap()
-        .contains("is not a timeline"));
-}
-
-#[test]
-fn a_feature_in_a_group_and_the_timeline_is_declined() {
-    let design = ordered_with(
-        json!([{"kind": "container", "value": "sketches"},
-            {"kind": "feature", "value": "a"}]),
-        vec![group(
-            "sketches",
-            json!([{"kind": "feature", "value": "a"}]),
-        )],
+    let mut root = ordered_with(json!([]), vec![]);
+    root["scopes"] = json!([{"roots": ["sketches"]}]);
+    root["containers"] = json!([group(
+        "sketches",
+        json!([{"kind": "feature", "value": "sketch-a"}])
+    )]);
+    declined(root, "is not a timeline");
+    // A sketch listed in the group and the timeline both.
+    declined(
+        ordered_with(
+            json!([{"kind": "container", "value": "sketches"},
+                {"kind": "feature", "value": "sketch-a"}]),
+            vec![group(
+                "sketches",
+                json!([{"kind": "feature", "value": "sketch-a"}]),
+            )],
+        ),
+        "appears twice",
     );
-    assert!(super::timeline::order(&design)
-        .err()
-        .unwrap()
-        .contains("appears twice"));
 }
 
 #[test]
-fn a_grouped_block_projects_as_it_does_in_the_timeline() {
-    // The same two features, once both in the timeline and once with the first held in a
-    // group at the start of it, project to the same rows.
+fn a_grouped_sketch_projects_as_it_does_in_the_timeline() {
+    // A sketch with its own owner feature, then a block from another sketch: once with the
+    // owner in the timeline, once held in a group at the start of it, as the Fusion decoder
+    // states a sketch that no timeline item places.
     let features = || {
         vec![
+            feature(3, "Loose", json!({"kind": "sketch", "value": sketch_id(3)})),
             feature(1, "Block", extrude(1, Some(blind(5.0)), new_body())),
-            feature(2, "Pocket", extrude(2, Some(blind(2.0)), cut())),
         ]
     };
-    let sketches = || vec![square_sketch(1, 1), square_sketch(2, 2)];
-    let names = |ir: &CadIr| -> Vec<String> {
+    let sketches = || vec![square_sketch(3, 3), square_sketch(1, 1)];
+    let rows_of = |ir: &CadIr| -> Vec<(String, String)> {
         rows(ir)
             .iter()
-            .map(|row| row["name"].as_str().unwrap().to_owned())
+            .map(|row| {
+                (
+                    row["id"].as_str().unwrap().to_owned(),
+                    operation(row)["kind"].as_str().unwrap_or("").to_owned(),
+                )
+            })
             .collect()
     };
     let mut plain = design_only(features(), sketches(), None);
-    project(&mut plain, &mut Report::default()).unwrap();
+    let mut report = Report::default();
+    let plain_written = project(&mut plain, &mut report).unwrap();
+    assert_eq!(plain_written.unprojected, 0, "{:?}", codes(&report));
 
-    let grouped = design_only(features(), sketches(), None);
-    let mut wire = crate::ir_wire::to_value(&grouped).unwrap();
+    let mut wire = crate::ir_wire::to_value(&design_only(features(), sketches(), None)).unwrap();
     let design = &mut wire["design"];
     design["containers"][0]["value"]["members"] = json!([
         {"kind": "container", "value": "f3d:design:container#sketches"},
-        {"kind": "feature", "value": feature_id(2)}]);
-    design["containers"].as_array_mut().unwrap().push(group(
+        {"kind": "feature", "value": feature_id(1)}]);
+    let containers = design["containers"].as_array_mut().unwrap();
+    containers.push(group(
         "f3d:design:container#sketches",
-        json!([{"kind": "feature", "value": feature_id(1)}]),
+        json!([{"kind": "feature", "value": feature_id(3)}]),
     ));
+    // The model states its records in id order.
+    containers.sort_by_key(|container| container["value"]["id"].as_str().unwrap().to_owned());
     let mut grouped = crate::ir_wire::from_str(&wire.to_string()).unwrap();
     let mut report = Report::default();
     let written = project(&mut grouped, &mut report).unwrap();
     assert_eq!(written.unprojected, 0, "{:?}", codes(&report));
-    assert_eq!(names(&grouped), names(&plain));
-    assert_eq!(names(&grouped), ["Sketch 1", "Block", "Sketch 2", "Pocket"]);
+    assert_eq!(
+        (written.features, written.sketches),
+        (plain_written.features, plain_written.sketches)
+    );
+    assert_eq!(rows_of(&grouped), rows_of(&plain));
+    assert!(rows_of(&grouped)
+        .iter()
+        .any(|(id, _)| id.contains(&feature_id(3))));
 }
 
 #[test]
