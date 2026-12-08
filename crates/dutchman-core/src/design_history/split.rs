@@ -16,7 +16,7 @@ pub struct Split {
 pub fn read(view: &ReadView, definition: &str, legacy: impl FnOnce(Scope<'_>) -> Vec<Split>) -> ScopeRead<Split, String> {
     view.read_design_first(definition, legacy, |scope, _| {
         let mut budget = 1_000_000;
-        for arena in ["features", "containers", "scopes", "evaluations"] {
+        for arena in ["features", "containers", "scopes", "evaluations", "sketches", "sketch_entities"] {
             let rows = scope.design.rows(arena);
             if rows.len() > 100_000 { return Err("too many split history records".into()); }
             for row in rows { super::sketch_geometry::bounded(row, 0, &mut budget)?; }
@@ -75,7 +75,20 @@ pub fn read(view: &ReadView, definition: &str, legacy: impl FnOnce(Scope<'_>) ->
                         let members: Vec<_> = timeline.rows.iter().flat_map(|row| &row.members).collect();
                         if members.iter().position(|v| v.as_str() == plane) >= members.iter().position(|v| *v == id) { return Err("its splitting plane is not earlier in the timeline".into()); }
                     }
-                    Some("body") => { ids.extend(selection(Some(payload(tool)))?); }
+                    Some("body") => {
+                        let tools = selection(Some(payload(tool)))?;
+                        ids.extend(tools.clone());
+                        if let Some(fields) = mapped.as_object_mut() {
+                            fields.insert("tool".into(), json!({"kind":"body","value":{"kind":"bodies","value":tools}}));
+                        }
+                    }
+                    Some("sketch") => {
+                        let sketch = payload(tool).as_str().ok_or("its splitting sketch is not resolved")?;
+                        let geometry = super::sketch_geometry::read(view, definition, |_| vec![]);
+                        if geometry.source != Source::Design || !geometry.rows.iter().any(|row| text(&row.sketch, "id") == Some(sketch)) {
+                            return Err("its splitting sketch is not completely readable".into());
+                        }
+                    }
                     // Face and sketch selections need topology/profile translation before
                     // this reader can claim a complete scope.
                     _ => return Err("split face or sketch tools are not supported yet".into()),
@@ -97,7 +110,10 @@ pub fn read(view: &ReadView, definition: &str, legacy: impl FnOnce(Scope<'_>) ->
 fn position(id: &str, side: &str) -> Value { json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":id}}}) }
 fn selection(value: Option<&Value>) -> Result<Vec<String>, String> {
     let value = value.ok_or("its body selection is missing")?;
+    if value.as_object().is_none_or(|fields| fields.keys().any(|key| !matches!(key.as_str(), "at" | "picks"))) { return Err("body selection options are not supported yet".into()); }
     if value.pointer("/at/kind").and_then(Value::as_str) != Some("input") || value.get("native").is_some() { return Err("its body selection is not at its input state".into()); }
+    let _: cadmpeg_ir::design::selection::OrderedSelection = serde_json::from_value(value.clone())
+        .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
     let picks = value.get("picks").ok_or("its body picks are missing")?;
     if kind(picks) != Some("named") { return Err("its body picks are not resolved".into()); }
     let picks = payload(picks).as_array().filter(|v| !v.is_empty()).ok_or("its body picks are empty")?;
@@ -106,7 +122,9 @@ fn selection(value: Option<&Value>) -> Result<Vec<String>, String> {
         if pick.as_object().is_none_or(|v| v.len() != 1) { return Err("body instances are not supported yet".into()); }
         let target = pick.get("target").ok_or("its body target is missing")?;
         if kind(target) != Some("body") { return Err("its selection does not name bodies".into()); }
-        out.push(payload(target).as_str().ok_or("its body identity is missing")?.to_owned());
+        let id = payload(target).as_str().filter(|id| !id.is_empty()).ok_or("its body identity is missing")?;
+        if out.iter().any(|known| known == id) { return Err("its body selection repeats a body".into()); }
+        out.push(id.to_owned());
     }
     Ok(out)
 }
