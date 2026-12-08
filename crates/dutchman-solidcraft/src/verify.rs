@@ -527,6 +527,8 @@ pub enum VersionGate {
     /// distance from the extrude's start to the plane. Blind extents predate the window; the
     /// gate starts at the oldest release of the support window.
     WorkPlaneExtent,
+    /// Corner Join (`sheet_corner_join`) between two edge flanges, first in SolidCraft 0.51.0.
+    CornerJoin,
 }
 
 impl VersionGate {
@@ -559,6 +561,7 @@ impl VersionGate {
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
+            Self::CornerJoin => SolidCraftVersion::V0_51_0,
         }
     }
 
@@ -649,6 +652,8 @@ impl SolidCraftVersion {
     /// First release with Transform Face and with symmetric and independent two-sided extrusion
     /// tapers; also the release used to prove circular planar extrude face selections.
     pub const V0_52_0: Self = Self([0, 52, 0]);
+    /// First release with Corner Join between edge flanges.
+    pub const V0_51_0: Self = Self([0, 51, 0]);
     /// First release with inch Unified (UNC, UNF) thread designations.
     pub const V0_51_2: Self = Self([0, 51, 2]);
     pub const V0_50_0: Self = Self([0, 50, 0]);

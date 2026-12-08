@@ -13,6 +13,7 @@ mod blocks;
 mod cap;
 mod chain;
 mod constraints;
+mod corner_join;
 mod crossing;
 mod datum;
 mod delete_face;
