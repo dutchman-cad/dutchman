@@ -94,10 +94,11 @@ jobs:
       plugin_size: ${{ steps.diff.outputs.code == 'true' && (github.event_name != 'pull_request' || steps.diff.outputs.plugin == 'true' || contains(github.event.pull_request.labels.*.name, 'plugin-size')) }}
       platform: ${{ steps.platform.outputs.platform }}
       floor: ${{ steps.platform.outputs.floor }}
-      # Self-hosted 'flyer' runners: the merge queue and pushes to main only. Every pull request
-      # runs on GitHub-hosted runners (free for a public repository, and parallel), so PRs never
-      # hold flyer slots the queue and main need. FLYER=off sends everything to GitHub.
-      flyer: ${{ vars.FLYER != 'off' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.runners.outputs.flyer == 'true' }}
+      # Self-hosted 'flyer' runners: the merge queue and pushes to main while any slot is free; a
+      # pull request from this repository (not a fork, not a bot) only while at least two are free,
+      # so it never takes the last slot the queue and main need. Everything else runs on
+      # GitHub-hosted runners. FLYER=off sends everything to GitHub.
+      flyer: ${{ vars.FLYER != 'off' && (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.runners.outputs.flyer == 'true') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && steps.runners.outputs.flyer_spare == 'true')) }}
     steps:
       - name: Warn about an unrecognized release window value
         if: github.event_name == 'schedule' && vars.RELEASE_WINDOW != '' && vars.RELEASE_WINDOW != '1'
