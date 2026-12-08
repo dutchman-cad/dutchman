@@ -937,6 +937,7 @@ dependencies = [
  "cadmpeg-core",
  "cadmpeg-ir",
  "cadmpeg-parasolid",
+ "serde",
 ]
 
 [[package]]
