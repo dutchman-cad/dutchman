@@ -3490,9 +3490,12 @@ fn sequential_fetches_honor_both_intervals() {
             } else {
                 intervals[1]
             };
+            // Each ACTIVE export waits one second before its first status poll.
+            // Pacing adds only the remainder of the interval after that backoff.
+            let poll_backoff = if index == 5 || index == 12 { 1 } else { 0 };
             assert_eq!(
                 timed.starts[index] - timed.ends[index - 1],
-                Duration::from_secs(seconds)
+                Duration::from_secs(seconds.max(poll_backoff))
             );
         }
     }
@@ -3506,7 +3509,9 @@ fn no_min_interval_adds_no_wait() {
         let mut paced = Paced::new(&mut timed, Duration::ZERO, LastCall::default());
         fetch_into(&mut paced, &dir).unwrap();
     }
-    assert!(timed.mock.sleeps.is_empty());
+    // The ACTIVE export still needs its one-second status-poll backoff.
+    // No zero-duration pacing sleeps or other waits should be added.
+    assert_eq!(timed.mock.sleeps, vec![Duration::from_secs(1)]);
 }
 
 #[test]
