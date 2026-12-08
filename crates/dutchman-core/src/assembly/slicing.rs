@@ -27,6 +27,25 @@ impl<'a> Packed<'a> {
         serde_json::from_str(text).map_err(|err| err.to_string())
     }
 
+    pub fn sketch_profile_counts(&self) -> Result<BTreeMap<String, usize>, String> {
+        #[derive(Deserialize)]
+        struct Sketch {
+            id: String,
+            #[serde(default)]
+            profiles: Vec<serde::de::IgnoredAny>,
+        }
+        self.model
+            .get("sketches")
+            .into_iter()
+            .flatten()
+            .map(|row| {
+                let sketch: Sketch =
+                    serde_json::from_str(row.get()).map_err(|err| err.to_string())?;
+                Ok((sketch.id, sketch.profiles.len()))
+            })
+            .collect()
+    }
+
     /// The assembly algorithms inspect these arenas and native placement records.
     /// Extracted parts retain every header field and omit native records, as before.
     pub fn document(&self) -> Result<Value, String> {
@@ -233,6 +252,23 @@ impl<'a> Index<'a> {
                         },
                     );
                 }
+            }
+        }
+        // Assembly preparation may restore decoded sketch selections before slicing.
+        for row in document
+            .pointer("/model/features")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(id) = row.get("id").and_then(Value::as_str) {
+                index.insert(
+                    id.to_owned(),
+                    Entry {
+                        arena: "features",
+                        row: Row::Value(row),
+                    },
+                );
             }
         }
         Ok(index)

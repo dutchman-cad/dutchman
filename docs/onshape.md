@@ -694,7 +694,9 @@ raw typed REST result (snapshot schema 1): final entity IDs and geometry,
 `createdBy` IDs for each feature, variable values and sketch planes. The checked-in
 source is `crates/dutchman/src/onshape/snapshot.fs`. Only selections whose IDs
 are absent from the final state, or query forms that cannot be proven there,
-request rollback bodydetails. Older bundles retain their existing member layout.
+request rollback bodydetails. If the snapshot is unavailable, the fetch records a note
+and the bundle carries the variables, sketches and configuration replies and the
+rollback captures instead, within the call budget. Older bundles retain their existing member layout.
 The Part Studio content takes five calls with one STEP poll; initial document
 title adds one call; the feature reply also resolves the microversion. Workspace consistency
 checks, consumed selections and extra STEP polls add calls. Offline support for

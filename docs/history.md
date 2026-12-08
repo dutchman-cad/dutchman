@@ -328,6 +328,15 @@ Degraded loss `history/fillet-edge-ambiguous`: a mirror-image edge rounds to the
 and bounds, so the final comparison cannot always catch a wrong pick. An edge inferred from its only
 candidate still maps and is proven as usual.
 
+Fusion keeps each fillet and chamfer set's own flags beside its CADIR groups (`fillet:sets`,
+`chamfer:sets`). A set whose tangent chain is off becomes a blend of only its listed edges
+(`tangent_chain: false`, SolidCraft 0.40 or newer), since SolidCraft would otherwise run the blend on
+along tangent edges the source leaves sharp; only groups that agree on it fold into one blend. A
+curvature-continuous fillet set stops the history there instead of becoming a circular fillet, as do
+set records that cannot be read or that disagree and do not pair with the groups. Variable-radius,
+curvature-continuous and weighted fillets that stop the history carry the Degraded loss
+`history/fillet-construction-unresolved`. A chamfer group with a tangency weight is refused.
+
 For targets 0.44 and newer, a sweep path can name connected topological edges from its
 own input state. Resolved edges are preserved only from one hidden earlier dependency
 result before that geometry is removed. A wire owned by an earlier mapped sketch resolves
@@ -759,7 +768,7 @@ SolidCraft's drawing commands, so SolidCraft writes its own drawing format.
 0.54.1 fixes 0.54.0's failure to reopen Custom threads from 0.53. The new
 Certify Geometry setting defaults off, including for older designs; STEP export
 and explicit validation prove unchecked faces on demand. The default Dutchman
-target remains 0.52 pending performance measurements on representative designs.
+target remains 0.52.
 
 SolidCraft 0.55.0 saves design format 78 and drawing format 15. Dutchman still
 writes design format 23; drawings are created through SolidCraft's drawing
@@ -774,12 +783,21 @@ SolidCraft 0.56.0 saves design format 79 and drawing format 16. Older SolidCraft
 versions warn on a design saved in 0.56.0 and open what they can. Dutchman
 still writes design format 23; drawings are created through SolidCraft's drawing
 commands, so SolidCraft writes its own drawing format. The default Dutchman
-target remains 0.52 pending performance measurements on representative designs.
+target remains 0.52.
 
 SolidCraft 0.57.0 saves design format 80 and drawing format 17. Dutchman
 still writes design format 23; drawings are created through SolidCraft's drawing
 commands, so SolidCraft writes its own drawing format. The default Dutchman
-target remains 0.52 pending performance measurements on representative designs.
+target remains 0.52.
 The app ID is now `io.tangencylabs.solidcraft`; Dutchman already recognizes both
 app IDs. SolidCraft 0.57 removes `solvecraft-cli` and the `SOLVECRAFT_*` variables;
 use `solidcraft-cli` and `SOLIDCRAFT_*` instead. Older `.solvecraft` files still open.
+
+SolidCraft 0.58.0 saves design format 81 and drawing format 18. Dutchman
+still writes design format 23; drawings are created through SolidCraft's drawing
+commands, so SolidCraft writes its own drawing format. The default Dutchman
+target remains 0.52.
+The release notes announce new Fillet and Loft continuity choices and New
+Component operations, without announcing changed defaults. Dutchman's writer
+settings stay unchanged. Sweep and Split Body now keep spline and
+ellipse profiles whole, which can change replay face counts.
