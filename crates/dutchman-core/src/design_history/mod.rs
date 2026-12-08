@@ -16,6 +16,8 @@
 
 #[allow(dead_code)]
 mod datum;
+#[allow(dead_code)]
+mod dress_up;
 mod extent;
 mod json;
 mod ops;
@@ -547,6 +549,7 @@ fn set_operation(row: &mut Value, operation: Value) {
 #[cfg(feature = "design-port-tests")]
 #[doc(hidden)]
 pub mod design_port {
+    pub use super::dress_up::{read_drafts, read_shells, read_offset_faces, DressUp};
     pub use super::datum::{read as read_datums, Datum};
     pub use super::parameters::Parameter;
     pub use super::sketch_constraints::{read as read_constraints, Constraints};
