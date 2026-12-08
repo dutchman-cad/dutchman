@@ -82,6 +82,7 @@ jobs:
       docker: ${{ steps.diff.outputs.docker }}
       # A pull request that moves the cadmpeg pin or changes assembly code also runs the two
       # small placement sets, so a part that moves shows on the pull request, not first in the queue.
+      pin: ${{ steps.diff.outputs.pin }}
       placements: ${{ steps.diff.outputs.placements }}
       # A change to Cargo.toml or Cargo.lock (Dependabot's included) runs the Rust 1.88 build too,
       # so a dependency that moves past the minimum Rust version is caught before it merges.
@@ -115,6 +116,16 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
         run: |
+          if [ "${{ github.event_name }}" = pull_request ] || [ "${{ github.event_name }}" = merge_group ]; then
+            git cat-file -e "$BASE^{commit}"
+            if git diff --unified=0 "$BASE" HEAD -- Cargo.toml | grep -qE '^[+-]cadmpeg-[^=]+=[[:space:]]*.*rev[[:space:]]*='; then
+              echo "pin=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "pin=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "pin=false" >> "$GITHUB_OUTPUT"
+          fi
           if [ "${{ github.event_name }}" != pull_request ] && [ "${{ github.event_name }}" != merge_group ]; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
             echo "code=true" >> "$GITHUB_OUTPUT"
@@ -917,8 +928,16 @@ jobs:
   # need the docker job: that image build is reported on its own, release-image.yml checks the
   # published image, and a cold build must not hold merges or releases. Accept skips only for the event and path filters above;
   # an unexpectedly skipped dependency must never turn a partial run green.
+  pin-corpus:
+    permissions:
+      contents: read
+      pull-requests: read
+    needs: changes
+    if: needs.changes.outputs.pin == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+    uses: ./.github/workflows/pin-corpus.yml
+
   ci-result:
-    needs: [changes, fmt, release-notes, clippy, wasm, plugin-size, test, test-arm, test-arm-again, docs, test-macos, msrv, solidcraft-roundtrip, placements, release-build]
+    needs: [pin-corpus, changes, fmt, release-notes, clippy, wasm, plugin-size, test, test-arm, test-arm-again, docs, test-macos, msrv, solidcraft-roundtrip, placements, release-build]
     if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always())
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -940,6 +959,7 @@ jobs:
           plugin_size = code and (event != "pull_request" or outputs.get("plugin") == "true" or os.environ["PLUGIN_SIZE_LABEL"] == "true")
           native = full and code
           required = {
+              "pin-corpus": outputs.get("pin") == "true" and event in ("pull_request", "merge_group"),
               "changes": True, "release-notes": True,
               "fmt": code, "clippy": code, "plugin-size": plugin_size,
               "test": code or (event == "pull_request" and outputs.get("platform") == "true"), "docs": not code,

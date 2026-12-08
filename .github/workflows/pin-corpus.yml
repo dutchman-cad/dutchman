@@ -1,0 +1,101 @@
+name: Pin corpus comparison
+on:
+  workflow_call:
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [before, after]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision == 'before' && (github.event.pull_request.base.sha || github.event.merge_group.base_sha) || (github.event.pull_request.head.sha || github.event.merge_group.head_sha) }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: pin-corpus-${{ matrix.revision }}
+      - name: Build release converter
+        env:
+          CARGO_BUILD_JOBS: 3
+        run: cargo build --release --locked -p dutchman --bin dutchman --config profile.release.lto=false --config profile.release.codegen-units=16
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pin-binary-${{ matrix.revision }}
+          path: target/release/dutchman
+          if-no-files-found: error
+  convert:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pin-binary-*
+          path: binaries
+      - name: Convert the same files with both revisions
+        run: |
+          mkdir -p .lane
+          for revision in before after; do
+            chmod +x "binaries/pin-binary-$revision/dutchman"
+            python3 scripts/compare-pin-corpus.py run --binary "binaries/pin-binary-$revision/dutchman" --manifest scripts/pin-corpus.json --work .lane --shard '${{ matrix.shard }}' --output "$revision-${{ matrix.shard }}.jsonl"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pin-results-${{ matrix.shard }}
+          path: '*.jsonl'
+          if-no-files-found: error
+  compare:
+    needs: [build, convert]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pin-results-*
+          merge-multiple: true
+          path: results
+      - name: Read expected changes from the pull requests
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let bodies = [];
+            if (context.payload.pull_request) {
+              bodies = [context.payload.pull_request.body || ''];
+            } else {
+              const group = context.payload.merge_group;
+              const commits = await github.paginate(github.rest.repos.compareCommitsWithBasehead, {
+                ...context.repo, basehead: `${group.base_sha}...${group.head_sha}`, per_page: 100
+              }, response => response.data.commits);
+              const prs = new Map();
+              for (const commit of commits) {
+                const associated = await github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit, {
+                  ...context.repo, commit_sha: commit.sha, per_page: 100
+                });
+                for (const pr of associated) {
+                  if (pr.base.repo.full_name === `${context.repo.owner}/${context.repo.repo}` && pr.base.ref === group.base_ref.replace('refs/heads/', '')) prs.set(pr.number, pr);
+                }
+              }
+              if (!prs.size) throw new Error('Could not resolve merge group pull request bodies');
+              bodies = [...prs.values()].map(pr => pr.body || '');
+            }
+            fs.writeFileSync('pr-body.md', bodies.join('\n# Next pull request\n'));
+      - name: Compare retained history and timeouts
+        run: python3 scripts/compare-pin-corpus.py compare --before results/before-*.jsonl --after results/after-*.jsonl --body pr-body.md --manifest scripts/pin-corpus.json

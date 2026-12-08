@@ -1,0 +1,17 @@
+[
+  {
+    "file": "RailCore II 300ZL - Nov 2019.f3z",
+    "url": "https://raw.githubusercontent.com/railcore/parts/81ef3be6c712e56782142dbce4b736994c4a1477/DXF/f3z/RailCore%20II%20300ZL%20-%20Nov%202019.f3z",
+    "sha256": "eb4afd93e0a5bba9159090909532a91862385f8fcf17ee74c4b687fa45b434fe"
+  },
+  {
+    "file": "Assem1.f3z",
+    "url": "https://raw.githubusercontent.com/Adriaeik/fusion2URDF/4411ffbdffc0364dc6f5922c40b3e14fd7b642f8/examples/Assem1_description/Assem1.f3z",
+    "sha256": "3fd57697437949374b76df74dbc69342d286512f0ef8f4580b5dca7c1d6dfe44"
+  },
+  {
+    "file": "Voron_2.4r2_Assembly.f3d",
+    "url": "https://raw.githubusercontent.com/VoronDesign/Voron-2/a192410e27ea345644ae5c4b29b4c9c40cbe1a73/CAD/Voron_2.4r2_Assembly.f3d",
+    "sha256": "09ddd5561fed2f5f9cbcd13b9cda46b695d49af59240644ba164efa04ab0973f"
+  }
+]
