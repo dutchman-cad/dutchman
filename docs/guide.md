@@ -236,6 +236,7 @@ A design stores its geometry compressed, so a large assembly stays small: SolidC
 - **Linux:** [AppImages for x86_64 and ARM64](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.1), with [install instructions](install.md#linux-the-appimage).
 - **Arch Linux (x86_64):** Download the [v0.5.1 package](https://github.com/dutchman-cad/dutchman/releases/download/v0.5.1/dutchman-bin-0.5.1-x86_64.pkg.tar.zst) and install it with `sudo pacman -U dutchman-bin-0.5.1-x86_64.pkg.tar.zst`.
 - **SolidCraft plugin:** Install from the SolidCraft Workshop or download the [current plugin ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip). The current plugin requires SolidCraft 0.52 or newer; see [the plugin guide](solidcraft-plugin.md).
+- **FreeCAD add-on:** Follow the [Addon Manager custom repository instructions](freecad-addon.md#install) to open other CAD formats in FreeCAD.
 - **Any system:** a [release archive](install.md#from-a-release-archive), [Docker](docker.md),
   or [from source](install.md#from-source).
 
@@ -1027,7 +1028,7 @@ only the anonymous summary is offered and selected: version, OS, format, source 
 problem signature only. Converted results use `converted-with-problem` and never
 reuse a prior failure bundle. The review displays the exact metadata and sharing choices.
 Descriptions are not supported in the anonymous envelope; describe the problem privately
-or in the GitHub form without private names or paths. Whole files go privately to Dutchy on Discord. A separate box,
+or in the GitHub form without private names or paths. Whole files go privately to Dutchy on [Discord](https://discord.gg/yTcseBEdeu). For files larger than 10 MB, type `/upload` there to receive your own private upload link by DM, for files up to 500 MB. A separate box,
 **You may use this report in a public test case**, starts unticked.
 Nothing is sent before clicking Send. A report is sent only when a matching receipt
 arrives. A temporary failure gets one short retry, then keeps the report locally;
@@ -1158,6 +1159,13 @@ error remains. Designs with both B-rep and mesh bodies report reader losses for 
 decode.
 
 ## Fetch your own Onshape document
+
+To open an ordinary Onshape link without API keys, install the CAD Lifeboat app, paste the link
+in Dutchman's Onshape panel and choose **Open with CAD Lifeboat (no API key)**: CAD Lifeboat
+exports the document on your computer and Dutchman opens the saved bundle (see
+[Without an API key: CAD Lifeboat](onshape.md#without-an-api-key-cad-lifeboat)). A saved
+`.onshape-bundle` converts offline with `dutchman convert`. With your own Onshape API keys,
+the command line fetches the document directly:
 
 `dutchman onshape fetch <document-url> --out snapshot.onshape-bundle`
 uses the keys saved by `dutchman onshape login` (or Connect Onshape in the app), or `ONSHAPE_ACCESS_KEY`/`ONSHAPE_SECRET_KEY` for scripts, and prints the HTTP
@@ -1460,9 +1468,6 @@ single placed assembly STEP. It is opt-in and costs 2 to 22 more API calls:
 submission, status polling and download (longer translations need more polls).
 The STEP is saved beside the bundle and is not converted. A failed optional STEP
 export leaves the bundle conversion available.
-
-Onshape documents can also be opened without API keys through the local CAD Lifeboat app;
-see [Without an API key: CAD Lifeboat](onshape.md#without-an-api-key-cad-lifeboat).
 
 Designs containing only sketches can be converted to SolidCraft with editable sketches
 and parameters even when the source has no sketch timeline rows. Keep sketches and
