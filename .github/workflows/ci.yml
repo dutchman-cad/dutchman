@@ -450,7 +450,35 @@ jobs:
       # its test-support feature. Turning it on in the workspace run tests them on every platform
       # in one build; a separate `-p dutchman-gui` run resolves its dependencies' features apart
       # from the workspace and so compiled every crate a second time.
-      - run: cargo test --workspace --locked --features dutchman-gui/test-support
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      # A failed test is retried once (.config/nextest.toml). Doc tests are not run by nextest.
+      # Both statuses go to the report, which decides the job's result.
+      - name: Run the tests
+        id: tests
+        shell: bash
+        run: |
+          set +e
+          cargo nextest run --workspace --locked --features dutchman-gui/test-support --profile ci
+          echo "nextest=$?" >> "$GITHUB_OUTPUT"
+          cargo test --doc --workspace --locked --features dutchman-gui/test-support
+          echo "doc=$?" >> "$GITHUB_OUTPUT"
+          exit 0
+      - name: Report the test results
+        if: always() && steps.tests.outcome != 'skipped'
+        shell: bash
+        env:
+          NEXTEST_STATUS: ${{ steps.tests.outputs.nextest }}
+          DOC_STATUS: ${{ steps.tests.outputs.doc }}
+        run: python3 scripts/ci-test-report.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: flaky-tests-${{ github.job }}-${{ matrix.os }}
+          path: flaky.txt
+          if-no-files-found: ignore
+          retention-days: 14
       # Releases convert the smoke board through the packaged module; do it here too with the
       # locked module in the per-user modules folder, so a release is never the first place a
       # module change or a fixture change shows up.
@@ -503,7 +531,35 @@ jobs:
           shared-key: test-ubuntu-24.04-arm-debug
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --workspace --locked --features dutchman-gui/test-support
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      # A failed test is retried once (.config/nextest.toml). Doc tests are not run by nextest.
+      # Both statuses go to the report, which decides the job's result.
+      - name: Run the tests
+        id: tests
+        shell: bash
+        run: |
+          set +e
+          cargo nextest run --workspace --locked --features dutchman-gui/test-support --profile ci
+          echo "nextest=$?" >> "$GITHUB_OUTPUT"
+          cargo test --doc --workspace --locked --features dutchman-gui/test-support
+          echo "doc=$?" >> "$GITHUB_OUTPUT"
+          exit 0
+      - name: Report the test results
+        if: always() && steps.tests.outcome != 'skipped'
+        shell: bash
+        env:
+          NEXTEST_STATUS: ${{ steps.tests.outputs.nextest }}
+          DOC_STATUS: ${{ steps.tests.outputs.doc }}
+        run: python3 scripts/ci-test-report.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: flaky-tests-${{ github.job }}
+          path: flaky.txt
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Record link durations
         if: always()
         run: python3 scripts/ci-linker.py --summary "$DUTCHMAN_LINK_TIMES" >> "$GITHUB_STEP_SUMMARY"
@@ -572,7 +628,35 @@ jobs:
         with:
           shared-key: test-ubuntu-24.04-arm-debug
           save-if: false
-      - run: cargo test --workspace --locked --features dutchman-gui/test-support
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      # A failed test is retried once (.config/nextest.toml). Doc tests are not run by nextest.
+      # Both statuses go to the report, which decides the job's result.
+      - name: Run the tests
+        id: tests
+        shell: bash
+        run: |
+          set +e
+          cargo nextest run --workspace --locked --features dutchman-gui/test-support --profile ci
+          echo "nextest=$?" >> "$GITHUB_OUTPUT"
+          cargo test --doc --workspace --locked --features dutchman-gui/test-support
+          echo "doc=$?" >> "$GITHUB_OUTPUT"
+          exit 0
+      - name: Report the test results
+        if: always() && steps.tests.outcome != 'skipped'
+        shell: bash
+        env:
+          NEXTEST_STATUS: ${{ steps.tests.outputs.nextest }}
+          DOC_STATUS: ${{ steps.tests.outputs.doc }}
+        run: python3 scripts/ci-test-report.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: flaky-tests-${{ github.job }}
+          path: flaky.txt
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Record link durations
         if: always()
         run: python3 scripts/ci-linker.py --summary "$DUTCHMAN_LINK_TIMES" >> "$GITHUB_STEP_SUMMARY"
