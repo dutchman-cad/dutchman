@@ -116,8 +116,8 @@
     "text": "* Verknüpfte Komponenten benötigen einen .f3z-Export."
   },
   "expect.onshape": {
-    "source": "* One Part Studio per bundle; assemblies aren't supported yet.",
-    "text": "* Ein Part Studio pro Bundle; Baugruppen werden noch nicht unterstützt."
+    "source": "* Converts one Part Studio at a time; Onshape assemblies aren't converted yet.",
+    "text": "* Konvertiert jeweils ein Part Studio; Onshape-Baugruppen werden noch nicht konvertiert."
   },
   "expect.fusion_more": {
     "source": "Learn more about exporting from Fusion",

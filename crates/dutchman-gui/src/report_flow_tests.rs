@@ -548,7 +548,7 @@ fn format_expectations_follow_selection_and_language() {
         ),
         (
             "design.onshape-bundle",
-            Some("* One Part Studio per bundle; assemblies aren't supported yet."),
+            Some("* Converts one Part Studio at a time; Onshape assemblies aren't converted yet."),
         ),
         ("design.step", None),
     ] {
@@ -565,7 +565,7 @@ fn format_expectations_follow_selection_and_language() {
     h.state_mut().onshape.link = "https://cad.onshape.com/documents/example".into();
     h.run_steps(3);
     assert!(h
-        .query_by_label("* One Part Studio per bundle; assemblies aren't supported yet.")
+        .query_by_label("* Converts one Part Studio at a time; Onshape assemblies aren't converted yet.")
         .is_some());
     h.state_mut().onshape.link.clear();
     h.state_mut().inputs = vec![PathBuf::from("design.f3d")];
