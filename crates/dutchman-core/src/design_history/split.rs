@@ -302,21 +302,63 @@ fn normalize(operation: &Value) -> Result<Value, String> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
-    fn combine() -> Value {
-        let selection = |id: &str| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"body","value":id}}]}});
-        json!({"kind":"combine","value":{"target":selection("synthetic:model:body#1"),"tools":selection("synthetic:model:body#2"),"op":{"kind":"cut"},"tools_after":"kept","native_options":{},"source_settings":{}}})
+    use cadmpeg_ir::design::feature::FeatureOperation;
+    use cadmpeg_ir::design::names::{NameKind, TopoName};
+    use cadmpeg_ir::design::ops::body::Combine;
+    use cadmpeg_ir::design::ops::shared::ToolDisposition;
+    use cadmpeg_ir::design::options::BooleanOp;
+    use cadmpeg_ir::design::selection::{
+        Anchor, MemberOrder, Members, PickTarget, Picked, Picks, Selection,
+    };
+
+    fn selection<O: MemberOrder>(feature: &str) -> Selection<O> {
+        Selection {
+            at: Anchor::Input,
+            picks: Picks::Named(
+                Members::new(vec![Picked {
+                    target: PickTarget::Entity(TopoName::Generated {
+                        kind: NameKind::Body,
+                        feature: cadmpeg_ir::features::FeatureId::mint(feature).unwrap(),
+                        role: None,
+                        generator: None,
+                        index: None,
+                    }),
+                    context: None,
+                    native: None,
+                    domain: None,
+                    witness: None,
+                    resolved: None,
+                }])
+                .unwrap(),
+            ),
+            native: None,
+        }
+    }
+
+    fn combine(disposition: ToolDisposition) -> Value {
+        serde_json::to_value(FeatureOperation::Combine(Box::new(Combine {
+            target: Some(selection("synthetic:model:feature#1")),
+            tools: selection("synthetic:model:feature#2"),
+            op: Some(BooleanOp::Cut),
+            tools_after: Some(disposition),
+            new_component: None,
+            native_options: Default::default(),
+            source_settings: Default::default(),
+        })))
+        .unwrap()
     }
 
     #[test]
     fn combine_preserves_the_design_operation_and_tool_disposition() {
-        for (disposition, keep) in [("kept", true), ("consumed", false)] {
-            let mut operation = combine();
-            if let Some(fields) = operation.get_mut("value").and_then(Value::as_object_mut) {
-                fields.insert("tools_after".into(), json!(disposition));
-            }
+        for (disposition, keep) in [
+            (ToolDisposition::Kept, true),
+            (ToolDisposition::Consumed, false),
+        ] {
+            let operation = combine(disposition);
             assert!(
                 serde_json::from_value::<cadmpeg_ir::design::feature::FeatureOperation>(
                     operation.clone()
@@ -349,7 +391,7 @@ mod tests {
             ("native_options", json!({"unknown":true})),
             ("source_settings", json!({"unknown":true})),
         ] {
-            let mut operation = combine();
+            let mut operation = combine(ToolDisposition::Kept);
             if let Some(fields) = operation.get_mut("value").and_then(Value::as_object_mut) {
                 fields.insert(key.into(), value);
             }
