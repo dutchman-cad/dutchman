@@ -41,7 +41,16 @@ fn alias_path(
         } else {
             path
         };
-        path.is_file()
+        let metadata = std::fs::metadata(&path).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o111 == 0 {
+                return None;
+            }
+        }
+        metadata
+            .is_file()
             .then(|| std::path::absolute(path).ok())
             .flatten()
     };
@@ -114,10 +123,37 @@ mod tests {
         };
         let alias = root.path().join(name);
         std::fs::write(&alias, b"synthetic executable").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&alias, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let search = std::env::join_paths([root.path()]).unwrap();
         assert_eq!(
             alias_path(std::ffi::OsStr::new(name), Some(&search)),
             Some(alias)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_relaunch_skips_non_executable_path_entries() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        for (dir, mode) in [(&first, 0o644), (&second, 0o755)] {
+            let path = dir.join("dutchman-sync");
+            std::fs::write(&path, b"synthetic executable").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let search = std::env::join_paths([&first, &second]).unwrap();
+        assert_eq!(
+            alias_path(std::ffi::OsStr::new("dutchman-sync"), Some(&search)),
+            Some(second.join("dutchman-sync"))
         );
     }
 
@@ -128,6 +164,8 @@ mod tests {
         let target = root.path().join("dutchman");
         let alias = root.path().join("dutchman-sync");
         std::fs::write(&target, b"synthetic executable").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::os::unix::fs::symlink(&target, &alias).unwrap();
         assert_eq!(alias_path(alias.as_os_str(), None), Some(alias));
     }
