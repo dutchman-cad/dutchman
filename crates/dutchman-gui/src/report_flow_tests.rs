@@ -536,6 +536,8 @@ fn shared_theme_changes_preserve_explicit_choices_until_a_new_publication() {
 
 #[test]
 fn format_expectations_follow_selection_and_language() {
+    const ONSHAPE_NOTE: &str =
+        "* Converts one Part Studio at a time; Onshape assemblies aren't converted yet.";
     let mut h = harness(&[], false);
     for (path, label) in [
         (
@@ -546,10 +548,7 @@ fn format_expectations_follow_selection_and_language() {
             "design.F3Z",
             Some("* Linked components need a .f3z export."),
         ),
-        (
-            "design.onshape-bundle",
-            Some("* One Part Studio per bundle; assemblies aren't supported yet."),
-        ),
+        ("design.onshape-bundle", Some(ONSHAPE_NOTE)),
         ("design.step", None),
     ] {
         h.state_mut().inputs = vec![PathBuf::from(path)];
@@ -564,9 +563,7 @@ fn format_expectations_follow_selection_and_language() {
     }
     h.state_mut().onshape.link = "https://cad.onshape.com/documents/example".into();
     h.run_steps(3);
-    assert!(h
-        .query_by_label("* One Part Studio per bundle; assemblies aren't supported yet.")
-        .is_some());
+    assert!(h.query_by_label(ONSHAPE_NOTE).is_some());
     h.state_mut().onshape.link.clear();
     h.state_mut().inputs = vec![PathBuf::from("design.f3d")];
     h.state_mut().onshape_locale = crate::i18n::Locale::De;

@@ -1567,5 +1567,6 @@ An older electronics module must be updated before we can offer these choices.
 
 Before you convert in the desktop app, a short note below **Convert** explains what
 to expect for selected Fusion files and Onshape bundles or pasted links. Fusion
-linked components need a .f3z export; an Onshape bundle contains one Part Studio,
-and assemblies are not supported yet. Each note links to the export guide.
+linked components need a .f3z export; Dutchman converts one Onshape Part Studio at a
+time and does not convert Onshape assemblies yet. Each note links to the export
+guide.
