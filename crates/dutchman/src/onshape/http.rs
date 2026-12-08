@@ -25,6 +25,8 @@ pub struct Response {
 /// Implementations must bound response allocation and must not log request headers.
 pub trait HttpClient {
     fn send(&mut self, request: &Request) -> Result<Response>;
+    /// Wait before creating request timestamps and signatures.
+    fn before_request(&mut self) {}
     fn now(&self) -> SystemTime {
         SystemTime::now()
     }
@@ -57,9 +59,8 @@ pub fn parse_min_interval(seconds: f64) -> Result<Duration> {
     Ok(Duration::from_secs_f64(seconds))
 }
 
-/// When the last call of a series of fetches finished. Share one between fetches so the next
-/// fetch starts only after the interval.
-pub type LastCall = Arc<Mutex<Option<SystemTime>>>;
+/// The previous call's finish time and next allowed send time, shared between fetches.
+pub type LastCall = Arc<Mutex<Option<(SystemTime, SystemTime)>>>;
 
 /// The process-wide record of the last Onshape call, so fetches one after another in the same
 /// process (a series of links, the estimate and its fetch) keep the pace between them.
@@ -88,25 +89,27 @@ impl<'a, C: HttpClient> Paced<'a, C> {
 }
 
 impl<C: HttpClient> HttpClient for Paced<'_, C> {
-    fn send(&mut self, request: &Request) -> Result<Response> {
-        if !self.interval.is_zero() {
-            let last = self.last.lock().ok().and_then(|last| *last);
-            if let Some(last) = last {
-                let since = self
-                    .inner
-                    .now()
-                    .duration_since(last)
-                    .unwrap_or(Duration::ZERO);
-                if since < self.interval {
-                    self.inner.sleep(self.interval - since);
-                }
+    fn before_request(&mut self) {
+        let last = self.last.lock().ok().and_then(|last| *last);
+        if let Some((finished, previous_deadline)) = last {
+            let deadline = finished
+                .checked_add(self.interval)
+                .unwrap_or(previous_deadline)
+                .max(previous_deadline);
+            if let Ok(wait) = deadline.duration_since(self.inner.now()) {
+                self.inner.sleep(wait);
             }
         }
+        self.inner.before_request();
+    }
+    fn send(&mut self, request: &Request) -> Result<Response> {
         let result = self.inner.send(request);
-        if !self.interval.is_zero() {
-            if let Ok(mut last) = self.last.lock() {
-                *last = Some(self.inner.now());
-            }
+        let finished = self.inner.now();
+        if let Ok(mut last) = self.last.lock() {
+            *last = Some((
+                finished,
+                finished.checked_add(self.interval).unwrap_or(finished),
+            ));
         }
         result
     }
@@ -275,6 +278,7 @@ impl<C: HttpClient> Session<'_, C> {
                     return Err(self.error(ErrorKind::Stopped, "Fetch stopped. What it fetched is kept; fetch the same link again to continue with only the missing calls."));
                 }
             }
+            self.client.before_request();
             let date = httpdate::fmt_http_date(self.client.now());
             let nonce = self.client.nonce()?;
             let authorization = self

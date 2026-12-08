@@ -331,9 +331,7 @@ fn onshape_fetch(args: &Map<String, Value>) -> Result<Value, String> {
             None => 0.0,
             Some(value) => value
                 .as_f64()
-                .filter(|v| {
-                    v.is_finite() && (0.0..=crate::onshape::MAX_MIN_INTERVAL).contains(v)
-                })
+                .filter(|v| v.is_finite() && (0.0..=crate::onshape::MAX_MIN_INTERVAL).contains(v))
                 .ok_or("The minimum interval must be a number of seconds from 0 to 600.")?,
         };
         Ok(crate::onshape::FetchOptions {

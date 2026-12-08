@@ -1276,7 +1276,7 @@ decode.
 For the user's own Onshape document, `onshape_fetch` or
 `dutchman onshape fetch URL --out FILE --max-calls 50 --json` saves raw API responses
 in a private `.onshape-bundle`; it does not convert CAD. Inputs are `document_url`,
-optional `out`, `version` (immutable version ID), `bearer_token_file` (local path), and `max_calls`. Read
+optional `out`, `version` (immutable version ID), `bearer_token_file` (local path), `max_calls`, and `min_interval`. Read
 `dutchman.onshape-fetch/1`: `ok`, `calls`, `output`, `microversion`, `cache_hits`,
 and failure `error.code`/`message`. The tool has input and output schemas.
 Keys must already be in the local environment (`ONSHAPE_ACCESS_KEY` and
@@ -1299,6 +1299,7 @@ selection or omit the file option and use the process environment variable inste
 Fetch only the user's own documents.
 Requests go directly to Onshape; nothing is sent to Dutchman. Keep bundles and caches
 private. Version cache hits cost no calls; cached workspace URLs require two head checks.
+Use `min_interval` (CLI `--min-interval`) from 0 to 600 seconds to pace calls; 0 is the default.
 402 means the yearly allowance is exhausted; 429 honors Retry-After with bounded
 retries. Budget failures stop before the next request and retain cached responses.
 Part Studios include their raw features, input topology, optional variables/configuration,

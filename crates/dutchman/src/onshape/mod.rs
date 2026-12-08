@@ -624,12 +624,7 @@ pub fn estimate(options: &FetchOptions) -> Result<Estimate> {
         parse_min_interval(options.min_interval)?,
         process_last_call(),
     );
-    estimate_calls(
-        &mut client,
-        &setup.credentials,
-        &setup.source,
-        &setup.cache,
-    )
+    estimate_calls(&mut client, &setup.credentials, &setup.source, &setup.cache)
 }
 
 /// Fetches after the estimate was shown and, if it was above [`ASK_ABOVE_CALLS`], allowed.

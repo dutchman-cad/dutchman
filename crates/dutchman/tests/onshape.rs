@@ -3394,6 +3394,10 @@ impl Timed {
 }
 impl HttpClient for Timed {
     fn send(&mut self, request: &Request) -> Result<Response> {
+        assert_eq!(
+            request.headers.get("Date"),
+            Some(&httpdate::fmt_http_date(self.now()))
+        );
         self.starts.push(self.clock);
         let reply = self.mock.send(request);
         self.clock += Duration::from_millis(50);
@@ -3427,14 +3431,17 @@ fn assert_spaced(timed: &Timed, interval: Duration) {
     assert!(timed.starts.len() > 3);
     for (index, start) in timed.starts.iter().enumerate().skip(1) {
         let gap = *start - timed.ends[index - 1];
-        assert!(gap >= interval, "call {index} started {gap:?} after the last");
+        assert!(
+            gap >= interval,
+            "call {index} started {gap:?} after the last"
+        );
     }
 }
 
 #[test]
 fn a_min_interval_spaces_the_calls_of_a_fetch() {
     let dir = tempfile::tempdir().unwrap();
-    let interval = Duration::from_secs(2);
+    let interval = Duration::from_secs(600);
     let mut timed = Timed::new(partstudio_mock(MID, "1"));
     let report = {
         let mut paced = Paced::new(&mut timed, interval, LastCall::default());
@@ -3460,6 +3467,35 @@ fn a_min_interval_also_spaces_one_fetch_from_the_next() {
     }
     assert_eq!(timed.starts.len(), 14);
     assert_spaced(&timed, interval);
+}
+
+#[test]
+fn sequential_fetches_honor_both_intervals() {
+    for intervals in [[5, 0], [0, 5]] {
+        let last = LastCall::default();
+        let mut mock = partstudio_mock(MID, "1");
+        mock.replies.extend(partstudio_replies(MID, "2"));
+        let mut timed = Timed::new(mock);
+        for seconds in intervals {
+            let dir = tempfile::tempdir().unwrap();
+            let mut paced = Paced::new(&mut timed, Duration::from_secs(seconds), last.clone());
+            fetch_into(&mut paced, &dir).unwrap();
+        }
+        assert_eq!(timed.starts.len(), 14);
+        for index in 1..14 {
+            let seconds = if index == 7 {
+                5
+            } else if index < 7 {
+                intervals[0]
+            } else {
+                intervals[1]
+            };
+            assert_eq!(
+                timed.starts[index] - timed.ends[index - 1],
+                Duration::from_secs(seconds)
+            );
+        }
+    }
 }
 
 #[test]
