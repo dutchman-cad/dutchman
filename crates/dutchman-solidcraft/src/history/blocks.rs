@@ -271,7 +271,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(extrude["type"], "extrude");
-        assert_eq!(extrude["through_all"], true);
+        assert_eq!(extrude["extent"]["through_all"], true);
     }
 
     #[test]
