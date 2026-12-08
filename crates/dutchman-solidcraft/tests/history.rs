@@ -12460,6 +12460,138 @@ fn a_refused_curved_end_imports_its_stored_new_body_and_later_features_continue(
     assert_eq!(ended["type"], "extrude");
 }
 
+/// `curved_end_with_stored_result`, its extrude ending instead on a face of its own input
+/// state whose carrier the source states as `surface` (a ring of a torus, a plane).
+fn historical_curved_end(op: &str, surface: Value) -> Model {
+    const STATE: &str = "test:ring:feature-input#3";
+    const FACE: &str = "test:ring:historical-face#ring";
+    let mut model = curved_end_with_stored_result(op, false);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][2]["definition"]["value"]["value"]["extent"] = json!({
+        "kind": "one_sided", "side": {"termination": {"kind": "to_face", "face": {
+            "kind": "historical",
+            "value": {"state": STATE, "faces": [FACE], "native": "synthetic ring"}}}}});
+    wire["model"]["feature_input_topologies"] = json!([{"id": STATE,
+        "input_of": "f3d:model:feature#3", "bodies": [], "faces": [FACE], "edges": [],
+        "vertices": [], "edge_geometry": [], "face_owners": [], "body_writers": [],
+        "face_geometry": [{"face": FACE, "surface": surface, "reversed": false}]}]);
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+fn torus_ring() -> Value {
+    json!({"kind": "torus", "center": {"x": 5.0, "y": 5.0, "z": 0.0},
+        "axis": {"x": 0.0, "y": 0.0, "z": 1.0}, "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+        "major_radius": 6.0, "minor_radius": 2.0})
+}
+
+#[test]
+fn a_new_body_extrude_to_a_historical_curved_face_imports_its_result_and_later_features_continue() {
+    let (document, report) = convert(
+        &historical_curved_end("new_body", torus_ring()),
+        &trim_extent_writer(),
+    );
+    let rows = &report.outcome().unwrap().features;
+    for row in [&rows[2], &rows[3]] {
+        assert_eq!(
+            row.status,
+            dutchman_core::FeatureStatus::Mapped,
+            "{report:?}"
+        );
+    }
+    let features = document["features"].as_array().unwrap();
+    assert!(features
+        .iter()
+        .any(|f| f["name"] == "Face extent" && f["type"] == "import"));
+    assert!(features
+        .iter()
+        .any(|f| f["name"] == "Later block" && f["type"] == "extrude"));
+    let loss = curved_end_import(&report).unwrap();
+    assert_eq!(loss.severity, Severity::Degraded);
+    assert!(
+        loss.detail
+            .contains("curved (torus) face is not supported yet"),
+        "{}",
+        loss.detail
+    );
+
+    // A join can't be replaced by its stored result: it stops with the named reason.
+    let (_, report) = convert(
+        &historical_curved_end("join", torus_ring()),
+        &trim_extent_writer(),
+    );
+    assert_eq!(
+        report.outcome().unwrap().features[2].status,
+        dutchman_core::FeatureStatus::Blocked,
+        "{report:?}"
+    );
+    assert!(
+        history_line(&report).contains("curved (torus) face is not supported yet"),
+        "{}",
+        history_line(&report)
+    );
+    assert!(curved_end_import(&report).is_none());
+
+    // A face the source states as flat is no curved end: its refusal is kept.
+    let plane = json!({"kind": "plane", "origin": {"x": 0.0, "y": 0.0, "z": 10.0},
+        "normal": {"x": 0.0, "y": 0.0, "z": 1.0}, "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}});
+    let (_, report) = convert(
+        &historical_curved_end("new_body", plane),
+        &trim_extent_writer(),
+    );
+    assert_eq!(
+        report.outcome().unwrap().features[2].status,
+        dutchman_core::FeatureStatus::Blocked,
+        "{report:?}"
+    );
+    assert!(curved_end_import(&report).is_none());
+}
+
+#[test]
+fn historical_curved_end_requires_bounded_states_and_unique_face_membership() {
+    for case in ["too many states", "absent member", "too many faces"] {
+        let mut model = historical_curved_end("new_body", torus_ring());
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let states = wire["model"]["feature_input_topologies"]
+            .as_array_mut()
+            .unwrap();
+        let face = states[0]["faces"][0].clone();
+        let reason = match case {
+            "too many states" => {
+                for i in 0..10_000 {
+                    let mut other = states[0].clone();
+                    other["id"] = json!(format!("test:ring:feature-input#extra-{i}"));
+                    states.push(other);
+                }
+                "exceeds the face resolution limit"
+            }
+            "absent member" => {
+                states[0]["faces"] = json!([]);
+                "not a unique member"
+            }
+            _ => {
+                let mut members: Vec<_> = (0..10_001)
+                    .map(|i| json!(format!("test:ring:historical-face#other-{i}")))
+                    .collect();
+                members[0] = face;
+                states[0]["faces"] = json!(members);
+                "not planar"
+            }
+        };
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let (_, report) = convert(&model, &trim_extent_writer());
+        assert!(curved_end_import(&report).is_none(), "{case}: {report:?}");
+        assert_eq!(
+            report.outcome().unwrap().features[2].status,
+            dutchman_core::FeatureStatus::Blocked,
+            "{case}: {report:?}"
+        );
+        if case != "too many faces" {
+            assert!(history_line(&report).contains(reason), "{case}: {report:?}");
+        }
+    }
+}
+
 #[test]
 fn curved_end_joins_unrelated_refusals_and_missing_results_still_stop() {
     let older = trim_extent_writer().target_version(Some("0.51.2".parse().unwrap()));

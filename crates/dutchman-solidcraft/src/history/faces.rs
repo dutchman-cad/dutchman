@@ -245,10 +245,14 @@ pub(super) fn end_pick(
 
 /// Whether `selection` names exactly one face whose surface the source states and is not a
 /// plane. Only such an end may be replaced by the feature's stored result when refused.
-pub(super) fn curved(ctx: &Context, selection: Option<&Value>) -> bool {
+pub(super) fn curved(ctx: &Context, feature: &Value, selection: Option<&Value>) -> bool {
     let Some(selection) = selection else {
         return false;
     };
+    if selection.get("kind").and_then(Value::as_str) == Some("historical") {
+        return historical_surface(ctx, feature, selection.get("value"))
+            .is_some_and(|kind| kind != "plane");
+    }
     let ids = match selection.get("kind").and_then(Value::as_str) {
         Some("faces") => selection.get("value"),
         Some("resolved") => selection.pointer("/value/faces"),
@@ -266,6 +270,54 @@ pub(super) fn curved(ctx: &Context, selection: Option<&Value>) -> bool {
         .and_then(|surface| surface.pointer("/geometry/value/kind"))
         .and_then(Value::as_str)
         .is_some_and(|kind| kind != "plane")
+}
+
+/// The surface kind (`plane`, `cylinder`, `cone`, `sphere`, `torus`, `nurbs`) the source states
+/// for the one face a historical selection `value` names, from the carrier rows of `feature`'s
+/// own input topology. `None` when the selection names other than one face, the state is not
+/// uniquely this feature's input, or the face has no single stated carrier.
+pub(super) fn historical_surface<'a>(
+    ctx: &'a Context,
+    feature: &Value,
+    value: Option<&Value>,
+) -> Option<&'a str> {
+    let value = value?;
+    let [id] = value.get("faces")?.as_array()?.as_slice() else {
+        return None;
+    };
+    id.as_str()?;
+    let state_id = value.get("state")?.as_str()?;
+    let states = ctx.arena("feature_input_topologies");
+    if states.len() > 10_000 {
+        return None;
+    }
+    let mut states = states
+        .iter()
+        .filter(|state| state.get("id").and_then(Value::as_str) == Some(state_id));
+    let state = states.next()?;
+    if states.next().is_some()
+        || feature.get("id").is_none()
+        || state.get("input_of") != feature.get("id")
+    {
+        return None;
+    }
+    let members = state
+        .get("faces")?
+        .as_array()
+        .filter(|ids| ids.len() <= 10_000)?;
+    if members.iter().filter(|member| *member == id).count() != 1 {
+        return None;
+    }
+    let rows = state
+        .get("face_geometry")?
+        .as_array()
+        .filter(|rows| rows.len() <= 10_000)?;
+    let mut rows = rows.iter().filter(|row| row.get("face") == Some(id));
+    let row = rows.next()?;
+    if rows.next().is_some() {
+        return None;
+    }
+    row.pointer("/surface/kind")?.as_str()
 }
 
 /// A body's trim chart is local, while feature picks and sketch normals are in
@@ -1079,6 +1131,36 @@ mod tests {
 
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn historical_curved_surface_requires_unique_members_and_carriers() {
+        let feature = json!({"id": "feature"});
+        let selection = json!({"state": "input", "faces": ["face"]});
+        let mut model = json!({"feature_input_topologies": [{
+            "id": "input", "input_of": "feature", "faces": ["face"],
+            "face_geometry": [{"face": "face", "surface": {"kind": "torus"}}]
+        }]});
+        assert_eq!(
+            historical_surface(&Context::testing(&model), &feature, Some(&selection)),
+            Some("torus")
+        );
+
+        // Duplicate members cannot pass the design arena reader. Exercise the
+        // lookup's defensive check directly, without serializing an arena.
+        model["feature_input_topologies"][0]["faces"] = json!(["face", "face"]);
+        assert_eq!(
+            historical_surface(&Context::testing(&model), &feature, Some(&selection)),
+            None
+        );
+
+        model["feature_input_topologies"][0]["faces"] = json!(["face"]);
+        let carrier = model["feature_input_topologies"][0]["face_geometry"][0].clone();
+        model["feature_input_topologies"][0]["face_geometry"] = json!([carrier, carrier]);
+        assert_eq!(
+            historical_surface(&Context::testing(&model), &feature, Some(&selection)),
+            None
+        );
+    }
 
     fn binding_looks(
         scope: Option<(&str, Value)>,

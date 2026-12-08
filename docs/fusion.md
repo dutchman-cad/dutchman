@@ -1014,6 +1014,11 @@ history body for that feature, or its final body when no later feature changes i
 Degraded loss `history/curved-end-imported` keeps the refusal reason, and later features
 continue. Joins, cuts and extrudes with no stored result still stop there.
 
+This includes an extrude whose "to" face is a historical face of the feature's own input state
+that the source states as curved (the reason then says it is a curved face, naming the kind, so
+it can be told from a flat one). A face the source states as flat, or with no single stated
+carrier, keeps its ordinary refusal.
+
 Fusion thread construction records carry a designation, nominal-size text, profile/type,
 physical pitch, and, in extended records, class and hand controls. The cosmetic mapper reads
 the designation, numeric `diameter`, string `standard`, pitch and extent from CADIR, or
