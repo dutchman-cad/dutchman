@@ -1465,6 +1465,14 @@ Dutchman checks that they open and replay without creating a body.
 Undecoded native timeline operations are reported as partial history while the
 independent sketches remain editable.
 
+A part that holds only sketches, or only the wire bodies of its sketches (edges, no faces),
+is written the same way, and the report says: "This part has only sketches; Dutchman wrote
+them as sketches." A part that holds no bodies, features or sketches is empty, not a failure:
+Dutchman writes no design for it and reports "This part is empty: it holds no bodies,
+features or sketches." In a folder run it counts as converted, and the desktop app shows the
+note without an error or a report button. Today this applies to Solid Edge parts (`.par`,
+`.psm`).
+
 Empty sketch placeholders carry an explanation in the history report and history
 notes. When cadmpeg supplies no drawable geometry or cause, Dutchman says so;
 it does not assume the original sketch was empty.

@@ -274,6 +274,11 @@ pub struct Report {
     /// The writer was asked for no history (`--import-only`): a history the decoder left out
     /// is then not a stop.
     history_not_asked: bool,
+    /// What to tell the person about the result, when it is not a failure and not a loss: a
+    /// part that holds only sketches, or nothing at all.
+    result_note: Option<String>,
+    /// The part is empty: the conversion succeeded and wrote no file.
+    nothing_written: bool,
     /// Bodies mode used by the electronics module; absent when unsupported or not a board.
     pub board_bodies: Option<String>,
     pub board_summary: Option<String>,
@@ -797,6 +802,27 @@ impl Report {
     }
 
     /// Records a loss that arose at `stage`.
+    /// What to tell the person about a result that is neither a failure nor a loss.
+    pub fn result_note(&self) -> Option<&str> {
+        self.result_note.as_deref()
+    }
+
+    /// Records the note about the result; the first one recorded is kept.
+    pub fn set_result_note(&mut self, note: &str) {
+        self.result_note.get_or_insert_with(|| note.to_owned());
+    }
+
+    /// Whether the conversion succeeded without writing a file, because the part is empty.
+    pub fn nothing_written(&self) -> bool {
+        self.nothing_written
+    }
+
+    /// Records that the part is empty: the conversion writes no file and says so in `note`.
+    pub fn set_nothing_written(&mut self, note: &str) {
+        self.nothing_written = true;
+        self.set_result_note(note);
+    }
+
     /// Records that the writer was asked for no history (`--import-only`).
     pub fn mark_history_not_asked(&mut self) {
         self.history_not_asked = true;
@@ -1007,6 +1033,10 @@ impl Report {
 
     /// Records every loss of `other`, after this report's own.
     pub fn append(&mut self, other: Report) {
+        if let Some(note) = &other.result_note {
+            self.set_result_note(note);
+        }
+        self.nothing_written |= other.nothing_written;
         if let Some(up) = other.up_axis.clone() {
             self.record_up_axis(up.found, up.disagreement);
         }

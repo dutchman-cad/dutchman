@@ -471,7 +471,7 @@ impl SolidCraftWriter {
     /// with, when it has no geometry SolidCraft can import (for an assembly, when none of its
     /// parts has). Plans the STEP restatement without writing anything.
     pub fn convertible(&self, model: &Model) -> Result<(), String> {
-        if model.openscad.is_some() {
+        if model.openscad.is_some() || model.is_empty_part() {
             return Ok(());
         }
         if let Some(flat) = flattened_assembly(model) {
@@ -535,6 +535,9 @@ impl SolidCraftWriter {
                 ),
                 features: Vec::new(),
             };
+        }
+        if model.is_empty_part() {
+            return empty_part_outcome();
         }
         document::report_scoped_attributes(model, report);
         if let Some(flat) = flattened_assembly(model) {
@@ -1876,12 +1879,13 @@ fn parameters_only(model: &Model) -> bool {
         && matches!(step::restatable(model), Err(Error::NoGeometry(_)))
 }
 
-/// A neutral timeline that builds sketches and no bodies needs no STEP fallback.
+/// A neutral timeline that builds sketches and no solids or surfaces needs no STEP fallback.
+/// Wire bodies (edges, no faces) are no solids or surfaces: a part may hold the wire bodies of
+/// its sketches beside the sketches.
 fn sketches_only(model: &Model) -> bool {
     use cadmpeg_ir::features::FeatureOperation;
     model.assembly.is_none()
         && model.source_step.is_none()
-        && model.ir.geometry.bodies.is_empty()
         && model.ir.geometry.faces.is_empty()
         && !model.ir.model.sketches.is_empty()
         && model.ir.model.features.iter().all(|feature| {
@@ -1943,6 +1947,21 @@ fn empty_assembly(model: &Model) -> bool {
         .assembly
         .as_ref()
         .is_some_and(|assembly| assembly.placements.is_empty())
+}
+
+/// What the report says of a part that holds no bodies, features or sketches.
+const EMPTY_PART_NOTE: &str = "This part is empty: it holds no bodies, features or sketches.";
+
+/// What the report says of a part that holds sketches and no solids or surfaces.
+const SKETCHES_ONLY_NOTE: &str = "This part has only sketches; Dutchman wrote them as sketches.";
+
+/// What an empty part does: nothing is written, and there is nothing to compare.
+fn empty_part_outcome() -> Outcome {
+    Outcome {
+        mode: Mode::Import,
+        check: Check::NotApplicable("the part is empty: there is nothing to write".to_owned()),
+        features: Vec::new(),
+    }
 }
 
 /// What writing an assembly that places no parts does.
@@ -2128,6 +2147,13 @@ impl Writer for SolidCraftWriter {
         if let Some(document) = &model.openscad {
             return self.write_openscad(model, document, out, report);
         }
+        if model.is_empty_part() {
+            // Nothing to write: the part is reported as empty and no design is made for it.
+            report.push(Severity::Info, GEOMETRY, "none: the part holds nothing");
+            report.set_nothing_written(EMPTY_PART_NOTE);
+            report.set_outcome(empty_part_outcome());
+            return Ok(());
+        }
         if self.stands_up.is_none() {
             let writer = self.oriented(report);
             return writer.write_with_progress(model, out, report, progress);
@@ -2247,6 +2273,7 @@ impl Writer for SolidCraftWriter {
                 GEOMETRY,
                 "the design contains sketches and no bodies",
             );
+            report.set_result_note(SKETCHES_ONLY_NOTE);
             report.push(Severity::Info, HISTORY, self.history_summary(&history));
             let bytes = self.history_design_report(
                 model,
@@ -2791,6 +2818,36 @@ mod mesh_only_tests {
             .unwrap();
         assert!(part.starts_with("blobs/") && part.ends_with(".mesh"));
         assert!(archive.by_name(part).is_ok());
+    }
+
+    /// A part with no bodies, features, sketches or parameters is empty: nothing is written,
+    /// the report says so, and it is no failure.
+    #[test]
+    fn an_empty_part_writes_nothing_and_says_so() {
+        let model = Model {
+            ir: cadmpeg_ir::CadIr::empty(),
+            fidelity: None,
+            name: "empty".to_owned(),
+            source_file: Some("empty.par".to_owned()),
+            assembly: None,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            merge_bodies: false,
+            openscad: None,
+        };
+        assert!(model.is_empty_part());
+        let writer = SolidCraftWriter::default();
+        assert_eq!(writer.convertible(&model), Ok(()));
+        let mut out = Vec::new();
+        let mut report = Report::default();
+        writer.write(&model, &mut out, &mut report).unwrap();
+        assert!(out.is_empty());
+        assert!(report.nothing_written());
+        assert_eq!(
+            report.result_note(),
+            Some("This part is empty: it holds no bodies, features or sketches.")
+        );
+        assert!(report.outcome().is_some());
     }
 }
 

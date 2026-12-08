@@ -397,6 +397,17 @@ compatibility field; use `memory_band` and nullable `time_band` for separate cov
 stages and embedded members. It excludes threads inside SolidCraft child processes and does
 not measure simultaneously busy CPU cores. Failed worker tasks can retry serially.
 
+Two fields are added to `dutchman.convert/1` (and, through it, to each result of
+`dutchman.convert-all/1`) without a new schema version:
+
+- `note` (string, optional): a plain sentence about a result that is neither a failure nor a
+  loss. A part with only sketches says "This part has only sketches; Dutchman wrote them as
+  sketches."; an empty part says "This part is empty: it holds no bodies, features or
+  sketches."
+- `output.written` (boolean, present only as `false`): the conversion succeeded and no design
+  was written, because the part is empty. `output.path` then names where a design would have
+  gone. The report has `ok: true`, no `error`, and a folder run counts it as converted.
+
 Default SolidCraft paths use `.sc`; targets before 0.25.1 use `.solidcraft`.
 Explicit output paths keep their given extension. The container format stays `solidcraft/23`.
 

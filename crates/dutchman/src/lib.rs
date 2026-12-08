@@ -912,18 +912,26 @@ fn convert_prepared(
         Ok(report) => convert_success(input, output, &report),
         Err(err) => json::error(json::CONVERT, json::input(input), &err),
     };
-    if options.write_replay && report.get("ok").and_then(Value::as_bool) == Some(true) {
+    if options.write_replay
+        && report.get("ok").and_then(Value::as_bool) == Some(true)
+        && !output_not_written(&report)
+    {
         write_replay_script(output, replace, &mut report);
     }
     if let (Some(solidcraft), Some(fields)) = (writer.solidcraft, report.as_object_mut()) {
         fields.insert("solidcraft".to_owned(), solidcraft);
     }
     json::conversion_choices(&mut report, input, options);
-    if !options.no_link_record {
+    if !options.no_link_record && !output_not_written(&report) {
         link::write_for_report(input, output, options, source.as_ref(), &mut report);
     }
     drawings::attach(input, options, &mut report);
     report
+}
+
+/// Whether a conversion report says it succeeded without writing a design (an empty part).
+pub fn output_not_written(report: &Value) -> bool {
+    report.pointer("/output/written").and_then(Value::as_bool) == Some(false)
 }
 
 /// Writes the command script that rebuilds the history of the SolidCraft design `output` to
@@ -1015,10 +1023,12 @@ pub fn convert_success(input: &Path, output: &Path, report: &Report) -> Value {
     } else {
         dutchman_solidcraft::FORMAT
     };
-    out.insert(
-        "output".to_owned(),
-        json!({"path": output.display().to_string(), "format": format}),
-    );
+    let mut file = json!({"path": output.display().to_string(), "format": format});
+    if report.nothing_written() {
+        // The path is where a design would have gone; none was written.
+        file["written"] = json!(false);
+    }
+    out.insert("output".to_owned(), file);
     Value::Object(out)
 }
 
@@ -1173,6 +1183,29 @@ impl Inspection {
 #[cfg(test)]
 mod option_tests {
     use super::*;
+
+    #[test]
+    fn an_empty_part_reports_ok_with_a_note_and_no_written_design() {
+        let mut report = Report::default();
+        report.set_nothing_written(
+            "This part is empty: it holds no bodies, features or sketches.",
+        );
+        let value = convert_success(Path::new("a.par"), Path::new("a.sc"), &report);
+        assert_eq!(value["ok"], true);
+        assert!(value.get("error").is_none());
+        assert_eq!(
+            value["note"],
+            "This part is empty: it holds no bodies, features or sketches."
+        );
+        assert_eq!(value["output"]["written"], false);
+        assert!(output_not_written(&value));
+        let view = present::FileView::from_report(&value);
+        assert_eq!(view.output, None);
+        assert!(!view.can_report);
+        assert_eq!(view.error, None);
+        assert_eq!(view.outcome, report.result_note().unwrap_or_default());
+        assert!(batch::line(&value).contains("no file written"));
+    }
 
     #[test]
     fn prepared_writer_keeps_the_explicit_target_and_patch() {

@@ -551,23 +551,19 @@ fn inspect_json_shows_what_would_map_without_writing() {
     let report = json_of(&out);
     assert_eq!(report["schema"], "dutchman.inspect/1");
     assert_eq!(report["geometry"]["bodies"], 1);
-    assert_eq!(report["mode"], "import");
-    assert_eq!(report["verification"]["status"], "flattened");
+    // Its one body is a sketch's wire body, with no face: the sketches are what is written.
+    assert_eq!(report["mode"], "history");
     assert_eq!(report["history"]["mapped"], 1);
     assert_eq!(report["history"]["total"], 1);
     let feature = &report["history"]["features"][0];
     assert_eq!(feature["kind"], "sketch");
     assert_eq!(feature["status"], "mapped");
-    // Its one body is a sketch's, which no conversion can write; inspect says so.
     assert_eq!(
         report["conversion"],
-        serde_json::json!({"possible": false,
-            "reason": "the model has no solids or surfaces SolidCraft can import"})
+        serde_json::json!({"possible": true, "reason": null})
     );
     let text = dutchman(&["inspect", &fixture("design_sketch_constraints.f3d")]);
-    assert!(String::from_utf8_lossy(&text.stdout).contains(
-        "would write: nothing; converting it fails: the model has no solids or surfaces"
-    ));
+    assert!(!String::from_utf8_lossy(&text.stdout).contains("converting it fails"));
     let cube = json_of(&dutchman(&[
         "inspect",
         "--json",

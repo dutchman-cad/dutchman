@@ -13,6 +13,17 @@ register them. See [Drawings](formats.md#drawings).
 
 The remaining work is tracked under [#840](https://github.com/dutchman-cad/dutchman/issues/840).
 
+## Parts with only sketches, and empty parts
+
+A part whose file holds sketches (with or without the wire bodies of those sketches) but no
+solid or surface is written as a SolidCraft design of those sketches. The report is `ok` and
+says: "This part has only sketches; Dutchman wrote them as sketches."
+
+A part that holds no bodies, features or sketches is empty, not broken. Dutchman writes no
+design for it and reports `ok` with the note "This part is empty: it holds no bodies,
+features or sketches." A folder run counts it as converted, and the desktop app shows the
+note instead of an error. See `note` and `output.written` in [JSON reports](json.md).
+
 ## What has to land first
 
 The steps below track detection, geometry, and the remaining history and assembly work.

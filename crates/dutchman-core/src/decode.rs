@@ -341,6 +341,23 @@ pub(crate) fn onshape_step(
     })
 }
 
+/// Whether a read that found nothing is an empty part and not a failure to read: a native part
+/// document (not an assembly, not a mesh or exchange file) whose decoded model holds no bodies,
+/// features, sketches or parameters. It is reported as empty and nothing is written for it.
+fn empty_native_part(format: Format, ir: &cadmpeg_ir::CadIr) -> bool {
+    matches!(format, Format::SolidEdgePart | Format::SolidEdgeSheetMetal)
+        && ir.geometry.bodies.is_empty()
+        && ir.geometry.faces.is_empty()
+        && ir.model.features.is_empty()
+        && ir.model.sketches.is_empty()
+        && ir.model.sketch_entities.is_empty()
+        && ir.model.parameters.is_empty()
+        && ir.model.tessellations.is_empty()
+        && ir.design.features.is_empty()
+        && ir.design.sketches.is_empty()
+        && ir.design.sketch_entities.is_empty()
+}
+
 /// Whether `format` is one of the Solid Edge document kinds read through cadmpeg.
 fn solid_edge(format: Format) -> bool {
     matches!(
@@ -352,7 +369,11 @@ fn solid_edge(format: Format) -> bool {
 /// Says in the report that a Solid Edge document's bodies arrive as geometry only, when cadmpeg
 /// reads no feature history from it.
 fn solid_edge_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut Report) {
-    if !solid_edge(format) || !ir.model.features.is_empty() || !ir.design.features.is_empty() {
+    if !solid_edge(format)
+        || !ir.model.features.is_empty()
+        || !ir.design.features.is_empty()
+        || empty_native_part(format, ir)
+    {
         return;
     }
     let detail = if format == Format::SolidEdgeAssembly {
@@ -600,6 +621,7 @@ fn decode_unguarded(
         && (!format.is_assembly() || format == Format::SolidEdgeAssembly)
         && !has_assembly_content(&ir, &decode_report.losses)
         && !has_sketch_content(&ir)
+        && !empty_native_part(format, &ir)
     {
         if format == Format::Step && step_holds_no_shapes(bytes) {
             return Err(Error::EmptyExport(EMPTY_STEP_MESSAGE.to_owned()));
@@ -2273,6 +2295,22 @@ mod tests {
             }}))];
         let error = mesh_only_error(Format::FusionArchive, &model.ir, false).unwrap();
         assert!(error.to_string().contains("has mesh bodies (3)"));
+    }
+
+    #[test]
+    fn a_native_part_with_nothing_in_it_is_empty_not_unreadable() {
+        let ir = cadmpeg_ir::CadIr::empty();
+        assert!(empty_native_part(Format::SolidEdgePart, &ir));
+        assert!(empty_native_part(Format::SolidEdgeSheetMetal, &ir));
+        // An assembly or a Fusion design with nothing in it is still a read that found nothing.
+        assert!(!empty_native_part(Format::SolidEdgeAssembly, &ir));
+        assert!(!empty_native_part(Format::FusionArchive, &ir));
+        let mut with_parameter = ir.clone();
+        with_parameter.model.parameters.push(
+            serde_json::from_value(serde_json::json!({"id": "test:design:parameter#0", "ordinal": 0, "name": "A", "expression": "2 mm", "dependencies": [], "properties": {}}))
+            .unwrap(),
+        );
+        assert!(!empty_native_part(Format::SolidEdgePart, &with_parameter));
     }
 
     #[test]
