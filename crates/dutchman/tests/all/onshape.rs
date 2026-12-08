@@ -1976,6 +1976,89 @@ fn featurescript_snapshot_is_captured_verbatim_with_manifest_and_source_record()
 }
 
 #[test]
+fn unavailable_featurescript_snapshot_uses_rollback_and_reports_note() {
+    for reply in [
+        response(400, json!({})),
+        response(
+            200,
+            json!({"result":{"typeName":"Map","value":[
+                {"key":{"typeName":"String","value":"schemaVersion"},
+                 "value":{"typeName":"Number","value":1}}
+            ]}}),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mock = partstudio_mock(MID, "1");
+        let status = reply.status;
+        // One synthetic NEW extrude needs both its before and final states.
+        mock.replies[0] = response(
+            200,
+            json!({
+                "sourceMicroversion": MID,
+                "features": [{"featureType":"extrude", "featureId":"extrude",
+                    "parameters":[{"parameterId":"operationType", "value":"NEW"}]}]
+            }),
+        );
+        mock.replies[2] = reply;
+        mock.replies.insert(4, response(200, json!({"bodies":[]})));
+        mock.replies
+            .insert(5, response(200, json!({"configurationParameters":[]})));
+        mock.replies
+            .insert(6, response(200, json!({"variables":[]})));
+        mock.replies
+            .push_back(response(200, json!({"sketches":[]})));
+        let report = run(&mut mock, &dir, PS, 50).unwrap();
+        let reason = if status == 400 { " (HTTP 400)" } else { "" };
+        let note = format!("Onshape did not run the FeatureScript snapshot{reason}, so this bundle uses rollback captures and the separate variables and sketches replies instead; the design still converts.");
+        assert!(report.notes.contains(&note));
+        let json_report = dutchman::json::onshape_fetch(&Ok(report));
+        assert!(json_report.to_string().contains(&note));
+        let mut zip = open_bundle(&dir);
+        assert!(zip
+            .by_name(&format!("partstudios/{PS}/featurescript.json"))
+            .is_err());
+        let manifest = zip_value(&mut zip, "manifest.json");
+        assert!(manifest["elements"][0]["files"]
+            .get("featurescript")
+            .is_none());
+        assert!(manifest["file_sources"]
+            .get(format!("partstudios/{PS}/featurescript.json"))
+            .is_none());
+        for key in ["configuration", "variables", "sketches"] {
+            let path = format!("partstudios/{PS}/{key}.json");
+            assert_eq!(manifest["elements"][0]["files"][key], path);
+            assert!(zip.by_name(&path).is_ok());
+        }
+        assert_eq!(
+            zip_value(
+                &mut zip,
+                &format!("partstudios/{PS}/bodydetails/index.json")
+            ),
+            json!([0, 1])
+        );
+        for i in [0, 1] {
+            assert!(zip
+                .by_name(&format!("partstudios/{PS}/bodydetails/{i}.json"))
+                .is_ok());
+        }
+        let bars: Vec<_> = mock
+            .sent
+            .iter()
+            .filter(|(_, path, _)| path.ends_with("/bodydetails"))
+            .map(|(_, _, query)| query.as_str())
+            .collect();
+        assert_eq!(
+            bars,
+            [
+                "rollbackBarIndex=0&includeGeometricData=true",
+                "rollbackBarIndex=-1&includeGeometricData=true"
+            ]
+        );
+        assert!(mock.replies.is_empty());
+    }
+}
+
+#[test]
 fn featurescript_snapshot_budget_stop_resumes_from_cached_feature_reads() {
     let _integration_test = crate::parallel_test();
     let dir = tempfile::tempdir().unwrap();
@@ -2018,7 +2101,7 @@ fn featurescript_snapshot_uses_existing_microversion_privacy_and_http_guards() {
             json!({"sketches":[],"name":SECRET}),
             ErrorKind::Privacy,
         ),
-        (404, json!({}), ErrorKind::Response),
+        (403, json!({}), ErrorKind::Auth),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut mock = partstudio_mock(MID, "1");
