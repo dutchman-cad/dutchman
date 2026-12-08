@@ -110,5 +110,21 @@
   "onshape.assembly_step_help": {
     "source": "For assembly links only. Submission and download use two calls; up to 20 status polls bring the total to 22. Bundle conversion continues if the STEP cannot be fetched.",
     "text": "Nur für Baugruppenlinks. Start und Download benötigen zwei Aufrufe; bis zu 20 Statusabfragen erhöhen die Summe auf 22. Die Bundle-Konvertierung wird auch ohne STEP fortgesetzt."
+  },
+  "expect.fusion": {
+    "source": "* Linked components need a .f3z export.",
+    "text": "* Verknüpfte Komponenten benötigen einen .f3z-Export."
+  },
+  "expect.onshape": {
+    "source": "* One Part Studio per bundle; assemblies aren't supported yet.",
+    "text": "* Ein Part Studio pro Bundle; Baugruppen werden noch nicht unterstützt."
+  },
+  "expect.fusion_more": {
+    "source": "Learn more about exporting from Fusion",
+    "text": "Mehr zum Exportieren aus Fusion"
+  },
+  "expect.onshape_more": {
+    "source": "Learn more about exporting from Onshape",
+    "text": "Mehr zum Exportieren aus Onshape"
   }
 }

@@ -47,6 +47,10 @@ macro_rules! texts {
 }
 
 texts! {
+    ExpectFusion => "expect.fusion",
+    ExpectOnshape => "expect.onshape",
+    ExpectFusionMore => "expect.fusion_more",
+    ExpectOnshapeMore => "expect.onshape_more",
     OnshapeLinkKeys => "onshape.link_keys",
     UpdatesPromptAppName => "updates.prompt_app_name",
     UpdatesPromptElectronicsName => "updates.prompt_electronics_name",

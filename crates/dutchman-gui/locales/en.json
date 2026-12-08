@@ -602,5 +602,9 @@
   "send_to_app.checking": "Checking source…",
   "send_to_app.convert_again": "Convert again with other options",
   "send_to_app.report": "Report a problem",
-  "send_to_app.close": "Close"
+  "send_to_app.close": "Close",
+  "expect.fusion": "* Linked components need a .f3z export.",
+  "expect.onshape": "* One Part Studio per bundle; assemblies aren't supported yet.",
+  "expect.fusion_more": "Learn more about exporting from Fusion",
+  "expect.onshape_more": "Learn more about exporting from Onshape"
 }

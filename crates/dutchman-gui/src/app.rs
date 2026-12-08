@@ -690,7 +690,7 @@ impl App {
             sent_report_bundle: None,
             design_inbox: None,
             sent_design: None,
-            onshape_locale: crate::i18n::Locale::default(),
+            onshape_locale: crate::i18n::current_locale(),
             onshape_note: None,
             board_mask_capability: None,
             layer_dialog: false,
@@ -4765,6 +4765,7 @@ impl App {
                 self.fusion_export.toggle();
             }
         });
+        self.format_expectation_ui(ui);
         if self.running() && self.diagnostic_stopped {
             ui.label(RichText::new(report_panel::STOPPING).color(p.lantern_text));
         } else if self.running() && self.rows.len() > 1 {
@@ -8857,3 +8858,5 @@ mod replace_screenshots {
         }
     }
 }
+
+mod format_expectations;
