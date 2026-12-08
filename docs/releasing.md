@@ -362,7 +362,17 @@ exception to the stable-release policy below.
 
 A stable release depends on cadmpeg at one commit of its `main` branch, taken from cadmpeg's
 own repository (`https://github.com/cadmpeg/cadmpeg`) and pinned as the same `rev` for every
-cadmpeg crate in the workspace `Cargo.toml`. Move the pin after a batch of
+cadmpeg crate in the workspace `Cargo.toml`. Every pin PR gets the corpus comparison: CI builds the base and head release converters,
+runs the public, checksum-pinned placement assemblies in `scripts/pin-corpus.json` across
+eight shards with a 420-second limit per file and revision, and requires no rebuilt-history
+losses or new timeouts. The merge queue repeats the comparison. This initial corpus covers
+three public assemblies; it does not cover the full reference library. To accept a deliberate
+change, add an `## Expected changes` heading to the PR body and a bullet
+``- `filename.f3d`: reason`` (with backticks around the exact corpus filename).
+Each exception needs a reason; gains need no exception. Artifacts retain per-file results
+and the comparison summary records counts before and after.
+
+Move the pin after a batch of
 cadmpeg merges: set the new commit, run `cargo update -p cadmpeg-core -p cadmpeg-ir -p
 cadmpeg-registry`, then the full tests, the SolidCraft round trip and the anonymous-report
 leak check on a real library before merging it. The pin pull request must pass the "Placements" check
