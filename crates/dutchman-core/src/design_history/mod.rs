@@ -29,6 +29,8 @@ mod sketch_geometry;
 #[allow(dead_code)]
 mod spatial;
 #[allow(dead_code)]
+mod split;
+#[allow(dead_code)]
 mod spreadsheets;
 pub(crate) mod timeline;
 
@@ -552,5 +554,6 @@ pub mod design_port {
     pub use super::sketch_constraints::{read as read_constraints, Constraints};
     pub use super::sketch_geometry::{read as read_geometry, Geometry};
     pub use super::spatial::{read as read_spatial, Spatial};
+    pub use super::split::{read as read_splits, Split};
     pub use crate::ir_read::{Fallback, ReadView, Scope, ScopeRead, Source};
 }
