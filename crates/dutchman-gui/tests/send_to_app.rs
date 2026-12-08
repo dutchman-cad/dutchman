@@ -2,6 +2,8 @@
 // Tests run their programs directly.
 #![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::panic)]
+mod screenshot_state;
+
 use dutchman_gui::send_to_app::{Action, Design};
 use eframe::egui;
 use egui_kittest::{kittest::Queryable, Harness};
@@ -116,19 +118,14 @@ fn private_bundle_contains_both_files() {
 #[test]
 #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
 fn screenshots() {
-    let demo = PathBuf::from("/tmp/demo");
+    let demo = screenshot_state::demo();
     if std::env::var_os("DUTCHMAN_SEND_SHOTS_CHILD").is_none() {
         std::fs::create_dir_all(&demo).unwrap();
+        let screenshot_state = screenshot_state::State::new();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "screenshots"])
             .env("DUTCHMAN_SEND_SHOTS_CHILD", "1")
-            .env_remove("DUTCHMAN_USER_DIR")
-            .env("HOME", &demo)
-            .env_remove("DUTCHMAN_USER_DIR")
-            .env("XDG_CONFIG_HOME", demo.join("config"))
-            .env("XDG_CACHE_HOME", demo.join("cache"))
-            .env("XDG_DATA_HOME", demo.join("data"))
-            .env("XDG_STATE_HOME", demo.join("state"))
+            .envs(screenshot_state.env())
             .status()
             .unwrap();
         assert!(status.success());

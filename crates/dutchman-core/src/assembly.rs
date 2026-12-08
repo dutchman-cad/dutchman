@@ -515,6 +515,45 @@ fn read_cached(
     Ok(model)
 }
 
+/// Preserve a Solid Edge link whose file is unavailable, including its source pose.
+#[allow(clippy::too_many_arguments)]
+fn keep_solid_edge_empty(
+    model: &Model,
+    occurrence: &Value,
+    name: &Option<String>,
+    file: &str,
+    folder: &Path,
+    reason: &str,
+    report: &mut Report,
+    parts: &mut Vec<Model>,
+    identities: &mut Vec<Option<String>>,
+    placements: &mut Vec<Placement>,
+) -> Result<(), Error> {
+    if parts.len() >= MAX_PARTS {
+        return Err(Error::Assembly(format!(
+            "over Dutchman's limit of {MAX_PARTS} part files"
+        )));
+    }
+    let mut empty = model.clone();
+    empty.ir = cadmpeg_ir::CadIr::empty();
+    empty.assembly = None;
+    empty.name = file.to_owned();
+    empty.source_file = None;
+    let part = parts.len();
+    parts.push(empty);
+    identities.push(None);
+    placements.push(Placement {
+        name: name.clone(),
+        part,
+        transform: transform(occurrence).map_err(Error::Assembly)?,
+        hidden: occurrence_hidden(occurrence, false),
+        unproven: false,
+    });
+    report.push_at(Stage::Input, Severity::Dropped, name.as_deref().unwrap_or(file),
+        format!("Solid Edge reference {file} could not be found beside {} or in the search folders: {reason}; its empty occurrence is kept", folder.display()));
+    Ok(())
+}
+
 /// Reads the parts the assembly `model`, read from `input`, places, found by `finder`. A
 /// placement whose part cannot be found or read is left out and reported; an assembly with
 /// none left is an error.
@@ -546,6 +585,7 @@ pub(crate) fn resolve(
     }
     occurrences.sort_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
 
+    let solid_edge = Format::from_path(input) == Some(Format::SolidEdgeAssembly);
     let folder = input_folder(input);
     let mut parts: Vec<Model> = Vec::new();
     let mut identities = Vec::new();
@@ -569,6 +609,21 @@ pub(crate) fn resolve(
             .pointer("/prototype/document/path")
             .and_then(Value::as_str)
         else {
+            if solid_edge {
+                keep_solid_edge_empty(
+                    model,
+                    occurrence,
+                    &name,
+                    "unread reference",
+                    folder,
+                    "the referenced file name is not supported yet",
+                    report,
+                    &mut parts,
+                    &mut identities,
+                    &mut placements,
+                )?;
+                continue;
+            }
             leave_out(
                 report,
                 &mut left_out,
@@ -580,7 +635,14 @@ pub(crate) fn resolve(
         };
         let file = file_name(stored);
         let format = match Format::from_path(Path::new(file)) {
-            Some(format @ (Format::InventorPart | Format::InventorAssembly)) => format,
+            Some(format @ (Format::InventorPart | Format::InventorAssembly)) if !solid_edge => {
+                format
+            }
+            Some(
+                format @ (Format::SolidEdgePart
+                | Format::SolidEdgeSheetMetal
+                | Format::SolidEdgeAssembly),
+            ) if solid_edge => format,
             _ => {
                 leave_out(
                     report,
@@ -593,7 +655,11 @@ pub(crate) fn resolve(
             }
         };
         let path =
-            match finder.inventor(stored, folder) {
+            match if solid_edge {
+                finder.sibling_first(file, folder)
+            } else {
+                finder.inventor(stored, folder)
+            } {
                 Ok(found) => {
                     crate::names::saw_path(&found.path, report);
                     if crate::locate::inventor_backup(&found.path) {
@@ -612,6 +678,21 @@ pub(crate) fn resolve(
                     found.path
                 }
                 Err(missing) => {
+                    if solid_edge {
+                        keep_solid_edge_empty(
+                            model,
+                            occurrence,
+                            &name,
+                            file,
+                            folder,
+                            &missing.to_string(),
+                            report,
+                            &mut parts,
+                            &mut identities,
+                            &mut placements,
+                        )?;
+                        continue;
+                    }
                     leave_out(
                         report,
                         &mut left_out,
@@ -871,12 +952,70 @@ fn local_components_with_threads(
     let packed = crate::ir_wire::to_string(&model.ir).map_err(|err| err.to_string())?;
     let source = slicing::Packed::read(&packed)?;
     let mut document = source.document()?;
+    restore_sketch_profiles(&mut document, &source.sketch_profile_counts()?);
     if let Some(model) = document.get_mut("model") {
         products::project(model)?;
     }
     local_components_in_document(
         model, external, threads, positions, report, &source, document,
     )
+}
+
+/// A decoder may retain a sketch selection beside a fallback historical face.
+/// Restore that resolved selection before slicing so its sketch comes along too.
+fn restore_sketch_profiles(document: &mut Value, sketches: &BTreeMap<String, usize>) {
+    let Some(features) = document
+        .pointer_mut("/model/features")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for feature in features {
+        let replacement = (|| {
+            let profile = feature.pointer("/definition/value/value/profile/value")?;
+            if profile.get("kind")?.as_str()? != "historical_faces" {
+                return None;
+            }
+            let properties = feature.get("source_properties")?;
+            let sketch = properties.get("historical_face_sketch")?.as_str()?;
+            let namespace = feature
+                .get("id")?
+                .as_str()?
+                .split_once('@')
+                .map(|(prefix, _)| prefix);
+            let qualified = namespace.and_then(|prefix| {
+                sketch
+                    .strip_prefix("f3d:")
+                    .map(|suffix| format!("{prefix}@{suffix}"))
+            });
+            let sketch = if sketches.contains_key(sketch) {
+                sketch.to_owned()
+            } else {
+                qualified?
+            };
+            let count = *sketches.get(&sketch)?;
+            let indices = properties.get("historical_face_profiles")?.as_str()?;
+            if indices.len() > 100_000 {
+                return None;
+            }
+            let profiles = indices
+                .split(',')
+                .map(|n| n.parse::<usize>().ok().filter(|i| *i < count))
+                .collect::<Option<Vec<_>>>()?;
+            if profiles.is_empty() {
+                return None;
+            }
+            Some(
+                serde_json::json!({"kind": "sketch_profiles", "value": {"sketch": sketch, "profiles": profiles}}),
+            )
+        })();
+        if let (Some(replacement), Some(profile)) = (
+            replacement,
+            feature.pointer_mut("/definition/value/value/profile/value"),
+        ) {
+            *profile = replacement;
+        }
+    }
 }
 
 fn local_components_in_document(
@@ -2630,6 +2769,27 @@ fn group_member(id: &str) -> Option<(&str, u64)> {
 /// The joints that can be written between placed parts, and a note for each that cannot.
 /// `paths` gives where each occurrence is placed; `worlds`, its placement in the world as
 /// cadmpeg stores it.
+/// Internal linkage proof for the design port; the conversion path above keeps
+/// reading assembly_joints. Resolve either complete reading with the same mapper.
+#[allow(dead_code)]
+fn design_joints(
+    rows: crate::ir_read::ScopeRead<Value, String>,
+    paths: &BTreeMap<&str, Located>,
+    worlds: &BTreeMap<&str, Placement3x4>,
+    inserted: &BTreeMap<&str, &str>,
+) -> (crate::ir_read::ScopeRead<Joint, String>, Vec<JointNote>) {
+    let references: Vec<_> = rows.rows.iter().collect();
+    let (joints, notes) = joints(&references, paths, worlds, inserted);
+    (
+        crate::ir_read::ScopeRead {
+            rows: joints,
+            source: rows.source,
+            fallback: rows.fallback,
+        },
+        notes,
+    )
+}
+
 fn joints(
     rows: &[&Value],
     paths: &BTreeMap<&str, Located>,
@@ -4283,6 +4443,9 @@ fn edit_feature(
     carried_features: &BTreeSet<String>,
     definition: Option<&str>,
 ) -> Result<(), String> {
+    // Prepared sketch references guide traversal. Keep the decoded historical-face
+    // fallback here: its retained loop list is evidence for candidate selections,
+    // not proof that all those loops bound the region the user selected.
     // A sketch feature carried in from another component is this one's now.
     if carried_features.contains(feature.id.as_str()) {
         feature.product_definition = match definition {
@@ -4546,6 +4709,47 @@ mod tests {
             &compose(&world_at(&assembly, &path).unwrap(), &frame)
         ));
         assert!(same(&frame, &at([13.0, 0.0, 0.0], 0.0)));
+    }
+
+    #[test]
+    fn solid_edge_reads_siblings_nested_parts_and_keeps_missing_links() {
+        let project = Project::new(&[
+            (
+                "top.asm",
+                vec![
+                    occurrence(1, r"C:\author\child.asm", root(), 2.0),
+                    occurrence(2, "missing.psm", root(), 5.0),
+                ],
+            ),
+            ("child.asm", vec![occurrence(3, "part.par", root(), 3.0)]),
+        ]);
+        std::fs::write(project.dir.path().join("PART.PAR"), b"").unwrap();
+        let decode = |format: Format, path: &Path, report: &mut Report| {
+            if format == Format::SolidEdgePart {
+                Ok(project.cube.clone())
+            } else {
+                project.decode(format, path, report)
+            }
+        };
+        let mut report = Report::default();
+        let model = read(
+            Format::SolidEdgeAssembly,
+            &project.dir.path().join("top.asm"),
+            &mut report,
+            &decode,
+            &Finder::new(&PartSearch::project(project.dir.path())),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let counts = model.assembly.unwrap().completeness();
+        assert_eq!((counts.placed, counts.placed_empty), (2, 1));
+        let messages: Vec<&str> = report
+            .losses()
+            .iter()
+            .map(|loss| loss.detail.as_str())
+            .collect();
+        assert!(messages.iter().any(|detail| detail.contains("missing.psm")));
+        assert!(messages.iter().all(|detail| !detail.contains("Fusion")));
     }
 
     fn placed_document(model: &Model) -> Value {
@@ -6290,6 +6494,78 @@ mod tests {
     }
 
     #[test]
+    fn historical_face_metadata_carries_the_sketch_and_preserves_the_face_fallback() {
+        let selection = json!({"kind": "historical_faces", "value": {"state": "synthetic:model:state#input", "faces": ["synthetic:model:face#top"], "native": ["synthetic cap"]}});
+        let mut model = repeated_sketch_part([100.0, 10.0], selection.clone());
+        let baseline = local_assembly(&model).unwrap().unwrap();
+        let baseline_part = baseline
+            .parts
+            .iter()
+            .find(|p| feature_ids(p).contains(&"synthetic:model:feature#extrude".to_owned()))
+            .unwrap();
+        assert!(!feature_ids(baseline_part).contains(&"synthetic:model:feature#sketch".to_owned()));
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let extrude = wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|feature| feature["id"] == "synthetic:model:feature#extrude")
+            .unwrap();
+        extrude["source_properties"] = json!({
+            "historical_face_sketch": "synthetic:model:sketch#layout",
+            "historical_face_profiles": "0"
+        });
+        model.ir = crate::test_products::read(&wire);
+        let assembly = local_assembly(&model).unwrap().unwrap();
+        let part = assembly
+            .parts
+            .iter()
+            .find(|p| feature_ids(p).contains(&"synthetic:model:feature#extrude".to_owned()))
+            .unwrap();
+        let wire = crate::ir_wire::to_value(&part.ir).unwrap();
+        let features = wire["model"]["features"].as_array().unwrap();
+        assert!(feature_ids(part).contains(&"synthetic:model:feature#sketch".to_owned()));
+        let extrude = features
+            .iter()
+            .find(|f| f["id"] == "synthetic:model:feature#extrude")
+            .unwrap();
+        assert_eq!(
+            extrude["definition"]["value"]["value"]["profile"]["value"],
+            selection
+        );
+    }
+
+    #[test]
+    fn historical_face_metadata_requires_a_resolved_sketch_and_profile_indices() {
+        for (reference, indices, restored) in [
+            ("f3d:model:sketch#ring", "0,1", true),
+            ("f3d:model:sketch#missing", "0,1", false),
+            ("f3d:model:sketch#ring", "0,2", false),
+            ("f3d:model:sketch#ring", "0,no", false),
+            ("f3d:model:sketch#ring", "", false),
+        ] {
+            let original = json!({"kind": "historical_faces", "value": {"faces": ["top"]}});
+            let mut document = json!({"model": {"features": [{"id": "f3d:public@model:feature#cut", "source_properties": {
+                "historical_face_sketch": reference, "historical_face_profiles": indices
+            }, "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {"profile": {"kind": "planar", "value": original}}}}}]}});
+            restore_sketch_profiles(
+                &mut document,
+                &BTreeMap::from([("f3d:public@model:sketch#ring".to_owned(), 2)]),
+            );
+            let result = &document["model"]["features"][0]["definition"]["value"]["value"]
+                ["profile"]["value"];
+            if restored {
+                assert_eq!(
+                    result,
+                    &json!({"kind": "sketch_profiles", "value": {"sketch": "f3d:public@model:sketch#ring", "profiles": [0,1]}})
+                );
+            } else {
+                assert_eq!(result, &original);
+            }
+        }
+    }
+
+    #[test]
     fn a_repeated_component_carries_a_sketch_at_the_only_fitting_instance() {
         let model = repeated_sketch_part([100.0, 10.0], selected_layout_profile());
         let part = slice_repeated_sketch(&model);
@@ -6342,7 +6618,7 @@ mod tests {
     #[test]
     fn a_repeated_component_checks_every_curve_for_a_whole_sketch_selection() {
         let selection = json!({"kind": "sketch", "value": "synthetic:model:sketch#layout"});
-        let model = repeated_sketch_part([100.0, 10.0], selection);
+        let model = repeated_sketch_part([100.0, 10.0], selection.clone());
         let part = slice_repeated_sketch(&model);
         assert!(!feature_ids(&part).contains(&"synthetic:model:feature#sketch".to_owned()));
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
@@ -10281,6 +10557,51 @@ mod tests {
                 "{mode:?}"
             );
             assert_eq!(report.part_positions().unwrap().1.holder_conflicts, 1);
+        }
+    }
+    #[test]
+    fn design_joint_rows_resolve_like_legacy_fixed_revolute_and_slider_rows() {
+        use crate::joints::tests::{document, expected, feature, joint as design_joint};
+        for (motion, family) in [
+            (json!({"kind":"rigid"}), "fixed"),
+            (json!({"kind":"revolute","value":{"axis":"z"}}), "revolute"),
+            (json!({"kind":"slider","value":{"axis":"z"}}), "slider"),
+        ] {
+            let view = crate::ir_read::ReadView::from_test_document(document(vec![feature(
+                "joint",
+                design_joint(motion),
+            )]));
+            let rows = crate::joints::read(&view, "assembly", Vec::new);
+            assert_eq!(rows.source, crate::ir_read::Source::Design);
+            let paths = BTreeMap::from([
+                (
+                    "a",
+                    Located {
+                        path: vec![0],
+                        own: vec![0],
+                        shared: None,
+                    },
+                ),
+                (
+                    "b",
+                    Located {
+                        path: vec![1],
+                        own: vec![1],
+                        shared: None,
+                    },
+                ),
+            ]);
+            let worlds = BTreeMap::from([
+                ("a", at([10.0, 0.0, 0.0], 0.0)),
+                ("b", at([10.0, 0.0, 25.0], 0.3)),
+            ]);
+            let legacy = expected("joint", family);
+            let (baseline, baseline_notes) = joints(&[&legacy], &paths, &worlds, &BTreeMap::new());
+            let (result, notes) = design_joints(rows, &paths, &worlds, &BTreeMap::new());
+            assert_eq!(result.rows, baseline);
+            assert_eq!(result.rows.len(), 1);
+            assert!(baseline_notes.is_empty());
+            assert!(notes.is_empty());
         }
     }
 }

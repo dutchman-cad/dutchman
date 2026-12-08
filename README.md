@@ -12,7 +12,7 @@ See it first: [converted designs in your browser](https://dutchmancad.xyz/demo/)
 
 ## Download
 
-- **Mac:** [download the app](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-macos-universal.dmg), or `brew install --cask dutchman-cad/tap/dutchman-convert`.
+- **Mac:** [download the app](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-macos-universal.dmg), or `brew install --cask dutchman-cad/tap/dutchman-convert` for the app; `brew install dutchman-cad/tap/dutchman` for the command line.
 - **Windows:** [download the 64-bit installer](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.msi) and open **Dutchman Convert** from Start (no administrator rights needed). A [portable ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.zip) is also available; or `scoop bucket add dutchman-cad https://github.com/dutchman-cad/scoop-bucket` then `scoop install dutchman-cad/dutchman`.
 - **Linux:** download for [x86_64](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-unknown-linux-gnu.tar.gz) or [ARM64](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-aarch64-unknown-linux-gnu.tar.gz), extract it, and open `dutchman-gui`; or `brew install dutchman-cad/tap/dutchman`.
 - **Arch Linux** (0.2.10 and later): download `dutchman-bin-<version>-x86_64.pkg.tar.zst` from the [latest release](https://github.com/dutchman-cad/dutchman/releases/latest) and run `sudo pacman -U dutchman-bin-<version>-x86_64.pkg.tar.zst`. Once the package is on the AUR: `yay -S dutchman-bin`.
@@ -25,7 +25,7 @@ button; see [Smart App Control](docs/install.md#smart-app-control).
 Release packages include local `skills/`, Markdown `docs/`, and an `AGENTS.md` explaining
 commands and saved reports ([locations and omitted images](docs/install.md#included-guidance)).
 
-Every download holds the desktop app (`dutchman-gui`), the `dutchman` command, and the `dutchman-mcp` server. On macOS, the app needs a [one-time approval](docs/install.md#opening-the-app-the-first-time). [Install](docs/install.md) has Docker, nightly builds, and building from source.
+App and command-line release packages hold the desktop app (`dutchman-gui`), the `dutchman` command, and the `dutchman-mcp` server. On macOS, the app needs a [one-time approval](docs/install.md#opening-the-app-the-first-time). [Install](docs/install.md) has Docker, nightly builds, and building from source.
 
 <details>
 <summary>All downloads, with checksums</summary>
@@ -135,7 +135,7 @@ Early development: **Reads** says whether a format's geometry can be read, and e
 | Onshape bundle | `.onshape-bundle` | Reads geometry | – | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assemblies are not supported yet |
 | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
 | OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
-| Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, included in every Dutchman download; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with `tsci`; recognized Gerber fabrication ZIPs) |
+| Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, included in every Dutchman download; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
 | Unidentified part (Creo or NX) | `.prt` | Recognized, not read yet | – | Not yet |
 | Inventor drawing | `.idw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
 | SolidWorks drawing | `.slddrw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
@@ -154,9 +154,9 @@ Fusion tool libraries (`.tools`, `.json`) also convert to CamCraft's `.camtools`
 Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro (`.FCMacro`, `--to freecad`).
 <!-- /formats -->
 
-v0.5.1 shipped electronics module 0.2.0-rc.3. Electronics module updates are available from the [module releases](https://github.com/dutchman-cad/dutchman-electronics/releases).
+v0.5.1 bundles Electronics v0.2.0-rc.3. Electronics v0.3.0 is available in **Settings > Updates** or from the [module releases](https://github.com/dutchman-cad/dutchman-electronics/releases). Recognized Gerber fabrication ZIPs open as boards; ordinary project ZIPs are unpacked for project conversion.
 
-Designs open in SolidCraft 0.18.2 to 0.56 (0.56 support is newer than v0.5.1). v0.5.1 supports 0.54 and 0.55 and targets 0.52 by default because 0.53's evaluation is slow; 0.53 stays supported. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
+Designs open in SolidCraft 0.18.2 to 0.58 (0.58 support is newer than v0.5.1). v0.5.1 supports 0.54 and 0.55 and targets 0.52 by default because 0.53's evaluation is slow; 0.53 stays supported. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
 
 A design Dutchman can't finish reading is stopped after 20 minutes with no progress (60 in all); in a Fusion `.f3z` archive it's left out and named, and the rest converts. Set `DUTCHMAN_DESIGN_TIME_LIMIT` to more minutes to give a large design longer.
 

@@ -177,7 +177,7 @@ sketch-profile coils when the target is SolidCraft 0.25 patch 1 or newer. Choose
 `--solidcraft-version x.y.z` on `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The default is the found CLI's version, even with `--no-verify`, else the default (currently 0.52,
 because 0.53's evaluation is slow). The rolling 14-day window is currently
-0.43–0.56. Targets before 0.25 patch 1 block the helix with
+0.43–0.58. Targets before 0.25 patch 1 block the helix with
 `needs SolidCraft 0.25 patch 1 or newer` and the target version, preserving the original
 geometry. Resolved feature parameter
 bindings drive the coil dimensions; dimensions without bindings keep their values.
@@ -460,6 +460,14 @@ The report says `verified` when every part matches, or `differs` and identifies 
 A runtime rebuild failure restores embedded STEP and reports the specific reason as a
 loss and a `differs` result, even when the restored solid matches. Sheets, wires, and other
 parts without solids are reported as not checked rather than verified.
+
+Without running FreeCAD, the macro's report still says what became of the history.
+- A macro that rebuilds the whole history is `unverified` until it is run.
+- One that keeps an editable prefix before a feature it can't rebuild is
+  `mode: partial_history` and `partial`, and the reason names that feature. Running FreeCAD
+  leaves this result as it is, since the full history was not rebuilt.
+- One that keeps no body-building feature of a source history is `flattened`, with the reason.
+- `not_applicable` is only for a source with no history, or `--import-only`.
 
 Discovery uses `FREECAD_CMD` (one executable path, or the Flatpak form
 `flatpak run --command=FreeCADCmd org.freecad.FreeCAD`; no shell is involved),

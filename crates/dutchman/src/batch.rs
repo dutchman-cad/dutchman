@@ -195,6 +195,11 @@ pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
         }
         job.search.also.clone_from(&options.search);
         job.search.models_dir.clone_from(&options.models_dir);
+        job.search.layers = options
+            .file_layers
+            .get(&job.input)
+            .unwrap_or(&options.layers)
+            .clone();
         job.search.threads = options.threads;
         job.search.part_positions = options.effective_part_positions();
     }
@@ -973,6 +978,7 @@ fn plan_with_zip_detection(
                     also: Vec::new(),
                     copper: Default::default(),
                     board_bodies: Default::default(),
+                    layers: Default::default(),
                     board_mask: Default::default(),
                     board_variant: None,
                     models_dir: None,

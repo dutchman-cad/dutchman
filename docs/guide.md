@@ -62,6 +62,12 @@ these to find the constraints to add again in SolidCraft.
 
 The desktop app also accepts pasted files, paths, Onshape links, and confirmed HTTPS
 downloads; see [pasting files and links](desktop.md#paste-files-and-links).
+
+The desktop drop zone lists CAD programs on its first format line and circuit board
+programs on a second line. The board list comes from the installed Electronics module,
+so new readers appear automatically after a module update and app restart. If the module
+cannot answer, Dutchman shows the bundled list; without a module, it omits the board line.
+
 **Onshape connected ✓** opens the account dialog with the document link field.
 This adds no CLI flags, MCP tools, or report fields.
 
@@ -230,13 +236,14 @@ A design stores its geometry compressed, so a large assembly stays small: SolidC
 - **Linux:** [AppImages for x86_64 and ARM64](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.1), with [install instructions](install.md#linux-the-appimage).
 - **Arch Linux (x86_64):** Download the [v0.5.1 package](https://github.com/dutchman-cad/dutchman/releases/download/v0.5.1/dutchman-bin-0.5.1-x86_64.pkg.tar.zst) and install it with `sudo pacman -U dutchman-bin-0.5.1-x86_64.pkg.tar.zst`.
 - **SolidCraft plugin:** Install from the SolidCraft Workshop or download the [current plugin ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip). The current plugin requires SolidCraft 0.52 or newer; see [the plugin guide](solidcraft-plugin.md).
+- **FreeCAD add-on:** Follow the [Addon Manager custom repository instructions](freecad-addon.md#install) to open other CAD formats in FreeCAD.
 - **Any system:** a [release archive](install.md#from-a-release-archive), [Docker](docker.md),
   or [from source](install.md#from-source).
 
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. Each history is checked on SolidCraft 0.43 to 0.56 (0.56 support is newer than v0.5.1), and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. v0.5.1 targets 0.52 by default and supports 0.54 and 0.55; 0.53 stays supported. Use `--solidcraft-version x.y.z` to choose a target.
+converted history. Each history is checked on SolidCraft 0.43 to 0.58 (0.58 support is newer than v0.5.1), and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. v0.5.1 targets 0.52 by default and supports 0.54 and 0.55; 0.53 stays supported. Use `--solidcraft-version x.y.z` to choose a target.
 
 ## Your first conversion
 
@@ -1021,7 +1028,7 @@ only the anonymous summary is offered and selected: version, OS, format, source 
 problem signature only. Converted results use `converted-with-problem` and never
 reuse a prior failure bundle. The review displays the exact metadata and sharing choices.
 Descriptions are not supported in the anonymous envelope; describe the problem privately
-or in the GitHub form without private names or paths. Whole files go privately to Dutchy on Discord. A separate box,
+or in the GitHub form without private names or paths. Whole files go privately to Dutchy on [Discord](https://discord.gg/yTcseBEdeu). For files larger than 10 MB, type `/upload` there to receive your own private upload link by DM, for files up to 500 MB. A separate box,
 **You may use this report in a public test case**, starts unticked.
 Nothing is sent before clicking Send. A report is sent only when a matching receipt
 arrives. A temporary failure gets one short retry, then keeps the report locally;
@@ -1152,6 +1159,13 @@ error remains. Designs with both B-rep and mesh bodies report reader losses for 
 decode.
 
 ## Fetch your own Onshape document
+
+To open an ordinary Onshape link without API keys, install the CAD Lifeboat app, paste the link
+in Dutchman's Onshape panel and choose **Open with CAD Lifeboat (no API key)**: CAD Lifeboat
+exports the document on your computer and Dutchman opens the saved bundle (see
+[Without an API key: CAD Lifeboat](onshape.md#without-an-api-key-cad-lifeboat)). A saved
+`.onshape-bundle` converts offline with `dutchman convert`. With your own Onshape API keys,
+the command line fetches the document directly:
 
 `dutchman onshape fetch <document-url> --out snapshot.onshape-bundle`
 uses the keys saved by `dutchman onshape login` (or Connect Onshape in the app), or `ONSHAPE_ACCESS_KEY`/`ONSHAPE_SECRET_KEY` for scripts, and prints the HTTP
@@ -1455,9 +1469,6 @@ submission, status polling and download (longer translations need more polls).
 The STEP is saved beside the bundle and is not converted. A failed optional STEP
 export leaves the bundle conversion available.
 
-Onshape documents can also be opened without API keys through the local CAD Lifeboat app;
-see [Without an API key: CAD Lifeboat](onshape.md#without-an-api-key-cad-lifeboat).
-
 Designs containing only sketches can be converted to SolidCraft with editable sketches
 and parameters even when the source has no sketch timeline rows. Keep sketches and
 editable history enabled. These designs have no bodies; when SolidCraft is available,
@@ -1481,7 +1492,14 @@ Multiple unnamed producers, intervening body operations, and stored result bodie
 that do not resolve to one body retain the named
 `history/through-all-body-unresolved` loss. A face-profile extrude starting from
 the same historical input face with zero offset uses its proven profile plane;
-the existing boundary and outward-normal replay checks still apply. Other
+the existing boundary and outward-normal replay checks still apply. When the decoder
+retains sketch loops alongside a fallback face selection, component extraction
+carries the sketch into the part without treating those loops as a resolved region.
+If the face replay differs or cannot be mapped, Dutchman can try up to seven subsets of one retained
+loop list (at most three loops). Only a unique complete-shape match replaces the
+face fallback; subsets that cannot be mapped are discarded. Ties, unavailable
+measurements, offset planes, and a 120-second retry limit keep the previous result. A confirmed choice reports
+`history/profile-selection-confirmed`. Other
 face-profile object starts and ends retain `history/face-extrude-object`. Older
 targets retain both previous refusals and the original geometry.
 
@@ -1530,3 +1548,37 @@ the existing evaluation path.
 Saved conversion logs and batch reports begin with the Dutchman version, build commit, SolidCraft target, and OS/architecture; diagnostic JSONL start records carry the same identity in `header`, and copies saved from the app begin with that plain header.
 
 For circuit boards, we also offer `none` (app: **None (placed parts only)**) for part bodies when the installed electronics module advertises `bodies.values` containing `none` in `info --json`. This places components without 3D bodies or missing-model notes. We keep `file` as the default. Older modules receive no `--bodies none` flag; the report explains an unsupported selection. Saved settings and worker commands retain the selected mode.
+
+### Choose board artwork layers
+
+We keep each board's default layer drawing unless you supply a mapping. Run
+`dutchman layers board.PcbDoc` (or a KiCad board) to list source names, types,
+and default drawing roles in an aligned table, followed by a mapping example.
+Gerber sets show where each role came from instead of a layer type, and list a
+drill file that does not say whether its holes are plated as a Drill file: map it
+with `--layer "NAME=plated-holes"` or `"NAME=unplated-holes"`. Use
+`dutchman layers board.PcbDoc --json` for the complete, pretty-printed module
+JSON, including purposes and counts, for scripts. For an Altium project,
+`--board NAME` chooses its board.
+
+Use repeatable conversion options such as
+`--layer "Mechanical 10=silkscreen-top"` or
+`--layer "purpose:CourtyardTop=none"`. We accept `silkscreen-top`,
+`silkscreen-bottom`, `mask-top`, `mask-bottom`, `paste-top`, `paste-bottom`,
+`mechanical`, `none`, and `copper-N` or `copper-NAME`. Copper numbering starts
+at 1 on top. A source name wins over a purpose mapping; the last mapping of
+the same source wins. Link records retain these choices for `dutchman sync`.
+
+The desktop's **Advanced › Circuit boards › Layers…** table offers the same
+drawing choices. Under each layer name we show what it holds (lines, arcs, areas,
+texts, and pads, or holes for drill files, and vias and 3D bodies when the module counts them), as
+the electronics module counts them. A layer with nothing counted shows no contents: the
+counts leave out the mask openings Altium makes from pads, and electronics modules up to
+0.3.0 don't count vias or 3D bodies. A layer whose bodies are its only contents says **Via Part
+bodies** as its default drawing: its bodies become part bodies, set by **Part bodies**,
+rather than layer artwork. The command line table shows these counts in its **Holds**
+column.
+For a Gerber set it lists each artwork file, and a drill file
+that does not say whether its holes are plated offers only Plated holes and
+Unplated holes. Tscircuit boards take no mapping.
+An older electronics module must be updated before we can offer these choices.

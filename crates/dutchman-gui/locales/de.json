@@ -1,4 +1,6 @@
 {
+  "drop_zone.boards": {"source": "Circuit boards: {programs}", "text": "Leiterplatten: {programs}"},
+  "formats.list_and": {"source": "{programs} and {last}", "text": "{programs} und {last}"},
   "board_models.folder": {
     "source": "3D models folder",
     "text": "Ordner für 3D-Modelle"

@@ -545,7 +545,7 @@ A bend without its mapped attached plate remains blocked.
   0.18.2. The default is the found CLI's version capped at the default, else the default
   (currently 0.52, because 0.53's evaluation is slow), even with CLI `--no-verify` or MCP `verify: false`.
   Dutchman targets the current SolidCraft with a rolling 14-day window (currently
-  0.43–0.56); older targets get simplified features with a named reason.
+  0.43–0.58); older targets get simplified features with a named reason.
 - `preset: "fast"` when the user wants only the shape. `history: false` (also
   `import_only: true`) removes history while keeping the preset's reference sketches and
   joints. Leave `verify` at its default.
@@ -1531,3 +1531,16 @@ If no usable geometry can be read, export STEP from Alibre Design and convert th
 file instead. See `docs/alibre.md`.
 
 For circuit boards, we also offer `none` (app: **None (placed parts only)**) for part bodies when the installed electronics module advertises `bodies.values` containing `none` in `info --json`. This places components without 3D bodies or missing-model notes. We keep `file` as the default. Older modules receive no `--bodies none` flag; the report explains an unsupported selection. Saved settings and worker commands retain the selected mode.
+
+For board artwork, use `dutchman layers BOARD` to list source names, types, default
+drawing roles, and sides in a table with a mapping example. Gerber sets show
+role sources instead of types. Use `dutchman layers BOARD --json` for the full
+pretty-printed module JSON in scripts. Then
+repeat `--layer "SOURCE=ROLE"` on conversion. MCP accepts `layers` as an array
+of `{"source":"Mechanical 10","role":"silkscreen-top"}` objects. Sources may
+also name a purpose, for example `purpose:CourtyardTop`. We retain mappings in
+link records for sync. The desktop offers **Layers…** under **Advanced ›
+Circuit boards**. Older electronics modules require an update; Gerber and
+tscircuit do not support this mapping yet.
+
+Fetch report `notes` list non-fatal capture gaps, including the number of references to other documents (such as standard content) whose geometry was not fetched. Versioned external Part Studios that assembly instances use are captured with their configuration, up to 100 entries; fetched entries do not count in this note.

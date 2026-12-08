@@ -207,8 +207,7 @@ pub fn apply(entry: &Entry, on: bool) -> Result<(), String> {
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
-            dutchman_core::activity::start(&reg, "turn Start at login on or off");
-            match reg.status() {
+            match dutchman_core::activity::status(&mut reg, "turn Start at login on or off") {
                 Ok(status) if status.success() || !on => Ok(()),
                 Ok(status) => Err(format!("reg failed: {status}")),
                 Err(e) => Err(format!("cannot run reg: {e}")),

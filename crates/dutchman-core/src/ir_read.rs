@@ -11,7 +11,7 @@ use serde_json::Value;
 
 /// An immutable snapshot including the legacy arenas omitted by CADIR serialization.
 /// Taking the snapshot never projects design records back into the decoded model.
-pub(crate) struct ReadView {
+pub struct ReadView {
     document: Value,
 }
 
@@ -41,21 +41,21 @@ impl<'a> Layer<'a> {
 
 /// Which complete reader supplied the scope. This is not a public report field.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Source {
+pub enum Source {
     Legacy,
     Design,
 }
 
 /// A scope is read atomically: no prefix from a failed design read survives.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ScopeRead<T, E> {
-    pub(crate) rows: Vec<T>,
-    pub(crate) source: Source,
-    pub(crate) fallback: Option<Fallback<E>>,
+pub struct ScopeRead<T, E> {
+    pub rows: Vec<T>,
+    pub source: Source,
+    pub fallback: Option<Fallback<E>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Fallback<E> {
+pub enum Fallback<E> {
     MissingScope,
     AmbiguousScope,
     EmptyDesign,
@@ -64,7 +64,7 @@ pub(crate) enum Fallback<E> {
 
 /// Explicit input to a future scoped reader. Neither layer is merged or mutated.
 #[derive(Clone, Copy)]
-pub(crate) struct Scope<'a> {
+pub struct Scope<'a> {
     pub(crate) definition: &'a str,
     pub(crate) model: Layer<'a>,
     pub(crate) geometry: Layer<'a>,
@@ -72,6 +72,11 @@ pub(crate) struct Scope<'a> {
 }
 
 impl ReadView {
+    #[cfg(any(test, feature = "design-port-tests"))]
+    pub fn from_test_document(document: Value) -> Self {
+        Self { document }
+    }
+
     pub(crate) fn new(ir: &CadIr) -> Result<Self, serde_json::Error> {
         Ok(Self {
             document: crate::ir_wire::to_value(ir)?,

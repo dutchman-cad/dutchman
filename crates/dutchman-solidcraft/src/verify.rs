@@ -438,7 +438,7 @@ pub fn chosen_cli(chosen: &Path) -> Result<PathBuf, String> {
 pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 
 /// The newest minor known at build time. Patch releases need no constant update.
-pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 56];
+pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 58];
 
 /// The minor targeted when no CLI or explicit target says otherwise. It trails the newest
 /// minor while that release's evaluation is too slow for routine verification.
@@ -451,8 +451,12 @@ pub const WINDOW_OLDEST: [u64; 3] = [0, 46, 0];
 /// Writer capabilities whose output depends on the target release.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum VersionGate {
+    /// Assembly cuts recovered from retained sketch regions after a full source-shape check.
+    HistoricalProfileRecovery,
     /// Independent drafts on symmetric and two-sided extrudes.
     MultiSideTaper,
+    /// Two-sided extrudes with two non-blind ends, written as two one-sided extrudes.
+    SplitTwoSidedExtrude,
     /// Rigid moves of resolved earlier bodies. This feature-specific gate does not
     /// count towards an installed release's general history notice.
     MoveBody,
@@ -529,7 +533,9 @@ impl VersionGate {
     fn minimum(self) -> SolidCraftVersion {
         match self {
             Self::SplitFaceHistory => SolidCraftVersion::V0_52_0,
+            Self::HistoricalProfileRecovery => SolidCraftVersion::V0_52_0,
             Self::MultiSideTaper => SolidCraftVersion::V0_52_0,
+            Self::SplitTwoSidedExtrude => SolidCraftVersion::V0_52_0,
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
             Self::MoveBody => SolidCraftVersion::V0_45_0,
@@ -2346,18 +2352,22 @@ pub(crate) fn evaluate_json(
         }
         Err(err) => return Err(format!("{CLI_NAME} result: {err}")),
     };
-    let timeline_error = value
-        .get("timeline")
-        .and_then(Value::as_array)
-        .is_some_and(|timeline| {
-            timeline.iter().any(|entry| {
-                entry
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .is_some_and(|why| !why.is_empty())
+    // SolidCraft 0.55 and newer also exit 1 when a body can't be measured; the result still
+    // names that body's error beside the bodies it measured, as 0.54 gave it with status 0.
+    let names_a_failure = |list: &str| {
+        value
+            .get(list)
+            .and_then(Value::as_array)
+            .is_some_and(|entries| {
+                entries.iter().any(|entry| {
+                    entry
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .is_some_and(|why| !why.is_empty())
+                })
             })
-        });
-    if !status.success() && !timeline_error {
+    };
+    if !status.success() && !names_a_failure("timeline") && !names_a_failure("bodies") {
         return Ok(
             serde_json::json!({"evaluation_failed": format!("{CLI_NAME} exited with {status}")}),
         );
@@ -4201,6 +4211,28 @@ mod cli_tests {
         path
     }
 
+    #[test]
+    fn an_exit_naming_a_body_it_could_not_measure_keeps_the_measured_bodies() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let named = "echo '{\"bodies\":[{\"name\":\"Body\",\"volume_mm3\":1000},{\"name\":\"Body (2)\",\"error\":\"nonpositive mass or volume\"}],\"timeline\":[]}'; exit 1";
+        let cli = fake_cli(dir.path(), named);
+        let value = evaluate_json(&cli, DEFAULT_TIMEOUT, dir.path(), "design", b"design").unwrap();
+        assert!(value.get("evaluation_failed").is_none(), "{value}");
+        assert_eq!(value["bodies"][1]["error"], "nonpositive mass or volume");
+
+        // No error, an empty one or a null one names no failure: the exit stands.
+        for error in ["", ",\"error\":\"\"", ",\"error\":null"] {
+            let unnamed = format!(
+                "echo '{{\"bodies\":[{{\"name\":\"Body\",\"volume_mm3\":1000{error}}}],\"timeline\":[]}}'; exit 1"
+            );
+            let cli = fake_cli(dir.path(), &unnamed);
+            let value =
+                evaluate_json(&cli, DEFAULT_TIMEOUT, dir.path(), "design", b"design").unwrap();
+            assert!(value.get("evaluation_failed").is_some(), "{value}");
+        }
+    }
+
     fn eval(volume: f64, error: &str) -> String {
         format!(
             "echo '{{\"bodies\":[{{\"volume_mm3\":{volume}}}],\"timeline\":[{{\"name\":\"Extrude1\",\"error\":{error}}}]}}'"
@@ -5257,6 +5289,58 @@ mod version_tests {
     }
 
     #[test]
+    fn target_057_keeps_056_writer_capabilities() {
+        // SolidCraft 0.57 saves design format 80; our writer gates stay unchanged.
+        let target: SolidCraftVersion = "0.57.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.56.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
+    fn target_058_keeps_057_writer_capabilities() {
+        // SolidCraft 0.58 saves design format 81; our writer gates stay unchanged.
+        let target: SolidCraftVersion = "0.58.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.57.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
     fn minor_status_preserves_patch_sensitive_writer_rules() {
         for (found, status) in [
             ("0.27.0", "current"),
@@ -5295,7 +5379,13 @@ mod version_tests {
             ("0.56.0", "current"),
             ("0.56.1", "current"),
             ("0.56.9", "current"),
-            ("0.57.0", "newer"),
+            ("0.57.0", "current"),
+            ("0.57.1", "current"),
+            ("0.57.9", "current"),
+            ("0.58.0", "current"),
+            ("0.58.1", "current"),
+            ("0.58.9", "current"),
+            ("0.59.0", "newer"),
             ("0.17.99", "too_old"),
         ] {
             assert_eq!(

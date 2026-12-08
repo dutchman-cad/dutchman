@@ -18,6 +18,9 @@ pub mod contents;
 mod decode;
 pub use decode::mesh_only_refusal;
 pub mod design_history;
+#[cfg(feature = "design-port-tests")]
+#[doc(hidden)]
+pub use design_history::design_port;
 pub mod drawing;
 mod error;
 pub mod estimate;
@@ -30,6 +33,8 @@ mod input_edges;
 mod ir_read;
 mod ir_retain;
 pub mod ir_wire;
+#[allow(dead_code)]
+mod joints;
 mod locate;
 mod memory;
 pub mod module;
@@ -292,6 +297,7 @@ pub fn assembly_references(
                 search.board_mask,
                 search.board_variant.as_deref(),
                 search.models_dir.as_deref(),
+                &search.layers,
             )
         };
         let Ok(model) = decode(Format::FusionArchive, input, &mut Report::default()) else {
@@ -327,6 +333,7 @@ pub fn assembly_references(
         search.board_mask,
         search.board_variant.as_deref(),
         search.models_dir.as_deref(),
+        &search.layers,
     )?;
     let value = assembly::products::occurrences(&model.ir.model).map_err(Error::Assembly)?;
     let finder = locate::Finder::new(search);
@@ -463,6 +470,7 @@ pub fn read_with_progress(
                 search.board_mask,
                 search.board_variant.as_deref(),
                 search.models_dir.as_deref(),
+                &search.layers,
             )?;
             source_version::record(report, path, input, &model.ir.native);
             // The codec owns Fusion archive members; do not count the whole archive as one.
@@ -766,6 +774,7 @@ fn decode_file(
     mask: module::BoardMask,
     variant: Option<&str>,
     models_dir: Option<&Path>,
+    layers: &[module::LayerMapping],
 ) -> Result<Model, Error> {
     if !format.can_convert() {
         return Err(Error::NotSupportedYet { format });
@@ -784,7 +793,7 @@ fn decode_file(
             report,
         )
         .ok_or(Error::NotSupportedYet { format })?;
-        let model = module::read_board_models_with(
+        let model = module::read_board_layers_with(
             &program,
             input,
             copper,
@@ -792,6 +801,7 @@ fn decode_file(
             mask,
             variant,
             models_dir,
+            layers,
             &Default::default(),
             report,
         )?;
@@ -1458,6 +1468,7 @@ mod missing_links_tests {
                 module::BoardMask::default(),
                 None,
                 None,
+                &[],
             )
             .unwrap();
             // Save the assembly under the name its own root component carries (a placed

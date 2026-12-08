@@ -271,6 +271,9 @@ const MAX_NAMES: usize = 100_000;
 /// succeeded; the report says how faithfully.
 #[derive(Clone, Debug, Default)]
 pub struct Report {
+    /// The writer was asked for no history (`--import-only`): a history the decoder left out
+    /// is then not a stop.
+    history_not_asked: bool,
     /// Bodies mode used by the electronics module; absent when unsupported or not a board.
     pub board_bodies: Option<String>,
     pub board_summary: Option<String>,
@@ -399,6 +402,11 @@ pub enum Mode {
     /// Imported geometry without body-building history, possibly with reference sketches.
     Import,
 }
+
+/// Loss code for a feature history the decoder read and left out, writing the geometry alone,
+/// because the full model failed cadmpeg's checks. A writer's outcome is then never
+/// `NotApplicable`: [`Report::set_outcome`] makes it `Flattened` with this loss's detail.
+pub const HISTORY_LEFT_OUT: &str = "history/left-out-for-checks";
 
 /// What became of the history's check, with the reason where there is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -789,6 +797,43 @@ impl Report {
     }
 
     /// Records a loss that arose at `stage`.
+    /// Records that the writer was asked for no history (`--import-only`).
+    pub fn mark_history_not_asked(&mut self) {
+        self.history_not_asked = true;
+    }
+
+    /// Why the decoder left a history out and wrote the geometry alone, when it did: the
+    /// design's own (`part` `None`), or that of the assembly part read from file `part`, whose
+    /// losses are listed under its name.
+    pub fn history_left_out(&self, part: Option<&str>) -> Option<&str> {
+        let subject = match part {
+            Some(file) => format!("{file}: history"),
+            None => "history".to_owned(),
+        };
+        self.losses
+            .iter()
+            .find(|loss| loss.code.as_deref() == Some(HISTORY_LEFT_OUT) && loss.subject == subject)
+            .map(|loss| loss.detail.as_str())
+    }
+
+    /// [`Report::push_at`] with a loss code.
+    pub fn push_coded_at(
+        &mut self,
+        stage: Stage,
+        severity: Severity,
+        subject: impl Into<String>,
+        code: &str,
+        detail: impl Into<String>,
+    ) {
+        self.losses.push(Loss {
+            severity,
+            subject: subject.into(),
+            code: Some(code.to_owned()),
+            detail: detail.into(),
+            stage,
+        });
+    }
+
     pub fn push_at(
         &mut self,
         stage: Stage,
@@ -1083,6 +1128,14 @@ impl Report {
 
     /// Records what the writer made of the design.
     pub fn set_outcome(&mut self, mut outcome: Outcome) {
+        // A history the decoder had and left out (its full model failed cadmpeg's checks, so the
+        // geometry was written alone) is a stop, not a design without history, unless no
+        // history was asked for. An assembly part's is its own stop, which the writer names.
+        if matches!(outcome.check, Check::NotApplicable(_)) && !self.history_not_asked {
+            if let Some(why) = self.history_left_out(None) {
+                outcome.check = Check::Flattened(why.to_owned());
+            }
+        }
         // A design missing linked components is never verified complete, whatever its replay says.
         if let (Some((_, why)), Check::Verified) = (&self.missing_links, &outcome.check) {
             outcome.check = Check::Unverified(why.clone());
@@ -1530,5 +1583,85 @@ mod rest_imported_tests {
             "b.ipt: feature 1 is editable; from Loft 1 on, the part is one imported body. \
              Loft 1: lofts are not mapped."
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod history_left_out_tests {
+    use super::*;
+
+    fn none_applies() -> Outcome {
+        Outcome {
+            mode: Mode::Import,
+            check: Check::NotApplicable("the design carries no feature history".to_owned()),
+            features: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_history_left_out_for_cadmpegs_checks_is_a_stop_not_an_absence_of_history() {
+        let mut report = Report::default();
+        report.set_outcome(none_applies());
+        assert!(matches!(
+            report.outcome().unwrap().check,
+            Check::NotApplicable(_)
+        ));
+
+        let mut report = Report::default();
+        report.push_coded_at(
+            Stage::Project,
+            Severity::Degraded,
+            "history",
+            HISTORY_LEFT_OUT,
+            "the feature history, sketches and parameters are left out and the geometry is written alone: a reason",
+        );
+        report.set_outcome(none_applies());
+        assert!(
+            matches!(&report.outcome().unwrap().check, Check::Flattened(why) if why.contains("left out") && why.contains("a reason")),
+            "{:?}",
+            report.outcome().unwrap().check
+        );
+    }
+
+    fn left_out(report: &mut Report, subject: &str) {
+        report.push_coded_at(
+            Stage::Project,
+            Severity::Degraded,
+            subject,
+            HISTORY_LEFT_OUT,
+            "left out: a reason",
+        );
+    }
+
+    #[test]
+    fn no_history_asked_for_is_never_a_stop() {
+        let mut report = Report::default();
+        left_out(&mut report, "history");
+        report.mark_history_not_asked();
+        report.set_outcome(none_applies());
+        assert!(matches!(
+            report.outcome().unwrap().check,
+            Check::NotApplicable(_)
+        ));
+    }
+
+    #[test]
+    fn a_parts_left_out_history_is_found_by_its_file_and_not_taken_for_the_designs() {
+        let mut part = Report::default();
+        left_out(&mut part, "history");
+        let mut report = Report::default();
+        report.append_prefixed(part, "bracket.ipt");
+        assert_eq!(
+            report.history_left_out(Some("bracket.ipt")),
+            Some("left out: a reason")
+        );
+        assert_eq!(report.history_left_out(Some("plate.ipt")), None);
+        assert_eq!(report.history_left_out(None), None);
+        report.set_outcome(none_applies());
+        assert!(matches!(
+            report.outcome().unwrap().check,
+            Check::NotApplicable(_)
+        ));
     }
 }

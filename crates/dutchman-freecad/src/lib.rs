@@ -194,6 +194,9 @@ impl Writer for FreeCadWriter {
         out: &mut dyn std::io::Write,
         report: &mut Report,
     ) -> Result<(), Error> {
+        if self.import_only {
+            report.mark_history_not_asked();
+        }
         let mut script = generate::PRELUDE.to_owned();
         if model.assembly.is_some() {
             script.push_str(assembly::PRELUDE);
@@ -202,21 +205,72 @@ impl Writer for FreeCadWriter {
         let mut features = Vec::new();
         let rebuilt = self.part(model, &mut script, report, &mut features, 0)?;
         script.push_str("doc.recompute()\nif App.GuiUp:\n    Gui.activeDocument().activeView().viewAxonometric()\n    Gui.activeDocument().activeView().fitAll()\n");
+        // A recovered prefix in which no feature mapped rebuilds nothing; one of sketches alone
+        // keeps no body-building feature. Either way, a stop in a source with history is named.
+        let mapped = |sketches: bool| {
+            features
+                .iter()
+                .any(|f| f.status == FeatureStatus::Mapped && (sketches || f.kind != "sketch"))
+        };
+        let kept_any = rebuilt && mapped(true);
+        let kept_bodies = rebuilt && mapped(false);
+        const RUN: &str =
+            "run the macro in FreeCAD; original STEP is retained for comparison and recovery";
+        let (mode, check) = match self.first_stop(model, &features) {
+            // A body-building prefix was kept and a later feature stopped: say where. The mode
+            // keeps FreeCAD's own check from overwriting this with the original's measurement.
+            Some(stop) if kept_bodies => (
+                Mode::PartialHistory,
+                Check::Partial(format!("{stop}; {RUN}")),
+            ),
+            Some(stop) if kept_any => (
+                Mode::Import,
+                Check::Flattened(format!(
+                    "{stop}; sketches kept, parts kept as embedded STEP geometry"
+                )),
+            ),
+            Some(stop) => (
+                Mode::Import,
+                Check::Flattened(format!("{stop}; parts kept as embedded STEP geometry")),
+            ),
+            None if kept_any => (Mode::History, Check::Unverified(RUN.to_owned())),
+            None => (
+                Mode::Import,
+                Check::NotApplicable("parts kept as embedded STEP geometry".to_owned()),
+            ),
+        };
         report.set_outcome(Outcome {
-            mode: if rebuilt {
-                Mode::History
-            } else {
-                Mode::Import
-            },
-            check: if rebuilt {
-                Check::Unverified("run the macro in FreeCAD; original STEP is retained for comparison and recovery".to_owned())
-            } else {
-                Check::NotApplicable("parts kept as embedded STEP geometry".to_owned())
-            },
+            mode,
+            check,
             features,
         });
         out.write_all(script.as_bytes())
             .map_err(|error| Error::Encode(format!("cannot write the FreeCAD macro: {error}")))
+    }
+}
+
+impl FreeCadWriter {
+    /// Why nothing of `model`'s history was rebuilt, when it has one: the first feature that
+    /// stopped, or a history held only in the design layer (CADIR v11). `None` when there was
+    /// no history, or none was asked for (`import_only`).
+    fn first_stop(&self, model: &Model, features: &[FeatureOutcome]) -> Option<String> {
+        if self.import_only {
+            return None;
+        }
+        if let Some(feature) = features
+            .iter()
+            // A stored base body is geometry already, not a history left unbuilt.
+            .find(|feature| {
+                feature.status == FeatureStatus::Blocked && feature.kind != "stored_geometry"
+            })
+        {
+            let name = feature.name.as_deref().unwrap_or(&feature.kind);
+            let why = feature.reason.as_deref().unwrap_or("not mapped");
+            return Some(format!("history stopped at feature \"{name}\": {why}"));
+        }
+        (model.ir.model.features.is_empty() && !model.ir.design.features.is_empty()).then(|| {
+            "its history is held only in the design layer, which is not mapped yet".to_owned()
+        })
     }
 }
 

@@ -41,7 +41,7 @@ SolidCraft.
 The ZIP follows `dutchman.onshape-bundle/1`: `manifest.json`,
 `partstudios/<eid>/features.json`, `bodydetails/index.json` and the required
 `bodydetails/<i>.json` responses, plus `export.step` when the Part Studio has bodies.
-Sketch-only bundles omit STEP. Older fetchers also wrote `sketches.json`, the raw
+Sketch-only bundles omit STEP and convert to a design with sketches. Older fetchers also wrote `sketches.json`, the raw
 Part Studio sketch-information response. New fetches use the shared FeatureScript
 snapshot described below. Features and bodydetails remain raw REST responses.
 The reader accepts stored and deflated members, without
@@ -487,13 +487,28 @@ The ZIP contains `manifest.json` and raw response bytes without rewriting the JS
   instances, occurrences, transforms, mates, and connectors as returned by Onshape.
   Referenced elements in the same document are fetched too, including Part Studios.
   References to other documents appear in manifest `external` entries with
-  `documentId`, `elementId`, and `microversionId`; those documents are not fetched.
+  `documentId` and `elementId`, plus `microversionId` and `versionId` when known;
+  configuration is copied byte for byte from assembly instances and parts records.
+  Versioned external Part Studios that assembly instances use (including standard
+  content) are fetched, up to 100 entries, and an automatic call budget grows by 9
+  calls for each. A fetched entry carries `fetched: "external/<n>"`, where `<n>`
+  counts all entries in manifest order. The manifest adds `external_format: 1` when
+  any entry is fetched, keeping the schema ID unchanged. Each prefix contains
+  `features.json`, `bodydetails.json`, and `export.step`, fetched at
+  `/v/{versionId}` with the entry configuration; no rollback details are included.
+  Missing access, non-Part Studios, missing versions, failed STEP exports, and
+  entries beyond the cap or
+  the call budget remain listed without `fetched`. Derived references are captured
+  under `references/` as before.
+  References without a microversion are recorded
+  without `microversionId`. Fetch report `notes` give the number of references to
+  other documents, such as standard content, whose geometry the bundle lacks.
 
 No separate Parasolid, mass-property, FeatureScript, translation-status, or
 account metadata files are included. Dutchman follows assembly references within the document
 and refuses assembly references to a different microversion of that document. Derived
 references are captured separately at their immutable versions, including other documents. It fetches at
-most 1,000 elements and 10,000 files. Responses are limited to 64 MiB; the complete
+most 1,000 distinct elements and 10,000 files; an element that many instances or subassemblies use counts once. Responses are limited to 64 MiB; the complete
 bundle's uncompressed payload has a 512 MiB cap.
 
 ### Consistency
@@ -696,3 +711,5 @@ Offline conversion uses sketch planes from the stored FeatureScript snapshot whe
 with legacy `sketches.json` attachment information as a fallback for older bundles.
 
 In the desktop app, open the Part Studio tab in Onshape and copy the browser address, including `/w/<workspace>/e/<element>` or `/v/<version>/e/<element>`; query strings and fragments are accepted. Paste it anywhere or use **From a link**: Dutchman opens the Onshape panel with the link filled in, where you choose to export it without an API key or with your own API keys. A document-only link shows which address to copy.
+
+Unexpected response errors identify the call (for example, features or elements) and its HTTP status or response problem without including document identifiers. For HTTP 400 or 404, check that the linked tab exists in that workspace or version; for server errors, retry later. When the reply is HTML, text or has no content type, something between the computer and Onshape answered (a VPN, or an antivirus or company proxy that scans HTTPS); the message says so. Turn it off or try another network.

@@ -287,6 +287,7 @@ impl<C: HttpClient> Session<'_, C> {
             kind,
             message: message.into(),
             detail: None,
+            response: None,
             calls: self.calls,
             // A stop at the call limit carries what the whole fetch is expected to need.
             estimate: (kind == ErrorKind::Budget).then_some(self.needed).flatten(),
@@ -305,8 +306,8 @@ mod bearer_tests {
     use super::*;
     use crate::onshape::{fetch_authenticated, BearerToken, DocumentUrl, FetchAuth};
     use serde_json::json;
-    use std::io::{BufRead, BufReader, Write};
-    use std::net::TcpListener;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{Shutdown, TcpListener, TcpStream};
     use std::sync::{Mutex, Once};
     use std::thread;
     use std::time::Instant;
@@ -339,6 +340,31 @@ mod bearer_tests {
     impl HttpClient for LocalNetwork {
         fn send(&mut self, request: &Request) -> Result<Response> {
             self.client.send_to(request, &self.origin)
+        }
+    }
+
+    /// Close after the client has read the reply. Windows resets a socket that is dropped while
+    /// the peer still has data in flight, and the client then sees the reset instead of the reply.
+    fn close_after_reply(mut stream: TcpStream) -> std::io::Result<()> {
+        use std::io::ErrorKind as Io;
+        stream.shutdown(Shutdown::Write)?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut sink = [0; 1024];
+        loop {
+            match stream.read(&mut sink) {
+                Ok(0) => return Ok(()),
+                Ok(_) => {}
+                Err(error) if error.kind() == Io::Interrupted => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        Io::ConnectionReset | Io::ConnectionAborted | Io::WouldBlock | Io::TimedOut
+                    ) =>
+                {
+                    return Ok(())
+                }
+                Err(error) => return Err(error),
+            }
         }
     }
 
@@ -376,6 +402,7 @@ mod bearer_tests {
                     Some(format!("Bearer {TOKEN}").as_str())
                 );
                 write!(stream, "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nX-Echo: {TOKEN}\r\n\r\n{body}", body.len()).unwrap();
+                close_after_reply(stream).unwrap();
             }
         });
         (

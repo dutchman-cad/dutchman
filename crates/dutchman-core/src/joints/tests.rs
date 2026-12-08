@@ -1,0 +1,209 @@
+//! Synthetic joint rows, independent of native files.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+use super::*;
+use crate::ir_read::Fallback;
+
+fn frame(id: &str) -> Value {
+    json!({"kind":"frame","resolved":{"origin":{"x":0.,"y":0.,"z":0.},
+        "x_axis":{"x":1.,"y":0.,"z":0.},"y_axis":{"x":0.,"y":1.,"z":0.},
+        "z_axis":{"x":0.,"y":0.,"z":1.}},"after":[],"resolved_in":{},
+        "inputs":[{"reference":{"kind":"picks","value":{"at":{"kind":"current"},
+            "picks":{"kind":"named","value":[{"target":{"kind":"origin","value":"frame"},
+                "context":{"kind":"occurrence","value":[{"occurrence":{"kind":"occurrence","value":id}}]}}]}}}}]})
+}
+pub(crate) fn joint(motion: Value) -> Value {
+    json!({"connectors":[frame("a"),frame("b")],"alignment":{"kind":"aligned"},
+        "native_options":{},"source_settings":{},"kind":{"kind":"motion","value":{
+            "motion":motion,"offset":{},"limits":[],"drives":[]}}})
+}
+pub(crate) fn feature(id: &str, joint: Value) -> Value {
+    json!({"id":id,"name":id,"suppressed":{"kind":"literal","value":false},
+        "definition":{"operation":{"kind":"joint","value":joint}}})
+}
+pub(crate) fn document(features: Vec<Value>) -> Value {
+    let members: Vec<_> = features
+        .iter()
+        .map(|f| json!({"kind":"feature","value":f["id"]}))
+        .collect();
+    json!({"model":{"occurrences":[{"id":"a"},{"id":"b"}]},"design":{
+        "scopes":[{"definition":"assembly","roots":["timeline"],"occurrences":{}}],
+        "containers":[{"kind":"ordered","value":{"id":"timeline","kind":"timeline","members":members}}],
+        "features":features}})
+}
+fn read_document(document: Value) -> ScopeRead<Value, String> {
+    read(&ReadView::from_test_document(document), "assembly", || {
+        vec![json!({"legacy":true})]
+    })
+}
+pub(crate) fn expected(id: &str, kind: &str) -> Value {
+    let connector = |id| {
+        json!({"frame":IDENTITY,"operand":{"container":{
+        "kind":"occurrence","occurrence":id,"occurrence_path":[]},"subelements":[]}})
+    };
+    json!({"id":id,"name":id,"suppressed":false,"operands":{"kind":"pair","value":{
+        "connectors":[connector("a"),connector("b")],"frame_sense":"aligned",
+        "kind":{"kind":kind,"angle":0.,"distance":0.,"translation_offset":[0.,0.,0.]}}}})
+}
+#[test]
+fn ordered_joint_rows_match_the_legacy_shape_without_legacy_arenas() {
+    let mut wire = document(vec![
+        feature("fixed", joint(json!({"kind":"rigid"}))),
+        feature(
+            "turn",
+            joint(json!({"kind":"revolute","value":{"axis":"z"}})),
+        ),
+        feature(
+            "slide",
+            joint(json!({"kind":"slider","value":{"axis":"z"}})),
+        ),
+    ]);
+    // Arena order must not determine joint order.
+    wire["design"]["features"].as_array_mut().unwrap().reverse();
+    let result = read_document(wire.clone());
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(
+        result.rows,
+        vec![
+            expected("fixed", "fixed"),
+            expected("turn", "revolute"),
+            expected("slide", "slider")
+        ]
+    );
+    wire["model"]["assembly_joints"] = json!([{"id":"unrelated"}]);
+    assert_eq!(read_document(wire).rows, result.rows);
+}
+#[test]
+fn incomplete_second_joint_discards_the_complete_prefix_and_keeps_the_reason() {
+    let mut unread = joint(json!({"kind":"rigid"}));
+    unread["connectors"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("resolved");
+    let result = read_document(document(vec![
+        feature("first", joint(json!({"kind":"rigid"}))),
+        feature("second", unread),
+    ]));
+    assert_eq!(result.source, Source::Legacy);
+    assert_eq!(result.rows, vec![json!({"legacy":true})]);
+    assert!(
+        matches!(result.fallback,Some(Fallback::Incomplete(reason)) if reason.contains("resolved"))
+    );
+}
+#[test]
+fn grounding_uses_the_same_row_as_the_existing_ground_mapper() {
+    let mut wire = document(vec![feature("fixed", joint(json!({"kind":"rigid"})))]);
+    wire["design"]["scopes"][0]["occurrences"] = json!({"a":{"grounded":true}});
+    let result = read_document(wire);
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(
+        result.rows[1],
+        json!({"id":"a:ground","suppressed":false,
+        "operands":{"kind":"grounded","value":{"connector":{"frame":IDENTITY,
+        "operand":{"container":{"kind":"occurrence","occurrence":"a"},"subelements":[]}},"offset_frame":IDENTITY}}})
+    );
+}
+#[test]
+fn place_constraints_use_feature_order_and_suppression() {
+    let mut wire = document(vec![feature("place", joint(json!({"kind":"rigid"})))]);
+    wire["design"]["features"][0]["definition"]["operation"] = json!({"kind":"place","value":{
+        "occurrence":"b","constraints":[joint(json!({"kind":"rigid"}))]}});
+    wire["design"]["features"][0]["suppressed"]["value"] = json!(true);
+    let result = read_document(wire);
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows[0]["id"], "place:constraint:0");
+    assert_eq!(result.rows[0]["suppressed"], true);
+}
+#[test]
+fn duplicate_scope_feature_and_cyclic_path_are_declined() {
+    let base = document(vec![feature("f", joint(json!({"kind":"rigid"})))]);
+    let mut wire = base.clone();
+    wire["design"]["scopes"]
+        .as_array_mut()
+        .unwrap()
+        .push(base["design"]["scopes"][0].clone());
+    assert_eq!(read_document(wire).fallback, Some(Fallback::AmbiguousScope));
+    let mut wire = base.clone();
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(base["design"]["features"][0].clone());
+    assert_eq!(read_document(wire).source, Source::Legacy);
+    let mut wire = base;
+    let path = wire["design"]["features"][0]["definition"]["operation"]["value"]["connectors"][0]
+        ["inputs"][0]["reference"]["value"]["picks"]["value"][0]["context"]["value"]
+        .as_array_mut()
+        .unwrap();
+    path.push(path[0].clone());
+    assert!(
+        matches!(read_document(wire).fallback,Some(Fallback::Incomplete(reason)) if reason.contains("cyclic"))
+    );
+}
+#[test]
+fn configuration_and_arrangement_overrides_fall_back_by_scope() {
+    for (key, value) in [
+        ("configuration", json!("other")),
+        ("arrangements", json!(["exploded"])),
+        ("parameters", json!({"p":1})),
+    ] {
+        let mut wire = document(vec![feature("f", joint(json!({"kind":"rigid"})))]);
+        wire["design"]["scopes"][0]["occurrences"] = json!({"a":{key:value}});
+        assert_eq!(read_document(wire).source, Source::Legacy);
+    }
+}
+#[test]
+fn grounding_without_joint_features_is_not_mistaken_for_no_design() {
+    let mut wire = document(vec![]);
+    wire["design"]["scopes"][0]["occurrences"] = json!({"a":{"grounded":true}});
+    let result = read_document(wire);
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows.len(), 1);
+}
+#[test]
+fn limits_keep_their_signed_literal_values() {
+    let mut value = joint(json!({"kind":"revolute","value":{"axis":"z"}}));
+    value["kind"]["value"]["limits"] = json!([{"kind":"rotation","axis":"z","limits":{
+        "min":{"kind":"literal","value":-0.5},"max":{"kind":"literal","value":1.25}}}]);
+    let result = read_document(document(vec![feature("f", value)]));
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(
+        result.rows[0]["operands"]["value"]["kind"]["angular_limits"],
+        json!({"kind":"range","minimum":-0.5,"maximum":1.25})
+    );
+}
+#[test]
+fn missing_design_does_not_claim_that_no_joints_existed() {
+    let result = read_document(json!({"model":{"assembly_joints":[{"id":"old"}]}}));
+    assert_eq!(result.fallback, Some(Fallback::MissingScope));
+    assert_eq!(result.rows, vec![json!({"legacy":true})]);
+}
+#[test]
+fn depth_and_record_caps_keep_the_complete_legacy_reading() {
+    let mut wire = document(vec![feature("f", joint(json!({"kind":"rigid"})))]);
+    let path = wire["design"]["features"][0]["definition"]["operation"]["value"]["connectors"][0]
+        ["inputs"][0]["reference"]["value"]["picks"]["value"][0]["context"]["value"]
+        .as_array_mut()
+        .unwrap();
+    path.resize(MAX_PATH + 1, path[0].clone());
+    assert!(
+        matches!(read_document(wire).fallback,Some(Fallback::Incomplete(reason)) if reason.contains("bounds"))
+    );
+    assert!(index(&vec![json!({"id":"x"}); MAX_ROWS + 1]).is_err());
+}
+#[test]
+fn slider_distance_is_not_applied_twice_and_unrepresentable_offsets_fall_back() {
+    let mut slider = joint(json!({"kind":"slider","value":{"axis":"z"}}));
+    slider["kind"]["value"]["offset"] = json!({"z":{"kind":"literal","value":12.}});
+    let result = read_document(document(vec![feature("s", slider)]));
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows[0]["operands"]["value"]["kind"]["distance"], 12.);
+    assert_eq!(
+        result.rows[0]["operands"]["value"]["kind"]["translation_offset"],
+        json!([0., 0., 0.])
+    );
+    let mut turn = joint(json!({"kind":"revolute","value":{"axis":"z"}}));
+    turn["kind"]["value"]["offset"] = json!({"x":{"kind":"literal","value":2.}});
+    assert!(
+        matches!(read_document(document(vec![feature("r",turn)])).fallback,
+        Some(Fallback::Incomplete(reason)) if reason.contains("offset"))
+    );
+}

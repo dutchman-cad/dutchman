@@ -384,6 +384,19 @@ impl<'a> Trial<'a> {
         };
         if let (Some(targets), Some(fields)) = (targets, mapped.as_object_mut()) {
             fields.insert("targets".to_owned(), json!(targets));
+            // A split extrude must apply both sweeps to the same confirmed scope.
+            for extra in &mut trial.extra {
+                if extra.get("type").and_then(Value::as_str) == Some("extrude")
+                    && matches!(
+                        extra.get("operation").and_then(Value::as_str),
+                        Some("join" | "cut")
+                    )
+                {
+                    if let Some(fields) = extra.as_object_mut() {
+                        fields.insert("targets".to_owned(), json!(targets));
+                    }
+                }
+            }
         }
         let name = trial.unique_name(&mapped, preceding.iter());
         if let Some(fields) = mapped.as_object_mut() {

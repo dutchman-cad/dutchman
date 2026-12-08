@@ -890,6 +890,7 @@ fn report_handles_non_utf8_output_paths_without_panicking() {
     use std::os::unix::ffi::OsStringExt;
     let output = std::path::PathBuf::from(std::ffi::OsString::from_vec(vec![b'x', 0xff]));
     let result = Ok(FetchReport {
+        notes: Vec::new(),
         assembly_step_note: None,
         assembly_step: None,
         output,
@@ -1490,6 +1491,12 @@ fn sketch_only_fetch_skips_step_and_converts_without_a_body() {
     assert!(model.source_step.is_none());
     assert!(model.ir.geometry.bodies.is_empty());
     assert_eq!(model.ir.model.sketches.len(), 1);
+    let error = dutchman_solidcraft::restate_step(&model, &mut report).unwrap_err();
+    assert_eq!(error.kind(), "no_geometry");
+    assert_eq!(
+        error.to_string(),
+        "cannot convert this design: the Part Studio has only sketches, no bodies"
+    );
     use dutchman_core::Writer;
     let mut output = Vec::new();
     dutchman_solidcraft::SolidCraftWriter::new()
@@ -3328,4 +3335,52 @@ fn cold_six_feature_solid_fetch_uses_at_most_six_calls() {
         .sent
         .iter()
         .any(|(_, path, _)| path.ends_with("/elements") || path.ends_with("/currentmicroversion")));
+}
+
+#[test]
+fn assembly_fetch_lists_external_references_and_reports_the_missing_geometry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut mock = assembly_mock();
+    let mut definition: Value = serde_json::from_slice(&mock.replies.get(4).unwrap().body).unwrap();
+    let instances = definition["rootAssembly"]["instances"]
+        .as_array_mut()
+        .unwrap();
+    instances.push(json!({
+        "documentId": "aaaaaaaaaaaaaaaaaaaaaaaa",
+        "elementId": "bbbbbbbbbbbbbbbbbbbbbbbb",
+        "documentVersion": "cccccccccccccccccccccccc",
+        "partId": "standard"
+    }));
+    instances.push(json!({
+        "documentId": "dddddddddddddddddddddddd",
+        "elementId": "eeeeeeeeeeeeeeeeeeeeeeee",
+        "partId": "unversioned"
+    }));
+    mock.replies.get_mut(4).unwrap().body = serde_json::to_vec(&definition).unwrap();
+    mock.replies.push_back(response(404, json!({})));
+    let report = run(&mut mock, &dir, AS, 50).unwrap();
+    assert_eq!(
+        mock.sent.last().unwrap(),
+        &(
+            "GET".to_owned(),
+            "/api/v17/partstudios/d/aaaaaaaaaaaaaaaaaaaaaaaa/v/cccccccccccccccccccccccc/e/bbbbbbbbbbbbbbbbbbbbbbbb/features".to_owned(),
+            "configuration=".to_owned()
+        )
+    );
+    assert_eq!(report.notes, vec!["3 parts or subassemblies from other Onshape documents (for example standard content) are listed in the bundle without their geometry."]);
+    let json_report = dutchman::json::onshape_fetch(&Ok(report));
+    assert_eq!(json_report["notes"][0], "3 parts or subassemblies from other Onshape documents (for example standard content) are listed in the bundle without their geometry.");
+    let mut zip = open_bundle(&dir);
+    let manifest = assert_sources(&mut zip, MID, "v");
+    assert!(manifest.get("external_format").is_none());
+    let external = manifest["external"].as_array().unwrap();
+    assert!(external.contains(&json!({
+        "documentId": "aaaaaaaaaaaaaaaaaaaaaaaa",
+        "elementId": "bbbbbbbbbbbbbbbbbbbbbbbb",
+        "versionId": "cccccccccccccccccccccccc"
+    })));
+    assert!(external.contains(&json!({
+        "documentId": "dddddddddddddddddddddddd",
+        "elementId": "eeeeeeeeeeeeeeeeeeeeeeee"
+    })));
 }

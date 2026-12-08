@@ -53,7 +53,7 @@ A Dutchman release candidate may bundle a release candidate of the module (for e
 a final Dutchman release bundles a final module. A candidate module sorts below its final version,
 so the final module replaces it when it is published.
 The version a download bundles is pinned in `packaging/electronics.lock`; from Dutchman 0.5.2 it is
-the final electronics module 0.2.0.
+electronics module 0.3.0.
 A copy whose info fails or whose version is not SemVer is skipped with a report note, allowing the
 other copy to run. PATH is used only when neither copy exists, even if both copies fail info.
 Non-module companion programs keep the order: beside the program, per-user folder, then PATH.
@@ -283,3 +283,9 @@ as STEP; an unknown format or unreadable model produces named losses for its par
 while the rest of the board remains readable.
 
 For circuit boards, we also offer `none` (app: **None (placed parts only)**) for part bodies when the installed electronics module advertises `bodies.values` containing `none` in `info --json`. This places components without 3D bodies or missing-model notes. We keep `file` as the default. Older modules receive no `--bodies none` flag; the report explains an unsupported selection. Saved settings and worker commands retain the selected mode.
+
+For board artwork, we pass each explicit mapping as a separate
+`--layer SOURCE=ROLE` argument, in order. The module must advertise the
+`layer` read option; older modules refuse mappings with an update message.
+We use `layers <file> [--board NAME] --json` for the
+`dutchman.module-layers/1` list. Format-specific refusals are shown to the user.

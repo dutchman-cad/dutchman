@@ -477,3 +477,10 @@ are worked out by hand in `crates/dutchman-solidcraft/tests/openscad.rs`.
 | `nested_difference.scad` | A `difference` whose tool is itself a `difference`. |
 | `linear_pattern.scad` | Four cubes made by a `for` loop that translates by 8 mm. |
 | `cones.scad` | Two cones, one pointed at the top and one at the base. |
+
+The CLI fixture `crates/dutchman/tests/fixtures/mech-layer-kinds.layers.json` is the
+electronics module's layer report (after 0.3.0, with its 3D body counts) for our CC0 `mech-layer-kinds.PcbDoc`
+Altium test board, supplied with the layer-table task. Its neighboring `.txt`
+file records the expected terminal table; no native board bytes are included.
+`vias-blind-buried.layers.json` beside it is the module's report (with its via counts, after
+0.3.0) for our CC0 `vias-blind-buried.PcbDoc` Altium test board.

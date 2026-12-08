@@ -287,6 +287,12 @@ pub struct ConvertOptions {
     /// (inner copper layers too, when the electronics module supports `--copper all`).
     #[arg(long, value_name = "LAYERS", default_value_t = dutchman_core::CopperLayers::Outer)]
     pub copper: dutchman_core::CopperLayers,
+    /// Map a board source layer to a drawing role (repeatable SOURCE=ROLE).
+    #[arg(long = "layer", value_name = "SOURCE=ROLE")]
+    pub layers: Vec<dutchman_core::module::LayerMapping>,
+    /// Per-file desktop layer choices.
+    #[arg(skip)]
+    pub file_layers: std::collections::HashMap<PathBuf, Vec<dutchman_core::module::LayerMapping>>,
     /// Circuit board part bodies: file (default), standard packages, or none (needs module support).
     #[arg(long, value_name = "MODE", default_value_t = dutchman_core::BoardBodies::File)]
     pub board_bodies: dutchman_core::BoardBodies,
@@ -341,6 +347,8 @@ impl Default for ConvertOptions {
             search: Vec::new(),
             copper: dutchman_core::CopperLayers::Outer,
             board_bodies: Default::default(),
+            layers: Default::default(),
+            file_layers: Default::default(),
             board_bodies_explicit: false,
             board_mask: Default::default(),
             board_variant: None,
@@ -436,6 +444,7 @@ impl ConvertOptions {
             also: self.search.clone(),
             copper: self.copper,
             board_bodies: self.board_bodies,
+            layers: self.layers.clone(),
             board_mask: self.board_mask,
             board_variant: self.board_variant.clone(),
             models_dir: self.models_dir.clone(),
@@ -783,13 +792,12 @@ fn move_to_trash(path: &Path) -> bool {
         command.args(["trash", "--"]).arg(path);
         command
     };
-    dutchman_core::activity::start(&command, "move a replaced file to the trash");
     command
         .env("DUTCHMAN_TRASH_PATH", path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
+        .stderr(Stdio::null());
+    dutchman_core::activity::status(&mut command, "move a replaced file to the trash")
         .is_ok_and(|status| status.success())
 }
 

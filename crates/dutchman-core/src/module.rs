@@ -18,6 +18,117 @@ use serde_json::Value;
 use crate::package::read_package;
 use crate::{Error, Format, Model, Report, Severity, Stage};
 
+/// A layer's type in plain words: `courtyard` is "Courtyard", `3D body` stays "3D body", and a
+/// Gerber set's `drill` file is a "Drill file".
+pub fn layer_kind_label(kind: Option<&str>) -> String {
+    let Some(kind) = kind.filter(|k| !k.is_empty()) else {
+        return "—".to_owned();
+    };
+    if kind == "drill" {
+        return "Drill file".to_owned();
+    }
+    let mut chars = kind.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// Whether a `layers` row is a Gerber set's drill file, which takes `plated-holes` or
+/// `unplated-holes` instead of an artwork role.
+pub fn layer_is_drill(row: &Value) -> bool {
+    row.get("kind").and_then(Value::as_str) == Some("drill")
+}
+
+/// A listed layer's type in plain words, with where a drill file's plating came from:
+/// "Drill file, plating from its name" or "Drill file, plating unknown" (read as unplated).
+pub fn layer_row_kind_label(row: &Value) -> String {
+    let kind = row.get("kind").and_then(Value::as_str);
+    let mut label = layer_kind_label(kind);
+    if layer_is_drill(row) {
+        match row.get("role_source").and_then(Value::as_str) {
+            Some("file name") => label.push_str(", plating from its name"),
+            Some("default") => label.push_str(", plating unknown"),
+            _ => {}
+        }
+    }
+    label
+}
+
+/// How a listed layer is drawn with no mapping, in plain words. A layer whose artwork is left
+/// out but which holds 3D bodies says where the bodies go: they become part bodies (the Part
+/// bodies setting), not layer artwork.
+pub fn layer_drawing_label(row: &Value) -> String {
+    let drawn_as = row.get("drawn_as").and_then(Value::as_str).unwrap_or("");
+    let counts = row.get("counts").and_then(Value::as_object);
+    let count = |key: &str| {
+        counts
+            .and_then(|c| c.get(key))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+    if matches!(drawn_as, "left-out" | "none") && count("bodies") > 0 {
+        let artwork = ["lines", "arcs", "areas", "texts", "pads", "vias"]
+            .iter()
+            .any(|key| count(key) > 0);
+        return if artwork {
+            "Left out; bodies via Part bodies".to_owned()
+        } else {
+            "Via Part bodies".to_owned()
+        };
+    }
+    layer_role_label(drawn_as)
+}
+
+/// What a listed layer holds, as the desktop and command line say it: its nonzero counts in
+/// plain words, or no label when the module counted nothing or sent no counts. We never say
+/// "Empty": the counts leave out what a layer can still hold, such as the mask openings Altium
+/// makes from pads, or a 3D body when the module is older than its `bodies` count.
+pub fn layer_counts_label(row: &Value) -> Option<String> {
+    let counts = row.get("counts")?.as_object()?;
+    let pad = if layer_is_drill(row) { "hole" } else { "pad" };
+    let mut labels = Vec::new();
+    let pads = if layer_is_drill(row) { "holes" } else { "pads" };
+    for (key, singular, plural) in [
+        ("lines", "line", "lines"),
+        ("arcs", "arc", "arcs"),
+        ("areas", "area", "areas"),
+        ("texts", "text", "texts"),
+        ("pads", pad, pads),
+        ("vias", "via", "vias"),
+        ("bodies", "body", "bodies"),
+    ] {
+        if let Some(count) = counts.get(key).and_then(Value::as_u64).filter(|n| *n > 0) {
+            let word = if count == 1 { singular } else { plural };
+            labels.push(format!("{count} {word}"));
+        }
+    }
+    (!labels.is_empty()).then(|| labels.join(", "))
+}
+
+/// A drawing role in the plain words used by the desktop and command line.
+pub fn layer_role_label(role: &str) -> String {
+    match role {
+        "" => "—".to_owned(),
+        "left-out" | "none" => "Left out".to_owned(),
+        "silkscreen-top" => "Silkscreen top".to_owned(),
+        "silkscreen-bottom" => "Silkscreen bottom".to_owned(),
+        "mask-top" => "Solder mask top".to_owned(),
+        "mask-bottom" => "Solder mask bottom".to_owned(),
+        "paste-top" => "Paste top".to_owned(),
+        "paste-bottom" => "Paste bottom".to_owned(),
+        "mechanical" => "Mechanical".to_owned(),
+        "plated-holes" => "Plated holes".to_owned(),
+        "unplated-holes" => "Unplated holes".to_owned(),
+        "outline" => "Board outline".to_owned(),
+        "copper-all" => "Copper, every layer".to_owned(),
+        other => match other.strip_prefix("copper-") {
+            Some(layer) => format!("Copper ({layer})"),
+            None => other.to_owned(),
+        },
+    }
+}
+
 /// The command name of the electronics module: `dutchman-electronics`.
 pub const ELECTRONICS: &str = "electronics";
 
@@ -498,6 +609,98 @@ pub fn read_option_accepts(options: Option<&Value>, name: &str, value: &str) -> 
     }
 }
 
+/// One source layer and its requested drawing role.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LayerMapping {
+    pub source: String,
+    pub role: String,
+}
+impl std::str::FromStr for LayerMapping {
+    type Err = String;
+    fn from_str(text: &str) -> Result<Self, String> {
+        let (source, role) = text
+            .split_once('=')
+            .ok_or("Use SOURCE=ROLE for a layer mapping")?;
+        let source = source.trim();
+        let role = role.trim();
+        if source.is_empty() || !layer_role_supported(role) {
+            return Err("Choose a source and a supported layer drawing role".to_owned());
+        }
+        Ok(Self {
+            source: source.to_owned(),
+            role: role.to_owned(),
+        })
+    }
+}
+/// Roles accepted by the electronics module, including named copper layers.
+pub fn layer_role_supported(role: &str) -> bool {
+    matches!(
+        role,
+        "silkscreen-top"
+            | "silkscreen-bottom"
+            | "mask-top"
+            | "mask-bottom"
+            | "paste-top"
+            | "paste-bottom"
+            | "mechanical"
+            | "plated-holes"
+            | "unplated-holes"
+            | "none"
+    ) || role.strip_prefix("copper-").is_some_and(|s| !s.is_empty())
+}
+/// Whether this module advertises layer mappings.
+pub fn layers_supported(info: &Info) -> bool {
+    info.read_options
+        .as_ref()
+        .is_some_and(|v| v.get("layer").is_some())
+}
+/// List board layers using the module's bounded query runner.
+pub fn layers(
+    program: &Path,
+    input: &Path,
+    board: Option<&str>,
+    limits: &Limits,
+) -> Result<Value, Error> {
+    if !layers_supported(&info(program, limits)?) {
+        return Err(Error::Module("Layer mapping is not supported yet by this electronics module; update it to choose layers".to_owned()));
+    }
+    let mut args = vec![
+        OsStr::new("layers"),
+        input.as_os_str(),
+        OsStr::new("--json"),
+    ];
+    if let Some(board) = board {
+        args.extend([OsStr::new("--board"), OsStr::new(board)]);
+    }
+    let output = run(program, &args, limits.query_timeout, "list board layers")
+        .map_err(|err| Error::Module(err.to_string()))?;
+    let value: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|err| Error::Module(format!("Could not read the layer list: {err}")))?;
+    if !output.status.is_some_and(|s| s.success())
+        || value.get("ok").and_then(Value::as_bool) == Some(false)
+        || value.get("schema").and_then(Value::as_str) != Some("dutchman.module-layers/1")
+        || !value.get("layers").is_some_and(Value::is_array)
+    {
+        return Err(Error::Module(
+            value
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Layer listing is not supported yet for this board")
+                .to_owned(),
+        ));
+    }
+    if value
+        .get("layers")
+        .and_then(Value::as_array)
+        .is_some_and(|layers| layers.len() > 4096)
+    {
+        return Err(Error::Module(
+            "The board has more layers than we can list yet (4096).".to_owned(),
+        ));
+    }
+    Ok(value)
+}
+
 /// Solder mask shape requested from the electronics module.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BoardMask {
@@ -672,6 +875,34 @@ pub fn read_board_models_with(
     limits: &Limits,
     report: &mut Report,
 ) -> Result<Model, Error> {
+    read_board_layers_with(
+        program,
+        input,
+        copper,
+        bodies,
+        mask,
+        variant,
+        models_dir,
+        &[],
+        limits,
+        report,
+    )
+}
+
+/// Read a board with explicit layer mappings.
+#[allow(clippy::too_many_arguments)]
+pub fn read_board_layers_with(
+    program: &Path,
+    input: &Path,
+    copper: CopperLayers,
+    bodies: BoardBodies,
+    mask: BoardMask,
+    variant: Option<&str>,
+    models_dir: Option<&Path>,
+    layers: &[LayerMapping],
+    limits: &Limits,
+    report: &mut Report,
+) -> Result<Model, Error> {
     let env_models = std::env::var_os("DUTCHMAN_MODELS_DIR").map(std::path::PathBuf::from);
     let models_dir = models_dir.or(env_models.as_deref());
     let info = info(program, limits).map_err(|err| match err {
@@ -687,6 +918,27 @@ pub fn read_board_models_with(
             info.version, info.interface
         )));
     }
+    if layers.len() > 4096
+        || layers
+            .iter()
+            .any(|m| m.source.len() > 4096 || m.role.len() > 4096)
+    {
+        return Err(Error::Module(
+            "The layer mapping exceeds the supported size; use fewer or shorter entries".to_owned(),
+        ));
+    }
+    if !layers.is_empty() && !layers_supported(&info) {
+        return Err(Error::Module("Layer mapping is not supported yet by this electronics module; update it to choose layers".to_owned()));
+    }
+    let layer_args = layers
+        .iter()
+        .map(|entry| {
+            format!("{}={}", entry.source, entry.role)
+                .parse::<LayerMapping>()
+                .map(|_| format!("{}={}", entry.source, entry.role))
+                .map_err(Error::Module)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let by_name = name_suffix(input, info.extensions.iter().map(String::as_str)).is_some();
     let detected = detection(program, input, limits);
     // A plain `.json` is read only when the module itself says it is a board.
@@ -771,6 +1023,9 @@ pub fn read_board_models_with(
             out.as_os_str(),
             "--json".as_ref(),
         ];
+        for layer in &layer_args {
+            args.extend([OsStr::new("--layer"), OsStr::new(layer)]);
+        }
         if let Some(folder) = models_dir {
             args.extend([OsStr::new("--models"), folder.as_os_str()]);
         }
@@ -1058,8 +1313,7 @@ fn run(program: &Path, args: &[&OsStr], timeout: Duration, purpose: &str) -> std
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    crate::activity::start(&command, purpose);
-    let mut child = command.spawn()?;
+    let mut child = crate::activity::spawn(&mut command, purpose)?;
     let stdout = child.stdout.take().map(|p| drain(p, MAX_STDOUT_BYTES));
     let stderr = child.stderr.take().map(|p| drain(p, MAX_STDERR_BYTES));
     let deadline = Instant::now() + timeout;
@@ -1280,6 +1534,79 @@ esac
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    #[test]
+    fn module_layer_mappings_require_support_and_preserve_arguments() {
+        let _lock = scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("mapped");
+        let program = fake(dir.path(), 1, &ok_read());
+        let input = board(dir.path());
+        let mappings = vec![
+            "Mechanical 10=silkscreen-top"
+                .parse::<LayerMapping>()
+                .unwrap(),
+            "purpose:CourtyardTop=none".parse().unwrap(),
+        ];
+        let read = || {
+            read_board_layers_with(
+                &program,
+                &input,
+                CopperLayers::Outer,
+                BoardBodies::File,
+                BoardMask::default(),
+                None,
+                None,
+                &mappings,
+                &Limits::default(),
+                &mut Report::default(),
+            )
+        };
+        assert!(read()
+            .unwrap_err()
+            .to_string()
+            .contains("not supported yet"));
+        let script = std::fs::read_to_string(&program)
+            .unwrap()
+            .replace(
+                "\"extensions\":[",
+                "\"read_options\":{\"layer\":{}},\"extensions\":[",
+            )
+            .replace(
+                "in=\"$2\"; out=\"$4\"",
+                r#"in="$2"; out="$4"
+found=0
+for arg in "$@"; do
+  case "$arg" in
+    'Mechanical 10=silkscreen-top'|'purpose:CourtyardTop=none') found=$((found+1));;
+  esac
+done
+[ "$found" = 2 ] || exit 1"#,
+            );
+        let script = script.replace(
+            "[ \"$found\" = 2 ] || exit 1",
+            &format!("[ \"$found\" = 2 ] || exit 1\ntouch '{}'", marker.display()),
+        );
+        std::fs::write(&program, script).unwrap();
+        // Package geometry is deliberately minimal; reaching its reader proves argument delivery.
+        let _ = read();
+        assert!(marker.is_file());
+        assert!("x=made-up".parse::<LayerMapping>().is_err());
+    }
+
+    #[test]
+    fn module_layers_query_parses_stack_order() {
+        let _lock = scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake(dir.path(), 1, "exit 1");
+        let script = std::fs::read_to_string(&program).unwrap()
+            .replace("\"interface\":1", "\"read_options\":{\"layer\":{}},\"interface\":1")
+            .replace("detect) ", "layers) echo '{\"schema\":\"dutchman.module-layers/1\",\"format\":\"altium_pcbdoc\",\"layers\":[{\"name\":\"Top Layer\",\"drawn_as\":\"copper-1\"},{\"name\":\"Mechanical 10\",\"drawn_as\":\"left-out\"}]}' ;;\ndetect) ");
+        std::fs::write(&program, script).unwrap();
+        let value = layers(&program, &board(dir.path()), None, &Limits::default()).unwrap();
+        assert_eq!(value["layers"][0]["name"], "Top Layer");
+        assert_eq!(value["layers"][1]["drawn_as"], "left-out");
     }
 
     fn ok_read() -> String {
@@ -2324,5 +2651,106 @@ mod board_option_tests {
         assert!(board_variants(&serde_json::json!({})).is_empty());
         assert_eq!("flat".parse::<BoardMask>().unwrap(), BoardMask::Flat);
         assert!("sheet".parse::<BoardMask>().is_err());
+    }
+}
+
+#[cfg(test)]
+mod module_layer_label_tests {
+    use super::*;
+
+    #[test]
+    fn a_body_layer_says_its_bodies_are_part_bodies() {
+        let row = |drawn_as: &str, counts: serde_json::Value| serde_json::json!({"drawn_as": drawn_as, "counts": counts});
+        for (row, expected) in [
+            (
+                row("left-out", serde_json::json!({"bodies": 1})),
+                "Via Part bodies",
+            ),
+            (
+                row("left-out", serde_json::json!({"lines": 4, "bodies": 1})),
+                "Left out; bodies via Part bodies",
+            ),
+            (
+                row("left-out", serde_json::json!({"bodies": 0})),
+                "Left out",
+            ),
+            (row("left-out", serde_json::json!({})), "Left out"),
+            (
+                row("silkscreen-top", serde_json::json!({"bodies": 1})),
+                "Silkscreen top",
+            ),
+        ] {
+            assert_eq!(layer_drawing_label(&row), expected);
+        }
+    }
+
+    #[test]
+    fn layer_counts_use_plain_words() {
+        for (counts, expected) in [
+            (
+                serde_json::json!({"lines":12,"arcs":3,"areas":1}),
+                "12 lines, 3 arcs, 1 area",
+            ),
+            (
+                serde_json::json!({"lines":1,"arcs":1,"areas":2,"texts":1,"pads":1}),
+                "1 line, 1 arc, 2 areas, 1 text, 1 pad",
+            ),
+            (serde_json::json!({"texts":4,"pads":18}), "4 texts, 18 pads"),
+            (serde_json::json!({"bodies":1}), "1 body"),
+            (serde_json::json!({"pads":10,"vias":3}), "10 pads, 3 vias"),
+            (serde_json::json!({"vias":1}), "1 via"),
+            (
+                serde_json::json!({"lines":4,"bodies":2}),
+                "4 lines, 2 bodies",
+            ),
+        ] {
+            assert_eq!(
+                layer_counts_label(&serde_json::json!({"counts":counts})).as_deref(),
+                Some(expected)
+            );
+        }
+        for (count, expected) in [(1, "1 hole"), (2, "2 holes")] {
+            assert_eq!(
+                layer_counts_label(&serde_json::json!({"kind":"drill","counts":{"pads":count}}))
+                    .as_deref(),
+                Some(expected)
+            );
+        }
+        for row in [
+            serde_json::json!({}),
+            serde_json::json!({"counts":null}),
+            serde_json::json!({"counts":{"lines":0,"arcs":0,"areas":0,"texts":0,"pads":0}}),
+            serde_json::json!({"counts":{"pads":0,"bodies":0,"vias":0}}),
+        ] {
+            assert_eq!(layer_counts_label(&row), None);
+        }
+    }
+
+    #[test]
+    fn module_layer_labels_use_plain_words() {
+        assert_eq!(layer_kind_label(Some("courtyard")), "Courtyard");
+        assert_eq!(layer_kind_label(Some("3D body")), "3D body");
+        assert_eq!(layer_kind_label(None), "—");
+        assert_eq!(layer_role_label("silkscreen-top"), "Silkscreen top");
+        assert_eq!(layer_role_label("left-out"), "Left out");
+        assert_eq!(layer_role_label("copper-1"), "Copper (1)");
+        assert_eq!(layer_role_label("future-role"), "future-role");
+        assert_eq!(layer_kind_label(Some("drill")), "Drill file");
+        let drill = |source| serde_json::json!({"kind": "drill", "role_source": source});
+        assert_eq!(
+            layer_row_kind_label(&drill(Some("file name"))),
+            "Drill file, plating from its name"
+        );
+        assert_eq!(
+            layer_row_kind_label(&drill(Some("default"))),
+            "Drill file, plating unknown"
+        );
+        assert_eq!(layer_row_kind_label(&drill(None)), "Drill file");
+        assert_eq!(
+            layer_row_kind_label(&serde_json::json!({"kind": "courtyard"})),
+            "Courtyard"
+        );
+        assert_eq!(layer_role_label("plated-holes"), "Plated holes");
+        assert_eq!(layer_role_label("unplated-holes"), "Unplated holes");
     }
 }

@@ -347,11 +347,11 @@ impl Window {
                                                     command.arg("--fetch-again").arg(
                                                         dutchman::link::path_for(&design.design),
                                                     );
-                                                    dutchman_core::activity::start(
-                                                        &command,
+                                                    dutchman_core::activity::launch(
+                                                        &mut command,
                                                         "fetch the design again in Dutchman",
-                                                    );
-                                                    command.spawn().map(|_| ()).map_err(|e| {
+                                                    )
+                                                    .map_err(|e| {
                                                         i18n::format(
                                                             locale,
                                                             Text::SyncWindowCannotOpenApp,

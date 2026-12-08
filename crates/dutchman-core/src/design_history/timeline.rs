@@ -1,4 +1,6 @@
 //! The order of the history: one scope, one root timeline, nested timelines flattened.
+#[allow(dead_code)]
+pub(crate) mod scoped;
 
 use std::collections::{BTreeMap, BTreeSet};
 

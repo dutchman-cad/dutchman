@@ -58,13 +58,14 @@ fn install_with(offer: &Offer, fetch: &Fetch) -> Result<(), String> {
         // visible: Open the app, file, folder or installer requested by the user.
         let mut command = dutchman_launcher::visible_command(program);
         command.arg(&path);
-        dutchman_core::activity::start(&command, "open the CAD Lifeboat installer");
-        command.spawn().map(|_| ()).map_err(|e| {
-            super::say(
-                Text::UpdatesLifeboatOpenFailed,
-                &[("reason", &e.to_string())],
-            )
-        })
+        dutchman_core::activity::launch(&mut command, "open the CAD Lifeboat installer").map_err(
+            |e| {
+                super::say(
+                    Text::UpdatesLifeboatOpenFailed,
+                    &[("reason", &e.to_string())],
+                )
+            },
+        )
     };
     if name.ends_with(".msi") {
         // visible: Open the app, file, folder or installer requested by the user.
@@ -97,8 +98,7 @@ fn keep(folder: tempfile::TempDir) -> Result<(), String> {
 }
 
 fn run(command: &mut Command) -> Result<(), String> {
-    dutchman_core::activity::start(command, "install CAD Lifeboat");
-    let status = command.status().map_err(|e| {
+    let status = dutchman_core::activity::status(command, "install CAD Lifeboat").map_err(|e| {
         super::say(
             Text::UpdatesLifeboatStartFailed,
             &[("reason", &e.to_string())],
