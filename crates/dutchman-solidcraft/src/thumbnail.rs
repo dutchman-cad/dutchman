@@ -80,7 +80,12 @@ fn add(bytes: &[u8], png: &[u8]) -> Result<Vec<u8>, String> {
 
 impl SolidCraftWriter {
     pub(crate) fn with_thumbnail(&self, bytes: Vec<u8>, report: &mut Report) -> Vec<u8> {
-        if !supported(self.resolved_version()) || matches!(self.verification, Verification::Off) {
+        // A design too large for SolidCraft's check within the memory budget is too large
+        // to render as well.
+        if !supported(self.resolved_version())
+            || matches!(self.verification, Verification::Off)
+            || self.history_check_skipped().is_some()
+        {
             return bytes;
         }
         let Ok(cli) = crate::verify::usable_cli(&self.verification) else {
