@@ -488,6 +488,3 @@ file records the expected terminal table; no native board bytes are included.
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
-The move-face design-port tests build scope, selection, and evaluation records in code.
-The cross-crate parity test uses `cadmpeg_ir::examples::unit_cube()` for synthetic topology
-and adds generic offset, translation, and rotation motions. No external CAD files are used.

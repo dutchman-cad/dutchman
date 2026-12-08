@@ -28,7 +28,6 @@ mod json;
 #[allow(dead_code)]
 mod loft;
 mod move_body;
-mod move_face;
 mod ops;
 #[allow(dead_code)]
 mod parameters;
@@ -575,7 +574,6 @@ pub mod design_port {
     pub use super::hole::{read as read_holes, Hole};
     pub use super::loft::{read as read_lofts, Loft};
     pub use super::move_body::{read as read_move_bodies, MoveBody};
-    pub use super::move_face::{read as read_move_faces, MoveFace};
     pub use super::parameters::Parameter;
     pub use super::pattern::{read as read_patterns, Pattern};
     pub use super::retention::{read as read_retention, Retained};
