@@ -1132,6 +1132,36 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    #[test]
+    fn historical_curved_surface_requires_unique_members_and_carriers() {
+        let feature = json!({"id": "feature"});
+        let selection = json!({"state": "input", "faces": ["face"]});
+        let mut model = json!({"feature_input_topologies": [{
+            "id": "input", "input_of": "feature", "faces": ["face"],
+            "face_geometry": [{"face": "face", "surface": {"kind": "torus"}}]
+        }]});
+        assert_eq!(
+            historical_surface(&Context::testing(&model), &feature, Some(&selection)),
+            Some("torus")
+        );
+
+        // Duplicate members cannot pass the design arena reader. Exercise the
+        // lookup's defensive check directly, without serializing an arena.
+        model["feature_input_topologies"][0]["faces"] = json!(["face", "face"]);
+        assert_eq!(
+            historical_surface(&Context::testing(&model), &feature, Some(&selection)),
+            None
+        );
+
+        model["feature_input_topologies"][0]["faces"] = json!(["face"]);
+        let carrier = model["feature_input_topologies"][0]["face_geometry"][0].clone();
+        model["feature_input_topologies"][0]["face_geometry"] = json!([carrier, carrier]);
+        assert_eq!(
+            historical_surface(&Context::testing(&model), &feature, Some(&selection)),
+            None
+        );
+    }
+
     fn binding_looks(
         scope: Option<(&str, Value)>,
     ) -> (BTreeMap<String, Value>, dutchman_core::Report) {

@@ -12549,12 +12549,7 @@ fn a_new_body_extrude_to_a_historical_curved_face_imports_its_result_and_later_f
 
 #[test]
 fn historical_curved_end_requires_bounded_states_and_unique_face_membership() {
-    for case in [
-        "too many states",
-        "absent member",
-        "duplicate member",
-        "too many faces",
-    ] {
+    for case in ["too many states", "absent member", "too many faces"] {
         let mut model = historical_curved_end("new_body", torus_ring());
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         let states = wire["model"]["feature_input_topologies"]
@@ -12574,12 +12569,10 @@ fn historical_curved_end_requires_bounded_states_and_unique_face_membership() {
                 states[0]["faces"] = json!([]);
                 "not a unique member"
             }
-            "duplicate member" => {
-                states[0]["faces"] = json!([face, face]);
-                "not a unique member"
-            }
             _ => {
-                let mut members = vec![json!("test:ring:historical-face#other"); 10_001];
+                let mut members: Vec<_> = (0..10_001)
+                    .map(|i| json!(format!("test:ring:historical-face#other-{i}")))
+                    .collect();
                 members[0] = face;
                 states[0]["faces"] = json!(members);
                 "not planar"
