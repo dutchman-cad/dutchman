@@ -24550,20 +24550,6 @@ fn unresolved_revolve_before_trimmed_cuts(explicit_all: bool) -> Model {
         .map(|key| json!({
         "entity":format!("f3d:model:sketch-entity#{key}"),"reversed":false}))
         .collect::<Vec<_>>()]);
-    for (index, entry) in sketch["profiles"][0]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .enumerate()
-    {
-        entry["entity"] = json!(format!("test:continuation:entity#{index}"));
-    }
-    let entities = m["sketch_entities"].as_array().unwrap().clone();
-    for (index, mut entity) in entities.into_iter().enumerate() {
-        entity["id"] = json!(format!("test:continuation:entity#{index}"));
-        entity["sketch"] = json!("test:continuation:sketch#1");
-        m["sketch_entities"].as_array_mut().unwrap().push(entity);
-    }
     m["sketches"].as_array_mut().unwrap().push(sketch);
     for mut line in [
         line(21, [10.0, 8.0], [23.0, 8.0]),
@@ -25126,20 +25112,6 @@ fn multi_region_boxes() -> Model {
     )
     .unwrap();
     sketch["placement"]["frame"]["origin"]["x"] = json!(30.0);
-    for (index, entry) in sketch["profiles"][0]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .enumerate()
-    {
-        entry["entity"] = json!(format!("test:continuation:entity#{index}"));
-    }
-    let entities = m["sketch_entities"].as_array().unwrap().clone();
-    for (index, mut entity) in entities.into_iter().enumerate() {
-        entity["id"] = json!(format!("test:continuation:entity#{index}"));
-        entity["sketch"] = json!("test:continuation:sketch#1");
-        m["sketch_entities"].as_array_mut().unwrap().push(entity);
-    }
     m["sketches"].as_array_mut().unwrap().push(sketch);
     let entities: Value = serde_json::from_str(
         &m["sketch_entities"]
@@ -27488,7 +27460,12 @@ fn split_face_partition_dependent_feature_is_refused_after_split_is_left_out() {
     let Some(cli) = solidcraft() else { return };
     let model = datum_split_face();
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["model"]["features"][3]["definition"]["value"]["value"]["tool"] =
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["definition"]["value"]["kind"] == "split_face")
+        .unwrap()["definition"]["value"]["value"]["tool"] =
         json!({"kind":"path","value":{"kind":"native","value":"synthetic tool"}});
     // The later extrusion selects the 4 x 10 portion of the top face created by
     // the partition, rather than the original complete 10 x 10 top face.
