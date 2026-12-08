@@ -792,3 +792,7 @@ The release notes announce new Fillet and Loft continuity choices and New
 Component operations, without announcing changed defaults. Dutchman's writer
 settings stay unchanged. Sweep and Split Body now keep spline and
 ellipse profiles whole, which can change replay face counts.
+
+Typed CADIR sheet-metal walls and full-edge flanges can use named sheet-metal rules
+on SolidCraft 0.45.0 and newer. Unresolved rule references and unsupported relief or
+bend allowance forms retain the original geometry with a specific reason.
