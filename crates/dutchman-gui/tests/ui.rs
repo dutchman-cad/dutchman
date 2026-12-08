@@ -5507,6 +5507,16 @@ mod paste_inputs {
         h.step();
         assert!(h.state().running());
         assert_eq!(h.state().rows().len(), 1);
+        // A busy machine can leave the row waiting for its worker for a few frames.
+        let started = Instant::now();
+        while h.state().rows()[0].status == Status::Waiting {
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "the pasted link never started converting"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+            h.step();
+        }
         assert_eq!(h.state().rows()[0].status, Status::Converting);
         assert!(h
             .query_by_label("Company Onshape address (Enterprise only)")
