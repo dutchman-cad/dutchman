@@ -12,7 +12,7 @@
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
-use dutchman_core::{Check, Mode, Model, Report, Severity, Writer};
+use dutchman_core::{Check, Format, Mode, Model, Report, Severity, Writer};
 use dutchman_solidcraft::{SolidCraftWriter, Verification, CLI_ENV};
 use serde_json::{json, Value};
 use zip::ZipArchive;
@@ -28149,4 +28149,87 @@ fn legacy_cube_checkpoint(cube: &cadmpeg_ir::CadIr, feature: &str) -> Value {
         .map(|face| json!({"face":face,"body":body}))
         .collect();
     json!({"id":format!("{feature}:design-input"),"input_of":feature,"bodies":[body],"faces":faces.keys().collect::<Vec<_>>(),"edges":adjacent.keys().collect::<Vec<_>>(),"edge_geometry":samples,"face_geometry":face_geometry,"face_owners":owners,"body_writers":[],"vertices":[]})
+}
+
+// Internal Solid Edge port admission uses the same projection as other formats.
+#[test]
+fn solid_edge_design_port_matches_shared_sketch_extrude_and_revolve() {
+    for operation in [
+        design_extrude(
+            1,
+            design_span(json!({"kind": "at_origin"}), design_amount(10.0)),
+            json!({"kind": "new_body"}),
+        ),
+        design_revolve(1, std::f64::consts::TAU),
+    ] {
+        for format in [Format::SolidEdgePart, Format::SolidEdgeSheetMetal] {
+            let mut model = design_cube(
+                vec![design_feature(1, "Feature", operation.clone())],
+                &[(1, 1)],
+                None,
+            );
+            let (expected, _) = projected(model.clone());
+            let mut report = Report::default();
+            let written =
+                dutchman_core::design_port::project_solid_edge(format, &mut model.ir, &mut report)
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(written.unprojected, 0);
+            let (actual, _) = convert(
+                &model,
+                &SolidCraftWriter::new().verification(Verification::Off),
+            );
+            assert_eq!(actual["features"], expected["features"]);
+            assert_eq!(actual["features"][0]["type"], "sketch");
+            assert_eq!(actual["features"][1]["type"], operation["kind"]);
+        }
+    }
+}
+
+#[test]
+fn solid_edge_design_port_refuses_assemblies_without_mutation() {
+    let mut model = design_block(design_span(
+        json!({"kind": "at_origin"}),
+        design_amount(10.0),
+    ));
+    let before = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut report = Report::default();
+    let reason = dutchman_core::design_port::project_solid_edge(
+        Format::SolidEdgeAssembly,
+        &mut model.ir,
+        &mut report,
+    )
+    .unwrap_err();
+    assert!(reason.contains("not supported yet"));
+    assert_eq!(dutchman_core::ir_wire::to_value(&model.ir).unwrap(), before);
+    assert!(report.losses().is_empty());
+}
+
+#[test]
+fn solid_edge_design_port_names_an_unsupported_native_operation() {
+    let mut model = design_cube(
+        vec![design_feature(
+            1,
+            "Unsupported hem",
+            json!({
+                "kind": "native", "value": {
+                    "kind": "hem", "native_options": {}, "source_settings": {}
+                }
+            }),
+        )],
+        &[],
+        None,
+    );
+    let mut report = Report::default();
+    let result = dutchman_core::design_port::project_solid_edge(
+        Format::SolidEdgeSheetMetal,
+        &mut model.ir,
+        &mut report,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(result.unprojected, 1);
+    assert!(report.losses().iter().any(|loss| {
+        loss.subject == "Unsupported hem" && loss.detail.contains("not supported yet")
+    }));
 }
