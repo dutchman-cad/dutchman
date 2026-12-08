@@ -245,10 +245,14 @@ pub(super) fn end_pick(
 
 /// Whether `selection` names exactly one face whose surface the source states and is not a
 /// plane. Only such an end may be replaced by the feature's stored result when refused.
-pub(super) fn curved(ctx: &Context, selection: Option<&Value>) -> bool {
+pub(super) fn curved(ctx: &Context, feature: &Value, selection: Option<&Value>) -> bool {
     let Some(selection) = selection else {
         return false;
     };
+    if selection.get("kind").and_then(Value::as_str) == Some("historical") {
+        return historical_surface(ctx, feature, selection.get("value"))
+            .is_some_and(|kind| kind != "plane");
+    }
     let ids = match selection.get("kind").and_then(Value::as_str) {
         Some("faces") => selection.get("value"),
         Some("resolved") => selection.pointer("/value/faces"),
@@ -266,6 +270,43 @@ pub(super) fn curved(ctx: &Context, selection: Option<&Value>) -> bool {
         .and_then(|surface| surface.pointer("/geometry/value/kind"))
         .and_then(Value::as_str)
         .is_some_and(|kind| kind != "plane")
+}
+
+/// The surface kind (`plane`, `cylinder`, `cone`, `sphere`, `torus`, `nurbs`) the source states
+/// for the one face a historical selection `value` names, from the carrier rows of `feature`'s
+/// own input topology. `None` when the selection names other than one face, the state is not
+/// uniquely this feature's input, or the face has no single stated carrier.
+pub(super) fn historical_surface<'a>(
+    ctx: &'a Context,
+    feature: &Value,
+    value: Option<&Value>,
+) -> Option<&'a str> {
+    let value = value?;
+    let [id] = value.get("faces")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let state_id = value.get("state")?.as_str()?;
+    let mut states = ctx
+        .arena("feature_input_topologies")
+        .iter()
+        .filter(|state| state.get("id").and_then(Value::as_str) == Some(state_id));
+    let state = states.next()?;
+    if states.next().is_some()
+        || feature.get("id").is_none()
+        || state.get("input_of") != feature.get("id")
+    {
+        return None;
+    }
+    let rows = state
+        .get("face_geometry")?
+        .as_array()
+        .filter(|rows| rows.len() <= 10_000)?;
+    let mut rows = rows.iter().filter(|row| row.get("face") == Some(id));
+    let row = rows.next()?;
+    if rows.next().is_some() {
+        return None;
+    }
+    row.pointer("/surface/kind")?.as_str()
 }
 
 /// A body's trim chart is local, while feature picks and sketch normals are in

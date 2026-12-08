@@ -959,17 +959,31 @@ fn side(
             ) {
                 Ok(point) => point,
                 Err(why) => {
+                    let historical = selection
+                        .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
+                        .and_then(|s| s.get("value"));
+                    // A face of the feature's own input state, on a carrier the source states
+                    // as curved: say so, rather than only that it is not planar.
+                    let why = match historical
+                        .and_then(|value| super::faces::historical_surface(ctx, feature, Some(value)))
+                        .filter(|kind| *kind != "plane")
+                    {
+                        Some(kind) => format!(
+                            "an extrude ending on a curved ({kind}) face is not supported yet: \
+                             only a whole cylinder there can be proven against SolidCraft's \
+                             rebuild ({why})"
+                        ),
+                        None => why,
+                    };
                     let why = if shape {
                         format!("its to-shape face target is not supported yet: {why}")
                     } else {
                         why
                     };
-                    let Some(value) = selection
-                        .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
-                        .and_then(|s| s.get("value"))
+                    let Some(value) = historical
                         .filter(|value| super::face_profile::is_cylinder_end(feature, value, ctx))
                     else {
-                        ctx.curved_end = super::faces::curved(ctx, selection);
+                        ctx.curved_end = super::faces::curved(ctx, feature, selection);
                         return Err(why);
                     };
                     super::face_profile::cylinder_end(feature, value, ctx, travel).inspect_err(
