@@ -105,6 +105,16 @@ You need Rust 1.88 or newer.
 cargo build --release
 ```
 
+Development and test profiles disable debug information and strip linker symbols to keep
+local and CI test builds small. To debug a test, override these with
+`CARGO_PROFILE_TEST_DEBUG=2 CARGO_PROFILE_TEST_STRIP=none`. Each crate has one integration
+test target: `cargo test -p dutchman-solidcraft --test all history::` selects the history module.
+Add new integration modules under `tests/all/` and register them in its `main.rs`.
+CLI and SolidCraft integration tests hold `let _integration_test = crate::parallel_test();`
+for the whole test. Watcher and robustness checks use `crate::exclusive_test()` instead,
+so their existing time budgets run without sibling test work. Stress tests that delegate to
+other tests let those tests take their own guards. Keep these guards when adding tests.
+
 Before you open a pull request, run the checks CI runs (`.github/workflows/ci.yml`):
 
 ```sh
@@ -143,7 +153,7 @@ To run a round trip locally, put a SolidCraft release's `solidcraft-cli`
 where `SOLIDCRAFT_CLI` points:
 
 ```sh
-SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test history --test assembly
+SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test all
 ```
 
 ### Build Dutchman against a local cadmpeg
@@ -347,9 +357,9 @@ codec is merged into cadmpeg's `main` and the pin includes it, or keep it as a d
 3. Add its row to `dutchman formats` in `crates/dutchman/src/formats.rs`, saying plainly what
    converts.
 4. Add a synthetic fixture with its provenance, and tests: decoding in
-   `crates/dutchman-core/tests/decode.rs`, the written design against a golden file in
-   `crates/dutchman-solidcraft/tests/end_to_end.rs`. The hostile-input test
-   (`crates/dutchman-solidcraft/tests/robustness.rs`) picks up every fixture in that folder
+   `crates/dutchman-core/tests/all/decode.rs`, the written design against a golden file in
+   `crates/dutchman-solidcraft/tests/all/end_to_end.rs`. The hostile-input test
+   (`crates/dutchman-solidcraft/tests/all/robustness.rs`) picks up every fixture in that folder
    by itself. Add the fixture to the round-trip job's list in `.github/workflows/ci.yml`.
 5. Write `docs/<format>.md`: what converts, what does not yet, and which upstream gaps stand
    in the way. List the new extension in the README, [docs/guide.md](docs/guide.md),
