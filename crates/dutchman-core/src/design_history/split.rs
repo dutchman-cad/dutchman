@@ -1,9 +1,9 @@
 //! Atomic split and Boolean operand reads. Deliberately disconnected from converters.
-use std::collections::BTreeMap;
-use serde_json::{json, Value};
 use super::json::{kind, payload, text};
-use crate::ir_read::{ReadView, Scope, ScopeRead, Source};
 use crate::input_edges::stored_state::{self, Request};
+use crate::ir_read::{ReadView, Scope, ScopeRead, Source};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Split {
@@ -13,7 +13,11 @@ pub struct Split {
     pub bodies: Vec<Value>,
 }
 
-pub fn read(view: &ReadView, definition: &str, legacy: impl FnOnce(Scope<'_>) -> Vec<Split>) -> ScopeRead<Split, String> {
+pub fn read(
+    view: &ReadView,
+    definition: &str,
+    legacy: impl FnOnce(Scope<'_>) -> Vec<Split>,
+) -> ScopeRead<Split, String> {
     view.read_design_first(definition, legacy, |scope, _| {
         let mut budget = 1_000_000;
         for arena in ["features", "containers", "scopes", "evaluations", "sketches", "sketch_entities"] {
@@ -107,23 +111,49 @@ pub fn read(view: &ReadView, definition: &str, legacy: impl FnOnce(Scope<'_>) ->
         Ok(out)
     })
 }
-fn position(id: &str, side: &str) -> Value { json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":id}}}) }
+fn position(id: &str, side: &str) -> Value {
+    json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":id}}})
+}
 fn selection(value: Option<&Value>) -> Result<Vec<String>, String> {
     let value = value.ok_or("its body selection is missing")?;
-    if value.as_object().is_none_or(|fields| fields.keys().any(|key| !matches!(key.as_str(), "at" | "picks"))) { return Err("body selection options are not supported yet".into()); }
-    if value.pointer("/at/kind").and_then(Value::as_str) != Some("input") || value.get("native").is_some() { return Err("its body selection is not at its input state".into()); }
+    if value.as_object().is_none_or(|fields| {
+        fields
+            .keys()
+            .any(|key| !matches!(key.as_str(), "at" | "picks"))
+    }) {
+        return Err("body selection options are not supported yet".into());
+    }
+    if value.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || value.get("native").is_some()
+    {
+        return Err("its body selection is not at its input state".into());
+    }
     let _: cadmpeg_ir::design::selection::OrderedSelection = serde_json::from_value(value.clone())
         .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
     let picks = value.get("picks").ok_or("its body picks are missing")?;
-    if kind(picks) != Some("named") { return Err("its body picks are not resolved".into()); }
-    let picks = payload(picks).as_array().filter(|v| !v.is_empty()).ok_or("its body picks are empty")?;
+    if kind(picks) != Some("named") {
+        return Err("its body picks are not resolved".into());
+    }
+    let picks = payload(picks)
+        .as_array()
+        .filter(|v| !v.is_empty())
+        .ok_or("its body picks are empty")?;
     let mut out = Vec::new();
     for pick in picks {
-        if pick.as_object().is_none_or(|v| v.len() != 1) { return Err("body instances are not supported yet".into()); }
+        if pick.as_object().is_none_or(|v| v.len() != 1) {
+            return Err("body instances are not supported yet".into());
+        }
         let target = pick.get("target").ok_or("its body target is missing")?;
-        if kind(target) != Some("body") { return Err("its selection does not name bodies".into()); }
-        let id = payload(target).as_str().filter(|id| !id.is_empty()).ok_or("its body identity is missing")?;
-        if out.iter().any(|known| known == id) { return Err("its body selection repeats a body".into()); }
+        if kind(target) != Some("body") {
+            return Err("its selection does not name bodies".into());
+        }
+        let id = payload(target)
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or("its body identity is missing")?;
+        if out.iter().any(|known| known == id) {
+            return Err("its body selection repeats a body".into());
+        }
         out.push(id.to_owned());
     }
     Ok(out)
