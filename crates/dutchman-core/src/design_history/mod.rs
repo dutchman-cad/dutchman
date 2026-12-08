@@ -20,9 +20,9 @@ mod extent;
 mod json;
 mod ops;
 #[allow(dead_code)]
-mod revolve;
-#[allow(dead_code)]
 mod parameters;
+#[allow(dead_code)]
+mod revolve;
 mod sketch;
 #[allow(dead_code)]
 mod sketch_constraints;
