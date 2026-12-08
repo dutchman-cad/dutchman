@@ -56,6 +56,8 @@ jobs:
       issues: write
     env:
       GH_TOKEN: ${{ github.token }}
+      # No checkout in this job, so gh needs the repository named.
+      GH_REPO: ${{ github.repository }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       RESULT: ${{ needs.links.result }}
     steps:
