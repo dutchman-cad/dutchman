@@ -1967,7 +1967,7 @@ fn unavailable_featurescript_snapshot_uses_rollback_and_reports_note() {
             .get("featurescript")
             .is_none());
         assert!(manifest["file_sources"]
-            .get(&format!("partstudios/{PS}/featurescript.json"))
+            .get(format!("partstudios/{PS}/featurescript.json"))
             .is_none());
         for key in ["configuration", "variables", "sketches"] {
             let path = format!("partstudios/{PS}/{key}.json");
