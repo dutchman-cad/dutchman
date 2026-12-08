@@ -1544,6 +1544,7 @@ fn map_into(
         .map_err(|err| format!("cannot read the model: {err}"))?;
     check_version(&document)?;
     if let Some(model) = document.get_mut("model") {
+        blocks::expand(model);
         profile::resolve_sketch_features(model, target_version);
     }
     let wire = document.get("model").unwrap_or(&Value::Null);
@@ -2991,7 +2992,7 @@ fn map_feature(
         // A reusable definition contributes no geometry until an instance inserts it.
         Some("sketch_block_definition") => Ok(Mapped::Nothing),
         Some("sketch_block_instance") => {
-            Err(blocks::refusal(operation_kind(feature), definition))
+            blocks::validate(definition, ctx).map(|()| Mapped::Nothing)
         }
         Some("sketch") => sketch::map(feature, definition, ctx, report).map(Mapped::Feature),
         Some("spatial_sketch") => {
