@@ -97,7 +97,9 @@ impl<C: HttpClient> HttpClient for Paced<'_, C> {
                 .unwrap_or(previous_deadline)
                 .max(previous_deadline);
             if let Ok(wait) = deadline.duration_since(self.inner.now()) {
-                self.inner.sleep(wait);
+                if !wait.is_zero() {
+                    self.inner.sleep(wait);
+                }
             }
         }
         self.inner.before_request();
