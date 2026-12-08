@@ -27074,9 +27074,9 @@ fn split_face_history_refuses_old_targets_and_missing_input_geometry() {
         .iter()
         .any(|f| f["type"] == "split_face"));
     assert!(
-        history_line(&report).contains("SolidCraft 0.52"),
+        split_face_line(&report).contains("SolidCraft 0.52"),
         "{}",
-        history_line(&report)
+        split_face_line(&report)
     );
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["feature_input_topologies"][0]["edge_geometry"] = json!([]);
@@ -27130,7 +27130,7 @@ fn split_face_history_does_not_use_final_faces_or_native_tools() {
             .unwrap()
             .iter()
             .any(|f| f["type"] == "split_face"));
-        let reason = history_line(&report);
+        let reason = split_face_line(&report);
         assert!(
             reason.contains(if final_faces {
                 "split input face"
@@ -27174,9 +27174,9 @@ fn split_face_history_does_not_guess_projection_or_tool_extension() {
             .iter()
             .any(|f| f["type"] == "split_face"));
         assert!(
-            history_line(&report).contains("projection methods"),
+            split_face_line(&report).contains("projection methods"),
             "{}",
-            history_line(&report)
+            split_face_line(&report)
         );
     }
 }
@@ -27261,7 +27261,7 @@ fn split_face_history_maps_flat_tool_faces_to_their_plane() {
             .unwrap()
             .iter()
             .find(|f| f["type"] == "split_face")
-            .unwrap_or_else(|| panic!("{}", history_line(&report)));
+            .unwrap_or_else(|| panic!("{}", split_face_line(&report)));
         // The plane x = 4: its origin lies on it and both in-plane axes have no x part.
         let frame = &split["plane"]["plane"];
         assert!(
@@ -27313,7 +27313,7 @@ fn split_face_history_refuses_tool_faces_it_cannot_extend_to_one_plane() {
             .unwrap()
             .iter()
             .any(|f| f["type"] == "split_face"));
-        let reason = history_line(&report);
+        let reason = split_face_line(&report);
         assert!(reason.contains(expected), "{reason}");
     }
 }
@@ -27353,12 +27353,54 @@ fn split_face_history_refuses_unresolved_tool_faces_and_unextended_tools() {
             .unwrap()
             .iter()
             .any(|f| f["type"] == "split_face"));
-        let reason = history_line(&report);
+        let reason = split_face_line(&report);
         assert!(reason.contains(expected), "{path}: {reason}");
     }
 }
 
 #[test]
+/// What the report says about a Split Face that was left out. Its refusal no longer stops the
+/// history, so the reason sits on the feature's own loss, not on the history's stop line.
+fn split_face_line(report: &Report) -> String {
+    report
+        .losses()
+        .iter()
+        .filter(|loss| {
+            loss.code
+                .as_deref()
+                .is_some_and(|code| code.ends_with("history/split-face-left-out"))
+        })
+        .map(|loss| loss.detail.clone())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+#[test]
+fn a_split_face_that_cannot_be_mapped_is_left_out_and_the_history_continues() {
+    let model = datum_split_face();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["definition"]["value"]["kind"] == "split_face")
+        .unwrap()["definition"]["value"]["value"]["tool"] =
+        json!({"kind": "path", "value": {"kind": "native", "value": "synthetic tool"}});
+    let changed = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
+    let (document, report) = convert(&changed, &split_face_writer());
+    let kinds: Vec<_> = types(&document).into_iter().map(|(kind, _)| kind).collect();
+    assert!(!kinds.iter().any(|k| k == "split_face"), "{kinds:?}");
+    assert!(kinds.iter().any(|k| k == "extrude"), "{kinds:?}");
+    let line = split_face_line(&report);
+    assert!(
+        line.contains("later features continue") && line.contains("other than one datum plane"),
+        "{line}"
+    );
+}
+
 fn through_all_cuts_accept_unique_generated_result_bodies() {
     const CUT_SKETCH: &str = "test:generated:sketch#cut";
     // Targets before 0.50 keep the earlier refusal (0.45 left the release window).
