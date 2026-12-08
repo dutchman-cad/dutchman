@@ -347,8 +347,18 @@ mod bearer_tests {
     /// the peer still has data in flight, and the client then sees the reset instead of the reply.
     fn close_after_reply(mut stream: TcpStream) -> std::io::Result<()> {
         use std::io::ErrorKind as Io;
-        stream.shutdown(Shutdown::Write)?;
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        // The client may already have closed its side. macOS then answers shutdown or setsockopt
+        // with EINVAL (and others with ENOTCONN): the reply was sent, so there is nothing to drain.
+        let gone =
+            |error: &std::io::Error| matches!(error.kind(), Io::InvalidInput | Io::NotConnected);
+        match stream.shutdown(Shutdown::Write) {
+            Err(error) if gone(&error) => return Ok(()),
+            other => other?,
+        }
+        match stream.set_read_timeout(Some(Duration::from_secs(5))) {
+            Err(error) if gone(&error) => return Ok(()),
+            other => other?,
+        }
         let mut sink = [0; 1024];
         loop {
             match stream.read(&mut sink) {
