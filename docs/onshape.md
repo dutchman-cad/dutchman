@@ -473,8 +473,9 @@ The ZIP contains `manifest.json` and raw response bytes without rewriting the JS
   shared FeatureScript snapshot described below; `bodydetails/<index>.json` at each feature
   index whose selections the snapshot cannot resolve; and `bodydetails/index.json`, an array
   of those indices (empty when none are needed). Suppressed features and
-  sketch-region-only queries do not request bodydetails. A new fetch writes no
-  `sketches.json`, `configuration.json` or `variables.json`; older bundles may hold them.
+  sketch-region-only queries do not request bodydetails. When the snapshot is
+  unavailable, the fetch also writes `sketches.json`, plus `configuration.json` and
+  `variables.json` when Onshape returns them; otherwise it writes none of them.
   A Part Studio containing only sketches
   and assigned variables skips the export request and has no `export.step`. For
   other Part Studios, final `export.step` is fetched through
