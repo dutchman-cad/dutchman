@@ -12548,6 +12548,58 @@ fn a_new_body_extrude_to_a_historical_curved_face_imports_its_result_and_later_f
 }
 
 #[test]
+fn historical_curved_end_requires_bounded_states_and_unique_face_membership() {
+    for case in [
+        "too many states",
+        "absent member",
+        "duplicate member",
+        "too many faces",
+    ] {
+        let mut model = historical_curved_end("new_body", torus_ring());
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let states = wire["model"]["feature_input_topologies"]
+            .as_array_mut()
+            .unwrap();
+        let face = states[0]["faces"][0].clone();
+        let reason = match case {
+            "too many states" => {
+                for i in 0..10_000 {
+                    let mut other = states[0].clone();
+                    other["id"] = json!(format!("test:ring:feature-input#extra-{i}"));
+                    states.push(other);
+                }
+                "exceeds the face resolution limit"
+            }
+            "absent member" => {
+                states[0]["faces"] = json!([]);
+                "not a unique member"
+            }
+            "duplicate member" => {
+                states[0]["faces"] = json!([face, face]);
+                "not a unique member"
+            }
+            _ => {
+                let mut members = vec![json!("test:ring:historical-face#other"); 10_001];
+                members[0] = face;
+                states[0]["faces"] = json!(members);
+                "not planar"
+            }
+        };
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let (_, report) = convert(&model, &trim_extent_writer());
+        assert!(curved_end_import(&report).is_none(), "{case}: {report:?}");
+        assert_eq!(
+            report.outcome().unwrap().features[2].status,
+            dutchman_core::FeatureStatus::Blocked,
+            "{case}: {report:?}"
+        );
+        if case != "too many faces" {
+            assert!(history_line(&report).contains(reason), "{case}: {report:?}");
+        }
+    }
+}
+
+#[test]
 fn curved_end_joins_unrelated_refusals_and_missing_results_still_stop() {
     let older = trim_extent_writer().target_version(Some("0.51.2".parse().unwrap()));
     for op in ["join", "cut"] {

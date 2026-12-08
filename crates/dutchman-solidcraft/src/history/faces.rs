@@ -285,9 +285,13 @@ pub(super) fn historical_surface<'a>(
     let [id] = value.get("faces")?.as_array()?.as_slice() else {
         return None;
     };
+    id.as_str()?;
     let state_id = value.get("state")?.as_str()?;
-    let mut states = ctx
-        .arena("feature_input_topologies")
+    let states = ctx.arena("feature_input_topologies");
+    if states.len() > 10_000 {
+        return None;
+    }
+    let mut states = states
         .iter()
         .filter(|state| state.get("id").and_then(Value::as_str) == Some(state_id));
     let state = states.next()?;
@@ -295,6 +299,13 @@ pub(super) fn historical_surface<'a>(
         || feature.get("id").is_none()
         || state.get("input_of") != feature.get("id")
     {
+        return None;
+    }
+    let members = state
+        .get("faces")?
+        .as_array()
+        .filter(|ids| ids.len() <= 10_000)?;
+    if members.iter().filter(|member| *member == id).count() != 1 {
         return None;
     }
     let rows = state

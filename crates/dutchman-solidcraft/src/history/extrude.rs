@@ -964,10 +964,10 @@ fn side(
                         .and_then(|s| s.get("value"));
                     // A face of the feature's own input state, on a carrier the source states
                     // as curved: say so, rather than only that it is not planar.
-                    let why = match historical
+                    let historical_surface = historical
                         .and_then(|value| super::faces::historical_surface(ctx, feature, Some(value)))
-                        .filter(|kind| *kind != "plane")
-                    {
+                        .filter(|kind| *kind != "plane");
+                    let why = match historical_surface {
                         Some(kind) => format!(
                             "an extrude ending on a curved ({kind}) face is not supported yet: \
                              only a whole cylinder there can be proven against SolidCraft's \
@@ -983,7 +983,11 @@ fn side(
                     let Some(value) = historical
                         .filter(|value| super::face_profile::is_cylinder_end(feature, value, ctx))
                     else {
-                        ctx.curved_end = super::faces::curved(ctx, feature, selection);
+                        ctx.curved_end = if historical.is_some() {
+                            historical_surface.is_some()
+                        } else {
+                            super::faces::curved(ctx, feature, selection)
+                        };
                         return Err(why);
                     };
                     super::face_profile::cylinder_end(feature, value, ctx, travel).inspect_err(
