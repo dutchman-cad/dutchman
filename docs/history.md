@@ -783,3 +783,12 @@ target remains 0.52 pending performance measurements on representative designs.
 The app ID is now `io.tangencylabs.solidcraft`; Dutchman already recognizes both
 app IDs. SolidCraft 0.57 removes `solvecraft-cli` and the `SOLVECRAFT_*` variables;
 use `solidcraft-cli` and `SOLIDCRAFT_*` instead. Older `.solvecraft` files still open.
+
+SolidCraft 0.58.0 saves design format 81 and drawing format 18. Dutchman
+still writes design format 23; drawings are created through SolidCraft's drawing
+commands, so SolidCraft writes its own drawing format. The default Dutchman
+target remains 0.52 pending performance measurements on representative designs.
+The release notes announce new Fillet and Loft continuity choices and New
+Component operations, without announcing changed defaults. Dutchman's writer
+settings stay unchanged. Sweep and Split Body now keep spline and
+ellipse profiles whole, which can change replay face counts.
