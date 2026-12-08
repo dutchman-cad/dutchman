@@ -3395,6 +3395,16 @@ impl App {
                             .small()
                             .color(p.tide),
                     );
+                    if let Some(programs) = crate::file_filters::board_programs(ui.ctx()) {
+                        ui.label(
+                            RichText::new(crate::file_filters::board_line(
+                                crate::i18n::current_locale(),
+                                &programs,
+                            ))
+                            .small()
+                            .color(p.tide),
+                        );
+                    }
                     ui.add_space(theme::SPACE_4);
                 });
             } else {
