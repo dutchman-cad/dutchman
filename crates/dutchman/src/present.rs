@@ -395,11 +395,6 @@ impl FileView {
             Status::Incomplete => ("Incomplete", 0),
             Status::Flattened => ("Converted, no history", 1),
             Status::Converted | Status::ConvertedWithLosses
-                if report.is_some_and(crate::output_not_written) =>
-            {
-                ("Empty, nothing to write", 2)
-            }
-            Status::Converted | Status::ConvertedWithLosses
                 if report.is_some_and(is_board_report) =>
             {
                 ("Converted", if status == Status::Converted { 2 } else { 1 })
@@ -471,8 +466,7 @@ impl FileView {
             .and_then(Value::as_str)
             .map(str::to_owned);
         let assembly_lines = report.map(json::completeness_lines).unwrap_or_default();
-        let nothing_written = report.is_some_and(crate::output_not_written);
-        let report_case = if missing_parts.is_some() || nothing_written {
+        let report_case = if missing_parts.is_some() {
             None
         } else if progress == Progress::Converted && report.is_some() {
             Some(ReportCase::Converted)
@@ -487,7 +481,7 @@ impl FileView {
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| input.display().to_string()),
             input: input.to_path_buf(),
-            output: output.filter(|_| !nothing_written).map(Path::to_path_buf),
+            output: output.map(Path::to_path_buf),
             status,
             status_word,
             severity_rank,
@@ -727,10 +721,6 @@ pub fn outcome(report: &Value) -> String {
         return crate::tool_library::outcome(report);
     }
     let note = report.get("note").and_then(Value::as_str);
-    if let Some(note) = note.filter(|_| crate::output_not_written(report)) {
-        // An empty part is no failure and has no design to describe: the note says it all.
-        return note.to_owned();
-    }
     let mut text = outcome_without_memory_note(report);
     if let Some(note) = note.filter(|note| !text.contains(note)) {
         text.push(' ');

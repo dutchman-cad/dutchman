@@ -26325,12 +26325,11 @@ fn sketch_only_without_timeline_keeps_sketches_and_parameters() {
     model.ir.model.sketch_entities.clear();
     model.ir.model.sketch_constraints.clear();
     model.ir.model.parameters.clear();
-    assert!(writer.convertible(&model).is_ok());
-    let mut bytes = Vec::new();
-    let mut report = Report::default();
-    writer.write(&model, &mut bytes, &mut report).unwrap();
-    assert!(bytes.is_empty());
-    assert!(report.nothing_written());
+    assert!(writer.convertible(&model).is_err());
+    let error = writer
+        .write(&model, &mut Vec::new(), &mut Report::default())
+        .unwrap_err();
+    assert_eq!(error.kind(), "no_geometry");
 }
 
 #[test]

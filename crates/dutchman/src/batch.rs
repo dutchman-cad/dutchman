@@ -686,9 +686,6 @@ fn line_of(result: &Value) -> String {
             .pointer("/output/path")
             .and_then(Value::as_str)
             .unwrap_or("?");
-        if crate::output_not_written(result) {
-            return format!("converted  {input} (no file written)");
-        }
         if result.pointer("/output/format").and_then(Value::as_str)
             == Some(crate::tool_library::FORMAT)
         {
@@ -1709,14 +1706,13 @@ impl Journal {
         let report = self.known.get(&identity(job)?)?;
         let converted = report.get("ok") == Some(&json!(true));
         // The design may have been given a numbered name when its own was taken.
-        let still_there = crate::output_not_written(report)
-            || report
-                .pointer("/output/path")
-                .and_then(Value::as_str)
-                .map(Path::new)
-                .is_some_and(|path| {
-                    dutchman_core::safe_output::is_variant_of(path, &job.output) && path.is_file()
-                });
+        let still_there = report
+            .pointer("/output/path")
+            .and_then(Value::as_str)
+            .map(Path::new)
+            .is_some_and(|path| {
+                dutchman_core::safe_output::is_variant_of(path, &job.output) && path.is_file()
+            });
         (!converted || still_there).then(|| report.clone())
     }
 

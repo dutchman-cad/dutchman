@@ -341,48 +341,6 @@ pub(crate) fn onshape_step(
     })
 }
 
-/// Whether a read that found nothing is an empty part and not a failure to read: a native part
-/// document (not an assembly, not a mesh or exchange file) read without losses whose decoded
-/// model holds no bodies, features, sketches or parameters. The codec must also supply its
-/// root product definition with explicit empty body, sketch and occurrence lists. It is reported
-/// as empty and nothing is written for it.
-fn empty_native_part(
-    format: Format,
-    ir: &cadmpeg_ir::CadIr,
-    losses: &[cadmpeg_ir::report::loss::LossNote],
-) -> bool {
-    losses.is_empty()
-        && matches!(format, Format::SolidEdgePart | Format::SolidEdgeSheetMetal)
-        && ir.model.product_definitions.len() == 1
-        && ir.model.product_definitions.first().is_some_and(|root| {
-            root.id.as_str() == "solidedge:model:product-definition#root"
-                && root.bodies.is_empty()
-                && root.occurrences.is_empty()
-                && root.instance_bodies.is_empty()
-                && root.sketches.is_empty()
-        })
-        && ir.geometry.bodies.is_empty()
-        && ir.geometry.faces.is_empty()
-        && ir.geometry.edges.is_empty()
-        && ir.geometry.vertices.is_empty()
-        && ir.geometry.curves.is_empty()
-        && ir.geometry.points.is_empty()
-        && ir.geometry.surfaces.is_empty()
-        && ir.model.features.is_empty()
-        && ir.model.sketches.is_empty()
-        && ir.model.sketch_entities.is_empty()
-        && ir.model.parameters.is_empty()
-        && ir.model.spatial_sketches.is_empty()
-        && ir.model.spatial_sketch_entities.is_empty()
-        && ir.design.parameters.is_empty()
-        && ir.design.spatial_sketches.is_empty()
-        && ir.design.spatial_sketch_entities.is_empty()
-        && ir.model.tessellations.is_empty()
-        && ir.design.features.is_empty()
-        && ir.design.sketches.is_empty()
-        && ir.design.sketch_entities.is_empty()
-}
-
 /// Whether `format` is one of the Solid Edge document kinds read through cadmpeg.
 fn solid_edge(format: Format) -> bool {
     matches!(
@@ -394,11 +352,7 @@ fn solid_edge(format: Format) -> bool {
 /// Says in the report that a Solid Edge document's bodies arrive as geometry only, when cadmpeg
 /// reads no feature history from it.
 fn solid_edge_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut Report) {
-    if !solid_edge(format)
-        || !ir.model.features.is_empty()
-        || !ir.design.features.is_empty()
-        || (report.losses().is_empty() && empty_native_part(format, ir, &[]))
-    {
+    if !solid_edge(format) || !ir.model.features.is_empty() || !ir.design.features.is_empty() {
         return;
     }
     let detail = if format == Format::SolidEdgeAssembly {
@@ -646,7 +600,6 @@ fn decode_unguarded(
         && (!format.is_assembly() || format == Format::SolidEdgeAssembly)
         && !has_assembly_content(&ir, &decode_report.losses)
         && !has_sketch_content(&ir)
-        && !empty_native_part(format, &ir, &decode_report.losses)
     {
         if format == Format::Step && step_holds_no_shapes(bytes) {
             return Err(Error::EmptyExport(EMPTY_STEP_MESSAGE.to_owned()));
@@ -2320,56 +2273,6 @@ mod tests {
             }}))];
         let error = mesh_only_error(Format::FusionArchive, &model.ir, false).unwrap();
         assert!(error.to_string().contains("has mesh bodies (3)"));
-    }
-
-    #[test]
-    fn a_native_part_with_nothing_in_it_is_empty_not_unreadable() {
-        let mut ir = cadmpeg_ir::CadIr::empty();
-        assert!(!empty_native_part(Format::SolidEdgePart, &ir, &[]));
-        ir.model.product_definitions.push(
-            serde_json::from_value(serde_json::json!({
-                "id": "solidedge:model:product-definition#root", "kind": "part",
-                "bom_properties": {}, "bodies": [], "storage": {"kind": "embedded"},
-                "occurrences": [], "instance_bodies": []
-            }))
-            .unwrap(),
-        );
-        assert!(empty_native_part(Format::SolidEdgePart, &ir, &[]));
-        assert!(empty_native_part(Format::SolidEdgeSheetMetal, &ir, &[]));
-        // An assembly or a Fusion design with nothing in it is still a read that found nothing.
-        assert!(!empty_native_part(Format::SolidEdgeAssembly, &ir, &[]));
-        assert!(!empty_native_part(Format::FusionArchive, &ir, &[]));
-        let mut with_parameter = ir.clone();
-        with_parameter.model.parameters.push(
-            serde_json::from_value(serde_json::json!({"id": "test:design:parameter#0", "ordinal": 0, "name": "A", "expression": "2 mm", "dependencies": [], "properties": {}}))
-            .unwrap(),
-        );
-        assert!(!empty_native_part(
-            Format::SolidEdgePart,
-            &with_parameter,
-            &[]
-        ));
-    }
-
-    #[test]
-    fn a_native_part_with_undecoded_content_is_not_empty() {
-        let mut ir = cadmpeg_ir::CadIr::empty();
-        ir.model.product_definitions.push(
-            serde_json::from_value(serde_json::json!({
-                "id": "solidedge:model:product-definition#root", "kind": "part",
-                "bom_properties": {}, "bodies": [], "storage": {"kind": "embedded"},
-                "occurrences": [], "instance_bodies": []
-            }))
-            .unwrap(),
-        );
-        let loss = mesh_only_untransferred("solidedge", "test-undecoded-content");
-        assert!(!empty_native_part(Format::SolidEdgePart, &ir, &[loss]));
-        // A source body reference is affirmative content even if no body was recovered
-        // and the decoder emitted no loss.
-        ir.model.product_definitions[0].bodies.push(
-            serde_json::from_value(serde_json::json!("solidedge:model:body#unread")).unwrap(),
-        );
-        assert!(!empty_native_part(Format::SolidEdgePart, &ir, &[]));
     }
 
     #[test]
