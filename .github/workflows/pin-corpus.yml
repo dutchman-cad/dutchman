@@ -48,10 +48,10 @@ jobs:
           path: binaries
       - name: Convert the same files with both revisions
         run: |
-          mkdir -p .lane
+          mkdir -p pin-work
           for revision in before after; do
             chmod +x "binaries/pin-binary-$revision/dutchman"
-            python3 scripts/compare-pin-corpus.py run --binary "binaries/pin-binary-$revision/dutchman" --manifest scripts/pin-corpus.json --work .lane --shard '${{ matrix.shard }}' --output "$revision-${{ matrix.shard }}.jsonl"
+            python3 scripts/compare-pin-corpus.py run --binary "binaries/pin-binary-$revision/dutchman" --manifest scripts/pin-corpus.json --work pin-work --shard '${{ matrix.shard }}' --output "$revision-${{ matrix.shard }}.jsonl"
           done
       - uses: actions/upload-artifact@v4
         with:

@@ -13,7 +13,7 @@ SPEC.loader.exec_module(CORPUS)
 class CompareTests(unittest.TestCase):
     def compare(self, old=5, new=4, timeout=False, body=''):
         # Exercise the JSONL reader as well as comparison.
-        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[2] / '.lane') as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             paths = [Path(tmp) / name for name in ('before.jsonl', 'after.jsonl')]
             for path, rebuilt, timed_out in zip(paths, (old, new), (False, timeout)):
                 path.write_text(json.dumps(dict(file='part.f3d', rebuilt=rebuilt, total=6, timed_out=timed_out, verified=False)) + '\n')
