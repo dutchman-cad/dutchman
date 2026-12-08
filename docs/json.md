@@ -2481,4 +2481,4 @@ label), and `body` (the reply's kind from its Content-Type header: `JSON`, `HTML
 `other`, `unlabeled` or `cached`; null when no reply body applies). These fields contain no
 request identifiers or response body text.
 
-Fetch reports also include `notes` (an array of strings) for non-fatal capture gaps, including the number of references to other documents whose geometry was not fetched.
+Fetch reports also include `notes` (an array of strings) for non-fatal capture gaps, including the number of references to other documents whose geometry was not fetched. Versioned external Part Studios successfully stored in the bundle are excluded from this count; the report schema and fields are unchanged.
