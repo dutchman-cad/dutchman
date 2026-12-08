@@ -1410,7 +1410,7 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         let reason = status
             .map(|status| format!(" (HTTP {status})"))
             .unwrap_or_default();
-        self.notes.push(format!("The FeatureScript snapshot was not available{reason}; the bundle uses rollback captures instead."));
+        self.notes.push(format!("Onshape did not run the FeatureScript snapshot{reason}, so this bundle uses rollback captures and the separate variables and sketches replies instead; the design still converts."));
         None
     }
     fn raw(
@@ -1868,9 +1868,30 @@ fn capture<C: HttpClient>(
                         wanted.insert(i);
                     }
                 }
-                fetcher
-                    .session
-                    .allow(u32::try_from(wanted.len()).unwrap_or(u32::MAX));
+                if final_ids.is_none() {
+                    // Before/after parts identify the part made by each feature.
+                    for i in part_creators(list) {
+                        wanted.insert(i);
+                        wanted.insert(i.saturating_add(1));
+                    }
+                    if ancestry.len() > 1 {
+                        wanted.insert(list.len());
+                    }
+                }
+                let configuration_path = format!(
+                    "{API}/elements/d/{}/{content_kind}/{content_id}/e/{eid}/configuration",
+                    source.document
+                );
+                let variables_path = format!(
+                    "{API}/variables/d/{}/{}/{}/e/{eid}/variables",
+                    source.document, source.kind, source.version
+                );
+                const VARIABLES_QUERY: &str = "includeValuesAndReferencedVariables=true";
+                fetcher.session.allow(
+                    u32::try_from(wanted.len())
+                        .unwrap_or(u32::MAX)
+                        .saturating_add(if final_ids.is_none() { 3 } else { 0 }),
+                );
                 // Count only requests still missing from this pinned capture. Export job
                 // state survives a stop, so its remaining poll/download calls count once.
                 let mut remaining = 0u32;
@@ -1879,6 +1900,13 @@ fn capture<C: HttpClient>(
                         &format!("{base}/bodydetails"),
                         &bodydetails_query(*i, list.len()),
                     ));
+                }
+                if final_ids.is_none() {
+                    remaining = remaining.saturating_add(fetcher.missing(&configuration_path, ""));
+                    remaining = remaining
+                        .saturating_add(fetcher.missing(&variables_path, VARIABLES_QUERY));
+                    remaining = remaining
+                        .saturating_add(fetcher.missing(&format!("{base}/sketches"), ""));
                 }
                 if !sketch_only(list) {
                     remaining = remaining.saturating_add(fetcher.step_calls_missing(source, &eid)?);
@@ -1907,10 +1935,31 @@ fn capture<C: HttpClient>(
                     })?,
                 )?;
                 paths.insert("bodydetails", index);
+                if final_ids.is_none() {
+                    let config = format!("{prefix}/configuration.json");
+                    if fetcher
+                        .raw(&configuration_path, "", config.clone(), true)?
+                        .is_some()
+                    {
+                        paths.insert("configuration", config);
+                    }
+                    let variables = format!("{prefix}/variables.json");
+                    if fetcher
+                        .raw(&variables_path, VARIABLES_QUERY, variables.clone(), true)?
+                        .is_some()
+                    {
+                        paths.insert("variables", variables);
+                    }
+                }
                 if !sketch_only(list) {
                     let step = format!("{prefix}/export.step");
                     fetcher.export_step(source, &eid, &step)?;
                     paths.insert("step", step);
+                }
+                if final_ids.is_none() {
+                    let sketches = format!("{prefix}/sketches.json");
+                    fetcher.raw(&format!("{base}/sketches"), "", sketches.clone(), false)?;
+                    paths.insert("sketches", sketches);
                 }
             }
             "ASSEMBLY" => {
@@ -2150,6 +2199,34 @@ fn sketch_only(features: &[Value]) -> bool {
                     Some("newSketch" | "assignVariable")
                 )
         })
+}
+
+/// The ordinals of the unsuppressed features that make new parts.
+fn part_creators(features: &[Value]) -> Vec<usize> {
+    features
+        .iter()
+        .enumerate()
+        .filter(|(_, feature)| {
+            feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+                && matches!(
+                    feature.get("featureType").and_then(Value::as_str),
+                    Some("extrude" | "revolve" | "derived" | "importDerived")
+                )
+                && (matches!(
+                    feature.get("featureType").and_then(Value::as_str),
+                    Some("derived" | "importDerived")
+                ) || feature
+                    .get("parameters")
+                    .and_then(Value::as_array)
+                    .is_some_and(|parameters| {
+                        parameters.iter().any(|p| {
+                            p.get("parameterId").and_then(Value::as_str) == Some("operationType")
+                                && p.get("value").and_then(Value::as_str) == Some("NEW")
+                        })
+                    }))
+        })
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// FeatureScript REST values carry typed maps as key/value entries.
@@ -2646,7 +2723,6 @@ mod optional_step_tests {
         for (endpoint, status, content_type, body, call, problem, message) in [
             ("features", 404, json, "{}", Call::Features, Problem::Status(404, Body::Json), "Onshape returned an unexpected response (features call, HTTP 404); check that the link's tab exists in this workspace or version, update Dutchman, and retry.".to_owned()),
             ("elements", 404, json, "{}", Call::Elements, Problem::Status(404, Body::Json), "Onshape returned an unexpected response (elements call, HTTP 404); check that the link's tab exists in this workspace or version, update Dutchman, and retry.".to_owned()),
-
             ("features", 200, json, "not JSON: private response", Call::Features, Problem::NotJson(Body::Json), "Onshape returned an unexpected response (features call, body not JSON); retry, and report it if it repeats.".to_owned()),
             ("features", 200, "text/html; charset=utf-8", "<html>private response</html>", Call::Features, Problem::NotJson(Body::Html), format!("Onshape returned an unexpected response (features call, body not JSON, HTML reply); {proxy}")),
             ("features", 200, "", "private response", Call::Features, Problem::NotJson(Body::Unlabeled), format!("Onshape returned an unexpected response (features call, body not JSON, reply without a content type); {proxy}")),

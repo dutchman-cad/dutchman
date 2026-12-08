@@ -1935,18 +1935,23 @@ fn unavailable_featurescript_snapshot_uses_rollback_and_reports_note() {
         let dir = tempfile::tempdir().unwrap();
         let mut mock = partstudio_mock(MID, "1");
         let status = reply.status;
+        // One synthetic NEW extrude needs both its before and final states.
+        mock.replies[0] = response(200, json!({
+            "sourceMicroversion": MID,
+            "features": [{"featureType":"extrude", "featureId":"extrude",
+                "parameters":[{"parameterId":"operationType", "value":"NEW"}]}]
+        }));
         mock.replies[2] = reply;
+        mock.replies.insert(4, response(200, json!({"bodies":[]})));
+        mock.replies.insert(5, response(200, json!({"configurationParameters":[]})));
+        mock.replies.insert(6, response(200, json!({"variables":[]})));
+        mock.replies.push_back(response(200, json!({"sketches":[]})));
         let report = run(&mut mock, &dir, PS, 50).unwrap();
-        assert!(report.notes.iter().any(|note| note
-            .contains("FeatureScript snapshot was not available")
-            && note.contains("rollback captures instead")));
-        if status == 400 {
-            assert!(report.notes.iter().any(|note| note.contains("HTTP 400")));
-        }
+        let reason = if status == 400 { " (HTTP 400)" } else { "" };
+        let note = format!("Onshape did not run the FeatureScript snapshot{reason}, so this bundle uses rollback captures and the separate variables and sketches replies instead; the design still converts.");
+        assert!(report.notes.contains(&note));
         let json_report = dutchman::json::onshape_fetch(&Ok(report));
-        assert!(json_report
-            .to_string()
-            .contains("FeatureScript snapshot was not available"));
+        assert!(json_report.to_string().contains(&note));
         let mut zip = open_bundle(&dir);
         assert!(zip
             .by_name(&format!("partstudios/{PS}/featurescript.json"))
@@ -1958,10 +1963,20 @@ fn unavailable_featurescript_snapshot_uses_rollback_and_reports_note() {
         assert!(manifest["file_sources"]
             .get(&format!("partstudios/{PS}/featurescript.json"))
             .is_none());
-        assert!(mock
-            .sent
-            .iter()
-            .any(|(_, path, _)| path.ends_with("/bodydetails")));
+        for key in ["configuration", "variables", "sketches"] {
+            let path = format!("partstudios/{PS}/{key}.json");
+            assert_eq!(manifest["elements"][0]["files"][key], path);
+            assert!(zip.by_name(&path).is_ok());
+        }
+        assert_eq!(zip_value(&mut zip, &format!("partstudios/{PS}/bodydetails/index.json")), json!([0, 1]));
+        for i in [0, 1] {
+            assert!(zip.by_name(&format!("partstudios/{PS}/bodydetails/{i}.json")).is_ok());
+        }
+        let bars: Vec<_> = mock.sent.iter()
+            .filter(|(_, path, _)| path.ends_with("/bodydetails"))
+            .map(|(_, _, query)| query.as_str()).collect();
+        assert_eq!(bars, ["rollbackBarIndex=0&includeGeometricData=true", "rollbackBarIndex=-1&includeGeometricData=true"]);
+        assert!(mock.replies.is_empty());
     }
 }
 
