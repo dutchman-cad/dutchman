@@ -415,7 +415,7 @@ fn reachable<'a>(
     Some(reached)
 }
 
-fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Value> {
+pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Value> {
     // Evaluation is third-party code on file-controlled geometry, with the decoder's guard
     // and resource policy. Unsupported carriers leave a missing sample, never a guessed one.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
