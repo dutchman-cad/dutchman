@@ -349,8 +349,10 @@ to match bit for bit first.
 
 ## Stable and nightly
 
-Dutchman pins `raykholo/cadmpeg` at `17966e2562705a5b62f8d2da2254cf911b1a74f0`, tag
-`dutchman-pin-2026-12-08`: `dutchman-pin-2026-12-02k2` plus Fusion timeline-state, two-sided
+Dutchman pins `raykholo/cadmpeg` at `678dd178f3c627ffe7adc82cd422011d97d216b4`, tag
+`dutchman-pin-2026-12-08b`: `dutchman-pin-2026-12-08` plus SolidWorks sketch block placement
+(backported from cadmpeg PR https://github.com/cadmpeg/cadmpeg/pull/2666). `dutchman-pin-2026-12-08` was
+`dutchman-pin-2026-12-02k2` plus Fusion timeline-state, two-sided
 through-all extent and Thread input-face fixes and the Onshape bundle check from cadmpeg PR https://github.com/cadmpeg/cadmpeg/pull/2922. The
 `dutchman-pin-2026-12-02k2` tag was the `dutchman-pin-2026-11-30j` stack plus Fusion fixes (#2741, #2743,
 #2753, #2734, #2739, #2598, #2063 and member-file fixes), Onshape codec fixes (#2608, #2777, #2778,
