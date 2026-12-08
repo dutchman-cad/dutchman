@@ -553,4 +553,5 @@ pub mod design_port {
     pub use super::sketch_geometry::{read as read_geometry, Geometry};
     pub use super::spatial::{read as read_spatial, Spatial};
     pub use crate::ir_read::{Fallback, ReadView, Scope, ScopeRead, Source};
+    pub use crate::joints::read as read_joints;
 }

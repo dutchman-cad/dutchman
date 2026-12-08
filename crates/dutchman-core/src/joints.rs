@@ -15,7 +15,8 @@ const IDENTITY: [[f64; 4]; 3] = [
 
 /// Return the complete ordered legacy-shaped joint rows for one definition.
 /// The callback owns legacy scope selection; failed prefixes never escape.
-pub(crate) fn read(
+/// This internal rollout reader does not enable design reads in conversion.
+pub fn read(
     view: &ReadView,
     definition: &str,
     legacy: impl FnOnce() -> Vec<Value>,
@@ -123,7 +124,7 @@ pub(crate) fn read(
                     if !occurrences.contains_key(id.as_str()) {
                         return Err("an occurrence state names an absent occurrence".to_owned());
                     }
-                    for name in ["configuration", "arrangements", "parameters", "flexible"] {
+                    for name in ["configuration", "arrangements", "parameters", "flexible", "placement"] {
                         if state.get(name).is_some_and(nonempty) {
                             return Err(format!(
                                 "occurrence {name} resolution is not supported yet"
@@ -301,6 +302,9 @@ fn connector(value: &Value, occurrences: &BTreeMap<&str, &Value>) -> Result<Valu
         return Err("joint connector kind is not supported yet".to_owned());
     }
     // Internally tagged Construction: fields live beside `kind`, not in `value`.
+    if value.get("after").is_some_and(nonempty) {
+        return Err("joint connector evaluation dependencies are not supported yet".to_owned());
+    }
     let resolved = field(value, "resolved")?;
     let mut matrix = [[0.0; 4]; 3];
     for (column, name) in ["x_axis", "y_axis", "z_axis", "origin"].iter().enumerate() {
