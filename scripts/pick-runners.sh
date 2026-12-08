@@ -8,6 +8,8 @@
 # GITHUB_TOKEN (needs `actions: read`), and counts the jobs that hold, or wait for, our runners:
 #   mac=true    no job holds or may be about to request our Mac runner
 #   flyer=true  fewer jobs than FLYER_SLOTS (default 6) are running on, or waiting for, a flyer runner
+#   flyer_pr=true  the queue and main would still keep FLYER_PR_RESERVE (default 3) idle runners after a pull request run
+#               puts its FLYER_PR_JOBS (default 2: clippy and the Linux test job) on flyer, i.e. flyer jobs <= slots - reserve - PR jobs
 # Writes those two lines to $GITHUB_OUTPUT (or stdout outside Actions).
 #
 # Env: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID (this run's own jobs are not counted),
@@ -15,7 +17,7 @@
 set -u
 
 out="${GITHUB_OUTPUT:-/dev/stdout}"
-pick() { printf 'mac=%s\nflyer=%s\n' "$1" "$2" >>"$out"; echo "picked: mac=$1 flyer=$2 ($3)" >&2; exit 0; }
+pick() { printf 'mac=%s\nflyer=%s\nflyer_pr=%s\n' "$1" "$2" "${4:-false}" >>"$out"; echo "picked: mac=$1 flyer=$2 flyer_pr=${4:-false} ($3)" >&2; exit 0; }
 
 repo="${GITHUB_REPOSITORY:-}"
 self="${GITHUB_RUN_ID:-0}"
@@ -64,4 +66,8 @@ mac=false
 flyer=false
 [ "$mac_jobs" -eq 0 ] && mac=true
 [ "$flyer_jobs" -lt "$slots" ] && flyer=true
-pick "$mac" "$flyer" "Mac jobs $mac_jobs, flyer jobs $flyer_jobs of $slots"
+reserve="${FLYER_PR_RESERVE:-3}"; prjobs="${FLYER_PR_JOBS:-2}"
+[[ "$reserve" =~ ^[0-9]+$ ]] || reserve=3; [[ "$prjobs" =~ ^[0-9]+$ ]] || prjobs=2
+flyer_pr=false
+[ "$((flyer_jobs + prjobs + reserve))" -le "$slots" ] && flyer_pr=true
+pick "$mac" "$flyer" "Mac jobs $mac_jobs, flyer jobs $flyer_jobs of $slots" "$flyer_pr"

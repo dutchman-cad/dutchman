@@ -97,6 +97,9 @@ jobs:
       # Self-hosted 'flyer' runners: the merge queue and pushes to main only. Every pull request
       # runs on GitHub-hosted runners (free for a public repository, and parallel), so PRs never
       # hold flyer slots the queue and main need. FLYER=off sends everything to GitHub.
+      # A pull request from a branch of this repository (never a fork) may put clippy and the Linux test job on flyer when the queue
+      # and main would still keep three idle runners (scripts/pick-runners.sh flyer_pr); otherwise it runs on GitHub as before.
+      flyer_pr: ${{ vars.FLYER != 'off' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.runners.outputs.flyer_pr == 'true' }}
       flyer: ${{ vars.FLYER != 'off' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.runners.outputs.flyer == 'true' }}
     steps:
       - name: Warn about an unrecognized release window value
@@ -110,6 +113,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
+          FLYER_PR_RESERVE: ${{ vars.FLYER_PR_RESERVE }}
         run: bash scripts/pick-runners.sh
       - id: diff
         env:
@@ -238,7 +242,7 @@ jobs:
   clippy:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
+    runs-on: ${{ (needs.changes.outputs.flyer == 'true' || needs.changes.outputs.flyer_pr == 'true') && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       # flyer is shared with other work: cap cargo's parallelism there so a burst of
@@ -286,7 +290,7 @@ jobs:
     # Stays on GitHub-hosted runners: it needs the wasm32-wasip2 target, which the shared runners do not carry,
     # and a job must not install targets on a shared box. rust-cache's cleanup of a runner's cargo bin
     # directory also removed the rustup the shared runners use.
-    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     # A cold wasm32 build of the plugin takes longer than 5 minutes; the tight limit cancelled it
     # on release-candidate runs.
     timeout-minutes: 20
@@ -309,7 +313,7 @@ jobs:
   plugin-size:
     needs: changes
     if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (needs.changes.outputs.plugin_size == 'true')
-    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
       CARGO_BUILD_JOBS: 2
@@ -342,7 +346,7 @@ jobs:
   plugin-host:
     needs: changes
     if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.full == 'true' || needs.changes.outputs.plugin == 'true')
-    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
@@ -393,7 +397,7 @@ jobs:
     # the merge queue, main, and pull requests from this repository by people (never forks or
     # bots). Warm build: about 6 min against 12 on GitHub. Set the repository variable FLYER to
     # 'off' to send these runs back to GitHub.
-    runs-on: ${{ (matrix.os == 'ubuntu-latest' && needs.changes.outputs.flyer == 'true') && fromJSON('["self-hosted", "flyer"]') || matrix.os }}
+    runs-on: ${{ (matrix.os == 'ubuntu-latest' && (needs.changes.outputs.flyer == 'true' || needs.changes.outputs.flyer_pr == 'true')) && fromJSON('["self-hosted", "flyer"]') || matrix.os }}
     # 35 on flyer while a new cadmpeg revision builds cold (about 27 min); back to 25 once the
     # cadmpeg decode slowdown in debug builds is fixed. Windows gets 60: GitHub's Windows runner
     # now passes 40 minutes on a cold build, and a cancelled run reads as a failed pull request.
@@ -762,7 +766,7 @@ jobs:
     if: (needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true') || needs.changes.outputs.lockfile == 'true'
     # Stays on GitHub-hosted runners: it needs the pinned older toolchain (1.88), and installing it
     # on a shared box changes that box's default toolchain for every later job.
-    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     # The check itself takes about 2 min; saving the cache on a busy hosted runner can take as long.
     timeout-minutes: 10
     steps:

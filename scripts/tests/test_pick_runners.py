@@ -42,7 +42,7 @@ def job(status, *labels, name=""):
 
 
 class PickRunners(unittest.TestCase):
-    def pick(self, data, token="t", slots=None, run_id="1"):
+    def pick(self, data, token="t", slots=None, run_id="1", pr=False):
         with tempfile.TemporaryDirectory() as tmp:
             gh = Path(tmp) / "gh"
             gh.write_text(FAKE_GH)
@@ -62,7 +62,20 @@ class PickRunners(unittest.TestCase):
             done = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stderr)
             lines = (Path(tmp) / "out").read_text().split()
-            return dict(line.split("=", 1) for line in lines)
+            picked = dict(line.split("=", 1) for line in lines)
+            if pr:
+                return picked
+            picked.pop("flyer_pr", None)
+            return picked
+
+    def test_pull_requests_take_flyer_only_while_three_runners_stay_free(self):
+        flyer = job("in_progress", "self-hosted", "flyer")
+        for count, expected in ((0, "true"), (1, "true"), (2, "false"), (6, "false")):
+            data = {"runs": {"in_progress": [2]}, "jobs": {"2": [flyer] * count}}
+            self.assertEqual(self.pick(data, pr=True)["flyer_pr"], expected, count)
+
+    def test_any_failure_keeps_pull_requests_on_github(self):
+        self.assertEqual(self.pick({"fail": True}, pr=True)["flyer_pr"], "false")
 
     def test_idle_runners_are_ours(self):
         data = {"runs": {"in_progress": [2]}, "jobs": {"2": [job("in_progress", "ubuntu-latest")]}}
