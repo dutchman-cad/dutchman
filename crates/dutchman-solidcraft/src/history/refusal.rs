@@ -8,6 +8,9 @@ const GAPS: &[(&str, &str, &str)] = &[
     ("its through-all cut has no earlier named body", "history/through-all-body-unresolved", "A through-all cut needs its earlier body resolved before its scope can be selected."),
     ("an extrude of a face to or from an object", "history/face-extrude-object", "A body-face profile with object extents needs a proven start frame and terminating surface."),
     ("fillets other than constant-radius or chord-length", "history/fillet-construction-unresolved", "This fillet construction has no exact editable mapping yet; substituting a constant radius would change its shape."),
+    ("variable fillets", "history/fillet-construction-unresolved", "This fillet's radius changes along its edges and has no exact editable mapping yet; substituting a constant radius would change its shape."),
+    ("curvature-continuous fillets", "history/fillet-construction-unresolved", "This fillet blends with curvature continuity and has no exact editable mapping yet; substituting a circular fillet would change its shape."),
+    ("fillets with a tangency weight", "history/fillet-construction-unresolved", "This fillet's tangency weight has no exact editable mapping yet; substituting a circular fillet would change its shape."),
     ("its edges include one the decoder picked as the likeliest", "history/fillet-edge-ambiguous", "The source names several possible edges for this fillet and the rounded one is not proven; rounding the likeliest could put the fillet on the wrong edge."),
     ("its thread designation", "history/thread-unit-mismatch", "The thread designation and numeric dimensions disagree; resolve the source thread table units before writing an editable annotation."),
 ];
