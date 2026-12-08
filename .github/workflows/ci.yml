@@ -93,6 +93,9 @@ jobs:
       # only when it touches the plugin, its packaging or the cadmpeg pin, or has the plugin-size label.
       plugin_size: ${{ steps.diff.outputs.code == 'true' && (github.event_name != 'pull_request' || steps.diff.outputs.plugin == 'true' || contains(github.event.pull_request.labels.*.name, 'plugin-size')) }}
       platform: ${{ steps.platform.outputs.platform }}
+      # A pull request that touches macOS-specific code or packaging runs the macOS test; others
+      # leave it to the merge queue and main, since GitHub's hosted macOS capacity is small.
+      macos: ${{ steps.diff.outputs.macos }}
       floor: ${{ steps.platform.outputs.floor }}
       # Self-hosted 'flyer' runners: the merge queue and pushes to main only. Every pull request
       # runs on GitHub-hosted runners (free for a public repository, and parallel), so PRs never
@@ -130,6 +133,7 @@ jobs:
             echo "placements=true" >> "$GITHUB_OUTPUT"
             echo "lockfile=true" >> "$GITHUB_OUTPUT"
             echo "plugin=true" >> "$GITHUB_OUTPUT"
+            echo "macos=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
@@ -139,6 +143,7 @@ jobs:
             echo "placements=true" >> "$GITHUB_OUTPUT"
             echo "lockfile=true" >> "$GITHUB_OUTPUT"
             echo "plugin=true" >> "$GITHUB_OUTPUT"
+            echo "macos=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if git diff --name-only "$BASE" HEAD | grep -qE '(^|/)Cargo\.(toml|lock)$'; then
@@ -151,6 +156,12 @@ jobs:
             echo "plugin=true" >> "$GITHUB_OUTPUT"
           else
             echo "plugin=false" >> "$GITHUB_OUTPUT"
+          fi
+          if git diff --name-only "$BASE" HEAD | grep -qiE '(macos|darwin|\.plist$|\.dmg$|\.icns$)' \
+            || git diff "$BASE" HEAD -- '*.rs' | grep -qE '^[-+].*(target_os *= *"macos"|target_vendor *= *"apple")'; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "macos=false" >> "$GITHUB_OUTPUT"
           fi
           if git diff --name-only "$BASE" HEAD | grep -qE '^crates/dutchman-(core|solidcraft)/src/assembly' \
             || git diff "$BASE" HEAD -- Cargo.toml Cargo.lock | grep -qE '^[-+][^-+].*cadmpeg'; then
@@ -632,11 +643,13 @@ jobs:
       - run: cargo test --locked -p dutchman --test readme
       - run: cargo test --locked -p dutchman --test cli formats_markdown_matches_the_formats_page
 
-  # macOS runs for selected platform-sensitive PRs and Rust changes in full runs.
+  # macOS runs for Rust changes in the merge queue and on main, and for pull requests that touch
+  # macOS-specific code or packaging. GitHub's hosted macOS capacity is small, so ordinary pull
+  # requests don't wait for it; our Mac runner takes the job whenever it is idle.
   test-macos:
     name: test (macos-latest)
     needs: changes
-    if: (needs.changes.outputs.full == 'true' && needs.changes.outputs.rust == 'true') || (github.event_name == 'pull_request' && needs.changes.outputs.platform == 'true')
+    if: ((needs.changes.outputs.full == 'true' || github.event_name == 'merge_group') && needs.changes.outputs.rust == 'true') || (github.event_name == 'pull_request' && needs.changes.outputs.macos == 'true')
     runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || needs.changes.outputs.mac != 'true') && 'macos-latest' || fromJSON('["self-hosted","macOS","ARM64","mini256"]') }}
     timeout-minutes: 95
     env:
@@ -945,7 +958,7 @@ jobs:
               "test": code or (event == "pull_request" and outputs.get("platform") == "true"), "docs": not code,
               "wasm": native, "msrv": native or outputs.get("lockfile") == "true",
               "solidcraft-roundtrip": native or (event == "merge_group" and code) or (event == "pull_request" and outputs.get("floor") == "true"),
-              "test-macos": (full and outputs.get("rust") == "true") or (event == "pull_request" and outputs.get("platform") == "true"),
+              "test-macos": ((full or event == "merge_group") and outputs.get("rust") == "true") or (event == "pull_request" and outputs.get("macos") == "true"),
               "placements": full or (event == "merge_group" and code) or (event == "pull_request" and outputs.get("placements") == "true"),
               "release-build": event == "workflow_dispatch" and os.environ["RELEASE_BUILDS"] == "true",
           }

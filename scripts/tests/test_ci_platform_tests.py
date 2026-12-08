@@ -92,7 +92,8 @@ class PlatformTests(unittest.TestCase):
                 values = {'github.event_name': event, 'needs.changes.outputs.full': str(event == 'push').lower(),
                           'needs.changes.outputs.code': 'true', 'needs.changes.outputs.rust': 'true',
                           'needs.changes.outputs.platform': str(selected).lower(),
-                          'needs.changes.outputs.floor': str(selected).lower()}
+                          'needs.changes.outputs.floor': str(selected).lower(),
+                          'needs.changes.outputs.macos': str(selected).lower()}
                 def evaluate(expression):
                     for key, value in values.items():
                         expression = expression.replace(key, repr(value))
@@ -100,8 +101,8 @@ class PlatformTests(unittest.TestCase):
                 for job in ('test-macos', 'solidcraft-roundtrip'):
                     block = workflow.split('  ' + job + ':\n', 1)[1]
                     condition = next(line[8:] for line in block.splitlines() if line.startswith('    if: '))
-                    # The merge queue replays code changes in SolidCraft; macOS runs only after merge.
-                    queued = job == 'solidcraft-roundtrip' and event == 'merge_group'
+                    # The merge queue replays code changes in SolidCraft and tests them on macOS.
+                    queued = event == 'merge_group'
                     self.assertEqual(evaluate(condition),
                                      event == 'push' or queued or (event == 'pull_request' and selected))
                 test = workflow.split('  test:\n', 1)[1].split('  test-arm:', 1)[0]
