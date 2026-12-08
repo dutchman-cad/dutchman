@@ -28183,8 +28183,20 @@ fn converted_part_has_a_parts_library_picture() {
     let png = read("cache/thumbnail.png");
     let key: Value = serde_json::from_slice(&read("cache/thumbnail.json")).unwrap();
     assert_eq!(key["format"], "solidcraft-thumbnail/2");
-    assert_eq!(key["document"], format!("{:x}", Sha256::digest(&document)));
-    assert_eq!(key["payload"], format!("{:x}", Sha256::digest(&png)));
+    assert_eq!(
+        key["document"],
+        Sha256::digest(&document)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    assert_eq!(
+        key["payload"],
+        Sha256::digest(&png)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
     assert!(png.len() <= 512 << 10);
     assert_eq!(png.get(..8), Some(b"\x89PNG\r\n\x1a\n".as_slice()));
     assert_eq!(png.get(16..20), Some(512_u32.to_be_bytes().as_slice()));
