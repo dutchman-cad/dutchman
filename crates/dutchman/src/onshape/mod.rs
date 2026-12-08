@@ -1903,10 +1903,10 @@ fn capture<C: HttpClient>(
                 }
                 if final_ids.is_none() {
                     remaining = remaining.saturating_add(fetcher.missing(&configuration_path, ""));
-                    remaining = remaining
-                        .saturating_add(fetcher.missing(&variables_path, VARIABLES_QUERY));
-                    remaining = remaining
-                        .saturating_add(fetcher.missing(&format!("{base}/sketches"), ""));
+                    remaining =
+                        remaining.saturating_add(fetcher.missing(&variables_path, VARIABLES_QUERY));
+                    remaining =
+                        remaining.saturating_add(fetcher.missing(&format!("{base}/sketches"), ""));
                 }
                 if !sketch_only(list) {
                     remaining = remaining.saturating_add(fetcher.step_calls_missing(source, &eid)?);
