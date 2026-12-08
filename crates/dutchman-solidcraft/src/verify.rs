@@ -3564,7 +3564,8 @@ mod tests {
         );
         assert!(log.contains("--command=solidcraft-cli"), "{log}");
         assert!(
-            log.trim_end().ends_with("io.tangencylabs.solidcraft --version")
+            log.trim_end()
+                .ends_with("io.tangencylabs.solidcraft --version")
                 || log.contains("io.tangencylabs.solidcraft --version"),
             "{log}"
         );
