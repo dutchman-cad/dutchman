@@ -12486,8 +12486,7 @@ fn torus_ring() -> Value {
 }
 
 #[test]
-fn a_new_body_extrude_to_a_historical_curved_face_imports_its_result_and_later_features_continue()
-{
+fn a_new_body_extrude_to_a_historical_curved_face_imports_its_result_and_later_features_continue() {
     let (document, report) = convert(
         &historical_curved_end("new_body", torus_ring()),
         &trim_extent_writer(),
@@ -12510,7 +12509,8 @@ fn a_new_body_extrude_to_a_historical_curved_face_imports_its_result_and_later_f
     let loss = curved_end_import(&report).unwrap();
     assert_eq!(loss.severity, Severity::Degraded);
     assert!(
-        loss.detail.contains("curved (torus) face is not supported yet"),
+        loss.detail
+            .contains("curved (torus) face is not supported yet"),
         "{}",
         loss.detail
     );
