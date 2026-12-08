@@ -1417,6 +1417,122 @@ pub(crate) fn replay_named(
     }
 }
 
+/// A stored base body's import is source evidence, rather than a rebuilt body.
+/// Only explicit errors naming that import may leave source centers unchecked.
+pub(crate) fn source_checkpoint(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    design: &[u8],
+    names: &[Value],
+    stored: &[StoredBody],
+) -> (Outcome, Option<Vec<Placed>>, Vec<String>) {
+    let mut value = match cli.measure(design, timeout, "prefix") {
+        Ok(value) => value,
+        Err(why) => return (Outcome::Unverified(why), None, Vec::new()),
+    };
+    let mut notes = Vec::new();
+    if value
+        .get("bodies")
+        .and_then(Value::as_array)
+        .is_some_and(|bodies| bodies.len() > 100_000)
+    {
+        return (
+            Outcome::Unverified("Verification body count exceeds the supported limit".to_owned()),
+            None,
+            notes,
+        );
+    }
+    if let Some(bodies) = value.get_mut("bodies").and_then(Value::as_array_mut) {
+        bodies.retain(|body| {
+            let name = body.get("name").and_then(Value::as_str);
+            let error = body
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            if let (Some(name), Some(error)) = (name, error) {
+                if names.iter().any(|n| n.as_str() == Some(name)) {
+                    notes.push(format!(
+                        "Source checkpoint body {name:?} is unchecked: {error}"
+                    ));
+                    return false;
+                }
+            }
+            true
+        });
+    }
+    if value.get("evaluation_failed").is_some() {
+        return (
+            Outcome::Unverified("checkpoint evaluation failed".to_owned()),
+            None,
+            notes,
+        );
+    }
+    if value
+        .get("bodies")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|body| {
+            body.get("error")
+                .and_then(Value::as_str)
+                .is_some_and(|why| !why.is_empty())
+        })
+    {
+        return (
+            Outcome::Unverified(
+                "SolidCraft could not measure a replayed checkpoint body".to_owned(),
+            ),
+            None,
+            notes,
+        );
+    }
+    let eval = match parse(&value) {
+        Ok(eval) => eval,
+        Err(why) => return (Outcome::Unverified(why), None, notes),
+    };
+    if let Some(outcome) = timeline_outcome(&eval) {
+        return (outcome, None, notes);
+    }
+    let placed: Vec<_> = eval
+        .bodies
+        .iter()
+        .map(|body| Placed {
+            center: body.center,
+            size: body.size,
+        })
+        .collect();
+    if !notes.is_empty() {
+        // Match each measured body to a distinct stored center before allowing the
+        // explicitly unmeasured source bodies to account for remaining centers.
+        let mut remaining = stored.to_vec();
+        for body in &placed {
+            let Some(index) = remaining.iter().position(|want| {
+                bodies_match(
+                    Some(std::slice::from_ref(want)),
+                    Some(std::slice::from_ref(body)),
+                )
+            }) else {
+                return (
+                    Outcome::Unverified(
+                        "measured checkpoint body does not match the source".to_owned(),
+                    ),
+                    None,
+                    notes,
+                );
+            };
+            remaining.remove(index);
+        }
+        if remaining.len() > notes.len() {
+            return (
+                Outcome::Unverified("checkpoint has additional unmeasured bodies".to_owned()),
+                None,
+                notes,
+            );
+        }
+    }
+    (Outcome::Matches, Some(placed), notes)
+}
+
 /// One body's volume and box as SolidCraft measures it, for comparing a retained prefix with
 /// the source's final shape.
 #[derive(Clone, Copy, Debug, PartialEq)]
