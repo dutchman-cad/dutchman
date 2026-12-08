@@ -629,7 +629,7 @@ jobs:
         with:
           shared-key: test-ubuntu-latest-debug
           save-if: false
-      - run: cargo test --locked -p dutchman --test all readme::
+      - run: "cargo test --locked -p dutchman --test all readme::"
       - run: cargo test --locked -p dutchman --test all cli::formats_markdown_matches_the_formats_page
 
   # macOS runs for selected platform-sensitive PRs and Rust changes in full runs.
