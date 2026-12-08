@@ -547,6 +547,45 @@ fn set_operation(row: &mut Value, operation: Value) {
 #[cfg(feature = "design-port-tests")]
 #[doc(hidden)]
 pub mod design_port {
+    /// Exercise the shared projection for a Solid Edge part during the staged port.
+    /// Assemblies require scoped component history and are not admitted here.
+    pub fn project_solid_edge(
+        format: crate::Format,
+        ir: &mut cadmpeg_ir::CadIr,
+        report: &mut crate::Report,
+    ) -> Result<Option<super::Projected>, &'static str> {
+        match format {
+            crate::Format::SolidEdgePart | crate::Format::SolidEdgeSheetMetal => {
+                let result = super::project(ir, report);
+                if result.as_ref().is_some_and(|written| written.unprojected > 0) {
+                    for feature in &ir.model.features {
+                        let Ok(row) = serde_json::to_value(feature) else {
+                            continue;
+                        };
+                        if row
+                            .pointer("/definition/value/kind")
+                            .and_then(serde_json::Value::as_str)
+                            == Some("native")
+                        {
+                            let name = row
+                                .get("name")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("Solid Edge feature");
+                            report.push_coded(
+                                crate::Severity::Degraded,
+                                name,
+                                super::CODE_FEATURE,
+                                "this Solid Edge design operation is not supported yet; kept the final geometry",
+                            );
+                        }
+                    }
+                }
+                Ok(result)
+            }
+            _ => Err("design-port history for this document kind is not supported yet"),
+        }
+    }
+
     pub use super::datum::{read as read_datums, Datum};
     pub use super::parameters::Parameter;
     pub use super::sketch_constraints::{read as read_constraints, Constraints};

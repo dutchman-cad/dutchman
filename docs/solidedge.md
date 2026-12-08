@@ -35,7 +35,9 @@ The steps below track detection, geometry, and the remaining history and assembl
 
 ## Testing
 
-There are no Solid Edge test files yet. Tests use synthetic files only; Solid Edge ones will come
+Native Solid Edge fixtures are not included. Design-history tests build synthetic CADIR
+documents in code; these prove shared mapping, not native decoding. Tests use synthetic files
+only; native Solid Edge fixtures will come
 from cadmpeg's encoders once the codec exists
 ([#854](https://github.com/dutchman-cad/dutchman/issues/854)). The `.dft` drawing tests build
 their files in code.
