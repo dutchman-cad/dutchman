@@ -1884,13 +1884,12 @@ fn parameters_only(model: &Model) -> bool {
 }
 
 /// A neutral timeline that builds sketches and no solids or surfaces needs no STEP fallback.
-/// Wire bodies (edges, no faces) are no solids or surfaces: a part may hold the wire bodies of
-/// its sketches beside the sketches.
+/// Use the STEP planner: stored sketch geometry can include a sheet whose faces have no
+/// writable bounds, as well as wire bodies. Neither supplies an imported body.
 fn sketches_only(model: &Model) -> bool {
     use cadmpeg_ir::features::FeatureOperation;
     model.assembly.is_none()
         && model.source_step.is_none()
-        && model.ir.geometry.faces.is_empty()
         && !model.ir.model.sketches.is_empty()
         && model.ir.model.features.iter().all(|feature| {
             feature.suppressed == Some(true)
@@ -1904,6 +1903,7 @@ fn sketches_only(model: &Model) -> bool {
                         | FeatureOperation::Native { .. }
                 )
         })
+        && matches!(step::geometry_restatable(model), Err(Error::NoGeometry(_)))
 }
 
 /// Whether any part `assembly` places, at any depth, has geometry SolidCraft can import.

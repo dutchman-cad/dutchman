@@ -57,6 +57,20 @@ fn entry(
     bytes[120..128].copy_from_slice(&(if sector.is_some() { 4096u64 } else { 0 }).to_le_bytes());
 }
 
+/// An empty partition using the cube builder's header and end marker.
+pub fn empty_partition() -> Vec<u8> {
+    let description = b": TRANSMIT FILE (partition)";
+    let schema = b"SCH_999_13006";
+    let mut bytes = b"PS".to_vec();
+    bytes.extend_from_slice(&u32::try_from(description.len()).unwrap().to_be_bytes());
+    bytes.extend_from_slice(description);
+    bytes.extend_from_slice(&u32::try_from(schema.len()).unwrap().to_be_bytes());
+    bytes.extend_from_slice(schema);
+    bytes.extend_from_slice(&0u32.to_be_bytes());
+    bytes.extend_from_slice(&[0, 1, 0, 1]);
+    bytes
+}
+
 /// A compound file whose root has the given class and holds `PSMroots` and `JSitesList`,
 /// followed by one `.P_B` stream for each partition.
 pub fn document(class: [u8; 16], partitions: &[Vec<u8>]) -> Vec<u8> {

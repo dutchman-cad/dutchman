@@ -551,7 +551,7 @@ fn inspect_json_shows_what_would_map_without_writing() {
     let report = json_of(&out);
     assert_eq!(report["schema"], "dutchman.inspect/1");
     assert_eq!(report["geometry"]["bodies"], 1);
-    // Its one body is a sketch's wire body, with no face: the sketches are what is written.
+    // The synthetic sheet cannot supply an imported body; its sketch is what is written.
     assert_eq!(report["mode"], "history");
     assert_eq!(report["history"]["mapped"], 1);
     assert_eq!(report["history"]["total"], 1);
@@ -4675,7 +4675,10 @@ fn empty_solid_edge_parts_write_no_file_and_resume_without_one() {
     let input = inputs.join("empty.par");
     std::fs::write(
         &input,
-        solid_edge_fixture::document(solid_edge_fixture::PART_CLASS, &[]),
+        solid_edge_fixture::document(
+            solid_edge_fixture::PART_CLASS,
+            &[solid_edge_fixture::empty_partition()],
+        ),
     )
     .unwrap();
     let output = dir.path().join("empty.solidcraft");
@@ -4726,7 +4729,7 @@ fn empty_solid_edge_parts_write_no_file_and_resume_without_one() {
 }
 
 #[test]
-fn convert_writes_the_synthetic_sketch_only_fixture() {
+fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
     let output = scratch("sketch-only.solidcraft");
     let converted = dutchman(&[
         "convert",
