@@ -1581,3 +1581,34 @@ mod tests {
         }
     }
 }
+
+/// Internal proof seam for downstream drawing writers; absent in normal builds.
+#[cfg(feature = "design-port-tests")]
+#[doc(hidden)]
+pub mod design_port {
+    pub use crate::ir_read::{Fallback, ReadView, ScopeRead, Source};
+    use cadmpeg_ir::{drawings::Drawing, semantic_annotations::SemanticAnnotation};
+
+    /// The pinned drawing records admitted as one complete scope.
+    pub type Records = (Vec<Drawing>, Vec<SemanticAnnotation>);
+
+    /// Do not project authoring coordinates into paper space.
+    pub fn read(
+        view: &ReadView,
+        definition: &str,
+        legacy: impl FnOnce() -> Vec<Records>,
+    ) -> ScopeRead<Records, String> {
+        view.read_design_first(
+            definition,
+            |_| legacy(),
+            |scope, record| {
+                let records = super::scoped::records(scope, record)?;
+                if records.0.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    Ok(vec![records])
+                }
+            },
+        )
+    }
+}
