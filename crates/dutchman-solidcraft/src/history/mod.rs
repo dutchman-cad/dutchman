@@ -2988,7 +2988,9 @@ fn map_feature(
         {
             Ok(Mapped::Nothing)
         }
-        Some("sketch_block_definition" | "sketch_block_instance") => {
+        // A reusable definition contributes no geometry until an instance inserts it.
+        Some("sketch_block_definition") => Ok(Mapped::Nothing),
+        Some("sketch_block_instance") => {
             Err(blocks::refusal(operation_kind(feature), definition))
         }
         Some("sketch") => sketch::map(feature, definition, ctx, report).map(Mapped::Feature),
@@ -4010,6 +4012,22 @@ mod tests {
             .unwrap_err(),
             "its one input body is not the one body an earlier feature named"
         );
+    }
+
+    #[test]
+    fn block_definitions_do_not_block_later_history() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        let mut report = Report::default();
+        let mut preceding = Vec::new();
+        for sketch in [Value::Null, json!("sketch:1")] {
+            let feature = json!({"definition": {"kind": "operation",
+                "value": {"kind": "sketch_block_definition", "value": {"sketch": sketch}}}});
+            assert!(matches!(
+                map_feature(&feature, &mut ctx, &mut report, &mut preceding),
+                Ok(Mapped::Nothing)
+            ));
+        }
     }
 
     #[test]
