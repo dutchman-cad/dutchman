@@ -1,6 +1,7 @@
 //! Bounded, injectable HTTP transport. Redirects never forward credentials.
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use super::{auth::Auth, Error, ErrorKind, Result, MAX_RESPONSE};
@@ -24,6 +25,8 @@ pub struct Response {
 /// Implementations must bound response allocation and must not log request headers.
 pub trait HttpClient {
     fn send(&mut self, request: &Request) -> Result<Response>;
+    /// Wait before creating request timestamps and signatures.
+    fn before_request(&mut self) {}
     fn now(&self) -> SystemTime {
         SystemTime::now()
     }
@@ -39,6 +42,87 @@ pub trait HttpClient {
     }
     fn sleep(&mut self, duration: Duration) {
         std::thread::sleep(duration);
+    }
+}
+
+/// The longest pace a fetch accepts between calls, in seconds.
+pub const MAX_MIN_INTERVAL: f64 = 600.0;
+
+/// Checks a `--min-interval` / `min_interval` value and turns it into a [`Duration`].
+pub fn parse_min_interval(seconds: f64) -> Result<Duration> {
+    if !seconds.is_finite() || !(0.0..=MAX_MIN_INTERVAL).contains(&seconds) {
+        return Err(Error::new(
+            ErrorKind::Url,
+            "The minimum interval must be a number of seconds from 0 to 600.",
+        ));
+    }
+    Ok(Duration::from_secs_f64(seconds))
+}
+
+/// The previous call's finish time and next allowed send time, shared between fetches.
+pub type LastCall = Arc<Mutex<Option<(SystemTime, SystemTime)>>>;
+
+/// The process-wide record of the last Onshape call, so fetches one after another in the same
+/// process (a series of links, the estimate and its fetch) keep the pace between them.
+pub fn process_last_call() -> LastCall {
+    static LAST: std::sync::OnceLock<LastCall> = std::sync::OnceLock::new();
+    LAST.get_or_init(LastCall::default).clone()
+}
+
+/// Spaces calls at least `interval` apart, measured from the end of one call to the start of
+/// the next, using the inner client's own clock and sleep so tests need no real waiting.
+/// A 429 still waits `Retry-After`; this only adds the gap before the next call.
+pub struct Paced<'a, C> {
+    inner: &'a mut C,
+    interval: Duration,
+    last: LastCall,
+}
+
+impl<'a, C: HttpClient> Paced<'a, C> {
+    pub fn new(inner: &'a mut C, interval: Duration, last: LastCall) -> Self {
+        Self {
+            inner,
+            interval,
+            last,
+        }
+    }
+}
+
+impl<C: HttpClient> HttpClient for Paced<'_, C> {
+    fn before_request(&mut self) {
+        let last = self.last.lock().ok().and_then(|last| *last);
+        if let Some((finished, previous_deadline)) = last {
+            let deadline = finished
+                .checked_add(self.interval)
+                .unwrap_or(previous_deadline)
+                .max(previous_deadline);
+            if let Ok(wait) = deadline.duration_since(self.inner.now()) {
+                if !wait.is_zero() {
+                    self.inner.sleep(wait);
+                }
+            }
+        }
+        self.inner.before_request();
+    }
+    fn send(&mut self, request: &Request) -> Result<Response> {
+        let result = self.inner.send(request);
+        let finished = self.inner.now();
+        if let Ok(mut last) = self.last.lock() {
+            *last = Some((
+                finished,
+                finished.checked_add(self.interval).unwrap_or(finished),
+            ));
+        }
+        result
+    }
+    fn now(&self) -> SystemTime {
+        self.inner.now()
+    }
+    fn nonce(&self) -> Result<String> {
+        self.inner.nonce()
+    }
+    fn sleep(&mut self, duration: Duration) {
+        self.inner.sleep(duration);
     }
 }
 
@@ -196,6 +280,7 @@ impl<C: HttpClient> Session<'_, C> {
                     return Err(self.error(ErrorKind::Stopped, "Fetch stopped. What it fetched is kept; fetch the same link again to continue with only the missing calls."));
                 }
             }
+            self.client.before_request();
             let date = httpdate::fmt_http_date(self.client.now());
             let nonce = self.client.nonce()?;
             let authorization = self

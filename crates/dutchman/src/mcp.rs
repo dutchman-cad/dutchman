@@ -298,12 +298,13 @@ fn onshape_fetch(args: &Map<String, Value>) -> Result<Value, String> {
                 "out",
                 "version",
                 "max_calls",
+                "min_interval",
                 "bearer_token_file",
                 "assembly_step",
             ],
         )
         .map_err(|_| {
-            "Use only document_url, out, version, max_calls, assembly_step, and bearer_token_file"
+            "Use only document_url, out, version, max_calls, min_interval, assembly_step, and bearer_token_file"
                 .to_owned()
         })?;
         let document_url = args
@@ -326,7 +327,15 @@ fn onshape_fetch(args: &Map<String, Value>) -> Result<Value, String> {
                     .ok_or("max_calls must be a whole number from 0 to 4294967295")?,
             ),
         };
+        let min_interval = match args.get("min_interval") {
+            None => 0.0,
+            Some(value) => value
+                .as_f64()
+                .filter(|v| v.is_finite() && (0.0..=crate::onshape::MAX_MIN_INTERVAL).contains(v))
+                .ok_or("The minimum interval must be a number of seconds from 0 to 600.")?,
+        };
         Ok(crate::onshape::FetchOptions {
+            min_interval,
             assembly_step: match args.get("assembly_step") {
                 None => false,
                 Some(Value::Bool(v)) => *v,
@@ -345,7 +354,7 @@ fn onshape_fetch(args: &Map<String, Value>) -> Result<Value, String> {
         Ok(options) => crate::onshape::run(&options),
         Err(_) => crate::json::onshape_fetch(&Err(crate::onshape::Error::new(
             crate::onshape::ErrorKind::Url,
-            "Use document_url (string), optional out, version, and bearer_token_file (strings), max_calls (whole number from 0 to 4294967295), and assembly_step (boolean). No other arguments are accepted.",
+            "Use document_url (string), optional out, version, and bearer_token_file (strings), max_calls (whole number from 0 to 4294967295), min_interval (seconds, 0 to 600), and assembly_step (boolean). No other arguments are accepted.",
         ))),
     })
 }
@@ -446,7 +455,8 @@ fn tools() -> Value {
                 "version": {"type": "string", "description": "Immutable Onshape version ID overriding the URL."},
                 "bearer_token_file": {"type": "string", "description": "Private local token file path. Alternatively set DUTCHMAN_ONSHAPE_BEARER_TOKEN in the server environment. Never pass a token value."},
                 "assembly_step": {"type": "boolean", "default": false, "description": "Also capture an assembly STEP; 2 to 22 more API calls, depending on how long Onshape takes. Failure leaves bundle conversion available."},
-                "max_calls": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Optional hard ceiling on real Onshape API calls (cached replies cost none), and the go-ahead to spend up to it. Omitted, the tool estimates first and, if the fetch is above 50 calls, stops before fetching with error code onshape/approval and estimated_calls; ask the user (Onshape Free plans allow 2,500 calls a year), then call again with max_calls set. The tool never asks anyone itself."}
+                "min_interval": {"type": "number", "minimum": 0, "maximum": 600, "description": "Optional least number of seconds between Onshape API calls in this fetch, and before the next fetch in this session starts (0 to 600, default 0: no added wait). A 429 still waits for Retry-After."},
+            "max_calls": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Optional hard ceiling on real Onshape API calls (cached replies cost none), and the go-ahead to spend up to it. Omitted, the tool estimates first and, if the fetch is above 50 calls, stops before fetching with error code onshape/approval and estimated_calls; ask the user (Onshape Free plans allow 2,500 calls a year), then call again with max_calls set. The tool never asks anyone itself."}
             }, "required": ["document_url"], "additionalProperties": false},
             "outputSchema": {"type": "object", "properties": {
                 "schema": {"const": "dutchman.onshape-fetch/1"}, "ok": {"type": "boolean"},

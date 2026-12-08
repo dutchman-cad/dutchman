@@ -766,6 +766,7 @@ pub(crate) fn estimate_calls(
         max_calls: None,
         yes: false,
         json: false,
+        min_interval: 0.0,
     })
     .map(|estimate| estimate.calls)
     .map_err(|why| why.message.to_owned())
@@ -869,6 +870,7 @@ pub(crate) fn step_fetch_options(
         max_calls,
         yes: true,
         json: false,
+        min_interval: 0.0,
     })
 }
 

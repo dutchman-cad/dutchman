@@ -3467,3 +3467,170 @@ fn assembly_fetch_lists_external_references_and_reports_the_missing_geometry() {
         "elementId": "eeeeeeeeeeeeeeeeeeeeeeee"
     })));
 }
+
+/// A mock with a virtual clock: each call takes 50 ms, and a sleep moves the clock on.
+struct Timed {
+    mock: Mock,
+    clock: Duration,
+    starts: Vec<Duration>,
+    ends: Vec<Duration>,
+}
+impl Timed {
+    fn new(mock: Mock) -> Self {
+        Self {
+            mock,
+            clock: Duration::ZERO,
+            starts: Vec::new(),
+            ends: Vec::new(),
+        }
+    }
+}
+impl HttpClient for Timed {
+    fn send(&mut self, request: &Request) -> Result<Response> {
+        assert_eq!(
+            request.headers.get("Date"),
+            Some(&httpdate::fmt_http_date(self.now()))
+        );
+        self.starts.push(self.clock);
+        let reply = self.mock.send(request);
+        self.clock += Duration::from_millis(50);
+        self.ends.push(self.clock);
+        reply
+    }
+    fn now(&self) -> SystemTime {
+        self.mock.now() + self.clock
+    }
+    fn nonce(&self) -> Result<String> {
+        self.mock.nonce()
+    }
+    fn sleep(&mut self, delay: Duration) {
+        self.clock += delay;
+        self.mock.sleeps.push(delay);
+    }
+}
+
+fn fetch_into(client: &mut impl HttpClient, dir: &tempfile::TempDir) -> Result<FetchReport> {
+    fetch(
+        client,
+        &credentials(),
+        &source(PS),
+        &dir.path().join("test.onshape-bundle"),
+        &dir.path().join("cache"),
+        50,
+    )
+}
+
+fn assert_spaced(timed: &Timed, interval: Duration) {
+    assert!(timed.starts.len() > 3);
+    for (index, start) in timed.starts.iter().enumerate().skip(1) {
+        let gap = *start - timed.ends[index - 1];
+        assert!(
+            gap >= interval,
+            "call {index} started {gap:?} after the last"
+        );
+    }
+}
+
+#[test]
+fn a_min_interval_spaces_the_calls_of_a_fetch() {
+    let dir = tempfile::tempdir().unwrap();
+    let interval = Duration::from_secs(600);
+    let mut timed = Timed::new(partstudio_mock(MID, "1"));
+    let report = {
+        let mut paced = Paced::new(&mut timed, interval, LastCall::default());
+        fetch_into(&mut paced, &dir).unwrap()
+    };
+    assert_eq!(report.calls, 7);
+    assert_spaced(&timed, interval);
+    // No wait before the first call.
+    assert_eq!(timed.starts[0], Duration::ZERO);
+}
+
+#[test]
+fn a_min_interval_also_spaces_one_fetch_from_the_next() {
+    let interval = Duration::from_secs(5);
+    let last = LastCall::default();
+    let mut mock = partstudio_mock(MID, "1");
+    mock.replies.extend(partstudio_replies(MID, "2"));
+    let mut timed = Timed::new(mock);
+    for _ in 0..2 {
+        let dir = tempfile::tempdir().unwrap();
+        let mut paced = Paced::new(&mut timed, interval, last.clone());
+        fetch_into(&mut paced, &dir).unwrap();
+    }
+    assert_eq!(timed.starts.len(), 14);
+    assert_spaced(&timed, interval);
+}
+
+#[test]
+fn sequential_fetches_honor_both_intervals() {
+    for intervals in [[5, 0], [0, 5]] {
+        let last = LastCall::default();
+        let mut mock = partstudio_mock(MID, "1");
+        mock.replies.extend(partstudio_replies(MID, "2"));
+        let mut timed = Timed::new(mock);
+        for seconds in intervals {
+            let dir = tempfile::tempdir().unwrap();
+            let mut paced = Paced::new(&mut timed, Duration::from_secs(seconds), last.clone());
+            fetch_into(&mut paced, &dir).unwrap();
+        }
+        assert_eq!(timed.starts.len(), 14);
+        for index in 1..14 {
+            let seconds = if index == 7 {
+                5
+            } else if index < 7 {
+                intervals[0]
+            } else {
+                intervals[1]
+            };
+            // Each ACTIVE export waits one second before its first status poll.
+            // Pacing adds only the remainder of the interval after that backoff.
+            let poll_backoff = if index == 5 || index == 12 { 1 } else { 0 };
+            assert_eq!(
+                timed.starts[index] - timed.ends[index - 1],
+                Duration::from_secs(seconds.max(poll_backoff))
+            );
+        }
+    }
+}
+
+#[test]
+fn no_min_interval_adds_no_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut timed = Timed::new(partstudio_mock(MID, "1"));
+    {
+        let mut paced = Paced::new(&mut timed, Duration::ZERO, LastCall::default());
+        fetch_into(&mut paced, &dir).unwrap();
+    }
+    // The ACTIVE export still needs its one-second status-poll backoff.
+    // No zero-duration pacing sleeps or other waits should be added.
+    assert_eq!(timed.mock.sleeps, vec![Duration::from_secs(1)]);
+}
+
+#[test]
+fn retry_after_is_still_honored_under_a_min_interval() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut mock = Mock::default();
+    let mut throttled = response(429, json!({}));
+    throttled.headers.insert("retry-after".into(), "7".into());
+    mock.replies.push_back(throttled);
+    mock.replies.extend(partstudio_replies(MID, "1"));
+    let mut timed = Timed::new(mock);
+    {
+        let mut paced = Paced::new(&mut timed, Duration::from_secs(1), LastCall::default());
+        fetch_into(&mut paced, &dir).unwrap();
+    }
+    assert!(timed.mock.sleeps.contains(&Duration::from_secs(7)));
+    assert_spaced(&timed, Duration::from_secs(1));
+}
+
+#[test]
+fn min_interval_must_be_from_zero_to_six_hundred_seconds() {
+    for good in [0.0, 0.5, 600.0] {
+        assert!(parse_min_interval(good).is_ok(), "{good}");
+    }
+    for bad in [-1.0, 600.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let error = parse_min_interval(bad).unwrap_err();
+        assert!(error.message.contains("0 to 600"), "{bad}");
+    }
+}
