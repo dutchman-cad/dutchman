@@ -286,19 +286,43 @@ jobs:
   wasm:
     needs: changes
     if: needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true'
-    # Stays on GitHub-hosted runners: it needs the wasm32-wasip2 target, which the shared runners do not carry,
-    # and a job must not install targets on a shared box. rust-cache's cleanup of a runner's cargo bin
-    # directory also removed the rustup the shared runners use.
-    runs-on: ubuntu-latest
+    # 'flyer-wasm' runners (provisioned with both wasm targets) when the picker finds a free flyer slot,
+    # GitHub-hosted otherwise. A job never installs targets on a shared box, and rust-cache stays off
+    # there (its cleanup of a runner's cargo bin directory once removed the shared rustup).
+    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
     # A cold wasm32 build of the plugin takes longer than 5 minutes; the tight limit cancelled it
     # on release-candidate runs.
     timeout-minutes: 20
     steps:
+      # flyer is shared with other work: cap cargo's parallelism there. GitHub-hosted runners are untouched.
+      - name: Cap cargo parallelism on the shared flyer runner
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
+      # A flyer runner's reused workspace can hold a clone missing objects it claims; start it clean.
+      - name: Clear a corrupt reused workspace
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          if [ -d "$GITHUB_WORKSPACE/.git" ] && ! git -C "$GITHUB_WORKSPACE" fsck --connectivity-only --no-progress >/dev/null 2>&1; then
+            echo "::warning::corrupt git workspace on $RUNNER_NAME; clearing it before checkout"
+            find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          fi
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        if: runner.environment == 'github-hosted'
         with:
           targets: wasm32-wasip2,wasm32-unknown-unknown
+      # Self-hosted 'flyer-wasm' runners carry the toolchains, wasm targets, wasm-tools and a permanent
+      # swap file (checked, never installed), and keep their build between runs.
+      - name: Keep the build on the self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-wasm" >> "$GITHUB_ENV"
+          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; fi
+          bash scripts/ci-runner-toolchain.sh target:wasm32-wasip2 target:wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: wasm32-wasip2
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -308,17 +332,28 @@ jobs:
 
   # The plugin's wasm build, run: the component host test imports every Fusion fixture through the
   # real component, so code that only fails on wasm32-unknown-unknown (a thread that cannot start)
-  # stops here as a trap instead of in SolidCraft. Needs the wasm32 target, so GitHub-hosted.
+  # stops here as a trap instead of in SolidCraft. Needs the wasm32 target: 'flyer-wasm' runners carry it.
   plugin-size:
     needs: changes
     if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (needs.changes.outputs.plugin_size == 'true')
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
     timeout-minutes: 120
     env:
       CARGO_BUILD_JOBS: 2
     steps:
+      # A flyer runner's reused workspace can hold a clone missing objects it claims; start it clean.
+      - name: Clear a corrupt reused workspace
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          if [ -d "$GITHUB_WORKSPACE/.git" ] && ! git -C "$GITHUB_WORKSPACE" fsck --connectivity-only --no-progress >/dev/null 2>&1; then
+            echo "::warning::corrupt git workspace on $RUNNER_NAME; clearing it before checkout"
+            find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          fi
       - uses: actions/checkout@v7
+      # flyer-wasm runners have a permanent swap file and the target; GitHub-hosted ones get both here.
       - name: Add swap for the plugin build
+        if: runner.environment == 'github-hosted'
         run: |
           sudo fallocate -l 20G /plugin-swap
           sudo chmod 600 /plugin-swap
@@ -326,10 +361,23 @@ jobs:
           sudo swapon /plugin-swap
           free -h
       - uses: dtolnay/rust-toolchain@stable
+        if: runner.environment == 'github-hosted'
         with:
           targets: wasm32-unknown-unknown
+      # Self-hosted 'flyer-wasm' runners carry the toolchains, wasm targets, wasm-tools and a permanent
+      # swap file (checked, never installed), and keep their build between runs.
+      - name: Keep the build on the self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-plugin-size" >> "$GITHUB_ENV"
+          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; fi
+          bash scripts/ci-runner-toolchain.sh target:wasm32-unknown-unknown
       - name: Install wasm-tools
+        if: runner.environment == 'github-hosted'
         run: cargo install --locked wasm-tools --version 1.263.0
+      - name: Check wasm-tools on the self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: wasm-tools --version
       - name: Build and package the shipping plugin
         run: |
           VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
@@ -345,27 +393,55 @@ jobs:
   plugin-host:
     needs: changes
     if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.full == 'true' || needs.changes.outputs.plugin == 'true')
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
     timeout-minutes: 90
     steps:
+      # flyer is shared with other work: cap cargo's parallelism there. GitHub-hosted runners are untouched.
+      - name: Cap cargo parallelism on the shared flyer runner
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
+      # A flyer runner's reused workspace can hold a clone missing objects it claims; start it clean.
+      - name: Clear a corrupt reused workspace
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          if [ -d "$GITHUB_WORKSPACE/.git" ] && ! git -C "$GITHUB_WORKSPACE" fsck --connectivity-only --no-progress >/dev/null 2>&1; then
+            echo "::warning::corrupt git workspace on $RUNNER_NAME; clearing it before checkout"
+            find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          fi
       - uses: actions/checkout@v7
       - name: Keep tests out of the runner's own Dutchman folders
         shell: bash
         run: echo "DUTCHMAN_USER_DIR=$RUNNER_TEMP/dutchman-user" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
+        if: runner.environment == 'github-hosted'
         with:
           targets: wasm32-unknown-unknown
+      # Self-hosted 'flyer-wasm' runners carry the toolchains, wasm targets, wasm-tools and a permanent
+      # swap file (checked, never installed), and keep their build between runs.
+      - name: Keep the build on the self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-plugin-host" >> "$GITHUB_ENV"
+          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; fi
+          bash scripts/ci-runner-toolchain.sh target:wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: plugin-host
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Add swap for the plugin build
+        if: runner.environment == 'github-hosted'
         run: |
           sudo fallocate -l 12G /plugin-swap
           sudo chmod 600 /plugin-swap
           sudo mkswap /plugin-swap
           sudo swapon /plugin-swap
       - run: cargo install --locked wasm-tools --version 1.263.0
+        if: runner.environment == 'github-hosted'
+      - run: wasm-tools --version
+        if: runner.environment == 'self-hosted'
       - name: Build and package the plugin
         env:
           CARGO_PROFILE_RELEASE_LTO: "false"
@@ -374,7 +450,7 @@ jobs:
         run: |
           cargo build --release --locked --target wasm32-unknown-unknown -p dutchman-plugin
           # The byte budget is for the release build; this one skips LTO.
-          PLUGIN_WASM_MAX_BYTES=200000000 bash scripts/package-plugin.sh target/wasm32-unknown-unknown/release/dutchman_plugin.wasm plugin-out
+          PLUGIN_WASM_MAX_BYTES=200000000 bash scripts/package-plugin.sh "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/dutchman_plugin.wasm" plugin-out
       - name: Import the Fusion fixtures through the component
         env:
           DUTCHMAN_PLUGIN_COMPONENT: ${{ github.workspace }}/plugin-out/dutchman.wasm
@@ -763,15 +839,37 @@ jobs:
   msrv:
     needs: changes
     if: (needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true') || needs.changes.outputs.lockfile == 'true'
-    # Stays on GitHub-hosted runners: it needs the pinned older toolchain (1.88), and installing it
-    # on a shared box changes that box's default toolchain for every later job.
-    runs-on: ubuntu-latest
+    # 'flyer-wasm' runners carry 1.88 beside their default stable; the job selects it with
+    # RUSTUP_TOOLCHAIN and never changes the box's default. GitHub-hosted otherwise.
+    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
     # The check itself takes about 2 min; saving the cache on a busy hosted runner can take as long.
     timeout-minutes: 10
     steps:
+      # flyer is shared with other work: cap cargo's parallelism there. GitHub-hosted runners are untouched.
+      - name: Cap cargo parallelism on the shared flyer runner
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
+      # A flyer runner's reused workspace can hold a clone missing objects it claims; start it clean.
+      - name: Clear a corrupt reused workspace
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          if [ -d "$GITHUB_WORKSPACE/.git" ] && ! git -C "$GITHUB_WORKSPACE" fsck --connectivity-only --no-progress >/dev/null 2>&1; then
+            echo "::warning::corrupt git workspace on $RUNNER_NAME; clearing it before checkout"
+            find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          fi
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.88
+        if: runner.environment == 'github-hosted'
+      - name: Use the runner's 1.88 toolchain
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "RUSTUP_TOOLCHAIN=1.88" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-msrv" >> "$GITHUB_ENV"
+          RUSTUP_TOOLCHAIN=1.88 bash scripts/ci-runner-toolchain.sh
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: msrv-linux-check
           save-if: ${{ github.ref == 'refs/heads/main' }}
