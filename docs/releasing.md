@@ -349,9 +349,15 @@ to match bit for bit first.
 
 ## Stable and nightly
 
-Dutchman pins `raykholo/cadmpeg` at `17966e2562705a5b62f8d2da2254cf911b1a74f0`, tag
-`dutchman-pin-2026-12-08`: `dutchman-pin-2026-12-02k2` plus Fusion timeline-state, two-sided
-through-all extent and Thread input-face fixes and the Onshape bundle check from cadmpeg PR https://github.com/cadmpeg/cadmpeg/pull/2922. The
+Dutchman pins `raykholo/cadmpeg` at `e4cda161b331d9d85b7245b42edee4baf5a50a2d`, tag
+`dutchman-pin-2026-12-08d`: `dutchman-pin-2026-12-02k2` plus two-sided through-all extent and Thread
+input-face fixes, the Onshape bundle check from cadmpeg PR https://github.com/cadmpeg/cadmpeg/pull/2922,
+FreeCAD Group and Body member states, Solid Edge assembly occurrences and relations, Inventor revolve
+directions, SolidWorks sketch block placement (https://github.com/cadmpeg/cadmpeg/pull/2666), the Fusion
+Sweep section orientation (https://github.com/cadmpeg/cadmpeg/pull/2735) and Onshape face edits
+(https://github.com/cadmpeg/cadmpeg/pull/2858). It leaves out the Fusion archive timeline-state backport
+and the FreeCAD legacy-pick commits that changed the shared validator: on a public corpus they lost
+rebuilt features (archives) and made large designs time out (validator). The
 `dutchman-pin-2026-12-02k2` tag was the `dutchman-pin-2026-11-30j` stack plus Fusion fixes (#2741, #2743,
 #2753, #2734, #2739, #2598, #2063 and member-file fixes), Onshape codec fixes (#2608, #2777, #2778,
 #2779) and Inventor older-part features (#2756). cadmpeg main has since removed the history-body,
