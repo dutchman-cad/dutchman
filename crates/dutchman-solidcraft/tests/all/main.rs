@@ -2,6 +2,8 @@ mod assembly;
 mod cc0_partial_measure;
 mod compare_kernel;
 mod design_constraint_parity;
+mod design_dress_up_parity;
+mod design_sheet_parity;
 mod drawing;
 mod drawing_rotation;
 mod end_to_end;
