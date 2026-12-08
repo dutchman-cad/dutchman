@@ -27935,14 +27935,25 @@ fn solidcraft_drafts_a_cylindrical_boss_outward_and_inward() {
 /// operands available to that reader. The writer receives the same input checkpoint.
 #[test]
 fn design_dress_up_editable_rows_and_documents_match_legacy() {
-    use dutchman_core::design_port::{read_drafts, read_offset_faces, read_shells, ReadView, Source};
+    use dutchman_core::design_port::{
+        read_drafts, read_offset_faces, read_shells, ReadView, Source,
+    };
     let cube = cadmpeg_ir::examples::unit_cube().unwrap();
     let geometry = serde_json::to_value(&cube.geometry).unwrap();
     let face_on = |axis: &str| {
-        let surface = geometry["surfaces"].as_array().unwrap().iter().find(|s| {
-            s["geometry"]["value"]["normal"][axis].as_f64() == Some(1.0)
-        }).unwrap();
-        geometry["faces"].as_array().unwrap().iter().find(|f| f["surface"] == surface["id"]).unwrap()["id"].clone()
+        let surface = geometry["surfaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["geometry"]["value"]["normal"][axis].as_f64() == Some(1.0))
+            .unwrap();
+        geometry["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["surface"] == surface["id"])
+            .unwrap()["id"]
+            .clone()
     };
     let side = face_on("x");
     let neutral = face_on("z");
@@ -27951,32 +27962,51 @@ fn design_dress_up_editable_rows_and_documents_match_legacy() {
         let pick = |face: &Value| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"face","value":face}}]}});
         let historical = |face: &Value| json!({"kind":"historical","value":{"state":format!("{id}:design-input"),"faces":[face],"native":"design input faces"}});
         let operands = |faces: Value, plane: Value, literal: bool| {
-            let number = |v: Value| if literal { json!({"kind":"literal","value":v}) } else { v };
+            let number = |v: Value| {
+                if literal {
+                    json!({"kind":"literal","value":v})
+                } else {
+                    v
+                }
+            };
             match family {
-                "draft" => json!({"faces":faces,"angle":number(json!(0.1)),"outward":number(json!(false)),"anchor":{"kind":"neutral_plane","plane":plane}}),
-                "shell" => json!({"removed_faces":faces,"thickness":number(json!(0.1)),"outward":number(json!(false))}),
-                _ => json!({"faces":faces,"motion":{"kind":"offset","distance":number(json!(0.2))}}),
+                "draft" => {
+                    json!({"faces":faces,"angle":number(json!(0.1)),"outward":number(json!(false)),"anchor":{"kind":"neutral_plane","plane":plane}})
+                }
+                "shell" => {
+                    json!({"removed_faces":faces,"thickness":number(json!(0.1)),"outward":number(json!(false))})
+                }
+                _ => {
+                    json!({"faces":faces,"motion":{"kind":"offset","distance":number(json!(0.2))}})
+                }
             }
         };
         let evaluations: Vec<_> = ["before", "after"].into_iter().map(|position| json!({"id":format!("test:eval:{position}"),"scope":"part","status":"current","of":{"kind":"state","value":{"kind":position,"value":{"kind":"feature","value":id}}},"content":{"base":{"kind":"empty"},"delta":{"records":geometry,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}})).collect();
         let envelope = json!({"id":id,"ordinal":2,"name":"Modify","suppressed":false,"dependencies":["f3d:model:feature#2"],"outputs":["synthetic:cube:body#0"],"source_properties":{},"source_content":[]});
         let mut feature = envelope.clone();
-        feature["definition"] = json!({"operation":{"kind":family,"value":operands(pick(&side),pick(&neutral),true)}});
-        let view = ReadView::from_test_document(json!({"design":{"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","members":[{"kind":"feature","value":id}],"rollback":{"kind":"end"}}}],"features":[feature],"evaluations":evaluations}}));
+        feature["definition"] =
+            json!({"operation":{"kind":family,"value":operands(pick(&side),pick(&neutral),true)}});
+        let view = ReadView::from_test_document(
+            json!({"design":{"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","members":[{"kind":"feature","value":id}],"rollback":{"kind":"end"}}}],"features":[feature],"evaluations":evaluations}}),
+        );
         let read = match family {
-            "draft" => read_drafts(&view,"part", |_| vec![]),
-            "shell" => read_shells(&view,"part", |_| vec![]),
-            _ => read_offset_faces(&view,"part", |_| vec![]),
+            "draft" => read_drafts(&view, "part", |_| vec![]),
+            "shell" => read_shells(&view, "part", |_| vec![]),
+            _ => read_offset_faces(&view, "part", |_| vec![]),
         };
         assert_eq!(read.source, Source::Design, "{family}: {:?}", read.fallback);
         let row = &read.rows[0];
-        let legacy_operation = json!({"kind":family,"value":operands(historical(&side),historical(&neutral),false)});
+        let legacy_operation =
+            json!({"kind":family,"value":operands(historical(&side),historical(&neutral),false)});
         assert_eq!(row.operation, legacy_operation);
         let base = cube_with_history(10.0, first_profile(), None);
         let mut baseline = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
         let mut legacy_feature = envelope.clone();
         legacy_feature["definition"] = json!({"kind":"operation","value":legacy_operation});
-        baseline["model"]["features"].as_array_mut().unwrap().push(legacy_feature);
+        baseline["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(legacy_feature);
         let checkpoint = legacy_cube_checkpoint(&cube, id);
         assert_eq!(row.topology, checkpoint);
         baseline["model"]["feature_input_topologies"] = json!([checkpoint]);
@@ -27985,14 +28015,32 @@ fn design_dress_up_editable_rows_and_documents_match_legacy() {
         let mut feature = row.feature.clone();
         feature["definition"] = json!({"kind":"operation","value":row.operation});
         candidate["model"]["features"][2] = feature;
-        let legacy = Model { ir: dutchman_core::ir_wire::from_value(baseline).unwrap(), ..base.clone() };
-        let candidate = Model { ir: dutchman_core::ir_wire::from_value(candidate).unwrap(), ..base };
+        let legacy = Model {
+            ir: dutchman_core::ir_wire::from_value(baseline).unwrap(),
+            ..base.clone()
+        };
+        let candidate = Model {
+            ir: dutchman_core::ir_wire::from_value(candidate).unwrap(),
+            ..base
+        };
         let mut a_report = Report::default();
         let mut b_report = Report::default();
         let a = dutchman_solidcraft::mapped_history(&legacy, &mut a_report);
         let b = dutchman_solidcraft::mapped_history(&candidate, &mut b_report);
-        let expected_type = if family == "move_face" { "offset_face" } else { family };
-        assert!(a.features.as_ref().unwrap().iter().any(|f| f["type"] == expected_type), "{family}: {:?}", a.outcomes);
+        let expected_type = if family == "move_face" {
+            "offset_face"
+        } else {
+            family
+        };
+        assert!(
+            a.features
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|f| f["type"] == expected_type),
+            "{family}: {:?}",
+            a.outcomes
+        );
         assert_eq!(a.features, b.features);
         assert_eq!(a.sketches, b.sketches);
         assert_eq!(a.parameter_values, b.parameter_values);
@@ -28003,14 +28051,20 @@ fn design_dress_up_editable_rows_and_documents_match_legacy() {
         let (b_doc, b_report) = convert(&candidate, &writer);
         assert_eq!(a_doc, b_doc);
         assert_eq!(a_report.losses(), b_report.losses());
-        assert_eq!(serde_json::to_value(&legacy.ir.geometry).unwrap(), serde_json::to_value(&candidate.ir.geometry).unwrap());
+        assert_eq!(
+            serde_json::to_value(&legacy.ir.geometry).unwrap(),
+            serde_json::to_value(&candidate.ir.geometry).unwrap()
+        );
         if let Some(cli) = solidcraft() {
             let a = volumes(&cli, &written_with(&legacy, &writer).0);
             let b = volumes(&cli, &written_with(&candidate, &writer).0);
             assert!(!a.is_empty(), "{family}: replay must produce a body");
             assert_eq!(a.len(), b.len());
             for (a, b) in a.iter().zip(&b) {
-                assert!((a - b).abs() < 1e-8, "{family}: replay volumes differ: {a} versus {b}");
+                assert!(
+                    (a - b).abs() < 1e-8,
+                    "{family}: replay volumes differ: {a} versus {b}"
+                );
             }
         } else {
             eprintln!("{family}: SolidCraft CLI unavailable; replay volume parity not checked");
@@ -28024,7 +28078,12 @@ fn legacy_cube_checkpoint(cube: &cadmpeg_ir::CadIr, feature: &str) -> Value {
     use std::collections::BTreeMap;
     let geometry = serde_json::to_value(&cube.geometry).unwrap();
     let rows = |arena: &str| -> BTreeMap<String, Value> {
-        geometry[arena].as_array().unwrap().iter().map(|row| (row["id"].as_str().unwrap().to_owned(), row.clone())).collect()
+        geometry[arena]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row["id"].as_str().unwrap().to_owned(), row.clone()))
+            .collect()
     };
     let faces = rows("faces");
     let loops = rows("loops");
@@ -28034,18 +28093,41 @@ fn legacy_cube_checkpoint(cube: &cadmpeg_ir::CadIr, feature: &str) -> Value {
     for (face, row) in &faces {
         let boundary = &row["loops"];
         let ids: Vec<Value> = if boundary["kind"] == "classified" {
-            std::iter::once(boundary["outer"].clone()).chain(boundary["inner"].as_array().unwrap().iter().cloned()).collect()
-        } else { boundary["loops"].as_array().unwrap().clone() };
+            std::iter::once(boundary["outer"].clone())
+                .chain(boundary["inner"].as_array().unwrap().iter().cloned())
+                .collect()
+        } else {
+            boundary["loops"].as_array().unwrap().clone()
+        };
         for lp in ids {
-            for coedge in loops[lp.as_str().unwrap()]["boundary"]["coedges"].as_array().unwrap() {
+            for coedge in loops[lp.as_str().unwrap()]["boundary"]["coedges"]
+                .as_array()
+                .unwrap()
+            {
                 let edge = coedges[coedge.as_str().unwrap()]["edge"].as_str().unwrap();
-                adjacent.entry(edge.to_owned()).or_default().push(face.clone());
+                adjacent
+                    .entry(edge.to_owned())
+                    .or_default()
+                    .push(face.clone());
             }
         }
     }
     let position = |vertex: &cadmpeg_ir::ids::VertexId| {
-        let vertex = cube.geometry.vertices.iter().find(|v| &v.id == vertex).unwrap();
-        serde_json::to_value(cube.geometry.points.iter().find(|p| p.id == vertex.point).unwrap().position()).unwrap()
+        let vertex = cube
+            .geometry
+            .vertices
+            .iter()
+            .find(|v| &v.id == vertex)
+            .unwrap();
+        serde_json::to_value(
+            cube.geometry
+                .points
+                .iter()
+                .find(|p| p.id == vertex.point)
+                .unwrap()
+                .position(),
+        )
+        .unwrap()
     };
     let samples: Vec<_> = adjacent.iter().map(|(id, faces)| {
         let edge = cube.geometry.edges.iter().find(|e| e.id.as_str() == id).unwrap();
@@ -28062,6 +28144,9 @@ fn legacy_cube_checkpoint(cube: &cadmpeg_ir::CadIr, feature: &str) -> Value {
     }).collect();
     let body = &geometry["bodies"][0]["id"];
     let face_geometry: Vec<_> = faces.iter().map(|(id, face)| json!({"face":id,"surface":surfaces[face["surface"].as_str().unwrap()]["geometry"]["value"],"reversed":face["sense"] == "reversed"})).collect();
-    let owners: Vec<_> = faces.keys().map(|face| json!({"face":face,"body":body})).collect();
+    let owners: Vec<_> = faces
+        .keys()
+        .map(|face| json!({"face":face,"body":body}))
+        .collect();
     json!({"id":format!("{feature}:design-input"),"input_of":feature,"bodies":[body],"faces":faces.keys().collect::<Vec<_>>(),"edges":adjacent.keys().collect::<Vec<_>>(),"edge_geometry":samples,"face_geometry":face_geometry,"face_owners":owners,"body_writers":[],"vertices":[]})
 }
