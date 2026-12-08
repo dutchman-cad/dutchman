@@ -326,7 +326,7 @@ the same pacing as the CLI. Before fetching multiple queued links, the app asks 
 to confirm their approximate total call count once for the batch and shows the pacing
 time; network, processing, retries and polling can add time. Listing documents to
 estimate them uses up to three calls per link. After a batch finishes or you stop
-it, the next batch asks again. MCP's `onshape_fetch` accepts `min_interval` in seconds
+it, the next batch of more than one link asks again; a single link asks only above the usual call threshold. MCP's `onshape_fetch` accepts `min_interval` in seconds
 with the same range and default.
 
 - **You need Onshape API keys.** Fetching reads the document through the Onshape API with your
@@ -463,7 +463,7 @@ with API keys: remove both `ONSHAPE_ACCESS_KEY` and `ONSHAPE_SECRET_KEY`, and ru
 file option and token environment variable. Login, status, and logout still manage API keys;
 bearer tokens are never saved there.
 
-After a batch finishes or you stop it, the next batch asks again. MCP's `onshape_fetch` accepts `bearer_token_file` (a local path) and reads the same token
+MCP's `onshape_fetch` accepts `bearer_token_file` (a local path) and reads the same token
 environment variable from the server process. In the desktop app, choose **Connect Onshape**
 then **Use bearer token file**, or launch the app with the token environment variable set.
 The selected file applies to desktop fetches and is read again for each fetch; **Clear token

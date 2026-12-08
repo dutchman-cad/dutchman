@@ -1,6 +1,0 @@
-# Findings
-
-- `docs/onshape.md` says, “After a batch finishes or you stop it, the next batch asks again.” This needs the queued-batch qualification: `Inbox::start` in `crates/dutchman-gui/src/paste.rs` requests approval only when another Onshape link is queued or the estimate exceeds `ASK_ABOVE_CALLS` (50). A subsequent single-link batch estimated at 50 calls or fewer proceeds without confirmation. The new reset test always queues a second link when checking renewed approval. The PR description includes this qualification; the changelog's queued-document wording is consistent with the code.
-- `docs/onshape.md` repeats the batch-reset sentence in the bearer-token section, immediately before the MCP `bearer_token_file` explanation. This duplicates the new “Before you fetch” paragraph and places desktop batch behavior in an unrelated authentication paragraph.
-
-The saved range/default, aggregate estimate, assembly STEP allowance, pacing-time formula, and existing MCP option described in LANE-PR-BODY.md match the diff. The new tests check option forwarding/validation, injected estimation, and batch approval/reset without network requests. They do not directly assert the assembly STEP allowance or displayed pacing-time calculation. No cargo commands were run.
