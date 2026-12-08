@@ -487,3 +487,6 @@ file records the expected terminal table; no native board bytes are included.
 
 The Fusion `design_sketch_constraints.f3d` CLI regression contains a synthetic sheet that
 cannot be restated as an importable body; it is not a Solid Edge sketch-only part.
+The design dress-up reader tests construct their input evaluation geometry with
+`cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
+parameters, timelines and evaluations are synthetic and built in the tests.
