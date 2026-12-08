@@ -16,11 +16,15 @@
 
 #[allow(dead_code)]
 mod datum;
+#[allow(dead_code)]
+mod dress_up;
 mod extent;
 mod json;
 mod ops;
 #[allow(dead_code)]
 mod parameters;
+#[allow(dead_code)]
+mod sheet;
 mod sketch;
 #[allow(dead_code)]
 mod sketch_constraints;
@@ -30,6 +34,8 @@ mod sketch_geometry;
 mod spatial;
 #[allow(dead_code)]
 mod spreadsheets;
+#[allow(dead_code)]
+mod sweep;
 pub(crate) mod timeline;
 
 #[cfg(test)]
@@ -557,7 +563,10 @@ pub mod design_port {
         match format {
             crate::Format::SolidEdgePart | crate::Format::SolidEdgeSheetMetal => {
                 let result = super::project(ir, report);
-                if result.as_ref().is_some_and(|written| written.unprojected > 0) {
+                if result
+                    .as_ref()
+                    .is_some_and(|written| written.unprojected > 0)
+                {
                     for feature in &ir.model.features {
                         let Ok(row) = serde_json::to_value(feature) else {
                             continue;
@@ -587,9 +596,12 @@ pub mod design_port {
     }
 
     pub use super::datum::{read as read_datums, Datum};
+    pub use super::dress_up::{read_drafts, read_offset_faces, read_shells, DressUp};
     pub use super::parameters::Parameter;
+    pub use super::sheet::{read as read_sheet, Sheet};
     pub use super::sketch_constraints::{read as read_constraints, Constraints};
     pub use super::sketch_geometry::{read as read_geometry, Geometry};
     pub use super::spatial::{read as read_spatial, Spatial};
+    pub use super::sweep::{read as read_sweeps, Sweep};
     pub use crate::ir_read::{Fallback, ReadView, Scope, ScopeRead, Source};
 }
