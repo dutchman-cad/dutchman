@@ -153,3 +153,6 @@ The circuit board model-folder controls and source messages accept an explicit
 `DUTCHMAN_LANGUAGE=de` (or `de-DE`) override; `LANG` does not select these messages.
 Other windows retain their current language handling. The screenshot test sets
 this override in an isolated child process.
+
+The drop zone’s “Circuit boards: {programs}” line and its list conjunction use the catalogs.
+Program names come from the Electronics module and are not translated.
