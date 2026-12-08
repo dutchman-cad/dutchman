@@ -350,7 +350,12 @@ fn revolve(operation: &Value, feature: &str, plan: &Plan, sketches: &Sketches<'_
 }
 
 /// Preserve resolved blend groups; never infer historical picks from the final body.
-fn blend(kind: &str, operation: &Value, feature: &str, topologies: &[Value]) -> Projection {
+pub(super) fn blend(
+    kind: &str,
+    operation: &Value,
+    feature: &str,
+    topologies: &[Value],
+) -> Projection {
     refuse_stated(
         operation,
         &[

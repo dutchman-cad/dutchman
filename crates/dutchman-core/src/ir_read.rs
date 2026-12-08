@@ -83,6 +83,10 @@ impl ReadView {
         })
     }
 
+    pub(crate) fn snapshot(&self) -> Value {
+        self.document.clone()
+    }
+
     pub(crate) fn model(&self) -> Layer<'_> {
         self.layer("model")
     }
