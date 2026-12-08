@@ -32,7 +32,8 @@ fn boolean_reads_input_bodies_and_keeps_tools_without_legacy() {
     for op in ["join", "cut", "intersect"] {
         for keep in [false, true] {
             let mut wire = document();
-            wire["design"]["evaluations"][1]["content"]["delta"]["records"]["bodies"][0]["name"] = json!("Later target");
+            wire["design"]["evaluations"][1]["content"]["delta"]["records"]["bodies"][0]["name"] =
+                json!("Later target");
             wire["design"]["features"][0]["definition"]["operation"]["value"]["op"] = json!(op);
             wire["design"]["features"][0]["definition"]["operation"]["value"]["keep_tools"] =
                 json!(keep);
@@ -97,12 +98,26 @@ fn normalized_boolean_rows_preserve_mapper_refusals() {
         let mut wire = ir_wire::to_value(&cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
         wire["model"]["features"] = json!([{"id":"synthetic:model:feature#1","ordinal":0,"name":"Boolean","dependencies":[],"outputs":[],"source_properties":{},"source_content":[],"definition":{"kind":"operation","value":operation}}]);
         if seeded {
-            let original = wire["geometry"]["bodies"][0]["id"].as_str().unwrap().to_owned();
+            let original = wire["geometry"]["bodies"][0]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
             let geometry = wire["geometry"].clone();
             // Two independent copies of the public synthetic cube topology.
-            for arena in ["points", "vertices", "curves", "edges", "coedges", "loops", "surfaces", "faces", "shells", "regions", "bodies"] {
-                let first = serde_json::to_string(&geometry[arena]).unwrap().replace(&original, &body_id("a"));
-                let second = serde_json::to_string(&geometry[arena]).unwrap().replace("synthetic:cube:", "synthetic:tool:").replace(&original.replace("synthetic:cube:", "synthetic:tool:"), &body_id("b"));
+            for arena in [
+                "points", "vertices", "curves", "edges", "coedges", "loops", "surfaces", "faces",
+                "shells", "regions", "bodies",
+            ] {
+                let first = serde_json::to_string(&geometry[arena])
+                    .unwrap()
+                    .replace(&original, &body_id("a"));
+                let second = serde_json::to_string(&geometry[arena])
+                    .unwrap()
+                    .replace("synthetic:cube:", "synthetic:tool:")
+                    .replace(
+                        &original.replace("synthetic:cube:", "synthetic:tool:"),
+                        &body_id("b"),
+                    );
                 let mut rows: Vec<Value> = serde_json::from_str(&first).unwrap();
                 rows.extend(serde_json::from_str::<Vec<Value>>(&second).unwrap());
                 wire["geometry"][arena] = json!(rows);
@@ -131,15 +146,23 @@ fn normalized_boolean_rows_preserve_mapper_refusals() {
         for keep in [false, true] {
             let mut wire = document();
             wire["design"]["features"][0]["definition"]["operation"]["value"]["op"] = json!(op);
-            wire["design"]["features"][0]["definition"]["operation"]["value"]["keep_tools"] = json!(keep);
-            let read = read_splits(&ReadView::from_test_document(wire), "part", |_| panic!("fallback"));
+            wire["design"]["features"][0]["definition"]["operation"]["value"]["keep_tools"] =
+                json!(keep);
+            let read = read_splits(&ReadView::from_test_document(wire), "part", |_| {
+                panic!("fallback")
+            });
             assert_eq!(read.source, Source::Design);
             let legacy = json!({"kind":"combine","value":{"op":op,"keep_tools":keep,"operands":{"target":{"kind":"bodies","value":[body_id("a")]},"tools":{"kind":"bodies","value":[body_id("b")]}}}});
             for seeded in [false, true] {
                 let expected = mapped(legacy.clone(), seeded);
                 assert!(!expected.1.is_empty());
                 if seeded {
-                    assert!(expected.0.as_ref().unwrap().iter().any(|row| row["type"] == "combine"));
+                    assert!(expected
+                        .0
+                        .as_ref()
+                        .unwrap()
+                        .iter()
+                        .any(|row| row["type"] == "combine"));
                 }
                 assert_eq!(mapped(read.rows[0].operation.clone(), seeded), expected);
             }
@@ -147,13 +170,17 @@ fn normalized_boolean_rows_preserve_mapper_refusals() {
     }
     let mut wire = document();
     wire["design"]["features"][0]["definition"]["operation"] = json!({"kind":"split_body","value":{"targets":selection("a"),"tool":{"kind":"body","value":selection("b")}}});
-    let read = read_splits(&ReadView::from_test_document(wire), "part", |_| panic!("fallback"));
+    let read = read_splits(&ReadView::from_test_document(wire), "part", |_| {
+        panic!("fallback")
+    });
     assert_eq!(read.source, Source::Design);
     let legacy = json!({"kind":"split_body","value":{"targets":{"kind":"bodies","value":[body_id("a")]},"tool":{"kind":"body","value":{"kind":"bodies","value":[body_id("b")]}}}});
     for seeded in [false, true] {
-        assert_eq!(mapped(read.rows[0].operation.clone(), seeded), mapped(legacy.clone(), seeded));
+        assert_eq!(
+            mapped(read.rows[0].operation.clone(), seeded),
+            mapped(legacy.clone(), seeded)
+        );
     }
-
 }
 
 #[test]
@@ -252,12 +279,19 @@ fn face_tools_and_face_targets_use_only_the_input_state() {
         }
         let faces = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"face","value":face}}]}});
         let mut operation = json!({"kind":if face_target {"split_face"} else {"split_body"},"value":{"targets":if face_target {faces.clone()} else {selection("a")},"tool":{"kind":"faces","value":faces}}});
-        if face_target { operation["value"]["method"] = json!({"kind":"surface_intersection","extend":true}); }
+        if face_target {
+            operation["value"]["method"] = json!({"kind":"surface_intersection","extend":true});
+        }
         wire["design"]["features"][0]["definition"]["operation"] = operation;
-        let read = read_splits(&ReadView::from_test_document(wire.clone()), "part", |_| panic!("fallback"));
+        let read = read_splits(&ReadView::from_test_document(wire.clone()), "part", |_| {
+            panic!("fallback")
+        });
         assert_eq!(read.source, Source::Design);
         assert_eq!(read.rows[0].input_records["faces"][0]["id"], face);
-        assert_eq!(read.rows[0].operation["value"]["tool"]["value"]["value"]["faces"], json!([face]));
+        assert_eq!(
+            read.rows[0].operation["value"]["tool"]["value"]["value"]["faces"],
+            json!([face])
+        );
         // A result-only face must never satisfy an input selection.
         wire["design"]["evaluations"][0]["content"]["delta"]["records"]["faces"] = json!([]);
         let read = read_splits(&ReadView::from_test_document(wire), "part", |_| vec![]);
@@ -289,14 +323,28 @@ fn operation_and_tool_options_never_disappear() {
 #[test]
 fn sketches_require_a_complete_earlier_owner() {
     let mut wire = document();
-    wire["design"]["features"].as_array_mut().unwrap().insert(0, json!({"id":"owner","definition":{"operation":{"kind":"sketch","value":"s"}}}));
-    wire["design"]["containers"][0]["value"]["members"].as_array_mut().unwrap().insert(0, json!({"kind":"feature","value":"owner"}));
+    wire["design"]["features"].as_array_mut().unwrap().insert(
+        0,
+        json!({"id":"owner","definition":{"operation":{"kind":"sketch","value":"s"}}}),
+    );
+    wire["design"]["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"kind":"feature","value":"owner"}));
     wire["design"]["sketches"] = json!([{"id":"s","owner":"owner","name":"Tool sketch","plane":{"kind":"placed","resolved":{"origin":[0,0,0],"x_axis":[1,0,0],"z_axis":[0,0,1]}}}]);
     wire["design"]["features"][1]["definition"]["operation"] = json!({"kind":"split_body","value":{"targets":selection("a"),"tool":{"kind":"sketch","value":"s"}}});
-    let read = read_splits(&ReadView::from_test_document(wire.clone()), "part", |_| panic!("fallback"));
+    let read = read_splits(&ReadView::from_test_document(wire.clone()), "part", |_| {
+        panic!("fallback")
+    });
     assert_eq!(read.source, Source::Design);
-    assert_eq!(read.rows[0].operation["value"]["tool"], json!({"kind":"sketch","value":"s"}));
-    wire["design"]["containers"][0]["value"]["members"].as_array_mut().unwrap().reverse();
+    assert_eq!(
+        read.rows[0].operation["value"]["tool"],
+        json!({"kind":"sketch","value":"s"})
+    );
+    wire["design"]["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
     let read = read_splits(&ReadView::from_test_document(wire), "part", |_| vec![]);
     assert_eq!(read.source, Source::Legacy);
     assert!(read.fallback.is_some());

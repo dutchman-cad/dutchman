@@ -154,7 +154,9 @@ pub fn read(
 fn position(id: &str, side: &str) -> Value {
     json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":id}}})
 }
-fn selection(value: Option<&Value>) -> Result<Vec<String>, String> { named(value, "body") }
+fn selection(value: Option<&Value>) -> Result<Vec<String>, String> {
+    named(value, "body")
+}
 fn named(value: Option<&Value>, expected: &str) -> Result<Vec<String>, String> {
     let value = value.ok_or("its body selection is missing")?;
     if value.as_object().is_none_or(|fields| {
@@ -172,9 +174,13 @@ fn named(value: Option<&Value>, expected: &str) -> Result<Vec<String>, String> {
     let _: cadmpeg_ir::design::selection::OrderedSelection = serde_json::from_value(value.clone())
         .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
     let picks = value.get("picks").ok_or("its body picks are missing")?;
-    if value.get("at").and_then(Value::as_object).is_none_or(|v| v.len() != 1)
+    if value
+        .get("at")
+        .and_then(Value::as_object)
+        .is_none_or(|v| v.len() != 1)
         || picks.as_object().is_none_or(|v| v.len() != 2)
-        || kind(picks) != Some("named") {
+        || kind(picks) != Some("named")
+    {
         return Err("its body picks are not resolved".into());
     }
     let picks = payload(picks)
