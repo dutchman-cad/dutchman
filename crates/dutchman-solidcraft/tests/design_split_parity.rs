@@ -21,7 +21,7 @@ fn document() -> Value {
     json!({"design":{
     "scopes":[{"definition":"part","roots":["root"]}],
     "containers":[{"kind":"ordered","value":{"id":"root","members":[{"kind":"feature","value":"f"}]}}],
-    "features":[{"id":"f","name":"Boolean","definition":{"operation":{"kind":"combine","value":{"operands":{"target":selection("a"),"tools":selection("b")},"op":"cut","keep_tools":true}}}}],
+    "features":[{"id":"f","name":"Boolean","definition":{"operation":{"kind":"combine","value":{"target":selection("a"),"tools":selection("b"),"op":{"kind":"cut"},"tools_after":"kept","native_options":{},"source_settings":{}}}}}],
     "evaluations":[
         {"id":"in","scope":"part","status":"current","of":position("before"),"content":{"base":{"kind":"empty"},"delta":delta}},
         {"id":"out","scope":"part","status":"current","of":position("after"),"content":{"base":{"kind":"evaluation","value":"in"},"delta":delta}}
@@ -34,13 +34,12 @@ fn boolean_reads_input_bodies_and_keeps_tools_without_legacy() {
             let mut wire = document();
             wire["design"]["evaluations"][1]["content"]["delta"]["records"]["bodies"][0]["name"] =
                 json!("Later target");
-            wire["design"]["features"][0]["definition"]["operation"]["value"]["op"] = json!(op);
-            wire["design"]["features"][0]["definition"]["operation"]["value"]["keep_tools"] =
-                json!(keep);
-            let result = read_splits(&ReadView::from_test_document(wire), "part", |_| {
-                panic!("fallback")
-            });
-            assert_eq!(result.source, Source::Design);
+            wire["design"]["features"][0]["definition"]["operation"]["value"]["op"] =
+                json!({"kind":op});
+            wire["design"]["features"][0]["definition"]["operation"]["value"]["tools_after"] =
+                json!(if keep { "kept" } else { "consumed" });
+            let result = read_splits(&ReadView::from_test_document(wire), "part", |_| vec![]);
+            assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
             assert_eq!(result.rows[0].bodies.len(), 2);
             assert_eq!(result.rows[0].bodies[0]["name"], "Target");
             assert_eq!(result.rows[0].operation["value"]["keep_tools"], keep);
@@ -72,7 +71,8 @@ fn incomplete_scope_returns_only_legacy_rows_with_reason() {
                     json!({"kind":"unresolved"})
             }
             _ => {
-                wire["design"]["features"][0]["definition"]["operation"] = json!({"kind":"split_body","value":{"targets":selection("a"),"tool":{"kind":"sketch","value":"s"}}})
+                wire["design"]["features"][0]["definition"]["operation"] =
+                    split_operation(selection("a"), sketch_selection(), false)
             }
         }
         let result = read_splits(&ReadView::from_test_document(wire), "part", |_| {
@@ -145,13 +145,12 @@ fn normalized_boolean_rows_preserve_mapper_refusals() {
     for op in ["join", "cut", "intersect"] {
         for keep in [false, true] {
             let mut wire = document();
-            wire["design"]["features"][0]["definition"]["operation"]["value"]["op"] = json!(op);
-            wire["design"]["features"][0]["definition"]["operation"]["value"]["keep_tools"] =
-                json!(keep);
-            let read = read_splits(&ReadView::from_test_document(wire), "part", |_| {
-                panic!("fallback")
-            });
-            assert_eq!(read.source, Source::Design);
+            wire["design"]["features"][0]["definition"]["operation"]["value"]["op"] =
+                json!({"kind":op});
+            wire["design"]["features"][0]["definition"]["operation"]["value"]["tools_after"] =
+                json!(if keep { "kept" } else { "consumed" });
+            let read = read_splits(&ReadView::from_test_document(wire), "part", |_| vec![]);
+            assert_eq!(read.source, Source::Design, "{:?}", read.fallback);
             let legacy = json!({"kind":"combine","value":{"op":op,"keep_tools":keep,"operands":{"target":{"kind":"bodies","value":[body_id("a")]},"tools":{"kind":"bodies","value":[body_id("b")]}}}});
             for seeded in [false, true] {
                 let expected = mapped(legacy.clone(), seeded);
@@ -169,11 +168,10 @@ fn normalized_boolean_rows_preserve_mapper_refusals() {
         }
     }
     let mut wire = document();
-    wire["design"]["features"][0]["definition"]["operation"] = json!({"kind":"split_body","value":{"targets":selection("a"),"tool":{"kind":"body","value":selection("b")}}});
-    let read = read_splits(&ReadView::from_test_document(wire), "part", |_| {
-        panic!("fallback")
-    });
-    assert_eq!(read.source, Source::Design);
+    wire["design"]["features"][0]["definition"]["operation"] =
+        split_operation(selection("a"), selection("b"), false);
+    let read = read_splits(&ReadView::from_test_document(wire), "part", |_| vec![]);
+    assert_eq!(read.source, Source::Design, "{:?}", read.fallback);
     let legacy = json!({"kind":"split_body","value":{"targets":{"kind":"bodies","value":[body_id("a")]},"tool":{"kind":"body","value":{"kind":"bodies","value":[body_id("b")]}}}});
     for seeded in [false, true] {
         assert_eq!(
@@ -186,11 +184,10 @@ fn normalized_boolean_rows_preserve_mapper_refusals() {
 #[test]
 fn body_split_tools_are_translated_without_using_final_bodies() {
     let mut wire = document();
-    wire["design"]["features"][0]["definition"]["operation"] = json!({"kind":"split_body","value":{"targets":selection("a"),"tool":{"kind":"body","value":selection("b")}}});
-    let read = read_splits(&ReadView::from_test_document(wire), "part", |_| {
-        panic!("fallback")
-    });
-    assert_eq!(read.source, Source::Design);
+    wire["design"]["features"][0]["definition"]["operation"] =
+        split_operation(selection("a"), selection("b"), false);
+    let read = read_splits(&ReadView::from_test_document(wire), "part", |_| vec![]);
+    assert_eq!(read.source, Source::Design, "{:?}", read.fallback);
     assert_eq!(read.rows[0].bodies.len(), 2);
     assert_eq!(
         read.rows[0].operation["value"]["tool"],
@@ -210,8 +207,8 @@ fn selection_options_and_repeated_picks_decline_the_entire_scope() {
         "missing_body",
     ] {
         let mut wire = document();
-        let target = &mut wire["design"]["features"][0]["definition"]["operation"]["value"]
-            ["operands"]["target"];
+        let target =
+            &mut wire["design"]["features"][0]["definition"]["operation"]["value"]["target"];
         match mutation {
             "repeat" => {
                 let pick = target["picks"]["value"][0].clone();
@@ -278,15 +275,22 @@ fn face_tools_and_face_targets_use_only_the_input_state() {
             evaluation["content"]["delta"]["records"]["faces"] = json!([{"id":face}]);
         }
         let faces = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"face","value":face}}]}});
-        let mut operation = json!({"kind":if face_target {"split_face"} else {"split_body"},"value":{"targets":if face_target {faces.clone()} else {selection("a")},"tool":{"kind":"faces","value":faces}}});
-        if face_target {
-            operation["value"]["method"] = json!({"kind":"surface_intersection","extend":true});
-        }
+        let operation = split_operation(
+            if face_target {
+                faces.clone()
+            } else {
+                selection("a")
+            },
+            faces,
+            face_target,
+        );
         wire["design"]["features"][0]["definition"]["operation"] = operation;
-        let read = read_splits(&ReadView::from_test_document(wire.clone()), "part", |_| {
-            panic!("fallback")
-        });
-        assert_eq!(read.source, Source::Design);
+        let read = read_splits(
+            &ReadView::from_test_document(wire.clone()),
+            "part",
+            |_| vec![],
+        );
+        assert_eq!(read.source, Source::Design, "{:?}", read.fallback);
         assert_eq!(read.rows[0].input_records["faces"][0]["id"], face);
         assert_eq!(
             read.rows[0].operation["value"]["tool"]["value"]["value"]["faces"],
@@ -306,12 +310,16 @@ fn operation_and_tool_options_never_disappear() {
         let mut wire = document();
         let value = &mut wire["design"]["features"][0]["definition"]["operation"]["value"];
         match mutation {
-            "operand" => value["operands"]["unknown"] = json!(true),
-            "destination" => value["destination"] = json!("elsewhere"),
-            "keep" => value["keep_tools"] = json!("true"),
+            "operand" => value["target"]["unknown"] = json!(true),
+            "destination" => value["new_component"] = json!("elsewhere"),
+            "keep" => value["tools_after"] = json!("true"),
             "method" => value["method"] = json!({}),
             _ => {
-                wire["design"]["features"][0]["definition"]["operation"] = json!({"kind":"split_body","value":{"targets":selection("a"),"tool":{"kind":"body","value":selection("b"),"unknown":true}}});
+                wire["design"]["features"][0]["definition"]["operation"] = {
+                    let mut op = split_operation(selection("a"), selection("b"), false);
+                    op["value"]["mode"]["tools"]["unknown"] = json!(true);
+                    op
+                };
             }
         }
         let read = read_splits(&ReadView::from_test_document(wire), "part", |_| vec![]);
@@ -325,21 +333,24 @@ fn sketches_require_a_complete_earlier_owner() {
     let mut wire = document();
     wire["design"]["features"].as_array_mut().unwrap().insert(
         0,
-        json!({"id":"owner","definition":{"operation":{"kind":"sketch","value":"s"}}}),
+        json!({"id":"owner","definition":{"operation":{"kind":"sketch","value":"synthetic:model:sketch#1"}}}),
     );
     wire["design"]["containers"][0]["value"]["members"]
         .as_array_mut()
         .unwrap()
         .insert(0, json!({"kind":"feature","value":"owner"}));
-    wire["design"]["sketches"] = json!([{"id":"s","owner":"owner","name":"Tool sketch","plane":{"kind":"placed","resolved":{"origin":[0,0,0],"x_axis":[1,0,0],"z_axis":[0,0,1]}}}]);
-    wire["design"]["features"][1]["definition"]["operation"] = json!({"kind":"split_body","value":{"targets":selection("a"),"tool":{"kind":"sketch","value":"s"}}});
-    let read = read_splits(&ReadView::from_test_document(wire.clone()), "part", |_| {
-        panic!("fallback")
-    });
-    assert_eq!(read.source, Source::Design);
+    wire["design"]["sketches"] = json!([{"id":"synthetic:model:sketch#1","owner":"owner","name":"Tool sketch","plane":{"kind":"placed","resolved":{"origin":[0,0,0],"x_axis":[1,0,0],"z_axis":[0,0,1]}}}]);
+    wire["design"]["features"][1]["definition"]["operation"] =
+        split_operation(selection("a"), sketch_selection(), false);
+    let read = read_splits(
+        &ReadView::from_test_document(wire.clone()),
+        "part",
+        |_| vec![],
+    );
+    assert_eq!(read.source, Source::Design, "{:?}", read.fallback);
     assert_eq!(
         read.rows[0].operation["value"]["tool"],
-        json!({"kind":"sketch","value":"s"})
+        json!({"kind":"sketch","value":"synthetic:model:sketch#1"})
     );
     wire["design"]["containers"][0]["value"]["members"]
         .as_array_mut()
@@ -348,4 +359,25 @@ fn sketches_require_a_complete_earlier_owner() {
     let read = read_splits(&ReadView::from_test_document(wire), "part", |_| vec![]);
     assert_eq!(read.source, Source::Legacy);
     assert!(read.fallback.is_some());
+}
+
+#[test]
+fn legacy_operand_shape_reports_the_design_wire_mismatch() {
+    let mut wire = document();
+    wire["design"]["features"][0]["definition"]["operation"] = json!({"kind":"combine","value":{"operands":{"target":selection("a"),"tools":selection("b")},"op":"cut","keep_tools":true}});
+    let error = serde_json::from_value::<cadmpeg_ir::design::feature::FeatureOperation>(
+        wire["design"]["features"][0]["definition"]["operation"].clone(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("keep_tools"), "{error}");
+    let read = read_splits(&ReadView::from_test_document(wire), "part", |_| vec![]);
+    assert_eq!(read.source, Source::Legacy);
+    assert!(format!("{:?}", read.fallback).contains("keep_tools"));
+}
+
+fn sketch_selection() -> Value {
+    json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch","value":"synthetic:model:sketch#1"}}]}})
+}
+fn split_operation(targets: Value, tools: Value, extend: bool) -> Value {
+    json!({"kind":"split","value":{"mode":{"kind":"by_tools","targets":targets,"tools":{"kind":"geometry","tools":tools,"extend":{"kind":if extend {"extended"} else {"off"}}},"method":{"kind":"intersect"}},"native_options":{},"source_settings":{}}})
 }

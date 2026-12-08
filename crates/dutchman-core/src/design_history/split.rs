@@ -40,17 +40,16 @@ pub fn read(
             let operation = feature.pointer("/definition/operation").ok_or("a split history operation is missing")?;
             let label = kind(operation).ok_or("a split history operation has no kind")?;
             if matches!(label, "unresolved" | "native") { return Err("its split or Boolean construction is not resolved".into()); }
-            if !matches!(label, "split_body" | "split_face" | "combine" | "boolean") { continue; }
+            if !matches!(label, "split" | "combine" | "split_body" | "split_face" | "boolean") { continue; }
             if operation.as_object().is_none_or(|fields| fields.len() != 2)
                 || feature.pointer("/definition/assembly").is_some() {
                 return Err("split operation overrides are not supported yet".into());
             }
-            let mut typed_operation = operation.clone();
-            if label == "boolean" {
-                if let Some(fields) = typed_operation.as_object_mut() { fields.insert("kind".into(), json!("combine")); }
-            }
-            let _: cadmpeg_ir::design::feature::FeatureOperation = serde_json::from_value(typed_operation)
+            let _: cadmpeg_ir::design::feature::FeatureOperation = serde_json::from_value(operation.clone())
                 .map_err(|error| format!("its split operation is not completely readable: {error}"))?;
+            let normalized = normalize(operation)?;
+            let operation = &normalized;
+            let label = kind(operation).ok_or("its normalized split kind is missing")?;
             // Unknown operation fields must never silently become defaults.
             let value = payload(operation);
             let allowed = if matches!(label, "combine" | "boolean") {
@@ -207,4 +206,154 @@ fn named(value: Option<&Value>, expected: &str) -> Result<Vec<String>, String> {
         out.push(id.to_owned());
     }
     Ok(out)
+}
+
+// Adapt only the supported design facts to the existing mapper contract.
+fn normalize(operation: &Value) -> Result<Value, String> {
+    let value = payload(operation);
+    for key in ["native_options", "source_settings"] {
+        if value
+            .get(key)
+            .is_none_or(|v| v.as_object().is_none_or(|v| !v.is_empty()))
+        {
+            return Err(format!("split {key} is not supported yet"));
+        }
+    }
+    if kind(operation) == Some("combine") {
+        if value.get("new_component").is_some() {
+            return Err("a Boolean destination is not supported yet".into());
+        }
+        let keep = match text(value, "tools_after") {
+            Some("kept") => true,
+            Some("consumed") => false,
+            _ => return Err("its Boolean tool disposition is not supported yet".into()),
+        };
+        return Ok(
+            json!({"kind":"combine","value":{"operands":{"target":value.get("target"),"tools":value.get("tools")},"op":value.get("op").and_then(kind),"keep_tools":keep}}),
+        );
+    }
+    let mode = value.get("mode").ok_or("its split mode is missing")?;
+    if kind(mode) != Some("by_tools") || mode.get("kept").is_some() {
+        return Err("its split mode or kept pieces are not supported yet".into());
+    }
+    let targets = mode.get("targets").ok_or("its split targets are missing")?;
+    let picks = targets
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .ok_or("its split targets are not named")?;
+    let target_kind = picks
+        .first()
+        .and_then(|v| v.pointer("/target/kind"))
+        .and_then(Value::as_str)
+        .ok_or("its split target kind is missing")?;
+    let label = match target_kind {
+        "body" => "split_body",
+        "face" => "split_face",
+        _ => return Err("its split targets are not supported yet".into()),
+    };
+    let tools = mode.get("tools").ok_or("its splitting tools are missing")?;
+    if kind(tools) != Some("geometry") {
+        return Err("its splitting tool is not supported yet".into());
+    }
+    let selection = tools
+        .get("tools")
+        .ok_or("its splitting selection is missing")?;
+    let tool_picks = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .ok_or("its splitting tools are not named")?;
+    let tool_kind = tool_picks
+        .first()
+        .and_then(|v| v.pointer("/target/kind"))
+        .and_then(Value::as_str)
+        .ok_or("its splitting tool kind is missing")?;
+    let tool = match tool_kind {
+        "body" => json!({"kind":"body","value":selection}),
+        "face" => json!({"kind":"faces","value":selection}),
+        "sketch" => {
+            let sketches = named(Some(selection), "sketch")?;
+            if sketches.len() != 1 {
+                return Err("multiple splitting sketches are not supported yet".into());
+            }
+            json!({"kind":"sketch","value":sketches.first()})
+        }
+        _ => return Err("its splitting tool is not supported yet".into()),
+    };
+    let extend = match tools.get("extend") {
+        Some(v) if v == &json!({"kind":"extended"}) => true,
+        Some(v) if v == &json!({"kind":"off"}) => false,
+        _ => return Err("its splitting tool extension is not supported yet".into()),
+    };
+    if mode.get("method") != Some(&json!({"kind":"intersect"})) {
+        return Err("its split method is not supported yet".into());
+    }
+    let mut mapped = json!({"targets":targets,"tool":tool});
+    if label == "split_face" {
+        if let Some(fields) = mapped.as_object_mut() {
+            fields.insert(
+                "method".into(),
+                json!({"kind":"surface_intersection","extend":extend}),
+            );
+        }
+    } else if extend {
+        return Err("body split extension is not supported yet".into());
+    }
+    Ok(json!({"kind":label,"value":mapped}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn combine() -> Value {
+        let selection = |id: &str| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"body","value":id}}]}});
+        json!({"kind":"combine","value":{"target":selection("synthetic:model:body#1"),"tools":selection("synthetic:model:body#2"),"op":{"kind":"cut"},"tools_after":"kept","native_options":{},"source_settings":{}}})
+    }
+
+    #[test]
+    fn combine_preserves_the_design_operation_and_tool_disposition() {
+        for (disposition, keep) in [("kept", true), ("consumed", false)] {
+            let mut operation = combine();
+            if let Some(fields) = operation.get_mut("value").and_then(Value::as_object_mut) {
+                fields.insert("tools_after".into(), json!(disposition));
+            }
+            assert!(
+                serde_json::from_value::<cadmpeg_ir::design::feature::FeatureOperation>(
+                    operation.clone()
+                )
+                .is_ok()
+            );
+            let mapped = normalize(&operation);
+            assert_eq!(
+                mapped
+                    .as_ref()
+                    .ok()
+                    .and_then(|v| v.pointer("/value/keep_tools")),
+                Some(&json!(keep))
+            );
+            assert_eq!(
+                mapped.as_ref().ok().and_then(|v| v.pointer("/value/op")),
+                Some(&json!("cut"))
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_design_facts_cannot_disappear_during_normalization() {
+        for (key, value) in [
+            ("tools_after", json!("absorbed")),
+            (
+                "new_component",
+                json!({"occurrence":"synthetic:model:occurrence#1"}),
+            ),
+            ("native_options", json!({"unknown":true})),
+            ("source_settings", json!({"unknown":true})),
+        ] {
+            let mut operation = combine();
+            if let Some(fields) = operation.get_mut("value").and_then(Value::as_object_mut) {
+                fields.insert(key.into(), value);
+            }
+            assert!(normalize(&operation).is_err(), "{key}");
+        }
+    }
 }
