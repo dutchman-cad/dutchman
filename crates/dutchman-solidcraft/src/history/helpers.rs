@@ -205,6 +205,7 @@ mod tests {
             json!({"kind": "native", "value": {"kind": "PartDesign::SubShapeBinder", "parameters": {}}}),
             json!({"kind": "native", "value": {"kind": "PartDesign::ShapeBinder", "parameters": {}}}),
             json!({"kind": "native", "value": {"kind": "CoordinateSystem", "parameters": {}}}),
+            json!({"kind": "native", "value": {"kind": "JointOrigin", "parameters": {}}}),
         ] {
             let helper = helper(definition);
             assert!(is_helper(&helper));
@@ -247,6 +248,39 @@ mod tests {
             map(&wire["features"][0], &ctx, &mut Report::default()),
             Ok(Mapped::Nothing)
         ));
+    }
+
+    #[test]
+    fn joint_origins_require_resolved_consumers() {
+        let origin = helper(
+            json!({"kind": "native", "value": {"kind": "JointOrigin", "parameters": {}}}),
+        );
+        assert!(is_helper(&origin));
+        for resolved in [true, false] {
+            let wire = json!({"features": [origin.clone(),
+                user(json!({"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": "s"}}}))],
+                "sketches": [{"id": "s", "placement": {"kind": if resolved {"resolved"} else {"unresolved"}}, "profiles": []}]});
+            assert_eq!(
+                map(
+                    &wire["features"][0],
+                    &Context::testing(&wire),
+                    &mut Report::default()
+                )
+                .is_ok(),
+                resolved
+            );
+        }
+        let mut origin = origin;
+        origin["outputs"] = json!(["joint_frame"]);
+        let mut consumer = user(json!({"kind": "pattern", "value": {"axis": {"kind": "unresolved", "native": "joint_frame"}}}));
+        consumer["dependencies"] = json!([]);
+        let wire = json!({"features": [origin, consumer]});
+        assert!(map(
+            &wire["features"][0],
+            &Context::testing(&wire),
+            &mut Report::default()
+        )
+        .is_err());
     }
 
     #[test]

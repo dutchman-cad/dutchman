@@ -1808,6 +1808,42 @@ fn assert_transition_geometry_blocks(property: Option<&str>) {
 }
 
 #[test]
+fn an_unused_joint_origin_does_not_stop_later_body_history() {
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    for feature in features.iter_mut() {
+        feature["ordinal"] = json!(feature["ordinal"].as_u64().unwrap() + 1);
+    }
+    features.insert(
+        0,
+        json!({"id": "f3d:model:feature#origin", "ordinal": 0,
+        "name": "Joint frame", "suppressed": false, "dependencies": [], "outputs": [],
+        "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "JointOrigin", "parameters": {}}}},
+        "source_properties": {}, "source_content": []}),
+    );
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let outcome = report.outcome().unwrap();
+    assert_eq!(
+        outcome.features[0].status,
+        dutchman_core::FeatureStatus::NotNeeded
+    );
+    assert_eq!(
+        outcome.features[2].status,
+        dutchman_core::FeatureStatus::Mapped
+    );
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "extrude"));
+}
+
+#[test]
 fn a_sketch_and_extrude_history_is_written() {
     let model = cube_with_history(10.0, first_profile(), None);
     let writer = SolidCraftWriter::new().verification(Verification::Off);
