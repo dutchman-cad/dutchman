@@ -26,8 +26,16 @@ pub fn dispatch(mut args: Vec<OsString>) -> (Program, Vec<OsString>) {
         .first()
         .and_then(|arg| Path::new(arg).file_name())
         .and_then(|name| name.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+        .unwrap_or("");
+    let bundle_program = match name {
+        "Dutchman" => Some(Program::Gui),
+        "DutchmanSync" => Some(Program::Sync),
+        _ => None,
+    };
+    if let Some(program) = bundle_program {
+        return (program, args);
+    }
+    let name = name.to_ascii_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
     let program = match name {
         "dutchman-gui" => Program::Gui,
@@ -54,6 +62,10 @@ pub fn dispatch(mut args: Vec<OsString>) -> (Program, Vec<OsString>) {
 
 /// Run a selected program with argv[0] followed by its arguments.
 pub fn run(program: Program, args: Vec<OsString>) -> ExitCode {
+    #[cfg(windows)]
+    if matches!(program, Program::Gui | Program::Sync) {
+        detach_private_console();
+    }
     match program {
         Program::Cli => dutchman::cli::run(args),
         Program::Mcp => dutchman::mcp_entry::run(args),
@@ -67,6 +79,22 @@ pub fn run(program: Program, args: Vec<OsString>) -> ExitCode {
         _ => {
             eprintln!("This build does not include desktop or web programs. Build with the multicall feature to use them.");
             ExitCode::from(2)
+        }
+    }
+}
+
+// Keep the platform FFI exception confined to console ownership and detachment.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn detach_private_console() {
+    use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+
+    let mut process = 0u32;
+    // SAFETY: the buffer is writable for one process ID, matching the supplied length.
+    // FreeConsole takes no pointers and is called only when this is the sole console process.
+    unsafe {
+        if GetConsoleProcessList(&mut process, 1) == 1 {
+            FreeConsole();
         }
     }
 }
@@ -88,6 +116,30 @@ mod tests {
                 let args = vec![name.into(), flag.into(), "argument with spaces".into()];
                 assert_eq!(dispatch(args.clone()), (Program::Cli, args));
             }
+        }
+    }
+
+    #[test]
+    fn dispatcher_recognizes_exact_bundle_names() {
+        for (name, program) in [
+            ("Dutchman", Program::Gui),
+            (
+                "/Applications/Dutchman.app/Contents/MacOS/Dutchman",
+                Program::Gui,
+            ),
+            ("DutchmanSync", Program::Sync),
+            (
+                "/Applications/DutchmanSync.app/Contents/MacOS/DutchmanSync",
+                Program::Sync,
+            ),
+            ("dutchman", Program::Cli),
+            ("dutchmansync", Program::Cli),
+            ("DUTCHMAN", Program::Cli),
+            ("DUTCHMANSYNC", Program::Cli),
+            ("DutchmanOther", Program::Cli),
+        ] {
+            let args = vec![name.into(), "--help".into()];
+            assert_eq!(dispatch(args.clone()), (program, args));
         }
     }
 

@@ -19,5 +19,19 @@ dutchman = { workspace = true, features = ["freecad", "pilot"] }
 dutchman-gui = { path = "../dutchman-gui", optional = true }
 dutchman-web = { path = "../dutchman-web", optional = true }
 
-[lints]
-workspace = true
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }
+
+# `forbid` cannot be overridden at the FFI function. Keep all other workspace
+# lints, and deny unsafe everywhere except that narrowly allowed function.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+indexing_slicing = "deny"
