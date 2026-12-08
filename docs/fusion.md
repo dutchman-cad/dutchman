@@ -1012,14 +1012,29 @@ continue. Joins, cuts and extrudes with no stored result still stop there.
 
 Fusion thread construction records carry a designation, nominal-size text, profile/type,
 physical pitch, and, in extended records, class and hand controls. The cosmetic mapper reads
-the designation, numeric `diameter`, string `standard`, pitch and extent from CADIR. It does
-not consume structured ThreadSpec standard/class, hand or major/minor/pitch diameters;
+the designation, numeric `diameter`, string `standard`, pitch and extent from CADIR, or
+the nominal size and standard from an extended ThreadSpec. It does not reproduce the
+class annotation, hand or pitch diameter;
 modeled operations stop before that mapping. Their presence alone does not prove an exact
 target groove profile.
 Dutchman uses only that neutral operation. The table designation supplies the nominal size;
 secondary numeric values are compared at their serialized decimal precision. Unsupported
 class or hand suffixes in a designation are still reported. See [cosmetic threads](history.md)
 for rounding, inch units, and target limits.
+
+On SolidCraft 0.54.1 and newer, a cosmetic thread can also resize a cylinder to its
+stored class diameter: the external major diameter or internal minor diameter.
+Dutchman proves the change from the resolved class-sized face and an earlier cylinder,
+or pairs a design-layer ThreadSpec with its model-history projection by feature identity.
+In the latter case, literal class dimensions and the captured input-cylinder witness
+establish the resize even when the legacy projection omits those dimensions. A resolved
+face identity still describes final geometry; it must not replace the input witness
+when the thread changed the cylinder's radius. The face still needs
+a complete cylindrical band, and the radius change must stay within 3 %.
+Dutchman inserts an offset-face step before the annotation and requires complete replay
+verification. Cylinders already at the class radius keep their size; older targets keep
+the existing behavior and report an unproven resize as
+`history/thread-face-resize-unproven`.
 
 A captured base import can name the same body by its final and historical geometry
 identities. A Move selecting the sole body in its own input state resolves those
