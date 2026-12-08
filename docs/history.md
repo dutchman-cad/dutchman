@@ -759,7 +759,7 @@ SolidCraft's drawing commands, so SolidCraft writes its own drawing format.
 0.54.1 fixes 0.54.0's failure to reopen Custom threads from 0.53. The new
 Certify Geometry setting defaults off, including for older designs; STEP export
 and explicit validation prove unchecked faces on demand. The default Dutchman
-target remains 0.52 pending performance measurements on representative designs.
+target remains 0.52.
 
 SolidCraft 0.55.0 saves design format 78 and drawing format 15. Dutchman still
 writes design format 23; drawings are created through SolidCraft's drawing
@@ -774,12 +774,12 @@ SolidCraft 0.56.0 saves design format 79 and drawing format 16. Older SolidCraft
 versions warn on a design saved in 0.56.0 and open what they can. Dutchman
 still writes design format 23; drawings are created through SolidCraft's drawing
 commands, so SolidCraft writes its own drawing format. The default Dutchman
-target remains 0.52 pending performance measurements on representative designs.
+target remains 0.52.
 
 SolidCraft 0.57.0 saves design format 80 and drawing format 17. Dutchman
 still writes design format 23; drawings are created through SolidCraft's drawing
 commands, so SolidCraft writes its own drawing format. The default Dutchman
-target remains 0.52 pending performance measurements on representative designs.
+target remains 0.52.
 The app ID is now `io.tangencylabs.solidcraft`; Dutchman already recognizes both
 app IDs. SolidCraft 0.57 removes `solvecraft-cli` and the `SOLVECRAFT_*` variables;
 use `solidcraft-cli` and `SOLIDCRAFT_*` instead. Older `.solvecraft` files still open.
@@ -787,7 +787,7 @@ use `solidcraft-cli` and `SOLIDCRAFT_*` instead. Older `.solvecraft` files still
 SolidCraft 0.58.0 saves design format 81 and drawing format 18. Dutchman
 still writes design format 23; drawings are created through SolidCraft's drawing
 commands, so SolidCraft writes its own drawing format. The default Dutchman
-target remains 0.52 pending performance measurements on representative designs.
+target remains 0.52.
 The release notes announce new Fillet and Loft continuity choices and New
 Component operations, without announcing changed defaults. Dutchman's writer
 settings stay unchanged. Sweep and Split Body now keep spline and
