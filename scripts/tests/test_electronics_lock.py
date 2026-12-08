@@ -65,3 +65,21 @@ class ElectronicsLockTests(unittest.TestCase):
         for version in ('0.2', '0.2.0-beta', 'v0.2.0', '0.2.0-rc.'):
             with self.assertRaisesRegex(ValueError, 'three-part'):
                 self.update(version)
+
+
+class LockReaderWithoutTomllibTests(unittest.TestCase):
+    """The fallback reader used on Python before 3.11 reads the real lock like tomllib."""
+
+    def test_fallback_matches_tomllib_on_the_real_lock(self):
+        text = (Path(__file__).parents[2] / 'packaging/electronics.lock').read_text()
+        with patch.object(MODULE, 'tomllib', None):
+            fallback = MODULE.load_lock(text)
+        try:
+            import tomllib
+        except ModuleNotFoundError:
+            self.skipTest('tomllib needs Python 3.11')
+        self.assertEqual(fallback, tomllib.loads(text))
+
+    def test_fallback_refuses_other_syntax(self):
+        with patch.object(MODULE, 'tomllib', None), self.assertRaisesRegex(ValueError, 'line 1'):
+            MODULE.load_lock('version = 3\n')
