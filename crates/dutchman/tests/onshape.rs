@@ -1921,6 +1921,51 @@ fn featurescript_snapshot_is_captured_verbatim_with_manifest_and_source_record()
 }
 
 #[test]
+fn unavailable_featurescript_snapshot_uses_rollback_and_reports_note() {
+    for reply in [
+        response(400, json!({})),
+        response(
+            200,
+            json!({"result":{"typeName":"Map","value":[
+                {"key":{"typeName":"String","value":"schemaVersion"},
+                 "value":{"typeName":"Number","value":1}}
+            ]}}),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mock = partstudio_mock(MID, "1");
+        let status = reply.status;
+        mock.replies[2] = reply;
+        let report = run(&mut mock, &dir, PS, 50).unwrap();
+        assert!(report.notes.iter().any(|note| note
+            .contains("FeatureScript snapshot was not available")
+            && note.contains("rollback captures instead")));
+        if status == 400 {
+            assert!(report.notes.iter().any(|note| note.contains("HTTP 400")));
+        }
+        let json_report = dutchman::json::onshape_fetch(&Ok(report));
+        assert!(json_report
+            .to_string()
+            .contains("FeatureScript snapshot was not available"));
+        let mut zip = open_bundle(&dir);
+        assert!(zip
+            .by_name(&format!("partstudios/{PS}/featurescript.json"))
+            .is_err());
+        let manifest = zip_value(&mut zip, "manifest.json");
+        assert!(manifest["elements"][0]["files"]
+            .get("featurescript")
+            .is_none());
+        assert!(manifest["file_sources"]
+            .get(&format!("partstudios/{PS}/featurescript.json"))
+            .is_none());
+        assert!(mock
+            .sent
+            .iter()
+            .any(|(_, path, _)| path.ends_with("/bodydetails")));
+    }
+}
+
+#[test]
 fn featurescript_snapshot_budget_stop_resumes_from_cached_feature_reads() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("test.onshape-bundle"), b"previous").unwrap();
@@ -1961,7 +2006,7 @@ fn featurescript_snapshot_uses_existing_microversion_privacy_and_http_guards() {
             json!({"sketches":[],"name":SECRET}),
             ErrorKind::Privacy,
         ),
-        (404, json!({}), ErrorKind::Response),
+        (403, json!({}), ErrorKind::Auth),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut mock = partstudio_mock(MID, "1");

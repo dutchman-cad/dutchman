@@ -1207,6 +1207,7 @@ struct Fetcher<'a, 'b, C> {
     hits: u32,
     files: BTreeMap<String, Vec<u8>>,
     total: usize,
+    notes: Vec<String>,
 }
 impl<C: HttpClient> Fetcher<'_, '_, C> {
     fn record_source(&mut self, name: &str, kind: &str) {
@@ -1319,7 +1320,12 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         Ok(())
     }
     /// Cache by source as well as endpoint so a source revision never reuses an old result.
-    fn featurescript(&mut self, base: &str, prefix: &str, features: &[Value]) -> Result<Value> {
+    fn featurescript(
+        &mut self,
+        base: &str,
+        prefix: &str,
+        features: &[Value],
+    ) -> Result<Option<Value>> {
         let ids: Vec<_> = features
             .iter()
             .filter_map(|f| f.get("featureId").and_then(Value::as_str))
@@ -1341,35 +1347,44 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         })?;
         let path = format!("{base}/featurescript");
         let cache = self.cache_file(&path, &hash(&body));
-        let (bytes, kind) = if cache.exists() {
+        let bytes = if cache.exists() {
             self.hits += 1;
-            (read_bounded(&cache, MAX_RESPONSE)?, Body::Cached)
+            read_bounded(&cache, MAX_RESPONSE)?
         } else {
-            let response = self.session.request("POST", &path, "", &body)?;
-            if response.status != 200 {
-                return Err(response_error(
-                    Call::Featurescript,
-                    Problem::Status(response.status, Body::of(&response)),
-                ));
+            let response = match self.session.request("POST", &path, "", &body) {
+                Ok(response) => response,
+                Err(error) if error.kind == ErrorKind::Throttle => {
+                    return Ok(self.snapshot_unavailable(Some(429)));
+                }
+                Err(error) => return Err(error),
+            };
+            self.session.credentials.check_bytes(&response.body)?;
+            // Check safety and consistency even when the endpoint refuses the snapshot.
+            if let Ok(value) = serde_json::from_slice::<Value>(&response.body) {
+                self.session.credentials.check_json(&value)?;
+                privacy(&value)?;
+                check_microversion(&value, &self.microversion)?;
             }
-            let kind = Body::of(&response);
-            (response.body, kind)
+            if response.status != 200 {
+                return Ok(self.snapshot_unavailable(Some(response.status)));
+            }
+            response.body
         };
         self.session.credentials.check_bytes(&bytes)?;
-        let reply: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| response_error(Call::Featurescript, Problem::NotJson(kind)))?;
+        let reply: Value = match serde_json::from_slice(&bytes) {
+            Ok(reply) => reply,
+            Err(_) => return Ok(self.snapshot_unavailable(None)),
+        };
         self.session.credentials.check_json(&reply)?;
         privacy(&reply)?;
         check_microversion(&reply, &self.microversion)?;
-        let snapshot = decode_fs_value(
-            reply.get("result").ok_or_else(|| {
-                response_error(
-                    Call::Featurescript,
-                    Problem::Shape("snapshot result missing"),
-                )
-            })?,
-            0,
-        )?;
+        let Some(result) = reply.get("result") else {
+            return Ok(self.snapshot_unavailable(None));
+        };
+        let snapshot = match decode_fs_value(result, 0) {
+            Ok(snapshot) => snapshot,
+            Err(_) => return Ok(self.snapshot_unavailable(None)),
+        };
         privacy(&snapshot)?;
         self.session.credentials.check_json(&snapshot)?;
         if snapshot.get("schemaVersion").and_then(Value::as_f64) != Some(1.0)
@@ -1378,14 +1393,25 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
                 .and_then(Value::as_array)
                 .is_none()
         {
-            return Err(response_error(
-                Call::Featurescript,
-                Problem::Shape("snapshot shape unexpected"),
-            ));
+            return Ok(self.snapshot_unavailable(None));
+        }
+        if snapshot
+            .get("entityIds")
+            .and_then(Value::as_array)
+            .is_some_and(|ids| ids.iter().any(|id| !id.is_string()))
+        {
+            return Ok(self.snapshot_unavailable(None));
         }
         self.cache_response(&cache, &bytes)?;
         self.add(format!("{prefix}/featurescript.json"), bytes)?;
-        Ok(snapshot)
+        Ok(Some(snapshot))
+    }
+    fn snapshot_unavailable(&mut self, status: Option<u16>) -> Option<Value> {
+        let reason = status
+            .map(|status| format!(" (HTTP {status})"))
+            .unwrap_or_default();
+        self.notes.push(format!("The FeatureScript snapshot was not available{reason}; the bundle uses rollback captures instead."));
+        None
     }
     fn raw(
         &mut self,
@@ -1820,30 +1846,24 @@ fn capture<C: HttpClient>(
                 }
                 derived::capture_references(&mut fetcher, list, scope, ancestry)?;
                 let snapshot = fetcher.featurescript(&base, &prefix, list)?;
-                paths.insert("featurescript", format!("{prefix}/featurescript.json"));
-                let final_ids: BTreeSet<String> = snapshot
-                    .get("entityIds")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| {
-                        response_error(
-                            Call::Assembly,
-                            Problem::Shape("tab fields missing or unexpected"),
-                        )
-                    })?
-                    .iter()
-                    .map(|id| {
-                        id.as_str().map(str::to_owned).ok_or_else(|| {
-                            response_error(
-                                Call::Assembly,
-                                Problem::Shape("tab fields missing or unexpected"),
-                            )
-                        })
-                    })
-                    .collect::<Result<_>>()?;
+                let final_ids: Option<BTreeSet<String>> = snapshot.as_ref().map(|snapshot| {
+                    paths.insert("featurescript", format!("{prefix}/featurescript.json"));
+                    snapshot
+                        .get("entityIds")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                });
                 let mut wanted = BTreeSet::new();
                 for (i, feature) in list.iter().enumerate() {
                     if feature.get("suppressed").and_then(Value::as_bool) != Some(true)
-                        && missing_selection(feature, &final_ids, 0)?
+                        && match &final_ids {
+                            Some(ids) => missing_selection(feature, ids, 0)?,
+                            None => needs_topology(feature, 0)?,
+                        }
                     {
                         wanted.insert(i);
                     }
@@ -1958,7 +1978,8 @@ fn capture<C: HttpClient>(
     }
     *hits += fetcher.hits;
     fetcher.record_source("manifest.json", content_kind);
-    let notes = external_notes(&external);
+    let mut notes = external_notes(&external);
+    notes.extend(fetcher.notes.iter().cloned());
     let manifest = json!({"schema": "dutchman.onshape-bundle/1", "fetched_at": timestamp(fetcher.session.client.now()), "fetcher": format!("dutchman {}", crate::BUILD_VERSION), "api_version": "v17", "document": {"id": source.document, "name": name, "workspace_or_version": source.kind, "wvid": source.version, "microversion": mid}, "root_element": source.element, "elements": elements, "external": external.into_iter().map(external_row).collect::<Vec<_>>(), "calls": fetcher.session.calls, "consistent": true, "file_sources": fetcher.file_sources});
     privacy(&manifest)?;
     fetcher.add(
@@ -2015,6 +2036,7 @@ impl<'a, 'b, C: HttpClient> Fetcher<'a, 'b, C> {
             hits: 0,
             files: BTreeMap::new(),
             total: 0,
+            notes: Vec::new(),
         }
     }
 
@@ -2211,6 +2233,41 @@ fn decode_fs_value(value: &Value, depth: usize) -> Result<Value> {
         // Geometry and unit-bearing values stay typed in the raw bundle member.
         _ => Ok(inner.clone()),
     }
+}
+
+fn needs_topology(value: &Value, depth: usize) -> Result<bool> {
+    if depth > 100 {
+        return Err(response_error(
+            Call::Other,
+            Problem::Shape("selection shape unexpected"),
+        ));
+    }
+    match value {
+        Value::Object(map) => {
+            let query = map
+                .get("btType")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if query.contains("Query") && !query.contains("Parameter") && !query.contains("Sketch")
+            {
+                return Ok(true);
+            }
+            for child in map.values() {
+                if needs_topology(child, depth + 1)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Value::Array(list) => {
+            for child in list {
+                if needs_topology(child, depth + 1)? {
+                    return Ok(true);
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(false)
 }
 
 /// Unknown query forms keep their rollback snapshot; only proven final IDs skip it.
@@ -2589,7 +2646,7 @@ mod optional_step_tests {
         for (endpoint, status, content_type, body, call, problem, message) in [
             ("features", 404, json, "{}", Call::Features, Problem::Status(404, Body::Json), "Onshape returned an unexpected response (features call, HTTP 404); check that the link's tab exists in this workspace or version, update Dutchman, and retry.".to_owned()),
             ("elements", 404, json, "{}", Call::Elements, Problem::Status(404, Body::Json), "Onshape returned an unexpected response (elements call, HTTP 404); check that the link's tab exists in this workspace or version, update Dutchman, and retry.".to_owned()),
-            ("featurescript", 500, json, "{}", Call::Featurescript, Problem::Status(500, Body::Json), "Onshape returned an unexpected response (featurescript call, HTTP 500); Onshape server error, retry later.".to_owned()),
+
             ("features", 200, json, "not JSON: private response", Call::Features, Problem::NotJson(Body::Json), "Onshape returned an unexpected response (features call, body not JSON); retry, and report it if it repeats.".to_owned()),
             ("features", 200, "text/html; charset=utf-8", "<html>private response</html>", Call::Features, Problem::NotJson(Body::Html), format!("Onshape returned an unexpected response (features call, body not JSON, HTML reply); {proxy}")),
             ("features", 200, "", "private response", Call::Features, Problem::NotJson(Body::Unlabeled), format!("Onshape returned an unexpected response (features call, body not JSON, reply without a content type); {proxy}")),
@@ -2612,7 +2669,7 @@ mod optional_step_tests {
             let mut fetcher = Fetcher::new(&mut session, directory.path(), &source, &mid, "v");
             let base = format!("{API}/partstudios/d/{}/v/{}/e/{}", source.document, source.version, source.element);
             let result = if endpoint == "featurescript" {
-                fetcher.featurescript(&base, "", &[])
+                fetcher.featurescript(&base, "", &[]).map(|value| value.unwrap_or(Value::Null))
             } else {
                 fetcher.json(&format!("{base}/{endpoint}"), "").and_then(|value| {
                     if endpoint == "elements" {
