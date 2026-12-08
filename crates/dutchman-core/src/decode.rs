@@ -2330,7 +2330,7 @@ mod tests {
             serde_json::from_value(serde_json::json!({
                 "id": "solidedge:model:product-definition#root", "kind": "part",
                 "bom_properties": {}, "bodies": [], "storage": {"kind": "embedded"},
-                "occurrences": [], "instance_bodies": [], "sketches": []
+                "occurrences": [], "instance_bodies": []
             }))
             .unwrap(),
         );
@@ -2358,7 +2358,7 @@ mod tests {
             serde_json::from_value(serde_json::json!({
                 "id": "solidedge:model:product-definition#root", "kind": "part",
                 "bom_properties": {}, "bodies": [], "storage": {"kind": "embedded"},
-                "occurrences": [], "instance_bodies": [], "sketches": []
+                "occurrences": [], "instance_bodies": []
             }))
             .unwrap(),
         );

@@ -15,9 +15,9 @@ The remaining work is tracked under [#840](https://github.com/dutchman-cad/dutch
 
 ## Parts with only sketches, and empty parts
 
-A part whose file holds sketches (with or without the wire bodies of those sketches) but no
-solid or surface is written as a SolidCraft design of those sketches. The report is `ok` and
-says: "This part has only sketches; Dutchman wrote them as sketches."
+When cadmpeg supplies only sketches and helper features, with no geometry SolidCraft can
+import, Dutchman writes a SolidCraft design of those sketches. This also covers stored wire bodies and sheets that
+cannot supply an imported body. The report is `ok` and says: "This part has only sketches; Dutchman wrote them as sketches."
 
 A part is reported as empty only when cadmpeg supplies its empty root product definition,
 reads no bodies, features or sketches, and reports no decoder losses. Dutchman writes no

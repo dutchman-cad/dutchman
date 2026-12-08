@@ -62,6 +62,22 @@ fn plan(model: &Model) -> Result<cadmpeg_ir::codec::write::ExportPlan, Error> {
             "{subject} has only sketches, no bodies"
         )));
     }
+    geometry_plan(model)
+}
+
+/// Check geometry alone, without consulting sketch-only history classification.
+pub(crate) fn geometry_restatable(model: &Model) -> Result<(), Error> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        geometry_plan(model).map(|_| ())
+    }))
+    .unwrap_or_else(|_| {
+        Err(Error::Restate(
+            "cadmpeg's STEP writer failed unexpectedly on this model".to_owned(),
+        ))
+    })
+}
+
+fn geometry_plan(model: &Model) -> Result<cadmpeg_ir::codec::write::ExportPlan, Error> {
     // With no bodies at all, cadmpeg plans an empty file rather than saying so. Without a face,
     // cadmpeg writes what is left (wire edges, points), none of it a solid or a surface.
     if model.ir.geometry.bodies.is_empty() || model.ir.geometry.faces.is_empty() {
