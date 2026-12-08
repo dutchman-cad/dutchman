@@ -17,6 +17,10 @@
 #[allow(dead_code)]
 mod datum;
 mod extent;
+#[allow(dead_code)]
+mod hidden;
+#[allow(dead_code)]
+mod retention;
 mod json;
 mod ops;
 #[allow(dead_code)]
@@ -547,6 +551,8 @@ fn set_operation(row: &mut Value, operation: Value) {
 #[cfg(feature = "design-port-tests")]
 #[doc(hidden)]
 pub mod design_port {
+    pub use super::hidden::{read as read_hidden, Hidden};
+    pub use super::retention::{read as read_retention, Retained};
     pub use super::datum::{read as read_datums, Datum};
     pub use super::parameters::Parameter;
     pub use super::sketch_constraints::{read as read_constraints, Constraints};
