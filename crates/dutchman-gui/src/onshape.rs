@@ -768,13 +768,6 @@ pub(crate) fn approval_question(estimate: Option<u32>, resume: bool) -> String {
 
 /// The calls a fetch is estimated to need, worked out from the document listing, which costs
 /// at most three calls. Nothing else is spent.
-pub(crate) fn estimate_calls(
-    link: String,
-    bearer_token_file: Option<std::path::PathBuf>,
-) -> Result<u32, String> {
-    estimate_calls_paced(link, bearer_token_file, 0.0)
-}
-
 pub(crate) fn estimate_calls_paced(
     link: String,
     bearer_token_file: Option<std::path::PathBuf>,

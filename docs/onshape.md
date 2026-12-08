@@ -322,12 +322,12 @@ output is replaced only after a successful fetch.
 
 In the app's Onshape panel, set **Minimum seconds between API calls (queued links too)**
 from 0 to 600 (default 0). The setting is saved and applies across queued links using
- the same pacing as the CLI. Before fetching multiple queued links, the app asks you
- to confirm their approximate total call count and shows the pacing time; network,
- processing, retries and polling can add time. Listing documents to estimate them
- uses up to three calls per link. MCP's `onshape_fetch` accepts `min_interval` in
- seconds with the same range and default.
-
+the same pacing as the CLI. Before fetching multiple queued links, the app asks you
+to confirm their approximate total call count once for the batch and shows the pacing
+time; network, processing, retries and polling can add time. Listing documents to
+estimate them uses up to three calls per link. After a batch finishes or you stop
+it, the next batch asks again. MCP's `onshape_fetch` accepts `min_interval` in seconds
+with the same range and default.
 
 - **You need Onshape API keys.** Fetching reads the document through the Onshape API with your
   own keys. Converting a `.onshape-bundle` you already have needs no keys. Make them in Onshape
@@ -463,7 +463,7 @@ with API keys: remove both `ONSHAPE_ACCESS_KEY` and `ONSHAPE_SECRET_KEY`, and ru
 file option and token environment variable. Login, status, and logout still manage API keys;
 bearer tokens are never saved there.
 
-MCP's `onshape_fetch` accepts `bearer_token_file` (a local path) and reads the same token
+After a batch finishes or you stop it, the next batch asks again. MCP's `onshape_fetch` accepts `bearer_token_file` (a local path) and reads the same token
 environment variable from the server process. In the desktop app, choose **Connect Onshape**
 then **Use bearer token file**, or launch the app with the token environment variable set.
 The selected file applies to desktop fetches and is read again for each fetch; **Clear token

@@ -6053,11 +6053,11 @@ mod paste_inputs {
         );
     }
 
-    fn big_estimate(_link: String, _token: Option<PathBuf>) -> Result<u32, String> {
+    fn big_estimate(_link: String, _token: Option<PathBuf>, _pace: f64) -> Result<u32, String> {
         Ok(120)
     }
 
-    fn small_estimate(_link: String, _token: Option<PathBuf>) -> Result<u32, String> {
+    fn small_estimate(_link: String, _token: Option<PathBuf>, _pace: f64) -> Result<u32, String> {
         Ok(50)
     }
 
@@ -6081,7 +6081,7 @@ mod paste_inputs {
     }
 
     fn estimating_window(
-        estimate: fn(String, Option<PathBuf>) -> Result<u32, String>,
+        estimate: fn(String, Option<PathBuf>, f64) -> Result<u32, String>,
         fetch: fn(
             String,
             &Path,
