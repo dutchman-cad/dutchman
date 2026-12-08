@@ -2344,7 +2344,11 @@ mod tests {
             serde_json::from_value(serde_json::json!({"id": "test:design:parameter#0", "ordinal": 0, "name": "A", "expression": "2 mm", "dependencies": [], "properties": {}}))
             .unwrap(),
         );
-        assert!(!empty_native_part(Format::SolidEdgePart, &with_parameter, &[]));
+        assert!(!empty_native_part(
+            Format::SolidEdgePart,
+            &with_parameter,
+            &[]
+        ));
     }
 
     #[test]

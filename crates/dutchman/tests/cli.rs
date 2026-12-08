@@ -4690,7 +4690,10 @@ fn empty_solid_edge_parts_write_no_file_and_resume_without_one() {
     let report = json_of(&result);
     assert_eq!(report["ok"], true, "{report}");
     assert_eq!(report["output"]["written"], false, "{report}");
-    assert!(report["note"].as_str().unwrap().contains("empty"), "{report}");
+    assert!(
+        report["note"].as_str().unwrap().contains("empty"),
+        "{report}"
+    );
     assert!(!output.exists());
     let outputs = dir.path().join("outputs");
     let journal = dir.path().join("journal.jsonl");

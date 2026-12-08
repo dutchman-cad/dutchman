@@ -151,4 +151,3 @@ fn sibling_tree(directory: &mut [u8], slots: &[usize], depth: u32, red_depth: u3
     put_u32(directory, slot * 128 + 72, right);
     u32::try_from(slot).unwrap()
 }
-
