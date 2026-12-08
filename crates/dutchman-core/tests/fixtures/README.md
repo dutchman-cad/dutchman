@@ -484,3 +484,9 @@ Altium test board, supplied with the layer-table task. Its neighboring `.txt`
 file records the expected terminal table; no native board bytes are included.
 `vias-blind-buried.layers.json` beside it is the module's report (with its via counts, after
 0.3.0) for our CC0 `vias-blind-buried.PcbDoc` Altium test board.
+
+The Solid Edge documents in `tests/solid_edge.rs` and the CLI helper
+`crates/dutchman/tests/support/solid_edge.rs` are generated in code. Their compound-file
+builder follows cadmpeg's public `crates/cadmpeg-codec-solidedge/src/test_support.rs`
+(Apache-2.0); the CLI empty-part fixture contains no model geometry. No third-party CAD
+file is included.

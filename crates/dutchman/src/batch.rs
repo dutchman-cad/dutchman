@@ -1715,8 +1715,7 @@ impl Journal {
                 .and_then(Value::as_str)
                 .map(Path::new)
                 .is_some_and(|path| {
-                    dutchman_core::safe_output::is_variant_of(path, &job.output)
-                        && path.is_file()
+                    dutchman_core::safe_output::is_variant_of(path, &job.output) && path.is_file()
                 });
         (!converted || still_there).then(|| report.clone())
     }

@@ -4663,3 +4663,86 @@ fn a_folder_run_keeps_its_activity_log_beside_dutchman_log_only_when_asked() {
         "{activity}"
     );
 }
+
+#[path = "support/solid_edge.rs"]
+mod solid_edge_fixture;
+
+#[test]
+fn empty_solid_edge_parts_write_no_file_and_resume_without_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let inputs = dir.path().join("inputs");
+    std::fs::create_dir(&inputs).unwrap();
+    let input = inputs.join("empty.par");
+    std::fs::write(
+        &input,
+        solid_edge_fixture::document(solid_edge_fixture::PART_CLASS, &[]),
+    )
+    .unwrap();
+    let output = dir.path().join("empty.solidcraft");
+    let result = dutchman(&[
+        "convert",
+        "--json",
+        "--no-verify",
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+    ]);
+    assert!(result.status.success(), "{result:?}");
+    let report = json_of(&result);
+    assert_eq!(report["ok"], true, "{report}");
+    assert_eq!(report["output"]["written"], false, "{report}");
+    assert!(report["note"].as_str().unwrap().contains("empty"), "{report}");
+    assert!(!output.exists());
+    let outputs = dir.path().join("outputs");
+    let journal = dir.path().join("journal.jsonl");
+    let run = || {
+        let result = dutchman(&[
+            "convert-all",
+            inputs.to_str().unwrap(),
+            "--out-dir",
+            outputs.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            "--json",
+            "--no-verify",
+        ]);
+        assert!(result.status.success(), "{result:?}");
+        json_of(&result)
+    };
+    let first = run();
+    assert_eq!(first["converted"], 1, "{first}");
+    assert_eq!(first["failed"], 0, "{first}");
+    assert_eq!(first["resumed"], 0, "{first}");
+    assert_eq!(first["results"][0]["output"]["written"], false, "{first}");
+    let planned_output = PathBuf::from(first["results"][0]["output"]["path"].as_str().unwrap());
+    assert!(!planned_output.exists());
+    let second = run();
+    assert_eq!(second["resumed"], 1, "{second}");
+    assert_eq!(second["converted"], 1, "{second}");
+    assert_eq!(second["results"][0]["output"]["written"], false);
+    assert!(!planned_output.exists());
+}
+
+#[test]
+fn convert_writes_the_synthetic_sketch_only_fixture() {
+    let output = scratch("sketch-only.solidcraft");
+    let converted = dutchman(&[
+        "convert",
+        "--no-verify",
+        &fixture("design_sketch_constraints.f3d"),
+        output.to_str().unwrap(),
+    ]);
+    assert!(converted.status.success(), "{converted:?}");
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(output).unwrap()).unwrap();
+    let document: serde_json::Value =
+        serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "sketch"));
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "import"));
+}

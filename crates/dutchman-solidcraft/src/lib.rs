@@ -561,14 +561,18 @@ impl SolidCraftWriter {
             };
         }
         let mut history_report = Report::default();
-        let mut mapping = history::map_until(
-            model,
-            &mut history_report,
-            self.resolved_version(),
-            self.sketches,
-            report.losses(),
-            self.plan_deadline,
-        );
+        let mut mapping = if sketches_only(model) && self.sketches {
+            history::map_with_sketches(model, &mut history_report, self.resolved_version(), true)
+        } else {
+            history::map_until(
+                model,
+                &mut history_report,
+                self.resolved_version(),
+                self.sketches,
+                report.losses(),
+                self.plan_deadline,
+            )
+        };
         self.plan_blends(&mut mapping);
         output_links::not_written(&mut mapping.features);
         let undecoded = no_decoded_history(&mapping.features);

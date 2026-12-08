@@ -481,7 +481,7 @@ fn an_assembly_with_a_body_says_placements_and_history_are_not_read() {
 }
 
 #[test]
-fn a_document_without_a_body_is_refused_with_what_to_do_next() {
+fn an_empty_assembly_is_refused_but_an_empty_part_is_read() {
     let bytes = document(ASSEMBLY_CLASS, &[]);
     let path = scratch("empty.asm", &bytes);
     let err = read_bytes(
@@ -498,10 +498,21 @@ fn a_document_without_a_body_is_refused_with_what_to_do_next() {
 
     let bytes = document(PART_CLASS, &[]);
     let path = scratch("empty.par", &bytes);
-    let err = read_bytes(Format::SolidEdgePart, &path, &bytes, &mut Report::default())
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("feature history"), "{err}");
+    let model = read_bytes(Format::SolidEdgePart, &path, &bytes, &mut Report::default()).unwrap();
+    assert!(model.is_empty_part());
+}
+
+#[test]
+fn a_part_with_undecoded_partition_content_is_refused() {
+    let bytes = document(PART_CLASS, &[b"synthetic unsupported partition".to_vec()]);
+    let error = read_bytes(
+        Format::SolidEdgePart,
+        Path::new("undecoded.par"),
+        &bytes,
+        &mut Report::default(),
+    )
+    .unwrap_err();
+    assert!(!error.to_string().is_empty());
 }
 
 #[test]

@@ -405,8 +405,9 @@ Two fields are added to `dutchman.convert/1` (and, through it, to each result of
   sketches."; an empty part says "This part is empty: it holds no bodies, features or
   sketches."
 - `output.written` (boolean, present only as `false`): the conversion succeeded and no design
-  was written, because the part is empty. `output.path` then names where a design would have
-  gone. The report has `ok: true`, no `error`, and a folder run counts it as converted.
+  was written, because the part is empty. The decoder must supply an empty root product
+  definition and report no losses; recovering no content alone does not establish emptiness.
+  `output.path` then names where a design would have gone. The report has `ok: true`, no `error`, and a folder run counts it as converted.
 
 Default SolidCraft paths use `.sc`; targets before 0.25.1 use `.solidcraft`.
 Explicit output paths keep their given extension. The container format stays `solidcraft/23`.

@@ -1023,12 +1023,14 @@ pub fn convert_success(input: &Path, output: &Path, report: &Report) -> Value {
     } else {
         dutchman_solidcraft::FORMAT
     };
-    let mut file = json!({"path": output.display().to_string(), "format": format});
+    let mut file = serde_json::Map::new();
+    file.insert("path".to_owned(), json!(output.display().to_string()));
+    file.insert("format".to_owned(), json!(format));
     if report.nothing_written() {
         // The path is where a design would have gone; none was written.
-        file["written"] = json!(false);
+        file.insert("written".to_owned(), json!(false));
     }
-    out.insert("output".to_owned(), file);
+    out.insert("output".to_owned(), Value::Object(file));
     Value::Object(out)
 }
 
@@ -1187,9 +1189,7 @@ mod option_tests {
     #[test]
     fn an_empty_part_reports_ok_with_a_note_and_no_written_design() {
         let mut report = Report::default();
-        report.set_nothing_written(
-            "This part is empty: it holds no bodies, features or sketches.",
-        );
+        report.set_nothing_written("This part is empty: it holds no bodies, features or sketches.");
         let value = convert_success(Path::new("a.par"), Path::new("a.sc"), &report);
         assert_eq!(value["ok"], true);
         assert!(value.get("error").is_none());

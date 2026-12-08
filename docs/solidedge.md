@@ -19,10 +19,12 @@ A part whose file holds sketches (with or without the wire bodies of those sketc
 solid or surface is written as a SolidCraft design of those sketches. The report is `ok` and
 says: "This part has only sketches; Dutchman wrote them as sketches."
 
-A part that holds no bodies, features or sketches is empty, not broken. Dutchman writes no
-design for it and reports `ok` with the note "This part is empty: it holds no bodies,
+A part is reported as empty only when cadmpeg supplies its empty root product definition,
+reads no bodies, features or sketches, and reports no decoder losses. Dutchman writes no
+design for an empty part and reports `ok` with the note "This part is empty: it holds no bodies,
 features or sketches." A folder run counts it as converted, and the desktop app shows the
 note instead of an error. See `note` and `output.written` in [JSON reports](json.md).
+A read with decoder losses is still refused when no content could be recovered.
 
 ## What has to land first
 
