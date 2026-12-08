@@ -1814,6 +1814,7 @@ version = "0.5.1"
 dependencies = [
  "cadmpeg-ir",
  "dutchman-core",
+ "serde_json",
 ]
 
 [[package]]
