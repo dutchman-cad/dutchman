@@ -59,6 +59,10 @@ fn cli_only_message(cli: &Path) -> String {
 
 /// The Flatpak app ID when `cli` lives inside a Flatpak install (`…/flatpak/app/<id>/…`).
 fn flatpak_id(cli: &Path) -> Option<String> {
+    // The launcher Dutchman writes for a Flatpak SolidCraft stands for that app.
+    if let Some(id) = dutchman_solidcraft::flatpak_app_of(cli) {
+        return Some(id);
+    }
     let parts: Vec<_> = cli
         .components()
         .map(|c| c.as_os_str().to_string_lossy())

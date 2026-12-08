@@ -50,7 +50,7 @@ use dutchman_core::{
 use serde_json::{json, Value};
 
 pub use verify::{
-    cached_solidcraft_version, chosen_cli, discover, find_cli, search_report, solidcraft_minor,
+    cached_solidcraft_version, chosen_cli, discover, find_cli, flatpak_app_of, search_report, solidcraft_minor,
     solidcraft_status, solidcraft_version, target_loses_history, usable_cli, version_timed_out,
     Discovery, NoCli, Place, SolidCraftVersion, Verification, VersionGate, CLI_ENV,
     DEFAULT_SOLIDCRAFT, DEFAULT_TIMEOUT, NEWEST_SOLIDCRAFT, OLDEST_SOLIDCRAFT, VOLUME_TOLERANCE,

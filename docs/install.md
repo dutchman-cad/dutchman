@@ -353,7 +353,7 @@ command-line tool, `solidcraft-cli`, which comes with every
 [SolidCraft release](https://github.com/tangency-labs/solidcraft/releases). Installing the
 SolidCraft app is enough: Dutchman finds the tool inside it (on macOS, the newest
 `SolidCraft*.app` in `/Applications` or `~/Applications`; on Windows, `Program Files\SolidCraft`, else the install folder the installer recorded in the
-registry). On Windows, the MSI installer and the portable ZIP include `solidcraft-cli.exe`; the
+registry; on Linux, a Flatpak install of SolidCraft when nothing else is found). On Windows, the MSI installer and the portable ZIP include `solidcraft-cli.exe`; the
 single-file `SolidCraft-…-windows-x64.exe` download does not.
 `--solidcraft PATH`, `SOLIDCRAFT_CLI`, or `solidcraft-cli` on your `PATH` or beside Dutchman come first. The
 desktop app says which one it checks with, and **Choose solidcraft-cli…** in its

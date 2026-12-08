@@ -146,7 +146,23 @@ pub(crate) struct Sources {
     pub app_folders: Vec<(&'static str, PathBuf)>,
     /// Whether to read the Windows registry for the install folder.
     pub registry: bool,
+    /// Where to look for a Flatpak install of SolidCraft (Linux), when nothing else is found.
+    pub flatpak: Option<FlatpakSearch>,
 }
+
+/// How to look for a Flatpak install of SolidCraft.
+#[derive(Clone, Debug)]
+pub(crate) struct FlatpakSearch {
+    /// The app ids to try, newest first.
+    pub app_ids: Vec<&'static str>,
+    /// The folder that holds one small launcher per app id (see [`flatpak_launcher`]).
+    pub launcher_root: PathBuf,
+}
+
+/// The Flatpak app ids SolidCraft has shipped under, newest first.
+const FLATPAK_APP_IDS: [&str; 2] = ["io.tangencylabs.solidcraft", "ai.storyteller.solidcraft"];
+/// The folder under Dutchman's cache folder that holds the Flatpak launchers.
+const FLATPAK_LAUNCHERS: &str = "solidcraft-flatpak";
 
 impl Sources {
     /// The places this system installs SolidCraft.
@@ -189,6 +205,14 @@ impl Sources {
                 }
             }
             sources.registry = true;
+        } else if cfg!(target_os = "linux") {
+            let cache = var("XDG_CACHE_HOME")
+                .map(PathBuf::from)
+                .or_else(|| var("HOME").map(|home| Path::new(&home).join(".cache")));
+            sources.flatpak = cache.map(|cache| FlatpakSearch {
+                app_ids: FLATPAK_APP_IDS.to_vec(),
+                launcher_root: cache.join("dutchman").join(FLATPAK_LAUNCHERS),
+            });
         }
         sources
     }
@@ -289,6 +313,15 @@ pub(crate) fn discover_in(
             candidates.push(("Windows registry", file));
         }
     }
+    // A Flatpak install exposes no program on PATH, so it is the last resort.
+    if candidates.is_empty() {
+        labels.push("Flatpak");
+        if let Some(file) = sources.flatpak.as_ref().and_then(|search| {
+            flatpak_launcher(search, sources.path.as_deref().unwrap_or_default())
+        }) {
+            candidates.push(("Flatpak", file));
+        }
+    }
     let mut seen = Vec::new();
     candidates.retain(|(_, file)| {
         let key = std::fs::canonicalize(file).unwrap_or_else(|_| file.clone());
@@ -317,6 +350,85 @@ pub(crate) fn discover_in(
         cli: chosen,
         places,
     }
+}
+
+/// The program `flatpak` on `path`.
+fn flatpak_program(path: &std::ffi::OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .map(|dir| dir.join("flatpak"))
+        .find(|file| file.is_file())
+}
+
+/// The app id of the Flatpak SolidCraft whose launcher `cli` is (see [`flatpak_launcher`]).
+pub fn flatpak_app_of(cli: &Path) -> Option<String> {
+    let id = cli.parent()?;
+    let root = id.parent()?;
+    (cli.file_name()? == CLI_NAME && root.file_name()? == FLATPAK_LAUNCHERS)
+        .then(|| id.file_name()?.to_str().map(str::to_owned))?
+}
+
+/// The script that runs `solidcraft-cli` inside the Flatpak app `id`. Every absolute path in
+/// the arguments has its folder shared with the sandbox, so the design and the folder for the
+/// output are visible to the app; the arguments themselves pass through unchanged.
+#[cfg(unix)]
+fn launcher_script(flatpak: &Path, id: &str) -> String {
+    format!(
+        r#"#!/usr/bin/env bash
+# Written by Dutchman: runs solidcraft-cli of the Flatpak app {id}.
+share=()
+for arg in "$@"; do
+  case "$arg" in
+    /*)
+      if [ -d "$arg" ]; then dir="$arg"; else dir=$(dirname -- "$arg"); fi
+      case "$dir" in
+        /|/usr|/usr/*|/etc|/etc/*|/app|/app/*|/bin|/lib|/lib64|/sbin|/proc|/proc/*|/dev|/dev/*|/sys|/sys/*|/run|/run/*|/tmp|/tmp/*|*:*) ;;
+        *) [ -d "$dir" ] && share+=("--filesystem=$dir") ;;
+      esac ;;
+  esac
+done
+exec '{flatpak}' run --command=solidcraft-cli "${{share[@]}}" {id} "$@"
+"#,
+        flatpak = flatpak.display().to_string().replace('\'', "'\\''"),
+    )
+}
+
+/// The launcher for the Flatpak SolidCraft that is installed, if any: for each app id (newest
+/// first), `flatpak info <id>` says whether it is installed, and a small script in the launcher
+/// folder then runs `flatpak run --command=solidcraft-cli <id>` with the arguments it is given.
+/// The launcher is a file, so every caller can run it like any other `solidcraft-cli`.
+#[cfg(unix)]
+fn flatpak_launcher(search: &FlatpakSearch, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let flatpak = flatpak_program(path)?;
+    for id in &search.app_ids {
+        let installed = std::process::Command::new(&flatpak)
+            .args(["info", id])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !installed {
+            continue;
+        }
+        let folder = search.launcher_root.join(id);
+        let file = folder.join(CLI_NAME);
+        let script = launcher_script(&flatpak, id);
+        if std::fs::read_to_string(&file).ok().as_deref() != Some(script.as_str()) {
+            std::fs::create_dir_all(&folder).ok()?;
+            let partial = folder.join(format!(".{CLI_NAME}.{}", std::process::id()));
+            std::fs::write(&partial, &script).ok()?;
+            std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).ok()?;
+            std::fs::rename(&partial, &file).ok()?;
+        }
+        return Some(file);
+    }
+    None
+}
+
+#[cfg(not(unix))]
+fn flatpak_launcher(_: &FlatpakSearch, _: &std::ffi::OsStr) -> Option<PathBuf> {
+    None
 }
 
 /// How the SolidCraft CLI search went, for the reports: `outcome` is `found` (the CLI answered
@@ -3389,6 +3501,107 @@ mod tests {
             &|_| None,
         );
         assert_eq!(found.cli, Some(old));
+    }
+
+    /// A `flatpak` on a fresh PATH that reports exactly `installed` as installed, and runs
+    /// `solidcraft-cli` of any app as `solidcraft-cli 0.60.0`.
+    #[cfg(unix)]
+    fn fake_flatpak(dir: &Path, installed: &[&str]) -> Sources {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let list = installed.join(" ");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = info ]; then case \" {list} \" in *\" $2 \"*) exit 0;; esac; exit 1; fi\n\
+             if [ \"$1\" = run ]; then echo \"$@\" > \"{log}\"; echo 'solidcraft-cli 0.60.0'; exit 0; fi\nexit 2\n",
+            log = dir.join("run.log").display()
+        );
+        let file = bin.join("flatpak");
+        std::fs::write(&file, script).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Sources {
+            path: Some(bin.into_os_string()),
+            flatpak: Some(FlatpakSearch {
+                app_ids: FLATPAK_APP_IDS.to_vec(),
+                launcher_root: dir.join("cache").join(FLATPAK_LAUNCHERS),
+            }),
+            ..Sources::default()
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_installed_flatpak_is_found_last_and_runs_through_flatpak() {
+        let dir = tempfile::tempdir().unwrap();
+        let sources = fake_flatpak(dir.path(), &["io.tangencylabs.solidcraft"]);
+        let found = discover_in(&sources, &|_| None);
+        let cli = found.cli.clone().unwrap();
+        assert_eq!(
+            flatpak_app_of(&cli).as_deref(),
+            Some("io.tangencylabs.solidcraft")
+        );
+        assert_eq!(
+            outcomes(&found),
+            vec![
+                (CLI_ENV, "unset"),
+                ("PATH", "not_found"),
+                ("beside Dutchman", "not_found"),
+                ("Flatpak", "used"),
+            ]
+        );
+        let design = dir.path().join("designs");
+        std::fs::create_dir_all(&design).unwrap();
+        let out = std::process::Command::new(&cli)
+            .arg("--version")
+            .arg(design.join("part.sc"))
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains("0.60.0"));
+        let log = std::fs::read_to_string(dir.path().join("run.log")).unwrap();
+        assert!(
+            log.contains(&format!("--filesystem={}", design.display())),
+            "{log}"
+        );
+        assert!(log.contains("--command=solidcraft-cli"), "{log}");
+        assert!(
+            log.trim_end().ends_with("io.tangencylabs.solidcraft --version")
+                || log.contains("io.tangencylabs.solidcraft --version"),
+            "{log}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_older_flatpak_app_id_is_found_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let sources = fake_flatpak(dir.path(), &["ai.storyteller.solidcraft"]);
+        let found = discover_in(&sources, &|_| None);
+        assert_eq!(
+            flatpak_app_of(&found.cli.unwrap()).as_deref(),
+            Some("ai.storyteller.solidcraft")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_flatpak_install_is_reported_as_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let sources = fake_flatpak(dir.path(), &["org.freecad.FreeCAD"]);
+        let found = discover_in(&sources, &|_| None);
+        assert_eq!(found.cli, None);
+        assert_eq!(outcomes(&found).last(), Some(&("Flatpak", "not_found")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_on_path_wins_over_a_flatpak_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sources = fake_flatpak(dir.path(), &["io.tangencylabs.solidcraft"]);
+        let on_path = touch(&dir.path().join("bin"), CLI_NAME);
+        sources.path = Some(dir.path().join("bin").into_os_string());
+        let found = discover_in(&sources, &|_| None);
+        assert_eq!(found.cli, Some(on_path));
+        assert!(found.places.iter().all(|place| place.label != "Flatpak"));
     }
 
     #[test]
