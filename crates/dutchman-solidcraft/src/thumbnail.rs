@@ -52,7 +52,11 @@ fn add(bytes: &[u8], png: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..source.len() {
         let file = source.by_index(index).map_err(|e| e.to_string())?;
-        if matches!(file.name(), "cache/thumbnail.json" | "cache/thumbnail.png") {
+        let cached = matches!(
+            file.name().map_err(|e| e.to_string())?.as_ref(),
+            "cache/thumbnail.json" | "cache/thumbnail.png"
+        );
+        if cached {
             continue;
         }
         out.raw_copy_file(file).map_err(|e| e.to_string())?;
@@ -195,7 +199,8 @@ mod tests {
         let mut after = zip::ZipArchive::new(Cursor::new(pictured)).unwrap();
         for i in 0..before.len() {
             let mut original = before.by_index(i).unwrap();
-            let mut kept = after.by_name(original.name()).unwrap();
+            let name = original.name().unwrap().into_owned();
+            let mut kept = after.by_name(&name).unwrap();
             let mut a = Vec::new();
             let mut b = Vec::new();
             original.read_to_end(&mut a).unwrap();
