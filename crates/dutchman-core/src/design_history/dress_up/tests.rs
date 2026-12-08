@@ -106,3 +106,31 @@ fn a_readable_prefix_never_survives_an_incomplete_later_feature() {
     assert!(result.rows.is_empty());
     assert!(format!("{:?}", result.fallback).contains("operands are not resolved"));
 }
+
+#[test]
+fn stale_states_and_incomplete_boundaries_fall_back_for_each_family() {
+    for family in ["draft", "shell", "move_face"] {
+        for damage in ["stale", "boundary", "wrong_state", "repeated_pick"] {
+            let mut document = doc(family);
+            match damage {
+                "stale" => document["design"]["evaluations"][0]["status"] = json!("stale"),
+                "boundary" => document["design"]["evaluations"][0]["content"]["delta"]["records"]["coedges"] = json!([]),
+                other => {
+                    let key = if family == "shell" { "removed_faces" } else { "faces" };
+                    let selection = &mut document["design"]["features"][0]["definition"]["operation"]["value"][key];
+                    if other == "wrong_state" {
+                        selection["at"] = json!({"kind":"result"});
+                    } else {
+                        let pick = selection["picks"]["value"][0].clone();
+                        selection["picks"]["value"].as_array_mut().unwrap().push(pick);
+                    }
+                }
+            }
+            let legacy = vec![DressUp { feature: json!({"id":"legacy"}), operation: Value::Null, topology: Value::Null, input: BTreeMap::new() }];
+            let result = read(&ReadView::from_test_document(document), "part", family, |_| legacy.clone());
+            assert_eq!(result.source, Source::Legacy, "{family}/{damage}");
+            assert_eq!(result.rows, legacy);
+            assert!(result.fallback.is_some());
+        }
+    }
+}
