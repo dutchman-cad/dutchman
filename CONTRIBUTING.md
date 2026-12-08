@@ -206,6 +206,16 @@ target/debug/dutchman convert path/to/design.f3d --no-verify
 
 Use `--release` for timings and for anything you report as a speed.
 
+### GUI screenshots from CI
+
+A pull request that changes how the desktop app looks needs screenshots, and they come from
+GitHub CI, not from your machine. Add the `needs-screenshots` label to the pull request (the
+GUI screenshots workflow then runs on every push while the label stays), or start it by hand
+with `gh workflow run screenshots.yml --ref <branch>`; `-f filter=<test name>` renders one test.
+When the run finishes, download its `screenshots-<number or ref>` artifact from the run's page
+(or `gh run download <run id>`), then attach the images to the pull request yourself. The
+workflow posts nothing.
+
 ### Use CI-built binaries instead of building locally
 
 Pull requests and pushes to main build the debug profile and run the tests, which is what
