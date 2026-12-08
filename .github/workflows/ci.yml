@@ -843,7 +843,10 @@ jobs:
       - run: df -h / .
       # Fetched archives are kept between runs, so a release server outage doesn't fail the
       # check: the script still verifies a cached archive against the release checksum.
-      - uses: actions/cache@v6
+      # Only main saves: a copy saved per pull request (64-170 MB each) filled the repository's
+      # 10 GB cache storage and evicted the Rust build caches, so macOS compiled from nothing.
+      - uses: actions/cache/restore@v6
+        id: solidcraft-cache
         with:
           path: solidcraft-cache
           key: solidcraft-${{ matrix.solidcraft.version }}-${{ hashFiles('crates/dutchman-solidcraft/src/verify.rs') }}
@@ -860,6 +863,11 @@ jobs:
           fi
           version=$(scripts/solidcraft-window.sh --fetch "$SOLIDCRAFT_VERSION" "$SOLIDCRAFT_SHA256")
           echo "SOLIDCRAFT_VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/cache/save@v6
+        if: github.ref == 'refs/heads/main' && steps.solidcraft-cache.outputs.cache-hit != 'true'
+        with:
+          path: solidcraft-cache
+          key: solidcraft-${{ matrix.solidcraft.version }}-${{ hashFiles('crates/dutchman-solidcraft/src/verify.rs') }}
       # Part fixtures hold a 10 mm cube; the assembly places two of those cubes. SolidWorks
       # designs stand up by convention (+90° about +X), so their boxes span -10..0 in Y.
       - name: Check converted geometry in SolidCraft
