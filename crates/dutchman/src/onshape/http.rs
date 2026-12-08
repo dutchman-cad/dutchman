@@ -1,6 +1,7 @@
 //! Bounded, injectable HTTP transport. Redirects never forward credentials.
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use super::{auth::Auth, Error, ErrorKind, Result, MAX_RESPONSE};
@@ -39,6 +40,84 @@ pub trait HttpClient {
     }
     fn sleep(&mut self, duration: Duration) {
         std::thread::sleep(duration);
+    }
+}
+
+/// The longest pace a fetch accepts between calls, in seconds.
+pub const MAX_MIN_INTERVAL: f64 = 600.0;
+
+/// Checks a `--min-interval` / `min_interval` value and turns it into a [`Duration`].
+pub fn parse_min_interval(seconds: f64) -> Result<Duration> {
+    if !seconds.is_finite() || !(0.0..=MAX_MIN_INTERVAL).contains(&seconds) {
+        return Err(Error::new(
+            ErrorKind::Url,
+            "The minimum interval must be a number of seconds from 0 to 600.",
+        ));
+    }
+    Ok(Duration::from_secs_f64(seconds))
+}
+
+/// When the last call of a series of fetches finished. Share one between fetches so the next
+/// fetch starts only after the interval.
+pub type LastCall = Arc<Mutex<Option<SystemTime>>>;
+
+/// The process-wide record of the last Onshape call, so fetches one after another in the same
+/// process (a series of links, the estimate and its fetch) keep the pace between them.
+pub fn process_last_call() -> LastCall {
+    static LAST: std::sync::OnceLock<LastCall> = std::sync::OnceLock::new();
+    LAST.get_or_init(LastCall::default).clone()
+}
+
+/// Spaces calls at least `interval` apart, measured from the end of one call to the start of
+/// the next, using the inner client's own clock and sleep so tests need no real waiting.
+/// A 429 still waits `Retry-After`; this only adds the gap before the next call.
+pub struct Paced<'a, C> {
+    inner: &'a mut C,
+    interval: Duration,
+    last: LastCall,
+}
+
+impl<'a, C: HttpClient> Paced<'a, C> {
+    pub fn new(inner: &'a mut C, interval: Duration, last: LastCall) -> Self {
+        Self {
+            inner,
+            interval,
+            last,
+        }
+    }
+}
+
+impl<C: HttpClient> HttpClient for Paced<'_, C> {
+    fn send(&mut self, request: &Request) -> Result<Response> {
+        if !self.interval.is_zero() {
+            let last = self.last.lock().ok().and_then(|last| *last);
+            if let Some(last) = last {
+                let since = self
+                    .inner
+                    .now()
+                    .duration_since(last)
+                    .unwrap_or(Duration::ZERO);
+                if since < self.interval {
+                    self.inner.sleep(self.interval - since);
+                }
+            }
+        }
+        let result = self.inner.send(request);
+        if !self.interval.is_zero() {
+            if let Ok(mut last) = self.last.lock() {
+                *last = Some(self.inner.now());
+            }
+        }
+        result
+    }
+    fn now(&self) -> SystemTime {
+        self.inner.now()
+    }
+    fn nonce(&self) -> Result<String> {
+        self.inner.nonce()
+    }
+    fn sleep(&mut self, duration: Duration) {
+        self.inner.sleep(duration);
     }
 }
 

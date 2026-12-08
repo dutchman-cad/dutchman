@@ -80,6 +80,14 @@ conversion fails. The batch report's `plan` describes its conversion list;
 
 Everything the desktop app does is also a command. `dutchman convert --help` lists every option.
 
+## Fetch an Onshape document at a slower pace
+
+`dutchman onshape fetch <document-url> --min-interval SECONDS` leaves at least that many seconds
+(0 to 600, default 0) between one Onshape API call and the next, and between one fetch and the
+next when several run in a row, so a batch stays under Onshape's rate limit. A 429 still waits for
+`Retry-After`. A value outside 0 to 600, or not a number, is refused before any call.
+See [Onshape](onshape.md#before-you-fetch).
+
 ## Output files
 
 Omit the output to write beside the input, using its stem and the extension chosen by

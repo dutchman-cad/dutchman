@@ -8,7 +8,10 @@ mod store;
 use auth::Auth;
 pub use auth::{BearerToken, Credentials, FetchAuth};
 use http::Session;
-pub use http::{FetchProgress, HttpClient, NetworkClient, Request, Response};
+pub use http::{
+    parse_min_interval, process_last_call, FetchProgress, HttpClient, LastCall, NetworkClient,
+    Paced, Request, Response, MAX_MIN_INTERVAL,
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -413,6 +416,10 @@ pub struct FetchOptions {
     /// Also capture an assembly STEP (2 to 22 more API calls, depending on how long Onshape takes).
     #[arg(long)]
     pub assembly_step: bool,
+    /// Least seconds between Onshape API calls in a fetch, and between fetches one after
+    /// another (0 to 600). Default 0: no added wait. A 429 still waits for Retry-After.
+    #[arg(long, default_value_t = 0.0, value_name = "SECONDS")]
+    pub min_interval: f64,
 }
 
 /// Everything a fetch needs that does not come from Onshape.
@@ -426,6 +433,7 @@ struct Setup {
 }
 
 fn setup(options: &FetchOptions) -> Result<Setup> {
+    parse_min_interval(options.min_interval)?;
     let source = DocumentUrl::parse(&options.document_url, options.version.as_deref())?;
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).ok_or_else(|| Error::new(ErrorKind::Io, "Set HOME or USERPROFILE so Dutchman can find its private Onshape config and cache."))?;
     let credentials = FetchAuth::find(&Store::system(), options.bearer_token_file.as_deref())?
@@ -573,8 +581,14 @@ pub fn run_with_progress(
         let progress = progress
             .as_mut()
             .map(|progress| &mut **progress as &mut dyn FetchProgress);
+        let mut network = NetworkClient::default();
+        let mut client = Paced::new(
+            &mut network,
+            parse_min_interval(options.min_interval)?,
+            process_last_call(),
+        );
         let result = fetch_gated_watched(
-            &mut NetworkClient::default(),
+            &mut client,
             &setup.credentials,
             &setup.source,
             &setup.output,
@@ -604,8 +618,14 @@ pub fn run_with_progress(
 /// anything is spent. Spends only the few calls that list the document.
 pub fn estimate(options: &FetchOptions) -> Result<Estimate> {
     let setup = setup(options)?;
+    let mut network = NetworkClient::default();
+    let mut client = Paced::new(
+        &mut network,
+        parse_min_interval(options.min_interval)?,
+        process_last_call(),
+    );
     estimate_calls(
-        &mut NetworkClient::default(),
+        &mut client,
         &setup.credentials,
         &setup.source,
         &setup.cache,
@@ -627,8 +647,14 @@ pub fn run_after_with_progress(
         let progress = progress
             .as_mut()
             .map(|progress| &mut **progress as &mut dyn FetchProgress);
+        let mut network = NetworkClient::default();
+        let mut client = Paced::new(
+            &mut network,
+            parse_min_interval(options.min_interval)?,
+            process_last_call(),
+        );
         let result = fetch_auth(
-            &mut NetworkClient::default(),
+            &mut client,
             setup.credentials.as_auth(),
             &setup.source,
             &setup.output,
