@@ -252,9 +252,8 @@ mod tests {
 
     #[test]
     fn joint_origins_require_resolved_consumers() {
-        let origin = helper(
-            json!({"kind": "native", "value": {"kind": "JointOrigin", "parameters": {}}}),
-        );
+        let origin =
+            helper(json!({"kind": "native", "value": {"kind": "JointOrigin", "parameters": {}}}));
         assert!(is_helper(&origin));
         for resolved in [true, false] {
             let wire = json!({"features": [origin.clone(),
@@ -272,7 +271,9 @@ mod tests {
         }
         let mut origin = origin;
         origin["outputs"] = json!(["joint_frame"]);
-        let mut consumer = user(json!({"kind": "pattern", "value": {"axis": {"kind": "unresolved", "native": "joint_frame"}}}));
+        let mut consumer = user(
+            json!({"kind": "pattern", "value": {"axis": {"kind": "unresolved", "native": "joint_frame"}}}),
+        );
         consumer["dependencies"] = json!([]);
         let wire = json!({"features": [origin, consumer]});
         assert!(map(
