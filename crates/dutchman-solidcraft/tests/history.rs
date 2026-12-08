@@ -28150,3 +28150,43 @@ fn legacy_cube_checkpoint(cube: &cadmpeg_ir::CadIr, feature: &str) -> Value {
         .collect();
     json!({"id":format!("{feature}:design-input"),"input_of":feature,"bodies":[body],"faces":faces.keys().collect::<Vec<_>>(),"edges":adjacent.keys().collect::<Vec<_>>(),"edge_geometry":samples,"face_geometry":face_geometry,"face_owners":owners,"body_writers":[],"vertices":[]})
 }
+
+#[test]
+fn converted_part_has_a_parts_library_picture() {
+    use sha2::{Digest, Sha256};
+    let Some(cli) = solidcraft() else { return };
+    let verification = Verification::With(cli);
+    let version = dutchman_solidcraft::SolidCraftVersion::detected(&verification);
+    if version < "0.51.0".parse().unwrap() {
+        return;
+    }
+    let model = cube_with_history(10.0, whole_sketch(), None);
+    let mut report = Report::default();
+    let mut bytes = Vec::new();
+    SolidCraftWriter::default()
+        .verification(verification)
+        .target_version(Some(version))
+        .write(&model, &mut bytes, &mut report)
+        .unwrap();
+    // The CLI exposes no thumbnail reader. Match its bounded reader's checks.
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut read = |name: &str| {
+        let mut data = Vec::new();
+        archive
+            .by_name(name)
+            .unwrap()
+            .read_to_end(&mut data)
+            .unwrap();
+        data
+    };
+    let document = read("document.json");
+    let png = read("cache/thumbnail.png");
+    let key: Value = serde_json::from_slice(&read("cache/thumbnail.json")).unwrap();
+    assert_eq!(key["format"], "solidcraft-thumbnail/2");
+    assert_eq!(key["document"], format!("{:x}", Sha256::digest(&document)));
+    assert_eq!(key["payload"], format!("{:x}", Sha256::digest(&png)));
+    assert!(png.len() <= 512 << 10);
+    assert_eq!(png.get(..8), Some(b"\x89PNG\r\n\x1a\n".as_slice()));
+    assert_eq!(png.get(16..20), Some(512_u32.to_be_bytes().as_slice()));
+    assert_eq!(png.get(20..24), Some(384_u32.to_be_bytes().as_slice()));
+}

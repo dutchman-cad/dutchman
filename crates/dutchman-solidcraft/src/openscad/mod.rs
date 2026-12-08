@@ -328,6 +328,7 @@ impl SolidCraftWriter {
             check,
             features: Vec::new(),
         });
+        let bytes = self.with_thumbnail(bytes, report);
         out.write_all(&bytes)
             .map_err(|err| Error::Encode(format!("cannot write the design: {err}")))
     }
