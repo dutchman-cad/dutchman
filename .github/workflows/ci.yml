@@ -460,6 +460,8 @@ jobs:
         shell: bash
         run: |
           set +e
+          rm -f "${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml"
+          rm -f "${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml"
           cargo nextest run --workspace --locked --features dutchman-gui/test-support --profile ci
           echo "nextest=$?" >> "$GITHUB_OUTPUT"
           cargo test --doc --workspace --locked --features dutchman-gui/test-support
@@ -541,6 +543,8 @@ jobs:
         shell: bash
         run: |
           set +e
+          rm -f "${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml"
+          rm -f "${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml"
           cargo nextest run --workspace --locked --features dutchman-gui/test-support --profile ci
           echo "nextest=$?" >> "$GITHUB_OUTPUT"
           cargo test --doc --workspace --locked --features dutchman-gui/test-support
@@ -638,6 +642,8 @@ jobs:
         shell: bash
         run: |
           set +e
+          rm -f "${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml"
+          rm -f "${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml"
           cargo nextest run --workspace --locked --features dutchman-gui/test-support --profile ci
           echo "nextest=$?" >> "$GITHUB_OUTPUT"
           cargo test --doc --workspace --locked --features dutchman-gui/test-support
