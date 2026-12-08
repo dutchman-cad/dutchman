@@ -1,7 +1,9 @@
 //! Disposable Parts library picture, matching SolidCraft 0.51's thumbnail/2 cache.
 use std::io::{Cursor, Read, Write};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use dutchman_core::time::Instant;
 
 use sha2::{Digest, Sha256};
 
