@@ -4,6 +4,10 @@ mod dimensions;
 pub mod entities;
 mod geometry;
 
+#[cfg(feature = "design-port-tests")]
+#[allow(dead_code)]
+mod design;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::drawings::{CurveSource, CurveVisibility, Drawing, DrawingKind};
@@ -69,9 +73,22 @@ pub fn pages(
     selected: Option<&str>,
     report: &mut Report,
 ) -> Result<Vec<Page>, Error> {
-    let drawings = &model.ir.model.drawings;
+    pages_from_records(
+        &model.ir.model.drawings,
+        &model.ir.model.semantic_annotations,
+        selected,
+        report,
+    )
+}
+
+fn pages_from_records(
+    drawings: &[Drawing],
+    semantic_annotations: &[cadmpeg_ir::semantic_annotations::SemanticAnnotation],
+    selected: Option<&str>,
+    report: &mut Report,
+) -> Result<Vec<Page>, Error> {
     if drawings.len() > 100_000
-        || model.ir.model.semantic_annotations.len() > 100_000
+        || semantic_annotations.len() > 100_000
         || drawings.iter().map(|d| d.curves.len()).sum::<usize>() > 100_000
         || drawings
             .iter()
@@ -114,10 +131,7 @@ pub fn pages(
             .and_modify(|target| *target = None)
             .or_insert(Some(drawing.id.as_str()));
     }
-    let annotations: BTreeMap<_, _> = model
-        .ir
-        .model
-        .semantic_annotations
+    let annotations: BTreeMap<_, _> = semantic_annotations
         .iter()
         .map(|a| (a.object.as_str(), a))
         .collect();
@@ -492,7 +506,7 @@ pub fn pages(
             .filter(|d| reached.contains(d.id.as_str()))
             .map(|d| d.object.as_str())
             .collect();
-        for annotation in &model.ir.model.semantic_annotations {
+        for annotation in semantic_annotations {
             if !reached_objects.contains(annotation.object.as_str()) {
                 report.push(
                     Severity::Dropped,
