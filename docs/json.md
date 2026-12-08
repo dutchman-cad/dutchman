@@ -2438,6 +2438,12 @@ Degraded map-stage losses when these constructions stop editable replay. Their
 messages retain the mapper's reason and explain the missing construction evidence.
 The imported final geometry and existing history stop are unchanged. These are
 additional loss records; no fields or schema versions change.
+
+`history/blend-overlap-unresolved` reports overlapping historical blend edge groups with
+different tangent-chain settings. Their combined selection is not proven equivalent, so
+Dutchman retains the original final geometry rather than dropping a continuation or
+blending an already replaced edge twice.
+
 `history/fillet-construction-unresolved` also covers variable-radius,
 curvature-continuous, and weighted fillets.
 
