@@ -4169,6 +4169,67 @@ mod tests {
         assert_eq!(err, "feature \"Earlier\": native is not mapped yet");
     }
 
+    fn native_named(key: u32, ordinal: u64, name: &str, native_kind: &str) -> Value {
+        feature(
+            key,
+            ordinal,
+            name,
+            json!({"kind": "native", "value": {"kind": native_kind, "parameters": {}}}),
+        )
+    }
+
+    #[test]
+    fn inventor_flat_patterns_are_not_needed_and_history_continues() {
+        for native_kind in ["FlatPattern", "FlatPatternDefinition"] {
+            let model = with(
+                cube(),
+                json!([
+                    datum(1, 0),
+                    native_named(2, 1, "Flat Pattern", native_kind),
+                    opaque(3, 2, "Later")
+                ]),
+                json!([]),
+            );
+            let mapping = map(
+                &model,
+                &mut Report::default(),
+                crate::SolidCraftVersion::default(),
+            );
+            // The flat pattern does not stop the history: the first stop is the feature after it.
+            assert_eq!(
+                mapping.result.unwrap_err(),
+                "feature \"Later\": native is not mapped yet",
+                "{native_kind}"
+            );
+            let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
+            assert_eq!(
+                statuses.get(1),
+                Some(&FeatureStatus::NotNeeded),
+                "{native_kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_native_kinds_still_stop_the_history() {
+        let model = with(
+            cube(),
+            json!([
+                datum(1, 0),
+                native_named(2, 1, "Flat Pattern 2", "FlatPatternSomethingElse"),
+            ]),
+            json!([]),
+        );
+        let err = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        )
+        .result
+        .unwrap_err();
+        assert_eq!(err, "feature \"Flat Pattern 2\": native is not mapped yet");
+    }
+
     /// A stored-geometry feature imports exactly the bodies it outputs, solids and sheets.
     #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
     fn stored_outputs(outputs: Value) -> Result<Value, String> {
