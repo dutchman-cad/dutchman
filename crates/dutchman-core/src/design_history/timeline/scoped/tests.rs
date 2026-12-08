@@ -136,6 +136,22 @@ fn unordered_singletons_and_empty_containers_need_no_order_guess() {
 }
 
 #[test]
+fn a_group_of_independent_members_needs_no_order() {
+    let mut group = container("sketches", false, vec![feature("b"), feature("c")]);
+    group["value"]["kind"] = json!("group");
+    let view = document(
+        vec![
+            container("root", true, vec![child("sketches"), feature("a")]),
+            group,
+        ],
+        scopes(),
+    );
+    let result = read(&view, "part", legacy);
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows[0].members, ["b", "c", "a"]);
+}
+
+#[test]
 fn unordered_history_discards_even_a_successful_prefix() {
     let view = document(
         vec![

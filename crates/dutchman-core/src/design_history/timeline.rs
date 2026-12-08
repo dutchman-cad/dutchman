@@ -1,4 +1,4 @@
-//! The order of the history: one scope, one root timeline, nested timelines flattened.
+//! The order of the history: one scope, one root timeline, nested timelines and groups flattened.
 #[allow(dead_code)]
 pub(crate) mod scoped;
 
@@ -65,6 +65,44 @@ struct Flat {
     containers: BTreeSet<String>,
 }
 
+/// Whether a container is a group: an unordered container of independent members, each with
+/// its own result. A Fusion decoder holds sketches that no timeline item places in one, as the
+/// first member of the timeline.
+fn is_group(container: Option<&Value>) -> bool {
+    container.is_some_and(|container| {
+        kind(container) == Some("unordered") && text(payload(container), "kind") == Some("group")
+    })
+}
+
+/// Flattens a group inside a timeline: its features take its place in the history, in the
+/// order the source lists them. Its members are independent, so any order builds the same
+/// result. A group holds features only.
+fn group(containers: &BTreeMap<&str, &Value>, id: &str, flat: &mut Flat) -> Result<(), String> {
+    if !flat.containers.insert(id.to_owned()) {
+        return Err(format!("the group {id} is repeated"));
+    }
+    let members = containers
+        .get(id)
+        .map(|container| payload(container))
+        .and_then(|body| body.get("members"))
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    for entry in members {
+        let (what, target) =
+            member(entry).ok_or_else(|| format!("a member of {id} is malformed"))?;
+        if what != "feature" {
+            return Err(format!(
+                "a member of the group {id} is a {what}, and only features in a group are projected"
+            ));
+        }
+        if !flat.seen.insert(target.to_owned()) {
+            return Err(format!("the feature {target} appears twice in the history"));
+        }
+        flat.members.push(target.to_owned());
+    }
+    Ok(())
+}
+
 /// Flattens a timeline. The result is the position the root's rollback names, when it names
 /// one.
 fn timeline(
@@ -104,6 +142,9 @@ fn timeline(
                     return Err(format!("the feature {target} appears twice in the history"));
                 }
                 flat.members.push(target.to_owned());
+            }
+            "container" if is_group(containers.get(target).copied()) => {
+                group(containers, target, flat)?;
             }
             "container" => {
                 if timeline(containers, target, depth + 1, flat)?.is_some() {

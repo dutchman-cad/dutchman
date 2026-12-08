@@ -183,7 +183,10 @@ impl Walk<'_> {
                 productive += 1;
             }
         }
-        if !ordered && productive > 1 {
+        // A group's members are independent, each with its own result, so any order builds
+        // the same history. Another unordered container states no order to read.
+        let group = text(body, "kind") == Some("group");
+        if !ordered && !group && productive > 1 {
             return Err(format!(
                 "order is not established in unordered container {id}"
             ));
