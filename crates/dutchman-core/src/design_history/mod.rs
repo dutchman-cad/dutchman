@@ -17,6 +17,8 @@
 #[allow(dead_code)]
 mod datum;
 mod extent;
+#[allow(dead_code)]
+mod extrude;
 mod json;
 mod ops;
 #[allow(dead_code)]
@@ -548,6 +550,7 @@ fn set_operation(row: &mut Value, operation: Value) {
 #[doc(hidden)]
 pub mod design_port {
     pub use super::datum::{read as read_datums, Datum};
+    pub use super::extrude::{read as read_extrudes, Extrude};
     pub use super::parameters::Parameter;
     pub use super::sketch_constraints::{read as read_constraints, Constraints};
     pub use super::sketch_geometry::{read as read_geometry, Geometry};
