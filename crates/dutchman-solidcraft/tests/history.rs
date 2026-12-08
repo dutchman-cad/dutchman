@@ -24550,6 +24550,20 @@ fn unresolved_revolve_before_trimmed_cuts(explicit_all: bool) -> Model {
         .map(|key| json!({
         "entity":format!("f3d:model:sketch-entity#{key}"),"reversed":false}))
         .collect::<Vec<_>>()]);
+    for (index, entry) in sketch["profiles"][0]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        entry["entity"] = json!(format!("test:continuation:entity#{index}"));
+    }
+    let entities = m["sketch_entities"].as_array().unwrap().clone();
+    for (index, mut entity) in entities.into_iter().enumerate() {
+        entity["id"] = json!(format!("test:continuation:entity#{index}"));
+        entity["sketch"] = json!("test:continuation:sketch#1");
+        m["sketch_entities"].as_array_mut().unwrap().push(entity);
+    }
     m["sketches"].as_array_mut().unwrap().push(sketch);
     for mut line in [
         line(21, [10.0, 8.0], [23.0, 8.0]),
@@ -25112,6 +25126,20 @@ fn multi_region_boxes() -> Model {
     )
     .unwrap();
     sketch["placement"]["frame"]["origin"]["x"] = json!(30.0);
+    for (index, entry) in sketch["profiles"][0]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        entry["entity"] = json!(format!("test:continuation:entity#{index}"));
+    }
+    let entities = m["sketch_entities"].as_array().unwrap().clone();
+    for (index, mut entity) in entities.into_iter().enumerate() {
+        entity["id"] = json!(format!("test:continuation:entity#{index}"));
+        entity["sketch"] = json!("test:continuation:sketch#1");
+        m["sketch_entities"].as_array_mut().unwrap().push(entity);
+    }
     m["sketches"].as_array_mut().unwrap().push(sketch);
     let entities: Value = serde_json::from_str(
         &m["sketch_entities"]
@@ -27358,7 +27386,6 @@ fn split_face_history_refuses_unresolved_tool_faces_and_unextended_tools() {
     }
 }
 
-#[test]
 /// What the report says about a Split Face that was left out. Its refusal no longer stops the
 /// history, so the reason sits on the feature's own loss, not on the history's stop line.
 fn split_face_line(report: &Report) -> String {
@@ -27386,6 +27413,43 @@ fn a_split_face_that_cannot_be_mapped_is_left_out_and_the_history_continues() {
         .find(|f| f["definition"]["value"]["kind"] == "split_face")
         .unwrap()["definition"]["value"]["value"]["tool"] =
         json!({"kind": "path", "value": {"kind": "native", "value": "synthetic tool"}});
+    // A separate sketch and new-body extrude occur strictly after the refused split.
+    let m = &mut wire["model"];
+    let mut sketch = m["sketches"][0].clone();
+    sketch["id"] = json!("test:continuation:sketch#1");
+    sketch["placement"]["frame"]["origin"]["x"] = json!(20.0);
+    for (index, entry) in sketch["profiles"][0]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        entry["entity"] = json!(format!("test:continuation:entity#{index}"));
+    }
+    let entities = m["sketch_entities"].as_array().unwrap().clone();
+    for (index, mut entity) in entities.into_iter().enumerate() {
+        entity["id"] = json!(format!("test:continuation:entity#{index}"));
+        entity["sketch"] = json!("test:continuation:sketch#1");
+        m["sketch_entities"].as_array_mut().unwrap().push(entity);
+    }
+    m["sketches"].as_array_mut().unwrap().push(sketch);
+    let mut sketch_feature = m["features"][0].clone();
+    sketch_feature["id"] = json!("test:continuation:feature#sketch");
+    sketch_feature["ordinal"] = json!(4);
+    sketch_feature["definition"]["value"]["value"]["sketch"]["sketch"] =
+        json!("test:continuation:sketch#1");
+    let mut extrude = m["features"][1].clone();
+    extrude["id"] = json!("test:continuation:feature#extrude");
+    extrude["name"] = json!("Independent later extrude");
+    extrude["ordinal"] = json!(5);
+    extrude["dependencies"] = json!(["test:continuation:feature#sketch"]);
+    extrude["outputs"] = json!(["test:continuation:body#1"]);
+    extrude["definition"]["value"]["value"]["profile"] = json!({"kind":"planar", "value":{
+        "kind":"sketch_profiles", "value":{"sketch":"test:continuation:sketch#1","profiles":[0]}}});
+    m["features"]
+        .as_array_mut()
+        .unwrap()
+        .extend([sketch_feature, extrude]);
     let changed = Model {
         ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
         ..model
@@ -27394,6 +27458,24 @@ fn a_split_face_that_cannot_be_mapped_is_left_out_and_the_history_continues() {
     let kinds: Vec<_> = types(&document).into_iter().map(|(kind, _)| kind).collect();
     assert!(!kinds.iter().any(|k| k == "split_face"), "{kinds:?}");
     assert!(kinds.iter().any(|k| k == "extrude"), "{kinds:?}");
+    let outcomes = &report.outcome().unwrap().features;
+    let later = outcomes
+        .iter()
+        .find(|f| f.source_id.as_deref() == Some("test:continuation:feature#extrude"))
+        .unwrap();
+    assert_eq!(later.status, dutchman_core::FeatureStatus::Mapped);
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "extrude" && f["name"] == "Independent later extrude"));
+    let split = outcomes.iter().find(|f| f.kind == "split_face").unwrap();
+    assert_eq!(split.status, dutchman_core::FeatureStatus::LeftOut);
+    if let Some(cli) = solidcraft() {
+        let got = volumes(&cli, &written_with(&changed, &split_face_writer()).0);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got.iter().all(|v| (v - 1000.0).abs() < 1e-4), "{got:?}");
+    }
     let line = split_face_line(&report);
     assert!(
         line.contains("later features continue") && line.contains("other than one datum plane"),
@@ -27401,6 +27483,82 @@ fn a_split_face_that_cannot_be_mapped_is_left_out_and_the_history_continues() {
     );
 }
 
+#[test]
+fn split_face_partition_dependent_feature_is_refused_after_split_is_left_out() {
+    let Some(cli) = solidcraft() else { return };
+    let model = datum_split_face();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][3]["definition"]["value"]["value"]["tool"] =
+        json!({"kind":"path","value":{"kind":"native","value":"synthetic tool"}});
+    // The later extrusion selects the 4 x 10 portion of the top face created by
+    // the partition, rather than the original complete 10 x 10 top face.
+    let dependent = face_extrude(true, |_| {});
+    let mut dep = dutchman_core::ir_wire::to_value(&dependent.ir).unwrap();
+    let mut topology = dep["model"]["feature_input_topologies"][0].clone();
+    topology["id"] = json!("test:partition:input#4");
+    topology["input_of"] = json!("test:partition:feature#4");
+    for edge in topology["edge_geometry"].as_array_mut().unwrap() {
+        for point in ["start", "end", "interior"] {
+            let x = edge[point]["x"].as_f64().unwrap();
+            edge[point]["x"] = json!(x * 0.4);
+        }
+    }
+    topology = serde_json::from_str(&topology.to_string().replace(
+        "test:face:historical-face#target",
+        "test:partition:face#left",
+    ))
+    .unwrap();
+    let mut feature = dep["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .pop()
+        .unwrap();
+    feature["id"] = json!("test:partition:feature#4");
+    feature["ordinal"] = json!(4);
+    feature["definition"]["value"]["value"]["profile"]["value"]["value"]["faces"] =
+        json!(["test:partition:face#left"]);
+    feature["dependencies"] = json!(["f3d:model:feature#3"]);
+    feature["definition"]["value"]["value"]["profile"]["value"]["value"]["state"] =
+        json!("test:partition:input#4");
+    wire["model"]["feature_input_topologies"]
+        .as_array_mut()
+        .unwrap()
+        .push(topology);
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(feature);
+    let changed = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
+    let writer = split_face_writer().replay(Verification::With(cli));
+    let (_, report) = convert(&changed, &writer);
+    let outcomes = &report.outcome().unwrap().features;
+    assert_eq!(
+        outcomes
+            .iter()
+            .find(|f| f.kind == "split_face")
+            .unwrap()
+            .status,
+        dutchman_core::FeatureStatus::LeftOut
+    );
+    let later = outcomes
+        .iter()
+        .find(|f| f.source_id.as_deref() == Some("test:partition:feature#4"))
+        .unwrap();
+    assert_ne!(later.status, dutchman_core::FeatureStatus::Mapped);
+    assert!(
+        later
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("is not among the faces SolidCraft rebuilds before it"),
+        "{report:?}"
+    );
+}
+
+#[test]
 fn through_all_cuts_accept_unique_generated_result_bodies() {
     const CUT_SKETCH: &str = "test:generated:sketch#cut";
     // Targets before 0.50 keep the earlier refusal (0.45 left the release window).
