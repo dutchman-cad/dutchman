@@ -1132,6 +1132,7 @@ impl App {
 
     fn open_source(&mut self, source: crate::paste::Source, ctx: &egui::Context) {
         self.intake.assembly_step = self.onshape.assembly_step;
+        self.intake.min_interval = self.onshape.min_interval;
         if self.out_dir.is_none() {
             // Local inputs already supply their normal default. Online inputs have no
             // source folder, so use the existing output picker before starting work.
@@ -1315,6 +1316,7 @@ impl App {
             .show(ctx, |ui| {
                 let (before, number, after) =
                     crate::onshape::approval_parts(approval.estimate, approval.resume);
+                let before = if !self.intake.queue.is_empty() { "The remaining queued documents need about ".to_owned() } else { before };
                 let mut text = egui::text::LayoutJob::default();
                 let plain = egui::TextStyle::Body.resolve(ui.style());
                 let bold =
@@ -1324,6 +1326,9 @@ impl App {
                     text.append(&part, 0.0, egui::TextFormat::simple(font.clone(), colour));
                 }
                 ui.label(text);
+                if let Some(calls) = approval.estimate {
+                    ui.label(format!("Remaining queued fetches: about {calls} calls; about {:.1} seconds of pacing, plus network and processing time. Listing documents for this estimate uses up to three calls per link.", f64::from(calls.saturating_sub(1)) * self.intake.min_interval));
+                }
                 ui.horizontal(|ui| {
                     go = ui.button("Continue").clicked();
                     cancel = ui.button("Cancel").clicked();
@@ -5385,6 +5390,10 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         let mut settings = saved_choices(&self.options, self.custom);
         if let Some(object) = settings.as_object_mut() {
+            object.insert(
+                "onshape_min_interval".into(),
+                serde_json::json!(self.onshape.min_interval),
+            );
             object.insert(
                 "onshape_assembly_step".into(),
                 serde_json::json!(self.onshape.assembly_step),

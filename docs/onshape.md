@@ -320,6 +320,15 @@ output is replaced only after a successful fetch.
 
 ### Before you fetch
 
+In the app's Onshape panel, set **Minimum seconds between API calls (queued links too)**
+from 0 to 600 (default 0). The setting is saved and applies across queued links using
+ the same pacing as the CLI. Before fetching multiple queued links, the app asks you
+ to confirm their approximate total call count and shows the pacing time; network,
+ processing, retries and polling can add time. Listing documents to estimate them
+ uses up to three calls per link. MCP's `onshape_fetch` accepts `min_interval` in
+ seconds with the same range and default.
+
+
 - **You need Onshape API keys.** Fetching reads the document through the Onshape API with your
   own keys. Converting a `.onshape-bundle` you already have needs no keys. Make them in Onshape
   under My account > Developer > API keys

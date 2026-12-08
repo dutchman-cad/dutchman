@@ -29,6 +29,7 @@ enum Message {
 pub(crate) struct Panel {
     pub(crate) open: bool,
     pub(crate) assembly_step: bool,
+    pub(crate) min_interval: f64,
     pub(crate) locale: crate::i18n::Locale,
     pub(crate) lifeboat: lifeboat::Request,
     /// The app's output folder, where API fetches save; CAD Lifeboat exports go there too.
@@ -64,6 +65,11 @@ impl Panel {
             .and_then(|value| value.get("onshape_assembly_step"))
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
+        self.min_interval = settings
+            .and_then(|value| value.get("onshape_min_interval"))
+            .and_then(serde_json::Value::as_f64)
+            .filter(|value| dutchman::onshape::parse_min_interval(*value).is_ok())
+            .unwrap_or(0.0);
         // Only the marker: the credential store stays closed until the user acts on Onshape.
         self.connected = settings
             .and_then(|value| value.get(KEYS_SAVED_KEY))
@@ -105,6 +111,7 @@ impl Panel {
         let panel = Self {
             open: false,
             assembly_step: false,
+            min_interval: 0.0,
             locale: crate::i18n::Locale::default(),
             lifeboat: lifeboat::Request::default(),
             output_dir: None,
@@ -386,6 +393,14 @@ impl Panel {
         }
         let focus = std::mem::take(&mut self.focus_link);
         let field = if keyed {
+            ui.horizontal(|ui| {
+                ui.label("Minimum seconds between API calls (queued links too)");
+                ui.add(
+                    egui::DragValue::new(&mut self.min_interval)
+                        .range(0.0..=600.0)
+                        .speed(0.1),
+                );
+            });
             link_field_ui(
                 ui,
                 &mut self.link,
@@ -757,6 +772,14 @@ pub(crate) fn estimate_calls(
     link: String,
     bearer_token_file: Option<std::path::PathBuf>,
 ) -> Result<u32, String> {
+    estimate_calls_paced(link, bearer_token_file, 0.0)
+}
+
+pub(crate) fn estimate_calls_paced(
+    link: String,
+    bearer_token_file: Option<std::path::PathBuf>,
+    min_interval: f64,
+) -> Result<u32, String> {
     dutchman::onshape::estimate(&dutchman::onshape::FetchOptions {
         assembly_step: false,
         document_url: link,
@@ -766,7 +789,7 @@ pub(crate) fn estimate_calls(
         max_calls: None,
         yes: false,
         json: false,
-        min_interval: 0.0,
+        min_interval,
     })
     .map(|estimate| estimate.calls)
     .map_err(|why| why.message.to_owned())
@@ -882,7 +905,30 @@ pub(crate) fn fetch_with_step(
     progress: &mut dyn dutchman::onshape::FetchProgress,
     assembly_step: bool,
 ) -> Result<std::path::PathBuf, String> {
-    let options = step_fetch_options(link, folder, bearer_token_file, max_calls, assembly_step)?;
+    fetch_paced(
+        link,
+        folder,
+        bearer_token_file,
+        max_calls,
+        progress,
+        assembly_step,
+        0.0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fetch_paced(
+    link: String,
+    folder: &std::path::Path,
+    bearer_token_file: Option<std::path::PathBuf>,
+    max_calls: Option<u32>,
+    progress: &mut dyn dutchman::onshape::FetchProgress,
+    assembly_step: bool,
+    min_interval: f64,
+) -> Result<std::path::PathBuf, String> {
+    let mut options =
+        step_fetch_options(link, folder, bearer_token_file, max_calls, assembly_step)?;
+    apply_pace(&mut options, min_interval)?;
     let element = dutchman::onshape::DocumentUrl::parse(&options.document_url, None)
         .map_err(|why| why.message.to_owned())?
         .element;
@@ -1603,5 +1649,31 @@ mod link_feedback_tests {
             let link = format!("{root}/{kind}/bbbbbbbbbbbbbbbbbbbbbbbb/e/cccccccccccccccccccccccc?renderMode=0#tab");
             assert!(dutchman::onshape::DocumentUrl::parse(&link, None).is_ok());
         }
+    }
+}
+
+/// Use the transport's validation and pacing for every desktop fetch.
+pub(crate) fn apply_pace(
+    options: &mut dutchman::onshape::FetchOptions,
+    seconds: f64,
+) -> Result<(), String> {
+    dutchman::onshape::parse_min_interval(seconds).map_err(|why| why.message)?;
+    options.min_interval = seconds;
+    Ok(())
+}
+
+#[cfg(test)]
+mod pace_options_tests {
+    #[test]
+    fn saved_panel_pace_reaches_fetch_options_without_network() {
+        let panel = super::Panel::new(&eframe::egui::Context::default())
+            .restore_settings(Some(&serde_json::json!({"onshape_min_interval": 1.25})));
+        let mut options = super::step_fetch_options(
+            "https://cad.onshape.com/documents/111111111111111111111111/v/222222222222222222222222/e/333333333333333333333333".into(),
+            std::path::Path::new("."), None, None, false,
+        ).unwrap();
+        super::apply_pace(&mut options, panel.min_interval).unwrap();
+        assert_eq!(options.min_interval, 1.25);
+        assert!(super::apply_pace(&mut options, f64::NAN).is_err());
     }
 }

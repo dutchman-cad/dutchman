@@ -368,6 +368,7 @@ pub(crate) struct Inbox {
     /// The language of the download errors.
     pub(crate) locale: Locale,
     pub(crate) assembly_step: bool,
+    pub(crate) min_interval: f64,
     pub(crate) sender: std::sync::mpsc::Sender<Message>,
     pub(crate) receiver: std::sync::mpsc::Receiver<Message>,
     pub(crate) transport: std::sync::Arc<dyn Transport>,
@@ -417,6 +418,7 @@ impl Inbox {
             estimate: crate::onshape::estimate_calls,
             approval: None,
             assembly_step: false,
+            min_interval: 0.0,
             resumable: None,
             stop_remaining: None,
             last_onshape: None,
@@ -474,6 +476,15 @@ impl Inbox {
             self.last_onshape = Some(link.clone());
         }
         let assembly_step = self.assembly_step;
+        let min_interval = self.min_interval;
+        let queued: Vec<String> = self
+            .queue
+            .iter()
+            .filter_map(|source| match source {
+                Source::Onshape(link) => Some(link.clone()),
+                _ => None,
+            })
+            .collect();
         let locale = self.locale;
         let bearer_token_file = self.bearer_token_file.clone();
         let ctx = ctx.clone();
@@ -484,8 +495,30 @@ impl Inbox {
                 let link = match source {
                     Source::Onshape(link) => {
                         if !approved {
-                            let calls = estimate(link.clone(), bearer_token_file.clone())?;
-                            if calls > dutchman::onshape::ASK_ABOVE_CALLS {
+                            let estimate_one = |link| {
+                                if min_interval > 0.0 {
+                                    crate::onshape::estimate_calls_paced(
+                                        link,
+                                        bearer_token_file.clone(),
+                                        min_interval,
+                                    )
+                                } else {
+                                    estimate(link, bearer_token_file.clone())
+                                }
+                            };
+                            let mut calls = estimate_one(link.clone())?;
+                            for queued_link in &queued {
+                                calls = calls.saturating_add(estimate_one(queued_link.clone())?);
+                            }
+                            if assembly_step {
+                                calls = calls.saturating_add(
+                                    22_u32.saturating_mul(
+                                        u32::try_from(queued.len().saturating_add(1))
+                                            .unwrap_or(u32::MAX),
+                                    ),
+                                );
+                            }
+                            if !queued.is_empty() || calls > dutchman::onshape::ASK_ABOVE_CALLS {
                                 let _ = sender.send(Message::NeedsApproval(link, calls));
                                 ctx.request_repaint();
                                 return Ok(None);
@@ -501,14 +534,15 @@ impl Inbox {
                             ctx: ctx.clone(),
                             stop,
                         };
-                        let result = if assembly_step {
-                            crate::onshape::fetch_with_step(
+                        let result = if assembly_step || min_interval > 0.0 {
+                            crate::onshape::fetch_paced(
                                 link,
                                 &output,
                                 bearer_token_file,
                                 continuing.then_some(crate::onshape::CONTINUE_CALLS),
                                 &mut calls,
-                                true,
+                                assembly_step,
+                                min_interval,
                             )
                         } else if bearer_token_file.is_some() {
                             crate::onshape::fetch_with_budget(

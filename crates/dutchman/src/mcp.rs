@@ -290,8 +290,20 @@ fn search_property() -> Value {
 }
 
 fn onshape_fetch(args: &Map<String, Value>) -> Result<Value, String> {
-    let parsed = (|| -> Result<crate::onshape::FetchOptions, String> {
-        only(
+    let parsed = onshape_fetch_options(args);
+    Ok(match parsed {
+        Ok(options) => crate::onshape::run(&options),
+        Err(_) => crate::json::onshape_fetch(&Err(crate::onshape::Error::new(
+            crate::onshape::ErrorKind::Url,
+            "Use document_url (string), optional out, version, and bearer_token_file (strings), max_calls (whole number from 0 to 4294967295), min_interval (seconds, 0 to 600), and assembly_step (boolean). No other arguments are accepted.",
+        ))),
+    })
+}
+
+fn onshape_fetch_options(
+    args: &Map<String, Value>,
+) -> Result<crate::onshape::FetchOptions, String> {
+    only(
             args,
             &[
                 "document_url",
@@ -307,55 +319,47 @@ fn onshape_fetch(args: &Map<String, Value>) -> Result<Value, String> {
             "Use only document_url, out, version, max_calls, min_interval, assembly_step, and bearer_token_file"
                 .to_owned()
         })?;
-        let document_url = args
-            .get("document_url")
-            .and_then(Value::as_str)
-            .ok_or("document_url is required and must be a string")?;
-        let text = |name: &str| -> Result<Option<String>, String> {
-            match args.get(name) {
-                None => Ok(None),
-                Some(Value::String(value)) => Ok(Some(value.clone())),
-                _ => Err(format!("{name} must be a string")),
-            }
-        };
-        let max_calls = match args.get("max_calls") {
-            None => None,
-            Some(value) => Some(
-                value
-                    .as_u64()
-                    .and_then(|v| u32::try_from(v).ok())
-                    .ok_or("max_calls must be a whole number from 0 to 4294967295")?,
-            ),
-        };
-        let min_interval = match args.get("min_interval") {
-            None => 0.0,
-            Some(value) => value
-                .as_f64()
-                .filter(|v| v.is_finite() && (0.0..=crate::onshape::MAX_MIN_INTERVAL).contains(v))
-                .ok_or("The minimum interval must be a number of seconds from 0 to 600.")?,
-        };
-        Ok(crate::onshape::FetchOptions {
-            min_interval,
-            assembly_step: match args.get("assembly_step") {
-                None => false,
-                Some(Value::Bool(v)) => *v,
-                _ => return Err("assembly_step must be a boolean".into()),
-            },
-            document_url: document_url.into(),
-            out: text("out")?.map(std::path::PathBuf::from),
-            version: text("version")?,
-            bearer_token_file: text("bearer_token_file")?.map(std::path::PathBuf::from),
-            max_calls,
-            yes: false,
-            json: true,
-        })
-    })();
-    Ok(match parsed {
-        Ok(options) => crate::onshape::run(&options),
-        Err(_) => crate::json::onshape_fetch(&Err(crate::onshape::Error::new(
-            crate::onshape::ErrorKind::Url,
-            "Use document_url (string), optional out, version, and bearer_token_file (strings), max_calls (whole number from 0 to 4294967295), min_interval (seconds, 0 to 600), and assembly_step (boolean). No other arguments are accepted.",
-        ))),
+    let document_url = args
+        .get("document_url")
+        .and_then(Value::as_str)
+        .ok_or("document_url is required and must be a string")?;
+    let text = |name: &str| -> Result<Option<String>, String> {
+        match args.get(name) {
+            None => Ok(None),
+            Some(Value::String(value)) => Ok(Some(value.clone())),
+            _ => Err(format!("{name} must be a string")),
+        }
+    };
+    let max_calls = match args.get("max_calls") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or("max_calls must be a whole number from 0 to 4294967295")?,
+        ),
+    };
+    let min_interval = match args.get("min_interval") {
+        None => 0.0,
+        Some(value) => value
+            .as_f64()
+            .filter(|v| v.is_finite() && (0.0..=crate::onshape::MAX_MIN_INTERVAL).contains(v))
+            .ok_or("The minimum interval must be a number of seconds from 0 to 600.")?,
+    };
+    Ok(crate::onshape::FetchOptions {
+        min_interval,
+        assembly_step: match args.get("assembly_step") {
+            None => false,
+            Some(Value::Bool(v)) => *v,
+            _ => return Err("assembly_step must be a boolean".into()),
+        },
+        document_url: document_url.into(),
+        out: text("out")?.map(std::path::PathBuf::from),
+        version: text("version")?,
+        bearer_token_file: text("bearer_token_file")?.map(std::path::PathBuf::from),
+        max_calls,
+        yes: false,
+        json: true,
     })
 }
 
@@ -1740,5 +1744,23 @@ mod board_mask_variant_tests {
         assert!(args
             .windows(2)
             .any(|p| p[0] == "--board-variant" && p[1] == "Assembly A"));
+    }
+}
+
+#[cfg(test)]
+mod pace_options_tests {
+    #[test]
+    fn mcp_pace_reaches_fetch_options_without_network() {
+        let args = serde_json::json!({"document_url": "synthetic", "min_interval": 1.25});
+        let options = super::onshape_fetch_options(args.as_object().unwrap()).unwrap();
+        assert_eq!(options.min_interval, 1.25);
+        for value in [
+            serde_json::json!(-1),
+            serde_json::json!(601),
+            serde_json::json!("slow"),
+        ] {
+            let args = serde_json::json!({"document_url": "synthetic", "min_interval": value});
+            assert!(super::onshape_fetch_options(args.as_object().unwrap()).is_err());
+        }
     }
 }
