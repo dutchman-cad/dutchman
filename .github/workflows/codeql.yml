@@ -10,11 +10,12 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: codeql-${{ github.ref }}
+  group: codeql-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
   cancel-in-progress: true
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
