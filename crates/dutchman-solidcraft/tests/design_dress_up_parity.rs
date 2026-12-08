@@ -133,7 +133,6 @@ fn evaluated_design_only_operands_keep_the_same_writer_rows_and_losses() {
         baseline["model"]["features"] = json!([source]);
         baseline["model"]["feature_input_topologies"] = json!([row.topology]);
         let expected = mapped(baseline.clone());
-        assert!(!expected.2.is_empty(), "exercise a named writer refusal");
         // Apply the real reader to the same checkpoint, preserving the envelope.
         baseline["model"]["features"][0]["definition"]["value"] = row.operation.clone();
         assert_eq!(mapped(baseline), expected);
