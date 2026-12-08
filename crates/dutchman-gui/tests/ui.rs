@@ -1433,12 +1433,12 @@ fn screenshots() {
         );
         for (found, case, update, width) in [
             (Some("0.50.9"), "current", false, 1120.0),
-            (Some("0.58.0"), "newer", false, 1120.0),
-            (Some("0.58.0"), "newer-update", true, 1120.0),
+            (Some("0.59.0"), "newer", false, 1120.0),
+            (Some("0.59.0"), "newer-update", true, 1120.0),
             (Some("0.17.9"), "too-old", false, 1120.0),
             (Some("0.24.0"), "older-history", false, 1120.0),
             (None, "none-found", false, 1120.0),
-            (Some("0.58.0"), "narrow", true, 760.0),
+            (Some("0.59.0"), "narrow", true, 760.0),
         ] {
             let mut preview = Harness::builder()
                 .with_size(egui::vec2(width, 680.0))
@@ -1892,7 +1892,7 @@ fn solidcraft_status_panel_waits_for_a_click_and_shares_version_notices() {
         return;
     }
     for (found, expected) in [
-        (Some("0.58.0"), "is newer than this Dutchman knows"),
+        (Some("0.59.0"), "is newer than this Dutchman knows"),
         (Some("0.17.9"), "is too old to open Dutchman's designs"),
         (
             Some("0.24.0"),
@@ -9128,5 +9128,35 @@ fn board_layers_dialog_maps_drill_file() {
     }
     if let Some(dir) = &screenshots {
         std::fs::write(dir.join("board-layers-drill.md"), index).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn dropzone_screenshots() {
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    for (theme, name) in [
+        (ThemePreference::Light, "day"),
+        (ThemePreference::Dark, "night"),
+    ] {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| test_app(cc));
+        h.ctx.set_theme(theme);
+        h.run_steps(8);
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        h.run_steps(8);
+        assert!(
+            h.query_by_label("SolidCraft 0.57").is_some(),
+            "set SOLIDCRAFT_CLI to the 0.57 release"
+        );
+        assert!(h
+            .query_by_label("Circuit boards: Altium, KiCad, tscircuit and Gerber")
+            .is_some());
+        h.render()
+            .unwrap()
+            .save(dir.join(format!("dropzone-{name}.png")))
+            .unwrap();
     }
 }
