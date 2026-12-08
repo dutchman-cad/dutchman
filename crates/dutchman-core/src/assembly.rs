@@ -5227,9 +5227,7 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned();
-        let bodies = if owned { json!([body]) } else {
-                        json!([])
-                    };
+        let bodies = if owned { json!([body]) } else { json!([]) };
         wire["model"]["product_definitions"] = json!([{"id": "f3d:model:component#block", "kind": "part", "label": "Block", "bodies": bodies, "bom_properties": {}, "sketches": []}]);
         let placed = |key: u32, x: f64, parent: Value| {
             json!({
@@ -7051,9 +7049,7 @@ mod tests {
         .unwrap();
         let mut wire = crate::ir_wire::to_value(&part.ir).unwrap();
         let body = wire["geometry"]["bodies"][0]["id"].clone();
-        let frame_bodies = if frame_owns { json!([body]) } else {
-                        json!([])
-                    };
+        let frame_bodies = if frame_owns { json!([body]) } else { json!([]) };
         wire["model"]["product_definitions"] = json!([
             {"id": "f3d:model:component#frame", "kind": "part", "label": "Frame", "bodies": frame_bodies, "bom_properties": {}, "sketches": []},
             {"id": "f3d:model:component#block", "kind": "part", "label": "Block", "bodies": [body], "bom_properties": {}, "sketches": []},
@@ -10688,8 +10684,8 @@ mod design_joint_parity {
             feature("first", joint(json!({"kind":"rigid"}))),
             feature("second", joint(json!({"kind":"rigid"}))),
         ]);
-        wire["design"]["features"][1]["definition"]["operation"]["value"]
-            ["connectors"][0]["resolved"] = Value::Null;
+        wire["design"]["features"][1]["definition"]["operation"]["value"]["connectors"][0]
+            ["resolved"] = Value::Null;
         let baseline = vec![expected("first", "fixed"), expected("second", "fixed")];
         let view = ReadView::from_test_document(wire);
         let design = crate::joints::read(&view, "assembly", || baseline.clone());

@@ -124,7 +124,13 @@ pub fn read(
                     if !occurrences.contains_key(id.as_str()) {
                         return Err("an occurrence state names an absent occurrence".to_owned());
                     }
-                    for name in ["configuration", "arrangements", "parameters", "flexible", "placement"] {
+                    for name in [
+                        "configuration",
+                        "arrangements",
+                        "parameters",
+                        "flexible",
+                        "placement",
+                    ] {
                         if state.get(name).is_some_and(nonempty) {
                             return Err(format!(
                                 "occurrence {name} resolution is not supported yet"

@@ -212,8 +212,8 @@ fn slider_distance_is_not_applied_twice_and_unrepresentable_offsets_fall_back() 
 fn stale_connector_dependencies_and_occurrence_placements_keep_legacy_scope() {
     let base = document(vec![feature("f", joint(json!({"kind":"rigid"})))]);
     let mut wire = base.clone();
-    wire["design"]["features"][0]["definition"]["operation"]["value"]["connectors"][0]
-        ["after"] = json!(["missing-state"]);
+    wire["design"]["features"][0]["definition"]["operation"]["value"]["connectors"][0]["after"] =
+        json!(["missing-state"]);
     let result = read_document(wire);
     assert!(matches!(result.fallback, Some(Fallback::Incomplete(reason))
         if reason.contains("evaluation dependencies")));
