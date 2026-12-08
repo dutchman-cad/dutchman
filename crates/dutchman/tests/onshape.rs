@@ -3357,12 +3357,22 @@ fn assembly_fetch_lists_external_references_and_reports_the_missing_geometry() {
         "partId": "unversioned"
     }));
     mock.replies.get_mut(4).unwrap().body = serde_json::to_vec(&definition).unwrap();
+    mock.replies.push_back(response(404, json!({})));
     let report = run(&mut mock, &dir, AS, 50).unwrap();
+    assert_eq!(
+        mock.sent.last().unwrap(),
+        &(
+            "GET".to_owned(),
+            "/api/v17/partstudios/d/aaaaaaaaaaaaaaaaaaaaaaaa/v/cccccccccccccccccccccccc/e/bbbbbbbbbbbbbbbbbbbbbbbb/features".to_owned(),
+            "configuration=".to_owned()
+        )
+    );
     assert_eq!(report.notes, vec!["3 parts or subassemblies from other Onshape documents (for example standard content) are listed in the bundle without their geometry."]);
     let json_report = dutchman::json::onshape_fetch(&Ok(report));
     assert_eq!(json_report["notes"][0], "3 parts or subassemblies from other Onshape documents (for example standard content) are listed in the bundle without their geometry.");
     let mut zip = open_bundle(&dir);
     let manifest = assert_sources(&mut zip, MID, "v");
+    assert!(manifest.get("external_format").is_none());
     let external = manifest["external"].as_array().unwrap();
     assert!(external.contains(&json!({
         "documentId": "aaaaaaaaaaaaaaaaaaaaaaaa",
