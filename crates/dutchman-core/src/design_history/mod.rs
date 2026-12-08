@@ -30,6 +30,8 @@ mod sketch_geometry;
 mod spatial;
 #[allow(dead_code)]
 mod spreadsheets;
+#[allow(dead_code)]
+mod sweep;
 pub(crate) mod timeline;
 
 #[cfg(test)]
@@ -552,5 +554,6 @@ pub mod design_port {
     pub use super::sketch_constraints::{read as read_constraints, Constraints};
     pub use super::sketch_geometry::{read as read_geometry, Geometry};
     pub use super::spatial::{read as read_spatial, Spatial};
+    pub use super::sweep::{read as read_sweeps, Sweep};
     pub use crate::ir_read::{Fallback, ReadView, Scope, ScopeRead, Source};
 }
