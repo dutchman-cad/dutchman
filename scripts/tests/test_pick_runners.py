@@ -22,7 +22,9 @@ FAKE_GH = textwrap.dedent(
     path = sys.argv[2]
     jq = sys.argv[sys.argv.index("--jq") + 1]
     m = re.search(r"runs/(\\d+)/jobs", path)
-    if m:
+    if "actions/runners?" in path:
+        doc = {"total_count": len(data.get("runners", [])), "runners": data.get("runners", [])}
+    elif m:
         jobs = data["jobs"].get(m.group(1), [])
         doc = {"jobs": jobs, "total_count": data.get("job_count", len(jobs))}
     else:
@@ -42,7 +44,7 @@ def job(status, *labels, name=""):
 
 
 class PickRunners(unittest.TestCase):
-    def pick(self, data, token="t", slots=None, run_id="1"):
+    def pick(self, data, token="t", slots=None, run_id="1", event="pull_request"):
         with tempfile.TemporaryDirectory() as tmp:
             gh = Path(tmp) / "gh"
             gh.write_text(FAKE_GH)
@@ -53,6 +55,7 @@ class PickRunners(unittest.TestCase):
                 "FAKE_GH_DATA": str(Path(tmp) / "data.json"),
                 "GITHUB_REPOSITORY": "o/r",
                 "GITHUB_RUN_ID": run_id,
+                "GITHUB_EVENT_NAME": event,
                 "GITHUB_OUTPUT": str(Path(tmp) / "out"),
             }
             if token:
@@ -63,6 +66,18 @@ class PickRunners(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             lines = (Path(tmp) / "out").read_text().split()
             return dict(line.split("=", 1) for line in lines)
+
+    def test_queue_waits_for_busy_online_pool(self):
+        data = {"runs": {"in_progress": [2]},
+                "jobs": {"2": [job("in_progress", "self-hosted", "flyer")] * 6},
+                "runners": [{"status": "online", "labels": [{"name": "flyer"}]}]}
+        self.assertEqual(self.pick(data, event="merge_group")["flyer"], "true")
+        self.assertEqual(self.pick(data)["flyer"], "false")
+
+    def test_queue_falls_back_without_online_pool(self):
+        for runners in ([], [{"status": "offline", "labels": [{"name": "flyer"}]}]):
+            data = {"runs": {}, "jobs": {}, "runners": runners}
+            self.assertEqual(self.pick(data, event="merge_group")["flyer"], "false")
 
     def test_idle_runners_are_ours(self):
         data = {"runs": {"in_progress": [2]}, "jobs": {"2": [job("in_progress", "ubuntu-latest")]}}

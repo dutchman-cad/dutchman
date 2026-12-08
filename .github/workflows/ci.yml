@@ -52,7 +52,7 @@ jobs:
     steps:
       - name: Skip a scheduled run a push run already covers
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RUNNER_READ_TOKEN || github.token }}
         run: |
           since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
           covered=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&head_sha=$GITHUB_SHA&per_page=20" \
@@ -94,10 +94,9 @@ jobs:
       plugin_size: ${{ steps.diff.outputs.code == 'true' && (github.event_name != 'pull_request' || steps.diff.outputs.plugin == 'true' || contains(github.event.pull_request.labels.*.name, 'plugin-size')) }}
       platform: ${{ steps.platform.outputs.platform }}
       floor: ${{ steps.platform.outputs.floor }}
-      # Self-hosted 'flyer' runners: the merge queue and pushes to main only. Every pull request
-      # runs on GitHub-hosted runners (free for a public repository, and parallel), so PRs never
-      # hold flyer slots the queue and main need. FLYER=off sends everything to GitHub.
-      flyer: ${{ vars.FLYER != 'off' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.runners.outputs.flyer == 'true' }}
+      # Queue jobs wait for our online self-hosted runners; PRs use only idle capacity.
+      # FLYER=off sends all jobs to GitHub-hosted runners.
+      flyer: ${{ vars.FLYER != 'off' && steps.runners.outputs.flyer == 'true' }}
     steps:
       - name: Warn about an unrecognized release window value
         if: github.event_name == 'schedule' && vars.RELEASE_WINDOW != '' && vars.RELEASE_WINDOW != '1'
@@ -105,10 +104,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      # Our self-hosted runners supplement GitHub's: a job uses ours only when ours is idle.
+      # PRs use idle capacity; merge groups wait for our online self-hosted runners.
       - id: runners
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RUNNER_READ_TOKEN || github.token }}
           FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
         run: bash scripts/pick-runners.sh
       - id: diff
@@ -198,19 +197,24 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        if: runner.environment == 'github-hosted'
         with:
           components: rustfmt
+      - if: runner.environment == 'self-hosted'
+        run: bash scripts/ci-runner-toolchain.sh rustfmt
       - run: cargo fmt --all --check
 
   release-notes:
+    needs: changes
     if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: actions/setup-python@v7
+        if: runner.environment == 'github-hosted'
         with:
           python-version: '3.x'
       - run: python3 -m unittest discover -s scripts/tests -v
@@ -283,19 +287,24 @@ jobs:
   wasm:
     needs: changes
     if: needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true'
-    # Stays on GitHub-hosted runners: it needs the wasm32-wasip2 target, which the shared runners do not carry,
-    # and a job must not install targets on a shared box. rust-cache's cleanup of a runner's cargo bin
-    # directory also removed the rustup the shared runners use.
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     # A cold wasm32 build of the plugin takes longer than 5 minutes; the tight limit cancelled it
     # on release-candidate runs.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+      - name: Check our self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-wasm" >> "$GITHUB_ENV"
+          echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
+          bash scripts/ci-runner-toolchain.sh target:wasm32-wasip2 target:wasm32-unknown-unknown
       - uses: dtolnay/rust-toolchain@stable
+        if: runner.environment == 'github-hosted'
         with:
           targets: wasm32-wasip2,wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: wasm32-wasip2
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -305,17 +314,25 @@ jobs:
 
   # The plugin's wasm build, run: the component host test imports every Fusion fixture through the
   # real component, so code that only fails on wasm32-unknown-unknown (a thread that cannot start)
-  # stops here as a trap instead of in SolidCraft. Needs the wasm32 target, so GitHub-hosted.
+  # stops here as a trap instead of in SolidCraft. Self-hosted runners must carry the wasm target.
   plugin-size:
     needs: changes
     if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (needs.changes.outputs.plugin_size == 'true')
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: 120
     env:
       CARGO_BUILD_JOBS: 2
     steps:
       - uses: actions/checkout@v7
+      - name: Check our self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-plugin-size" >> "$GITHUB_ENV"
+          echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
+          bash scripts/ci-runner-toolchain.sh target:wasm32-unknown-unknown
+          command -v wasm-tools
       - name: Add swap for the plugin build
+        if: runner.environment == 'github-hosted'
         run: |
           sudo fallocate -l 20G /plugin-swap
           sudo chmod 600 /plugin-swap
@@ -323,9 +340,11 @@ jobs:
           sudo swapon /plugin-swap
           free -h
       - uses: dtolnay/rust-toolchain@stable
+        if: runner.environment == 'github-hosted'
         with:
           targets: wasm32-unknown-unknown
       - name: Install wasm-tools
+        if: runner.environment == 'github-hosted'
         run: cargo install --locked wasm-tools --version 1.263.0
       - name: Build and package the shipping plugin
         run: |
@@ -342,27 +361,38 @@ jobs:
   plugin-host:
     needs: changes
     if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.full == 'true' || needs.changes.outputs.plugin == 'true')
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+      - name: Check our self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-plugin-host" >> "$GITHUB_ENV"
+          echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
+          bash scripts/ci-runner-toolchain.sh target:wasm32-unknown-unknown
+          command -v wasm-tools
       - name: Keep tests out of the runner's own Dutchman folders
         shell: bash
         run: echo "DUTCHMAN_USER_DIR=$RUNNER_TEMP/dutchman-user" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
+        if: runner.environment == 'github-hosted'
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: plugin-host
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Add swap for the plugin build
+        if: runner.environment == 'github-hosted'
         run: |
           sudo fallocate -l 12G /plugin-swap
           sudo chmod 600 /plugin-swap
           sudo mkswap /plugin-swap
           sudo swapon /plugin-swap
-      - run: cargo install --locked wasm-tools --version 1.263.0
+      - if: runner.environment == 'github-hosted'
+        run: cargo install --locked wasm-tools --version 1.263.0
       - name: Build and package the plugin
         env:
           CARGO_PROFILE_RELEASE_LTO: "false"
@@ -371,7 +401,7 @@ jobs:
         run: |
           cargo build --release --locked --target wasm32-unknown-unknown -p dutchman-plugin
           # The byte budget is for the release build; this one skips LTO.
-          PLUGIN_WASM_MAX_BYTES=200000000 bash scripts/package-plugin.sh target/wasm32-unknown-unknown/release/dutchman_plugin.wasm plugin-out
+          PLUGIN_WASM_MAX_BYTES=200000000 bash scripts/package-plugin.sh "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/dutchman_plugin.wasm" plugin-out
       - name: Import the Fusion fixtures through the component
         env:
           DUTCHMAN_PLUGIN_COMPONENT: ${{ github.workspace }}/plugin-out/dutchman.wasm
@@ -537,7 +567,7 @@ jobs:
     steps:
       - name: Retry only after a timeout or runner shutdown
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RUNNER_READ_TOKEN || github.token }}
         run: |
           set -o pipefail
           record=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs" --paginate \
@@ -760,19 +790,26 @@ jobs:
   msrv:
     needs: changes
     if: (needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true') || needs.changes.outputs.lockfile == 'true'
-    # Stays on GitHub-hosted runners: it needs the pinned older toolchain (1.88), and installing it
-    # on a shared box changes that box's default toolchain for every later job.
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     # The check itself takes about 2 min; saving the cache on a busy hosted runner can take as long.
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+      - name: Check our self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-msrv" >> "$GITHUB_ENV"
+          echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
+          rustup run 1.88 rustc -V
+          rustup run 1.88 cargo -V
       - uses: dtolnay/rust-toolchain@1.88
+        if: runner.environment == 'github-hosted'
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: msrv-linux-check
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo check --workspace --locked
+      - run: cargo +1.88 check --workspace --locked
 
   # Opens converted designs in the newest and oldest releases in the rolling 14-day
   # window (NEWEST_SOLIDCRAFT and WINDOW_OLDEST), plus the fixed 0.18.2 opens-in floor.
@@ -920,7 +957,7 @@ jobs:
   ci-result:
     needs: [changes, fmt, release-notes, clippy, wasm, plugin-size, test, test-arm, test-arm-again, docs, test-macos, msrv, solidcraft-roundtrip, placements, release-build]
     if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always())
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Check the results of every job
@@ -985,6 +1022,6 @@ jobs:
       - uses: actions/checkout@v7
       - name: Update the main CI issue
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RUNNER_READ_TOKEN || github.token }}
           RESULTS: ${{ toJSON(needs) }}
         run: python3 scripts/ci-main-signal.py

@@ -35,7 +35,7 @@ class FlyerJobs(unittest.TestCase):
         checked = 0
         for path in sorted(WORKFLOWS.glob("*.yml")):
             for name, block in jobs(path.read_text()):
-                if not can_use_flyer(block):
+                if not can_use_flyer(block) or "    container:" in block:
                     continue
                 checked += 1
                 for step in steps(block):
@@ -43,20 +43,30 @@ class FlyerJobs(unittest.TestCase):
                     if "Swatinem/rust-cache" in step:
                         self.assertIn("runner.environment == 'github-hosted'", step, where)
                     if "dtolnay/rust-toolchain" in step:
-                        self.assertRegex(step.splitlines()[0], r"dtolnay/rust-toolchain@stable\s*$", where)
-                        self.assertNotIn("targets:", step, where)
+                        self.assertIn("runner.environment == 'github-hosted'", step, where)
+
                         # rustfmt and clippy ship in the default stable profile the runners carry.
                         for line in re.findall(r"components:(.*)", step):
                             extra = {c.strip() for c in line.split(",")} - {"rustfmt", "clippy"}
                             self.assertFalse(extra, where)
         self.assertGreater(checked, 0, "no job can use the flyer runners; the test found nothing to check")
 
-    def test_jobs_that_install_toolchains_stay_hosted(self):
-        text = (WORKFLOWS / "ci.yml").read_text()
-        found = dict(jobs(text))
-        for name in ("msrv", "wasm"):
-            self.assertIn(name, found)
-            self.assertFalse(can_use_flyer(found[name]), name)
+    def test_linux_jobs_use_picker_and_windows_stays_hosted(self):
+        found = dict(jobs((WORKFLOWS / "ci.yml").read_text()))
+        for name in ("fmt", "clippy", "test", "wasm", "msrv", "docs",
+                     "plugin-size", "plugin-host", "release-notes", "ci-result",
+                     "solidcraft-roundtrip"):
+            self.assertTrue(can_use_flyer(found[name]), name)
+            self.assertIn("needs.changes.outputs.flyer == 'true'", found[name])
+        self.assertIn("matrix.os == 'ubuntu-latest'", found["test"])
+        self.assertIn("|| matrix.os", found["test"])
+
+    def test_sudo_and_installs_are_hosted_only(self):
+        for name, block in jobs((WORKFLOWS / "ci.yml").read_text()):
+            if can_use_flyer(block):
+                for step in steps(block):
+                    if "sudo " in step or "cargo install " in step:
+                        self.assertIn("runner.environment == 'github-hosted'", step, name)
 
 
 if __name__ == "__main__":
