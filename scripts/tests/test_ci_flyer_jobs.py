@@ -4,6 +4,10 @@ The six flyer runners share one user and one ~/.cargo. A job there must not inst
 extra targets or components beyond the default profile (that changed the default toolchain
 for later jobs), and Swatinem/rust-cache must be
 skipped there: its post step cleans ~/.cargo/bin, which removed the shared rustup.
+
+The 'flyer-wasm' runners carry the MSRV toolchain, the wasm targets, wasm-tools and a permanent
+swap file, so the jobs that need those may use them, provided every install or root step runs
+only on GitHub-hosted runners and the job checks the runner's toolchain instead.
 """
 from pathlib import Path
 import re
@@ -42,21 +46,29 @@ class FlyerJobs(unittest.TestCase):
                     where = f"{path.name}: {name}: {step.splitlines()[0]}"
                     if "Swatinem/rust-cache" in step:
                         self.assertIn("runner.environment == 'github-hosted'", step, where)
-                    if "dtolnay/rust-toolchain" in step:
+                    hosted_only = "runner.environment == 'github-hosted'" in step
+                    if "dtolnay/rust-toolchain" in step and not hosted_only:
                         self.assertRegex(step.splitlines()[0], r"dtolnay/rust-toolchain@stable\s*$", where)
                         self.assertNotIn("targets:", step, where)
                         # rustfmt and clippy ship in the default stable profile the runners carry.
                         for line in re.findall(r"components:(.*)", step):
                             extra = {c.strip() for c in line.split(",")} - {"rustfmt", "clippy"}
                             self.assertFalse(extra, where)
+                    if re.search(r"\bsudo\b|cargo install|rustup (toolchain|target|component) (install|add)", step):
+                        self.assertTrue(hosted_only, where)
         self.assertGreater(checked, 0, "no job can use the flyer runners; the test found nothing to check")
 
-    def test_jobs_that_install_toolchains_stay_hosted(self):
+    def test_jobs_that_need_toolchains_use_only_the_provisioned_runners(self):
         text = (WORKFLOWS / "ci.yml").read_text()
         found = dict(jobs(text))
-        for name in ("msrv", "wasm"):
+        for name in ("msrv", "wasm", "plugin-size", "plugin-host"):
             self.assertIn(name, found)
-            self.assertFalse(can_use_flyer(found[name]), name)
+            block = found[name]
+            if not can_use_flyer(block):
+                continue
+            runs_on = re.search(r"^    runs-on:(.*)$", block, flags=re.M).group(1)
+            self.assertIn('"flyer-wasm"', runs_on, name)
+            self.assertIn("scripts/ci-runner-toolchain.sh", block, name)
 
 
 if __name__ == "__main__":
