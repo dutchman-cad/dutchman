@@ -328,6 +328,15 @@ Degraded loss `history/fillet-edge-ambiguous`: a mirror-image edge rounds to the
 and bounds, so the final comparison cannot always catch a wrong pick. An edge inferred from its only
 candidate still maps and is proven as usual.
 
+Fusion keeps each fillet and chamfer set's own flags beside its CADIR groups (`fillet:sets`,
+`chamfer:sets`). A set whose tangent chain is off becomes a blend of only its listed edges
+(`tangent_chain: false`, SolidCraft 0.40 or newer), since SolidCraft would otherwise run the blend on
+along tangent edges the source leaves sharp; only groups that agree on it fold into one blend. A
+curvature-continuous fillet set stops the history there instead of becoming a circular fillet, as do
+set records that cannot be read or that disagree and do not pair with the groups. Variable-radius,
+curvature-continuous and weighted fillets that stop the history carry the Degraded loss
+`history/fillet-construction-unresolved`. A chamfer group with a tangency weight is refused.
+
 For targets 0.44 and newer, a sweep path can name connected topological edges from its
 own input state. Resolved edges are preserved only from one hidden earlier dependency
 result before that geometry is removed. A wire owned by an earlier mapped sketch resolves
