@@ -6790,6 +6790,7 @@ mod tests {
         assert_eq!(stored[crate::onshape::KEYS_SAVED_KEY], Value::Bool(false));
         // Saved keys: the marker is on, and the next start shows connected without a read.
         harness.state_mut().preview_onshape(Some("Test designer"));
+        harness.state_mut().onshape.min_interval = 1.25;
         let mut storage = Storage::default();
         eframe::App::save(harness.state_mut(), &mut storage);
         let stored: Value =
@@ -6798,6 +6799,7 @@ mod tests {
         assert_eq!(stored[crate::onshape::KEYS_SAVED_KEY], Value::Bool(true));
         let restored = crate::onshape::Panel::new(&harness.ctx).restore_settings(Some(&stored));
         assert!(restored.connected());
+        assert_eq!(restored.min_interval, 1.25);
         assert_eq!(count.load(Ordering::SeqCst), 0);
     }
 

@@ -8788,47 +8788,57 @@ fn installed_sync_switch_screenshot() {
     );
 }
 
-/// The Onshape panel at 1280x800, English, day: without keys and with saved keys, each with a
-/// document link pasted. Run it with `DUTCHMAN_GUI_SCREENSHOTS=<folder>`.
+/// Same connected Onshape panel in English and German, at 1280x800.
 #[cfg(feature = "test-support")]
 #[test]
 #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
 fn onshape_panel_screenshots() {
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
-    let link = "https://acme.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa/w/bbbbbbbbbbbbbbbbbbbbbbbb/e/cccccccccccccccccccccccc";
-    let cad = tempfile::tempdir().unwrap();
-    let mut index = String::new();
-    for connected in [false, true] {
-        let mut h = Harness::builder()
-            .with_size(egui::vec2(1280.0, 800.0))
-            .build_eframe(|cc| test_app(cc));
-        h.ctx.set_theme(ThemePreference::Light);
-        if connected {
-            h.state_mut().preview_onshape_enterprise(Some(link), "");
-        } else {
-            h.state_mut()
-                .preview_onshape_lifeboat(link, cad.path().to_path_buf());
+    if std::env::var_os("DUTCHMAN_ONSHAPE_SHOTS_CHILD").is_none() {
+        for language in ["en", "de"] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "onshape_panel_screenshots"])
+                .env("DUTCHMAN_ONSHAPE_SHOTS_CHILD", language)
+                .env("DUTCHMAN_LANGUAGE", language)
+                .status()
+                .unwrap();
+            assert!(status.success());
         }
-        h.run_steps(8);
-        shot(
-            &mut h,
-            &dir,
-            &mut index,
-            if connected {
-                "onshape-panel-keys"
-            } else {
-                "onshape-panel-no-keys"
-            },
-            "day",
-            if connected {
-                "Onshape panel with saved API keys and a link pasted."
-            } else {
-                "Onshape panel with no API keys and a link pasted."
-            },
-        );
+        let en = image::open(dir.join("onshape-panel-en-day.png"))
+            .unwrap()
+            .to_rgba8();
+        let de = image::open(dir.join("onshape-panel-de-day.png"))
+            .unwrap()
+            .to_rgba8();
+        let mut pair = image::RgbaImage::new(2560, 800);
+        image::imageops::replace(&mut pair, &en, 0, 0);
+        image::imageops::replace(&mut pair, &de, 1280, 0);
+        pair.save(dir.join("onshape-panel-en-de.png")).unwrap();
+        return;
     }
-    std::fs::write(dir.join("index-onshape-panel.md"), index).unwrap();
+    let language = std::env::var("DUTCHMAN_ONSHAPE_SHOTS_CHILD").unwrap();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_eframe(|cc| test_app(cc));
+    h.ctx.set_theme(ThemePreference::Light);
+    let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+    h.state_mut()
+        .preview_solidcraft(Some(&format!("{major}.{minor}.0")));
+    h.state_mut().preview_onshape_enterprise(
+        Some("https://cad.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa/w/bbbbbbbbbbbbbbbbbbbbbbbb/e/cccccccccccccccccccccccc"),
+        "",
+    );
+    h.run_steps(8);
+    let mut index = String::new();
+    shot(
+        &mut h,
+        &dir,
+        &mut index,
+        &format!("onshape-panel-{language}"),
+        "day",
+        "Connected Onshape panel with the saved API pacing setting; synthetic link, no network requests.",
+    );
 }
 
 /// A file dropped on the window while a conversion runs joins the list and says so; it is
