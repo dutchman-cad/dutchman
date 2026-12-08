@@ -116,25 +116,6 @@ pub struct Model {
 }
 
 impl Model {
-    /// Whether the decoded part holds nothing at all: no bodies, features, sketches,
-    /// parameters or meshes, and it is not an assembly, a STEP file or a script.
-    pub fn is_empty_part(&self) -> bool {
-        self.assembly.is_none()
-            && self.source_step.is_none()
-            && self.openscad.is_none()
-            && self.ir.geometry.bodies.is_empty()
-            && self.ir.geometry.faces.is_empty()
-            && self.ir.model.features.is_empty()
-            && self.ir.model.sketches.is_empty()
-            && self.ir.model.sketch_entities.is_empty()
-            && self.ir.model.parameters.is_empty()
-            && self.ir.model.tessellations.is_empty()
-            && self.ir.model.assembly_joints.is_empty()
-            && self.ir.design.features.is_empty()
-            && self.ir.design.sketches.is_empty()
-            && self.ir.design.sketch_entities.is_empty()
-    }
-
     /// Classifies an assignment no placed component retained, using decoded identities.
     pub fn unplaced_appearance_cause(
         &self,
@@ -1026,10 +1007,6 @@ fn convert_impl(
     let mut bytes = Vec::new();
     stage(Stage::Map);
     writer.write_with_progress(&model, &mut bytes, &mut report, progress)?;
-    // An empty part succeeds with a note and no file.
-    if report.nothing_written() {
-        return Ok(report);
-    }
     stage(Stage::Write);
     let output_name = output.file_name().map(|name| name.to_string_lossy());
     let _writing = progress.map(|p| p.step(StepKind::Writing, output_name.as_deref(), None, None));

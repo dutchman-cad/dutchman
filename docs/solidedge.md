@@ -13,18 +13,13 @@ register them. See [Drawings](formats.md#drawings).
 
 The remaining work is tracked under [#840](https://github.com/dutchman-cad/dutchman/issues/840).
 
-## Parts with only sketches, and empty parts
+## Parts with only sketches
 
 When cadmpeg supplies only sketches and helper features, with no geometry SolidCraft can
 import, Dutchman writes a SolidCraft design of those sketches. This also covers stored wire bodies and sheets that
 cannot supply an imported body. The report is `ok` and says: "This part has only sketches; Dutchman wrote them as sketches."
 
-A part is reported as empty only when cadmpeg supplies its empty root product definition,
-reads no bodies, features or sketches, and reports no decoder losses. Dutchman writes no
-design for an empty part and reports `ok` with the note "This part is empty: it holds no bodies,
-features or sketches." A folder run counts it as converted, and the desktop app shows the
-note instead of an error. See `note` and `output.written` in [JSON reports](json.md).
-A read with decoder losses is still refused when no content could be recovered.
+See `note` in [JSON reports](json.md).
 
 ## What has to land first
 

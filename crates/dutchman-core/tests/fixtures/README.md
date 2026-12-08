@@ -485,14 +485,5 @@ file records the expected terminal table; no native board bytes are included.
 `vias-blind-buried.layers.json` beside it is the module's report (with its via counts, after
 0.3.0) for our CC0 `vias-blind-buried.PcbDoc` Altium test board.
 
-The Solid Edge documents in `tests/solid_edge.rs` and the CLI helper
-`crates/dutchman/tests/support/solid_edge.rs` are generated in code. Their compound-file
-builder follows cadmpeg's public `crates/cadmpeg-codec-solidedge/src/test_support.rs`
-(Apache-2.0); the CLI empty-part fixture contains no model geometry. No third-party CAD
-file is included.
-
-The empty Solid Edge part tests use the same synthetic Parasolid partition header as the
-cube builder, followed immediately by its end marker. This supplies an empty primary
-partition; a compound file without a primary partition is tested separately as unreadable.
 The Fusion `design_sketch_constraints.f3d` CLI regression contains a synthetic sheet that
 cannot be restated as an importable body; it is not a Solid Edge sketch-only part.
