@@ -242,7 +242,7 @@ A design stores its geometry compressed, so a large assembly stays small: SolidC
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. Each history is checked on SolidCraft 0.43 to 0.57 (0.57 support is newer than v0.5.1), and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. v0.5.1 targets 0.52 by default and supports 0.54 and 0.55; 0.53 stays supported. Use `--solidcraft-version x.y.z` to choose a target.
+converted history. Each history is checked on SolidCraft 0.43 to 0.58 (0.58 support is newer than v0.5.1), and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. v0.5.1 targets 0.52 by default and supports 0.54 and 0.55; 0.53 stays supported. Use `--solidcraft-version x.y.z` to choose a target.
 
 ## Your first conversion
 
