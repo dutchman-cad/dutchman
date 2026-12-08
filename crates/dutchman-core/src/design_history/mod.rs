@@ -20,6 +20,8 @@ mod extent;
 mod json;
 mod ops;
 #[allow(dead_code)]
+mod revolve;
+#[allow(dead_code)]
 mod parameters;
 mod sketch;
 #[allow(dead_code)]
@@ -549,6 +551,7 @@ fn set_operation(row: &mut Value, operation: Value) {
 pub mod design_port {
     pub use super::datum::{read as read_datums, Datum};
     pub use super::parameters::Parameter;
+    pub use super::revolve::{read as read_revolves, Revolve};
     pub use super::sketch_constraints::{read as read_constraints, Constraints};
     pub use super::sketch_geometry::{read as read_geometry, Geometry};
     pub use super::spatial::{read as read_spatial, Spatial};
