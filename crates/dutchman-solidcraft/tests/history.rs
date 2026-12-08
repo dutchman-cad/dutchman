@@ -27206,9 +27206,9 @@ fn split_face_history_refuses_old_targets_and_missing_input_geometry() {
         .iter()
         .any(|f| f["type"] == "split_face"));
     assert!(
-        history_line(&report).contains("SolidCraft 0.52"),
+        split_face_line(&report).contains("SolidCraft 0.52"),
         "{}",
-        history_line(&report)
+        split_face_line(&report)
     );
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["feature_input_topologies"][0]["edge_geometry"] = json!([]);
@@ -27262,7 +27262,7 @@ fn split_face_history_does_not_use_final_faces_or_native_tools() {
             .unwrap()
             .iter()
             .any(|f| f["type"] == "split_face"));
-        let reason = history_line(&report);
+        let reason = split_face_line(&report);
         assert!(
             reason.contains(if final_faces {
                 "split input face"
@@ -27306,9 +27306,9 @@ fn split_face_history_does_not_guess_projection_or_tool_extension() {
             .iter()
             .any(|f| f["type"] == "split_face"));
         assert!(
-            history_line(&report).contains("projection methods"),
+            split_face_line(&report).contains("projection methods"),
             "{}",
-            history_line(&report)
+            split_face_line(&report)
         );
     }
 }
@@ -27393,7 +27393,7 @@ fn split_face_history_maps_flat_tool_faces_to_their_plane() {
             .unwrap()
             .iter()
             .find(|f| f["type"] == "split_face")
-            .unwrap_or_else(|| panic!("{}", history_line(&report)));
+            .unwrap_or_else(|| panic!("{}", split_face_line(&report)));
         // The plane x = 4: its origin lies on it and both in-plane axes have no x part.
         let frame = &split["plane"]["plane"];
         assert!(
@@ -27445,7 +27445,7 @@ fn split_face_history_refuses_tool_faces_it_cannot_extend_to_one_plane() {
             .unwrap()
             .iter()
             .any(|f| f["type"] == "split_face"));
-        let reason = history_line(&report);
+        let reason = split_face_line(&report);
         assert!(reason.contains(expected), "{reason}");
     }
 }
@@ -27485,9 +27485,186 @@ fn split_face_history_refuses_unresolved_tool_faces_and_unextended_tools() {
             .unwrap()
             .iter()
             .any(|f| f["type"] == "split_face"));
-        let reason = history_line(&report);
+        let reason = split_face_line(&report);
         assert!(reason.contains(expected), "{path}: {reason}");
     }
+}
+
+/// What the report says about a Split Face that was left out. Its refusal no longer stops the
+/// history, so the reason sits on the feature's own loss, not on the history's stop line.
+fn split_face_line(report: &Report) -> String {
+    report
+        .losses()
+        .iter()
+        .filter(|loss| {
+            loss.code
+                .as_deref()
+                .is_some_and(|code| code.ends_with("history/split-face-left-out"))
+        })
+        .map(|loss| loss.detail.clone())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+#[test]
+fn a_split_face_that_cannot_be_mapped_is_left_out_and_the_history_continues() {
+    let model = datum_split_face();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["definition"]["value"]["kind"] == "split_face")
+        .unwrap()["definition"]["value"]["value"]["tool"] =
+        json!({"kind": "path", "value": {"kind": "native", "value": "synthetic tool"}});
+    // A separate sketch and new-body extrude occur strictly after the refused split.
+    let m = &mut wire["model"];
+    let mut sketch = m["sketches"][0].clone();
+    sketch["id"] = json!("test:continuation:sketch#1");
+    sketch["placement"]["frame"]["origin"]["x"] = json!(20.0);
+    for (index, entry) in sketch["profiles"][0]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        entry["entity"] = json!(format!("test:continuation:entity#{index}"));
+    }
+    let entities = m["sketch_entities"].as_array().unwrap().clone();
+    for (index, mut entity) in entities.into_iter().enumerate() {
+        entity["id"] = json!(format!("test:continuation:entity#{index}"));
+        entity["sketch"] = json!("test:continuation:sketch#1");
+        m["sketch_entities"].as_array_mut().unwrap().push(entity);
+    }
+    m["sketches"].as_array_mut().unwrap().push(sketch);
+    let mut sketch_feature = m["features"][0].clone();
+    sketch_feature["id"] = json!("test:continuation:feature#sketch");
+    sketch_feature["ordinal"] = json!(4);
+    sketch_feature["definition"]["value"]["value"]["sketch"]["sketch"] =
+        json!("test:continuation:sketch#1");
+    let mut extrude = m["features"][1].clone();
+    extrude["id"] = json!("test:continuation:feature#extrude");
+    extrude["name"] = json!("Independent later extrude");
+    extrude["ordinal"] = json!(5);
+    extrude["dependencies"] = json!(["test:continuation:feature#sketch"]);
+    extrude["outputs"] = json!(["test:continuation:body#1"]);
+    extrude["definition"]["value"]["value"]["profile"] = json!({"kind":"planar", "value":{
+        "kind":"sketch_profiles", "value":{"sketch":"test:continuation:sketch#1","profiles":[0]}}});
+    m["features"]
+        .as_array_mut()
+        .unwrap()
+        .extend([sketch_feature, extrude]);
+    let changed = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
+    let (document, report) = convert(&changed, &split_face_writer());
+    let kinds: Vec<_> = types(&document).into_iter().map(|(kind, _)| kind).collect();
+    assert!(!kinds.iter().any(|k| k == "split_face"), "{kinds:?}");
+    assert!(kinds.iter().any(|k| k == "extrude"), "{kinds:?}");
+    let outcomes = &report.outcome().unwrap().features;
+    let later = outcomes
+        .iter()
+        .find(|f| f.source_id.as_deref() == Some("test:continuation:feature#extrude"))
+        .unwrap();
+    assert_eq!(later.status, dutchman_core::FeatureStatus::Mapped);
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "extrude" && f["name"] == "Independent later extrude"));
+    let split = outcomes.iter().find(|f| f.kind == "split_face").unwrap();
+    assert_eq!(split.status, dutchman_core::FeatureStatus::LeftOut);
+    if let Some(cli) = solidcraft() {
+        let got = volumes(&cli, &written_with(&changed, &split_face_writer()).0);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got.iter().all(|v| (v - 1000.0).abs() < 1e-4), "{got:?}");
+    }
+    let line = split_face_line(&report);
+    assert!(
+        line.contains("later features continue") && line.contains("other than one datum plane"),
+        "{line}"
+    );
+}
+
+#[test]
+fn split_face_partition_dependent_feature_is_refused_after_split_is_left_out() {
+    let Some(cli) = solidcraft() else { return };
+    let model = datum_split_face();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["definition"]["value"]["kind"] == "split_face")
+        .unwrap()["definition"]["value"]["value"]["tool"] =
+        json!({"kind":"path","value":{"kind":"native","value":"synthetic tool"}});
+    // The later extrusion selects the 4 x 10 portion of the top face created by
+    // the partition, rather than the original complete 10 x 10 top face.
+    let dependent = face_extrude(true, |_| {});
+    let mut dep = dutchman_core::ir_wire::to_value(&dependent.ir).unwrap();
+    let mut topology = dep["model"]["feature_input_topologies"][0].clone();
+    topology["id"] = json!("test:partition:input#4");
+    topology["input_of"] = json!("test:partition:feature#4");
+    for edge in topology["edge_geometry"].as_array_mut().unwrap() {
+        for point in ["start", "end", "interior"] {
+            let x = edge[point]["x"].as_f64().unwrap();
+            edge[point]["x"] = json!(x * 0.4);
+        }
+    }
+    topology = serde_json::from_str(&topology.to_string().replace(
+        "test:face:historical-face#target",
+        "test:partition:face#left",
+    ))
+    .unwrap();
+    let mut feature = dep["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .pop()
+        .unwrap();
+    feature["id"] = json!("test:partition:feature#4");
+    feature["ordinal"] = json!(4);
+    feature["definition"]["value"]["value"]["profile"]["value"]["value"]["faces"] =
+        json!(["test:partition:face#left"]);
+    feature["dependencies"] = json!(["f3d:model:feature#3"]);
+    feature["definition"]["value"]["value"]["profile"]["value"]["value"]["state"] =
+        json!("test:partition:input#4");
+    wire["model"]["feature_input_topologies"]
+        .as_array_mut()
+        .unwrap()
+        .push(topology);
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(feature);
+    let changed = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
+    let writer = split_face_writer().replay(Verification::With(cli));
+    let (_, report) = convert(&changed, &writer);
+    let outcomes = &report.outcome().unwrap().features;
+    assert_eq!(
+        outcomes
+            .iter()
+            .find(|f| f.kind == "split_face")
+            .unwrap()
+            .status,
+        dutchman_core::FeatureStatus::LeftOut
+    );
+    let later = outcomes
+        .iter()
+        .find(|f| f.source_id.as_deref() == Some("test:partition:feature#4"))
+        .unwrap();
+    assert_ne!(later.status, dutchman_core::FeatureStatus::Mapped);
+    assert!(
+        later
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("is not among the faces SolidCraft rebuilds before it"),
+        "{report:?}"
+    );
 }
 
 #[test]

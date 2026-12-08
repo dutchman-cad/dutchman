@@ -1944,6 +1944,29 @@ fn map_into(
                     pending.subject = describe(feature);
                 }
             }
+            // A Split Face only partitions faces; the body's shape is unchanged. When its
+            // tool can't be mapped, the step is left out and later features continue on the
+            // unpartitioned faces. A later feature that picks one of the partition's faces
+            // finds no match in the replay and is refused with its own reason.
+            Err(reason) if operation_kind(feature) == Some("split_face") => {
+                report.push_coded(
+                    Severity::Degraded,
+                    describe(feature),
+                    "history/split-face-left-out",
+                    format!(
+                        "Split Face left out: {reason}; later features continue on the unpartitioned faces"
+                    ),
+                );
+                ctx.builds = builds;
+                ctx.profile_unverified = false;
+                ctx.inferred = None;
+                ctx.measured = None;
+                ctx.extra.clear();
+                history.features.truncate(before);
+                ctx.blends.truncate(blends);
+                ctx.terminal_faces.truncate(terminal_faces);
+                out.push(outcome(FeatureStatus::LeftOut, Some(reason)));
+            }
             Err(reason) => {
                 refusal::report(feature, &reason, report);
                 ctx.builds = builds;
