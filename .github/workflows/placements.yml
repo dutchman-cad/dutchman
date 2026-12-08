@@ -36,17 +36,18 @@ jobs:
     outputs:
       run: ${{ steps.diff.outputs.run }}
       voron: ${{ steps.diff.outputs.voron }}
-      # PRs use idle capacity; merge groups wait for our online self-hosted runners.
-      # FLYER=off sends everything to GitHub.
-      flyer: ${{ vars.FLYER != 'off' && steps.runners.outputs.flyer == 'true' }}
+      # Self-hosted 'flyer' runners: the merge queue and pushes to main only; pull requests run on
+      # GitHub-hosted runners. FLYER=off sends everything to GitHub. A direct dispatch
+      # stays on GitHub. The caller's event decides when this runs as part of ci.yml.
+      flyer: ${{ vars.FLYER != 'off' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.runners.outputs.flyer == 'true' }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      # PRs use idle capacity; merge groups wait for our online self-hosted runners.
+      # Our self-hosted runners supplement GitHub's: a job uses ours only when ours is idle.
       - id: runners
         env:
-          GH_TOKEN: ${{ secrets.RUNNER_READ_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
           FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
         run: bash scripts/pick-runners.sh
       - id: diff
@@ -57,8 +58,7 @@ jobs:
   build:
     needs: changes
     if: needs.changes.outputs.run == 'true'
-    # Toolchain and dependencies are installed inside the disposable container.
-    runs-on: ${{ github.event_name == 'merge_group' && needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 70
     container: debian:bookworm
     steps:

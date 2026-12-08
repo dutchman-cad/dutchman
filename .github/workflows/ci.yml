@@ -52,7 +52,7 @@ jobs:
     steps:
       - name: Skip a scheduled run a push run already covers
         env:
-          GH_TOKEN: ${{ secrets.RUNNER_READ_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
           covered=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&head_sha=$GITHUB_SHA&per_page=20" \
@@ -94,9 +94,10 @@ jobs:
       plugin_size: ${{ steps.diff.outputs.code == 'true' && (github.event_name != 'pull_request' || steps.diff.outputs.plugin == 'true' || contains(github.event.pull_request.labels.*.name, 'plugin-size')) }}
       platform: ${{ steps.platform.outputs.platform }}
       floor: ${{ steps.platform.outputs.floor }}
-      # Queue jobs wait for our online self-hosted runners; PRs use only idle capacity.
-      # FLYER=off sends all jobs to GitHub-hosted runners.
-      flyer: ${{ vars.FLYER != 'off' && steps.runners.outputs.flyer == 'true' }}
+      # Self-hosted 'flyer' runners: the merge queue (always) and pushes to main (when idle). Every pull
+      # request runs on GitHub-hosted runners, so PRs never hold flyer slots the queue and main need.
+      # FLYER=off sends everything to GitHub.
+      flyer: ${{ vars.FLYER != 'off' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.runners.outputs.flyer == 'true' }}
     steps:
       - name: Warn about an unrecognized release window value
         if: github.event_name == 'schedule' && vars.RELEASE_WINDOW != '' && vars.RELEASE_WINDOW != '1'
@@ -107,7 +108,7 @@ jobs:
       # PRs use idle capacity; merge groups wait for our online self-hosted runners.
       - id: runners
         env:
-          GH_TOKEN: ${{ secrets.RUNNER_READ_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
           FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
         run: bash scripts/pick-runners.sh
       - id: diff
@@ -567,7 +568,7 @@ jobs:
     steps:
       - name: Retry only after a timeout or runner shutdown
         env:
-          GH_TOKEN: ${{ secrets.RUNNER_READ_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
           record=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs" --paginate \
@@ -1022,6 +1023,6 @@ jobs:
       - uses: actions/checkout@v7
       - name: Update the main CI issue
         env:
-          GH_TOKEN: ${{ secrets.RUNNER_READ_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
           RESULTS: ${{ toJSON(needs) }}
         run: python3 scripts/ci-main-signal.py

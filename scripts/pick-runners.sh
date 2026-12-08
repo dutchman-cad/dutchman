@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Decides, at run time, whether this run's Mac and Linux jobs use our self-hosted runners or
-# GitHub-hosted ones. Pull requests use ours only when idle; merge groups wait for ours.
-# For other events, a job goes to ours only when ours is idle,
+# GitHub-hosted ones. Merge groups always wait for ours; otherwise a job goes to ours only when ours is idle,
 # so a busy runner never makes a run wait. Any failure (no token, API error, bad answer) picks
 # GitHub-hosted.
 #
@@ -23,18 +22,6 @@ self="${GITHUB_RUN_ID:-0}"
 slots="${FLYER_SLOTS:-6}"
 [[ "$slots" =~ ^[0-9]+$ ]] || slots=6
 [ -n "$repo" ] && [ -n "${GH_TOKEN:-}" ] || pick false false "no repository or token"
-
-# The queue may wait for busy runners, but must not wait for an offline pool.
-# Repository runner visibility requires runner-read permission on the supplied token.
-queue_flyer=false
-if [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
-  online=$(gh api "repos/$repo/actions/runners?per_page=100" --jq '
-    if .total_count >= 100 then error("runner list may be truncated") else
-    [.runners[] | select(.status == "online")
-      | select(any(.labels[]; .name == "flyer"))] | length end')     || pick false false "cannot list online runners"
-  [[ "$online" =~ ^[0-9]+$ ]] || pick false false "unexpected runner answer"
-  [ "$online" -gt 0 ] && queue_flyer=true
-fi
 
 runs=$(
   for status in in_progress queued; do
@@ -77,5 +64,6 @@ mac=false
 flyer=false
 [ "$mac_jobs" -eq 0 ] && mac=true
 [ "$flyer_jobs" -lt "$slots" ] && flyer=true
-if [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then flyer=$queue_flyer; fi
+# The merge queue always waits for our runners (FLYER=off in the repository variables is the switch back).
+if [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then flyer=true; fi
 pick "$mac" "$flyer" "Mac jobs $mac_jobs, flyer jobs $flyer_jobs of $slots"

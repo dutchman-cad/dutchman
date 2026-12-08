@@ -67,17 +67,11 @@ class PickRunners(unittest.TestCase):
             lines = (Path(tmp) / "out").read_text().split()
             return dict(line.split("=", 1) for line in lines)
 
-    def test_queue_waits_for_busy_online_pool(self):
+    def test_queue_waits_for_busy_runners(self):
         data = {"runs": {"in_progress": [2]},
-                "jobs": {"2": [job("in_progress", "self-hosted", "flyer")] * 6},
-                "runners": [{"status": "online", "labels": [{"name": "flyer"}]}]}
+                "jobs": {"2": [job("in_progress", "self-hosted", "flyer")] * 6}}
         self.assertEqual(self.pick(data, event="merge_group")["flyer"], "true")
         self.assertEqual(self.pick(data)["flyer"], "false")
-
-    def test_queue_falls_back_without_online_pool(self):
-        for runners in ([], [{"status": "offline", "labels": [{"name": "flyer"}]}]):
-            data = {"runs": {}, "jobs": {}, "runners": runners}
-            self.assertEqual(self.pick(data, event="merge_group")["flyer"], "false")
 
     def test_idle_runners_are_ours(self):
         data = {"runs": {"in_progress": [2]}, "jobs": {"2": [job("in_progress", "ubuntu-latest")]}}
