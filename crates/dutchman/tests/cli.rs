@@ -715,7 +715,7 @@ fn formats_describes_the_included_board_module() {
             ".PcbDoc",
             ".PrjPcb",
             ".kicad_pcb",
-            "included in every Dutchman download",
+            "bundled with the app and command-line packages",
             "KiCad 9 and 10",
             "20241229",
         ] {
