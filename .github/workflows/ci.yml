@@ -1088,6 +1088,12 @@ jobs:
           for job, run in required.items():
               expected = "success" if run else "skipped"
               result = needs[job]["result"]
+              # In the merge queue a macOS job that GitHub cancelled (no hosted macOS runner came)
+              # is infrastructure, not a test result: it does not eject the batch. macOS still
+              # runs in full on every push to main, where a cancelled run fails as before.
+              if job == "test-macos" and event == "merge_group" and run and result == "cancelled":
+                  print("::warning title=macOS tests did not run::GitHub cancelled the macOS test job (no runner); it runs again on main after the merge")
+                  continue
               if result != expected:
                   bad[job] = result + " (expected " + expected + ")"
           # The retry gate accepts only timeouts or runner shutdowns, never an ordinary test failure.
