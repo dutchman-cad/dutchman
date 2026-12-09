@@ -403,7 +403,7 @@ fn flatpak_launcher(search: &FlatpakSearch, path: &std::ffi::OsStr) -> Option<Pa
     use std::os::unix::fs::PermissionsExt;
     let flatpak = flatpak_program(path)?;
     for id in &search.app_ids {
-        let installed = std::process::Command::new(&flatpak)
+        let installed = dutchman_core::background_command(&flatpak)
             .args(["info", id])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -3672,7 +3672,7 @@ mod tests {
         );
         let design = dir.path().join("designs");
         std::fs::create_dir_all(&design).unwrap();
-        let out = std::process::Command::new(&cli)
+        let out = dutchman_core::background_command(&cli)
             .arg("--version")
             .arg(design.join("part.sc"))
             .output()
