@@ -540,6 +540,30 @@ fn reversed([x, y, z]: [f64; 3]) -> [f64; 3] {
     [-x, -y, -z]
 }
 
+fn validate_constructions(value: &Value) -> Result<(), String> {
+    if let Some(fields) = value.as_object() {
+        if fields
+            .get("resolved_in")
+            .and_then(Value::as_object)
+            .is_some_and(|v| !v.is_empty())
+        {
+            return Err("pattern configuration overrides are not supported yet".into());
+        }
+        for child in fields.values() {
+            validate_constructions(child)?;
+        }
+    } else if let Some(values) = value.as_array() {
+        for child in values {
+            validate_constructions(child)?;
+        }
+    }
+    Ok(())
+}
+
+fn position(id: &str, side: &str) -> Value {
+    json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":id}}})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -697,28 +721,4 @@ mod tests {
             assert!(result.fallback.is_some());
         }
     }
-}
-
-fn validate_constructions(value: &Value) -> Result<(), String> {
-    if let Some(fields) = value.as_object() {
-        if fields
-            .get("resolved_in")
-            .and_then(Value::as_object)
-            .is_some_and(|v| !v.is_empty())
-        {
-            return Err("pattern configuration overrides are not supported yet".into());
-        }
-        for child in fields.values() {
-            validate_constructions(child)?;
-        }
-    } else if let Some(values) = value.as_array() {
-        for child in values {
-            validate_constructions(child)?;
-        }
-    }
-    Ok(())
-}
-
-fn position(id: &str, side: &str) -> Value {
-    json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":id}}})
 }

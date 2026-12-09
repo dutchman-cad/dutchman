@@ -117,9 +117,9 @@ fn design_only_and_dual_layer_rows_and_refusals_match_legacy() {
         let (baseline, _) = input(layout, pattern, false);
         let expected = mapped(baseline.clone());
         assert!(
-            expected.0["features"]
+            expected.0["features"]["Ok"]
                 .as_array()
-                .unwrap()
+                .unwrap_or_else(|| panic!("history did not map: {expected:?}"))
                 .iter()
                 .any(|row| matches!(row["type"].as_str(), Some("pattern" | "mirror"))),
             "{expected:?}"
@@ -151,7 +151,7 @@ fn skipped_instance_refusal_matches_legacy() {
     let pattern = json!({"kind":"linear","direction":{"x":1.0,"y":0.0,"z":0.0},"spacing":2.0,"count":3,"omitted_instances":[[1,0]],"symmetric":false});
     let (baseline, _) = input(layout, pattern, true);
     let expected = mapped(baseline.clone());
-    assert!(!expected.2.is_empty());
+    assert!(!expected.2.is_empty(), "no loss: {expected:?}");
     let mut design_only = baseline.clone();
     design_only.as_object_mut().unwrap().remove("model");
     let result = read_patterns(&ReadView::from_test_document(design_only), "part", |_| {
@@ -192,7 +192,7 @@ fn body_and_face_seed_refusals_match_legacy_with_current_states() {
             {"id":"out","scope":"part","status":"current","of":position("after"),"content":{"base":{"kind":"evaluation","value":"in"},"delta":delta}}
         ]);
         let expected = mapped(baseline.clone());
-        assert!(!expected.2.is_empty());
+        assert!(!expected.2.is_empty(), "no loss: {expected:?}");
         let mut design_only = baseline.clone();
         design_only.as_object_mut().unwrap().remove("model");
         let result = read_patterns(&ReadView::from_test_document(design_only), "part", |_| {

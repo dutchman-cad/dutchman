@@ -92,10 +92,8 @@ fn build(op: &Value, sketches: &[Value], entities: &[Value]) -> Result<Value, St
     // The pinned type rejects unknown facts rather than silently discarding them.
     let _: cadmpeg_ir::design::ops::dressup::Hole = serde_json::from_value(op.clone())
         .map_err(|e| format!("the hole is not completely readable: {e}"))?;
-    for key in ["targets"] {
-        if op.get(key).is_some() {
-            return Err(format!("hole {key} is not supported yet"));
-        }
+    if op.get("targets").is_some() {
+        return Err("hole targets is not supported yet".into());
     }
     for key in ["series", "native_options"] {
         if op.get(key).is_some_and(|v| {
