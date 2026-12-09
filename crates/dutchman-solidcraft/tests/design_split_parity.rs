@@ -28,6 +28,7 @@ fn document() -> Value {
     ]}})
 }
 #[test]
+#[ignore = "body picks need a body pick target, which the pinned cadmpeg design layer does not have yet; the reader falls back to the legacy split until the pin moves"]
 fn boolean_reads_input_bodies_and_keeps_tools_without_legacy() {
     for op in ["join", "cut", "intersect"] {
         for keep in [false, true] {
@@ -182,6 +183,7 @@ fn normalized_boolean_rows_preserve_mapper_refusals() {
 }
 
 #[test]
+#[ignore = "body picks need a body pick target, which the pinned cadmpeg design layer does not have yet; the reader falls back to the legacy split until the pin moves"]
 fn body_split_tools_are_translated_without_using_final_bodies() {
     let mut wire = document();
     wire["design"]["features"][0]["definition"]["operation"] =
@@ -267,6 +269,7 @@ fn deeply_nested_operation_options_fall_back_before_traversal() {
 }
 
 #[test]
+#[ignore = "body picks need a body pick target, which the pinned cadmpeg design layer does not have yet; the reader falls back to the legacy split until the pin moves"]
 fn face_tools_and_face_targets_use_only_the_input_state() {
     for face_target in [false, true] {
         let mut wire = document();
@@ -380,4 +383,16 @@ fn sketch_selection() -> Value {
 }
 fn split_operation(targets: Value, tools: Value, extend: bool) -> Value {
     json!({"kind":"split","value":{"mode":{"kind":"by_tools","targets":targets,"tools":{"kind":"geometry","tools":tools,"extend":{"kind":if extend {"extended"} else {"off"}}},"method":{"kind":"intersect"}},"native_options":{},"source_settings":{}}})
+}
+
+#[test]
+fn body_picks_fall_back_to_the_legacy_split_at_this_pin() {
+    let result = read_splits(
+        &ReadView::from_test_document(document()),
+        "part",
+        |_| vec![],
+    );
+    assert_eq!(result.source, Source::Legacy, "{:?}", result.fallback);
+    let reason = format!("{:?}", result.fallback);
+    assert!(reason.contains("not completely readable"), "{reason}");
 }
