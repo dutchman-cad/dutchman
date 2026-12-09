@@ -21,17 +21,23 @@ mod dress_up;
 mod extent;
 #[allow(dead_code)]
 mod extrude;
+#[allow(dead_code)]
 mod helix;
+#[allow(dead_code)]
 mod hidden;
+#[allow(dead_code)]
 mod hole;
 mod json;
 #[allow(dead_code)]
 mod loft;
+#[allow(dead_code)]
 mod move_body;
 mod ops;
 #[allow(dead_code)]
 mod parameters;
+#[allow(dead_code)]
 mod pattern;
+#[allow(dead_code)]
 mod retention;
 #[allow(dead_code)]
 mod revolve;
