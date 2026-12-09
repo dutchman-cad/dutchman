@@ -51,3 +51,4 @@ crates/dutchman/src/sync.rs	1	publishes a re-converted design over the one its o
 crates/dutchman/src/sync_state.rs	1	the Sync settings file Dutchman owns, written atomically (temp file renamed over it)
 crates/dutchman/src/watch.rs	6	watch publishes only through its ownership ledger of files it wrote itself (audit: move onto safe_output)
 crates/dutchman/src/worker.rs	1	a private temporary copy of an archive the converter reads
+crates/dutchman-solidcraft/src/thumbnail.rs	1	the design staged in a temporary folder Dutchman made, for SolidCraft to render its Parts library picture

@@ -36,6 +36,7 @@ mod tolerances;
 pub use tolerances::report as verification_tolerances;
 #[cfg(test)]
 mod testing;
+mod thumbnail;
 mod verdicts;
 mod verify;
 pub use verdicts::{FeatureVerdict, PartVerdicts, Verdict};
@@ -2304,6 +2305,7 @@ impl Writer for SolidCraftWriter {
             let bytes =
                 container::Container::empty().finish(&document::parameters_design(model, &[]))?;
             report.set_outcome(empty_outcome());
+            let bytes = self.with_thumbnail(bytes, report);
             return out
                 .write_all(&bytes)
                 .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
@@ -2334,6 +2336,7 @@ impl Writer for SolidCraftWriter {
                 &model.name,
                 final_evaluator.as_ref(),
             );
+            let bytes = self.with_thumbnail(bytes, report);
             let result = out
                 .write_all(&bytes)
                 .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
@@ -2365,6 +2368,7 @@ impl Writer for SolidCraftWriter {
                 features: Vec::new(),
             });
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
+            let bytes = self.with_thumbnail(bytes, report);
             return out
                 .write_all(&bytes)
                 .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
@@ -2382,6 +2386,7 @@ impl Writer for SolidCraftWriter {
             let bytes = container::Container::empty()
                 .finish(&document::parameters_design(model, &params))?;
             report.set_outcome(parameters_outcome(model));
+            let bytes = self.with_thumbnail(bytes, report);
             return out
                 .write_all(&bytes)
                 .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
@@ -2426,6 +2431,7 @@ impl Writer for SolidCraftWriter {
                 features: mapping.features,
             });
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
+            let bytes = self.with_thumbnail(bytes, report);
             return out
                 .write_all(&bytes)
                 .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
@@ -2708,6 +2714,7 @@ impl Writer for SolidCraftWriter {
             mesh::add_to_container(&bytes, model, &meshes, self.should_stand_up(), report)?
         };
         let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
+        let bytes = self.with_thumbnail(bytes, report);
         out.write_all(&bytes)
             .map_err(|err| Error::Encode(format!("cannot write the design: {err}")))
     }
