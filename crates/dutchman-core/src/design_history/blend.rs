@@ -98,7 +98,7 @@ pub fn read(
                     // The legacy mapper refuses this law before reading stations. Preserve
                     // it verbatim so its named chain-direction refusal remains authoritative.
                     variable.push((index, group.get("radius").cloned().ok_or("a radius is missing")?));
-                    group.as_object_mut().ok_or("a blend group is malformed")?.insert("radius".into(), json!({"kind":"constant","radius":1.0}));
+                    group.as_object_mut().ok_or("a blend group is malformed")?.insert("radius".into(), json!({"kind":"constant","radius":{"kind":"literal","value":1.0}}));
                 }
             }
             let (mut mapped, _) = super::ops::blend(name, &operands, id, std::slice::from_ref(&topology))?;
@@ -129,7 +129,7 @@ mod tests {
             "containers":[{"kind":"ordered","value":{"id":"root","members":[{"kind":"feature","value":"f"}]}}],
             "features":[{"id":"f","name":"Round","definition":{"operation":{"kind":"fillet","value":{"groups":[{
                 "edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"edge","value":edge}}]}},
-                "radius":{"kind":"constant","radius":2.0}}]}}}}],
+                "radius":{"kind":"constant","radius":{"kind":"literal","value":2.0}}}]}}}}],
             "evaluations":[{"id":"in","scope":"part","status":"current","of":position("f","before"),"content":{"base":{"kind":"empty"},"delta":delta}},
                 {"id":"out","scope":"part","status":"current","of":position("f","after"),"content":{"base":{"kind":"evaluation","value":"in"},"delta":{"records":{},"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}}]});
         wire
