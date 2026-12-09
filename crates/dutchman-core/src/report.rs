@@ -274,6 +274,9 @@ pub struct Report {
     /// The writer was asked for no history (`--import-only`): a history the decoder left out
     /// is then not a stop.
     history_not_asked: bool,
+    /// What to tell the person about the result, when it is not a failure and not a loss: a
+    /// part that holds only sketches.
+    result_note: Option<String>,
     /// Bodies mode used by the electronics module; absent when unsupported or not a board.
     pub board_bodies: Option<String>,
     pub board_summary: Option<String>,
@@ -307,6 +310,7 @@ pub struct Report {
     /// Linked components the source file places but doesn't contain: how many, and why the
     /// design can't be verified complete.
     missing_links: Option<(u64, String)>,
+    missing_link_names: Vec<String>,
     up_axis: Option<crate::UpAxisReport>,
 }
 
@@ -796,7 +800,16 @@ impl Report {
         });
     }
 
-    /// Records a loss that arose at `stage`.
+    /// What to tell the person about a result that is neither a failure nor a loss.
+    pub fn result_note(&self) -> Option<&str> {
+        self.result_note.as_deref()
+    }
+
+    /// Records the note about the result; the first one recorded is kept.
+    pub fn set_result_note(&mut self, note: &str) {
+        self.result_note.get_or_insert_with(|| note.to_owned());
+    }
+
     /// Records that the writer was asked for no history (`--import-only`).
     pub fn mark_history_not_asked(&mut self) {
         self.history_not_asked = true;
@@ -1007,6 +1020,9 @@ impl Report {
 
     /// Records every loss of `other`, after this report's own.
     pub fn append(&mut self, other: Report) {
+        if let Some(note) = &other.result_note {
+            self.set_result_note(note);
+        }
         if let Some(up) = other.up_axis.clone() {
             self.record_up_axis(up.found, up.disagreement);
         }
@@ -1208,6 +1224,12 @@ impl Report {
             )
         };
         self.push(Severity::Dropped, "linked components", why.clone());
+        self.missing_link_names = names
+            .iter()
+            .filter(|name| !name.is_empty())
+            .take(200)
+            .cloned()
+            .collect();
         self.missing_links = Some((count, why));
         if let Some(completeness) = self.completeness.take() {
             self.set_completeness(completeness);
@@ -1220,6 +1242,11 @@ impl Report {
     /// The sentence saying linked or inserted components are missing from the file, when some are.
     pub fn missing_links_message(&self) -> Option<&str> {
         self.missing_links.as_ref().map(|(_, why)| why.as_str())
+    }
+
+    /// Known missing component names, in source order, capped at 200.
+    pub fn missing_link_names(&self) -> &[String] {
+        &self.missing_link_names
     }
 
     /// How many linked or inserted components the file places but doesn't contain, with the
@@ -1663,5 +1690,18 @@ mod history_left_out_tests {
             report.outcome().unwrap().check,
             Check::NotApplicable(_)
         ));
+    }
+}
+
+#[cfg(test)]
+mod missing_names_tests {
+    use super::*;
+
+    #[test]
+    fn report_retains_at_most_200_known_names_without_losing_count() {
+        let mut report = Report::default();
+        report.record_missing_links(&(0..205).map(|i| format!("Bracket {i}")).collect::<Vec<_>>());
+        assert_eq!(report.missing_link_names().len(), 200);
+        assert_eq!(report.missing_links().map(|(n, _)| n), Some(205));
     }
 }

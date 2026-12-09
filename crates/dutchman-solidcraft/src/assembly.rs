@@ -2574,6 +2574,45 @@ mod outcome_tests {
     }
 
     #[test]
+    fn assembly_history_requires_checks_even_with_independent_sketches() {
+        use crate::historical_profiles::tests::Measurement;
+        use std::sync::Arc;
+
+        let writer = SolidCraftWriter::new().evaluator(Arc::new(Measurement {
+            tie: false,
+            unavailable: false,
+        }));
+        let sketches = sketches_check(&writer);
+        assert_eq!(
+            sketches,
+            Check::NotApplicable(SKETCHES_AT_OPENING.to_owned())
+        );
+        let histories =
+            |part, sketches| vec![named("Part", part), named("Independent sketches", sketches)];
+        assert_eq!(
+            outcome(&histories(Check::Verified, sketches.clone()), Vec::new()).check,
+            Check::Verified
+        );
+        assert!(matches!(
+            outcome(
+                &histories(Check::Unverified("timed out".to_owned()), sketches),
+                Vec::new()
+            )
+            .check,
+            Check::Unverified(why) if why.contains("Part: timed out")
+        ));
+        let disabled = writer.verification(crate::Verification::Off);
+        assert!(matches!(
+            outcome(
+                &histories(Check::Verified, sketches_check(&disabled)),
+                Vec::new()
+            )
+            .check,
+            Check::Unverified(why) if why.contains("Independent sketches")
+        ));
+    }
+
+    #[test]
     fn parts_whose_history_could_not_be_rebuilt_are_a_stop_not_an_absence_of_history() {
         let check = outcome(
             &[

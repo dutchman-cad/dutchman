@@ -19,7 +19,7 @@ class CiResultTests(unittest.TestCase):
             self.assertEqual(self.check_results(event).returncode, 0)
 
     def check_results(self, event, release=False, failed=None, results=None, docs=False, platform=False, floor=False,
-                      placements=False, pin=False, lockfile=False, plugin=False, plugin_label=False):
+                      placements=False, pin=False, lockfile=False, plugin=False, plugin_label=False, macos=False):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         script = workflow.split('echo "$RESULTS" | python3 -c \'\n', 1)[1]
         script = textwrap.dedent(script.rsplit("\n          '", 1)[0])
@@ -38,11 +38,12 @@ class CiResultTests(unittest.TestCase):
         needs["changes"]["outputs"] = {key: "true" for key in ("code", "rust", "docker")}
         needs["changes"]["outputs"]["full"] = str(full).lower()
         if event == "merge_group":
-            active |= {"placements", "solidcraft-roundtrip"}
+            active |= {"placements", "solidcraft-roundtrip", "test-macos"}
             needs["placements"]["result"] = "success"
             needs["solidcraft-roundtrip"]["result"] = "success"
+            needs["test-macos"]["result"] = "success"
         needs["changes"]["outputs"].update(platform=str(platform).lower(), floor=str(floor).lower(),
-                                             plugin=str(plugin).lower())
+                                             plugin=str(plugin).lower(), macos=str(macos).lower())
         if pin:
             needs["changes"]["outputs"]["pin"] = "true"
             needs["pin-corpus"]["result"] = "success"
@@ -55,12 +56,12 @@ class CiResultTests(unittest.TestCase):
             active.add("placements")
             needs["placements"]["result"] = "success"
         if event == "pull_request":
-            if platform:
+            if macos:
                 needs["test-macos"]["result"] = "success"
             if floor:
                 needs["solidcraft-roundtrip"]["result"] = "success"
         if docs:
-            for job in ("fmt", "clippy", "plugin-size", "test", "placements", "solidcraft-roundtrip"):
+            for job in ("fmt", "clippy", "plugin-size", "test", "placements", "solidcraft-roundtrip", "test-macos"):
                 needs[job]["result"] = "skipped"
             needs["docs"]["result"] = "success"
             needs["changes"]["outputs"].update(code="false", rust="false", docker="false")
@@ -155,7 +156,7 @@ class CiResultTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_queue_skips_platform_and_image_checks(self):
-        for job in ("test-arm", "test-macos", "wasm", "msrv"):
+        for job in ("test-arm", "wasm", "msrv"):
             with self.subTest(job=job):
                 result = self.check_results("merge_group", results={job: "success"})
                 self.assertNotEqual(result.returncode, 0)
@@ -209,7 +210,7 @@ class CiResultTests(unittest.TestCase):
 
     def test_merge_group_does_not_schedule_moved_jobs(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        for job in ("test-arm", "test-arm-again", "test-macos", "msrv", "wasm", "solidcraft-roundtrip", "docker"):
+        for job in ("test-arm", "test-arm-again", "msrv", "wasm", "solidcraft-roundtrip", "docker"):
             block = workflow.split("  " + job + ":\n", 1)[1]
             condition = next(line.strip()[4:] for line in block.splitlines() if line.startswith("    if: "))
             values = {"always()": True, "cancelled()": False, "github.event_name": "merge_group",
@@ -247,12 +248,24 @@ class CiResultTests(unittest.TestCase):
                     self.assertIn("test-arm", result.stderr)
 
     def test_selected_pr_requires_platform_and_floor_results(self):
-        result = self.check_results("pull_request", platform=True, floor=True)
+        result = self.check_results("pull_request", platform=True, floor=True, macos=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         for job in ("test-macos", "solidcraft-roundtrip"):
-            result = self.check_results("pull_request", platform=True, floor=True, failed=job)
+            result = self.check_results("pull_request", platform=True, floor=True, macos=True, failed=job)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(job, result.stderr)
+
+    def test_platform_pr_without_macos_changes_skips_macos(self):
+        result = self.check_results("pull_request", platform=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.check_results("pull_request", platform=True, results={"test-macos": "success"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("test-macos", result.stderr)
+
+    def test_queue_requires_macos(self):
+        result = self.check_results("merge_group", failed="test-macos")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("test-macos", result.stderr)
 
     def test_queue_keeps_linux_coverage_even_when_selector_matches(self):
         result = self.check_results("merge_group", platform=True, floor=True)
