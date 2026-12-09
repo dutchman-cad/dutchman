@@ -7,6 +7,132 @@ use super::profile::profile;
 use super::sketch::{cross, dot, number, v3, Shape, P2, V3};
 use super::{name, Context};
 
+/// Adapt the typed CADIR sheet-metal operation to the existing, proven mappers.
+/// Native source labels alone never supply construction parameters.
+pub(super) fn typed(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    preceding: &[Value],
+) -> Result<super::Mapped, String> {
+    if ctx.target_version < crate::SolidCraftVersion::V0_45_0 {
+        return Err("typed sheet-metal history needs SolidCraft 0.45.0 or newer; keep the original geometry".into());
+    }
+    let kind = definition.pointer("/kind/kind").and_then(Value::as_str);
+    let value = definition.pointer("/kind/value").unwrap_or(&Value::Null);
+    if kind == Some("apply_rule") {
+        let rule = source_rule(value, ctx)?;
+        rule_values(&rule)?;
+        // The rule is resolved by identity on each governed feature, rather than
+        // leaking a global default across unrelated sheet bodies.
+        return Ok(super::Mapped::Nothing);
+    }
+    let mut legacy = value.clone();
+    let rule = if value.get("rule").is_some() {
+        Some(source_rule(value, ctx)?)
+    } else {
+        None
+    };
+    let defaults = rule.as_ref().map(rule_values).transpose()?;
+    match kind {
+        Some("wall") => {
+            let fields = legacy
+                .as_object_mut()
+                .ok_or("its sheet wall construction is missing")?;
+            if !fields.contains_key("thickness") {
+                let thickness = defaults
+                    .as_ref()
+                    .map(|v| v.0)
+                    .ok_or("its sheet thickness and governing rule are not given")?;
+                fields.insert("thickness".into(), json!(thickness));
+            }
+            let side = match value.get("side").and_then(Value::as_str) {
+                Some("along") => "forward",
+                Some("against") => "reverse",
+                Some("symmetric") => "symmetric",
+                _ => return Err("its sheet thickness side is not given".into()),
+            };
+            fields.insert("side".into(), json!(side));
+            let mut mapped = base_flange(feature, &legacy, ctx)?;
+            if let Some((thickness, radius, factor)) = defaults {
+                if let Some(fields) = mapped.as_object_mut() {
+                    fields.insert(
+                        "rule".into(),
+                        json!(ctx.sheet_rule_of(thickness, radius, factor)),
+                    );
+                }
+            }
+            Ok(super::Mapped::Feature(mapped))
+        }
+        Some("flange") => {
+            let fields = legacy
+                .as_object_mut()
+                .ok_or("its sheet flange construction is missing")?;
+            if value.pointer("/width/kind").and_then(Value::as_str) == Some("full") {
+                fields.insert("width".into(), json!({"kind":"full_edge"}));
+            }
+            let position = match value.get("position").and_then(Value::as_str) {
+                Some("material_inside") => "inside",
+                Some("material_outside") => "outside",
+                _ => return Err("its flange bend position is not supported yet".into()),
+            };
+            fields.insert("bend_position".into(), json!(position));
+            if value.get("height_datum").and_then(Value::as_str) == Some("outer_sharp") {
+                fields.insert("height_datum".into(), json!("outer_faces"));
+            }
+            let radius = number(value.pointer("/bend/radius"))
+                .or_else(|| defaults.as_ref().and_then(|v| v.1))
+                .ok_or("its flange bend radius and governing rule radius are not given")?;
+            if value.pointer("/bend/radius").is_some()
+                && value.pointer("/bend/radius_side").and_then(Value::as_str) != Some("inside")
+            {
+                return Err("its flange radius is not identified as an inside radius".into());
+            }
+            fields.insert("bend_radius".into(), json!(radius));
+            edge_flange(feature, &legacy, ctx, preceding).map(super::Mapped::Feature)
+        }
+        _ => Err("this typed sheet-metal construction is not supported yet".into()),
+    }
+}
+
+fn source_rule(value: &Value, ctx: &Context) -> Result<Value, String> {
+    let id = value
+        .get("rule")
+        .and_then(Value::as_str)
+        .ok_or("its governing sheet-metal rule is not given")?;
+    ctx.arena("sheet_metal_rules")
+        .iter()
+        .find(|rule| rule.get("id").and_then(Value::as_str) == Some(id))
+        .cloned()
+        .ok_or_else(|| "its governing sheet-metal rule is absent from the IR".into())
+}
+
+fn rule_values(rule: &Value) -> Result<(f64, Option<f64>, Option<f64>), String> {
+    let thickness = number(rule.get("thickness"))
+        .filter(|v| *v > 0.0)
+        .ok_or("its sheet-metal rule thickness is not given")?;
+    let radius = number(rule.pointer("/bend/radius"));
+    if radius.is_some()
+        && rule.pointer("/bend/radius_side").and_then(Value::as_str) != Some("inside")
+    {
+        return Err("its sheet-metal rule radius is not identified as an inside radius".into());
+    }
+    // Never silently substitute SolidCraft defaults for a source bend table or relief.
+    if rule.pointer("/bend/relief").is_some_and(|v| !v.is_null()) {
+        return Err("this sheet-metal rule relief is not supported yet".into());
+    }
+    let factor = match rule.pointer("/allowance/kind").and_then(Value::as_str) {
+        Some("k_factor") => Some(
+            number(rule.pointer("/allowance/value"))
+                .filter(|v| (0.0..=1.0).contains(v))
+                .ok_or("its sheet-metal rule K-factor is not given")?,
+        ),
+        None => None,
+        _ => return Err("this sheet-metal bend allowance is not supported yet".into()),
+    };
+    Ok((thickness, radius, factor))
+}
+
 /// Maps a base flange whose operation is `definition`.
 pub(super) fn base_flange(
     feature: &Value,
@@ -1335,5 +1461,56 @@ mod tests {
         assert!(open_chain(&sketch, &[json!("e1")])
             .unwrap_err()
             .contains("closed profile"));
+    }
+}
+
+#[cfg(test)]
+mod typed_tests {
+    use super::*;
+
+    #[test]
+    fn rule_preserves_thickness_radius_and_factor() {
+        let rule = json!({"thickness": {"value": 2.0},
+            "bend": {"radius": {"value": 3.0}, "radius_side": "inside"},
+            "allowance": {"kind": "k_factor", "value": {"value": 0.4}}});
+        assert_eq!(rule_values(&rule).unwrap(), (2.0, Some(3.0), Some(0.4)));
+    }
+
+    #[test]
+    fn rule_refuses_missing_thickness_unknown_radius_and_allowance() {
+        assert!(rule_values(&json!({})).unwrap_err().contains("thickness"));
+        assert!(
+            rule_values(&json!({"thickness": 2.0, "bend": {"radius": 3.0}}))
+                .unwrap_err()
+                .contains("inside radius")
+        );
+        assert!(
+            rule_values(&json!({"thickness": 2.0, "allowance": {"kind": "table"}}))
+                .unwrap_err()
+                .contains("allowance")
+        );
+        assert!(
+            rule_values(&json!({"thickness": 2.0, "bend": {"relief": {}}}))
+                .unwrap_err()
+                .contains("relief")
+        );
+    }
+
+    #[test]
+    fn template_resolves_rule_by_identity() {
+        let model = json!({"sheet_metal_rules": [{"id": "r", "thickness": 2.0}]});
+        let mut ctx = Context::new(&model);
+        assert!(matches!(
+            typed(
+                &json!({}),
+                &json!({"kind": {"kind": "apply_rule", "value": {"rule": "r"}}}),
+                &mut ctx,
+                &[]
+            ),
+            Ok(super::super::Mapped::Nothing)
+        ));
+        assert!(source_rule(&json!({"rule": "absent"}), &ctx)
+            .unwrap_err()
+            .contains("absent"));
     }
 }
