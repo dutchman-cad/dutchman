@@ -730,7 +730,7 @@ fn datums_project_to_rows_and_do_not_decline() {
     );
     let mut report = Report::default();
     let written = project(&mut ir, &mut report).unwrap();
-    assert_eq!(written.unprojected, 0);
+    assert_eq!(written.unprojected, 0, "{:?}", report);
     assert!(!codes(&report).contains(&CODE_FEATURE.to_owned()));
     let rows = rows(&ir);
     let kinds: Vec<&str> = rows
@@ -750,7 +750,7 @@ fn datums_project_to_rows_and_do_not_decline() {
     assert_eq!(rows[0]["name"], "Origin");
     assert_eq!(rows[0]["source_properties"]["projected_from"], "design");
     assert_eq!(operation(&rows[0])["value"]["position"]["z"], 3.0);
-    assert_eq!(operation(&rows[1])["value"]["direction"]["x"], 1.0);
+    assert_eq!(operation(&rows[1])["value"]["axis"]["direction"]["x"], 1.0);
     let frame = &operation(&rows[2])["value"]["frame"];
     assert_eq!(frame["normal"]["z"], 1.0);
     assert_eq!(frame["u_axis"]["x"], 1.0);

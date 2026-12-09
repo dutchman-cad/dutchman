@@ -153,11 +153,12 @@ pub(super) fn project(feature: &Value) -> Result<Value, String> {
             "normal": placed(first, "normal", "plane normal")?,
             "u_axis": placed(first, "x_axis", "plane axis")?,
         }}})),
-        "axis" => Ok(json!({"kind": "datum_axis", "value": {
+        // The model layer nests the axis under `axis` (`FeatureOperation::DatumAxis { axis }`).
+        "axis" => Ok(json!({"kind": "datum_axis", "value": {"axis": {
             "origin": placed(first, "origin", "axis origin")?,
             "direction": placed(first, "direction", "axis direction")?,
             "inputs": [], "native_options": {}, "source_settings": {},
-        }})),
+        }}})),
         "points" if datum.resolved.len() == 1 => Ok(json!({"kind": "datum_point", "value": {
             "position": point(first, "point")?,
         }})),
