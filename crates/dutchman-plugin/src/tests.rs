@@ -482,6 +482,7 @@ fn convert_bundle(name: &str, bytes: &'static [u8]) -> (Vec<u8>, Value) {
 fn downloaded_onshape_bundles_open_offline_with_the_reader_losses() {
     for (name, bytes) in [
         ("plate.onshape-bundle", PLATE),
+        ("plate.onshapebundle", PLATE),
         ("custom.onshape-bundle", CUSTOM),
     ] {
         let (design, report) = convert_bundle(name, bytes);
@@ -581,7 +582,8 @@ fn manifest_registers_one_importer_for_every_format_dutchman_reads() {
             "psm",
             "asm",
             "fcstd",
-            "onshapebundle"
+            "onshapebundle",
+            "onshape-bundle"
         ]
     );
     // Each registered extension is a file the plugin converts, and the other way round.

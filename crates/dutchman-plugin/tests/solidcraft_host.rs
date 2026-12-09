@@ -185,6 +185,7 @@ fn solidcraft_accepts_the_package_and_registers_one_file_first_importer() {
             "fcstd",
             "iam",
             "ipt",
+            "onshape-bundle",
             "onshapebundle",
             "sldasm",
             "sldprt"

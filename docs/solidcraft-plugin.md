@@ -8,8 +8,9 @@ The Dutchman plugin adds these to SolidCraft's **File > Open**:
   `.sldasm`), Solid Edge files (`.par`, `.psm`, `.asm`) and FreeCAD files (`.FCStd`).
 - Designs exported from Onshape. An Onshape export is a single file ending in `.onshape-bundle`
   that holds the design and its parts. Make it with the Dutchman Convert app or CAD Lifeboat,
-  then open it here. SolidCraft's file list allows no hyphen, so rename the file to
-  `.onshapebundle` first.
+  then open it here. SolidCraft 0.55 and newer accept both `.onshape-bundle` and
+  `.onshapebundle`. On 0.52–0.54, install the separate `solidcraft-0.52-0.54`
+  package and rename the file to `.onshapebundle` first.
 
 The file opens as a new, unsaved design with its editable history where possible. SolidCraft
 shows what could not be carried over in its Import report window, one line per kind of loss.
@@ -39,7 +40,7 @@ The plugin opens one Fusion, Inventor, SolidWorks, Solid Edge, FreeCAD or downlo
 
 It needs a SolidCraft release that includes plugin importer support (the file-first dialog,
 folder access, a plugin's minimum version, and per-user settings), on the desktop. SolidCraft's
-browser version does not run plugins yet. This plugin needs SolidCraft 0.52.0 or newer, which can tell the plugin how much fuel, time and memory it has. SolidCraft 0.51.2 and older refuse to install it and
+browser version does not run plugins yet. The main package needs SolidCraft 0.55.0 or newer; the separate legacy package needs 0.52.0 or newer, which can tell the plugin how much fuel, time and memory it has. SolidCraft 0.51.2 and older refuse to install it and
 say which capability or field they lack (0.49.1 says it needs `folders 0.1`): the plugin asks for
 folder access and per-user settings, which they do not have. Update SolidCraft to 0.52.0 or newer,
 or keep the plugin from an earlier Dutchman release, which those versions install.
@@ -197,3 +198,6 @@ The dialog's about line uses the plugin manifest version. Packaging stamps that
 version from the workspace's Cargo version by default (or the explicit release
 version passed to `scripts/package-plugin.sh`); source tests also check that the
 checked-in manifest matches the plugin crate version.
+
+Onshape size checks use expanded bundle contents (feature JSON and STEP exports),
+not the compressed download size. The existing memory, time and input limits still apply.

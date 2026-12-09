@@ -58,6 +58,17 @@ class PluginPackage(unittest.TestCase):
                         workspace = tomllib.loads((ROOT / "Cargo.toml").read_text())
                         expected_version = version or workspace["workspace"]["package"]["version"]
                         self.assertEqual(manifest["version"], expected_version)
+                    legacy_name = name.removesuffix(".zip") + "-solidcraft-0.52-0.54.zip"
+                    with zipfile.ZipFile(out / legacy_name) as legacy:
+                        old_manifest = json.loads(legacy.read("plugin.json"))
+                        self.assertEqual(old_manifest["min_host_version"], "0.52.0")
+                        extensions = old_manifest["runtime"]["entries"][0]["extensions"]
+                        self.assertIn("onshapebundle", extensions)
+                        self.assertNotIn("onshape-bundle", extensions)
+                        self.assertEqual(legacy.read("dutchman.wasm"), b"component fixture")
+                        self.assertEqual(old_manifest["version"], expected_version)
+                    self.assertIn("onshape-bundle", manifest["runtime"]["entries"][0]["extensions"])
+                    self.assertEqual(manifest["min_host_version"], "0.55.0")
                     if version:
                         digest = (out / f"{name}.sha256").read_text().split()[0]
                         self.assertEqual(digest, hashlib.sha256(archive.read_bytes()).hexdigest())
