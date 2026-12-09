@@ -37,7 +37,7 @@ class PlatformTests(unittest.TestCase):
                 self.assertTrue(SELECTOR.required({'crates/dutchman/src/' + path: ('', '')})[0])
 
     def test_history_and_changed_version_gates_select_floor(self):
-        history = 'crates/dutchman-solidcraft/tests/history.rs'
+        history = 'crates/dutchman-solidcraft/tests/all/history.rs'
         self.assertEqual(SELECTOR.required({history: ('', '')}), (True, True))
         path = 'crates/dutchman-solidcraft/src/document.rs'
         for before, after in (('', 'const FLOOR: Version = V0_18_2;'),

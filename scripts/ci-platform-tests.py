@@ -53,7 +53,7 @@ def required(files):
                      or name.name in ('Cargo.toml', 'Cargo.lock')
                      or (name.suffix == '.rs' and (changed_tests(before, after) or bool(PLATFORM.search(text))))
                      or bool(re.match(r'^crates/dutchman/src/(?:onshape(?:/|\.rs$)|share_|report_send(?:/|\.rs$)|platform(?:/|\.rs$))', path)))
-        floor |= path == 'crates/dutchman-solidcraft/tests/history.rs'
+        floor |= path == 'crates/dutchman-solidcraft/tests/all/history.rs'
     # Use the same inventory as the version policy check, so aliases and capability tables
     # receive coverage too. Compare keys, excluding line numbers and whitespace differences.
     before = {p: texts[0] for p, texts in files.items() if p.startswith('crates/dutchman-solidcraft/src/') and p.endswith('.rs')}
