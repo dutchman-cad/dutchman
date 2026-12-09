@@ -229,6 +229,8 @@ candidate builds (`release-build.yml`) don't build the plugin yet. A change to
 `crates/dutchman-plugin/plugin.json` or `.cargo/config.toml` starts the full build on a pull
 request. See [the plugin notes](plugin.md).
 
+The draft release uploads `dutchman-plugin.zip` first, so it is the release's first `.zip`: community plugin catalogs offer a release's first `.zip` as the plugin download. `release.yml` checks that the plugin ZIPs hold `plugin.json` at their root and the app ZIP does not, and that the first `.zip` on the draft is `dutchman-plugin.zip`; `site-version.yml` checks the same on the published release.
+
 CI's `plugin-size` job builds and packages the shipping plugin for code changes in the
 merge queue and on main, and for pull requests that change the plugin, its packaging or
 the cadmpeg pin, or carry the `plugin-size` label (it counts from the next push; adding a
