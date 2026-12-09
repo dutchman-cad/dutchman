@@ -28307,3 +28307,39 @@ fn legacy_cube_checkpoint(cube: &cadmpeg_ir::CadIr, feature: &str) -> Value {
         .collect();
     json!({"id":format!("{feature}:design-input"),"input_of":feature,"bodies":[body],"faces":faces.keys().collect::<Vec<_>>(),"edges":adjacent.keys().collect::<Vec<_>>(),"edge_geometry":samples,"face_geometry":face_geometry,"face_owners":owners,"body_writers":[],"vertices":[]})
 }
+
+// Synthetic single-loop extrusion followed by an axial through-all drilled hole.
+// The explicit region takes the sole loop; its complete boundary proves the cap.
+#[test]
+fn a_through_all_hole_proves_a_whole_region_extrusion_cap() {
+    for absent in [false, true] {
+        let mut model = holed_cube(4.0, |hole| {
+            axis_hole(hole, 1.0);
+            hole["shape"]["construction"]["value"]["kind"] = json!({
+                "kind": "simple_drilled", "drill_point_angle": 118_f64.to_radians()
+            });
+        });
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let op = &mut wire["model"]["features"][1]["definition"]["value"]["value"];
+        op["profile"]["value"] = json!({"kind": "sketch_regions", "value": {
+            "sketch": SKETCH, "regions": [{"kind": "loops", "outer": 0, "holes": []}]
+        }});
+        if absent {
+            op["extent"]["side"]["termination"]["length"] = json!(8.0);
+        }
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let (_, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let line = history_line(&report);
+        if absent {
+            assert!(
+                line.contains("its face is not proven to exist before the hole"),
+                "{line}"
+            );
+        } else {
+            assert!(line.starts_with("4 of 4 features rebuilt"), "{line}");
+        }
+    }
+}

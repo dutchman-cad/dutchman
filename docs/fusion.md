@@ -547,6 +547,10 @@ timeline is in the file, but cadmpeg could not decode it, followed by what it co
 
 ## Trimmed and unresolved profile regions
 
+A through-all hole can use the proven cap of an earlier extrusion whose explicit profile
+region takes its single sketch loop. The complete cap boundary must still match; a
+face present only in the final shape does not prove an entry face for the hole.
+
 One stored sketch loop does not prove a native profile selection when other solid
 curves remain, including curves needed by a later trimmed cut. Dutchman requires
 source-confirmed inference in that case; otherwise it preserves the final shape
