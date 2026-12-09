@@ -1,5 +1,7 @@
 # Getting started
 
+With verification enabled and a SolidCraft CLI available, conversions targeting SolidCraft 0.51 or newer include a Parts library picture when rendering succeeds.
+
 Component catalogs follow assembly nesting, including repeated insertions.
 Assembly files claim their referenced parts, so a project converts its roots
 and then its unused parts. Nested placement, visibility, and suppression
@@ -1588,6 +1590,13 @@ to expect for selected Fusion files and Onshape bundles or pasted links. Fusion
 linked components need a .f3z export; Dutchman converts one Onshape Part Studio at a
 time and does not convert Onshape assemblies yet. Each note links to the export
 guide.
+
+### Missing linked components
+
+The result card puts missing linked components first, with the Fusion export fix. It lists
+up to 10 known names on a separate "Missing:" line, followed by "… and N more"; when names
+are unknown, it shows only the count. The command line shows the same warning before the other result details.
+The linked-components loss remains in the detailed report.
 
 If another file appears at an output name during desktop conversion, Dutchman asks
 whether to replace it or keep both. Keeping both saves the conversion under a

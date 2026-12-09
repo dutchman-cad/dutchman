@@ -1808,6 +1808,42 @@ fn assert_transition_geometry_blocks(property: Option<&str>) {
 }
 
 #[test]
+fn an_unused_joint_origin_does_not_stop_later_body_history() {
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    for feature in features.iter_mut() {
+        feature["ordinal"] = json!(feature["ordinal"].as_u64().unwrap() + 1);
+    }
+    features.insert(
+        0,
+        json!({"id": "f3d:model:feature#origin", "ordinal": 0,
+        "name": "Joint frame", "suppressed": false, "dependencies": [], "outputs": [],
+        "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "JointOrigin", "parameters": {}}}},
+        "source_properties": {}, "source_content": []}),
+    );
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let outcome = report.outcome().unwrap();
+    assert_eq!(
+        outcome.features[0].status,
+        dutchman_core::FeatureStatus::NotNeeded
+    );
+    assert_eq!(
+        outcome.features[2].status,
+        dutchman_core::FeatureStatus::Mapped
+    );
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "extrude"));
+}
+
+#[test]
 fn a_sketch_and_extrude_history_is_written() {
     let model = cube_with_history(10.0, first_profile(), None);
     let writer = SolidCraftWriter::new().verification(Verification::Off);
@@ -28651,4 +28687,56 @@ fn a_through_all_hole_proves_a_whole_region_extrusion_cap() {
             assert!(line.starts_with("4 of 4 features rebuilt"), "{line}");
         }
     }
+}
+
+#[test]
+fn converted_part_has_a_parts_library_picture() {
+    use sha2::{Digest, Sha256};
+    let Some(cli) = solidcraft() else { return };
+    let verification = Verification::With(cli);
+    let version = dutchman_solidcraft::SolidCraftVersion::detected(&verification);
+    if version < "0.51.0".parse().unwrap() {
+        return;
+    }
+    let model = cube_with_history(10.0, whole_sketch(), None);
+    let mut report = Report::default();
+    let mut bytes = Vec::new();
+    SolidCraftWriter::default()
+        .verification(verification)
+        .target_version(Some(version))
+        .write(&model, &mut bytes, &mut report)
+        .unwrap();
+    // The CLI exposes no thumbnail reader. Match its bounded reader's checks.
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut read = |name: &str| {
+        let mut data = Vec::new();
+        archive
+            .by_name(name)
+            .unwrap()
+            .read_to_end(&mut data)
+            .unwrap();
+        data
+    };
+    let document = read("document.json");
+    let png = read("cache/thumbnail.png");
+    let key: Value = serde_json::from_slice(&read("cache/thumbnail.json")).unwrap();
+    assert_eq!(key["format"], "solidcraft-thumbnail/2");
+    assert_eq!(
+        key["document"],
+        Sha256::digest(&document)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    assert_eq!(
+        key["payload"],
+        Sha256::digest(&png)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    assert!(png.len() <= 512 << 10);
+    assert_eq!(png.get(..8), Some(b"\x89PNG\r\n\x1a\n".as_slice()));
+    assert_eq!(png.get(16..20), Some(512_u32.to_be_bytes().as_slice()));
+    assert_eq!(png.get(20..24), Some(384_u32.to_be_bytes().as_slice()));
 }

@@ -43,9 +43,10 @@ An unreadable sketch point no longer discards otherwise readable design history.
 component occurrence frames and inserted-component placements resolve, and construction-plane
 mirrors read their selected work plane. Known simple and clearance hole forms no longer
 report an assumed diameter; tapped holes still report how their stored bore is interpreted.
-A Fusion coordinate system that cadmpeg keeps only as construction references builds no geometry,
-so the history continues past it; a later feature that needs its placement is refused with a reason
-that names it.
+A Fusion coordinate system or joint origin that cadmpeg keeps as a native construction
+reference builds no geometry, so history continues past it when unused. Consumers that
+already carry resolved placements need no separate datum; unresolved consumers remain
+reported with a reason.
 
 Bodies now follow the component that stored them, and component placements read from saved
 local occurrence paths, so more designs open as placed parts with their own history. A local
@@ -198,6 +199,11 @@ an `inventory` job into Dutchman's folder, then an `export` job with the picked 
 exporter writes stays on your computer.
 
 ## Linked components
+
+The result card puts missing linked components first, with the Fusion export fix. It lists
+up to 10 known names, followed by "and N more"; when names are unknown, it shows only
+the count. The command line shows the same warning before the other result details.
+The linked-components loss remains in the detailed report.
 
 A single .f3d whose components are linked from other files, and are not inside it, has no
 bodies of its own. Dutchman says "this Fusion design links its components from other files,
