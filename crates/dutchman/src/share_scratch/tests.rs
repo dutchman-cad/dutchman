@@ -15,7 +15,7 @@ fn share_scratch_subprocess() {
     let Ok(scenario) = std::env::var(SCENARIO) else {
         return;
     };
-    crate::quiet_when_stdout_closes();
+    crate::cli::quiet_when_stdout_closes();
     let scratch = Scratch::new().unwrap();
     let folder = tempfile::Builder::new()
         .prefix("dutchman-share-")

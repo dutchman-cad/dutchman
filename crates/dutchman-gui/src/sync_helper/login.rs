@@ -235,7 +235,7 @@ pub fn set(on: bool) -> Result<(), String> {
             .filter(|path| path.is_absolute())
             .unwrap_or_else(|| home.join(".config"))
     });
-    let command = command(&exe, appimage.as_deref());
+    let command = command(crate::sync_entry::reexec_program(&exe), appimage.as_deref());
     apply(&entry(Os::current(), &command, &home, &config_home), on)
 }
 

@@ -241,3 +241,9 @@ mod telemetry_send;
 mod file_filters;
 #[doc(hidden)]
 pub mod updates;
+
+/// Program entry point.
+pub mod gui_entry;
+
+/// Program entry point.
+pub mod sync_entry;
