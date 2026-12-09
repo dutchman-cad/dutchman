@@ -7734,6 +7734,125 @@ fn the_keep_up_to_date_switch_writes_the_shared_state_file() {
     assert!(!harness.state().keep_up_to_date());
 }
 
+const SYNC_OFFER_NOTE: &str =
+    "Will you keep editing this file? Dutchman Sync converts it again whenever it changes.";
+
+/// The folders the "Keep it up to date" button handed to Dutchman Sync.
+#[cfg(feature = "test-support")]
+static SYNC_ADDED: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
+
+/// Converts `inputs` (the unit cube under each name, or text that is not a design) with Dutchman
+/// Sync pretended to be installed.
+#[cfg(feature = "test-support")]
+fn sync_offer_run(inputs: &[&str], valid: bool) -> (Harness<'static, App>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("in");
+    std::fs::create_dir_all(&folder).unwrap();
+    for name in inputs {
+        if valid {
+            std::fs::copy(fixture("generated_unit_cube.f3d"), folder.join(name)).unwrap();
+        } else {
+            std::fs::write(folder.join(name), vec![b'x'; 64]).unwrap();
+        }
+    }
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1100.0, 900.0))
+        .build_eframe(|cc| test_app(cc));
+    harness.state_mut().offer_sync_for_test(|source, output| {
+        SYNC_ADDED
+            .lock()
+            .unwrap()
+            .push((source.to_path_buf(), output.to_path_buf()));
+        Ok(())
+    });
+    harness
+        .state_mut()
+        .add_inputs(inputs.iter().map(|name| folder.join(name)));
+    harness.state_mut().set_out_dir(dir.path().join("out"));
+    harness.state_mut().set_verify(false);
+    convert(&mut harness);
+    (harness, dir)
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn a_converted_file_offers_dutchman_sync_with_its_folders() {
+    let (mut harness, dir) = sync_offer_run(&["bracket.f3d"], true);
+    assert_eq!(harness.state().rows()[0].status, Status::Converted);
+    harness.get_by_label(SYNC_OFFER_NOTE);
+    SYNC_ADDED.lock().unwrap().clear();
+    harness.get_by_label("Keep it up to date").click_accesskit();
+    harness.run_steps(4);
+    assert_eq!(
+        *SYNC_ADDED.lock().unwrap(),
+        [(dir.path().join("in"), dir.path().join("out"))]
+    );
+    // What the app starts is `dutchman-sync --add <source> <output>`.
+    assert_eq!(
+        dutchman_gui::sync_helper::app::add_arguments(
+            &dir.path().join("in"),
+            &dir.path().join("out")
+        ),
+        [
+            std::ffi::OsString::from("--add"),
+            dir.path().join("in").into_os_string(),
+            dir.path().join("out").into_os_string(),
+        ]
+    );
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn a_failed_conversion_does_not_offer_dutchman_sync() {
+    let (harness, _dir) = sync_offer_run(&["broken.f3d"], false);
+    assert_eq!(harness.state().rows()[0].status, Status::Failed);
+    assert!(harness.query_by_label(SYNC_OFFER_NOTE).is_none());
+    assert!(harness.query_by_label("Keep it up to date").is_none());
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn several_files_do_not_offer_dutchman_sync() {
+    let (harness, _dir) = sync_offer_run(&["bracket.f3d", "plate.f3d"], true);
+    assert!(harness.query_by_label(SYNC_OFFER_NOTE).is_none());
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn no_offer_without_an_installed_dutchman_sync() {
+    let (mut harness, _dir) = sync_offer_run(&["bracket.f3d"], true);
+    harness.get_by_label(SYNC_OFFER_NOTE);
+    harness.state_mut().hide_keep_switch_for_test();
+    harness.run_steps(4);
+    assert!(harness.query_by_label(SYNC_OFFER_NOTE).is_none());
+}
+
+#[test]
+fn the_help_menu_opens_the_dutchman_sync_guide() {
+    let mut harness = harness();
+    harness.run_steps(8);
+    harness.get_by_label("Help").click_accesskit();
+    harness.run_steps(4);
+    harness
+        .get_by_label("About Dutchman Sync")
+        .click_accesskit();
+    harness.step();
+    let opened: Vec<_> = harness
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            egui::OutputCommand::OpenUrl(open) => Some(open.url.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        opened,
+        ["https://github.com/dutchman-cad/dutchman/blob/main/docs/keep-up-to-date.md"]
+    );
+}
+
 #[test]
 #[ignore = "renders real GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
 fn sync_list_screenshots() {

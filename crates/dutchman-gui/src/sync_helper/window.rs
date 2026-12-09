@@ -464,6 +464,8 @@ impl eframe::App for Window {
             }
             ui.add_space(theme::SPACE_2);
             ui.label(egui::RichText::new(t(Text::SyncWindowHeading)).text_style(theme::title()));
+            ui.add_space(theme::SPACE_2);
+            ui.label(t(Text::SyncWindowExplain));
             ui.add_space(theme::SPACE_4);
             Self::folder_row(
                 ui,

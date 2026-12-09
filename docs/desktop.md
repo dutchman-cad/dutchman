@@ -289,7 +289,9 @@ The logo stays level with the title at every window width.
 Settings, the SolidCraft status, **Update**, **Donate** and **Discord** share one button
 shape and height, and the theme choices and **Report a problem** sit on the same line.
 The header has **Donate** (opens the donate page at dutchmancad.xyz) and **Discord** (opens
-the Discord invite) beside Settings; each only opens your browser. **Settings** has **Show the
+the Discord invite) beside Settings; each only opens your browser. A **Help** menu beside them has
+**About Dutchman Sync**, which opens the [Dutchman Sync](keep-up-to-date.md#dutchman-sync) page of
+the guide in your browser. **Settings** has **Show the
 Donate button** and **Show the Discord button**, both on by default, and the choice is saved.
 For an installed release newer than known, the panel has an **Update Dutchman** button, which
 opens the update window, when the update check already knows a newer Dutchman. Too-old releases have a
@@ -801,6 +803,9 @@ SolidCraft can open a converted design's actions directly in Dutchman:
 When Dutchman Sync is installed, **Keep this folder up to date** starts the helper
 when switched on, including when it was stopped. Switching off saves the folder
 setting. Quitting Sync turns the switch off within a second.
+After one file converts to a design, its card offers **Keep it up to date** (with the line "Will
+you keep editing this file? Dutchman Sync converts it again whenever it changes."), which opens
+Dutchman Sync with that file's folder and the output folder already added.
 Sync's first-run source/output picker closes after **Start** and shows a notification.
 Open its status window from the tray or launcher. At startup, Auto-update off leaves
 sources alone; Auto-update on prepares only sources without an output.

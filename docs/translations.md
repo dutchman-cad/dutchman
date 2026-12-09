@@ -63,6 +63,10 @@ name it. So does the note on a SolidCraft update offer. The update request's own
 a check that was replaced by a newer one, a server with no saved copy or a response that is too
 large, stay English for now.
 
+The **Keep it up to date** line and button under a converted file, the header's **Help** menu and
+its **About Dutchman Sync** item, and the sentence under Dutchman Sync's first heading use the
+catalogs too.
+
 The **Dutchman Sync** window uses the catalogs for its folder list, status words, buttons, the
 add-folder page and the reasons it gives when a folder can't be added or saved. The Onshape
 status, program names and errors from the system, such as one from the start-at-login setting,

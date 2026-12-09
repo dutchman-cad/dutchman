@@ -72,6 +72,23 @@ fn launch_sync() -> Result<(), String> {
     )
 }
 
+/// The command that opens Dutchman Sync watching `source` and converting into `output`.
+fn sync_add_command(program: &Path, source: &Path, output: &Path) -> std::process::Command {
+    // visible: Open the app, file, folder or installer requested by the user.
+    let mut command = dutchman_launcher::visible_command(program);
+    command.args(crate::sync_helper::app::add_arguments(source, output));
+    command
+}
+
+/// Opens Dutchman Sync with a folder to keep up to date; it shows its window.
+fn launch_sync_adding(source: &Path, output: &Path) -> Result<(), String> {
+    let app = std::env::current_exe().map_err(|e| e.to_string())?;
+    let program = sync_helper_program(&app, std::env::var_os("PATH").as_deref())
+        .ok_or("the installed helper could not be found")?;
+    let mut command = sync_add_command(&program, source, output);
+    dutchman_core::activity::launch(&mut command, "open Dutchman Sync").map_err(|e| e.to_string())
+}
+
 /// The "Changed since last convert" list of the output folder.
 #[derive(Default)]
 struct SyncList {
@@ -332,6 +349,8 @@ pub struct App {
     /// Whether the "Keep this folder up to date" switch is shown.
     keep_switch: bool,
     sync_launch: fn() -> Result<(), String>,
+    /// Opens Dutchman Sync with a source folder and an output folder to keep up to date.
+    sync_add: fn(&Path, &Path) -> Result<(), String>,
     /// The state file that switch writes.
     sync_state_path: Option<PathBuf>,
 }
@@ -373,6 +392,9 @@ const SETTINGS_KEY: &str = "settings";
 
 /// The website's donate page, opened by the header's Donate button.
 const DONATE_URL: &str = "https://dutchmancad.xyz/donate/";
+/// The page of the guide that explains Dutchman Sync, opened from the Help menu.
+pub const SYNC_GUIDE_URL: &str =
+    "https://github.com/dutchman-cad/dutchman/blob/main/docs/keep-up-to-date.md";
 /// Shown when only links are dropped while a conversion runs: they start on their own after it.
 const LINK_DROPPED_WHILE_RUNNING: &str = "The link starts when this conversion finishes.";
 
@@ -808,6 +830,7 @@ impl App {
                 }
             },
             sync_launch: launch_sync,
+            sync_add: launch_sync_adding,
         }
     }
 
@@ -839,6 +862,14 @@ impl App {
         self.sync_launch = || Ok(());
         self.sync_state_path = Some(state_file);
         self.sync.folder = None;
+    }
+
+    /// Offers Dutchman Sync after a conversion as if it were installed, and replaces what opens it
+    /// with `add`, so a test sees which folders it would be given.
+    #[cfg(feature = "test-support")]
+    pub fn offer_sync_for_test(&mut self, add: fn(&Path, &Path) -> Result<(), String>) {
+        self.keep_switch = true;
+        self.sync_add = add;
     }
 
     /// Replaces the system's file manager, so a test sees what would be shown.
@@ -2965,7 +2996,7 @@ impl App {
         } else {
             0.0
         };
-        let needed = if compact { 1100.0 } else { 1216.0 } + update_room;
+        let needed = if compact { 1160.0 } else { 1276.0 } + update_room;
         let two_rows = width < 1000.0 || width < needed;
         // The wide title includes a subtitle, so it needs more room than the compact title.
         if two_rows {
@@ -3146,6 +3177,22 @@ impl App {
 
     /// Just left of Settings, each hidable there. They only open a page in the browser.
     fn title_links(&mut self, ui: &mut egui::Ui) {
+        let locale = self.onshape_locale;
+        ui.menu_button(
+            crate::i18n::text(locale, crate::i18n::Text::HelpMenuTitle),
+            |ui| {
+                if ui
+                    .button(crate::i18n::text(
+                        locale,
+                        crate::i18n::Text::HelpMenuAboutSync,
+                    ))
+                    .clicked()
+                {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(SYNC_GUIDE_URL));
+                    ui.close();
+                }
+            },
+        );
         if self.updater.show_discord
             && theme::header_button(ui, "Discord")
                 .on_hover_text("Join the Dutchman Discord")
@@ -5003,6 +5050,26 @@ impl App {
                     if let Some(chosen) = chosen {
                         action = Some(chosen);
                     }
+                    if !running {
+                        if let Some((source, folder)) = self.sync_offer(row) {
+                            let locale = self.onshape_locale;
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(crate::i18n::text(
+                                    locale,
+                                    crate::i18n::Text::SyncOfferNote,
+                                ));
+                                if ui
+                                    .button(crate::i18n::text(
+                                        locale,
+                                        crate::i18n::Text::SyncOfferButton,
+                                    ))
+                                    .clicked()
+                                {
+                                    action = Some(Action::KeepUpToDate(source, folder));
+                                }
+                            });
+                        }
+                    }
                     if index == 0
                         && !running
                         && self.intake.resumable.is_some()
@@ -5054,6 +5121,34 @@ impl App {
                 });
             }
         }
+    }
+
+    /// The source folder and output folder Dutchman Sync would keep up to date after this
+    /// conversion: only for one file that converted to a design, with Sync installed.
+    fn sync_offer(&self, row: &Row) -> Option<(PathBuf, PathBuf)> {
+        if !self.keep_switch || self.rows.len() != 1 || row.status != Status::Converted {
+            return None;
+        }
+        let output = row.output.as_ref()?;
+        if !output
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("sc"))
+            || !row.input.is_file()
+            || crate::onshape::is_bundle(&row.input)
+        {
+            return None;
+        }
+        let source = row.input.parent()?.to_path_buf();
+        let folder = output.parent()?.to_path_buf();
+        // Sync refuses folders inside each other, so there is nothing to offer.
+        if source.as_os_str().is_empty()
+            || folder.as_os_str().is_empty()
+            || folder.starts_with(&source)
+            || source.starts_with(&folder)
+        {
+            return None;
+        }
+        Some((source, folder))
     }
 
     /// Does what a button on a result card or in the report panel asked for.
@@ -5128,6 +5223,15 @@ impl App {
                 Ok(())
             }
             Action::Reveal(path) => platform::reveal(&path),
+            Action::KeepUpToDate(source, output) => {
+                (self.sync_add)(&source, &output).map_err(|reason| {
+                    crate::i18n::format(
+                        self.onshape_locale,
+                        crate::i18n::Text::SyncOfferCannotOpen,
+                        &[("reason", &reason)],
+                    )
+                })
+            }
             Action::SaveStep(path) => {
                 let bytes = crate::onshape::step_bytes(&path)?.ok_or_else(|| {
                     crate::i18n::text(self.onshape_locale, crate::i18n::Text::OnshapeNoStep)
@@ -5636,6 +5740,8 @@ enum Action {
     Check(usize),
     Open(PathBuf),
     Reveal(PathBuf),
+    /// Open Dutchman Sync, keeping the first folder converted into the second.
+    KeepUpToDate(PathBuf, PathBuf),
     ReplaceResult(usize, PathBuf),
     RenameResult(usize),
     Pick(Pick),
@@ -9079,6 +9185,18 @@ mod sync_activation_tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn the_keep_up_to_date_button_starts_sync_with_both_folders() {
+        let command = sync_add_command(
+            Path::new("/apps/dutchman-sync"),
+            Path::new("/cad/Parts"),
+            Path::new("/cad/Parts (SolidCraft)"),
+        );
+        assert_eq!(command.get_program(), "/apps/dutchman-sync");
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, ["--add", "/cad/Parts", "/cad/Parts (SolidCraft)"]);
     }
 }
 
