@@ -910,6 +910,7 @@ fn convert(arguments: &Arguments) -> Result<Value, String> {
         let program =
             std::env::current_exe().map_err(|err| format!("cannot find this program: {err}"))?;
         let job = crate::batch::Job {
+            checked_output: None,
             project_files: None,
             fallback: None,
             input,

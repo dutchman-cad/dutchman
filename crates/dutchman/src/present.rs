@@ -466,15 +466,16 @@ impl FileView {
             .and_then(Value::as_str)
             .map(str::to_owned);
         let assembly_lines = report.map(json::completeness_lines).unwrap_or_default();
-        let report_case = if missing_parts.is_some() {
-            None
-        } else if progress == Progress::Converted && report.is_some() {
-            Some(ReportCase::Converted)
-        } else if error.is_some() && progress != Progress::Stopped {
-            Some(ReportCase::Failed)
-        } else {
-            None
-        };
+        let report_case =
+            if missing_parts.is_some() || report.and_then(error_code) == Some("output_exists") {
+                None
+            } else if progress == Progress::Converted && report.is_some() {
+                Some(ReportCase::Converted)
+            } else if error.is_some() && progress != Progress::Stopped {
+                Some(ReportCase::Failed)
+            } else {
+                None
+            };
         Self {
             name: input
                 .file_name()
@@ -1367,6 +1368,10 @@ mod tests {
             assert!(view.can_report);
             assert_eq!(view.report_case, Some(ReportCase::Converted));
         }
+        let collision = FileView::from_report(&json!({"ok": false,
+            "error": {"kind": "output_exists", "message": "Already exists"}}));
+        assert!(!collision.can_report);
+        assert_eq!(collision.report_case, None);
         let failed = FileView::from_report(&json!({"ok": false, "error": {"message": "Stopped"}}));
         assert!(failed.can_report);
         assert_eq!(failed.report_case, Some(ReportCase::Failed));
