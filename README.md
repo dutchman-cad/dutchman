@@ -12,8 +12,8 @@ See it first: [converted designs in your browser](https://dutchmancad.xyz/demo/)
 
 ## Download
 
-- **Mac:** [download the app](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-macos-universal.dmg), or `brew install --cask dutchman-cad/tap/dutchman-convert` for the app; `brew install dutchman-cad/tap/dutchman` for the command line.
-- **Windows:** [download the 64-bit installer](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.msi) and open **Dutchman Convert** from Start (no administrator rights needed). A [portable ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.zip) is also available; or `scoop bucket add dutchman-cad https://github.com/dutchman-cad/scoop-bucket` then `scoop install dutchman-cad/dutchman`.
+- **Mac:** [download the app](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-macos-universal.dmg), or `brew install --cask dutchman-cad/tap/dutchman-convert` for the app; `brew install dutchman-cad/tap/dutchman` for the command line (the Homebrew formula and the [command-line archive](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-macos-universal.tar.gz) hold the `dutchman` programs, the disk image holds the app).
+- **Windows:** [download the 64-bit installer](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.msi) and open **Dutchman Convert** from Start. The installer sets Dutchman up for your account only, so it needs no administrator rights, and Dutchman updates itself from the app's Updates window. A [portable ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.zip) is also available; or `scoop bucket add dutchman-cad https://github.com/dutchman-cad/scoop-bucket` then `scoop install dutchman-cad/dutchman`.
 - **Linux:** download for [x86_64](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-unknown-linux-gnu.tar.gz) or [ARM64](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-aarch64-unknown-linux-gnu.tar.gz), extract it, and open `dutchman-gui`; or `brew install dutchman-cad/tap/dutchman`.
 - **Arch Linux** (0.2.10 and later): download `dutchman-bin-<version>-x86_64.pkg.tar.zst` from the [latest release](https://github.com/dutchman-cad/dutchman/releases/latest) and run `sudo pacman -U dutchman-bin-<version>-x86_64.pkg.tar.zst`. Once the package is on the AUR: `yay -S dutchman-bin`.
 - **Linux AppImage** (0.2.10 and later): download `dutchman-<version>-x86_64.AppImage` (or `-aarch64`) from the [latest release](https://github.com/dutchman-cad/dutchman/releases/latest), run `chmod +x` on it, and run it. It works on any distribution and starts the desktop app. A launcher such as Gear Lever adds it to your menu and `PATH`; the command line programs are in it too ([how](docs/install.md#linux-the-appimage)).
@@ -25,7 +25,7 @@ button; see [Smart App Control](docs/install.md#smart-app-control).
 Release packages include local `skills/`, Markdown `docs/`, and an `AGENTS.md` explaining
 commands and saved reports ([locations and omitted images](docs/install.md#included-guidance)).
 
-App and command-line release packages hold the desktop app (`dutchman-gui`), the `dutchman` command, and the `dutchman-mcp` server. On macOS, the app needs a [one-time approval](docs/install.md#opening-the-app-the-first-time). [Install](docs/install.md) has Docker, nightly builds, and building from source.
+The desktop packages (Mac disk image, Windows installer and ZIP, Linux archives, AppImage and Arch package) hold the desktop app (`dutchman-gui`), the `dutchman` command, and the `dutchman-mcp` server; the Mac command-line archive and Homebrew formula hold the command line only. The [SolidCraft plugin ZIP](docs/solidcraft-plugin.md) is separate and needs SolidCraft 0.52 or newer. On macOS, the app needs a [one-time approval](docs/install.md#opening-the-app-the-first-time). [Install](docs/install.md) has Docker, nightly builds, and building from source.
 
 <details>
 <summary>All downloads, with checksums</summary>
@@ -69,7 +69,7 @@ The [Dutchman add-on for FreeCAD](https://github.com/dutchman-cad/freecad-addon)
 - **Gerber fabrication ZIPs open as boards:** The bundled electronics module reads recognized Gerber sets.
 - **More history stays editable:** Fusion fixed-plane drafts, Split Face by flat faces, and extrudes ending at work planes now rebuild.
 - **Onshape downloads explain the choices:** The Onshape panel offers CAD Lifeboat first, and the API-key route shows the estimated API calls before a download starts.
-- **SolidCraft 0.54 and 0.55 are supported:** 0.52 stays the default target.
+- **SolidCraft 0.55 is supported; 0.52 stays the default.** SolidCraft 0.54 is supported too.
 
 [v0.5.1 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.1) · [Changelog](CHANGELOG.md)
 
@@ -154,9 +154,9 @@ Fusion tool libraries (`.tools`, `.json`) also convert to CamCraft's `.camtools`
 Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro (`.FCMacro`, `--to freecad`).
 <!-- /formats -->
 
-v0.5.1 bundles Electronics v0.2.0-rc.3. Electronics v0.3.0 is available in **Settings > Updates** or from the [module releases](https://github.com/dutchman-cad/dutchman-electronics/releases). Recognized Gerber fabrication ZIPs open as boards; ordinary project ZIPs are unpacked for project conversion.
+v0.5.1 bundles Electronics v0.2.0-rc.3. [Electronics v0.3.1](https://github.com/dutchman-cad/dutchman-electronics/releases/tag/v0.3.1) is available in **Settings > Updates** or from the [module releases](https://github.com/dutchman-cad/dutchman-electronics/releases). It adds Eagle and Fusion Electronics `.brd` boards and IPC-2581 exports, and lists the layers of tscircuit boards; the bundled v0.2.0-rc.3 reads the other board formats. Recognized Gerber fabrication ZIPs open as boards; ordinary project ZIPs are unpacked for project conversion.
 
-v0.5.1 targets SolidCraft 0.52 by default (0.53's evaluation is slow, but 0.53 stays supported) and supports 0.54 and 0.55. Support for newer releases up to 0.58 is in development and not part of v0.5.1. Designs open in SolidCraft 0.18.2 and newer. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
+v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54 and 0.55. Support for newer releases up to 0.58 is in development and not part of v0.5.1. Designs open in SolidCraft 0.18.2 and newer. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
 
 A design Dutchman can't finish reading is stopped after 20 minutes with no progress (60 in all); in a Fusion `.f3z` archive it's left out and named, and the rest converts. Set `DUTCHMAN_DESIGN_TIME_LIMIT` to more minutes to give a large design longer.
 
