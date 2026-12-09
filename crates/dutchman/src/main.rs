@@ -1855,7 +1855,10 @@ fn convert(
     } else if let Some(message) = report.pointer("/error/message").and_then(Value::as_str) {
         eprintln!("dutchman: {message}");
     } else {
-        // What was written first, on stdout; then what it could not carry across.
+        if let Some(headline) = dutchman::present::linked_components_headline(&report) {
+            println!("{headline}");
+        }
+        // What was written, then what it could not carry across.
         println!("{}", batch::line(&report));
         for line in json::completeness_lines(&report) {
             println!("{line}");
