@@ -315,7 +315,7 @@ pub(crate) fn discover_in(
         }
     }
     // A Flatpak install exposes no program on PATH, so it is the last resort.
-    if candidates.is_empty() {
+    if candidates.is_empty() && sources.flatpak.is_some() {
         labels.push("Flatpak");
         if let Some(file) = sources.flatpak.as_ref().and_then(|search| {
             flatpak_launcher(search, sources.path.as_deref().unwrap_or_default())
@@ -3653,7 +3653,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_installed_flatpak_is_found_last_and_runs_through_flatpak() {
-        let dir = tempfile::tempdir().unwrap();
+        // Not under /tmp: the launcher never shares /tmp with the sandbox, which has its own.
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
         let sources = fake_flatpak(dir.path(), &["io.tangencylabs.solidcraft"]);
         let found = discover_in(&sources, &|_| None);
         let cli = found.cli.clone().unwrap();
