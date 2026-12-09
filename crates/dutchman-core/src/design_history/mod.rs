@@ -27,6 +27,8 @@ mod datum;
 mod dress_up;
 mod extent;
 mod json;
+#[allow(dead_code)]
+mod move_face;
 mod ops;
 // `parameters::read`, the scoped reader, has no converter caller yet; the projection uses `Binder`.
 #[allow(dead_code)]
@@ -581,6 +583,7 @@ fn set_operation(row: &mut Value, operation: Value) {
 pub mod design_port {
     pub use super::datum::{read as read_datums, Datum};
     pub use super::dress_up::{read_drafts, read_offset_faces, read_shells, DressUp};
+    pub use super::move_face::{read as read_move_faces, MoveFace};
     pub use super::parameters::Parameter;
     pub use super::sheet::{read as read_sheet, Sheet};
     pub use super::sketch_constraints::{read as read_constraints, Constraints};

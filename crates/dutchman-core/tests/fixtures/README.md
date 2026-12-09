@@ -494,6 +494,9 @@ file records the expected terminal table; no native board bytes are included.
 `vias-blind-buried.layers.json` beside it is the module's report (with its via counts, after
 0.3.0) for our CC0 `vias-blind-buried.PcbDoc` Altium test board.
 
+The move-face design-port tests build scope, selection, and evaluation records in code.
+The cross-crate parity test uses `cadmpeg_ir::examples::unit_cube()` for synthetic topology
+and adds generic offset, translation, and rotation motions. No external CAD files are used.
 The Fusion `design_sketch_constraints.f3d` CLI regression contains a synthetic sheet that
 cannot be restated as an importable body; it is not a Solid Edge sketch-only part.
 The design dress-up reader tests construct their input evaluation geometry with
