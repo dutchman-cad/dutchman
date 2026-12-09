@@ -594,4 +594,5 @@ pub mod design_port {
     pub use super::spatial::{read as read_spatial, Spatial};
     pub use super::sweep::{read as read_sweeps, Sweep};
     pub use crate::ir_read::{Fallback, ReadView, Scope, ScopeRead, Source};
+    pub use crate::joints::read as read_joints;
 }
