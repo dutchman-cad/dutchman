@@ -102,12 +102,15 @@ pub fn read(
             {
                 return Err("spatial region winding and frame are not supported yet".into());
             }
-            if constraints.get(id).is_some_and(|r| !r.is_empty()) {
-                return Err("spatial design constraints are not supported yet".into());
-            }
+            let entity_ids: BTreeSet<_> = entities
+                .get(id)
+                .into_iter()
+                .flatten()
+                .filter_map(|e| text(e, "id"))
+                .collect();
             let mut rows = Vec::new();
             for entity in entities.get(id).into_iter().flatten() {
-                rows.push(entity_row(entity, id)?);
+                rows.push(entity_row(entity, id, &entity_ids)?);
             }
             let mut row = json!({"id":id,"profiles":[]});
             if let (Some(name), Some(object)) = (text(sketch, "name"), row.as_object_mut()) {
@@ -116,35 +119,167 @@ pub fn read(
             out.push(Spatial {
                 owner: owner.into(),
                 sketch: row,
+                constraints: constraints
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .map(|row| constraint_row(row, id, &entity_ids))
+                    .collect::<Result<_, _>>()?,
                 entities: rows,
-                constraints: Vec::new(),
             });
         }
         Ok(out)
     })
 }
 
-fn entity_row(entity: &Value, sketch: &str) -> Result<Value, String> {
+fn entity_row(entity: &Value, sketch: &str, entities: &BTreeSet<&str>) -> Result<Value, String> {
     let id = text(entity, "id").ok_or("a spatial entity has no id")?;
     let construction = entity
         .get("construction")
         .and_then(Value::as_bool)
         .ok_or("a spatial entity's construction state is unknown")?;
-    if entity
+    let roles = entity
         .get("roles")
         .and_then(Value::as_array)
-        .is_none_or(|r| !r.is_empty())
-    {
-        return Err("spatial entity roles are not supported yet".into());
+        .ok_or("spatial entity roles are missing")?;
+    for role in roles {
+        let target = text(role, "of").ok_or("a spatial role has no target")?;
+        if !entities.contains(target) {
+            return Err("a spatial role target is missing".into());
+        }
+        if !matches!(
+            role.get("role").and_then(kind),
+            Some("start" | "end" | "center")
+        ) {
+            return Err("this spatial entity role is not supported yet".into());
+        }
     }
     let definition = entity
         .get("definition")
         .ok_or("a spatial entity has no definition")?;
-    if kind(definition) != Some("free") {
-        return Err("spatial Include geometry and source instances are not supported yet".into());
+    let mut row = json!({"id":id,"sketch":sketch,"construction":construction});
+    let geometry = match kind(definition) {
+        Some("free") => curve(payload(definition))?,
+        Some("defined") => {
+            let body = payload(definition);
+            let form = body
+                .get("form")
+                .ok_or("a spatial defining form is missing")?;
+            if kind(form) != Some("derived")
+                || payload(form).get("mode").and_then(kind) != Some("include")
+            {
+                return Err("this spatial defining form is not supported yet".into());
+            }
+            let source = payload(form)
+                .get("source")
+                .ok_or("spatial Include source instances are missing")?;
+            ordered_selection(source)?;
+            // The solved curve is already in the host sketch's coordinates. Applying
+            // the occurrence transform again would place an Include twice.
+            let solved = body
+                .get("solved")
+                .ok_or("spatial Include solved geometry is missing")?;
+            if let Some(fields) = row.as_object_mut() {
+                fields.insert("design_derivation".into(), payload(form).clone());
+            }
+            curve(solved)?
+        }
+        _ => {
+            return Err(
+                "spatial Include geometry and source instances are not supported yet".into(),
+            )
+        }
+    };
+    if let Some(fields) = row.as_object_mut() {
+        fields.insert("geometry".into(), geometry);
+        if !roles.is_empty() {
+            fields.insert("design_roles".into(), json!(roles));
+        }
     }
-    Ok(json!({"id":id,"sketch":sketch,"construction":construction,
-        "geometry":curve(payload(definition))?}))
+    Ok(row)
+}
+
+/// Validate the public wire contract before retaining the complete selection. In
+/// particular, occurrence paths are part of identity: two instances of one edge
+/// must not collapse to one pick. Rules without a cached result are incomplete.
+fn ordered_selection(source: &Value) -> Result<(), String> {
+    let _: cadmpeg_ir::design::selection::OrderedSelection = serde_json::from_value(source.clone())
+        .map_err(|e| format!("spatial Include source instances cannot be read: {e}"))?;
+    let picks = source
+        .get("picks")
+        .ok_or("spatial Include picks are missing")?;
+    let members = match kind(picks) {
+        Some("named") => payload(picks).as_array(),
+        Some("rule") => payload(picks).get("resolved").and_then(Value::as_array),
+        _ => None,
+    }
+    .filter(|members| !members.is_empty())
+    .ok_or("spatial Include source instances are unresolved")?;
+    if members
+        .iter()
+        .any(|pick| pick.get("target").and_then(kind) == Some("sketch_region"))
+    {
+        return Err("spatial region winding and frame are not supported yet".into());
+    }
+    Ok(())
+}
+
+fn constraint_row(row: &Value, sketch: &str, entities: &BTreeSet<&str>) -> Result<Value, String> {
+    let id = text(row, "id").ok_or("a spatial constraint has no id")?;
+    for field in ["native_options", "source_settings"] {
+        if row
+            .get(field)
+            .is_some_and(|v| v.as_object().is_none_or(|m| !m.is_empty()))
+        {
+            return Err(format!("spatial constraint {field} are not supported yet"));
+        }
+    }
+    let relation = row
+        .get("relation")
+        .ok_or("a spatial constraint relation is missing")?;
+    let family = kind(relation).ok_or("a spatial constraint family is missing")?;
+    let body = payload(relation);
+    let operand = |field| -> Result<&str, String> {
+        let value = body
+            .get(field)
+            .ok_or_else(|| format!("spatial {family} operand {field} is missing"))?;
+        if kind(value) != Some("entity") {
+            return Err(format!("spatial {family} operand is not supported yet"));
+        }
+        let id = payload(value)
+            .as_str()
+            .ok_or("a spatial constraint entity id is missing")?;
+        if !entities.contains(id) {
+            return Err(format!("spatial {family} operand {id} is missing"));
+        }
+        Ok(id)
+    };
+    if body.get("contact").is_some() {
+        return Err("spatial constraint contact operands are not supported yet".into());
+    }
+    let definition = match family {
+        "coincident" | "parallel" | "perpendicular" | "collinear" | "tangent" => {
+            json!({"kind":family,"first":operand("a")?,"second":operand("b")?})
+        }
+        _ => {
+            return Err(format!(
+                "spatial {family} constraints are not supported yet"
+            ))
+        }
+    };
+    let mut out = json!({"id":id,"sketch":sketch,"definition":definition});
+    if let Some(fields) = out.as_object_mut() {
+        if let Some(name) = row.get("name") {
+            fields.insert("name".into(), name.clone());
+        }
+        if let Some(active) = row.get("active") {
+            if kind(active) != Some("literal") || !payload(active).is_boolean() {
+                return Err("spatial constraint activity is not supported yet".into());
+            }
+            fields.insert("active".into(), payload(active).clone());
+        }
+    }
+    Ok(out)
 }
 
 fn point(body: &Value, field: &str) -> Result<Value, String> {
@@ -220,7 +355,7 @@ mod tests {
             }
             let view = ReadView::from_test_document(doc.clone());
             let result = read(&view, "part", |_| baseline());
-            assert_eq!(result.source, Source::Design);
+            assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
             assert_eq!(result.rows, baseline());
             assert_eq!(result.fallback, None);
         }
@@ -246,7 +381,7 @@ mod tests {
     fn unknown_construction_roles_and_include_never_publish_partial_rows() {
         for (field, value, reason) in [
             ("construction", Value::Null, "construction state"),
-            ("roles", json!(["reference"]), "roles"),
+            ("roles", json!(["reference"]), "role"),
             ("definition", json!({"kind":"include"}), "source instances"),
         ] {
             let mut doc = document();
@@ -279,5 +414,153 @@ mod tests {
             .push(duplicate);
         let result = read(&ReadView::from_test_document(doc), "part", |_| baseline());
         assert_eq!(result.fallback, Some(Fallback::AmbiguousScope));
+    }
+    fn included_document() -> Value {
+        let mut doc = document();
+        let free = doc["design"]["spatial_sketch_entities"][0]["definition"]["value"].clone();
+        let source = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"spatial_sketch_entity","value":"test:model:spatial_sketch_entity#source"},
+             "context":{"kind":"occurrence","value":[{"occurrence":{"kind":"occurrence","value":"test:model:occurrence#left"}}]}},
+            {"target":{"kind":"spatial_sketch_entity","value":"test:model:spatial_sketch_entity#source"},
+             "context":{"kind":"occurrence","value":[{"occurrence":{"kind":"occurrence","value":"test:model:occurrence#right"}}]}}
+        ]}});
+        doc["design"]["spatial_sketch_entities"][0]["definition"] = json!({"kind":"defined","value":{
+            "form":{"kind":"derived","value":{"mode":{"kind":"include"},"source":source}},
+            "solved":free}});
+        doc
+    }
+
+    #[test]
+    fn include_keeps_ordered_instances_and_host_coordinates_without_legacy() {
+        let doc = included_document();
+        let expected = doc["design"]["spatial_sketch_entities"][0]["definition"]["value"]["form"]
+            ["value"]
+            .clone();
+        let result = read(&ReadView::from_test_document(doc), "part", |_| baseline());
+        assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+        assert_eq!(
+            result.rows[0].entities[0]["geometry"],
+            baseline()[0].entities[0]["geometry"]
+        );
+        assert_eq!(result.rows[0].entities[0]["design_derivation"], expected);
+    }
+
+    #[test]
+    fn include_without_solved_geometry_declines_the_whole_scope() {
+        let mut doc = included_document();
+        doc["design"]["spatial_sketch_entities"][0]["definition"]["value"]
+            .as_object_mut()
+            .unwrap()
+            .remove("solved");
+        let result = read(&ReadView::from_test_document(doc), "part", |_| baseline());
+        assert_eq!(result.rows, baseline());
+        assert!(
+            matches!(result.fallback,Some(Fallback::Incomplete(ref r)) if r.contains("solved geometry"))
+        );
+    }
+
+    #[test]
+    fn roles_and_constraints_keep_explicit_entities_and_refuse_missing_operands() {
+        let mut doc = document();
+        let point = json!({"id":"p","sketch":"s","construction":false,
+            "roles":[{"of":"e","role":{"kind":"start"}}],
+            "definition":{"kind":"free","value":{"kind":"point","value":[1,2,3]}}});
+        doc["design"]["spatial_sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(point);
+        doc["design"]["spatial_sketch_constraints"] = json!([{"id":"c","sketch":"s",
+            "relation":{"kind":"coincident","value":{"a":{"kind":"entity","value":"p"},
+                "b":{"kind":"entity","value":"e"}}}}]);
+        let result = read(&ReadView::from_test_document(doc.clone()), "part", |_| {
+            baseline()
+        });
+        assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+        assert_eq!(
+            result.rows[0].constraints[0]["definition"],
+            json!({"kind":"coincident","first":"p","second":"e"})
+        );
+        assert_eq!(
+            result.rows[0].entities[1]["design_roles"],
+            json!([{"of":"e","role":{"kind":"start"}}])
+        );
+        doc["design"]["spatial_sketch_constraints"][0]["relation"]["value"]["b"]["value"] =
+            json!("missing");
+        let result = read(&ReadView::from_test_document(doc), "part", |_| baseline());
+        assert_eq!(result.rows, baseline());
+        assert!(
+            matches!(result.fallback,Some(Fallback::Incomplete(ref r)) if r.contains("operand missing"))
+        );
+    }
+    #[test]
+    fn repeated_includes_keep_each_placed_solved_curve() {
+        let mut doc = included_document();
+        let mut second = doc["design"]["spatial_sketch_entities"][0].clone();
+        second["id"] = json!("placed");
+        second["definition"]["value"]["solved"]["value"]["start"] = json!([11, 22, 33]);
+        second["definition"]["value"]["solved"]["value"]["end"] = json!([14, 26, 39]);
+        doc["design"]["spatial_sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(second);
+        let result = read(&ReadView::from_test_document(doc), "part", |_| baseline());
+        assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+        assert_eq!(result.rows[0].entities.len(), 2);
+        assert_eq!(
+            result.rows[0].entities[0]["geometry"]["start"],
+            json!({"x":1.0,"y":2.0,"z":3.0})
+        );
+        assert_eq!(
+            result.rows[0].entities[1]["geometry"]["start"],
+            json!({"x":11.0,"y":22.0,"z":33.0})
+        );
+    }
+
+    #[test]
+    fn unresolved_selection_and_excessive_depth_decline_atomically() {
+        let mut doc = included_document();
+        doc["design"]["spatial_sketch_entities"][0]["definition"]["value"]["form"]["value"]
+            ["source"]["picks"] = json!({"kind":"unread"});
+        let result = read(&ReadView::from_test_document(doc), "part", |_| baseline());
+        assert_eq!(result.rows, baseline());
+        assert!(
+            matches!(result.fallback,Some(Fallback::Incomplete(ref r)) if r.contains("unresolved"))
+        );
+        let mut doc = document();
+        let mut nested = json!(0);
+        for _ in 0..20 {
+            nested = json!([nested]);
+        }
+        doc["design"]["spatial_sketch_entities"][0]["roles"] = nested;
+        let result = read(&ReadView::from_test_document(doc), "part", |_| baseline());
+        assert_eq!(result.rows, baseline());
+        assert!(
+            matches!(result.fallback,Some(Fallback::Incomplete(ref r)) if r.contains("deeply"))
+        );
+    }
+    #[test]
+    fn unrepresentable_region_keeps_legacy_winding_and_frame() {
+        let mut doc = included_document();
+        doc["design"]["spatial_sketches"][0]["profiles"] = json!([{
+            "outer":[{"entity":"e"}],"holes":[]}]);
+        let mut legacy = baseline();
+        legacy[0].sketch["profiles"] = json!([{
+            "origin":{"x":3.0,"y":4.0,"z":5.0},
+            "normal":{"x":0.0,"y":0.0,"z":-1.0},
+            "u_axis":{"x":1.0,"y":0.0,"z":0.0},
+            "boundary":[{"entity":"e","reversed":true}]}]);
+        let result = read(&ReadView::from_test_document(doc), "part", |_| {
+            let mut rows = baseline();
+            rows[0].sketch = legacy[0].sketch.clone();
+            rows
+        });
+        assert_eq!(result.source, Source::Legacy);
+        assert_eq!(result.rows, legacy);
+        assert_eq!(
+            result.fallback,
+            Some(Fallback::Incomplete(
+                "spatial region winding and frame are not supported yet".into()
+            ))
+        );
     }
 }

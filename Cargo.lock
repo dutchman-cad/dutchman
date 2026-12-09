@@ -1800,6 +1800,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2 0.11.2",
  "solidcraft-scad",
  "sysinfo",
  "tempfile",
@@ -1813,6 +1814,7 @@ version = "0.5.1"
 dependencies = [
  "cadmpeg-ir",
  "dutchman-core",
+ "serde_json",
 ]
 
 [[package]]

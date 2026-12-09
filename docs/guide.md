@@ -236,6 +236,7 @@ A design stores its geometry compressed, so a large assembly stays small: SolidC
 - **Linux:** [AppImages for x86_64 and ARM64](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.1), with [install instructions](install.md#linux-the-appimage).
 - **Arch Linux (x86_64):** Download the [v0.5.1 package](https://github.com/dutchman-cad/dutchman/releases/download/v0.5.1/dutchman-bin-0.5.1-x86_64.pkg.tar.zst) and install it with `sudo pacman -U dutchman-bin-0.5.1-x86_64.pkg.tar.zst`.
 - **SolidCraft plugin:** Install from the SolidCraft Workshop or download the [current plugin ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip). The current plugin requires SolidCraft 0.52 or newer; see [the plugin guide](solidcraft-plugin.md).
+- **FreeCAD add-on:** Follow the [Addon Manager custom repository instructions](freecad-addon.md#install) to open other CAD formats in FreeCAD.
 - **Any system:** a [release archive](install.md#from-a-release-archive), [Docker](docker.md),
   or [from source](install.md#from-source).
 
@@ -1027,7 +1028,7 @@ only the anonymous summary is offered and selected: version, OS, format, source 
 problem signature only. Converted results use `converted-with-problem` and never
 reuse a prior failure bundle. The review displays the exact metadata and sharing choices.
 Descriptions are not supported in the anonymous envelope; describe the problem privately
-or in the GitHub form without private names or paths. Whole files go privately to Dutchy on Discord. A separate box,
+or in the GitHub form without private names or paths. Whole files go privately to Dutchy on [Discord](https://discord.gg/yTcseBEdeu). For files larger than 10 MB, type `/upload` there to receive your own private upload link by DM, for files up to 500 MB. A separate box,
 **You may use this report in a public test case**, starts unticked.
 Nothing is sent before clicking Send. A report is sent only when a matching receipt
 arrives. A temporary failure gets one short retry, then keeps the report locally;
@@ -1159,9 +1160,16 @@ decode.
 
 ## Fetch your own Onshape document
 
+To open an ordinary Onshape link without API keys, install the CAD Lifeboat app, paste the link
+in Dutchman's Onshape panel and choose **Open with CAD Lifeboat (no API key)**: CAD Lifeboat
+exports the document on your computer and Dutchman opens the saved bundle (see
+[Without an API key: CAD Lifeboat](onshape.md#without-an-api-key-cad-lifeboat)). A saved
+`.onshape-bundle` converts offline with `dutchman convert`. With your own Onshape API keys,
+the command line fetches the document directly:
+
 `dutchman onshape fetch <document-url> --out snapshot.onshape-bundle`
 uses the keys saved by `dutchman onshape login` (or Connect Onshape in the app), or `ONSHAPE_ACCESS_KEY`/`ONSHAPE_SECRET_KEY` for scripts, and prints the HTTP
-attempt count. It first estimates the calls the fetch needs and prints the estimate; above 50 (Onshape's Free plan allows 2,500 a year) it asks `y/N` on a terminal, and elsewhere stops unless you pass `--yes` or an explicit `--max-calls N`, which is a hard ceiling. In the app, a fetch above 50 estimated calls asks Continue or Cancel first. `--version VERSION_ID` selects an immutable version; `--json` prints
+attempt count. It first estimates the calls the fetch needs and prints the estimate; above 50 (Onshape's Free plan allows 2,500 a year) it asks `y/N` on a terminal, and elsewhere stops unless you pass `--yes` or an explicit `--max-calls N`, which is a hard ceiling. In the app, a fetch above 50 estimated calls asks Continue or Cancel first. `--min-interval SECONDS` spaces the calls apart to stay under Onshape's rate limit; `--version VERSION_ID` selects an immutable version; `--json` prints
 `dutchman.onshape-fetch/1`. This fetcher saves API responses without converting CAD.
 To use OAuth instead, pass `--bearer-token-file PATH` (a private UTF-8 file, mode 600 on
 Unix), or set `DUTCHMAN_ONSHAPE_BEARER_TOKEN` in the process environment. The file wins
@@ -1461,9 +1469,6 @@ submission, status polling and download (longer translations need more polls).
 The STEP is saved beside the bundle and is not converted. A failed optional STEP
 export leaves the bundle conversion available.
 
-Onshape documents can also be opened without API keys through the local CAD Lifeboat app;
-see [Without an API key: CAD Lifeboat](onshape.md#without-an-api-key-cad-lifeboat).
-
 Designs containing only sketches can be converted to SolidCraft with editable sketches
 and parameters even when the source has no sketch timeline rows. Keep sketches and
 editable history enabled. These designs have no bodies; when SolidCraft is available,
@@ -1487,7 +1492,14 @@ Multiple unnamed producers, intervening body operations, and stored result bodie
 that do not resolve to one body retain the named
 `history/through-all-body-unresolved` loss. A face-profile extrude starting from
 the same historical input face with zero offset uses its proven profile plane;
-the existing boundary and outward-normal replay checks still apply. Other
+the existing boundary and outward-normal replay checks still apply. When the decoder
+retains sketch loops alongside a fallback face selection, component extraction
+carries the sketch into the part without treating those loops as a resolved region.
+If the face replay differs or cannot be mapped, Dutchman can try up to seven subsets of one retained
+loop list (at most three loops). Only a unique complete-shape match replaces the
+face fallback; subsets that cannot be mapped are discarded. Ties, unavailable
+measurements, offset planes, and a 120-second retry limit keep the previous result. A confirmed choice reports
+`history/profile-selection-confirmed`. Other
 face-profile object starts and ends retain `history/face-extrude-object`. Older
 targets retain both previous refusals and the original geometry.
 
@@ -1576,3 +1588,11 @@ to expect for selected Fusion files and Onshape bundles or pasted links. Fusion
 linked components need a .f3z export; Dutchman converts one Onshape Part Studio at a
 time and does not convert Onshape assemblies yet. Each note links to the export
 guide.
+
+If another file appears at an output name during desktop conversion, Dutchman asks
+whether to replace it or keep both. Keeping both saves the conversion under a
+numbered name. Inputs in the same batch always get separate output names.
+
+Matching STEP recovery replaces an unchanged partial native design automatically.
+A design you edited or put in its place still requires your replacement choice.
+Dutchman replaces without asking a design Dutchman made from this same file and that is unchanged since; anything else asks. The mark checks the source path and the document.json CRC, so an untouched older conversion from that same path also qualifies. Immediately before replacement, the entire file must still match the content digest and file identity checked before conversion or retry.

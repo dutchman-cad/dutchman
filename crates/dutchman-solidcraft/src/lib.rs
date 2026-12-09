@@ -26,6 +26,7 @@ mod output_links;
 #[cfg(not(target_family = "wasm"))]
 pub use evaluator::CliEvaluator;
 pub use evaluator::SolidCraftEvaluator;
+mod historical_profiles;
 mod history;
 mod placements;
 mod repeats;
@@ -1018,6 +1019,7 @@ impl SolidCraftWriter {
                                 step,
                                 cli.as_ref(),
                                 self.timeout.saturating_sub(started.elapsed()),
+                                report,
                             )
                         })
                     });
@@ -1091,7 +1093,7 @@ impl SolidCraftWriter {
                     if !checkpoint_verified && (differs.is_some() || conflict.is_some()) {
                         let budget = self.timeout.saturating_sub(started.elapsed());
                         if let Some(stop) =
-                            self.checkpoint_stop(model, history, step, cli.as_ref(), budget)
+                            self.checkpoint_stop(model, history, step, cli.as_ref(), budget, report)
                         {
                             checkpoint_verified = true;
                             let Some((source, reason)) = stop else {
@@ -1165,8 +1167,10 @@ impl SolidCraftWriter {
 
     /// Walk source checkpoints in order; never keep an edit across a missing or
     /// unverified checkpoint. It uses the endpoint comparison's tolerances, but passes a
-    /// checkpoint only when every replayed body was measured.
+    /// checkpoint only when every rebuilt body was measured. Named measurement errors
+    /// on stored base imports leave those source bodies explicitly unchecked.
     /// Outer None means no usable checkpoints; inner None means every edit passed.
+    #[allow(clippy::too_many_arguments)]
     fn checkpoint_stop(
         &self,
         model: &Model,
@@ -1174,6 +1178,7 @@ impl SolidCraftWriter {
         step: &str,
         cli: &(impl SolidCraftEvaluator + ?Sized),
         budget: Duration,
+        report: &mut Report,
     ) -> Option<Option<(usize, String)>> {
         if history.stored_bodies.is_empty() {
             return None;
@@ -1209,22 +1214,51 @@ impl SolidCraftWriter {
             if self.memory_refusal().is_some() {
                 return Some(Some(unverified()));
             }
-            let (outcome, bodies) =
-                if let Some(bodies) = batch.as_ref().and_then(|batch| batch.get(&id)) {
-                    (verify::Outcome::Matches, Some(bodies.clone()))
-                } else {
-                    let prefix = through_last(history, &[id]);
-                    let design = self
-                        .history_design(
-                            model,
-                            prefix.as_ref().unwrap_or(history),
-                            step,
-                            Live::History,
-                            false,
-                        )
-                        .ok()?;
-                    verify::replay(cli, remaining, &design)
-                };
+            let (outcome, bodies) = if let Some(bodies) =
+                batch.as_ref().and_then(|batch| batch.get(&id))
+            {
+                (verify::Outcome::Matches, Some(bodies.clone()))
+            } else {
+                let prefix = through_last(history, &[id]);
+                let design = self
+                    .history_design(
+                        model,
+                        prefix.as_ref().unwrap_or(history),
+                        step,
+                        Live::History,
+                        false,
+                    )
+                    .ok()?;
+                // Stored source imports remain source evidence at later checkpoints.
+                // Batch answers with body errors fall back here as well.
+                let names: Vec<Value> = history
+                    .features
+                    .iter()
+                    .take_while(|earlier| earlier.get("id").and_then(Value::as_u64) != Some(id))
+                    .chain(std::iter::once(feature))
+                    .filter(|earlier| earlier.get("type").and_then(Value::as_str) == Some("import"))
+                    .filter_map(|earlier| earlier.get("body_names").and_then(Value::as_array))
+                    .flatten()
+                    .cloned()
+                    .collect();
+                let (outcome, bodies, notes) =
+                    verify::source_checkpoint(cli, remaining, &design, &names, stored);
+                let unchecked = !notes.is_empty();
+                for note in notes {
+                    report.push_coded(
+                        Severity::Degraded,
+                        model.name.as_str(),
+                        "history/checkpoint-body-unchecked",
+                        &note,
+                    );
+                }
+                // The source checkpoint helper compared all measured bodies and
+                // accounted for the remaining centers with named source errors.
+                if unchecked && matches!(outcome, verify::Outcome::Matches) {
+                    continue;
+                }
+                (outcome, bodies)
+            };
             if !matches!(outcome, verify::Outcome::Matches) || bodies.is_none() {
                 return Some(Some(unverified()));
             }
@@ -1476,6 +1510,122 @@ impl SolidCraftWriter {
             history.stop = Some(why.to_owned());
             false
         }
+    }
+
+    /// Retry retained loop subsets when the decoded face cannot replay faithfully.
+    /// Every candidate must be measured against the complete original shape; a
+    /// center-only match cannot distinguish a bore from an annular cut.
+    fn confirm_historical_profile(
+        &self,
+        model: &Model,
+        step: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+        source_losses: &[dutchman_core::Loss],
+    ) -> Option<(history::Mapping, Report)> {
+        if matches!(self.verification, Verification::Off) {
+            return None;
+        }
+        if !VersionGate::HistoricalProfileRecovery.supported(self.resolved_version()) {
+            return None;
+        }
+        let started = dutchman_core::time::Instant::now();
+        let budget = self.timeout.min(Duration::from_secs(120));
+        let mut found = None;
+        let mut measured_count = 0usize;
+        let candidates = historical_profiles::candidates(model);
+        for (index, definition) in candidates {
+            if self.memory_refusal().is_some() {
+                return None;
+            }
+            let source = model.ir.model.features.get(index)?;
+            let source_id = source.id.to_string();
+            let subject = source.name.as_deref().unwrap_or("extrude");
+            let mut candidate = model.clone();
+            candidate
+                .ir
+                .model
+                .features
+                .get_mut(index)?
+                .evaluation
+                .edit(|current, _| *current = definition);
+            let remaining = budget.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return None;
+            }
+            let mut writer = self.clone();
+            writer.timeout = remaining;
+            let mut notes = Report::default();
+            let mut mapping = history::map_with_source_profile_check(
+                &candidate,
+                &mut notes,
+                self.resolved_version(),
+                self.sketches,
+                &mut Measuring {
+                    writer: &writer,
+                    model: &candidate,
+                    step,
+                    progress,
+                },
+                progress,
+                source_losses,
+            );
+            let Ok(history) = &mut mapping.result else {
+                continue;
+            };
+            if history.stop.is_some() || only_stored_geometry(&mapping.features) {
+                continue;
+            }
+            if history::base::restate(history, model).is_err() {
+                continue;
+            }
+            // Pending edge proofs are not candidates for this bounded retry.
+            if !history.blends.is_empty() {
+                continue;
+            }
+            let written = writer
+                .history_design(model, history, step, Live::History, false)
+                .ok()?;
+            writer.timeout = budget.saturating_sub(started.elapsed());
+            if writer.timeout.is_zero() {
+                return None;
+            }
+            let measured = writer
+                .check(model, history, step, &written, progress, &mut notes)
+                .ok()?;
+            measured_count = measured_count.checked_add(1)?;
+            match measured {
+                verify::Outcome::Matches => {
+                    if found.is_some() {
+                        return None;
+                    }
+                    notes.push_coded(
+                        Severity::Degraded,
+                        subject,
+                        "history/profile-selection-confirmed",
+                        "The complete source shape confirmed the retained sketch profile selection",
+                    );
+                    found = Some((mapping, notes, source_id));
+                }
+                verify::Outcome::Differs(_) => {}
+                verify::Outcome::Unverified(_) => return None,
+            }
+        }
+        if started.elapsed() >= budget {
+            return None;
+        }
+        let (mut mapping, notes, source_id) = found?;
+        let outcome = mapping
+            .features
+            .iter_mut()
+            .find(|feature| feature.source_id.as_deref() == Some(source_id.as_str()))?;
+        outcome.inferred = Some(dutchman_core::Inferred {
+            selection: dutchman_core::InferredSelection::ProfileRegion,
+            candidates: measured_count,
+            matches: 1,
+            against: dutchman_core::InferredAgainst::OriginalShape,
+            deviation_nm: None,
+        });
+        Some((mapping, notes))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2336,6 +2486,15 @@ impl Writer for SolidCraftWriter {
                     let written =
                         self.history_design(model, history, &step, Live::History, false)?;
                     checked = Some(self.check(model, history, &step, &written, progress, report)?);
+                }
+            }
+            if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
+                if let Some((confirmed, notes)) =
+                    self.confirm_historical_profile(model, &step, progress, report.losses())
+                {
+                    mapping = confirmed;
+                    history_report = notes;
+                    checked = Some(verify::Outcome::Matches);
                 }
             }
             let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {

@@ -518,6 +518,14 @@ the source body check`. Trimmed regions select interior points from their direct
 intervals; an unclosed or ambiguous boundary blocks with `its trimmed profile boundary does not
 close unambiguously or has no unambiguous interior point`. These add no report fields.
 
+Retained sketch loops beside a historical-face fallback are candidate regions, not an exact
+selection. When the fallback cannot map or its replay differs, a unique loop subset may be kept
+after the complete final-body comparison. `history/profile-selection-confirmed` has level
+`Degraded` and names the extrude. Its existing `inferred` object uses `selection: "profile_region"`,
+`measured_against: "original_shape"`, `matches: 1`, and the number of mapped candidates measured;
+subsets that cannot map are discarded. `deviation_mm` is null because this retry uses the ordinary
+body comparison rather than a direct surface-distance measurement. It adds no report fields.
+
 An extrude starting on a planar face at a slant to its sketch has no single flat
 end-cap height, so it retains `profile_unverified` and uses the existing replay check.
 Slanted face starts and ends require a target of SolidCraft 0.44 or newer; older
@@ -2392,6 +2400,11 @@ measured replayed body within tolerance. A checkpoint that is missing, whose rep
 whose replayed bodies lack a center or box stops the history with a `Degraded` loss coded
 `history/checkpoint-unverified` and the reason
 `source checkpoint could not be verified after this feature`.
+At any checkpoint, an explicit measurement error naming a source body from a stored
+base import at or before that checkpoint leaves that body unchecked instead of blocking the feature. Measured bodies
+must still match stored centers. Each unchecked body produces a `Degraded` loss coded
+`history/checkpoint-body-unchecked` naming the body and SolidCraft's reason.
+Errors on rebuilt bodies still stop the checkpoint; final-design verification is unchanged.
 
 Electronics modules may add `board_model_sources`, an object with all eight unsigned counts: `embedded`, `file`, `project`, `kicad`, `user`, `standard`, `board`, `missing`. Each count is capped at the package placement limit. `board_missing_models` lists bounded `designator`, `footprint`, and `link` strings with optional `fallback: "standard"`. `kicad_install_found` is a boolean; optional `kicad_version_used` is a string of at most 128 bytes. These fields are absent with older modules. Missing-model lists are bounded by the package placement limit, strings by 4096 bytes.
 
@@ -2438,6 +2451,14 @@ Degraded map-stage losses when these constructions stop editable replay. Their
 messages retain the mapper's reason and explain the missing construction evidence.
 The imported final geometry and existing history stop are unchanged. These are
 additional loss records; no fields or schema versions change.
+
+`history/blend-overlap-unresolved` reports overlapping historical blend edge groups with
+different tangent-chain settings. Their combined selection is not proven equivalent, so
+Dutchman retains the original final geometry rather than dropping a continuation or
+blending an already replaced edge twice.
+
+`history/fillet-construction-unresolved` also covers variable-radius,
+curvature-continuous, and weighted fillets.
 
 On SolidCraft 0.52 and newer, a through-all cut can also follow a single earlier
 new-body extrude without a decoded body name, provided only sketches intervene.

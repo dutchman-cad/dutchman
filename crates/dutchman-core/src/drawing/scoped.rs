@@ -32,30 +32,7 @@ pub(super) fn read(
     legacy: impl FnOnce(Scope<'_>) -> Vec<Read>,
 ) -> ScopeRead<Read, String> {
     view.read_design_first(definition, legacy, |scope, record| {
-        if scope.design.rows("scopes").len() != 1 {
-            return Err("drawing ownership across multiple scopes is not supported yet".into());
-        }
-        if record.get("active_configuration").is_some() {
-            return Err("drawing configuration overrides are not supported yet".into());
-        }
-        let drawings = scope.model.rows("drawings");
-        let annotations = scope.model.rows("semantic_annotations");
-        if drawings.len() > MAX_OBJECTS || annotations.len() > MAX_OBJECTS {
-            return Err("the drawing exceeds the model record read limit".into());
-        }
-        // Deserialize only the pinned public model records. No native bytes,
-        // design projection, or guessed replacement wire forms are read here.
-        let drawings = drawings
-            .iter()
-            .map(|row| serde_json::from_value::<Drawing>(row.clone()))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("the complete drawing record could not be read: {e}"))?;
-        let annotations = annotations
-            .iter()
-            .map(|row| serde_json::from_value::<SemanticAnnotation>(row.clone()))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("the complete annotation record could not be read: {e}"))?;
-        validate(&drawings)?;
+        let (drawings, annotations) = records(scope, record)?;
         if drawings.is_empty() {
             return Ok(Vec::new());
         }
@@ -63,6 +40,38 @@ pub(super) fn read(
         let plan = plan_records(&drawings, &annotations, &mut report);
         Ok(vec![Read { plan, report }])
     })
+}
+
+/// The shared admission boundary for drawing writers at this pin.
+pub(super) fn records(
+    scope: Scope<'_>,
+    record: &serde_json::Value,
+) -> Result<(Vec<Drawing>, Vec<SemanticAnnotation>), String> {
+    if scope.design.rows("scopes").len() != 1 {
+        return Err("drawing ownership across multiple scopes is not supported yet".into());
+    }
+    if record.get("active_configuration").is_some() {
+        return Err("drawing configuration overrides are not supported yet".into());
+    }
+    let drawings = scope.model.rows("drawings");
+    let annotations = scope.model.rows("semantic_annotations");
+    if drawings.len() > MAX_OBJECTS || annotations.len() > MAX_OBJECTS {
+        return Err("the drawing exceeds the model record read limit".into());
+    }
+    // Deserialize only the pinned public model records. No native bytes,
+    // design projection, or guessed replacement wire forms are read here.
+    let drawings = drawings
+        .iter()
+        .map(|row| serde_json::from_value::<Drawing>(row.clone()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("the complete drawing record could not be read: {e}"))?;
+    let annotations = annotations
+        .iter()
+        .map(|row| serde_json::from_value::<SemanticAnnotation>(row.clone()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("the complete annotation record could not be read: {e}"))?;
+    validate(&drawings)?;
+    Ok((drawings, annotations))
 }
 
 fn validate(drawings: &[Drawing]) -> Result<(), String> {
@@ -103,7 +112,7 @@ fn validate(drawings: &[Drawing]) -> Result<(), String> {
         // These roles are the native witnesses consumed by the legacy planner.
         // Other roles (model sources, dimension associations) stay untouched;
         // their named omissions are part of the drawing output contract.
-        for role in ["Group", "Anchor"] {
+        for role in ["Views", "Group", "Anchor"] {
             for link in drawing.relationships.get(role).into_iter().flatten() {
                 count = count.saturating_add(1);
                 if count > MAX_OBJECTS {
@@ -117,7 +126,7 @@ fn validate(drawings: &[Drawing]) -> Result<(), String> {
                 })?;
                 // Anchors point back into a group's members; they are not
                 // containment edges and must not create artificial cycles.
-                if role == "Group" {
+                if role != "Anchor" {
                     targets.push(target);
                 }
             }

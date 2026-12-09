@@ -304,7 +304,7 @@ Variable expressions have a 65,536-byte input limit, 10,000 operands and
 
 `dutchman onshape fetch <document-url> [--out FILE] [--version VERSION_ID]`
 uses the Onshape API keys you saved (see below) to fetch an offline `.onshape-bundle`. The MCP
-`onshape_fetch` tool takes `document_url`, optional `out`, `version`, and `max_calls`.
+`onshape_fetch` tool takes `document_url`, optional `out`, `version`, `max_calls`, and `min_interval`.
 This fetcher saves raw API responses; it does not decode or convert CAD geometry.
 
 Use a URL of the form `https://cad.onshape.com/documents/<document>/w/<workspace>/e/<element>`
@@ -343,6 +343,14 @@ output is replaced only after a successful fetch.
 - **Cap a fetch with `--max-calls N`** (`max_calls` in the MCP tool). The fetch stops before
   call N+1, and `--max-calls 0` reads only the cache. A stopped fetch picks up later with only
   the calls it is missing ([Continue a stopped fetch](#continue-a-stopped-fetch)).
+- **Slow a fetch down with `--min-interval SECONDS`** (`min_interval` in the MCP tool) to stay
+  under Onshape's short-term rate limit ("too many requests"). Dutchman leaves at least that
+  long between one API call and the next, and between one fetch and the next when it fetches
+  several in a row, such as an estimate followed by its fetch or a series in one MCP session.
+  The value is a number from 0 to 600 and the default is 0, which adds no wait. It does not
+  change how a 429 is handled: Dutchman still waits for `Retry-After`, retries up to three
+  times, and stops when Onshape asks for more than ten minutes. A paced fetch takes longer, by
+  about the interval times its call count. The desktop app does not have this setting yet.
 
 ### Connect your Onshape account
 
@@ -696,7 +704,9 @@ raw typed REST result (snapshot schema 1): final entity IDs and geometry,
 `createdBy` IDs for each feature, variable values and sketch planes. The checked-in
 source is `crates/dutchman/src/onshape/snapshot.fs`. Only selections whose IDs
 are absent from the final state, or query forms that cannot be proven there,
-request rollback bodydetails. Older bundles retain their existing member layout.
+request rollback bodydetails. If the snapshot is unavailable, the fetch records a note
+and the bundle carries the variables, sketches and configuration replies and the
+rollback captures instead, within the call budget. Older bundles retain their existing member layout.
 The Part Studio content takes five calls with one STEP poll; initial document
 title adds one call; the feature reply also resolves the microversion. Workspace consistency
 checks, consumed selections and extra STEP polls add calls. Offline support for
