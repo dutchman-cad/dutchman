@@ -847,19 +847,17 @@ fn material_side(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<V3> 
     let (low, high) = match super::operation_kind(body)? {
         "block" => {
             let (corner, extent) = super::primitive::box_bounds(op).ok()?;
-            let heights: Vec<f64> = (0..8)
-                .map(|i| {
-                    let at = |axis: usize| {
-                        let offset = if i >> axis & 1 == 1 {
-                            extent[axis]
-                        } else {
-                            0.0
-                        };
-                        corner[axis] + offset
-                    };
-                    dot([at(0), at(1), at(2)], along)
-                })
-                .collect();
+            // A box's height range along the normal: its corner plus, per axis, the part of
+            // its extent that points along or against the normal.
+            let base = dot(corner, along);
+            let (rise, fall) = extent
+                .iter()
+                .zip(along)
+                .fold((0.0, 0.0), |(up, down), (e, n)| {
+                    let step = e * n;
+                    (up + step.max(0.0), down + step.min(0.0))
+                });
+            let heights = [base + fall, base + rise];
             (
                 heights.iter().copied().fold(f64::INFINITY, f64::min),
                 heights.iter().copied().fold(f64::NEG_INFINITY, f64::max),
