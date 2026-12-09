@@ -13,6 +13,14 @@ register them. See [Drawings](formats.md#drawings).
 
 The remaining work is tracked under [#840](https://github.com/dutchman-cad/dutchman/issues/840).
 
+## Parts with only sketches
+
+When cadmpeg supplies only sketches and helper features, with no geometry SolidCraft can
+import, Dutchman writes a SolidCraft design of those sketches. This also covers stored wire bodies and sheets that
+cannot supply an imported body. The report is `ok` and says: "This part has only sketches; Dutchman wrote them as sketches."
+
+See `note` in [JSON reports](json.md).
+
 ## What has to land first
 
 The steps below track detection, geometry, and the remaining history and assembly work.

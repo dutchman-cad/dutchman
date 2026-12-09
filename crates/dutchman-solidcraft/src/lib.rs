@@ -560,14 +560,18 @@ impl SolidCraftWriter {
             };
         }
         let mut history_report = Report::default();
-        let mut mapping = history::map_until(
-            model,
-            &mut history_report,
-            self.resolved_version(),
-            self.sketches,
-            report.losses(),
-            self.plan_deadline,
-        );
+        let mut mapping = if sketches_only(model) && self.sketches {
+            history::map_with_sketches(model, &mut history_report, self.resolved_version(), true)
+        } else {
+            history::map_until(
+                model,
+                &mut history_report,
+                self.resolved_version(),
+                self.sketches,
+                report.losses(),
+                self.plan_deadline,
+            )
+        };
         self.plan_blends(&mut mapping);
         output_links::not_written(&mut mapping.features);
         let undecoded = no_decoded_history(&mapping.features);
@@ -2027,13 +2031,13 @@ fn parameters_only(model: &Model) -> bool {
         && matches!(step::restatable(model), Err(Error::NoGeometry(_)))
 }
 
-/// A neutral timeline that builds sketches and no bodies needs no STEP fallback.
+/// A neutral timeline that builds sketches and no solids or surfaces needs no STEP fallback.
+/// Use the STEP planner: stored sketch geometry can include a sheet whose faces have no
+/// writable bounds, as well as wire bodies. Neither supplies an imported body.
 fn sketches_only(model: &Model) -> bool {
     use cadmpeg_ir::features::FeatureOperation;
     model.assembly.is_none()
         && model.source_step.is_none()
-        && model.ir.geometry.bodies.is_empty()
-        && model.ir.geometry.faces.is_empty()
         && !model.ir.model.sketches.is_empty()
         && model.ir.model.features.iter().all(|feature| {
             feature.suppressed == Some(true)
@@ -2047,6 +2051,7 @@ fn sketches_only(model: &Model) -> bool {
                         | FeatureOperation::Native { .. }
                 )
         })
+        && matches!(step::geometry_restatable(model), Err(Error::NoGeometry(_)))
 }
 
 /// Whether any part `assembly` places, at any depth, has geometry SolidCraft can import.
@@ -2095,6 +2100,9 @@ fn empty_assembly(model: &Model) -> bool {
         .as_ref()
         .is_some_and(|assembly| assembly.placements.is_empty())
 }
+
+/// What the report says of a part that holds sketches and no solids or surfaces.
+const SKETCHES_ONLY_NOTE: &str = "This part has only sketches; Dutchman wrote them as sketches.";
 
 /// What writing an assembly that places no parts does.
 fn empty_outcome() -> Outcome {
@@ -2402,6 +2410,7 @@ impl Writer for SolidCraftWriter {
                 GEOMETRY,
                 "the design contains sketches and no bodies",
             );
+            report.set_result_note(SKETCHES_ONLY_NOTE);
             report.push(Severity::Info, HISTORY, self.history_summary(&history));
             let bytes = self.history_design_report(
                 model,
