@@ -8,20 +8,22 @@
 # GITHUB_TOKEN (needs `actions: read`), and counts the jobs that hold, or wait for, our runners:
 #   mac=true    no job holds or may be about to request our Mac runner
 #   flyer=true  fewer jobs than FLYER_SLOTS (default 6) are running on, or waiting for, a flyer runner
-# Writes those two lines to $GITHUB_OUTPUT (or stdout outside Actions).
+#   flyer_spare=true  at least two of those slots are free (pull requests use flyer only then, so
+#               the merge queue and main always find a free slot)
+# Writes those three lines to $GITHUB_OUTPUT (or stdout outside Actions).
 #
 # Env: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID (this run's own jobs are not counted),
 #      FLYER_SLOTS (optional).
 set -u
 
 out="${GITHUB_OUTPUT:-/dev/stdout}"
-pick() { printf 'mac=%s\nflyer=%s\n' "$1" "$2" >>"$out"; echo "picked: mac=$1 flyer=$2 ($3)" >&2; exit 0; }
+pick() { printf 'mac=%s\nflyer=%s\nflyer_spare=%s\n' "$1" "$2" "$3" >>"$out"; echo "picked: mac=$1 flyer=$2 flyer_spare=$3 ($4)" >&2; exit 0; }
 
 repo="${GITHUB_REPOSITORY:-}"
 self="${GITHUB_RUN_ID:-0}"
 slots="${FLYER_SLOTS:-6}"
 [[ "$slots" =~ ^[0-9]+$ ]] || slots=6
-[ -n "$repo" ] && [ -n "${GH_TOKEN:-}" ] || pick false false "no repository or token"
+[ -n "$repo" ] && [ -n "${GH_TOKEN:-}" ] || pick false false false "no repository or token"
 
 runs=$(
   for status in in_progress queued; do
@@ -29,7 +31,7 @@ runs=$(
       if .total_count >= 100 then error("run list may be truncated")
       else .workflow_runs[] | [.id, .path] | @tsv end' || exit 1
   done
-) || pick false false "cannot list runs"
+) || pick false false false "cannot list runs"
 
 mac_jobs=0
 flyer_jobs=0
@@ -46,15 +48,15 @@ while IFS=$'\t' read -r run workflow; do
     | [.jobs[] | select(mac_name)] as $mac
     | "\([$ours[] | select((.labels // []) | index("macOS"))] + [$mac[] | select(.status != "completed")] | unique | length) \([$ours[] | select(.labels | index("flyer"))] | length) \([.jobs[] | select((.name == "changes" or .name == "resolve" or .name == "runners") and .status == "completed")] | length) \($mac | length)"
     end
-  ') || pick false false "cannot read jobs of run $run"
+  ') || pick false false false "cannot read jobs of run $run"
   read -r m f picked seen <<<"$counts"
-  [[ "$m" =~ ^[0-9]+$ && "$f" =~ ^[0-9]+$ && "$picked" =~ ^[0-9]+$ && "$seen" =~ ^[0-9]+$ ]] || pick false false "unexpected answer for run $run"
+  [[ "$m" =~ ^[0-9]+$ && "$f" =~ ^[0-9]+$ && "$picked" =~ ^[0-9]+$ && "$seen" =~ ^[0-9]+$ ]] || pick false false false "unexpected answer for run $run"
   # Job outputs are not exposed by the jobs API. A completed picker with no Mac
   # job yet is an unknown reservation: prefer GitHub until the job becomes visible.
   case "$workflow" in
     .github/workflows/ci.yml|.github/workflows/nightly.yml|.github/workflows/first-run.yml)
       if [ "$picked" -gt 0 ] && [ "$seen" -eq 0 ]; then m=$((m + 1)); fi ;;
-    "") pick false false "missing workflow for run $run" ;;
+    "") pick false false false "missing workflow for run $run" ;;
   esac
   mac_jobs=$((mac_jobs + m))
   flyer_jobs=$((flyer_jobs + f))
@@ -64,4 +66,6 @@ mac=false
 flyer=false
 [ "$mac_jobs" -eq 0 ] && mac=true
 [ "$flyer_jobs" -lt "$slots" ] && flyer=true
-pick "$mac" "$flyer" "Mac jobs $mac_jobs, flyer jobs $flyer_jobs of $slots"
+flyer_spare=false
+[ $((flyer_jobs + 2)) -le "$slots" ] && flyer_spare=true
+pick "$mac" "$flyer" "$flyer_spare" "Mac jobs $mac_jobs, flyer jobs $flyer_jobs of $slots"

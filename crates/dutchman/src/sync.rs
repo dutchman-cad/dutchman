@@ -493,7 +493,10 @@ pub fn update(
 fn missing(design: &Design) -> Outcome {
     Outcome::new(
         Event::SourceMissing,
-        format!("Source unavailable. Looked for {}. Restore the source there or convert it again to create a new link record.", design.source.display()),
+        format!(
+            "Source unavailable. Looked for {}. Restore the source there or convert it again to create a new link record.",
+            design.source.display()
+        ),
     )
 }
 
@@ -536,6 +539,7 @@ fn reconvert(
         .with_extension(design.output.extension().unwrap_or_default());
     let mut job = batch::Job {
         requested: None,
+        checked_output: None,
         project_files: None,
         fallback: None,
         input: design.source.clone(),
