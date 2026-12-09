@@ -100,6 +100,12 @@ or not the history is checked, so it also works with `--no-verify`. Delete the c
 the feature you want to look at, or keep only one pair, and run it again to see the bodies at
 that step. `convert-all --write-replay` writes one script per `.sc` design.
 
+When SolidCraft refuses a feature while Dutchman checks the history, the design leaves that
+feature out, so the script would end without it. Dutchman then adds the refused feature's
+command as the script's last step (for example `solid.fillet`, with the edges and radius
+SolidCraft was given), with a `note` field that starts `refused by SolidCraft:` and gives the
+reason. Run the script with `--allow-errors` and that last step shows the refusal again.
+
 A `.sc` design is a ZIP archive. `document.json` holds the design (its features, sketches and
 parameters) and `blobs/*.step` the imported shapes. Any ZIP tool opens it, which shows what
 a design holds without opening SolidCraft.
