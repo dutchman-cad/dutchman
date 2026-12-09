@@ -95,7 +95,7 @@ mod tests {
             "radius": "1 mm", "edges": [[5.0, 0.0, 10.0]], "body": "Body1"});
         let command = refused_command(
             &feature,
-            "feature \"Fillet1\" failed: the blend is larger than the neighbouring faces",
+            "feature \"Fillet1\" failed: the blend is larger than the neighboring faces",
         );
         assert_eq!(command["command"], "solid.fillet");
         assert_eq!(command["params"]["radius"], "1 mm");
@@ -103,7 +103,7 @@ mod tests {
         assert!(command["params"].get("id").is_none());
         assert_eq!(
             command["note"],
-            "refused by SolidCraft: SolidCraft refused feature \"Fillet1\": the blend is larger than the neighbouring faces"
+            "refused by SolidCraft: SolidCraft refused feature \"Fillet1\": the blend is larger than the neighboring faces"
         );
     }
 

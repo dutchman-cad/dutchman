@@ -2064,7 +2064,7 @@ mod tests {
     #[test]
     fn a_solidcraft_refusal_is_classified_and_cleaned_in_the_summary() {
         let raw = "feature \"Fillet3\" failed: not supported yet: the blend is larger than the \
-                   neighbouring faces (site 387)";
+                   neighboring faces (site 387)";
         let fields = outcome_fields(&Outcome {
             mode: Mode::PartialHistory,
             check: Check::Partial(format!("history stopped at {raw} (2 of 3 features kept)")),
@@ -2085,7 +2085,7 @@ mod tests {
             }],
         });
         let fields = Value::Object(fields);
-        let clean = "SolidCraft refused feature \"Fillet3\": the blend is larger than the neighbouring faces";
+        let clean = "SolidCraft refused feature \"Fillet3\": the blend is larger than the neighboring faces";
         assert_eq!(
             fields.pointer("/verification/reason"),
             Some(&json!(format!(
