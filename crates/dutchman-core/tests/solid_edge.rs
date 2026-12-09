@@ -505,6 +505,28 @@ fn a_document_without_a_body_is_refused_with_what_to_do_next() {
 }
 
 #[test]
+fn a_part_missing_its_primary_partition_is_not_reported_as_empty() {
+    let bytes = document(PART_CLASS, &[]);
+    let path = scratch("missing-partition.par", &bytes);
+    let mut report = Report::default();
+    let error = read_bytes(Format::SolidEdgePart, &path, &bytes, &mut report).unwrap_err();
+    assert!(error.to_string().contains("no geometry could be read"));
+}
+
+#[test]
+fn a_part_with_undecoded_partition_content_is_refused() {
+    let bytes = document(PART_CLASS, &[b"synthetic unsupported partition".to_vec()]);
+    let error = read_bytes(
+        Format::SolidEdgePart,
+        Path::new("undecoded.par"),
+        &bytes,
+        &mut Report::default(),
+    )
+    .unwrap_err();
+    assert!(!error.to_string().is_empty());
+}
+
+#[test]
 fn documents_with_up_to_four_partition_streams_have_valid_sibling_trees() {
     for count in 1..=4 {
         let partitions = vec![cube_partition(); count];
