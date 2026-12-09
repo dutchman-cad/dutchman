@@ -7734,6 +7734,7 @@ fn the_keep_up_to_date_switch_writes_the_shared_state_file() {
     assert!(!harness.state().keep_up_to_date());
 }
 
+#[cfg(feature = "test-support")]
 const SYNC_OFFER_NOTE: &str =
     "Will you keep editing this file? Dutchman Sync converts it again whenever it changes.";
 
