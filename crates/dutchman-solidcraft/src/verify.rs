@@ -152,6 +152,7 @@ pub(crate) struct Sources {
 
 /// How to look for a Flatpak install of SolidCraft.
 #[derive(Clone, Debug)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) struct FlatpakSearch {
     /// The app ids to try, newest first.
     pub app_ids: Vec<&'static str>,
@@ -353,6 +354,7 @@ pub(crate) fn discover_in(
 }
 
 /// The program `flatpak` on `path`.
+#[cfg(unix)]
 fn flatpak_program(path: &std::ffi::OsStr) -> Option<PathBuf> {
     std::env::split_paths(path)
         .map(|dir| dir.join("flatpak"))
