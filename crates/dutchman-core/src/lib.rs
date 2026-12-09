@@ -1380,6 +1380,21 @@ mod output_checks {
     use std::cell::Cell;
 
     #[test]
+    fn a_file_appearing_after_precheck_is_preserved_until_replacement_is_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("synthetic.sc");
+        assert!(!output.exists());
+        std::fs::write(&output, b"another design").unwrap();
+        assert!(matches!(
+            write_output(&output, b"converted", false),
+            Err(Error::OutputExists { .. })
+        ));
+        assert_eq!(std::fs::read(&output).unwrap(), b"another design");
+        write_output(&output, b"converted", true).unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), b"converted");
+    }
+
+    #[test]
     fn accepted_suffixes_do_not_probe_the_default_and_errors_still_name_it() {
         struct ProbedWriter(Cell<usize>);
         impl Writer for ProbedWriter {
