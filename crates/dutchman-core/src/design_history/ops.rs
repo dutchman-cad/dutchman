@@ -428,6 +428,9 @@ pub(super) fn blend(
                 .ok_or("its chamfer direction is bound to a parameter, which is not projected yet")?
                 .clone(),
         );
+    } else if kind == "chamfer" {
+        // The history row always states the chamfer side; an unstated one is not reversed.
+        result.insert("flip_direction".to_owned(), json!(false));
     }
     Ok((json!({"kind": kind, "value": result}), Vec::new()))
 }

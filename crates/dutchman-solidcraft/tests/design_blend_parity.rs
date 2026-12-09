@@ -65,6 +65,11 @@ fn blend_rows_and_named_refusals_match_legacy_without_legacy_arenas() {
             }
         }
         let legacy_op = json!({"kind":kind,"value":{"groups":[{"edges":{"kind":"historical","value":{"state":format!("{fid}:design-input"),"edges":[edge],"native":"design input edges"}},(key):law}]}});
+        let mut legacy_op = legacy_op;
+        if kind == "chamfer" {
+            // The history row always states the chamfer side.
+            legacy_op["value"]["flip_direction"] = json!(false);
+        }
         let feature = json!({"id":fid,"ordinal":0,"name":"Treatment","dependencies":[],"outputs":[],"source_properties":{},"source_content":[],"definition":{"kind":"operation","value":legacy_op}});
         wire["model"]["features"] = json!([feature]);
         let position = |side| json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":fid}}});
