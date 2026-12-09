@@ -62,11 +62,14 @@ jobs:
       - name: Render the screenshots
         env:
           DUTCHMAN_GUI_SCREENSHOTS: ${{ runner.temp }}/shots
-          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
           # Lavapipe is a CPU driver; the Vulkan loader needs no GPU to find it.
           WGPU_BACKEND: vulkan
         run: |
           mkdir -p "$DUTCHMAN_GUI_SCREENSHOTS"
+          # Point the loader at lavapipe, whatever the Mesa package names its manifest.
+          icd=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -1)
+          [ -n "$icd" ] || { echo "::error::Mesa's lavapipe Vulkan driver is not installed"; ls /usr/share/vulkan/icd.d/ || true; exit 1; }
+          export VK_ICD_FILENAMES="$icd"
           vulkaninfo --summary | head -20 || true
           # The board-bodies test needs an electronics module on PATH, which a runner lacks;
           # the default filter leaves it out, and naming it explicitly still runs it.
