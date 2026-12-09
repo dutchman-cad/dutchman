@@ -28740,3 +28740,86 @@ fn converted_part_has_a_parts_library_picture() {
     assert_eq!(png.get(16..20), Some(512_u32.to_be_bytes().as_slice()));
     assert_eq!(png.get(20..24), Some(384_u32.to_be_bytes().as_slice()));
 }
+
+const HOLE_SKETCH: &str = "f3d:model:sketch#9";
+
+/// The example cube with a sketch on its top face holding `points`, and a plain through-all
+/// hole there drilled along `direction`.
+fn drilled_cube(points: &[[f64; 2]], direction: [f64; 3]) -> Model {
+    let base = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let model = &mut wire["model"];
+    model["sketches"].as_array_mut().unwrap().push(json!({
+        "id": HOLE_SKETCH,
+        "name": "Holes",
+        "placement": {"kind": "resolved", "frame": {
+            "origin": {"x": 0.0, "y": 0.0, "z": 10.0},
+            "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+            "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0},
+        }},
+        "profiles": [],
+    }));
+    for (index, point) in points.iter().enumerate() {
+        let mut row = entity(
+            30 + u32::try_from(index).unwrap(),
+            json!({"kind": "point", "position": {"u": point[0], "v": point[1]}}),
+        );
+        row["sketch"] = json!(HOLE_SKETCH);
+        model["sketch_entities"].as_array_mut().unwrap().push(row);
+    }
+    let features = model["features"].as_array_mut().unwrap();
+    features.push(json!({"id": "f3d:model:feature#7", "ordinal": 2, "name": "Hole sketch", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": HOLE_SKETCH}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
+    features.push(json!({"id": "f3d:model:feature#8", "ordinal": 3, "name": "Hole", "suppressed": false, "dependencies": ["f3d:model:feature#7"], "outputs": [], "definition": {"kind": "operation", "value": {"kind": "hole", "value": {
+        "profile": {"kind": "sketch", "value": HOLE_SKETCH}, "profile_filter": "all",
+        "direction": {"x": direction[0], "y": direction[1], "z": direction[2]},
+        "shape": {"construction": {"kind": "form", "value": {"kind": {"kind": "simple"}}}, "diameter": 3.0},
+        "extent": {"kind": "through_all"}}}}, "source_properties": {}, "source_content": []}));
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..base
+    }
+}
+
+fn hole_features(model: &Model) -> Vec<Value> {
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (document, _) = convert(model, &writer);
+    document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["type"] == "hole")
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn a_hole_pointing_out_of_the_part_keeps_its_direction_in_the_design() {
+    let points = [[5.0, 5.0]];
+    let outward = hole_features(&drilled_cube(&points, [0.0, 0.0, 1.0]));
+    assert_eq!(outward.len(), 1);
+    assert_eq!(outward[0]["points"]["single"], json!(true));
+    let inward = hole_features(&drilled_cube(&points, [0.0, 0.0, -1.0]));
+    assert_eq!(inward.len(), 1);
+    assert!(inward[0]["points"].get("single").is_none());
+    assert!(inward[0]["points"].get("flip").is_none());
+    let two = [[3.0, 3.0], [7.0, 7.0]];
+    let outward = hole_features(&drilled_cube(&two, [0.0, 0.0, 1.0]));
+    assert_eq!(outward[0]["points"]["flip"], json!(true));
+}
+
+#[test]
+fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
+    let Some(cli) = solidcraft() else { return };
+    let cut = |points: &[[f64; 2]], direction: [f64; 3]| {
+        let volume = volumes(&cli, &written(&drilled_cube(points, direction)).0);
+        assert_eq!(volume.len(), 1);
+        volume[0]
+    };
+    let one = [[5.0, 5.0]];
+    let two = [[3.0, 3.0], [7.0, 7.0]];
+    assert!((cut(&one, [0.0, 0.0, 1.0]) - 1000.0).abs() < 1e-6);
+    assert!((cut(&two, [0.0, 0.0, 1.0]) - 1000.0).abs() < 1e-6);
+    // Pointing into the part, the same holes still cut through it.
+    assert!(cut(&one, [0.0, 0.0, -1.0]) < 990.0);
+    assert!(cut(&two, [0.0, 0.0, -1.0]) < 980.0);
+}
