@@ -409,6 +409,10 @@ designs remain empty occurrences with a loss explaining how to include them. Des
 already contain geometry keep their existing placements and report unavailable links.
 Each empty leaf adds a Degraded line naming its anonymous part number, as used by
 `diagnose` and `--part`. An assembly holder of children is not an empty leaf.
+An Inventor, SolidWorks or Solid Edge assembly that ends with no placed component, no body and no
+feature, after the decoder reported a record it could not read (`decode/record.undecoded`), is
+refused with that reason rather than written as an empty design; the conversion fails like any
+other refused one.
 When a solid region becomes an open sheet, a Degraded geometry line counts the
 affected regions. Intended surface bodies are not reported as degraded for being open.
 Doctor includes these findings and the assembly's placement counts.
