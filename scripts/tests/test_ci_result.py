@@ -12,8 +12,14 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class CiResultTests(unittest.TestCase):
+    def test_pin_requires_corpus_on_pr_and_merge_group(self):
+        for event in ("pull_request", "merge_group"):
+            self.assertEqual(self.check_results(event, pin=True).returncode, 0)
+            self.assertNotEqual(self.check_results(event, pin=True, failed="pin-corpus").returncode, 0)
+            self.assertEqual(self.check_results(event).returncode, 0)
+
     def check_results(self, event, release=False, failed=None, results=None, docs=False, platform=False, floor=False,
-                      placements=False, lockfile=False, plugin=False, plugin_label=False):
+                      placements=False, pin=False, lockfile=False, plugin=False, plugin_label=False):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         script = workflow.split('echo "$RESULTS" | python3 -c \'\n', 1)[1]
         script = textwrap.dedent(script.rsplit("\n          '", 1)[0])
@@ -26,7 +32,7 @@ class CiResultTests(unittest.TestCase):
                        "docker", "test-arm", "placements"}
         if event == "workflow_dispatch" and release:
             active.add("release-build")
-        jobs = active | {"docs", "test-arm-again", "release-build", "wasm", "msrv", "plugin-size",
+        jobs = active | {"pin-corpus", "docs", "test-arm-again", "release-build", "wasm", "msrv", "plugin-size",
                          "solidcraft-roundtrip", "test-macos", "docker", "test-arm", "placements"}
         needs = {job: {"result": "success" if job in active else "skipped"} for job in jobs}
         needs["changes"]["outputs"] = {key: "true" for key in ("code", "rust", "docker")}
@@ -37,6 +43,9 @@ class CiResultTests(unittest.TestCase):
             needs["solidcraft-roundtrip"]["result"] = "success"
         needs["changes"]["outputs"].update(platform=str(platform).lower(), floor=str(floor).lower(),
                                              plugin=str(plugin).lower())
+        if pin:
+            needs["changes"]["outputs"]["pin"] = "true"
+            needs["pin-corpus"]["result"] = "success"
         if lockfile:
             needs["changes"]["outputs"]["lockfile"] = "true"
             active.add("msrv")
