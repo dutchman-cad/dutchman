@@ -94,13 +94,11 @@ jobs:
       plugin_size: ${{ steps.diff.outputs.code == 'true' && (github.event_name != 'pull_request' || steps.diff.outputs.plugin == 'true' || contains(github.event.pull_request.labels.*.name, 'plugin-size')) }}
       platform: ${{ steps.platform.outputs.platform }}
       floor: ${{ steps.platform.outputs.floor }}
-      # Self-hosted 'flyer' runners: the merge queue and pushes to main only. Every pull request
-      # runs on GitHub-hosted runners (free for a public repository, and parallel), so PRs never
-      # hold flyer slots the queue and main need. FLYER=off sends everything to GitHub.
-      # A pull request from a branch of this repository (never a fork) may put clippy and the Linux test job on flyer when the queue
-      # and main would still keep three idle runners (scripts/pick-runners.sh flyer_pr); otherwise it runs on GitHub as before.
-      flyer_pr: ${{ vars.FLYER != 'off' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.runners.outputs.flyer_pr == 'true' }}
-      flyer: ${{ vars.FLYER != 'off' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.runners.outputs.flyer == 'true' }}
+      # Self-hosted 'flyer' runners: the merge queue and pushes to main while any slot is free; a
+      # pull request from this repository (not a fork, not a bot) only while at least two are free,
+      # so it never takes the last slot the queue and main need. Everything else runs on
+      # GitHub-hosted runners. FLYER=off sends everything to GitHub.
+      flyer: ${{ vars.FLYER != 'off' && (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.runners.outputs.flyer == 'true') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && steps.runners.outputs.flyer_spare == 'true')) }}
     steps:
       - name: Warn about an unrecognized release window value
         if: github.event_name == 'schedule' && vars.RELEASE_WINDOW != '' && vars.RELEASE_WINDOW != '1'
@@ -113,7 +111,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
-          FLYER_PR_RESERVE: ${{ vars.FLYER_PR_RESERVE }}
         run: bash scripts/pick-runners.sh
       - id: diff
         env:
@@ -242,7 +239,7 @@ jobs:
   clippy:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ (needs.changes.outputs.flyer == 'true' || needs.changes.outputs.flyer_pr == 'true') && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
+    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       # flyer is shared with other work: cap cargo's parallelism there so a burst of
@@ -268,10 +265,12 @@ jobs:
         with:
           components: clippy
       # Self-hosted runners keep their build between runs (target outside the cleaned checkout).
+      # The same target name under every runner's own work root keeps paths identical relative
+      # to that root, so a shared compiler cache can match across runners.
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-clippy" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-clippy" >> "$GITHUB_ENV"
           if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; fi
           bash scripts/ci-runner-toolchain.sh clippy
       - uses: Swatinem/rust-cache@v2
@@ -397,7 +396,7 @@ jobs:
     # the merge queue, main, and pull requests from this repository by people (never forks or
     # bots). Warm build: about 6 min against 12 on GitHub. Set the repository variable FLYER to
     # 'off' to send these runs back to GitHub.
-    runs-on: ${{ (matrix.os == 'ubuntu-latest' && (needs.changes.outputs.flyer == 'true' || needs.changes.outputs.flyer_pr == 'true')) && fromJSON('["self-hosted", "flyer"]') || matrix.os }}
+    runs-on: ${{ (matrix.os == 'ubuntu-latest' && needs.changes.outputs.flyer == 'true') && fromJSON('["self-hosted", "flyer"]') || matrix.os }}
     # 35 on flyer while a new cadmpeg revision builds cold (about 27 min); back to 25 once the
     # cadmpeg decode slowdown in debug builds is fixed. Windows gets 60: GitHub's Windows runner
     # now passes 40 minutes on a cold build, and a cancelled run reads as a failed pull request.
@@ -439,7 +438,7 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target" >> "$GITHUB_ENV"
           if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; fi
           # Check, never install: the doc-tests need rustdoc and the default link needs rust-lld.
           bash scripts/ci-runner-toolchain.sh
@@ -625,7 +624,7 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target" >> "$GITHUB_ENV"
           if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; fi
           bash scripts/ci-runner-toolchain.sh
       - uses: Swatinem/rust-cache@v2
@@ -831,7 +830,7 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-roundtrip" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-roundtrip" >> "$GITHUB_ENV"
           if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; fi
           bash scripts/ci-runner-toolchain.sh
       # The Linux test job's build covers this one: restoring its cache keeps a second copy of the

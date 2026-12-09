@@ -3,11 +3,15 @@ use dutchman_core::{Report, Severity};
 use serde_json::Value;
 
 const GAPS: &[(&str, &str, &str)] = &[
+    ("overlapping blend groups with different tangent-chain settings", "history/blend-overlap-unresolved", "The overlapping selections have different tangent propagation settings; an equivalent combined blend has not been proven."),
     ("an extrude along its terminal cylinder axis", "history/terminal-cylinder-axis", "The extrusion direction is parallel to the terminal cylinder axis, so intersecting that cylindrical surface does not define a unique end."),
     ("a hole referring to a curved face", "history/curved-face-hole", "A curved support does not define a single sketch plane; a proven hole axis and entry location are needed."),
     ("its through-all cut has no earlier named body", "history/through-all-body-unresolved", "A through-all cut needs its earlier body resolved before its scope can be selected."),
     ("an extrude of a face to or from an object", "history/face-extrude-object", "A body-face profile with object extents needs a proven start frame and terminating surface."),
     ("fillets other than constant-radius or chord-length", "history/fillet-construction-unresolved", "This fillet construction has no exact editable mapping yet; substituting a constant radius would change its shape."),
+    ("variable fillets", "history/fillet-construction-unresolved", "This fillet's radius changes along its edges and has no exact editable mapping yet; substituting a constant radius would change its shape."),
+    ("curvature-continuous fillets", "history/fillet-construction-unresolved", "This fillet blends with curvature continuity and has no exact editable mapping yet; substituting a circular fillet would change its shape."),
+    ("fillets with a tangency weight", "history/fillet-construction-unresolved", "This fillet's tangency weight has no exact editable mapping yet; substituting a circular fillet would change its shape."),
     ("its edges include one the decoder picked as the likeliest", "history/fillet-edge-ambiguous", "The source names several possible edges for this fillet and the rounded one is not proven; rounding the likeliest could put the fillet on the wrong edge."),
     ("its thread designation", "history/thread-unit-mismatch", "The thread designation and numeric dimensions disagree; resolve the source thread table units before writing an editable annotation."),
 ];
