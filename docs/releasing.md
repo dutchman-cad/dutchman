@@ -348,7 +348,7 @@ Our self-hosted runners supplement GitHub's; they never make a run wait. At the 
 first-run check, the nightly Mac builds) uses our Mac runner only when no other job is running on
 it or waiting for it, and a `flyer` job uses `flyer` only while fewer jobs than `FLYER_SLOTS`
 (repository variable, default 6) hold or wait for it. A pull request's jobs use `flyer` only while
-at least four of those slots are free, so the merge queue and `main` always find one. Otherwise, and whenever the check fails, the
+at least four of those slots are free, so the merge queue and `main` always find one. `flyer` also needs runners that are online and idle now: the repository variable `FLYER_ONLINE`, kept current by the fleet, must be at least 1 (at least 4 for a pull request), and unset counts as none, so an offline flyer never queues a job. Otherwise, and whenever the check fails, the
 job runs on GitHub's hosted runners (`macos-latest`, `ubuntu-latest`). Pull requests from forks
 always use GitHub's runners. Moving a release
 build to a self-hosted runner needs a GitHub build and a self-hosted build of the same commit
