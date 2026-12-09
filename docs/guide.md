@@ -1585,6 +1585,13 @@ that does not say whether its holes are plated offers only Plated holes and
 Unplated holes. Tscircuit boards take no mapping.
 An older electronics module must be updated before we can offer these choices.
 
+### Missing linked components
+
+The result card puts missing linked components first, with the Fusion export fix. It lists
+up to 10 known names on a separate "Missing:" line, followed by "… and N more"; when names
+are unknown, it shows only the count. The command line shows the same warning before the other result details.
+The linked-components loss remains in the detailed report.
+
 If another file appears at an output name during desktop conversion, Dutchman asks
 whether to replace it or keep both. Keeping both saves the conversion under a
 numbered name. Inputs in the same batch always get separate output names.
