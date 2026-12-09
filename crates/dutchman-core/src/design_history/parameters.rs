@@ -1,5 +1,8 @@
-//! Experimental complete parameter reads. No converter calls this module.
+//! Complete parameter reads, and the binding of a dimension to a parameter's resolved value
+//! for the projection ([`Binder`]). Only the binding is called by the projection; the scoped
+//! [`read`] is not called by a converter yet.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::design::units::{Quantity, Unit, ValueKind};
@@ -278,6 +281,91 @@ pub(crate) fn dimension<'a>(
             Ok((Some(parameter), kind(value) == Some("negated")))
         }
         _ => Err("this dimension kind is not supported yet".into()),
+    }
+}
+
+/// A dimension bound to a parameter, read as the number the design resolved it to.
+#[derive(Debug, PartialEq)]
+pub(super) struct Bound {
+    /// The parameter's name in the source.
+    pub name: String,
+    /// The resolved value in design units (millimetres, radians), negated for a negated binding.
+    pub value: f64,
+}
+
+/// The parameter a dimension binds, by identity, with the value the design resolved it to.
+/// `None` for a literal. A parameter that does not state a resolved number is an `Err` that
+/// names it, so the feature is declined with a reason the user can act on.
+pub(super) fn bound(design: &Value, dimension: &Value) -> Result<Option<Bound>, String> {
+    let negated = match kind(dimension) {
+        Some("literal") => return Ok(None),
+        Some("parameter") => false,
+        Some("negated") => true,
+        _ => return Err("this dimension kind is not supported yet".to_owned()),
+    };
+    let id = payload(dimension)
+        .as_str()
+        .ok_or("a dimension has no parameter id")?;
+    let mut matches =
+        super::json::rows(design, "parameters").filter(|row| text(row, "id") == Some(id));
+    let row = matches
+        .next()
+        .ok_or_else(|| format!("dimension parameter {id} is missing"))?;
+    if matches.next().is_some() {
+        return Err(format!("dimension parameter {id} is ambiguous"));
+    }
+    let name = text(row, "name").unwrap_or(id);
+    let (cache, _) =
+        amount(row).map_err(|reason| format!("the parameter {name} is not readable: {reason}"))?;
+    match cache {
+        Some(ParameterAmount::Number(_)) => {}
+        Some(_) => return Err(format!("the parameter {name} does not state a number")),
+        None => return Err(format!("the parameter {name} has no resolved value")),
+    }
+    // The cache is stored in design units; `amount` only converted it for display.
+    let value = row
+        .get("value")
+        .map(payload)
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| format!("the parameter {name} has no resolved value"))?;
+    Ok(Some(Bound {
+        name: name.to_owned(),
+        value: if negated { -value } else { value },
+    }))
+}
+
+/// Resolves the dimensions of one feature at a time and remembers which parameters they
+/// bound, so the projected row can name them.
+pub(super) struct Binder<'a> {
+    design: &'a Value,
+    used: RefCell<BTreeSet<String>>,
+}
+
+impl<'a> Binder<'a> {
+    pub(super) fn new(design: &'a Value) -> Self {
+        Self {
+            design,
+            used: RefCell::new(BTreeSet::new()),
+        }
+    }
+
+    /// The number of a dimension: its literal, or the resolved value of the parameter it binds.
+    pub(super) fn number(&self, dimension: &Value) -> Result<f64, String> {
+        match bound(self.design, dimension)? {
+            None => super::json::number(dimension),
+            Some(found) => {
+                self.used.borrow_mut().insert(found.name);
+                Ok(found.value)
+            }
+        }
+    }
+
+    /// The names of the parameters bound since the last call, in name order.
+    pub(super) fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.used.borrow_mut())
+            .into_iter()
+            .collect()
     }
 }
 

@@ -112,6 +112,16 @@ pub(crate) fn design_only(
     sketches: Vec<(Value, Vec<Value>)>,
     rollback: Option<u32>,
 ) -> CadIr {
+    design_with_parameters(features, sketches, rollback, Vec::new())
+}
+
+/// [`design_only`] with the design's `parameters` arena.
+pub(crate) fn design_with_parameters(
+    features: Vec<Value>,
+    sketches: Vec<(Value, Vec<Value>)>,
+    rollback: Option<u32>,
+    parameters: Vec<Value>,
+) -> CadIr {
     let ir = cadmpeg_ir::examples::unit_cube().unwrap();
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
     let members: Vec<Value> = features
@@ -128,6 +138,7 @@ pub(crate) fn design_only(
     design["containers"] = json!([{"kind": "ordered", "value": {"id": TIMELINE, "kind": "timeline",
         "members": members, "folders": [], "rollback": rollback}}]);
     design["features"] = Value::Array(features);
+    design["parameters"] = Value::Array(parameters);
     design["sketches"] = Value::Array(sketches.iter().map(|(s, _)| s.clone()).collect());
     design["sketch_entities"] = Value::Array(
         sketches
@@ -654,4 +665,186 @@ fn a_repeated_empty_timeline_is_declined() {
         .err()
         .unwrap()
         .contains("repeated or cyclic"));
+}
+
+fn construction(resolved: Value) -> Value {
+    json!({"inputs": [], "after": [], "resolved_in": {}, "resolved": resolved})
+}
+
+fn xyz(v: [f64; 3]) -> Value {
+    json!({"x": v[0], "y": v[1], "z": v[2]})
+}
+
+fn datum(n: u32, name: &str, element: &str, construction: Value) -> Value {
+    let value = if element == "points" {
+        json!([construction])
+    } else {
+        construction
+    };
+    feature(
+        n,
+        name,
+        json!({"kind": "datum", "value": {"element": {"kind": element, "value": value},
+            "native_options": {}, "source_settings": {}}}),
+    )
+}
+
+/// A length parameter of the part, `value` mm, or one that states no resolved value.
+fn length_parameter(n: u32, name: &str, value: Option<f64>) -> Value {
+    let mut row = json!({"id": format!("test:design:parameter#{n}"), "scope": SCOPE, "name": name,
+        "kind": {"kind": "quantity", "value": {"length": 1, "mass": 0, "angle": 0, "time": 0}},
+        "unit": [{"symbol": "mm", "power": 1}], "definition": {"kind": "driven"},
+        "native_options": {}, "source_settings": {}});
+    if let Some(value) = value {
+        row["value"] = json!({"kind": "number", "value": value});
+    }
+    row
+}
+
+fn bound(n: u32) -> Value {
+    json!({"kind": "parameter", "value": format!("test:design:parameter#{n}")})
+}
+
+fn blind_to(dimension: Value) -> Value {
+    json!({"kind": "between", "start": {"kind": "at_origin"},
+        "end": {"kind": "amount", "value": dimension}})
+}
+
+#[test]
+fn datums_project_to_rows_and_do_not_decline() {
+    let plane = construction(
+        json!({"origin": xyz([0.0; 3]), "normal": xyz([0.0, 0.0, 1.0]),
+        "x_axis": xyz([1.0, 0.0, 0.0])}),
+    );
+    let axis = construction(json!({"origin": xyz([0.0; 3]), "direction": xyz([1.0, 0.0, 0.0])}));
+    let origin = construction(xyz([1.0, 2.0, 3.0]));
+    let mut ir = design_only(
+        vec![
+            datum(1, "Origin", "points", origin),
+            datum(2, "X Axis", "axis", axis),
+            datum(3, "XY Plane", "plane", plane),
+            feature(4, "Block", extrude(1, Some(blind(5.0)), new_body())),
+        ],
+        vec![square_sketch(1, 4)],
+        None,
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0);
+    assert!(!codes(&report).contains(&CODE_FEATURE.to_owned()));
+    let rows = rows(&ir);
+    let kinds: Vec<&str> = rows
+        .iter()
+        .map(|row| operation(row)["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "datum_point",
+            "datum_axis",
+            "datum_plane",
+            "sketch",
+            "extrude"
+        ]
+    );
+    assert_eq!(rows[0]["name"], "Origin");
+    assert_eq!(rows[0]["source_properties"]["projected_from"], "design");
+    assert_eq!(operation(&rows[0])["value"]["position"]["z"], 3.0);
+    assert_eq!(operation(&rows[1])["value"]["direction"]["x"], 1.0);
+    let frame = &operation(&rows[2])["value"]["frame"];
+    assert_eq!(frame["normal"]["z"], 1.0);
+    assert_eq!(frame["u_axis"]["x"], 1.0);
+}
+
+#[test]
+fn a_datum_with_no_resolved_placement_declines_with_its_reason() {
+    let mut ir = design_only(
+        vec![datum(
+            1,
+            "XY Plane",
+            "plane",
+            json!({"inputs": [], "after": [], "resolved_in": {}}),
+        )],
+        vec![],
+        None,
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 1);
+    let loss = report
+        .losses()
+        .iter()
+        .find(|loss| loss.code.as_deref() == Some(CODE_FEATURE))
+        .unwrap();
+    assert!(loss.detail.contains("not resolved"), "{}", loss.detail);
+}
+
+#[test]
+fn a_parameter_bound_depth_projects_its_value_and_names_the_parameter() {
+    let mut ir = design_with_parameters(
+        vec![feature(
+            1,
+            "Block",
+            extrude(1, Some(blind_to(bound(1))), new_body()),
+        )],
+        vec![square_sketch(1, 1)],
+        None,
+        vec![length_parameter(1, "Depth", Some(7.5))],
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0);
+    let rows = rows(&ir);
+    let extrude = &rows[1];
+    assert_eq!(operation(extrude)["kind"], "extrude");
+    assert_eq!(
+        operation(extrude)["value"]["extent"]["side"]["termination"]["length"],
+        7.5
+    );
+    assert_eq!(extrude["source_properties"]["bound_parameter"], "Depth");
+    assert_eq!(extrude["source_properties"]["projected_from"], "design");
+    assert!(rows[0]["source_properties"]
+        .get("bound_parameter")
+        .is_none());
+}
+
+#[test]
+fn a_parameter_without_a_resolved_value_declines_naming_it() {
+    let mut ir = design_with_parameters(
+        vec![feature(
+            1,
+            "Block",
+            extrude(1, Some(blind_to(bound(1))), new_body()),
+        )],
+        vec![square_sketch(1, 1)],
+        None,
+        vec![length_parameter(1, "Depth", None)],
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 1);
+    assert_eq!(operation_kind(&ir), "native");
+    let loss = report
+        .losses()
+        .iter()
+        .find(|loss| loss.code.as_deref() == Some(CODE_FEATURE))
+        .unwrap();
+    assert!(loss.detail.contains("Depth"), "{}", loss.detail);
+    assert!(loss.detail.contains("no resolved value"), "{}", loss.detail);
+}
+
+#[test]
+fn a_dimension_naming_no_parameter_declines() {
+    let mut ir = design_only(
+        vec![feature(
+            1,
+            "Block",
+            extrude(1, Some(blind_to(bound(9))), new_body()),
+        )],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    assert_eq!(operation_kind(&ir), "native");
 }
