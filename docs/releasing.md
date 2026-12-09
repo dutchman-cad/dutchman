@@ -352,8 +352,11 @@ to match bit for bit first.
 
 ## Stable and nightly
 
-Dutchman pins `raykholo/cadmpeg` at `e4cda161b331d9d85b7245b42edee4baf5a50a2d`, tag
-`dutchman-pin-2026-12-08d`: `dutchman-pin-2026-12-02k2` plus two-sided through-all extent and Thread
+Dutchman pins `raykholo/cadmpeg` at `53ebf040b23445189264a81b6c440e5215a864cc`, tag
+`dutchman-pin-2026-12-09`: `dutchman-pin-2026-12-08d` plus Fusion two-sided through-all Extrude
+decoding (#2933), attributed legacy placements with leading path elements (#3124) and SolidWorks
+revolve profiles and axes from their stored references (#2927, #2829, #2904). The
+`dutchman-pin-2026-12-08d` tag was `dutchman-pin-2026-12-02k2` plus two-sided through-all extent and Thread
 input-face fixes, the Onshape bundle check from cadmpeg PR https://github.com/cadmpeg/cadmpeg/pull/2922,
 FreeCAD Group and Body member states, Solid Edge assembly occurrences and relations, Inventor revolve
 directions, SolidWorks sketch block placement (https://github.com/cadmpeg/cadmpeg/pull/2666), the Fusion
