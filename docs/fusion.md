@@ -27,7 +27,8 @@ can retain editable history on SolidCraft 0.52 or newer for surface intersection
 extended tool, when the historical input faces have resolved boundaries and lie on one
 uniquely named earlier body. A flat tool face extended is its plane, so the partition is
 written as a split by that plane. Sketch, edge, and curved-face tools, several planes, and
-incomplete face selections retain the imported final shape with a named reason.
+incomplete face selections are left out with a named reason; a Split Face changes no
+shape, so the features after it keep their editable history on the unpartitioned faces.
 
 Linked components whose designs are absent from the file are left out and reported,
 including unresolved placeholders in definition-owned product structure. Export the
@@ -42,9 +43,10 @@ An unreadable sketch point no longer discards otherwise readable design history.
 component occurrence frames and inserted-component placements resolve, and construction-plane
 mirrors read their selected work plane. Known simple and clearance hole forms no longer
 report an assumed diameter; tapped holes still report how their stored bore is interpreted.
-A Fusion coordinate system that cadmpeg keeps only as construction references builds no geometry,
-so the history continues past it; a later feature that needs its placement is refused with a reason
-that names it.
+A Fusion coordinate system or joint origin that cadmpeg keeps as a native construction
+reference builds no geometry, so history continues past it when unused. Consumers that
+already carry resolved placements need no separate datum; unresolved consumers remain
+reported with a reason.
 
 Bodies now follow the component that stored them, and component placements read from saved
 local occurrence paths, so more designs open as placed parts with their own history. A local
@@ -547,6 +549,10 @@ timeline is in the file, but cadmpeg could not decode it, followed by what it co
 
 ## Trimmed and unresolved profile regions
 
+A through-all hole can use the proven cap of an earlier extrusion whose explicit profile
+region takes its single sketch loop. The complete cap boundary must still match; a
+face present only in the final shape does not prove an entry face for the hole.
+
 One stored sketch loop does not prove a native profile selection when other solid
 curves remain, including curves needed by a later trimmed cut. Dutchman requires
 source-confirmed inference in that case; otherwise it preserves the final shape
@@ -1010,16 +1016,36 @@ history body for that feature, or its final body when no later feature changes i
 Degraded loss `history/curved-end-imported` keeps the refusal reason, and later features
 continue. Joins, cuts and extrudes with no stored result still stop there.
 
+This includes an extrude whose "to" face is a historical face of the feature's own input state
+that the source states as curved (the reason then says it is a curved face, naming the kind, so
+it can be told from a flat one). A face the source states as flat, or with no single stated
+carrier, keeps its ordinary refusal.
+
 Fusion thread construction records carry a designation, nominal-size text, profile/type,
 physical pitch, and, in extended records, class and hand controls. The cosmetic mapper reads
-the designation, numeric `diameter`, string `standard`, pitch and extent from CADIR. It does
-not consume structured ThreadSpec standard/class, hand or major/minor/pitch diameters;
+the designation, numeric `diameter`, string `standard`, pitch and extent from CADIR, or
+the nominal size and standard from an extended ThreadSpec. It does not reproduce the
+class annotation, hand or pitch diameter;
 modeled operations stop before that mapping. Their presence alone does not prove an exact
 target groove profile.
 Dutchman uses only that neutral operation. The table designation supplies the nominal size;
 secondary numeric values are compared at their serialized decimal precision. Unsupported
 class or hand suffixes in a designation are still reported. See [cosmetic threads](history.md)
 for rounding, inch units, and target limits.
+
+On SolidCraft 0.54.1 and newer, a cosmetic thread can also resize a cylinder to its
+stored class diameter: the external major diameter or internal minor diameter.
+Dutchman proves the change from the resolved class-sized face and an earlier cylinder,
+or pairs a design-layer ThreadSpec with its model-history projection by feature identity.
+In the latter case, literal class dimensions and the captured input-cylinder witness
+establish the resize even when the legacy projection omits those dimensions. A resolved
+face identity still describes final geometry; it must not replace the input witness
+when the thread changed the cylinder's radius. The face still needs
+a complete cylindrical band, and the radius change must stay within 3 %.
+Dutchman inserts an offset-face step before the annotation and requires complete replay
+verification. Cylinders already at the class radius keep their size; older targets keep
+the existing behavior and report an unproven resize as
+`history/thread-face-resize-unproven`.
 
 A captured base import can name the same body by its final and historical geometry
 identities. A Move selecting the sole body in its own input state resolves those

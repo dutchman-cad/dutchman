@@ -1177,14 +1177,27 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
             .map(super::profile::planar)
             .and_then(|profile| profile.get("kind"))
             .and_then(Value::as_str),
-        Some("sketch" | "sketch_profiles")
+        Some("sketch" | "sketch_profiles" | "sketch_regions")
     ) {
         return None;
     }
     let length = number(op.pointer("/extent/side/termination/length"))?;
-    let Ok((sketch_id, _)) = super::profile::profile(op.get("profile"), ctx) else {
+    let Ok((sketch_id, selection)) = super::profile::profile(op.get("profile"), ctx) else {
         return None;
     };
+    // A region can prove the same cap only when the mapper established that
+    // it takes the whole sketch. The single-loop and complete-boundary checks
+    // below still reject subdivisions, holes, and faces introduced later.
+    if op
+        .get("profile")
+        .map(super::profile::planar)
+        .and_then(|profile| profile.get("kind"))
+        .and_then(Value::as_str)
+        == Some("sketch_regions")
+        && selection.get("type").and_then(Value::as_str) != Some("all")
+    {
+        return None;
+    }
     let sketch = ctx.sketches.get(&sketch_id)?;
     let profiles = ctx
         .row("sketches", &sketch_id)

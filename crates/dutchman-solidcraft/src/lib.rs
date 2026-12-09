@@ -36,6 +36,7 @@ mod tolerances;
 pub use tolerances::report as verification_tolerances;
 #[cfg(test)]
 mod testing;
+mod thumbnail;
 mod verdicts;
 mod verify;
 pub use verdicts::{FeatureVerdict, PartVerdicts, Verdict};
@@ -1023,6 +1024,7 @@ impl SolidCraftWriter {
                                 step,
                                 cli.as_ref(),
                                 self.timeout.saturating_sub(started.elapsed()),
+                                report,
                             )
                         })
                     });
@@ -1096,7 +1098,7 @@ impl SolidCraftWriter {
                     if !checkpoint_verified && (differs.is_some() || conflict.is_some()) {
                         let budget = self.timeout.saturating_sub(started.elapsed());
                         if let Some(stop) =
-                            self.checkpoint_stop(model, history, step, cli.as_ref(), budget)
+                            self.checkpoint_stop(model, history, step, cli.as_ref(), budget, report)
                         {
                             checkpoint_verified = true;
                             let Some((source, reason)) = stop else {
@@ -1170,8 +1172,10 @@ impl SolidCraftWriter {
 
     /// Walk source checkpoints in order; never keep an edit across a missing or
     /// unverified checkpoint. It uses the endpoint comparison's tolerances, but passes a
-    /// checkpoint only when every replayed body was measured.
+    /// checkpoint only when every rebuilt body was measured. Named measurement errors
+    /// on stored base imports leave those source bodies explicitly unchecked.
     /// Outer None means no usable checkpoints; inner None means every edit passed.
+    #[allow(clippy::too_many_arguments)]
     fn checkpoint_stop(
         &self,
         model: &Model,
@@ -1179,6 +1183,7 @@ impl SolidCraftWriter {
         step: &str,
         cli: &(impl SolidCraftEvaluator + ?Sized),
         budget: Duration,
+        report: &mut Report,
     ) -> Option<Option<(usize, String)>> {
         if history.stored_bodies.is_empty() {
             return None;
@@ -1214,22 +1219,51 @@ impl SolidCraftWriter {
             if self.memory_refusal().is_some() {
                 return Some(Some(unverified()));
             }
-            let (outcome, bodies) =
-                if let Some(bodies) = batch.as_ref().and_then(|batch| batch.get(&id)) {
-                    (verify::Outcome::Matches, Some(bodies.clone()))
-                } else {
-                    let prefix = through_last(history, &[id]);
-                    let design = self
-                        .history_design(
-                            model,
-                            prefix.as_ref().unwrap_or(history),
-                            step,
-                            Live::History,
-                            false,
-                        )
-                        .ok()?;
-                    verify::replay(cli, remaining, &design)
-                };
+            let (outcome, bodies) = if let Some(bodies) =
+                batch.as_ref().and_then(|batch| batch.get(&id))
+            {
+                (verify::Outcome::Matches, Some(bodies.clone()))
+            } else {
+                let prefix = through_last(history, &[id]);
+                let design = self
+                    .history_design(
+                        model,
+                        prefix.as_ref().unwrap_or(history),
+                        step,
+                        Live::History,
+                        false,
+                    )
+                    .ok()?;
+                // Stored source imports remain source evidence at later checkpoints.
+                // Batch answers with body errors fall back here as well.
+                let names: Vec<Value> = history
+                    .features
+                    .iter()
+                    .take_while(|earlier| earlier.get("id").and_then(Value::as_u64) != Some(id))
+                    .chain(std::iter::once(feature))
+                    .filter(|earlier| earlier.get("type").and_then(Value::as_str) == Some("import"))
+                    .filter_map(|earlier| earlier.get("body_names").and_then(Value::as_array))
+                    .flatten()
+                    .cloned()
+                    .collect();
+                let (outcome, bodies, notes) =
+                    verify::source_checkpoint(cli, remaining, &design, &names, stored);
+                let unchecked = !notes.is_empty();
+                for note in notes {
+                    report.push_coded(
+                        Severity::Degraded,
+                        model.name.as_str(),
+                        "history/checkpoint-body-unchecked",
+                        &note,
+                    );
+                }
+                // The source checkpoint helper compared all measured bodies and
+                // accounted for the remaining centers with named source errors.
+                if unchecked && matches!(outcome, verify::Outcome::Matches) {
+                    continue;
+                }
+                (outcome, bodies)
+            };
             if !matches!(outcome, verify::Outcome::Matches) || bodies.is_none() {
                 return Some(Some(unverified()));
             }
@@ -2279,6 +2313,7 @@ impl Writer for SolidCraftWriter {
             let bytes =
                 container::Container::empty().finish(&document::parameters_design(model, &[]))?;
             report.set_outcome(empty_outcome());
+            let bytes = self.with_thumbnail(bytes, report);
             return out
                 .write_all(&bytes)
                 .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
@@ -2309,6 +2344,7 @@ impl Writer for SolidCraftWriter {
                 &model.name,
                 final_evaluator.as_ref(),
             );
+            let bytes = self.with_thumbnail(bytes, report);
             let result = out
                 .write_all(&bytes)
                 .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
@@ -2340,6 +2376,7 @@ impl Writer for SolidCraftWriter {
                 features: Vec::new(),
             });
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
+            let bytes = self.with_thumbnail(bytes, report);
             return out
                 .write_all(&bytes)
                 .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
@@ -2357,6 +2394,7 @@ impl Writer for SolidCraftWriter {
             let bytes = container::Container::empty()
                 .finish(&document::parameters_design(model, &params))?;
             report.set_outcome(parameters_outcome(model));
+            let bytes = self.with_thumbnail(bytes, report);
             return out
                 .write_all(&bytes)
                 .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
@@ -2402,6 +2440,7 @@ impl Writer for SolidCraftWriter {
                 features: mapping.features,
             });
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
+            let bytes = self.with_thumbnail(bytes, report);
             return out
                 .write_all(&bytes)
                 .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
@@ -2684,6 +2723,7 @@ impl Writer for SolidCraftWriter {
             mesh::add_to_container(&bytes, model, &meshes, self.should_stand_up(), report)?
         };
         let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
+        let bytes = self.with_thumbnail(bytes, report);
         out.write_all(&bytes)
             .map_err(|err| Error::Encode(format!("cannot write the design: {err}")))
     }

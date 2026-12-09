@@ -329,19 +329,22 @@ still mounts, retains all three items and passes `hdiutil verify`.
 Every binary that is published (release archives, the AppImage, the Windows installer, the
 plugin zip, the container image) is built on GitHub's hosted runners, which start clean for
 each job. The self-hosted `flyer` runners run CI checks only (`ci.yml`: clippy,
-docs, the Linux tests and the SolidCraft round-trip; `placements.yml`: the two small placement
-checks), never anything that ships. A job uses them only when the run is a merge queue group, a
+docs, the Linux tests, the SolidCraft round-trip, the `wasm` and `msrv` checks and the plugin
+size and host jobs; `placements.yml`: the two small placement checks), never anything that ships.
+The `wasm`, `msrv` and plugin jobs need the runners labeled `flyer-wasm`, which carry the 1.88
+toolchain beside stable, both wasm targets, `wasm-tools` and a permanent swap file, so the jobs
+never install anything or need root there. A job uses them only when the run is a merge queue group, a
 push to `main`, or a pull request from this repository (not a fork) whose author is not a bot
 (Dependabot stays on GitHub, because it runs new dependencies' build scripts); everything else,
 and every run while the repository variable `FLYER` is `off`, uses GitHub's runners. ARM, Windows,
-Docker, root-needing jobs, `msrv` and `wasm` (which install an older toolchain or extra targets)
-stay on GitHub.
+Docker and root-needing jobs stay on GitHub.
 
 Our self-hosted runners supplement GitHub's; they never make a run wait. At the start of each run,
 `scripts/pick-runners.sh` reads the repository's queued and running jobs: a macOS job (tests, the
 first-run check, the nightly Mac builds) uses our Mac runner only when no other job is running on
 it or waiting for it, and a `flyer` job uses `flyer` only while fewer jobs than `FLYER_SLOTS`
-(repository variable, default 6) hold or wait for it. Otherwise, and whenever the check fails, the
+(repository variable, default 6) hold or wait for it. A pull request's jobs use `flyer` only while
+at least two of those slots are free, so the merge queue and `main` always find one. Otherwise, and whenever the check fails, the
 job runs on GitHub's hosted runners (`macos-latest`, `ubuntu-latest`). Pull requests from forks
 always use GitHub's runners. Moving a release
 build to a self-hosted runner needs a GitHub build and a self-hosted build of the same commit
@@ -359,7 +362,17 @@ exception to the stable-release policy below.
 
 A stable release depends on cadmpeg at one commit of its `main` branch, taken from cadmpeg's
 own repository (`https://github.com/cadmpeg/cadmpeg`) and pinned as the same `rev` for every
-cadmpeg crate in the workspace `Cargo.toml`. Move the pin after a batch of
+cadmpeg crate in the workspace `Cargo.toml`. Every pin PR gets the corpus comparison: CI builds the base and head release converters,
+runs the public, checksum-pinned placement assemblies in `scripts/pin-corpus.json` across
+eight shards with a 420-second limit per file and revision, and requires no rebuilt-history
+losses or new timeouts. The merge queue repeats the comparison. This initial corpus covers
+three public assemblies; it does not cover the full reference library. To accept a deliberate
+change, add an `## Expected changes` heading to the PR body and a bullet
+``- `filename.f3d`: reason`` (with backticks around the exact corpus filename).
+Each exception needs a reason; gains need no exception. Artifacts retain per-file results
+and the comparison summary records counts before and after.
+
+Move the pin after a batch of
 cadmpeg merges: set the new commit, run `cargo update -p cadmpeg-core -p cadmpeg-ir -p
 cadmpeg-registry`, then the full tests, the SolidCraft round trip and the anonymous-report
 leak check on a real library before merging it. The pin pull request must pass the "Placements" check
