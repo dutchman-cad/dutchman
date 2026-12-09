@@ -480,15 +480,12 @@ jobs:
       matrix:
         # ARM64 is test-arm below, which gets a second try when its runner is shut down.
         os: ${{ fromJSON((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.platform != 'true')) && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
-    # Linux runs on the self-hosted 'flyer' runners when needs.changes.outputs.flyer is 'true':
-    # the merge queue, main, and pull requests from this repository by people (never forks or
-    # bots). Warm build: about 6 min against 12 on GitHub. Set the repository variable FLYER to
-    # 'off' to send these runs back to GitHub.
-    runs-on: ${{ (matrix.os == 'ubuntu-latest' && needs.changes.outputs.flyer == 'true') && fromJSON('["self-hosted", "flyer"]') || matrix.os }}
-    # 35 on flyer while a new cadmpeg revision builds cold (about 27 min); back to 25 once the
-    # cadmpeg decode slowdown in debug builds is fixed. Windows gets 60: GitHub's Windows runner
-    # now passes 40 minutes on a cold build, and a cancelled run reads as a failed pull request.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || (needs.changes.outputs.flyer == 'true' && 35 || 45) }}
+    # GitHub-hosted for every event: on the shared flyer runner this job ran about twice as long
+    # as on GitHub (p50 18.8 min) and kept reaching its time limit. flyer keeps the other jobs.
+    runs-on: ${{ matrix.os }}
+    # Windows gets 60: GitHub's Windows runner passes 40 minutes on a cold build, and a cancelled
+    # run reads as a failed pull request.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || 45 }}
     env:
       # Debug info is most of a cold Windows build's time and is not needed to run the tests.
       CARGO_PROFILE_DEV_DEBUG: "0"

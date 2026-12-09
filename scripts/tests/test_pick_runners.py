@@ -124,19 +124,19 @@ class PickRunners(unittest.TestCase):
             data = {"runs": {"in_progress": [2]}, "jobs": {"2": [flyer] * count}}
             self.assertEqual(self.pick(data)["flyer"], "true" if count < 6 else "false")
 
-    def test_pull_requests_get_flyer_only_while_two_slots_are_free(self):
+    def test_pull_requests_get_flyer_only_while_four_slots_are_free(self):
         flyer = job("in_progress", "self-hosted", "flyer")
         for count in range(0, 8):
             data = {"runs": {"in_progress": [2]}, "jobs": {"2": [flyer] * count}}
             picked = self.pick(data)
-            self.assertEqual(picked["flyer_spare"], "true" if count <= 4 else "false", count)
+            self.assertEqual(picked["flyer_spare"], "true" if count <= 2 else "false", count)
             # Spare implies free: a pull request never takes the last slot.
             if picked["flyer_spare"] == "true":
                 self.assertEqual(picked["flyer"], "true", count)
         data = {"runs": {"queued": [2]}, "jobs": {"2": [job("queued", "self-hosted", "flyer")]}}
-        self.assertEqual(self.pick(data, slots="3")["flyer_spare"], "true")
-        self.assertEqual(self.pick(data, slots="2")["flyer_spare"], "false")
-        self.assertEqual(self.pick({"runs": {}}, slots="1")["flyer_spare"], "false")
+        self.assertEqual(self.pick(data, slots="5")["flyer_spare"], "true")
+        self.assertEqual(self.pick(data, slots="4")["flyer_spare"], "false")
+        self.assertEqual(self.pick({"runs": {}}, slots="3")["flyer_spare"], "false")
 
     def test_fork_and_bot_pull_requests_never_use_flyer(self):
         for name in ("ci.yml", "placements.yml"):
