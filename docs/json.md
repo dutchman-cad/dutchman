@@ -2400,6 +2400,11 @@ measured replayed body within tolerance. A checkpoint that is missing, whose rep
 whose replayed bodies lack a center or box stops the history with a `Degraded` loss coded
 `history/checkpoint-unverified` and the reason
 `source checkpoint could not be verified after this feature`.
+At any checkpoint, an explicit measurement error naming a source body from a stored
+base import at or before that checkpoint leaves that body unchecked instead of blocking the feature. Measured bodies
+must still match stored centers. Each unchecked body produces a `Degraded` loss coded
+`history/checkpoint-body-unchecked` naming the body and SolidCraft's reason.
+Errors on rebuilt bodies still stop the checkpoint; final-design verification is unchanged.
 
 Electronics modules may add `board_model_sources`, an object with all eight unsigned counts: `embedded`, `file`, `project`, `kicad`, `user`, `standard`, `board`, `missing`. Each count is capped at the package placement limit. `board_missing_models` lists bounded `designator`, `footprint`, and `link` strings with optional `fallback: "standard"`. `kicad_install_found` is a boolean; optional `kicad_version_used` is a string of at most 128 bytes. These fields are absent with older modules. Missing-model lists are bounded by the package placement limit, strings by 4096 bytes.
 
@@ -2446,6 +2451,14 @@ Degraded map-stage losses when these constructions stop editable replay. Their
 messages retain the mapper's reason and explain the missing construction evidence.
 The imported final geometry and existing history stop are unchanged. These are
 additional loss records; no fields or schema versions change.
+
+`history/blend-overlap-unresolved` reports overlapping historical blend edge groups with
+different tangent-chain settings. Their combined selection is not proven equivalent, so
+Dutchman retains the original final geometry rather than dropping a continuation or
+blending an already replaced edge twice.
+
+`history/fillet-construction-unresolved` also covers variable-radius,
+curvature-continuous, and weighted fillets.
 
 On SolidCraft 0.52 and newer, a through-all cut can also follow a single earlier
 new-body extrude without a decoded body name, provided only sketches intervene.

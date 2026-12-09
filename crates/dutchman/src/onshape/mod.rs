@@ -8,7 +8,10 @@ mod store;
 use auth::Auth;
 pub use auth::{BearerToken, Credentials, FetchAuth};
 use http::Session;
-pub use http::{FetchProgress, HttpClient, NetworkClient, Request, Response};
+pub use http::{
+    parse_min_interval, process_last_call, FetchProgress, HttpClient, LastCall, NetworkClient,
+    Paced, Request, Response, MAX_MIN_INTERVAL,
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -413,6 +416,10 @@ pub struct FetchOptions {
     /// Also capture an assembly STEP (2 to 22 more API calls, depending on how long Onshape takes).
     #[arg(long)]
     pub assembly_step: bool,
+    /// Least seconds between Onshape API calls in a fetch, and between fetches one after
+    /// another (0 to 600). Default 0: no added wait. A 429 still waits for Retry-After.
+    #[arg(long, default_value_t = 0.0, value_name = "SECONDS")]
+    pub min_interval: f64,
 }
 
 /// Everything a fetch needs that does not come from Onshape.
@@ -426,6 +433,7 @@ struct Setup {
 }
 
 fn setup(options: &FetchOptions) -> Result<Setup> {
+    parse_min_interval(options.min_interval)?;
     let source = DocumentUrl::parse(&options.document_url, options.version.as_deref())?;
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).ok_or_else(|| Error::new(ErrorKind::Io, "Set HOME or USERPROFILE so Dutchman can find its private Onshape config and cache."))?;
     let credentials = FetchAuth::find(&Store::system(), options.bearer_token_file.as_deref())?
@@ -573,8 +581,14 @@ pub fn run_with_progress(
         let progress = progress
             .as_mut()
             .map(|progress| &mut **progress as &mut dyn FetchProgress);
+        let mut network = NetworkClient::default();
+        let mut client = Paced::new(
+            &mut network,
+            parse_min_interval(options.min_interval)?,
+            process_last_call(),
+        );
         let result = fetch_gated_watched(
-            &mut NetworkClient::default(),
+            &mut client,
             &setup.credentials,
             &setup.source,
             &setup.output,
@@ -604,12 +618,13 @@ pub fn run_with_progress(
 /// anything is spent. Spends only the few calls that list the document.
 pub fn estimate(options: &FetchOptions) -> Result<Estimate> {
     let setup = setup(options)?;
-    estimate_calls(
-        &mut NetworkClient::default(),
-        &setup.credentials,
-        &setup.source,
-        &setup.cache,
-    )
+    let mut network = NetworkClient::default();
+    let mut client = Paced::new(
+        &mut network,
+        parse_min_interval(options.min_interval)?,
+        process_last_call(),
+    );
+    estimate_calls(&mut client, &setup.credentials, &setup.source, &setup.cache)
 }
 
 /// Fetches after the estimate was shown and, if it was above [`ASK_ABOVE_CALLS`], allowed.
@@ -627,8 +642,14 @@ pub fn run_after_with_progress(
         let progress = progress
             .as_mut()
             .map(|progress| &mut **progress as &mut dyn FetchProgress);
+        let mut network = NetworkClient::default();
+        let mut client = Paced::new(
+            &mut network,
+            parse_min_interval(options.min_interval)?,
+            process_last_call(),
+        );
         let result = fetch_auth(
-            &mut NetworkClient::default(),
+            &mut client,
             setup.credentials.as_auth(),
             &setup.source,
             &setup.output,
@@ -1207,6 +1228,7 @@ struct Fetcher<'a, 'b, C> {
     hits: u32,
     files: BTreeMap<String, Vec<u8>>,
     total: usize,
+    notes: Vec<String>,
 }
 impl<C: HttpClient> Fetcher<'_, '_, C> {
     fn record_source(&mut self, name: &str, kind: &str) {
@@ -1319,7 +1341,12 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         Ok(())
     }
     /// Cache by source as well as endpoint so a source revision never reuses an old result.
-    fn featurescript(&mut self, base: &str, prefix: &str, features: &[Value]) -> Result<Value> {
+    fn featurescript(
+        &mut self,
+        base: &str,
+        prefix: &str,
+        features: &[Value],
+    ) -> Result<Option<Value>> {
         let ids: Vec<_> = features
             .iter()
             .filter_map(|f| f.get("featureId").and_then(Value::as_str))
@@ -1341,35 +1368,44 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
         })?;
         let path = format!("{base}/featurescript");
         let cache = self.cache_file(&path, &hash(&body));
-        let (bytes, kind) = if cache.exists() {
+        let bytes = if cache.exists() {
             self.hits += 1;
-            (read_bounded(&cache, MAX_RESPONSE)?, Body::Cached)
+            read_bounded(&cache, MAX_RESPONSE)?
         } else {
-            let response = self.session.request("POST", &path, "", &body)?;
-            if response.status != 200 {
-                return Err(response_error(
-                    Call::Featurescript,
-                    Problem::Status(response.status, Body::of(&response)),
-                ));
+            let response = match self.session.request("POST", &path, "", &body) {
+                Ok(response) => response,
+                Err(error) if error.kind == ErrorKind::Throttle => {
+                    return Ok(self.snapshot_unavailable(Some(429)));
+                }
+                Err(error) => return Err(error),
+            };
+            self.session.credentials.check_bytes(&response.body)?;
+            // Check safety and consistency even when the endpoint refuses the snapshot.
+            if let Ok(value) = serde_json::from_slice::<Value>(&response.body) {
+                self.session.credentials.check_json(&value)?;
+                privacy(&value)?;
+                check_microversion(&value, &self.microversion)?;
             }
-            let kind = Body::of(&response);
-            (response.body, kind)
+            if response.status != 200 {
+                return Ok(self.snapshot_unavailable(Some(response.status)));
+            }
+            response.body
         };
         self.session.credentials.check_bytes(&bytes)?;
-        let reply: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| response_error(Call::Featurescript, Problem::NotJson(kind)))?;
+        let reply: Value = match serde_json::from_slice(&bytes) {
+            Ok(reply) => reply,
+            Err(_) => return Ok(self.snapshot_unavailable(None)),
+        };
         self.session.credentials.check_json(&reply)?;
         privacy(&reply)?;
         check_microversion(&reply, &self.microversion)?;
-        let snapshot = decode_fs_value(
-            reply.get("result").ok_or_else(|| {
-                response_error(
-                    Call::Featurescript,
-                    Problem::Shape("snapshot result missing"),
-                )
-            })?,
-            0,
-        )?;
+        let Some(result) = reply.get("result") else {
+            return Ok(self.snapshot_unavailable(None));
+        };
+        let snapshot = match decode_fs_value(result, 0) {
+            Ok(snapshot) => snapshot,
+            Err(_) => return Ok(self.snapshot_unavailable(None)),
+        };
         privacy(&snapshot)?;
         self.session.credentials.check_json(&snapshot)?;
         if snapshot.get("schemaVersion").and_then(Value::as_f64) != Some(1.0)
@@ -1378,14 +1414,25 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
                 .and_then(Value::as_array)
                 .is_none()
         {
-            return Err(response_error(
-                Call::Featurescript,
-                Problem::Shape("snapshot shape unexpected"),
-            ));
+            return Ok(self.snapshot_unavailable(None));
+        }
+        if snapshot
+            .get("entityIds")
+            .and_then(Value::as_array)
+            .is_some_and(|ids| ids.iter().any(|id| !id.is_string()))
+        {
+            return Ok(self.snapshot_unavailable(None));
         }
         self.cache_response(&cache, &bytes)?;
         self.add(format!("{prefix}/featurescript.json"), bytes)?;
-        Ok(snapshot)
+        Ok(Some(snapshot))
+    }
+    fn snapshot_unavailable(&mut self, status: Option<u16>) -> Option<Value> {
+        let reason = status
+            .map(|status| format!(" (HTTP {status})"))
+            .unwrap_or_default();
+        self.notes.push(format!("Onshape did not run the FeatureScript snapshot{reason}, so this bundle uses rollback captures and the separate variables and sketches replies instead; the design still converts."));
+        None
     }
     fn raw(
         &mut self,
@@ -1820,37 +1867,52 @@ fn capture<C: HttpClient>(
                 }
                 derived::capture_references(&mut fetcher, list, scope, ancestry)?;
                 let snapshot = fetcher.featurescript(&base, &prefix, list)?;
-                paths.insert("featurescript", format!("{prefix}/featurescript.json"));
-                let final_ids: BTreeSet<String> = snapshot
-                    .get("entityIds")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| {
-                        response_error(
-                            Call::Assembly,
-                            Problem::Shape("tab fields missing or unexpected"),
-                        )
-                    })?
-                    .iter()
-                    .map(|id| {
-                        id.as_str().map(str::to_owned).ok_or_else(|| {
-                            response_error(
-                                Call::Assembly,
-                                Problem::Shape("tab fields missing or unexpected"),
-                            )
-                        })
-                    })
-                    .collect::<Result<_>>()?;
+                let final_ids: Option<BTreeSet<String>> = snapshot.as_ref().map(|snapshot| {
+                    paths.insert("featurescript", format!("{prefix}/featurescript.json"));
+                    snapshot
+                        .get("entityIds")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                });
                 let mut wanted = BTreeSet::new();
                 for (i, feature) in list.iter().enumerate() {
                     if feature.get("suppressed").and_then(Value::as_bool) != Some(true)
-                        && missing_selection(feature, &final_ids, 0)?
+                        && match &final_ids {
+                            Some(ids) => missing_selection(feature, ids, 0)?,
+                            None => needs_topology(feature, 0)?,
+                        }
                     {
                         wanted.insert(i);
                     }
                 }
-                fetcher
-                    .session
-                    .allow(u32::try_from(wanted.len()).unwrap_or(u32::MAX));
+                if final_ids.is_none() {
+                    // Before/after parts identify the part made by each feature.
+                    for i in part_creators(list) {
+                        wanted.insert(i);
+                        wanted.insert(i.saturating_add(1));
+                    }
+                    if ancestry.len() > 1 {
+                        wanted.insert(list.len());
+                    }
+                }
+                let configuration_path = format!(
+                    "{API}/elements/d/{}/{content_kind}/{content_id}/e/{eid}/configuration",
+                    source.document
+                );
+                let variables_path = format!(
+                    "{API}/variables/d/{}/{}/{}/e/{eid}/variables",
+                    source.document, source.kind, source.version
+                );
+                const VARIABLES_QUERY: &str = "includeValuesAndReferencedVariables=true";
+                fetcher.session.allow(
+                    u32::try_from(wanted.len())
+                        .unwrap_or(u32::MAX)
+                        .saturating_add(if final_ids.is_none() { 3 } else { 0 }),
+                );
                 // Count only requests still missing from this pinned capture. Export job
                 // state survives a stop, so its remaining poll/download calls count once.
                 let mut remaining = 0u32;
@@ -1859,6 +1921,13 @@ fn capture<C: HttpClient>(
                         &format!("{base}/bodydetails"),
                         &bodydetails_query(*i, list.len()),
                     ));
+                }
+                if final_ids.is_none() {
+                    remaining = remaining.saturating_add(fetcher.missing(&configuration_path, ""));
+                    remaining =
+                        remaining.saturating_add(fetcher.missing(&variables_path, VARIABLES_QUERY));
+                    remaining =
+                        remaining.saturating_add(fetcher.missing(&format!("{base}/sketches"), ""));
                 }
                 if !sketch_only(list) {
                     remaining = remaining.saturating_add(fetcher.step_calls_missing(source, &eid)?);
@@ -1887,10 +1956,31 @@ fn capture<C: HttpClient>(
                     })?,
                 )?;
                 paths.insert("bodydetails", index);
+                if final_ids.is_none() {
+                    let config = format!("{prefix}/configuration.json");
+                    if fetcher
+                        .raw(&configuration_path, "", config.clone(), true)?
+                        .is_some()
+                    {
+                        paths.insert("configuration", config);
+                    }
+                    let variables = format!("{prefix}/variables.json");
+                    if fetcher
+                        .raw(&variables_path, VARIABLES_QUERY, variables.clone(), true)?
+                        .is_some()
+                    {
+                        paths.insert("variables", variables);
+                    }
+                }
                 if !sketch_only(list) {
                     let step = format!("{prefix}/export.step");
                     fetcher.export_step(source, &eid, &step)?;
                     paths.insert("step", step);
+                }
+                if final_ids.is_none() {
+                    let sketches = format!("{prefix}/sketches.json");
+                    fetcher.raw(&format!("{base}/sketches"), "", sketches.clone(), false)?;
+                    paths.insert("sketches", sketches);
                 }
             }
             "ASSEMBLY" => {
@@ -1964,7 +2054,8 @@ fn capture<C: HttpClient>(
     }
     *hits += fetcher.hits;
     fetcher.record_source("manifest.json", content_kind);
-    let notes = external_notes(&external.difference(&fetched).cloned().collect());
+    let mut notes = external_notes(&external.difference(&fetched).cloned().collect());
+    notes.extend(fetcher.notes.iter().cloned());
     let external_rows: Vec<_> = external
         .iter()
         .cloned()
@@ -2041,6 +2132,7 @@ impl<'a, 'b, C: HttpClient> Fetcher<'a, 'b, C> {
             hits: 0,
             files: BTreeMap::new(),
             total: 0,
+            notes: Vec::new(),
         }
     }
 
@@ -2156,6 +2248,34 @@ fn sketch_only(features: &[Value]) -> bool {
         })
 }
 
+/// The ordinals of the unsuppressed features that make new parts.
+fn part_creators(features: &[Value]) -> Vec<usize> {
+    features
+        .iter()
+        .enumerate()
+        .filter(|(_, feature)| {
+            feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+                && matches!(
+                    feature.get("featureType").and_then(Value::as_str),
+                    Some("extrude" | "revolve" | "derived" | "importDerived")
+                )
+                && (matches!(
+                    feature.get("featureType").and_then(Value::as_str),
+                    Some("derived" | "importDerived")
+                ) || feature
+                    .get("parameters")
+                    .and_then(Value::as_array)
+                    .is_some_and(|parameters| {
+                        parameters.iter().any(|p| {
+                            p.get("parameterId").and_then(Value::as_str) == Some("operationType")
+                                && p.get("value").and_then(Value::as_str) == Some("NEW")
+                        })
+                    }))
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
 /// FeatureScript REST values carry typed maps as key/value entries.
 fn decode_fs_value(value: &Value, depth: usize) -> Result<Value> {
     if depth > 100 {
@@ -2237,6 +2357,41 @@ fn decode_fs_value(value: &Value, depth: usize) -> Result<Value> {
         // Geometry and unit-bearing values stay typed in the raw bundle member.
         _ => Ok(inner.clone()),
     }
+}
+
+fn needs_topology(value: &Value, depth: usize) -> Result<bool> {
+    if depth > 100 {
+        return Err(response_error(
+            Call::Other,
+            Problem::Shape("selection shape unexpected"),
+        ));
+    }
+    match value {
+        Value::Object(map) => {
+            let query = map
+                .get("btType")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if query.contains("Query") && !query.contains("Parameter") && !query.contains("Sketch")
+            {
+                return Ok(true);
+            }
+            for child in map.values() {
+                if needs_topology(child, depth + 1)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Value::Array(list) => {
+            for child in list {
+                if needs_topology(child, depth + 1)? {
+                    return Ok(true);
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(false)
 }
 
 /// Unknown query forms keep their rollback snapshot; only proven final IDs skip it.
@@ -2843,7 +2998,6 @@ mod optional_step_tests {
         for (endpoint, status, content_type, body, call, problem, message) in [
             ("features", 404, json, "{}", Call::Features, Problem::Status(404, Body::Json), "Onshape returned an unexpected response (features call, HTTP 404); check that the link's tab exists in this workspace or version, update Dutchman, and retry.".to_owned()),
             ("elements", 404, json, "{}", Call::Elements, Problem::Status(404, Body::Json), "Onshape returned an unexpected response (elements call, HTTP 404); check that the link's tab exists in this workspace or version, update Dutchman, and retry.".to_owned()),
-            ("featurescript", 500, json, "{}", Call::Featurescript, Problem::Status(500, Body::Json), "Onshape returned an unexpected response (featurescript call, HTTP 500); Onshape server error, retry later.".to_owned()),
             ("features", 200, json, "not JSON: private response", Call::Features, Problem::NotJson(Body::Json), "Onshape returned an unexpected response (features call, body not JSON); retry, and report it if it repeats.".to_owned()),
             ("features", 200, "text/html; charset=utf-8", "<html>private response</html>", Call::Features, Problem::NotJson(Body::Html), format!("Onshape returned an unexpected response (features call, body not JSON, HTML reply); {proxy}")),
             ("features", 200, "", "private response", Call::Features, Problem::NotJson(Body::Unlabeled), format!("Onshape returned an unexpected response (features call, body not JSON, reply without a content type); {proxy}")),
@@ -2866,7 +3020,7 @@ mod optional_step_tests {
             let mut fetcher = Fetcher::new(&mut session, directory.path(), &source, &mid, "v");
             let base = format!("{API}/partstudios/d/{}/v/{}/e/{}", source.document, source.version, source.element);
             let result = if endpoint == "featurescript" {
-                fetcher.featurescript(&base, "", &[])
+                fetcher.featurescript(&base, "", &[]).map(|value| value.unwrap_or(Value::Null))
             } else {
                 fetcher.json(&format!("{base}/{endpoint}"), "").and_then(|value| {
                     if endpoint == "elements" {
