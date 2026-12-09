@@ -8,7 +8,7 @@
 # GITHUB_TOKEN (needs `actions: read`), and counts the jobs that hold, or wait for, our runners:
 #   mac=true    no job holds or may be about to request our Mac runner
 #   flyer=true  fewer jobs than FLYER_SLOTS (default 6) are running on, or waiting for, a flyer runner
-#   flyer_spare=true  at least two of those slots are free (pull requests use flyer only then, so
+#   flyer_spare=true  at least four of those slots are free (pull requests use flyer only then, so
 #               the merge queue and main always find a free slot)
 # Writes those three lines to $GITHUB_OUTPUT (or stdout outside Actions).
 #
@@ -67,5 +67,5 @@ flyer=false
 [ "$mac_jobs" -eq 0 ] && mac=true
 [ "$flyer_jobs" -lt "$slots" ] && flyer=true
 flyer_spare=false
-[ $((flyer_jobs + 2)) -le "$slots" ] && flyer_spare=true
+[ $((flyer_jobs + 4)) -le "$slots" ] && flyer_spare=true
 pick "$mac" "$flyer" "$flyer_spare" "Mac jobs $mac_jobs, flyer jobs $flyer_jobs of $slots"
