@@ -359,7 +359,7 @@ fn operation(feature: &Value) -> &Value {
     operation_enum(feature).get("value").unwrap_or(&Value::Null)
 }
 
-fn reachable<'a>(
+pub(crate) fn reachable<'a>(
     body: &'a Value,
     rows: &BTreeMap<&'a str, &'a Value>,
     children: &BTreeMap<&'a str, Vec<&'a Value>>,

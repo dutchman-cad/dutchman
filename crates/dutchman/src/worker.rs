@@ -266,15 +266,22 @@ pub fn run_if_worker() -> Option<ExitCode> {
     let members: Option<Arc<dyn dutchman_core::MemberObserver>> =
         std::env::var_os("DUTCHMAN_MEMBER_PROGRESS")
             .map(|_| Arc::new(MemberProgress) as Arc<dyn dutchman_core::MemberObserver>);
-    let report = crate::convert_options_with_observer(
-        &parsed.input,
-        &parsed.output,
-        &parsed.options,
-        parsed.options.replace,
-        &parsed.options.part_search(),
-        &callback,
-        members,
-    );
+    let checked = std::env::var("DUTCHMAN_CHECKED_OUTPUT")
+        .ok()
+        .and_then(|text| {
+            serde_json::from_str::<dutchman_core::safe_output::CheckedOutput>(&text).ok()
+        });
+    let report = dutchman_core::safe_output::with_checked(&parsed.output, checked.as_ref(), || {
+        crate::convert_options_with_observer(
+            &parsed.input,
+            &parsed.output,
+            &parsed.options,
+            parsed.options.replace,
+            &parsed.options.part_search(),
+            &callback,
+            members,
+        )
+    });
     println!("{report}");
     Some(ExitCode::SUCCESS)
 }
@@ -819,6 +826,12 @@ fn convert_once(
     }
     // Design events always: they time each design for the stuck-design limit. Names stay in
     // this process; only a diagnostics log, when asked for, records them (hashed).
+    command.env_remove("DUTCHMAN_CHECKED_OUTPUT");
+    if let Some(checked) = &job.checked_output {
+        if let Ok(text) = serde_json::to_string(checked) {
+            command.env("DUTCHMAN_CHECKED_OUTPUT", text);
+        }
+    }
     command.env("DUTCHMAN_MEMBER_PROGRESS", "1");
     command
         .arg(WORKER_ARG)
@@ -940,9 +953,9 @@ fn convert_once(
                     "design_limit".into(),
                     match design {
                         Some(design) => format!(
-                        "stopped reading the design \"{design}\": it ran past {ran}, Dutchman's \
+                            "stopped reading the design \"{design}\": it ran past {ran}, Dutchman's \
                          limit for one design{raise}"
-                    ),
+                        ),
                         None => format!(
                             "stopped: a design ran past {ran} while at the {} stage, Dutchman's \
                          limit for one design{raise}",
@@ -974,12 +987,12 @@ fn convert_once(
                 "out_of_memory",
                 "memory_limit".into(),
                 format!(
-            "stopped when it held {} MB, over Dutchman's limit of {} MB for one file, while at \
+                    "stopped when it held {} MB, over Dutchman's limit of {} MB for one file, while at \
              the {} stage",
-            bytes >> 20,
-            limits.max_memory.unwrap_or(0) >> 20,
-            at.id()
-        ),
+                    bytes >> 20,
+                    limits.max_memory.unwrap_or(0) >> 20,
+                    at.id()
+                ),
             ),
             Stopped::LowMemory(message) => fail_as(
                 "out_of_memory",
@@ -1970,6 +1983,7 @@ mod output_kept_tests {
 
     fn job(input: &Path, output: &Path) -> Job {
         Job {
+            checked_output: None,
             project_files: None,
             fallback: None,
             input: input.to_path_buf(),
@@ -2126,6 +2140,7 @@ mod model_folder_tests {
             ..Default::default()
         };
         let mut jobs = vec![crate::batch::Job {
+            checked_output: None,
             project_files: None,
             fallback: None,
             input: "board.kicad_pcb".into(),
