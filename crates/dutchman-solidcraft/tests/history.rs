@@ -28150,3 +28150,27 @@ fn legacy_cube_checkpoint(cube: &cadmpeg_ir::CadIr, feature: &str) -> Value {
         .collect();
     json!({"id":format!("{feature}:design-input"),"input_of":feature,"bodies":[body],"faces":faces.keys().collect::<Vec<_>>(),"edges":adjacent.keys().collect::<Vec<_>>(),"edge_geometry":samples,"face_geometry":face_geometry,"face_owners":owners,"body_writers":[],"vertices":[]})
 }
+
+// Opaque native tokens cannot be matched to model geometry, even with a single
+// planar candidate. Dimensions and identifiers here are entirely synthetic.
+#[test]
+fn native_extrude_faces_require_a_resolved_identity() {
+    for from in [false, true] {
+        let mut model = face_ended_extrude(from, 0.0, false);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let definition = &mut wire["model"]["features"][2]["definition"]["value"]["value"];
+        let selection = json!({"kind":"native", "value":"synthetic opaque face"});
+        if from {
+            definition["start"]["face"] = selection;
+        } else {
+            definition["extent"]["side"]["termination"]["face"] = selection;
+        }
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let mapped = dutchman_solidcraft::mapped_history(&model, &mut Report::default());
+        let reason = mapped.features.unwrap_err();
+        assert!(
+            reason.contains("cadmpeg does not resolve it to a model face"),
+            "{reason}"
+        );
+    }
+}

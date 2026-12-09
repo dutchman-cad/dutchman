@@ -1086,3 +1086,8 @@ missing box does not discard a measured center, and a missing center does not
 discard measured bounds. A differing placement keeps the stored geometry visible
 instead of promoting the rebuilt result. This does not infer a missing component
 frame or establish that every offset reported in issue #924 is resolved.
+
+Extrudes starting from an unresolved native face still stop editable history. An opaque
+native operand-group token does not identify a model face or a plane. cadmpeg must resolve
+that token to a feature-input face identity before Dutchman can select the starting face;
+Dutchman keeps the original geometry rather than guessing a face from the sketch plane.
