@@ -1,5 +1,7 @@
 # Getting started
 
+With verification enabled and a SolidCraft CLI available, conversions targeting SolidCraft 0.51 or newer include a Parts library picture when rendering succeeds.
+
 Component catalogs follow assembly nesting, including repeated insertions.
 Assembly files claim their referenced parts, so a project converts its roots
 and then its unused parts. Nested placement, visibility, and suppression
@@ -243,7 +245,7 @@ A design stores its geometry compressed, so a large assembly stays small: SolidC
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. Each history is checked on SolidCraft 0.43 to 0.58 (0.58 support is newer than v0.5.1), and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. v0.5.1 targets 0.52 by default and supports 0.54 and 0.55; 0.53 stays supported. Use `--solidcraft-version x.y.z` to choose a target.
+converted history. v0.5.1 targets SolidCraft 0.52 by default and supports 0.54 and 0.55 (0.53 stays supported); support for newer releases up to 0.58 is in development and not part of v0.5.1. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
 
 ## Your first conversion
 
@@ -407,6 +409,10 @@ designs remain empty occurrences with a loss explaining how to include them. Des
 already contain geometry keep their existing placements and report unavailable links.
 Each empty leaf adds a Degraded line naming its anonymous part number, as used by
 `diagnose` and `--part`. An assembly holder of children is not an empty leaf.
+An Inventor, SolidWorks or Solid Edge assembly that ends with no placed component, no body and no
+feature, after the decoder reported a record it could not read (`decode/record.undecoded`), is
+refused with that reason rather than written as an empty design; the conversion fails like any
+other refused one.
 When a solid region becomes an open sheet, a Degraded geometry line counts the
 affected regions. Intended surface bodies are not reported as degraded for being open.
 Doctor includes these findings and the assembly's placement counts.
@@ -1169,7 +1175,7 @@ the command line fetches the document directly:
 
 `dutchman onshape fetch <document-url> --out snapshot.onshape-bundle`
 uses the keys saved by `dutchman onshape login` (or Connect Onshape in the app), or `ONSHAPE_ACCESS_KEY`/`ONSHAPE_SECRET_KEY` for scripts, and prints the HTTP
-attempt count. It first estimates the calls the fetch needs and prints the estimate; above 50 (Onshape's Free plan allows 2,500 a year) it asks `y/N` on a terminal, and elsewhere stops unless you pass `--yes` or an explicit `--max-calls N`, which is a hard ceiling. In the app, a fetch above 50 estimated calls asks Continue or Cancel first. `--version VERSION_ID` selects an immutable version; `--json` prints
+attempt count. It first estimates the calls the fetch needs and prints the estimate; above 50 (Onshape's Free plan allows 2,500 a year) it asks `y/N` on a terminal, and elsewhere stops unless you pass `--yes` or an explicit `--max-calls N`, which is a hard ceiling. In the app, a fetch above 50 estimated calls asks Continue or Cancel first. `--min-interval SECONDS` spaces the calls apart to stay under Onshape's rate limit; `--version VERSION_ID` selects an immutable version; `--json` prints
 `dutchman.onshape-fetch/1`. This fetcher saves API responses without converting CAD.
 To use OAuth instead, pass `--bearer-token-file PATH` (a private UTF-8 file, mode 600 on
 Unix), or set `DUTCHMAN_ONSHAPE_BEARER_TOKEN` in the process environment. The file wins
@@ -1476,6 +1482,14 @@ Dutchman checks that they open and replay without creating a body.
 Undecoded native timeline operations are reported as partial history while the
 independent sketches remain editable.
 
+A part that holds only sketches, or only the wire bodies of its sketches (edges, no faces),
+is written the same way, and the report says: "This part has only sketches; Dutchman wrote
+them as sketches." A part that holds no bodies, features or sketches is empty, not a failure:
+Dutchman writes no design for it and reports "This part is empty: it holds no bodies,
+features or sketches." In a folder run it counts as converted, and the desktop app shows the
+note without an error or a report button. Today this applies to Solid Edge parts (`.par`,
+`.psm`).
+
 Empty sketch placeholders carry an explanation in the history report and history
 notes. When cadmpeg supplies no drawable geometry or cause, Dutchman says so;
 it does not assume the original sketch was empty.
@@ -1582,3 +1596,18 @@ For a Gerber set it lists each artwork file, and a drill file
 that does not say whether its holes are plated offers only Plated holes and
 Unplated holes. Tscircuit boards take no mapping.
 An older electronics module must be updated before we can offer these choices.
+
+### Missing linked components
+
+The result card puts missing linked components first, with the Fusion export fix. It lists
+up to 10 known names on a separate "Missing:" line, followed by "… and N more"; when names
+are unknown, it shows only the count. The command line shows the same warning before the other result details.
+The linked-components loss remains in the detailed report.
+
+If another file appears at an output name during desktop conversion, Dutchman asks
+whether to replace it or keep both. Keeping both saves the conversion under a
+numbered name. Inputs in the same batch always get separate output names.
+
+Matching STEP recovery replaces an unchanged partial native design automatically.
+A design you edited or put in its place still requires your replacement choice.
+Dutchman replaces without asking a design Dutchman made from this same file and that is unchanged since; anything else asks. The mark checks the source path and the document.json CRC, so an untouched older conversion from that same path also qualifies. Immediately before replacement, the entire file must still match the content digest and file identity checked before conversion or retry.

@@ -466,15 +466,16 @@ impl FileView {
             .and_then(Value::as_str)
             .map(str::to_owned);
         let assembly_lines = report.map(json::completeness_lines).unwrap_or_default();
-        let report_case = if missing_parts.is_some() {
-            None
-        } else if progress == Progress::Converted && report.is_some() {
-            Some(ReportCase::Converted)
-        } else if error.is_some() && progress != Progress::Stopped {
-            Some(ReportCase::Failed)
-        } else {
-            None
-        };
+        let report_case =
+            if missing_parts.is_some() || report.and_then(error_code) == Some("output_exists") {
+                None
+            } else if progress == Progress::Converted && report.is_some() {
+                Some(ReportCase::Converted)
+            } else if error.is_some() && progress != Progress::Stopped {
+                Some(ReportCase::Failed)
+            } else {
+                None
+            };
         Self {
             name: input
                 .file_name()
@@ -710,6 +711,38 @@ pub fn missing_summary(missing: &[String]) -> String {
     text
 }
 
+/// The missing-design warning, before other result details, with a bounded list of names.
+pub fn linked_components_headline(report: &Value) -> Option<String> {
+    let missing = report.get("missing_linked_components")?;
+    let count = missing.get("count")?.as_u64()?;
+    if count == 0 {
+        return None;
+    }
+    let mut text = format!(
+        "{count} linked component{} {} in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it.",
+        if count == 1 { "" } else { "s" },
+        if count == 1 { "isn't" } else { "aren't" },
+    );
+    let names: Vec<&str> = missing
+        .get("names")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .take(10)
+        .collect();
+    if !names.is_empty() {
+        text.push_str("\nMissing: ");
+        text.push_str(&names.join(", "));
+        let remaining = count.saturating_sub(u64::try_from(names.len()).unwrap_or(0));
+        if remaining > 0 {
+            text.push_str(&format!(" … and {remaining} more"));
+        }
+    }
+    Some(text)
+}
+
 /// Whether the input uses the electronics module board format.
 pub fn is_board_report(report: &Value) -> bool {
     report.pointer("/input/format").and_then(Value::as_str) == Some("module_board")
@@ -720,7 +753,12 @@ pub fn outcome(report: &Value) -> String {
     if crate::tool_library::is_report(report) {
         return crate::tool_library::outcome(report);
     }
+    let note = report.get("note").and_then(Value::as_str);
     let mut text = outcome_without_memory_note(report);
+    if let Some(note) = note.filter(|note| !text.contains(note)) {
+        text.push(' ');
+        text.push_str(note);
+    }
     if let Some(message) = json::missing_links_message(report) {
         if !text.contains(&message) {
             text.push_str(&format!(" {message}"));
@@ -1367,6 +1405,10 @@ mod tests {
             assert!(view.can_report);
             assert_eq!(view.report_case, Some(ReportCase::Converted));
         }
+        let collision = FileView::from_report(&json!({"ok": false,
+            "error": {"kind": "output_exists", "message": "Already exists"}}));
+        assert!(!collision.can_report);
+        assert_eq!(collision.report_case, None);
         let failed = FileView::from_report(&json!({"ok": false, "error": {"message": "Stopped"}}));
         assert!(failed.can_report);
         assert_eq!(failed.report_case, Some(ReportCase::Failed));
@@ -1972,5 +2014,32 @@ mod board_models_tests {
             "7 parts have 3D models: 7 from your models folder."
         );
         assert!(!board_models_need_folder(&chosen));
+    }
+}
+
+#[cfg(test)]
+mod linked_headline_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn three_names_have_a_label_and_the_sentence_ends_with_a_period() {
+        let report = json!({"missing_linked_components": {"count": 3,
+            "names": ["Bracket", "Motor mount", "Plate"]}});
+        assert_eq!(linked_components_headline(&report).unwrap(),
+            "3 linked components aren't in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it.\nMissing: Bracket, Motor mount, Plate");
+    }
+
+    #[test]
+    fn names_are_bounded_and_unknown_names_show_only_the_count() {
+        let mut report = json!({"missing_linked_components": {"count": 12,
+            "names": (0..12).map(|i| format!("Bracket {i}")).collect::<Vec<_>>()}});
+        let text = linked_components_headline(&report).unwrap();
+        assert!(text.starts_with("12 linked components aren't in this file. In Fusion,"));
+        assert!(text.contains("next to it.\nMissing: Bracket 0, Bracket 1"));
+        assert!(text.ends_with("Bracket 9 … and 2 more"));
+        assert!(!text.contains("Bracket 10"));
+        report["missing_linked_components"]["names"] = json!([]);
+        assert!(!linked_components_headline(&report).unwrap().contains('\n'));
     }
 }
