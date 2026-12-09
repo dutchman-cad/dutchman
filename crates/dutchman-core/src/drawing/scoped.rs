@@ -76,10 +76,7 @@ pub(super) fn records(
 
 // An omitted arena is permitted by CADIR. A present non-array is unreadable,
 // rather than evidence that the document contains no drawings or notes.
-fn model_records<'a>(
-    scope: Scope<'a>,
-    arena: &str,
-) -> Result<&'a [serde_json::Value], String> {
+fn model_records<'a>(scope: Scope<'a>, arena: &str) -> Result<&'a [serde_json::Value], String> {
     scope
         .model
         .record_rows(arena)
