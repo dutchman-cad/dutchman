@@ -25,7 +25,7 @@ struct Known {
 /// Known refusals, first match wins. Add a row to recognise another one.
 const KNOWN: &[Known] = &[
     Known {
-        pattern: "the blend is larger than the neighboring faces",
+        pattern: "the blend is larger than the neighbouring faces",
         category: "fillet-overflows-neighboring-face",
         upstream: "https://github.com/tangency-labs/solidcraft/issues/4782",
     },
@@ -104,12 +104,12 @@ mod tests {
     fn a_known_refusal_gets_its_category_link_and_loses_the_site() {
         let r = classify(
             "feature \"Fillet1\" failed: not supported yet: the blend is larger than the \
-             neighboring faces (site 387)",
+             neighbouring faces (site 387)",
         )
         .unwrap();
         assert_eq!(
             r.text,
-            "SolidCraft refused feature \"Fillet1\": the blend is larger than the neighboring faces"
+            "SolidCraft refused feature \"Fillet1\": the blend is larger than the neighbouring faces"
         );
         assert_eq!(r.category, "fillet-overflows-neighboring-face");
         assert_eq!(
