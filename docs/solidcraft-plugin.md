@@ -180,6 +180,12 @@ a file, the dialog offers the choices you made for that file's format as its def
 you have not imported yet gets your latest choices. A conversion
 that fails or is canceled saves nothing. The parts folder is never remembered. Removing the
 plugin asks whether to keep these settings (it keeps them by default).
+
+While a file imports, the plugin reports its stage (reading, decoding the design) and, for
+the history, which feature it is on and how many there are ("Mapping feature 12 of 80",
+"Checking feature 12 of 80"). It is shown where SolidCraft displays plugin progress, so a slow
+part does not look stuck.
+
 ## Limits
 
 - A SolidCraft release with plugin importer support, desktop only for now.
