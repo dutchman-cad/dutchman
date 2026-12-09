@@ -798,9 +798,12 @@ fn sketch_locations(
     // and drops the stated direction. A direction that leaves the one body there is kept by
     // a single hole, or by a flip of the side it would pick; either then removes nothing,
     // as in the source.
-    if let (Some(toward), Some(fields)) =
-        (material_side(feature, sketch, ctx), points.as_object_mut())
-    {
+    let keeps_side = crate::VersionGate::HoleSketchPointSide.supported(ctx.target_version);
+    if let (true, Some(toward), Some(fields)) = (
+        keeps_side,
+        material_side(feature, sketch, ctx),
+        points.as_object_mut(),
+    ) {
         if dot(direction, toward) < -1e-9 {
             let key = if fields.get("ids").and_then(Value::as_array).map(Vec::len) == Some(1) {
                 "single"
