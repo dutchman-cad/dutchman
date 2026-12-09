@@ -660,7 +660,11 @@ pub fn line(result: &Value) -> String {
             base.push_str(&models);
         }
     }
-    match result.pointer("/output/note").and_then(Value::as_str) {
+    let base = match result.pointer("/output/note").and_then(Value::as_str) {
+        Some(note) => format!("{base}\n           {note}"),
+        None => base,
+    };
+    match result.get("note").and_then(Value::as_str) {
         Some(note) => format!("{base}\n           {note}"),
         None => base,
     }
