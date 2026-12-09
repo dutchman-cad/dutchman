@@ -1,4 +1,6 @@
 //! Disposable Parts library picture, matching SolidCraft 0.51's thumbnail/2 cache.
+// The plugin build keeps the cache format code but never renders, so it leaves some of it unused.
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 use std::io::{Cursor, Read, Write};
 use std::process::Stdio;
 use std::time::Duration;
@@ -79,7 +81,22 @@ fn add(bytes: &[u8], png: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 impl SolidCraftWriter {
+    /// Adds the Parts library picture SolidCraft renders. The plugin build runs inside
+    /// SolidCraft, starts no processes and leaves the design as it is.
     pub(crate) fn with_thumbnail(&self, bytes: Vec<u8>, report: &mut Report) -> Vec<u8> {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = report;
+            bytes
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.with_rendered_thumbnail(bytes, report)
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn with_rendered_thumbnail(&self, bytes: Vec<u8>, report: &mut Report) -> Vec<u8> {
         // A design too large for SolidCraft's check within the memory budget is too large
         // to render as well.
         if !supported(self.resolved_version())
