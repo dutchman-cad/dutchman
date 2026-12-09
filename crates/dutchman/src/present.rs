@@ -753,7 +753,12 @@ pub fn outcome(report: &Value) -> String {
     if crate::tool_library::is_report(report) {
         return crate::tool_library::outcome(report);
     }
+    let note = report.get("note").and_then(Value::as_str);
     let mut text = outcome_without_memory_note(report);
+    if let Some(note) = note.filter(|note| !text.contains(note)) {
+        text.push(' ');
+        text.push_str(note);
+    }
     if let Some(message) = json::missing_links_message(report) {
         if !text.contains(&message) {
             text.push_str(&format!(" {message}"));
