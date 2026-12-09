@@ -197,8 +197,8 @@ builds, since it publishes nothing.
 | Tag `v0.0.0-rc.dryrun*` | The same, without the version check (for measuring) |
 | Release tag `vX.Y.Z` | Full CI and release builds; the release waits only for a successful `ci-result` job from a push, merge queue or tag CI run on the exact release commit (`scripts/require-green-ci.py`), never for reported-only jobs such as the Docker image build; independently, `release.yml` promotes the candidate's files into a draft release |
 | Tag `v0.0.0-dryrun*` | The same, but no release is created and the elapsed time is logged |
-| Pull request (including packaging changes and labels) | Fast Linux checks in `ci.yml`; docs-only changes use focused docs tests |
-| Merge queue group | Full CI matrix, all placements and full release builds, required by `ci-result` |
+| Pull request (including packaging changes and labels) | Fast Linux checks in `ci.yml`; docs-only changes use focused docs tests. The macOS test runs only when the pull request touches macOS-specific code or packaging (a path naming macOS, Darwin, a `.plist`, `.dmg` or `.icns`, or a `target_os = "macos"` line) |
+| Merge queue group | Full CI matrix except the macOS test (it runs on every push to main, nightly and on pull requests that touch macOS paths, because a hosted macOS runner is rarely free), all placements and full release builds, required by `ci-result` |
 | Push to `main` | `ci.yml` only; it saves the debug Rust caches that pull requests restore |
 | Run by hand (`gh workflow run ci.yml --ref <branch>`) | Full queue matrix, including placements and release builds |
 | Run by hand (`gh workflow run release-build.yml --ref <branch>`) | Release builds only |
@@ -329,8 +329,10 @@ still mounts, retains all three items and passes `hdiutil verify`.
 Every binary that is published (release archives, the AppImage, the Windows installer, the
 plugin zip, the container image) is built on GitHub's hosted runners, which start clean for
 each job. The self-hosted `flyer` runners run CI checks only (`ci.yml`: clippy,
-docs, the Linux tests, the SolidCraft round-trip, the `wasm` and `msrv` checks and the plugin
+docs, the SolidCraft round-trip, the `wasm` and `msrv` checks and the plugin
 size and host jobs; `placements.yml`: the two small placement checks), never anything that ships.
+The Linux `test` job runs on GitHub's hosted runners for every event: on the shared `flyer` box it
+took about twice as long and kept reaching its time limit.
 The `wasm`, `msrv` and plugin jobs need the runners labeled `flyer-wasm`, which carry the 1.88
 toolchain beside stable, both wasm targets, `wasm-tools` and a permanent swap file, so the jobs
 never install anything or need root there. A job uses them only when the run is a merge queue group, a
@@ -344,7 +346,7 @@ Our self-hosted runners supplement GitHub's; they never make a run wait. At the 
 first-run check, the nightly Mac builds) uses our Mac runner only when no other job is running on
 it or waiting for it, and a `flyer` job uses `flyer` only while fewer jobs than `FLYER_SLOTS`
 (repository variable, default 6) hold or wait for it. A pull request's jobs use `flyer` only while
-at least two of those slots are free, so the merge queue and `main` always find one. Otherwise, and whenever the check fails, the
+at least four of those slots are free, so the merge queue and `main` always find one. Otherwise, and whenever the check fails, the
 job runs on GitHub's hosted runners (`macos-latest`, `ubuntu-latest`). Pull requests from forks
 always use GitHub's runners. Moving a release
 build to a self-hosted runner needs a GitHub build and a self-hosted build of the same commit

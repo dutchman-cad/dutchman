@@ -397,6 +397,11 @@ compatibility field; use `memory_band` and nullable `time_band` for separate cov
 stages and embedded members. It excludes threads inside SolidCraft child processes and does
 not measure simultaneously busy CPU cores. Failed worker tasks can retry serially.
 
+The optional `note` string in `dutchman.convert/1` (and each result of
+`dutchman.convert-all/1`) describes a result that is neither a failure nor a loss.
+A part with only sketches says "This part has only sketches; Dutchman wrote them as
+sketches."
+
 Default SolidCraft paths use `.sc`; targets before 0.25.1 use `.solidcraft`.
 Explicit output paths keep their given extension. The container format stays `solidcraft/23`.
 
