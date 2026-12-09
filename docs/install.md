@@ -2,6 +2,10 @@
 
 Dutchman installs as three programs: `dutchman` (the command line), `dutchman-mcp` (the MCP server), and `dutchman-gui` (the desktop app, Dutchman Convert). Release archives, the Windows installer, the macOS disk image, Homebrew, and Scoop install all three; `cargo install` and Docker leave out the desktop app.
 
+The downloads on this page are the Dutchman Convert app and command line. The SolidCraft plugin is a
+separate file, `dutchman-plugin.zip`, installed in SolidCraft with **Install plugin...**: see
+[Dutchman in SolidCraft](solidcraft-plugin.md#install). SolidCraft refuses the app's ZIP as a plugin.
+
 ## Circuit boards: the electronics module
 
 Every Dutchman download since 0.4.0 includes `dutchman-electronics` beside the program.
