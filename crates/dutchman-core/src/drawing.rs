@@ -1443,12 +1443,14 @@ mod tests {
         assert!(!codes(&report, "Front").contains(&code::VIEW_WRITTEN_AS_BASE));
     }
 
+    #[cfg(feature = "design-port-tests")]
     fn scoped_view(model: &Model) -> crate::ir_read::ReadView {
         let mut document = crate::ir_wire::to_value(&model.ir).unwrap();
         document["design"] = serde_json::json!({"scopes": [{"definition": "part"}]});
         crate::ir_read::ReadView::from_test_document(document)
     }
 
+    #[cfg(feature = "design-port-tests")]
     fn assert_scoped_parity(model: &Model) {
         let before = crate::ir_wire::to_value(&model.ir).unwrap();
         let mut baseline_report = Report::default();
@@ -1466,6 +1468,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "design-port-tests")]
     fn scoped_drawing_keeps_projection_groups_notes_dimensions_and_warnings() {
         for angle in [
             None,
@@ -1495,6 +1498,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "design-port-tests")]
     fn scoped_drawing_does_not_require_legacy_history_or_design_features() {
         let model = group_model(None, vec![]);
         let mut document = crate::ir_wire::to_value(&model.ir).unwrap();
@@ -1512,6 +1516,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "design-port-tests")]
     fn scoped_drawing_refuses_the_whole_read_and_retains_the_reference_reason() {
         let mut model = group_model(None, vec![]);
         hold(&mut model.ir.model.drawings[0], &["Group", "Missing"]);
@@ -1535,6 +1540,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "design-port-tests")]
     fn scoped_drawing_bounds_cycles_duplicates_and_depth() {
         let original = group_model(None, vec![]);
         for kind in ["cycle", "duplicate", "depth", "anchor", "cached_depth"] {
@@ -1578,6 +1584,67 @@ mod tests {
                 Some(crate::ir_read::Fallback::Incomplete(_))
             ));
             assert!(result.rows.is_empty());
+        }
+    }
+
+    #[cfg(feature = "design-port-tests")]
+    #[test]
+    fn scoped_drawing_names_ownership_and_configuration_fallbacks() {
+        let model = group_model(None, vec![]);
+        for (scopes, reason) in [
+            (
+                serde_json::json!([{"definition": "part"}, {"definition": "other"}]),
+                "ownership across multiple scopes",
+            ),
+            (
+                serde_json::json!([{"definition": "part", "active_configuration": "alternate"}]),
+                "configuration overrides",
+            ),
+        ] {
+            let mut document = crate::ir_wire::to_value(&model.ir).unwrap();
+            document["design"] = serde_json::json!({"scopes": scopes});
+            let view = crate::ir_read::ReadView::from_test_document(document);
+            let result = scoped::read(&view, "part", |_| vec![]);
+            assert_eq!(result.source, crate::ir_read::Source::Legacy);
+            let Some(crate::ir_read::Fallback::Incomplete(actual)) = result.fallback else {
+                panic!("expected a named ownership fallback");
+            };
+            assert!(actual.contains(reason), "{actual}");
+            assert!(result.rows.is_empty());
+        }
+    }
+
+    #[cfg(feature = "design-port-tests")]
+    #[test]
+    fn scoped_drawing_refuses_malformed_arenas_without_leaking_a_prefix() {
+        let model = group_model(None, vec![]);
+        for arena in ["drawings", "semantic_annotations"] {
+            for value in [
+                serde_json::json!({}),
+                serde_json::json!(null),
+                serde_json::json!(42),
+            ] {
+                let mut document = crate::ir_wire::to_value(&model.ir).unwrap();
+                document["design"] = serde_json::json!({"scopes": [{"definition": "part"}]});
+                document["model"][arena] = value;
+                let view = crate::ir_read::ReadView::from_test_document(document);
+                let result = scoped::read(&view, "part", |_| {
+                    let mut report = Report::default();
+                    vec![scoped::Read {
+                        plan: plan(&model, &mut report),
+                        report,
+                    }]
+                });
+                assert_eq!(result.source, crate::ir_read::Source::Legacy);
+                let Some(crate::ir_read::Fallback::Incomplete(reason)) = result.fallback else {
+                    panic!("expected unreadable arena fallback");
+                };
+                assert!(reason.contains(arena), "{reason}");
+                assert_eq!(result.rows.len(), 1);
+                let mut report = Report::default();
+                assert_eq!(result.rows[0].plan, plan(&model, &mut report));
+                assert_eq!(result.rows[0].report.losses(), report.losses());
+            }
         }
     }
 }

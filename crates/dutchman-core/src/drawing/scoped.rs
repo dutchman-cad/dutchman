@@ -53,8 +53,8 @@ pub(super) fn records(
     if record.get("active_configuration").is_some() {
         return Err("drawing configuration overrides are not supported yet".into());
     }
-    let drawings = scope.model.rows("drawings");
-    let annotations = scope.model.rows("semantic_annotations");
+    let drawings = model_records(scope, "drawings")?;
+    let annotations = model_records(scope, "semantic_annotations")?;
     if drawings.len() > MAX_OBJECTS || annotations.len() > MAX_OBJECTS {
         return Err("the drawing exceeds the model record read limit".into());
     }
@@ -72,6 +72,18 @@ pub(super) fn records(
         .map_err(|e| format!("the complete annotation record could not be read: {e}"))?;
     validate(&drawings)?;
     Ok((drawings, annotations))
+}
+
+// An omitted arena is permitted by CADIR. A present non-array is unreadable,
+// rather than evidence that the document contains no drawings or notes.
+fn model_records<'a>(
+    scope: Scope<'a>,
+    arena: &str,
+) -> Result<&'a [serde_json::Value], String> {
+    scope
+        .model
+        .record_rows(arena)
+        .map_err(|()| format!("the model {arena} arena could not be read as drawing records"))
 }
 
 fn validate(drawings: &[Drawing]) -> Result<(), String> {
