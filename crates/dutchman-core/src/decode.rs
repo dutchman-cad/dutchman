@@ -592,6 +592,16 @@ fn decode_unguarded(
     {
         return Err(error);
     }
+    if let Some(error) = undecoded_assembly_error(
+        format,
+        &ir,
+        &decode_report.losses,
+        decode_report.geometry_transferred(),
+    )
+    .filter(|_| !drawings)
+    {
+        return Err(error);
+    }
     // Assemblies may carry only placements; their geometry lives in linked designs. A Solid Edge
     // assembly counts as one only when it lists occurrences (`has_assembly_content`).
     if !drawings
@@ -873,6 +883,38 @@ fn undecoded_mesh_only_error(
                     .to_owned(),
             )
         })
+}
+
+/// cadmpeg's loss for a record it could not decode.
+const RECORD_UNDECODED: (&str, &str) = ("decode", "record.undecoded");
+
+/// Name an assembly that ends with no placed component, no body and no feature although
+/// cadmpeg reported a record it could not decode: its components were lost, and writing the
+/// empty design would report success for nothing.
+fn undecoded_assembly_error(
+    format: Format,
+    ir: &cadmpeg_ir::CadIr,
+    losses: &[cadmpeg_ir::report::loss::LossNote],
+    geometry_transferred: bool,
+) -> Option<Error> {
+    if !format.is_assembly()
+        || geometry_transferred
+        || !ir.geometry.bodies.is_empty()
+        || !ir.model.occurrences.is_empty()
+        || !ir.model.features.is_empty()
+        || !ir.design.features.is_empty()
+        || has_assembly_content(ir, losses)
+    {
+        return None;
+    }
+    let (namespace, code) = RECORD_UNDECODED;
+    let note = losses
+        .iter()
+        .find(|note| note.code.namespace() == namespace && note.code.local_code() == code)?;
+    let reason = note.message.trim().trim_end_matches('.');
+    Some(Error::Decode(format!(
+        "this assembly's components could not be read: {reason}. Dutchman does not write an empty assembly. Not supported yet; please report the file"
+    )))
 }
 
 /// cadmpeg's loss for a Fusion design whose components live in other files.
@@ -2201,6 +2243,87 @@ mod tests {
             let other = vec![mesh_only_untransferred(namespace, code)];
             assert!(undecoded_mesh_only_error(Format::FusionArchive, &model.ir, &other).is_none());
         }
+    }
+
+    #[test]
+    fn empty_assembly_with_undecoded_record_is_refused() {
+        use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
+        let undecoded = vec![LossNote::new(
+            NamespacedLossKind::new_owned(
+                "decode".to_owned(),
+                "record.undecoded".to_owned(),
+                LossTaxonomy::GeometryNotTransferred,
+            )
+            .unwrap(),
+            "not implemented yet: occurrence title value 3145781 is above the decoder's bound 65536; dropped=[]",
+        )];
+        let mut model = cube();
+        model.ir.geometry.bodies.clear();
+        model.ir.model.features.clear();
+        model.ir.design.features.clear();
+        model.ir.model.occurrences.clear();
+        let error =
+            undecoded_assembly_error(Format::InventorAssembly, &model.ir, &undecoded, false)
+                .unwrap();
+        assert_eq!(error.stage(), Stage::Decode);
+        assert_eq!(error.upstream(), Some("cadmpeg"));
+        assert!(error.to_string().contains(
+            "this assembly's components could not be read: not implemented yet: occurrence title value 3145781 is above the decoder's bound 65536; dropped=[]. Dutchman does not write an empty assembly. Not supported yet; please report the file"
+        ));
+        // Without the loss, or for a part, behavior is unchanged.
+        assert!(
+            undecoded_assembly_error(Format::InventorAssembly, &model.ir, &[], false).is_none()
+        );
+        assert!(
+            undecoded_assembly_error(Format::InventorPart, &model.ir, &undecoded, false).is_none()
+        );
+        // Geometry transferred, or a body present, keeps the conversion.
+        assert!(
+            undecoded_assembly_error(Format::InventorAssembly, &model.ir, &undecoded, true)
+                .is_none()
+        );
+        let with_body = cube();
+        assert!(!with_body.ir.geometry.bodies.is_empty());
+        assert!(undecoded_assembly_error(
+            Format::InventorAssembly,
+            &with_body.ir,
+            &undecoded,
+            false
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn assembly_with_placements_and_undecoded_record_is_kept() {
+        use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
+        let undecoded = vec![LossNote::new(
+            NamespacedLossKind::new_owned(
+                "decode".to_owned(),
+                "record.undecoded".to_owned(),
+                LossTaxonomy::GeometryNotTransferred,
+            )
+            .unwrap(),
+            "not implemented yet: one record",
+        )];
+        let mut model = cube();
+        model.ir.geometry.bodies.clear();
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        wire["model"]["product_definitions"] = serde_json::json!([
+            {"id":"f3d:model:component#empty", "kind":"part", "bodies":[], "bom_properties":{}, "sketches":[]}
+        ]);
+        wire["model"]["occurrences"] = serde_json::json!([{
+            "id":"f3d:model:occurrence#empty",
+            "prototype":{"kind":"local", "definition":"f3d:model:component#empty"},
+            "parent":{"kind":"root"}, "ordinal":0,
+            "transform":[[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0]],
+            "scale":[1.0,1.0,1.0]
+        }]);
+        wire["model"]["features"] = serde_json::json!([]);
+        wire["design"]["features"] = serde_json::json!([]);
+        let ir = crate::test_products::read(&wire);
+        assert!(
+            undecoded_assembly_error(Format::InventorAssembly, &ir, &undecoded, false).is_none()
+        );
     }
 
     #[test]

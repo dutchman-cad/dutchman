@@ -1544,6 +1544,7 @@ fn map_into(
         .map_err(|err| format!("cannot read the model: {err}"))?;
     check_version(&document)?;
     if let Some(model) = document.get_mut("model") {
+        blocks::expand(model);
         profile::resolve_sketch_features(model, target_version);
     }
     let wire = document.get("model").unwrap_or(&Value::Null);
@@ -1942,6 +1943,29 @@ fn map_into(
                     pending.outcome = out.len().saturating_sub(1);
                     pending.subject = describe(feature);
                 }
+            }
+            // A Split Face only partitions faces; the body's shape is unchanged. When its
+            // tool can't be mapped, the step is left out and later features continue on the
+            // unpartitioned faces. A later feature that picks one of the partition's faces
+            // finds no match in the replay and is refused with its own reason.
+            Err(reason) if operation_kind(feature) == Some("split_face") => {
+                report.push_coded(
+                    Severity::Degraded,
+                    describe(feature),
+                    "history/split-face-left-out",
+                    format!(
+                        "Split Face left out: {reason}; later features continue on the unpartitioned faces"
+                    ),
+                );
+                ctx.builds = builds;
+                ctx.profile_unverified = false;
+                ctx.inferred = None;
+                ctx.measured = None;
+                ctx.extra.clear();
+                history.features.truncate(before);
+                ctx.blends.truncate(blends);
+                ctx.terminal_faces.truncate(terminal_faces);
+                out.push(outcome(FeatureStatus::LeftOut, Some(reason)));
             }
             Err(reason) => {
                 refusal::report(feature, &reason, report);
@@ -2988,8 +3012,10 @@ fn map_feature(
         {
             Ok(Mapped::Nothing)
         }
-        Some("sketch_block_definition" | "sketch_block_instance") => {
-            Err(blocks::refusal(operation_kind(feature), definition))
+        // A reusable definition contributes no geometry until an instance inserts it.
+        Some("sketch_block_definition") => Ok(Mapped::Nothing),
+        Some("sketch_block_instance") => {
+            blocks::validate(definition, ctx).map(|()| Mapped::Nothing)
         }
         Some("sketch") => sketch::map(feature, definition, ctx, report).map(Mapped::Feature),
         Some("spatial_sketch") => {
@@ -4013,6 +4039,22 @@ mod tests {
     }
 
     #[test]
+    fn block_definitions_do_not_block_later_history() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        let mut report = Report::default();
+        let mut preceding = Vec::new();
+        for sketch in [Value::Null, json!("sketch:1")] {
+            let feature = json!({"definition": {"kind": "operation",
+                "value": {"kind": "sketch_block_definition", "value": {"sketch": sketch}}}});
+            assert!(matches!(
+                map_feature(&feature, &mut ctx, &mut report, &mut preceding),
+                Ok(Mapped::Nothing)
+            ));
+        }
+    }
+
+    #[test]
     fn a_reference_image_builds_nothing() {
         let model = json!({"features": []});
         let mut ctx = Context::testing(&model);
@@ -4148,6 +4190,67 @@ mod tests {
         .result
         .unwrap_err();
         assert_eq!(err, "feature \"Earlier\": native is not mapped yet");
+    }
+
+    fn native_named(key: u32, ordinal: u64, name: &str, native_kind: &str) -> Value {
+        feature(
+            key,
+            ordinal,
+            name,
+            json!({"kind": "native", "value": {"kind": native_kind, "parameters": {}}}),
+        )
+    }
+
+    #[test]
+    fn inventor_flat_patterns_are_not_needed_and_history_continues() {
+        for native_kind in ["FlatPattern", "FlatPatternDefinition"] {
+            let model = with(
+                cube(),
+                json!([
+                    datum(1, 0),
+                    native_named(2, 1, "Flat Pattern", native_kind),
+                    opaque(3, 2, "Later")
+                ]),
+                json!([]),
+            );
+            let mapping = map(
+                &model,
+                &mut Report::default(),
+                crate::SolidCraftVersion::default(),
+            );
+            // The flat pattern does not stop the history: the first stop is the feature after it.
+            assert_eq!(
+                mapping.result.unwrap_err(),
+                "feature \"Later\": native is not mapped yet",
+                "{native_kind}"
+            );
+            let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
+            assert_eq!(
+                statuses.get(1),
+                Some(&FeatureStatus::NotNeeded),
+                "{native_kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_native_kinds_still_stop_the_history() {
+        let model = with(
+            cube(),
+            json!([
+                datum(1, 0),
+                native_named(2, 1, "Flat Pattern 2", "FlatPatternSomethingElse"),
+            ]),
+            json!([]),
+        );
+        let err = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        )
+        .result
+        .unwrap_err();
+        assert_eq!(err, "feature \"Flat Pattern 2\": native is not mapped yet");
     }
 
     /// A stored-geometry feature imports exactly the bodies it outputs, solids and sheets.
