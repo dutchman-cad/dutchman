@@ -55,12 +55,21 @@ fn blend_rows_and_named_refusals_match_legacy_without_legacy_arenas() {
         ),
     ] {
         let mut wire = base.clone();
+        // The design layer states each blend dimension as a literal; the variable law stays verbatim.
+        let mut design_law = law.clone();
+        if law["kind"] != "variable" {
+            for (field, value) in design_law.as_object_mut().unwrap().iter_mut() {
+                if field != "kind" {
+                    *value = json!({"kind":"literal","value":value.clone()});
+                }
+            }
+        }
         let legacy_op = json!({"kind":kind,"value":{"groups":[{"edges":{"kind":"historical","value":{"state":format!("{fid}:design-input"),"edges":[edge],"native":"design input edges"}},(key):law}]}});
         let feature = json!({"id":fid,"ordinal":0,"name":"Treatment","dependencies":[],"outputs":[],"source_properties":{},"source_content":[],"definition":{"kind":"operation","value":legacy_op}});
         wire["model"]["features"] = json!([feature]);
         let position = |side| json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":fid}}});
         let delta = json!({"records":base["geometry"],"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]});
-        wire["design"] = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","members":[{"kind":"feature","value":fid}]}}],"features":[{"id":fid,"name":"Treatment","definition":{"operation":{"kind":kind,"value":{"groups":[{"edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"edge","value":edge}}]}},(key):law}]}}}}],"evaluations":[{"id":"in","scope":"part","status":"current","of":position("before"),"content":{"base":{"kind":"empty"},"delta":delta}},{"id":"out","scope":"part","status":"current","of":position("after"),"content":{"base":{"kind":"evaluation","value":"in"},"delta":{"records":{},"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}}]});
+        wire["design"] = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","members":[{"kind":"feature","value":fid}]}}],"features":[{"id":fid,"name":"Treatment","definition":{"operation":{"kind":kind,"value":{"groups":[{"edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"edge","value":edge}}]}},(key):design_law}]}}}}],"evaluations":[{"id":"in","scope":"part","status":"current","of":position("before"),"content":{"base":{"kind":"empty"},"delta":delta}},{"id":"out","scope":"part","status":"current","of":position("after"),"content":{"base":{"kind":"evaluation","value":"in"},"delta":{"records":{},"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}}]});
         let topology = legacy_topology(&ir, fid);
         wire["model"]["feature_input_topologies"] = json!([topology]);
         let expected = mapped(wire.clone());
@@ -97,7 +106,7 @@ fn blend_rows_and_named_refusals_match_legacy_without_legacy_arenas() {
     }
 }
 
-// Independent legacy sampling for this synthetic cube's straight, unit-length edges.
+// Independent legacy sampling for this synthetic cube's straight edges.
 fn legacy_topology(ir: &cadmpeg_ir::CadIr, fid: &str) -> Value {
     let point = |id| {
         let vertex = ir.geometry.vertices.iter().find(|v| v.id == id).unwrap();
@@ -120,6 +129,13 @@ fn legacy_topology(ir: &cadmpeg_ir::CadIr, fid: &str) -> Value {
                 let a = start[axis].as_f64().unwrap();
                 let b = end[axis].as_f64().unwrap();
                 out.insert(axis.into(), json!(if mid { (a+b)*0.5 } else { b-a }));
+            }
+            if !mid {
+                // A tangent is a unit direction.
+                let length = out.values().map(|v| v.as_f64().unwrap().powi(2)).sum::<f64>().sqrt();
+                for v in out.values_mut() {
+                    *v = json!(v.as_f64().unwrap() / length);
+                }
             }
             Value::Object(out)
         };
