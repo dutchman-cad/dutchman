@@ -392,7 +392,7 @@ const SETTINGS_KEY: &str = "settings";
 
 /// The website's donate page, opened by the header's Donate button.
 const DONATE_URL: &str = "https://dutchmancad.xyz/donate/";
-/// The page of the guide that explains Dutchman Sync, opened from the Help menu.
+/// The page of the guide that explains Dutchman Sync, opened by "About Dutchman Sync" beside the keep-up-to-date switch.
 pub const SYNC_GUIDE_URL: &str =
     "https://github.com/dutchman-cad/dutchman/blob/main/docs/keep-up-to-date.md";
 /// Shown when only links are dropped while a conversion runs: they start on their own after it.
@@ -2996,7 +2996,7 @@ impl App {
         } else {
             0.0
         };
-        let needed = if compact { 1160.0 } else { 1276.0 } + update_room;
+        let needed = if compact { 1100.0 } else { 1216.0 } + update_room;
         let two_rows = width < 1000.0 || width < needed;
         // The wide title includes a subtitle, so it needs more room than the compact title.
         if two_rows {
@@ -3177,22 +3177,6 @@ impl App {
 
     /// Just left of Settings, each hidable there. They only open a page in the browser.
     fn title_links(&mut self, ui: &mut egui::Ui) {
-        let locale = self.onshape_locale;
-        ui.menu_button(
-            crate::i18n::text(locale, crate::i18n::Text::HelpMenuTitle),
-            |ui| {
-                if ui
-                    .button(crate::i18n::text(
-                        locale,
-                        crate::i18n::Text::HelpMenuAboutSync,
-                    ))
-                    .clicked()
-                {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(SYNC_GUIDE_URL));
-                    ui.close();
-                }
-            },
-        );
         if self.updater.show_discord
             && theme::header_button(ui, "Discord")
                 .on_hover_text("Join the Dutchman Discord")
@@ -4806,10 +4790,23 @@ impl App {
             if self.keep_switch {
                 ui.add_space(theme::SPACE_2);
                 ui.separator();
-                ui.checkbox(&mut keep, "Keep this folder up to date")
-                    .on_hover_text(
-                        "Dutchman Sync converts a design again when its source is saved.",
-                    );
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut keep, "Keep this folder up to date")
+                        .on_hover_text(
+                            "Dutchman Sync converts a design again when its source is saved.",
+                        );
+                    let locale = self.onshape_locale;
+                    if ui
+                        .link(crate::i18n::text(
+                            locale,
+                            crate::i18n::Text::HelpMenuAboutSync,
+                        ))
+                        .on_hover_text(SYNC_GUIDE_URL)
+                        .clicked()
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(SYNC_GUIDE_URL));
+                    }
+                });
             }
         });
         if refresh {

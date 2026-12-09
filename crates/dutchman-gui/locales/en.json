@@ -612,6 +612,5 @@
   "sync_offer.note": "Will you keep editing this file? Dutchman Sync converts it again whenever it changes.",
   "sync_offer.button": "Keep it up to date",
   "sync_offer.cannot_open": "Cannot open Dutchman Sync: {reason}",
-  "help_menu.title": "Help",
   "help_menu.about_sync": "About Dutchman Sync"
 }

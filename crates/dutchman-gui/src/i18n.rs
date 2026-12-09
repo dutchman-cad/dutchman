@@ -827,9 +827,7 @@ texts! {
     SyncOfferButton => "sync_offer.button",
     /// `{reason}` is the system's message, in English.
     SyncOfferCannotOpen => "sync_offer.cannot_open" [reason],
-    /// The header's menu of help links.
-    HelpMenuTitle => "help_menu.title",
-    /// Opens the Dutchman Sync page of the guide in the browser.
+    /// The link beside the keep-up-to-date switch; opens the Dutchman Sync page of the guide.
     HelpMenuAboutSync => "help_menu.about_sync",
 }
 

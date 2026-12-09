@@ -7828,12 +7828,28 @@ fn no_offer_without_an_installed_dutchman_sync() {
     assert!(harness.query_by_label(SYNC_OFFER_NOTE).is_none());
 }
 
+#[cfg(feature = "test-support")]
 #[test]
-fn the_help_menu_opens_the_dutchman_sync_guide() {
-    let mut harness = harness();
-    harness.run_steps(8);
-    harness.get_by_label("Help").click_accesskit();
-    harness.run_steps(4);
+fn the_about_dutchman_sync_link_opens_the_guide() {
+    let dir = tempfile::tempdir().unwrap();
+    let inputs = dir.path().join("in");
+    std::fs::create_dir_all(&inputs).unwrap();
+    std::fs::copy(
+        fixture("generated_unit_cube.f3d"),
+        inputs.join("bracket.f3d"),
+    )
+    .unwrap();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1100.0, 900.0))
+        .build_eframe(|cc| test_app(cc));
+    harness
+        .state_mut()
+        .show_keep_switch_for_test(dir.path().join("config/dutchman/sync-state.json"));
+    harness.state_mut().add_inputs([inputs.join("bracket.f3d")]);
+    harness.state_mut().set_out_dir(dir.path().join("out"));
+    harness.state_mut().set_verify(false);
+    convert(&mut harness);
+    wait_for_sync_list(&mut harness);
     harness
         .get_by_label("About Dutchman Sync")
         .click_accesskit();
