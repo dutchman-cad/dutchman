@@ -158,9 +158,10 @@ fn face_motion_rows_and_refusals_match_without_legacy_arenas() {
             assert!(!expected.1.is_empty());
             if !suppressed && motion["kind"] == "offset" {
                 assert!(
-                    expected.0["features"]
+                    // The mapped history's features are a Result: read its Ok rows.
+                    expected.0["features"]["Ok"]
                         .as_array()
-                        .unwrap()
+                        .unwrap_or_else(|| panic!("history did not map: {expected:?}"))
                         .iter()
                         .any(|f| f["type"] == "offset_face"),
                     "{expected:?}"
