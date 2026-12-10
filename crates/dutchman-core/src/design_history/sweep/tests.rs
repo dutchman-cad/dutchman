@@ -8,7 +8,7 @@ fn position(id: &str, side: &str) -> Value {
     json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":id}}})
 }
 fn document() -> Value {
-    let mut section = selection("test:model:sketch#s");
+    let mut section = selection(json!({"kind":"sketch","value":"test:model:sketch#s"}));
     section["kind"] = json!("profile");
     let delta = json!({"records":{},"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]});
     json!({"design":{
@@ -17,7 +17,7 @@ fn document() -> Value {
             {"kind":"feature","value":"sk"},{"kind":"feature","value":"sw"}]}}],
         "features":[{"id":"sw","name":"Sweep","suppressed":false,
             "definition":{"operation":{"kind":"sweep","value":{
-                "section":section,"path":selection("test:model:sketch#s"),"controls":{},"guides":[],
+                "section":section,"path":selection(json!({"kind":"sketch","value":"test:model:sketch#s"})),"controls":{},"guides":[],
                 "limits":{},"output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}},
                 "native_options":{},"source_settings":{}}}}}, {"id":"sk"}],
         "sketches":[{"id":"test:model:sketch#s","owner":"sk"}],

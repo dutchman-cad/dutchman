@@ -101,7 +101,12 @@ pub fn to_string(ir: &CadIr) -> Result<String, serde_json::Error> {
 /// The document `value` states, read as `CadIr::from_json` reads it.
 pub fn from_value(mut value: Value) -> Result<CadIr, String> {
     if let Some(model) = value.get_mut("model").and_then(Value::as_object_mut) {
-        for projected in HISTORY_ARENAS.into_iter().chain(["assembly_joints"]) {
+        for projected in HISTORY_ARENAS.into_iter().chain([
+            "assembly_joints",
+            "spatial_sketches",
+            "spatial_sketch_entities",
+            "spatial_sketch_constraints",
+        ]) {
             model.remove(projected);
         }
     }
@@ -155,6 +160,24 @@ pub fn from_str(text: &str) -> Result<CadIr, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spatial_projection_rows_are_not_document_arenas() {
+        let ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let mut wire = serde_json::to_value(&ir).unwrap();
+        for arena in [
+            "spatial_sketches",
+            "spatial_sketch_entities",
+            "spatial_sketch_constraints",
+        ] {
+            wire["model"][arena] = serde_json::json!([]);
+        }
+        let again = from_value(wire).unwrap();
+        assert_eq!(
+            serde_json::to_value(&again).unwrap(),
+            serde_json::to_value(&ir).unwrap()
+        );
+    }
 
     /// The document and its text agree, and reading either gives the document back.
     #[test]

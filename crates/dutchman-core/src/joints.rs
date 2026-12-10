@@ -360,7 +360,11 @@ fn connector(value: &Value, occurrences: &BTreeMap<&str, &Value>) -> Result<Valu
         return Err(format!("{LEFT_OUT}it joins a component of another design"));
     }
     let path = list(context, "value")?;
-    if path.is_empty() || path.len() > MAX_PATH {
+    if path.is_empty() {
+        return Ok(json!({"frame": matrix, "operand": {
+            "container": {"kind": "root"}, "subelements": []}}));
+    }
+    if path.len() > MAX_PATH {
         return Err("joint occurrence path exceeds its bounds".to_owned());
     }
     let mut ids = Vec::new();
