@@ -25,11 +25,9 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
             scopes.len()
         ));
     };
-    if scope.get("active_configuration").is_some() {
-        return Err(
-            "the scope has an active configuration, whose overrides are not projected yet"
-                .to_owned(),
-        );
+    let configurations: Vec<&Value> = rows(design, "configurations").collect();
+    if let Some(reason) = super::configuration::overridden(&configurations, scope) {
+        return Err(reason);
     }
     let roots = scope
         .get("roots")

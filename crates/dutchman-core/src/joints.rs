@@ -27,12 +27,14 @@ pub fn read(view: &ReadView, definition: &str) -> ScopeRead<Value, String> {
         }
         let features = index(scope.design.rows("features"))?;
         let occurrences = index(scope.model.rows("occurrences"))?;
-        for name in ["active_configuration", "active_arrangements"] {
-            if record.get(name).is_some_and(nonempty) {
-                return Err(format!(
-                    "joint scope {name} resolution is not supported yet"
-                ));
-            }
+        let configurations: Vec<&Value> = scope.design.rows("configurations").iter().collect();
+        if let Some(reason) =
+            crate::design_history::configuration::overridden(&configurations, record)
+        {
+            return Err(reason);
+        }
+        if record.get("active_arrangements").is_some_and(nonempty) {
+            return Err("joint scope active_arrangements resolution is not supported yet".into());
         }
         let mut out = Vec::new();
         for timeline in order.rows {

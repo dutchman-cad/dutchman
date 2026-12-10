@@ -21,6 +21,7 @@
 //! declines the feature, naming the parameter.
 
 mod datum;
+pub(crate) mod configuration;
 mod extent;
 mod json;
 mod ops;
