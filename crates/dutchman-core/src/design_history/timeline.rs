@@ -129,9 +129,13 @@ fn timeline(
         }
         return Ok(None);
     }
-    if kind(container) != Some("ordered") || text(body, "kind") != Some("timeline") {
+    // A body container (a FreeCAD PartDesign body) is an ordered history like a timeline whose
+    // solid features all build one body.
+    if kind(container) != Some("ordered")
+        || !matches!(text(body, "kind"), Some("timeline" | "body"))
+    {
         return Err(format!(
-            "the container {id} is not a timeline, and only timelines are projected"
+            "the container {id} is not a timeline or a body, and only those are projected"
         ));
     }
     let members = body
