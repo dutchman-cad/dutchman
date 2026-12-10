@@ -236,16 +236,16 @@ fn ball_cylindrical_and_planar_motions_read_as_their_own_families() {
         assert_eq!(result.rows[0]["operands"]["value"]["kind"]["kind"], family);
     }
 }
+fn second_pick(value: &mut Value) -> &mut Value {
+    &mut value["connectors"][1]["inputs"][0]["reference"]["value"]["picks"]["value"][0]["context"]
+        ["value"][0]["occurrence"]
+}
 #[test]
 fn a_joint_naming_an_unplaced_or_foreign_component_is_left_out_alone() {
-    let path = |value: &mut Value| -> &mut Value {
-        &mut value["connectors"][1]["inputs"][0]["reference"]["value"]["picks"]["value"][0]
-            ["context"]["value"][0]["occurrence"]
-    };
     let mut absent = joint(json!({"kind":"rigid"}));
-    *path(&mut absent) = json!({"kind":"occurrence","value":"gone"});
+    *second_pick(&mut absent) = json!({"kind":"occurrence","value":"gone"});
     let mut foreign = joint(json!({"kind":"rigid"}));
-    *path(&mut foreign) = json!({"kind":"native","value":"elsewhere"});
+    *second_pick(&mut foreign) = json!({"kind":"native","value":"elsewhere"});
     let result = read_document(document(vec![
         feature("first", joint(json!({"kind":"rigid"}))),
         feature("absent", absent),
