@@ -591,9 +591,34 @@ fn between(start: Value, end: Value) -> Value {
     json!({"kind": "between", "start": start, "end": end})
 }
 
+// Final-body face operands stay anchored to current geometry. Historical operands
+// retain their input anchor and must pass the projector's membership proof.
+fn extent_faces(value: &Value) -> Option<Value> {
+    if value["kind"] == "historical" {
+        return body::selection(value, "face");
+    }
+    let picks = match value["kind"].as_str()? {
+        "unresolved" => json!({"kind":"unread"}),
+        "native" => {
+            json!({"kind":"named","value":[{"target":{"kind":"native"},"native":value["value"]}]})
+        }
+        _ => {
+            let selected = body::selection(value, "face")?;
+            selected["picks"].clone()
+        }
+    };
+    Some(json!({"at":{"kind":"current"},"picks":picks}))
+}
+
+fn extent_plane(value: &Value) -> Value {
+    let plane = &value["plane"];
+    resolved(json!({"origin":plane["origin"],"normal":plane["normal"],"x_axis":plane["u_axis"]}))
+}
+
 fn side_end(side: &Value) -> Option<Value> {
     let termination = &side["termination"];
     match termination["kind"].as_str() {
+        Some("to_plane") => Some(json!({"kind":"to_plane","value":extent_plane(termination)})),
         Some("blind") => Some(amount(termination["length"].as_f64()?)),
         Some("through_all") => Some(json!({"kind": "through_all"})),
         Some("to_plane") => {
@@ -612,8 +637,11 @@ fn side_end(side: &Value) -> Option<Value> {
             Some(json!({"kind":"to_point","value":resolved(point)}))
         }
         Some("to_face") => Some(json!({"kind":"to_geometry","value":{
-            "target":body::selection(&termination["face"], "face")?,
+            "target":extent_faces(&termination["face"])?,
             "offset":{"kind":"translated","value":lit(termination["offset"].clone())}
+        }})),
+        Some("to_shape") => Some(json!({"kind":"to_geometry","value":{
+            "target":extent_faces(&termination["target"])?
         }})),
         _ => None,
     }
@@ -673,9 +701,10 @@ fn extrude(value: &Value) -> Option<Value> {
         _ => return None,
     };
     let origin = match value["start"]["kind"].as_str()? {
+        "from_plane" => json!({"kind":"plane","value":extent_plane(&value["start"])}),
         "profile_plane" => json!({"kind": "profile_plane"}),
         "from_face" => {
-            json!({"kind":"faces","value":{"faces":body::selection(&value["start"]["face"], "face")?,
+            json!({"kind":"faces","value":{"faces":extent_faces(&value["start"]["face"])?,
             "offset":lit(value["start"]["offset"].clone())}})
         }
         "offset_profile_plane" => json!({"kind": "offset",

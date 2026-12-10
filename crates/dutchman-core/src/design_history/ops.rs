@@ -418,7 +418,7 @@ fn extrude(
         Some(origin) if kind(origin) == Some("faces") => {
             let origin = payload(origin);
             refuse_stated(origin, &["faces", "offset"], &[])?;
-            let face = super::body::historical(origin.get("faces"), feature, plan)?;
+            let face = extent::faces(origin.get("faces"), feature, plan)?;
             let offset = origin
                 .get("offset")
                 .map(|v| binder.number(v))
@@ -427,6 +427,12 @@ fn extrude(
             row.insert(
                 "start".to_owned(),
                 json!({"kind":"from_face","face":face,"offset":offset}),
+            );
+        }
+        Some(origin) if kind(origin) == Some("plane") => {
+            row.insert(
+                "start".to_owned(),
+                json!({"kind":"from_plane","plane":extent::plane(payload(origin))?}),
             );
         }
         Some(origin) if kind(origin) == Some("offset") => {
@@ -445,7 +451,7 @@ fn extrude(
     }
     if let Some(span) = operation.get("span") {
         let (extent, against) = extent::extrude_selected(span, binder, |selection| {
-            super::body::historical(Some(selection), feature, plan)
+            extent::faces(Some(selection), feature, plan)
         })?;
         row.insert("extent".to_owned(), extent);
         if against {
