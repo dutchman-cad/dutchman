@@ -35,6 +35,7 @@ mod hole;
 mod json;
 mod ops;
 mod parameters;
+mod pattern;
 mod sketch;
 pub mod states;
 pub(crate) mod timeline;

@@ -27,6 +27,9 @@ pub(super) fn project(
         }
         Some("hole") => super::hole::project(payload(operation), feature, plan, sketches, binder),
         Some("thread") => super::hole::thread(payload(operation), feature),
+        Some("pattern") => {
+            super::pattern::project(payload(operation), feature, plan, sketches, binder)
+        }
         Some("unresolved") => Err("the source states only its family".to_owned()),
         Some("native") => Err("the source states only its own kind".to_owned()),
         Some(other) => Err(format!("a {other} is not projected yet")),
@@ -35,7 +38,7 @@ pub(super) fn project(
 }
 
 /// The whole sketch a profile names, and the feature row that carries it.
-fn profile<'a>(
+pub(super) fn profile<'a>(
     selection: Option<&'a Value>,
     feature: &str,
     plan: &'a Plan,
