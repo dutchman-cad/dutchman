@@ -349,7 +349,7 @@ mod tests {
         ),
         (
             Text::ReportPanelStepHint,
-            "A STEP export of the same design, at the same version, and part positions, lets us \
+            "A STEP export of the same design, at the same version and part positions, lets us \
              check every part.",
         ),
         (

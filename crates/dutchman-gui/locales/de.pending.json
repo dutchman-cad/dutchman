@@ -274,7 +274,7 @@
   "fusion_window.switched_off_title": "The Fusion exporter is installed, but not switched on",
   "fusion_window.switched_off_body": "Version {version} is in Fusion's Add-Ins folder; Fusion has not started it.",
   "fusion_window.switch_on_title": "Switch it on once in Fusion",
-  "fusion_window.switch_on_step_1": "Open Fusion and press Shift+S (Utilities, Add-Ins, Scripts and Add-Ins).",
+  "fusion_window.switch_on_step_1": "Open Fusion and press Shift+S (Utilities > Add-Ins > Scripts and Add-Ins).",
   "fusion_window.switch_on_step_2": "Open the Add-Ins tab and find FusionBulkExport.",
   "fusion_window.switch_on_step_3": "Tick Run on Startup.",
   "fusion_window.switch_on_step_4": "Switch Run on.",

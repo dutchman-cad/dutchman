@@ -775,7 +775,7 @@ mod tests {
             assert_eq!(
                 steps,
                 [
-                    "1. Open Fusion and press Shift+S (Utilities, Add-Ins, Scripts, and Add-Ins).",
+                    "1. Open Fusion and press Shift+S (Utilities > Add-Ins > Scripts and Add-Ins).",
                     "2. Open the Add-Ins tab and find FusionBulkExport.",
                     "3. Tick Run on Startup.",
                     "4. Switch Run on.",

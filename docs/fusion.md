@@ -124,7 +124,7 @@ itself. The exporter runs only in Fusion, so the entry appears on Windows and ma
    **Open CAD Lifeboat** has started the app (or its installer); before that the window shows
    only the status and the button.
 4. Switch the add-in on once in Fusion. No program can do this for you: press Shift+S
-   (Utilities, Add-Ins, Scripts, and Add-Ins), find FusionBulkExport, tick **Run on Startup**,
+   (Utilities > Add-Ins > Scripts and Add-Ins), find FusionBulkExport, tick **Run on Startup**,
    then switch **Run** on. Dutchman keeps waiting and carries on by itself when the add-in
    starts.
 
