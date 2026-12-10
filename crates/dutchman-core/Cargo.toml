@@ -34,7 +34,7 @@ default = ["formats", "source-reader"]
 # Capability-based reader API for sandboxed front ends.
 source-reader = []
 formats = ["fusion", "inventor", "solidworks", "catia", "creo", "nx", "rhino", "step", "iges", "sat", "pvz", "solidedge", "alibre", "onshape"]
-onshape = ["step", "dep:base64", "dep:flate2"]
+onshape = ["cadmpeg-registry/onshape", "step", "dep:base64", "dep:flate2"]
 fusion = ["cadmpeg-registry/f3d"]
 inventor = ["cadmpeg-registry/inventor"]
 solidworks = ["cadmpeg-registry/sldprt"]
