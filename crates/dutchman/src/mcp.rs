@@ -300,7 +300,9 @@ fn onshape_fetch(args: &Map<String, Value>) -> Result<Value, String> {
     })
 }
 
-fn onshape_fetch_options(args: &Map<String, Value>) -> Result<crate::onshape::FetchOptions, String> {
+fn onshape_fetch_options(
+    args: &Map<String, Value>,
+) -> Result<crate::onshape::FetchOptions, String> {
     only(
         args,
         &[
