@@ -30,7 +30,9 @@ pub(super) fn project(
         Some("pattern") => {
             super::pattern::project(payload(operation), feature, plan, sketches, binder)
         }
-        Some("sheet_metal") => super::sheet::project(payload(operation), feature, plan, sketches, binder),
+        Some("sheet_metal") => {
+            super::sheet::project(payload(operation), feature, plan, sketches, binder)
+        }
         Some("unresolved") => Err("the source states only its family".to_owned()),
         Some("native") => Err("the source states only its own kind".to_owned()),
         Some(other) => Err(format!("a {other} is not projected yet")),

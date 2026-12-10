@@ -19,8 +19,14 @@ pub(super) fn project(
         operation(sheet, sketches, binder)?
     };
     let mut dependencies = Vec::new();
-    if let Some(sketch) = row.pointer("/value/profile/value").and_then(Value::as_str)
-        .or_else(|| row.pointer("/value/construction/profile/value/sketch").and_then(Value::as_str)) {
+    if let Some(sketch) = row
+        .pointer("/value/profile/value")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            row.pointer("/value/construction/profile/value/sketch")
+                .and_then(Value::as_str)
+        })
+    {
         dependencies.push(super::ops::carrier(sketch, feature, plan, sketches)?.to_owned());
     }
     Ok((row, dependencies))
@@ -140,36 +146,74 @@ fn profile(value: &Value) -> Result<Value, String> {
 fn flange(sheet: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
     super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
     for key in ["native_options", "source_settings"] {
-        if sheet.get(key).and_then(Value::as_object).is_none_or(|v| !v.is_empty()) {
+        if sheet
+            .get(key)
+            .and_then(Value::as_object)
+            .is_none_or(|v| !v.is_empty())
+        {
             return Err(format!("sheet-metal {key} are not supported yet"));
         }
     }
-    let data = sheet.pointer("/kind/value").ok_or("its flange operands are missing")?;
-    super::ops::refuse_stated(data, &["edges", "height", "angle", "width", "bend", "height_datum", "position"], &[])?;
+    let data = sheet
+        .pointer("/kind/value")
+        .ok_or("its flange operands are missing")?;
+    super::ops::refuse_stated(
+        data,
+        &[
+            "edges",
+            "height",
+            "angle",
+            "width",
+            "bend",
+            "height_datum",
+            "position",
+        ],
+        &[],
+    )?;
     let selection = data.get("edges").ok_or("its flange edges are missing")?;
     if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
         || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
-        || selection.get("native").is_some() {
+        || selection.get("native").is_some()
+    {
         return Err("its flange edges need a complete named input selection".into());
     }
-    let picks = selection.pointer("/picks/value").and_then(Value::as_array)
+    let picks = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
         .filter(|v| !v.is_empty() && v.len() <= 4)
         .ok_or("a flange needs one to four resolved input edges")?;
     let mut edges = Vec::new();
     for pick in picks {
-        let target = pick.get("target").ok_or("its flange edge target is missing")?;
+        let target = pick
+            .get("target")
+            .ok_or("its flange edge target is missing")?;
         if kind(target) != Some("edge") || pick.as_object().is_none_or(|v| v.len() != 1) {
             return Err("its flange does not select whole named input edges".into());
         }
-        let edge = payload(target).as_str().ok_or("its flange input edge identity is missing")?;
-        if edges.contains(&edge) { return Err("its flange edge is repeated".into()); }
+        let edge = payload(target)
+            .as_str()
+            .ok_or("its flange input edge identity is missing")?;
+        if edges.contains(&edge) {
+            return Err("its flange edge is repeated".into());
+        }
         edges.push(edge);
     }
-    let mut states = plan.input_topologies.iter().filter(|s| text(s, "input_of") == Some(feature));
+    let mut states = plan
+        .input_topologies
+        .iter()
+        .filter(|s| text(s, "input_of") == Some(feature));
     let state = states.next().ok_or("its flange input state is missing")?;
-    if states.next().is_some() { return Err("its flange input state is ambiguous".into()); }
-    let members = state.get("edges").and_then(Value::as_array).ok_or("its flange input names are missing")?;
-    if !edges.iter().all(|e| members.iter().any(|m| m.as_str() == Some(e))) {
+    if states.next().is_some() {
+        return Err("its flange input state is ambiguous".into());
+    }
+    let members = state
+        .get("edges")
+        .and_then(Value::as_array)
+        .ok_or("its flange input names are missing")?;
+    if !edges
+        .iter()
+        .all(|e| members.iter().any(|m| m.as_str() == Some(e)))
+    {
         return Err("its flange edges do not belong to its input body".into());
     }
     let state_id = state.get("id").ok_or("its flange input state is missing")?;

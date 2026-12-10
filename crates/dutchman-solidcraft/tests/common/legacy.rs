@@ -291,7 +291,7 @@ fn operation(op: &Value) -> Value {
                 json!({"kind": "sheet_metal", "value": {"kind": {"kind": "wall", "value": wall},
                     "native_options": {}, "source_settings": {}}})
             })
-        },
+        }
         _ => None,
     };
     converted.unwrap_or_else(|| native(kind))
