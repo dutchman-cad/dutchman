@@ -585,8 +585,14 @@ fn swept_profile(value: &Value) -> Option<Value> {
     } else {
         value
     };
-    if matches!(value["kind"].as_str(), Some("historical_faces" | "faces")) {
-        let ids = if value["kind"] == "historical_faces" {
+    if matches!(
+        value["kind"].as_str(),
+        Some("historical_faces" | "historical" | "faces")
+    ) {
+        // The projector spells a historical face profile `historical`; older
+        // hand-written fixtures spell it `historical_faces`. Both carry faces
+        // inside the selection payload, unlike the plain `faces` list.
+        let ids = if value["kind"] != "faces" {
             &value["value"]["faces"]
         } else {
             &value["value"]
