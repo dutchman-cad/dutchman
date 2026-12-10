@@ -239,6 +239,55 @@ pub(super) fn required_op(output: &Value) -> Result<&'static str, String> {
     Ok(operation_of(output)?.unwrap_or("unresolved"))
 }
 
+/// An unread join is unambiguous only before any possible body-producing feature.
+/// Unknown earlier operations count as possible bodies; never infer emptiness from
+/// a failed projection or from missing topology caches.
+fn extrude_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str, String> {
+    let Some(boolean) = output.get("boolean") else {
+        return required_op(output);
+    };
+    if kind(boolean) != Some("apply")
+        || boolean.get("op").and_then(kind) != Some("join")
+        || boolean
+            .pointer("/targets/picks/kind")
+            .and_then(Value::as_str)
+            != Some("unread")
+    {
+        return required_op(output);
+    }
+    let refusal = "unread join targets are not supported yet when an earlier body may exist";
+    let position = plan.positions.get(feature).ok_or(refusal)?;
+    let earlier_body = plan.positions.iter().any(|(id, earlier)| {
+        earlier < position
+            && plan.owners.get(id) == plan.owners.get(feature)
+            && !matches!(
+                plan.features
+                    .get(id)
+                    .and_then(|f| f.pointer("/definition/operation"))
+                    .and_then(kind),
+                Some("sketch" | "datum")
+            )
+    });
+    let cached_body = plan.input_topologies.iter().any(|state| {
+        state.get("input_of").and_then(Value::as_str) == Some(feature)
+            && state
+                .get("bodies")
+                .and_then(Value::as_array)
+                .is_some_and(|b| !b.is_empty())
+    });
+    if earlier_body || cached_body {
+        return Err(refusal.into());
+    }
+    if output.get("body") != Some(&json!({"kind":"solid"}))
+        || boolean
+            != &json!({"kind":"apply", "op":{"kind":"join"},
+            "targets":{"at":{"kind":"input"},"picks":{"kind":"unread"}}})
+    {
+        return Err("unread join targets with these output settings are not supported yet".into());
+    }
+    Ok("new_body")
+}
+
 /// Whether the output is a solid. A form the design leaves unstated is left unstated.
 fn solid(output: &Value) -> Result<Option<bool>, String> {
     match output.get("body").and_then(kind) {
@@ -477,7 +526,7 @@ fn extrude(
             row.insert("direction".to_owned(), json!({"kind": "unresolved"}));
         }
     }
-    row.insert("op".to_owned(), json!(required_op(output)?));
+    row.insert("op".to_owned(), json!(extrude_op(output, feature, plan)?));
     if let Some(solid) = solid(output)? {
         row.insert("solid".to_owned(), json!(solid));
     }

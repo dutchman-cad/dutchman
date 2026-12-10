@@ -1,6 +1,10 @@
 //! A format-neutral projection of CADIR v11 `design` history into the model-history rows
 //! that Dutchman's history mappers read.
 //!
+//! A solid extrusion joining unread input targets creates a new body only when
+//! its component has no earlier potentially body-producing feature or cached input body.
+//! Otherwise projection names the unread join targets in its refusal.
+//!
 //! No native reader states a history only in `design` except Solid Edge. The mappers read the
 //! `model` arenas (`features`, `sketches`, `sketch_entities`), so a document whose `model`
 //! history is empty and whose `design` history is not gets those rows built here, once, right
