@@ -174,8 +174,8 @@ pub fn parameter(
     };
     let mut row = json!({"id": parameter_id(key), "scope": SCOPE, "position": key,
         "name": name, "kind": {"kind": "quantity", "value": quantity}, "unit": unit,
-        "definition": {"kind": "expression", "value": {"kind": "source", "dialect": {"kind": "fusion"},
-            "tokens": [{"kind": "text", "value": expression}], "unplaced": []}},
+        "definition": {"kind": "expression", "value": {"kind": "source", "value": {"dialect": {"kind": "fusion"},
+            "tokens": [{"kind": "text", "value": expression}], "unplaced": []}}},
         "native_options": {}, "source_settings": {}});
     if let Some(value) = value {
         row["value"] = json!({"kind": "number", "value": value});

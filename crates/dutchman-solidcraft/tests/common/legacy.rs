@@ -506,8 +506,8 @@ fn parameter(row: &Value, scope: &str, members: &[String]) -> Value {
         "position": row["ordinal"].as_u64().unwrap_or(0),
         "name": row["name"],
         "kind": {"kind": "quantity", "value": quantity}, "unit": unit,
-        "definition": {"kind": "expression", "value": {"kind": "source", "dialect": {"kind": "fusion"},
-            "tokens": [{"kind": "text", "value": expression}], "unplaced": []}},
+        "definition": {"kind": "expression", "value": {"kind": "source", "value": {"dialect": {"kind": "fusion"},
+            "tokens": [{"kind": "text", "value": expression}], "unplaced": []}}},
         "native_options": {}, "source_settings": {}});
     if let Some(value) = row["value"]["value"].as_f64() {
         out["value"] = json!({"kind": "number", "value": value});
