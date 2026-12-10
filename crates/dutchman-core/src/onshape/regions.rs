@@ -3,6 +3,8 @@
 #[path = "region_proof.rs"]
 mod proof;
 pub(super) use proof::ClosedProfile;
+#[path = "region_physical.rs"]
+mod physical;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -173,6 +175,9 @@ pub(super) fn profile(
             );
         }
         faces.extend(ids.iter().zip(leaves));
+    }
+    if physical::needed(&faces, model, &mut recovery.budget)? {
+        return physical::profile(&faces, model, inputs, &mut recovery);
     }
     for (pick, resolved) in faces {
         recovery.budget.work(1)?;
@@ -704,6 +709,7 @@ fn ellipse_interval(
     Ok([start, end])
 }
 
+#[derive(Clone)]
 struct Edge {
     id: String,
     a: [f64; 2],
