@@ -1,1 +1,0 @@
-The Onshape UI tests raced asynchronous fetch and conversion planning: fixed harness steps and assertions on transient running/Converting state depended on worker scheduling, so loaded Linux runners could miss them; both tests now step until one completed report exists, with a bounded wait.
