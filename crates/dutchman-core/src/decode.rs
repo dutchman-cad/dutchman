@@ -1968,7 +1968,13 @@ mod tests {
     fn alibre_history_rows_drop_the_history_note() {
         let mut ir = cadmpeg_ir::CadIr::empty();
         ir.design.features.push(
-            serde_json::from_value(serde_json::json!({"id": "test:design:feature#0", "ordinal": 0, "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": "test:design:sketch#1"}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}))
+            serde_json::from_value(serde_json::json!({
+                "id": "test:design:feature#0",
+                "suppressed": {"kind": "literal", "value": false},
+                "definition": {"operation": {
+                    "kind": "sketch", "value": "test:design:sketch#1"
+                }}
+            }))
             .unwrap(),
         );
         let mut report = crate::Report::default();
