@@ -3,9 +3,10 @@
 //! They act on whole bodies named by earlier mapped features, never on faces of the final
 //! body, which a later feature may already have removed or moved. A generated body selection
 //! names a body by the feature that made it; a selection in the feature's own input state
-//! names the one body that state holds. A generated result can also resolve through its
-//! producer's single named output, or captured result identities with unique earlier mapped
-//! names. Native selections and ambiguous or unproven identities are refused.
+//! names the body its recorded last writer made, or the one body that state holds. A
+//! generated result can also resolve through its producer's single named output, or
+//! captured result identities with unique earlier mapped names. Native selections and
+//! ambiguous or unproven identities are refused.
 
 use serde_json::{json, Value};
 
@@ -189,8 +190,9 @@ fn generated_names(
     Ok(names)
 }
 
-/// The body of a selection in the feature's own input state, when that state holds exactly
-/// one body and the history so far has named exactly one: the two are then the same body.
+/// The body of a selection in the feature's own input state. A body whose last writer the
+/// state records is that writer's one result body. Otherwise, when the state holds exactly
+/// one body and the history so far has named exactly one, the two are the same body.
 /// A captured import can register final and historical ids under the same body name;
 /// these aliases describe one live SolidCraft body, not two input candidates.
 /// A state with several bodies says nothing about which named body each one is.
@@ -215,6 +217,12 @@ fn input_state_body(
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
+    match written_bodies(source, state, held_bodies, selection, ctx) {
+        Some(Ok(names)) => return Ok(names),
+        // The writers contradict each other or a split took the body: never guess past that.
+        Some(Err(err)) => return Err(err),
+        None => {}
+    }
     if held_bodies.len() > 1 {
         return slot_bodies(source, held_bodies, selection, ctx)
             .ok_or_else(|| UNSUPPORTED.to_owned());
@@ -254,6 +262,152 @@ fn input_state_body(
         (Some(body), None) => Ok(vec![body]),
         _ => Err("its one input body is not the one body an earlier feature named".to_owned()),
     }
+}
+
+/// Bodies as (CADIR body id when the final model keeps it, name).
+type NamedBodies = Vec<(Option<String>, String)>;
+
+/// The bodies a selection in an input state names through the features that wrote each of
+/// them, as the state records it. Each body resolves as a generated body of every writer
+/// with one result body: the feature that made it and each later one that only changed it.
+/// They must all give the one name. `None` when a selected body is not held, has no
+/// recorded writer, or no writer of it has an earlier name; an error when a writer split the
+/// body, or when the writers' names are ambiguous or disagree.
+fn written_bodies(
+    source: &Value,
+    state: &Value,
+    held: &[Value],
+    selection: &Value,
+    ctx: &Context,
+) -> Option<Result<NamedBodies, String>> {
+    state.get("body_writers").and_then(Value::as_array)?;
+    let selected = selection
+        .pointer("/value/bodies")
+        .and_then(Value::as_array)
+        .filter(|selected| !selected.is_empty())?;
+    let mut names: NamedBodies = Vec::new();
+    for body in selected {
+        if !held.contains(body) {
+            return None;
+        }
+        let writers = match body_writers(state, body, ctx) {
+            Ok(writers) if writers.is_empty() => return None,
+            Ok(writers) => writers,
+            Err(err) => return Some(Err(err)),
+        };
+        let mut found: Option<(Option<String>, String)> = None;
+        for (writer, local) in writers.iter().rev() {
+            let generated = json!({"kind": "generated", "value": {
+                "bodies": [{"feature": writer, "local_id": local}]}});
+            let mut resolved = match generated_names(source, &generated, ctx) {
+                Ok(resolved) => resolved,
+                // An ambiguous name is not a missing one: never pass over it to another writer.
+                Err(err) if err.contains("not unique") => return Some(Err(err)),
+                Err(_) => continue,
+            };
+            let (Some(one), true) = (resolved.pop(), resolved.is_empty()) else {
+                continue;
+            };
+            match &found {
+                Some(earlier) if earlier.1 != one.1 => {
+                    return Some(Err(format!(
+                        "the features that wrote its input body name it differently (\"{}\" and \"{}\")",
+                        earlier.1, one.1
+                    )));
+                }
+                Some(_) => {}
+                None => found = Some(one),
+            }
+        }
+        match found {
+            Some(one) if names.iter().any(|(_, name)| name == &one.1) => {
+                return Some(Err("it selects one body twice".to_owned()));
+            }
+            Some(one) => names.push(one),
+            // No writer names it: the rules for an unrecorded writer apply.
+            None => return None,
+        }
+    }
+    Some(Ok(names))
+}
+
+/// The features that wrote a body of an input state, latest first, each with the body's
+/// local id in its one result state. A writer whose own input state holds the body at the
+/// same history slot only changed it, so the body's writer there is followed too, back to
+/// the feature that made it; a writer without a result state is followed but names nothing.
+/// A writer whose result state holds several bodies, such as a split, gives the slot to one
+/// piece by Fusion's rule, which the history does not follow: that is an error.
+fn body_writers<'a: 'b, 'b>(
+    state: &'b Value,
+    body: &'b Value,
+    ctx: &Context<'a>,
+) -> Result<Vec<(&'b str, &'b str)>, String> {
+    let slot = |body: &Value| body.as_str()?.rsplit(':').next().map(str::to_owned);
+    let mut found = Vec::new();
+    let (mut state, mut body) = (state, body);
+    for _ in 0..=ctx.arena("features").len() {
+        let Some(writer) = state
+            .get("body_writers")
+            .and_then(Value::as_array)
+            .and_then(|writers| writers.iter().find(|entry| entry.get("body") == Some(body)))
+            .and_then(|entry| entry.get("writer"))
+            .and_then(Value::as_str)
+        else {
+            break;
+        };
+        match result_bodies(writer, ctx).as_deref() {
+            Some([one]) => found.push((writer, *one)),
+            Some([]) | None => {}
+            Some(_) => {
+                return Err(
+                    "its input body was last changed by a feature with several result bodies, \
+                     such as a split, and which piece keeps the body is not supported yet"
+                        .to_owned(),
+                )
+            }
+        }
+        let inputs: Vec<&Value> = ctx
+            .arena("feature_input_topologies")
+            .iter()
+            .filter(|row| row.get("input_of").and_then(Value::as_str) == Some(writer))
+            .collect();
+        let [input] = inputs.as_slice() else {
+            break;
+        };
+        let Some(wanted) = slot(body) else { break };
+        let mut same = input
+            .get("bodies")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|held| slot(held).as_deref() == Some(wanted.as_str()));
+        let (Some(earlier), None) = (same.next(), same.next()) else {
+            break;
+        };
+        (state, body) = (input, earlier);
+    }
+    Ok(found)
+}
+
+/// The local ids of the bodies in a feature's one result state; `None` when it has no result
+/// state or several.
+fn result_bodies<'a>(feature: &str, ctx: &Context<'a>) -> Option<Vec<&'a str>> {
+    let rows: Vec<&Value> = ctx
+        .arena("feature_result_topologies")
+        .iter()
+        .filter(|row| row.get("output_of").and_then(Value::as_str) == Some(feature))
+        .collect();
+    let [row] = rows.as_slice() else {
+        return None;
+    };
+    Some(
+        row.get("members")
+            .and_then(Value::as_array)?
+            .iter()
+            .filter(|member| member.get("kind").and_then(Value::as_str) == Some("body"))
+            .filter_map(|member| member.get("id").and_then(Value::as_str))
+            .collect(),
+    )
 }
 
 /// The earlier-named bodies that the selected bodies of a several-body input state are.
@@ -1038,6 +1192,136 @@ mod tests {
         let mut ctx = Context::testing(&model);
         assert!(super::super::extrude::body_names(&unnamed, &mut ctx, "join").is_none());
         assert!(!ctx.unnamed_bodies);
+    }
+
+    #[test]
+    fn an_input_state_body_is_named_by_the_feature_that_last_wrote_it() {
+        let result = |of: &str, bodies: &[&str]| {
+            json!({"id": format!("{of}:result"), "output_of": of,
+            "members": bodies.iter().map(|id| json!({"kind": "body", "id": id})).collect::<Vec<_>>()})
+        };
+        let model = json!({
+            "features": [{"id": "f:a", "outputs": ["a"]}, {"id": "f:b", "outputs": ["b"]},
+                {"id": "f:two", "outputs": ["a", "b"]}],
+            "feature_result_topologies": [result("f:a", &["1"]), result("f:b", &["1"]),
+                result("f:two", &["1", "2"])],
+            "feature_input_topologies": [{"id": "s", "input_of": "f:shell",
+                "bodies": ["s:1", "s:2", "s:3"],
+                "body_writers": [{"body": "s:1", "writer": "f:b"}, {"body": "s:2", "writer": "f:a"},
+                    {"body": "s:3", "writer": "f:two"}]}]
+        });
+        let mut ctx = Context::testing(&model);
+        for feature in ["f:a", "f:b", "f:two"] {
+            ctx.feature_names.insert(feature.into(), feature.into());
+        }
+        ctx.named_bodies
+            .extend([("a".into(), "Body A".into()), ("b".into(), "Body B".into())]);
+        // An unnamed earlier body does not matter when the writer names the body.
+        ctx.unnamed_bodies = true;
+        let source = json!({"id": "f:shell", "ordinal": 4});
+        let pick = |bodies: &[&str]| {
+            json!({"kind": "historical",
+            "value": {"state": "s", "bodies": bodies, "native": "n"}})
+        };
+        assert_eq!(
+            body_names(&source, &pick(&["s:2"]), &ctx).unwrap(),
+            ["Body A"]
+        );
+        assert_eq!(
+            body_names(&source, &pick(&["s:1", "s:2"]), &ctx).unwrap(),
+            ["Body B", "Body A"]
+        );
+        // A writer with several result bodies does not say which one the state holds.
+        assert!(body_names(&source, &pick(&["s:3"]), &ctx)
+            .unwrap_err()
+            .contains("several result bodies"));
+        // Nor does a state that records no writer.
+        let mut model = model.clone();
+        model["feature_input_topologies"][0]["body_writers"] = json!([]);
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies.push(("a".into(), "Body A".into()));
+        assert!(body_names(&source, &pick(&["s:2"]), &ctx).is_err());
+    }
+
+    #[test]
+    fn a_body_last_written_by_a_cut_is_named_by_the_feature_that_made_it() {
+        let model = json!({
+            "features": [{"id": "f:new", "outputs": ["n"]}, {"id": "f:other", "outputs": ["o"]},
+                {"id": "f:cut", "outputs": []}, {"id": "f:lost", "outputs": []},
+                {"id": "f:stated-cut", "outputs": []}],
+            "feature_result_topologies": [
+                {"id": "rn", "output_of": "f:new", "members": [{"kind": "body", "id": "1"}]},
+                {"id": "ro", "output_of": "f:other", "members": [{"kind": "body", "id": "1"}]},
+                {"id": "rc", "output_of": "f:stated-cut", "members": [{"kind": "body", "id": "1"}]}],
+            "feature_input_topologies": [
+                {"id": "cut-in", "input_of": "f:cut", "bodies": ["c:1", "c:2"],
+                    "body_writers": [{"body": "c:1", "writer": "f:new"}, {"body": "c:2", "writer": "f:other"}]},
+                {"id": "stated-in", "input_of": "f:stated-cut", "bodies": ["d:4"],
+                    "body_writers": [{"body": "d:4", "writer": "f:new"}]},
+                {"id": "s", "input_of": "f:mirror", "bodies": ["s:1", "s:2", "s:3", "s:4"],
+                    "body_writers": [{"body": "s:1", "writer": "f:cut"}, {"body": "s:2", "writer": "f:other"},
+                        {"body": "s:3", "writer": "f:lost"}, {"body": "s:4", "writer": "f:stated-cut"}]}]
+        });
+        let mut ctx = Context::testing(&model);
+        for feature in ["f:new", "f:other"] {
+            ctx.feature_names.insert(feature.into(), feature.into());
+        }
+        ctx.named_bodies
+            .extend([("n".into(), "New".into()), ("o".into(), "Other".into())]);
+        ctx.unnamed_bodies = true;
+        let source = json!({"id": "f:mirror", "ordinal": 5});
+        let pick = |body: &str| {
+            json!({"kind": "historical",
+            "value": {"state": "s", "bodies": [body], "native": "n"}})
+        };
+        // The cut wrote slot 1 last; the body it found there was made by f:new.
+        assert_eq!(body_names(&source, &pick("s:1"), &ctx).unwrap(), ["New"]);
+        assert_eq!(body_names(&source, &pick("s:2"), &ctx).unwrap(), ["Other"]);
+        // A cut with a result state of its own but no name is still followed back.
+        assert_eq!(body_names(&source, &pick("s:4"), &ctx).unwrap(), ["New"]);
+        // A writer with neither a result state nor an input state names nothing.
+        assert!(body_names(&source, &pick("s:3"), &ctx).is_err());
+    }
+
+    #[test]
+    fn a_split_or_writers_that_disagree_never_name_an_input_state_body() {
+        let model = json!({
+            "features": [{"id": "f:new", "outputs": ["n"]}, {"id": "f:split", "outputs": []},
+                {"id": "f:renamer", "outputs": ["o"]}],
+            "feature_result_topologies": [
+                {"id": "rn", "output_of": "f:new", "members": [{"kind": "body", "id": "1"}]},
+                {"id": "rs", "output_of": "f:split",
+                    "members": [{"kind": "body", "id": "1"}, {"kind": "body", "id": "2"}]},
+                {"id": "rr", "output_of": "f:renamer", "members": [{"kind": "body", "id": "1"}]}],
+            "feature_input_topologies": [
+                {"id": "split-in", "input_of": "f:split", "bodies": ["p:8"],
+                    "body_writers": [{"body": "p:8", "writer": "f:new"}]},
+                {"id": "renamer-in", "input_of": "f:renamer", "bodies": ["r:9"],
+                    "body_writers": [{"body": "r:9", "writer": "f:new"}]},
+                {"id": "s", "input_of": "f:mirror", "bodies": ["s:8", "s:9"],
+                    "body_writers": [{"body": "s:8", "writer": "f:split"},
+                        {"body": "s:9", "writer": "f:renamer"}]}]
+        });
+        let mut ctx = Context::testing(&model);
+        for feature in ["f:new", "f:renamer"] {
+            ctx.feature_names.insert(feature.into(), feature.into());
+        }
+        ctx.named_bodies
+            .extend([("n".into(), "New".into()), ("o".into(), "Other".into())]);
+        let source = json!({"id": "f:mirror", "ordinal": 5});
+        let pick = |body: &str| {
+            json!({"kind": "historical",
+            "value": {"state": "s", "bodies": [body], "native": "n"}})
+        };
+        // The split's slot goes to one piece by Fusion's rule, not by the history's names:
+        // the walk stops there rather than give the body its creator's name.
+        assert!(body_names(&source, &pick("s:8"), &ctx)
+            .unwrap_err()
+            .contains("several result bodies"));
+        // The creator calls the body New, the later writer Other: no guess between them.
+        assert!(body_names(&source, &pick("s:9"), &ctx)
+            .unwrap_err()
+            .contains("name it differently"));
     }
 
     #[test]

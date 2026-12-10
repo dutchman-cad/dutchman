@@ -1064,6 +1064,21 @@ ambiguous and are refused; native identifiers and final geometry do not establis
 a historical match. A Combine, Mirror, Move or pattern that selects that body by its final
 identity also finds the one body, not two bodies sharing a name.
 
+cadmpeg records, for each body of a feature's input state, the earlier feature that last
+inserted or updated it (`body_writers`). A body selected in that state, such as a Shell,
+Mirror, Move or pattern seed, takes the name its writers give it; this also holds beside
+bodies the history could not name. A writer that only changed the body, such as a cut,
+holds it in its own input state at the same history slot, so that body's writer is followed
+back to the feature that made it. Every writer with one result body must name the body the
+same way, or the history stops there. A writer whose result holds several bodies, such as a
+Split, gives the slot to one piece by Fusion's own rule, which the history does not follow:
+the history stops there too. A Shell that selects no body uses the input-state body holding
+its removed faces (`face_owners`); when that body has no name, the history stops rather than
+shell another body. A Shell whose removed-face set is empty and that names its body is a
+closed hollow shell (SolidCraft 0.51 or newer; older targets keep the final shape with a
+named reason). An empty set beside no named body stays unsupported, since cadmpeg also
+gives an empty set when it cannot tell several removed-face groups apart.
+
 Modeled thread history remains blocked even on SolidCraft 0.45: SolidCraft's nominal
 profile without tolerance allowances cannot prove an exact helical reconstruction. The final modeled geometry is
 retained, with the source designation in a Degraded `history/modeled-thread-retained`
