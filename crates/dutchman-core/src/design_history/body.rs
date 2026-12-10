@@ -223,6 +223,9 @@ fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
         .ok_or("its moved bodies are not given")?;
     let mut bodies = Vec::new();
     for pick in picks {
+        if pick.pointer("/target/kind").and_then(Value::as_str) == Some("native") {
+            return Err("a native body reference is not supported yet".into());
+        }
         if pick.get("context").is_some()
             || pick.get("domain").is_some()
             || pick.get("native").is_some()
@@ -286,6 +289,9 @@ fn named(value: Option<&Value>, expected: &str) -> Result<Vec<String>, String> {
     for pick in picks {
         super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
         let target = pick.get("target").ok_or("its body target is missing")?;
+        if expected == "body" && kind(target) == Some("native") {
+            return Err("a native body reference is not supported yet".into());
+        }
         let id = if let Some(resolved) = pick.get("resolved") {
             let [resolved] = resolved
                 .as_array()

@@ -187,12 +187,27 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
         let target = pick
             .get("target")
             .ok_or("its flange edge target is missing")?;
-        if kind(target) != Some("edge") || pick.as_object().is_none_or(|v| v.len() != 1) {
-            return Err("its flange does not select whole named input edges".into());
+        let edge = if let Some(resolved) = pick.get("resolved") {
+            super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
+            let [identity] = resolved
+                .as_array()
+                .map(Vec::as_slice)
+                .ok_or("its flange edge identities are malformed")?
+            else {
+                return Err("its flange needs one identity per input edge".into());
+            };
+            if kind(target) != Some("feature_result") || kind(identity) != Some("edge") {
+                return Err("its flange does not select whole named input edges".into());
+            }
+            payload(identity)
+        } else {
+            if kind(target) != Some("edge") || pick.as_object().is_none_or(|v| v.len() != 1) {
+                return Err("its flange does not select whole named input edges".into());
+            }
+            payload(target)
         }
-        let edge = payload(target)
-            .as_str()
-            .ok_or("its flange input edge identity is missing")?;
+        .as_str()
+        .ok_or("its flange input edge identity is missing")?;
         if edges.contains(&edge) {
             return Err("its flange edge is repeated".into());
         }
@@ -202,7 +217,9 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
         .input_topologies
         .iter()
         .filter(|s| text(s, "input_of") == Some(feature));
-    let state = states.next().ok_or("its flange input state is missing")?;
+    let state = states
+        .next()
+        .ok_or("its flange input state is missing; it needs this feature's input edge geometry")?;
     if states.next().is_some() {
         return Err("its flange input state is ambiguous".into());
     }
@@ -216,7 +233,9 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
     {
         return Err("its flange edges do not belong to its input body".into());
     }
-    let state_id = state.get("id").ok_or("its flange input state is missing")?;
+    let state_id = state
+        .get("id")
+        .ok_or("its flange input state is missing; it needs this feature's input edge geometry")?;
     let mut row = serde_json::Map::new();
     row.insert("edges".into(), json!({"kind":"historical","value":{"state":state_id,"edges":edges,"native":"design input edges"}}));
     if let Some(height) = data.get("height") {

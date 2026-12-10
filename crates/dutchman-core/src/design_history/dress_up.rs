@@ -15,7 +15,11 @@ pub(super) fn project(
     let mut states = topologies
         .iter()
         .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
-    let state = states.next().ok_or("its dress-up input state is missing")?;
+    let state = states.next().ok_or_else(|| match family {
+        "draft" => "a draft requires faces from its own input topology".to_owned(),
+        "shell" => "shell requires faces from its own input topology".to_owned(),
+        _ => "its dress-up input state is missing".to_owned(),
+    })?;
     if states.next().is_some() {
         return Err("its historical input topology is ambiguous".into());
     }
@@ -132,6 +136,13 @@ pub(super) fn project(
             let pull = op
                 .get("pull")
                 .ok_or("its draft direction is not resolved")?;
+            if pull
+                .get("inputs")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+            {
+                return Err("a draft with a pull direction of its own is not supported yet".into());
+            }
             let plane_row = select(Some(plane))?;
             let faces = plane_row
                 .pointer("/value/faces")
@@ -260,12 +271,27 @@ fn selection_ids(
     let mut ids = Vec::new();
     let mut seen = BTreeSet::new();
     for pick in picks {
-        super::ops::refuse_stated(pick, &["target"], &[])?;
+        super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
         let target = pick.get("target").ok_or("its dress-up target is missing")?;
-        let id = payload(target)
+        let identity = if let Some(resolved) = pick.get("resolved") {
+            let [identity] = resolved
+                .as_array()
+                .map(Vec::as_slice)
+                .ok_or("its dress-up identities are malformed")?
+            else {
+                return Err("its dress-up selection needs one identity per pick".into());
+            };
+            if kind(target) != Some("feature_result") {
+                return Err("its dress-up selection is not a feature result".into());
+            }
+            identity
+        } else {
+            target
+        };
+        let id = payload(identity)
             .as_str()
             .ok_or("its dress-up target has no id")?;
-        if kind(target) != Some(target_kind)
+        if kind(identity) != Some(target_kind)
             || !members.iter().any(|member| member.as_str() == Some(id))
             || !seen.insert(id)
         {
