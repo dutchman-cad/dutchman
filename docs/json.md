@@ -1917,7 +1917,12 @@ The request includes `dutchman_version` (the build version), `source_format`, an
 FreeCAD, CATIA, Creo, NX, Creo View, Alibre Design or Rhino). Exchange formats (STEP, IGES, ACIS),
 unclassified `.prt` and unrecognized formats use `unknown`: the authoring app cannot
 be inferred from those formats. No file is opened to derive this field.
-`signature` may be `converted-with-problem` for a converted result reported as wrong.
+`signature` for a converted result reported as wrong is
+`converted-with-problem: <stage>/<upstream>/<code or feature kind>` when a usable first
+stop is recorded. It uses the first dropped loss code, otherwise the first blocked history
+feature kind, and only diagnostic tokens without names, numbers, paths, or IDs.
+`upstream` is `dutchman`, `cadmpeg`, or `solidcraft`. Without a usable stop it remains
+`converted-with-problem`.
 There is no free-text description field in this envelope. The CLI `dutchman report`
 returns this same preview and supports explicit summary sending; MCP uses `report_preview`
 and `report_submit`.
