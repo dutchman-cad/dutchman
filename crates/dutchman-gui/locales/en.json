@@ -165,6 +165,7 @@
   "onshape.api_estimate": "This download uses about {calls} of your Onshape API calls.",
   "onshape.window_title": "Connect Onshape",
   "onshape.keychain_note": "Dutchman reads your Onshape keys from the Keychain to fetch from Onshape.",
+  "onshape.min_interval": "Minimum seconds between API calls (queued links too)",
   "onshape.link_label_keyed": "Paste your Onshape document link (Part Studio or assembly)",
   "onshape.link_label": "Paste your Onshape document link",
   "onshape.link_hint": "cad.onshape.com/documents/… or <company>.onshape.com/documents/…",
@@ -607,5 +608,17 @@
   "send_to_app.checking": "Checking source…",
   "send_to_app.convert_again": "Convert again with other options",
   "send_to_app.report": "Report a problem",
-  "send_to_app.close": "Close"
+  "send_to_app.close": "Close",
+  "expect.fusion": "* Linked components need a .f3z export.",
+  "expect.onshape": "* Converts one Part Studio at a time; Onshape assemblies aren't converted yet.",
+  "expect.fusion_more": "Learn more about exporting from Fusion",
+  "expect.onshape_more": "Learn more about exporting from Onshape",
+  "onshape.batch_title": "Onshape API calls",
+  "onshape.batch_continue": "Continue",
+  "onshape.batch_cancel": "Cancel",
+  "onshape.batch_question": "Fetching the {links} queued links uses about {calls} of your yearly Onshape API calls (2,500 on Free plans) and takes about {time}, plus network and processing time. Continue?",
+  "onshape.pace_seconds": "{count} seconds",
+  "onshape.pace_minutes": "{count} minutes",
+  "onshape.pace_second": "1 second",
+  "onshape.pace_minute": "1 minute"
 }

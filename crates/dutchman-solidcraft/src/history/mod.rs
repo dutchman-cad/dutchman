@@ -3112,6 +3112,14 @@ fn map_feature(
         Some("base_feature") if base::holds_none(definition) => Ok(Mapped::Nothing),
         Some("base_feature") => base::map(feature, definition, ctx).map(Mapped::Feature),
         Some("insert_bodies") => base::insert(feature, definition, ctx).map(Mapped::Feature),
+        // cadmpeg synthesizes this sentinel when body states have no timeline owner.
+        // It is evidence of an unplaced change, not a geometry-neutral native row.
+        Some("native")
+            if feature.get("id").and_then(Value::as_str)
+                == Some("f3d:history-tail:feature#body") =>
+        {
+            Err("a Fusion body-state change has no resolved timeline position; not supported yet: cadmpeg must associate the trailing body states with their owning feature before this history can continue".to_owned())
+        }
         // A flat-pattern record describes the flattened sheet; it changes no solid.
         Some("native")
             if matches!(
@@ -4182,6 +4190,39 @@ mod tests {
         .result
         .unwrap_err();
         assert_eq!(err, "feature \"Earlier\": native is not mapped yet");
+    }
+
+    #[test]
+    fn fusion_unplaced_body_states_stop_with_a_specific_reason() {
+        let mut tail = opaque(2, "Synthetic tail");
+        tail["id"] = json!("f3d:history-tail:feature#body");
+        let model = with(cube(), vec![datum(1), tail], Vec::new());
+        let mapping = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        );
+        let reason = mapping.result.unwrap_err();
+        assert!(reason.contains("body-state change has no resolved timeline position"));
+        assert_eq!(
+            mapping.features.last().unwrap().status,
+            FeatureStatus::Blocked
+        );
+
+        // An editable display name cannot turn an arbitrary native row into a tail.
+        let model = with(
+            cube(),
+            vec![datum(1), opaque(2, "Unprojected body history")],
+            Vec::new(),
+        );
+        let reason = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        )
+        .result
+        .unwrap_err();
+        assert!(reason.ends_with("native is not mapped yet"));
     }
 
     #[test]
