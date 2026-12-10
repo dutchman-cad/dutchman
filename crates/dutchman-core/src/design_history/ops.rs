@@ -1,4 +1,4 @@
-//! The operations projected so far: extrusions and revolutions of whole sketches.
+//! The operations projected: extrusions and revolutions of whole sketches, blends, and (in `hole`) holes and threads.
 
 use serde_json::{json, Map, Value};
 
@@ -25,6 +25,8 @@ pub(super) fn project(
         Some(kind @ ("fillet" | "chamfer")) => {
             blend(kind, payload(operation), feature, &plan.input_topologies)
         }
+        Some("hole") => super::hole::project(payload(operation), feature, plan, sketches, binder),
+        Some("thread") => super::hole::thread(payload(operation), feature),
         Some("unresolved") => Err("the source states only its family".to_owned()),
         Some("native") => Err("the source states only its own kind".to_owned()),
         Some(other) => Err(format!("a {other} is not projected yet")),
@@ -64,6 +66,17 @@ fn profile<'a>(
     let sketch = payload(target)
         .as_str()
         .ok_or("its profile sketch is malformed")?;
+    let carrier = carrier(sketch, feature, plan, sketches)?;
+    Ok((sketch, carrier))
+}
+
+/// The feature row that carries `sketch`, once it is proven available before `feature`.
+pub(super) fn carrier<'a>(
+    sketch: &str,
+    feature: &str,
+    plan: &'a Plan,
+    sketches: &Sketches<'_>,
+) -> Result<&'a str, String> {
     let carrier = plan
         .sketch_features
         .get(sketch)
@@ -96,7 +109,7 @@ fn profile<'a>(
     sketches
         .build(sketch)
         .map_err(|reason| format!("its profile sketch {sketch} is not projected: {reason}"))?;
-    Ok((sketch, carrier))
+    Ok(carrier)
 }
 
 fn profile_row(sketch: &str) -> Value {

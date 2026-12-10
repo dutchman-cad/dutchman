@@ -1,0 +1,370 @@
+//! Tests of the hole and thread projection on synthetic design JSON.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use serde_json::{json, Value};
+
+use super::super::tests::{
+    blind, design_only, extrude, feature, feature_id, new_body, sketch_id, square_sketch,
+};
+use crate::Report;
+
+fn lit(value: Value) -> Value {
+    json!({"kind": "literal", "value": value})
+}
+
+fn xyz(v: [f64; 3]) -> Value {
+    json!({"x": v[0], "y": v[1], "z": v[2]})
+}
+
+/// A sketch 10 mm up on XY owned by feature 2, holding a point at (5, 5) and a circle about (2, 2).
+fn hole_sketch() -> (Value, Vec<Value>) {
+    let sketch = json!({"id": sketch_id(2), "owner": feature_id(2), "name": "Holes",
+        "plane": {"kind": "placed", "inputs": [], "after": [], "resolved_in": {},
+            "resolved": {"origin": xyz([0.0, 0.0, 10.0]), "x_axis": xyz([1.0, 0.0, 0.0]),
+                "y_axis": xyz([0.0, 1.0, 0.0]), "z_axis": xyz([0.0, 0.0, 1.0])}},
+        "solve": {"status": "current"}, "native_options": {}, "source_settings": {}});
+    let entities = vec![
+        json!({"id": "test:design:sketch-entity#21", "sketch": sketch_id(2),
+            "definition": {"kind": "free", "value": {"kind": "point", "value": {"u": 5.0, "v": 5.0}}},
+            "roles": [], "native_options": {}, "source_settings": {}}),
+        json!({"id": "test:design:sketch-entity#22", "sketch": sketch_id(2),
+            "definition": {"kind": "free", "value": {"kind": "circle", "value": {
+                "center": {"u": 2.0, "v": 2.0}, "radius": 1.0}}},
+            "roles": [], "native_options": {}, "source_settings": {}}),
+    ];
+    (sketch, entities)
+}
+
+fn whole_hole_sketch() -> Value {
+    json!({"at": {"kind": "input"},
+        "picks": {"kind": "named", "value": [{"target": {"kind": "sketch", "value": sketch_id(2)}}]}})
+}
+
+fn drilling_down() -> Value {
+    json!({"inputs": [], "after": [], "resolved_in": {}, "resolved": xyz([0.0, 0.0, -1.0])})
+}
+
+/// A hole of `shape` through the cube at the sketch's points.
+fn hole(shape: Value, change: impl FnOnce(&mut Value)) -> Value {
+    let mut value = json!({
+        "positions": {"kind": "points", "value": {"points": whole_hole_sketch(),
+            "centers": ["points"]}},
+        "direction": drilling_down(),
+        "shape": shape,
+        "extent": {"kind": "through_all"},
+        "series": [], "native_options": {}, "source_settings": {}});
+    change(&mut value);
+    json!({"kind": "hole", "value": value})
+}
+
+fn bore(diameter: f64) -> Value {
+    json!({"kind": "bore", "diameter": lit(json!(diameter))})
+}
+
+fn project_hole(operation: Value) -> (Vec<Value>, Report) {
+    let mut ir = design_only(
+        vec![
+            feature(1, "Block", extrude(1, Some(blind(10.0)), new_body())),
+            feature(2, "Hole", operation),
+        ],
+        vec![square_sketch(1, 1), hole_sketch()],
+        None,
+    );
+    let mut report = Report::default();
+    super::super::project(&mut ir, &mut report);
+    let mut rows = crate::ir_wire::to_value(&ir).unwrap()["model"]["features"]
+        .as_array()
+        .unwrap()
+        .clone();
+    rows.sort_by_key(|row| row["ordinal"].as_u64().unwrap());
+    (rows, report)
+}
+
+/// The hole row, the last of the history.
+fn hole_row(operation: Value) -> Value {
+    let (rows, _) = project_hole(operation);
+    rows.last().unwrap()["definition"]["value"].clone()
+}
+
+fn refusal(operation: Value) -> String {
+    let (rows, report) = project_hole(operation);
+    assert_eq!(
+        rows.last().unwrap()["definition"]["value"]["kind"],
+        "native"
+    );
+    report
+        .losses()
+        .iter()
+        .find(|loss| loss.code.as_deref() == Some(super::super::CODE_FEATURE))
+        .unwrap()
+        .detail
+        .clone()
+}
+
+#[test]
+fn a_simple_through_hole_at_sketch_points_is_a_hole_row() {
+    let (rows, _) = project_hole(hole(bore(4.0), |_| {}));
+    let row = rows.last().unwrap();
+    assert_eq!(row["definition"]["value"]["kind"], "hole");
+    // The hole depends on the sketch feature it reads, which the owner's own row carries.
+    assert_eq!(row["dependencies"].as_array().unwrap().len(), 1);
+    let value = &row["definition"]["value"]["value"];
+    assert_eq!(
+        value["profile"],
+        json!({"kind": "sketch", "value": sketch_id(2)})
+    );
+    assert_eq!(value["profile_filter"], "points");
+    assert_eq!(value["direction"], xyz([0.0, 0.0, -1.0]));
+    assert_eq!(value["shape"]["diameter"], 4.0);
+    assert_eq!(
+        value["shape"]["construction"],
+        json!({"kind": "form", "value": {"kind": {"kind": "simple"}}})
+    );
+    assert_eq!(value["extent"], json!({"kind": "through_all"}));
+    assert!(value.get("bottom").is_none() && value.get("face").is_none());
+}
+
+#[test]
+fn position_sources_and_entity_picks_become_the_profile() {
+    for (centers, filter) in [
+        (json!(["circles"]), "circles"),
+        (json!(["points", "circles"]), "points_and_circles"),
+        (json!(["arcs"]), "arcs"),
+        (json!(["circles", "arcs"]), "circles_and_arcs"),
+        (json!(["points", "circles", "arcs"]), "all"),
+    ] {
+        let row = hole_row(hole(bore(4.0), |hole| {
+            hole["positions"]["value"]["centers"] = centers;
+        }));
+        assert_eq!(row["value"]["profile_filter"], filter);
+    }
+    let row = hole_row(hole(bore(4.0), |hole| {
+        hole["positions"]["value"] = json!({"points": {"at": {"kind": "input"},
+            "picks": {"kind": "named", "value": [
+                {"target": {"kind": "sketch_entity", "value": "test:design:sketch-entity#22"}}]}}});
+    }));
+    assert_eq!(
+        row["value"]["profile"],
+        json!({"kind": "sketch_entities", "value": {"sketch": sketch_id(2),
+            "entities": ["test:design:sketch-entity#22"]}})
+    );
+    // A whole sketch with no stated position source is not guessed at.
+    let why = refusal(hole(bore(4.0), |hole| {
+        hole["positions"]["value"]
+            .as_object_mut()
+            .unwrap()
+            .remove("centers");
+    }));
+    assert!(why.contains("does not state which geometry"), "{why}");
+}
+
+#[test]
+fn counterbores_countersinks_and_drill_points_keep_their_dimensions() {
+    let counterbore = hole_row(hole(
+        json!({"kind": "bore", "diameter": lit(json!(4.0)),
+            "head": {"kind": "counterbore", "value": {
+                "diameter": lit(json!(8.0)), "depth": lit(json!(3.0))}},
+            "bottom": {"kind": "drill_point", "value": {
+                "angle": lit(json!(2.0)), "depth_to": "shoulder"}}}),
+        |hole| hole["extent"] = json!({"kind": "amount", "value": lit(json!(6.0))}),
+    ));
+    let value = &counterbore["value"];
+    assert_eq!(
+        value["shape"]["construction"]["value"]["kind"],
+        json!({"kind": "counterbore", "diameter": 8.0, "depth": 3.0})
+    );
+    assert_eq!(value["extent"], json!({"kind": "blind", "length": 6.0}));
+    assert_eq!(
+        value["bottom"],
+        json!({"kind": "angled", "included_angle": 2.0, "depth_to_tip": false})
+    );
+
+    let countersink = hole_row(hole(
+        json!({"kind": "bore", "diameter": lit(json!(4.0)),
+            "head": {"kind": "countersink", "value": {
+                "diameter": lit(json!(8.0)), "angle": lit(json!(1.5))}}}),
+        |_| {},
+    ));
+    assert_eq!(
+        countersink["value"]["shape"]["construction"]["value"]["kind"],
+        json!({"kind": "countersink", "diameter": 8.0, "angle": 1.5})
+    );
+
+    let drilled = hole_row(hole(
+        json!({"kind": "bore", "diameter": lit(json!(4.0)),
+            "bottom": {"kind": "drill_point", "value": {
+                "angle": lit(json!(2.0)), "depth_to": "tip"}}}),
+        |hole| hole["extent"] = json!({"kind": "amount", "value": lit(json!(6.0))}),
+    ));
+    assert_eq!(
+        drilled["value"]["shape"]["construction"]["value"]["kind"],
+        json!({"kind": "simple_drilled", "drill_point_angle": 2.0})
+    );
+    assert_eq!(drilled["value"]["bottom"]["depth_to_tip"], true);
+
+    // A recess missing one of its dimensions is the row's own partial state.
+    let partial = hole_row(hole(
+        json!({"kind": "bore", "diameter": lit(json!(4.0)),
+            "head": {"kind": "counterbore", "value": {"diameter": lit(json!(8.0))}}}),
+        |_| {},
+    ));
+    assert_eq!(
+        partial["value"]["shape"]["construction"]["value"]["kind"]["kind"],
+        "partial_counterbore"
+    );
+    // An entry chamfer is the row's chamfer form; an exit chamfer is left for the mapper to refuse.
+    let chamfer = hole_row(hole(
+        json!({"kind": "bore", "diameter": lit(json!(4.0)),
+            "near_chamfer": {"diameter": lit(json!(6.0)), "angle": lit(json!(1.5))},
+            "far_chamfer": {"diameter": lit(json!(6.0)), "angle": lit(json!(1.5))}}),
+        |_| {},
+    ));
+    assert_eq!(
+        chamfer["value"]["shape"]["construction"]["value"]["kind"]["kind"],
+        "chamfer"
+    );
+    assert!(chamfer["value"]["shape"]["exit_kind"].is_object());
+}
+
+#[test]
+fn a_tapped_hole_keeps_its_designation_hand_class_and_thread_length() {
+    let row = hole_row(hole(bore(5.0), |hole| {
+        hole["thread"] = json!({
+            "standard": {"standard": "ISO", "size": lit(json!("M6")), "class": "6H"},
+            "pitch": lit(json!(1.0)), "hand": "left",
+            "length": {"kind": "blind", "value": lit(json!(8.0))},
+            "modeled": lit(json!(false))});
+    }));
+    assert_eq!(
+        row["value"]["shape"]["construction"]["value"]["specification"],
+        json!({"kind": "threaded", "designation": "M6", "class": "6H", "pitch": 1.0,
+            "hand": "left", "modeled": false, "depth": {"kind": "blind", "depth": 8.0}})
+    );
+}
+
+#[test]
+fn placed_holes_state_their_position_and_drilling_direction() {
+    let point =
+        |x, y, z| json!({"inputs": [], "after": [], "resolved_in": {}, "resolved": xyz([x, y, z])});
+    let placed = |hole: &mut Value| {
+        hole["positions"] = json!({"kind": "placed", "value": [point(5.0, 5.0, 10.0)]});
+    };
+    let row = hole_row(hole(bore(4.0), placed));
+    assert_eq!(
+        row["value"]["placements"],
+        json!([{"kind": "directed", "position": xyz([5.0, 5.0, 10.0]),
+            "direction": xyz([0.0, 0.0, -1.0])}])
+    );
+    assert!(row["value"].get("profile").is_none());
+    let why = refusal(hole(bore(4.0), |hole| {
+        placed(hole);
+        hole.as_object_mut().unwrap().remove("direction");
+    }));
+    assert!(why.contains("drilling direction is not stated"), "{why}");
+    let why = refusal(hole(bore(4.0), |hole| {
+        hole["positions"] = json!({"kind": "placed",
+            "value": [{"inputs": [], "after": [], "resolved_in": {}}]});
+    }));
+    assert!(why.contains("not resolved"), "{why}");
+}
+
+#[test]
+fn a_start_face_the_pick_resolved_is_carried_as_faces() {
+    let pick = json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+        "target": {"kind": "feature_result", "value": feature_id(1)},
+        "resolved": [{"kind": "face", "value": "synthetic:cube:face#top"}]}]}});
+    let row = hole_row(hole(bore(4.0), |hole| hole["start"] = pick));
+    assert_eq!(
+        row["value"]["face"],
+        json!({"kind": "faces", "value": ["synthetic:cube:face#top"]})
+    );
+    // A start the design neither resolves nor holds in its input topology is refused.
+    let unresolved = json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+        "target": {"kind": "feature_result", "value": feature_id(1)}}]}});
+    let why = refusal(hole(bore(4.0), |hole| hole["start"] = unresolved));
+    assert!(why.contains("start face"), "{why}");
+}
+
+#[test]
+fn extents_and_what_the_row_cannot_state() {
+    for (limit, kind) in [
+        (json!({"kind": "next"}), "to_first"),
+        (json!({"kind": "last"}), "to_last"),
+        (json!({"kind": "native", "value": "x"}), "unresolved"),
+    ] {
+        let row = hole_row(hole(bore(4.0), |hole| hole["extent"] = limit));
+        assert_eq!(row["value"]["extent"]["kind"], kind);
+    }
+    let tapered = hole_row(hole(
+        json!({"kind": "bore", "diameter": lit(json!(4.0)), "taper": lit(json!(0.1))}),
+        |_| {},
+    ));
+    assert_eq!(tapered["value"]["taper_angle"], 0.1);
+    let why = refusal(hole(bore(4.0), |hole| {
+        hole["extent"] = json!({"kind": "amount", "value": lit(json!(-3.0))});
+    }));
+    assert!(why.contains("against its drilling direction"), "{why}");
+    let why = refusal(hole(
+        json!({"kind": "bore", "diameter": lit(json!(4.0)),
+            "head": {"kind": "spotface", "value": {"diameter": lit(json!(8.0))}}}),
+        |_| {},
+    ));
+    assert!(why.contains("spotface"), "{why}");
+    let why = refusal(hole(
+        json!({"kind": "bore", "diameter": lit(json!(4.0)),
+            "bottom": {"kind": "drill_point", "value": {"angle": lit(json!(2.0))}}}),
+        |hole| hole["extent"] = json!({"kind": "amount", "value": lit(json!(6.0))}),
+    ));
+    assert!(why.contains("tip or its shoulder"), "{why}");
+    let why = refusal(hole(bore(4.0), |hole| {
+        hole["shape"] = json!({"kind": "slot", "bore": {"diameter": lit(json!(4.0))},
+            "direction": drilling_down()});
+    }));
+    assert!(why.contains("slot"), "{why}");
+}
+
+fn thread_operation(change: impl FnOnce(&mut Value)) -> Value {
+    let mut value = json!({
+        "face": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+            "target": {"kind": "feature_result", "value": feature_id(1)},
+            "resolved": [{"kind": "face", "value": "synthetic:cube:face#right"}]}]}},
+        "spec": {"standard": {"standard": "ISO Metric profile", "size": lit(json!("M8x1.25"))},
+            "pitch": lit(json!(1.25)), "modeled": lit(json!(false)),
+            "length": {"kind": "blind", "value": lit(json!(5.0))}},
+        "native_options": {}, "source_settings": {}});
+    change(&mut value);
+    json!({"kind": "thread", "value": value})
+}
+
+#[test]
+fn a_cosmetic_thread_names_its_face_size_pitch_and_length() {
+    let row = hole_row(thread_operation(|_| {}));
+    assert_eq!(row["kind"], "cosmetic_thread");
+    assert_eq!(
+        row["value"],
+        json!({"face": {"kind": "faces", "value": ["synthetic:cube:face#right"]},
+            "standard": {"standard": "ISO Metric profile", "size": "M8x1.25"},
+            "designation": "M8x1.25", "pitch": 1.25, "modeled": false,
+            "extent": {"kind": "blind", "length": 5.0}})
+    );
+    let through = hole_row(thread_operation(|thread| {
+        thread["spec"]["length"] = json!({"kind": "full"});
+    }));
+    assert_eq!(through["value"]["extent"], json!({"kind": "through"}));
+    // A designation-less thread states its diameter instead.
+    let sized = hole_row(thread_operation(|thread| {
+        thread["spec"]["standard"]
+            .as_object_mut()
+            .unwrap()
+            .remove("size");
+        thread["spec"]["major_diameter"] = lit(json!(8.0));
+    }));
+    assert_eq!(sized["value"]["diameter"], 8.0);
+    assert!(sized["value"].get("designation").is_none());
+    assert_eq!(sized["value"]["standard"], "ISO Metric profile");
+    let why = refusal(thread_operation(|thread| {
+        thread["spec"]["length"] = json!({"kind": "standard"});
+    }));
+    assert!(why.contains("tapped-hole rule"), "{why}");
+}

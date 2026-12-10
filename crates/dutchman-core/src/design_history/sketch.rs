@@ -30,6 +30,15 @@ impl<'a> Sketches<'a> {
         Self { sketches, entities }
     }
 
+    /// The sketch a sketch entity belongs to.
+    pub(super) fn sketch_of(&self, entity: &str) -> Option<&'a str> {
+        self.entities.iter().find_map(|(sketch, rows)| {
+            rows.iter()
+                .any(|row| text(row, "id") == Some(entity))
+                .then_some(*sketch)
+        })
+    }
+
     /// The name the design gives a sketch.
     pub(super) fn name(&self, sketch: &str) -> Option<&'a str> {
         text(self.sketches.get(sketch)?, "name")
