@@ -269,6 +269,12 @@ texts! {
     /// Said once, before Dutchman first reads the system credential store.
     OnshapeKeychainNote => "onshape.keychain_note",
     /// The link field's label once keys are saved.
+    OnshapeBatchTitle => "onshape.batch_title",
+    OnshapeBatchBefore => "onshape.batch_before",
+    OnshapeBatchAfter => "onshape.batch_after",
+    OnshapeBatchEstimate => "onshape.batch_estimate" [calls, seconds],
+    OnshapeBatchContinue => "onshape.batch_continue",
+    OnshapeBatchCancel => "onshape.batch_cancel",
     OnshapeMinInterval => "onshape.min_interval",
     OnshapeLinkLabelKeyed => "onshape.link_label_keyed",
     /// The same, before any keys are saved.

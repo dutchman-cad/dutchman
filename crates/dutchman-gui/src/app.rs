@@ -1311,16 +1311,25 @@ impl App {
         };
         let mut go = false;
         let mut cancel = false;
+        use crate::i18n::{self, Text};
+        let locale = self.onshape_locale;
+        let batch = !approval.resume && !self.intake.queue.is_empty();
         // Centred on the app window and fixed there, like a dialog.
-        egui::Window::new("Onshape API calls")
+        egui::Window::new(i18n::text(locale, Text::OnshapeBatchTitle))
+            .default_width(580.0)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
             .movable(false)
             .show(ctx, |ui| {
-                let (before, number, after) =
+                let (before, number, mut after) =
                     crate::onshape::approval_parts(approval.estimate, approval.resume);
-                let before = if !self.intake.queue.is_empty() { "The remaining queued documents need about ".to_owned() } else { before };
+                let before = if batch {
+                    after = i18n::text(locale, Text::OnshapeBatchAfter).to_owned();
+                    i18n::text(locale, Text::OnshapeBatchBefore).to_owned()
+                } else {
+                    before
+                };
                 let mut text = egui::text::LayoutJob::default();
                 let plain = egui::TextStyle::Body.resolve(ui.style());
                 let bold =
@@ -1331,11 +1340,24 @@ impl App {
                 }
                 ui.label(text);
                 if let Some(calls) = approval.estimate {
-                    ui.label(format!("Remaining queued fetches: about {calls} calls; about {:.1} seconds of pacing, plus network and processing time. Listing documents for this estimate uses up to three calls per link.", f64::from(calls.saturating_sub(1)) * self.intake.min_interval));
+                    ui.label(i18n::format(
+                        locale,
+                        Text::OnshapeBatchEstimate,
+                        &[
+                            ("calls", &calls.to_string()),
+                            (
+                                "seconds",
+                                &format!(
+                                    "{:.1}",
+                                    f64::from(calls.saturating_sub(1)) * self.intake.min_interval
+                                ),
+                            ),
+                        ],
+                    ));
                 }
                 ui.horizontal(|ui| {
-                    go = ui.button("Continue").clicked();
-                    cancel = ui.button("Cancel").clicked();
+                    go = ui.button(i18n::text(locale, Text::OnshapeBatchContinue)).clicked();
+                    cancel = ui.button(i18n::text(locale, Text::OnshapeBatchCancel)).clicked();
                 });
             });
         if cancel {
@@ -9146,6 +9168,63 @@ mod result_file_tests {
 #[cfg(all(test, feature = "test-support"))]
 mod replace_screenshots {
     use super::*;
+
+    #[test]
+    #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn onshape_pacing_screenshots() {
+        use crate::i18n::{self, Locale, Text};
+        use egui_kittest::kittest::Queryable;
+        let directory = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+        std::fs::create_dir_all(&directory).unwrap();
+        for (locale, tag) in [(Locale::En, "en"), (Locale::De, "de")] {
+            for batch in [false, true] {
+                let mut h = egui_kittest::Harness::builder()
+                    .with_size(egui::vec2(1280.0, 800.0))
+                    .build_eframe(move |cc| {
+                        let mut app = App::new(cc);
+                        app.sync_state_path = None;
+                        app.preview_solidcraft(Some("0.57.0"));
+                        app.preview_onshape(Some("Synthetic designer"));
+                        app.onshape_locale = locale;
+                        app.onshape.locale = locale;
+                        app.onshape.min_interval = 2.5;
+                        app.onshape.link = "Synthetic bracket".into();
+                        app.onshape.open = !batch;
+                        if batch {
+                            app.intake.active = true; // Hold the synthetic queue; never fetch.
+                            app.intake.min_interval = 2.5;
+                            app.intake.queue.push_back(crate::paste::Source::Onshape(
+                                "Synthetic plate".into(),
+                            ));
+                            app.intake.approval = Some(crate::paste::Approval {
+                                link: "Synthetic bracket".into(),
+                                estimate: Some(24),
+                                resume: false,
+                            });
+                        }
+                        app
+                    });
+                h.ctx.set_theme(egui::Theme::Light);
+                h.run_steps(16);
+                h.get_by_label(i18n::text(
+                    locale,
+                    if batch {
+                        Text::OnshapeBatchContinue
+                    } else {
+                        Text::OnshapeMinInterval
+                    },
+                ));
+                let image = h.render().unwrap();
+                assert_eq!(image.dimensions(), (1280, 800));
+                image
+                    .save(directory.join(format!(
+                        "onshape-{}-{tag}.png",
+                        if batch { "batch" } else { "pacing" }
+                    )))
+                    .unwrap();
+            }
+        }
+    }
 
     #[test]
     #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]

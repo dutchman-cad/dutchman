@@ -608,5 +608,11 @@
   "send_to_app.checking": "Checking source…",
   "send_to_app.convert_again": "Convert again with other options",
   "send_to_app.report": "Report a problem",
-  "send_to_app.close": "Close"
+  "send_to_app.close": "Close",
+  "onshape.batch_title": "Onshape API calls",
+  "onshape.batch_before": "The remaining queued documents need about ",
+  "onshape.batch_after": " of your yearly Onshape API calls (2,500 on Free plans). Continue?",
+  "onshape.batch_estimate": "Remaining queued fetches: about {calls} calls; about {seconds} seconds of pacing, plus network and processing time. Listing documents for this estimate uses up to three calls per link.",
+  "onshape.batch_continue": "Continue",
+  "onshape.batch_cancel": "Cancel"
 }
