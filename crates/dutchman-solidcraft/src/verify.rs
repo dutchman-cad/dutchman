@@ -758,6 +758,9 @@ pub fn solidcraft_minor(line: &str) -> Option<String> {
 pub struct SolidCraftVersion([u64; 3]);
 
 impl SolidCraftVersion {
+    /// Oldest target checked with direction-preserving hole design format 78.
+    pub const V0_58_0: Self = Self([0, 58, 0]);
+
     /// Release used to prove cosmetic thread face resizing from class diameters.
     pub const V0_54_1: Self = Self([0, 54, 1]);
 

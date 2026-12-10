@@ -85,10 +85,12 @@ fn slow_part(name: &str) {
 
 /// The SolidCraft design format this adapter writes: the first in which an Import may name a
 /// non-STEP source file whose geometry it keeps as restated STEP text. Every newer
-/// SolidCraft upgrades it on open. Keep this fixed for every target, including 0.28:
+/// SolidCraft upgrades it on open. This is the baseline for every target, including 0.28:
 /// its format 45 adds nested Browser groups, point cloud properties/filters and print
 /// faces, which this writer does not use. Likewise, 0.50 saves format 69 (drawing format 8),
 /// which this writer does not emit. Format 23 also keeps older targets readable.
+/// Outward single sketch-point holes targeting 0.58 or newer use format 78 to avoid
+/// the legacy migration that mirrors their stated direction into the material.
 pub const FORMAT: &str = "solidcraft/23";
 
 /// The report subject of the lines that say what became of the history.

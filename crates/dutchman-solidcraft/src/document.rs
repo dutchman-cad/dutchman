@@ -323,8 +323,19 @@ pub(crate) fn history_design(
     } else {
         original.saturating_add(1)
     };
+    // Before format 78, SolidCraft migrates single sketch-point holes to mirror an
+    // outward direction into the body. Keep the baseline format for other designs.
+    let format = if target >= SolidCraftVersion::V0_58_0
+        && features.iter().any(|feature| {
+            feature.get("type").and_then(Value::as_str) == Some("hole")
+                && feature.pointer("/points/single").and_then(Value::as_bool) == Some(true)
+        }) {
+        "solidcraft/78"
+    } else {
+        FORMAT
+    };
     let mut doc = json!({
-        "format": FORMAT,
+        "format": format,
         "name": model.name,
         "units": "mm",
         "params": history.params,

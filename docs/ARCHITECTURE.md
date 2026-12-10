@@ -737,3 +737,7 @@ Isolated workers suppress their own records so the parent records the original i
 `dutchman sync` command, the app's changed-designs list and the `dutchman-sync` tray helper
 share `dutchman::sync` and the per-user `sync-state.json` (`dutchman::sync_state`). See
 [Keep a converted design up to date](keep-up-to-date.md).
+
+Outward single sketch-point holes targeting SolidCraft 0.58 or newer use design
+format `solidcraft/78`. Earlier formats trigger a legacy direction migration that
+mirrors these holes into the part. Other designs keep the format 23 baseline.

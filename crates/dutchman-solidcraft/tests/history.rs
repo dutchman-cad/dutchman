@@ -28842,8 +28842,14 @@ fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
         eprintln!("skipped: a hole kept pointing out of the part needs SolidCraft 0.54 or newer");
         return;
     }
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(version));
     let cut = |points: &[[f64; 2]], direction: [f64; 3]| {
-        let volume = volumes(&cli, &written(&drilled_cube(points, direction)).0);
+        let volume = volumes(
+            &cli,
+            &written_with(&drilled_cube(points, direction), &writer).0,
+        );
         assert_eq!(volume.len(), 1);
         volume[0]
     };
@@ -28854,4 +28860,26 @@ fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
     // Pointing into the part, the same holes still cut through it.
     assert!(cut(&one, [0.0, 0.0, -1.0]) < 990.0);
     assert!(cut(&two, [0.0, 0.0, -1.0]) < 980.0);
+}
+
+#[test]
+fn outward_hole_targets_skip_legacy_direction_migration() {
+    for target in ["0.58.0", "0.60.0"] {
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(target.parse().unwrap()));
+        let model = drilled_cube(&[[5.0, 5.0]], [0.0, 0.0, 1.0]);
+        let (document, _) = convert(&model, &writer);
+        assert_eq!(document["format"], "solidcraft/78");
+        let hole = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|feature| feature["type"] == "hole")
+            .unwrap();
+        assert_eq!(hole["direction"], json!([0.0, 0.0, 1.0]));
+        assert_eq!(hole["points"]["single"], true);
+        assert!(hole["points"].get("flip").is_none());
+        assert!(hole.get("depth").is_none());
+    }
 }
