@@ -740,3 +740,7 @@ boundaries on lines can keep the interval between two INTERSECT vertices with
 opposite side tags, where both partner lines cross within their stored segments.
 Parallel lines, non-line partners and ambiguous crossings remain not supported yet.
 A UNION of face queries selects one region per face with one deterministic id each.
+A full circle can also be trimmed to an arc by two opposite-side INTERSECT
+vertices when each partner has exactly one solved crossing. Stored tangency can
+prove a circle contact; a finite line segment can isolate a single crossing.
+Multiple candidate crossings remain not supported yet without a crossing order.
