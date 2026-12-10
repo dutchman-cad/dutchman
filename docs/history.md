@@ -804,3 +804,13 @@ The release notes announce new Fillet and Loft continuity choices and New
 Component operations, without announcing changed defaults. Dutchman's writer
 settings stay unchanged. Sweep and Split Body now keep spline and
 ellipse profiles whole, which can change replay face counts.
+
+SolidCraft 0.60.0 saves design format 85 and drawing format 22 (0.59.0 is
+supported as well). Dutchman still writes design format 23; drawings are created
+through SolidCraft's drawing commands, so SolidCraft writes its own drawing
+format. The default Dutchman target remains 0.52. The release notes announce
+Joints capturing position on their own, STEP import fixes and Thin Extrude
+following a picked area's outline, without changing the commands Dutchman calls,
+so writer settings stay unchanged. Designs saved by 0.59 rebuild
+their fillets, booleans, shells, lofts, splits and imports once on first open in
+0.60, which can make that first open slower.
