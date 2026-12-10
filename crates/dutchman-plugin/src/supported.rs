@@ -10,6 +10,9 @@ pub fn supports(format: Format) -> bool {
             | Format::InventorAssembly
             | Format::SolidWorksPart
             | Format::SolidWorksAssembly
+            | Format::SolidEdgePart
+            | Format::SolidEdgeSheetMetal
+            | Format::SolidEdgeAssembly
             | Format::FreeCadDocument
             | Format::OnshapeBundle
     )

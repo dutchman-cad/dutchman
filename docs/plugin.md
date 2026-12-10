@@ -19,8 +19,7 @@ Use `solidcraft --read-only bracket.ipt` to open the result read-only. The same
 options form appears first. SolidCraft handles read-only mode; Dutchman only
 reads the source file.
 
-Solid Edge, Alibre, and standalone Parasolid files are not supported yet by this
-plugin build. Use the Dutchman app for formats it supports beyond the plugin.
+Alibre and standalone Parasolid files are not supported yet by this plugin build. Use the Dutchman app for formats it supports beyond the plugin.
 
 It implements SolidCraft's importer interface: the `craft:plugin@0.2.0` package, in the world
 `dutchman-importer` (`wit/dutchman.wit`), which is SolidCraft's `importer-dialog-plugin` plus

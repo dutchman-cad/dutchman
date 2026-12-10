@@ -42,10 +42,7 @@ fn claimed_extensions_match_supported_formats_in_both_directions() {
         })
         .collect();
     assert_eq!(claimed.len(), expected.len(), "No duplicate claims");
-    assert_eq!(
-        claimed.iter().cloned().collect::<BTreeSet<_>>(),
-        expected
-    );
+    assert_eq!(claimed.iter().cloned().collect::<BTreeSet<_>>(), expected);
     for extension in claimed {
         assert_eq!(extension, extension.to_ascii_lowercase());
         // The host supplies a lowercase extension fact; core must also accept
