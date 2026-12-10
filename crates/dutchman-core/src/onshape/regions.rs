@@ -162,7 +162,7 @@ pub(super) fn profile(
         .map_err(|_| "the sketch-region recovery state is already in use")?;
     let mut sketch = None;
     let mut regions = Vec::new();
-    let mut picks = BTreeSet::new();
+    let mut picks = BTreeMap::new();
     let mut faces = Vec::new();
     for source in queries {
         recovery.budget.work(1)?;
@@ -185,9 +185,6 @@ pub(super) fn profile(
             .as_str()
             .filter(|s| !s.is_empty())
             .ok_or("a sketch-region id is missing")?;
-        if !picks.insert(pick) {
-            return Err("the sketch-region selection repeats a deterministic id".into());
-        }
         kind(&resolved, "FACE", "IMPRINT")?;
         let native = operation(&resolved, ".imprint")?;
         let sketch_id = id("sketch", native);
@@ -310,6 +307,13 @@ pub(super) fn profile(
             }
             region(edges)?
         };
+        if let Some(previous) = picks.get(pick) {
+            if regions.get(*previous) != Some(&region) {
+                return Err("the sketch-region selection repeats a deterministic id with different resolved boundaries".into());
+            }
+            continue;
+        }
+        picks.insert(pick, regions.len());
         if regions.contains(&region) {
             return Err("different sketch-region ids describe the same boundary".into());
         }
