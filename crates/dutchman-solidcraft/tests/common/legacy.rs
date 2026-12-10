@@ -275,6 +275,23 @@ fn operation(op: &Value) -> Value {
         "revolve" => revolve(value),
         "hole" => hole(value),
         "cosmetic_thread" => cosmetic_thread(value),
+        "sheet_metal_base_flange" => {
+            let side = match value.get("side").and_then(Value::as_str) {
+                Some("reverse") => Some("against"),
+                None | Some("forward") => Some("along"),
+                Some("symmetric") => Some("symmetric"),
+                _ => None,
+            };
+            side.map(|side| {
+                let mut wall = json!({"profile": {"at": {"kind": "input"},
+                    "picks": {"kind": "named", "value": [{"target": value["profile"]}]}}, "side": side});
+                if let Some(thickness) = value.get("thickness") {
+                    wall["thickness"] = lit(thickness.clone());
+                }
+                json!({"kind": "sheet_metal", "value": {"kind": {"kind": "wall", "value": wall},
+                    "native_options": {}, "source_settings": {}}})
+            })
+        },
         _ => None,
     };
     converted.unwrap_or_else(|| native(kind))

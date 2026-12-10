@@ -1,0 +1,228 @@
+//! Sheet-metal operands carried over from the design-first sheet reader.
+use serde_json::{json, Value};
+
+use super::json::{kind, number, payload, text};
+use super::parameters::Binder;
+use super::sketch::Sketches;
+use super::Plan;
+
+pub(super) fn project(
+    sheet: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+    binder: &Binder<'_>,
+) -> Result<(Value, Vec<String>), String> {
+    let row = if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("flange") {
+        flange(sheet, feature, plan)?
+    } else {
+        operation(sheet, sketches, binder)?
+    };
+    let mut dependencies = Vec::new();
+    if let Some(sketch) = row.pointer("/value/profile/value").and_then(Value::as_str)
+        .or_else(|| row.pointer("/value/construction/profile/value/sketch").and_then(Value::as_str)) {
+        dependencies.push(super::ops::carrier(sketch, feature, plan, sketches)?.to_owned());
+    }
+    Ok((row, dependencies))
+}
+
+fn operation(sheet: &Value, sketches: &Sketches<'_>, binder: &Binder<'_>) -> Result<Value, String> {
+    super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
+    for key in ["native_options", "source_settings"] {
+        if sheet
+            .get(key)
+            .and_then(Value::as_object)
+            .is_none_or(|v| !v.is_empty())
+        {
+            return Err(format!("sheet-metal {key} are not supported yet"));
+        }
+    }
+    let operation = sheet.get("kind").ok_or("a sheet-metal kind is missing")?;
+    let data = payload(operation);
+    match kind(operation) {
+        Some("wall") => {
+            super::ops::refuse_stated(data, &["profile", "thickness", "side"], &[])?;
+            let profile = profile(data.get("profile").ok_or("its profile is missing")?)?;
+            let mut row = json!({"profile":profile});
+            if let Some(v) = data.get("thickness") { if let Some(fields) = row.as_object_mut() { fields.insert("thickness".into(), json!(number(v)?)); } }
+            if let Some(v) = data.get("side") {
+                let side = match v.as_str() {
+                    Some("along") => "forward", Some("against") => "reverse",
+                    _ => return Err("its sheet thickness side is not supported yet".into()),
+                };
+                if let Some(fields) = row.as_object_mut() { fields.insert("side".into(), json!(side)); }
+            }
+            Ok(json!({"kind":"sheet_metal_base_flange", "value":row}))
+        }
+        Some("contour_flange") => {
+            super::ops::refuse_stated(data, &["profile", "extent", "thickness", "bend"], &[])?;
+            let thickness = data.get("thickness").ok_or("its contour thickness is missing")?;
+            if kind(thickness) != Some("one_side") {
+                return Err("its contour thickness is not on one side".into());
+            }
+            let thickness = payload(thickness);
+            let side = match thickness.get("side").and_then(kind) {
+                Some("left") => "left", Some("right") => "right",
+                _ => return Err("its contour thickness side is not supported yet".into()),
+            };
+            let bend = data.get("bend").ok_or("its contour bend is missing")?;
+            super::ops::refuse_stated(bend, &["radius", "radius_side"], &[])?;
+            if text(bend, "radius_side") != Some("inside") {
+                return Err("its contour inside radius is not stated".into());
+            }
+            let (extent, reversed) = super::extent::extrude(data.get("extent").ok_or("its contour extent is missing")?, binder)?;
+            if reversed { return Err("a reversed contour extent is not supported yet".into()); }
+            let selection = data.get("profile").ok_or("its contour profile is missing")?;
+            if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named") || selection.get("native").is_some() {
+                return Err("its contour profile has no complete input selection".into());
+            }
+            let picks = selection.pointer("/picks/value").and_then(Value::as_array).filter(|v| !v.is_empty() && v.len() <= 10_000).ok_or("its contour profile picks are missing or too numerous")?;
+            let mut sketch = None;
+            let mut entities = Vec::new();
+            for pick in picks {
+                let target = pick.get("target").ok_or("its contour target is missing")?;
+                if kind(target) != Some("sketch_entity") || pick.as_object().is_none_or(|v| v.len() != 1) {
+                    return Err("its contour profile is not an ordered sketch-entity chain".into());
+                }
+                let id = payload(target).as_str().ok_or("its contour entity identity is missing")?;
+                let owner = sketches.sketch_of(id).ok_or("its contour entity is missing")?;
+                if sketch.is_some_and(|s| s != owner) { return Err("its contour entities belong to different sketches".into()); }
+                sketch = Some(owner);
+                entities.push(id);
+            }
+            let sketch = sketch.ok_or("its contour sketch is missing")?;
+            let (record, _, _) = sketches.build(sketch)?;
+            let direction = record.pointer("/placement/frame/normal").and_then(super::json::vector).ok_or("its contour travel frame is not resolved")?;
+            let thickness = number(thickness.get("value").ok_or("its contour thickness is missing")?)?;
+            let radius = number(bend.get("radius").ok_or("its contour radius is missing")?)?;
+            Ok(json!({"kind":"sheet_metal_contour_flange","value":{"construction":{
+                "profile":{"kind":"sketch_entities","value":{"sketch":sketch,"entities":entities}},
+                "direction":super::json::xyz(direction),"extent":extent,"thickness":thickness,"inside_radius":radius,"side":side
+            }}}))
+        }
+        Some("flange") => Err("its edge flange needs complete historical input edge geometry".into()),
+        // The old attached-plate bend is not the neutral line-bend operation.
+        // Refuse this feature until their operand correspondence exists.
+        Some("bend") => Err("its legacy attached plate, attachment, relief, and transition correspondence is not supported yet".into()),
+        Some("flat_pattern") => {
+            super::ops::refuse_stated(data, &[], &[])?;
+            Ok(json!({"kind":"native", "value":{"kind":"FlatPattern","parameters":{}}}))
+        }
+        Some(other) => Err(format!("sheet-metal {other} operands are not supported yet")),
+        None => Err("a sheet-metal kind is missing".into()),
+    }
+}
+
+fn profile(value: &Value) -> Result<Value, String> {
+    let selection = value;
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+        || selection.get("native").is_some()
+    {
+        return Err("its sheet profile has no complete input selection".into());
+    }
+    let picks = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .ok_or("its sheet profile picks are missing")?;
+    let [pick] = picks.as_slice() else {
+        return Err("its sheet profile is not one whole sketch".into());
+    };
+    let target = pick
+        .get("target")
+        .ok_or("its sheet profile target is missing")?;
+    if kind(target) != Some("sketch") || pick.as_object().is_none_or(|p| p.len() != 1) {
+        return Err("its sheet profile is not one whole sketch".into());
+    }
+    Ok(json!({"kind":"sketch", "value":payload(target)}))
+}
+
+fn flange(sheet: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
+    super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
+    for key in ["native_options", "source_settings"] {
+        if sheet.get(key).and_then(Value::as_object).is_none_or(|v| !v.is_empty()) {
+            return Err(format!("sheet-metal {key} are not supported yet"));
+        }
+    }
+    let data = sheet.pointer("/kind/value").ok_or("its flange operands are missing")?;
+    super::ops::refuse_stated(data, &["edges", "height", "angle", "width", "bend", "height_datum", "position"], &[])?;
+    let selection = data.get("edges").ok_or("its flange edges are missing")?;
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+        || selection.get("native").is_some() {
+        return Err("its flange edges need a complete named input selection".into());
+    }
+    let picks = selection.pointer("/picks/value").and_then(Value::as_array)
+        .filter(|v| !v.is_empty() && v.len() <= 4)
+        .ok_or("a flange needs one to four resolved input edges")?;
+    let mut edges = Vec::new();
+    for pick in picks {
+        let target = pick.get("target").ok_or("its flange edge target is missing")?;
+        if kind(target) != Some("edge") || pick.as_object().is_none_or(|v| v.len() != 1) {
+            return Err("its flange does not select whole named input edges".into());
+        }
+        let edge = payload(target).as_str().ok_or("its flange input edge identity is missing")?;
+        if edges.contains(&edge) { return Err("its flange edge is repeated".into()); }
+        edges.push(edge);
+    }
+    let mut states = plan.input_topologies.iter().filter(|s| text(s, "input_of") == Some(feature));
+    let state = states.next().ok_or("its flange input state is missing")?;
+    if states.next().is_some() { return Err("its flange input state is ambiguous".into()); }
+    let members = state.get("edges").and_then(Value::as_array).ok_or("its flange input names are missing")?;
+    if !edges.iter().all(|e| members.iter().any(|m| m.as_str() == Some(e))) {
+        return Err("its flange edges do not belong to its input body".into());
+    }
+    let state_id = state.get("id").ok_or("its flange input state is missing")?;
+    let mut row = serde_json::Map::new();
+    row.insert("edges".into(), json!({"kind":"historical","value":{"state":state_id,"edges":edges,"native":"design input edges"}}));
+    if let Some(height) = data.get("height") {
+        if kind(height) != Some("distance") {
+            return Err("its flange height reference is not supported yet".into());
+        }
+        row.insert(
+            "height".into(),
+            json!({"kind":"distance","value":number(payload(height))?}),
+        );
+    }
+    if let Some(angle) = data.get("angle") {
+        row.insert("angle".into(), json!(number(angle)?));
+    }
+    if let Some(width) = data.get("width") {
+        if kind(width) != Some("full") {
+            return Err("its partial flange width is not supported yet".into());
+        }
+        row.insert("width".into(), json!({"kind":"full_edge"}));
+    }
+    if let Some(datum) = text(data, "height_datum") {
+        row.insert(
+            "height_datum".into(),
+            json!(match datum {
+                "outer_sharp" => "outer_faces",
+                "inner_sharp" => "inner_faces",
+                _ => return Err("its flange height datum is not supported yet".into()),
+            }),
+        );
+    }
+    if let Some(position) = text(data, "position") {
+        row.insert(
+            "bend_position".into(),
+            json!(match position {
+                "material_inside" => "inside",
+                "material_outside" => "outside",
+                _ => return Err("its flange bend position is not supported yet".into()),
+            }),
+        );
+    }
+    let bend = data.get("bend").ok_or("its flange bend is missing")?;
+    super::ops::refuse_stated(bend, &["radius", "radius_side"], &[])?;
+    if let Some(radius) = bend.get("radius") {
+        if text(bend, "radius_side") != Some("inside") {
+            return Err("its flange inside radius is not stated".into());
+        }
+        row.insert("bend_radius".into(), json!(number(radius)?));
+    }
+    Ok(json!({"kind":"sheet_metal_edge_flange","value":row}))
+}
+
+#[cfg(test)]
+mod tests;
