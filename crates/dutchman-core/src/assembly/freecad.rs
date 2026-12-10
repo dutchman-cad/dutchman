@@ -519,8 +519,8 @@ mod tests {
         let body = model.ir.geometry.bodies[0].id.as_str();
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["product_definitions"] = json!([
-            {"id": "test:assembly:product_definition#part", "kind": "part", "source_name": "TargetPart", "bom_properties": {}, "bodies": [], "sketches": []},
-            {"id": "test:assembly:product_definition#body", "kind": "object", "source_name": "Body", "bodies": [body], "bom_properties": {}, "sketches": []},
+            {"id": "test:assembly:product_definition#part", "kind": "part", "source_name": "TargetPart", "bom_properties": {}, "bodies": []},
+            {"id": "test:assembly:product_definition#body", "kind": "object", "source_name": "Body", "bodies": [body], "bom_properties": {}},
         ]);
         let occurrence = |id: &str, definition: &str, parent: Value, x: f64| {
             json!({

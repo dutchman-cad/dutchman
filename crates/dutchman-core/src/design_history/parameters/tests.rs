@@ -58,16 +58,19 @@ fn unknown_definitions_and_neutral_text_fall_back() {
 }
 
 #[test]
-fn legacy_contents_and_design_read_the_same_synthetic_document() {
-    let ir = cadmpeg_ir::examples::unit_cube().unwrap();
-    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
-    wire["model"]["parameters"] = json!([{
-        "id":"synthetic:model:parameter#1", "ordinal":0, "name":"width",
-        "expression":"size / 2", "value":{"kind":"length","value":7.0},
-        "dependencies":[], "properties":{}
-    }]);
-    // Decode once, take the legacy baseline, and snapshot that same document.
-    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+fn contents_and_the_scope_reader_read_the_same_synthetic_document() {
+    use crate::design_history::tests as built;
+    let scope = "test:design:product-definition#1";
+    let row = json!({"id": "test:design:parameter#1", "scope": scope, "name": "width",
+        "kind": {"kind": "quantity", "value": {"length": 1, "mass": 0, "angle": 0, "time": 0}},
+        "unit": [{"symbol": "mm", "power": 1}], "definition": {"kind": "driven"},
+        "value": {"kind": "number", "value": 7.0}, "native_options": {}, "source_settings": {}});
+    let ir = built::design_with_parameters(
+        vec![built::feature(1, "Edit", built::native("synthetic"))],
+        Vec::new(),
+        None,
+        vec![row],
+    );
     let model = crate::Model {
         ir,
         fidelity: None,
@@ -79,12 +82,12 @@ fn legacy_contents_and_design_read_the_same_synthetic_document() {
         openscad: None,
         configuration_geometry: Default::default(),
     };
+    // The contents list reads the design through the same scope reader, so the entries agree.
     let baseline = crate::contents::parameters(&model);
-    let mut document = crate::ir_wire::to_value(&model.ir).unwrap();
-    let fixture = document_with_parameter();
-    document["design"] = fixture;
+    assert_eq!(baseline.len(), 1);
+    let document = crate::ir_wire::to_value(&model.ir).unwrap();
     let view = ReadView::from_test_document(document);
-    let result = read(&view, "part");
+    let result = read(&view, scope);
     assert_eq!(result.source, Source::Design);
     assert_eq!(
         result.rows.into_iter().map(|p| p.entry).collect::<Vec<_>>(),

@@ -1952,7 +1952,7 @@ mod tests {
         let model = cube();
         let mut wire = serde_json::to_value(&model.ir).unwrap();
         wire["model"]["product_definitions"] = serde_json::json!([
-            {"id":"f3d:model:component#empty", "kind":"part", "bodies":[], "bom_properties":{}, "sketches":[]}
+            {"id":"f3d:model:component#empty", "kind":"part", "bodies":[], "bom_properties":{}}
         ]);
         wire["model"]["occurrences"] = serde_json::json!([{
             "id":"f3d:model:occurrence#empty",
@@ -2018,7 +2018,7 @@ mod tests {
         model.ir.geometry.bodies.clear();
         let mut wire = serde_json::to_value(&model.ir).unwrap();
         wire["model"]["product_definitions"] = serde_json::json!([
-            {"id":"f3d:model:component#empty", "kind":"part", "bodies":[], "bom_properties":{}, "sketches":[]}
+            {"id":"f3d:model:component#empty", "kind":"part", "bodies":[], "bom_properties":{}}
         ]);
         wire["model"]["occurrences"] = serde_json::json!([{
             "id":"f3d:model:occurrence#empty",

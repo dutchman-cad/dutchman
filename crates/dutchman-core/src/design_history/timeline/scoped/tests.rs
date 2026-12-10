@@ -41,20 +41,12 @@ fn scopes() -> Value {
 fn declined(view: &ReadView, reason: &str) {
     let result = read(view, "part");
     assert_eq!(result.source, Source::Declined);
-    assert_eq!(result.rows, legacy_for_comparison());
+    assert!(result.rows.is_empty(), "{:?}", result.rows);
     assert!(
         matches!(result.fallback, Some(Fallback::Incomplete(ref detail)) if detail.contains(reason)),
         "{:?}",
         result.fallback
     );
-}
-
-fn legacy_for_comparison() -> Vec<Timeline> {
-    vec![Timeline {
-        definition: "legacy".to_owned(),
-        members: vec!["old".to_owned()],
-        positions: vec![],
-    }]
 }
 
 #[test]

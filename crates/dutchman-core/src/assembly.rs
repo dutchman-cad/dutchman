@@ -5095,7 +5095,7 @@ mod tests {
             .unwrap()
             .to_owned();
         let bodies = if owned { json!([body]) } else { json!([]) };
-        wire["model"]["product_definitions"] = json!([{"id": "f3d:model:component#block", "kind": "part", "label": "Block", "bodies": bodies, "bom_properties": {}, "sketches": []}]);
+        wire["model"]["product_definitions"] = json!([{"id": "f3d:model:component#block", "kind": "part", "label": "Block", "bodies": bodies, "bom_properties": {}}]);
         let placed = |key: u32, x: f64, parent: Value| {
             json!({
                 "id": format!("f3d:model:occurrence#{key}"),
@@ -5128,7 +5128,7 @@ mod tests {
             .unwrap()
             .push(json!({
                 "id": "synthetic:test:component#unplaced", "kind": "part",
-                "bodies": ["synthetic:test:body#unplaced"], "sketches": [], "bom_properties": {},
+                "bodies": ["synthetic:test:body#unplaced"], "bom_properties": {},
                 "storage": {"kind": "embedded"}, "occurrences": [],
                 "instance_bodies": []
             }));
@@ -5475,7 +5475,7 @@ mod tests {
         wire["model"]["product_definitions"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"id": "synthetic:test:component#empty", "kind": "part", "bodies": [], "bom_properties": {}, "sketches": []}));
+            .push(json!({"id": "synthetic:test:component#empty", "kind": "part", "bodies": [], "bom_properties": {}}));
         for occurrence in wire["model"]["occurrences"].as_array_mut().unwrap() {
             occurrence["prototype"] = json!("synthetic:test:component#empty");
         }
@@ -5558,8 +5558,8 @@ mod tests {
         geometry.insert(
             "product_definitions".into(),
             json!([
-                {"id": "synthetic:test:component#a", "kind": "part", "bodies": [body_a], "bom_properties": {}, "sketches": []},
-                {"id": "synthetic:test:component#b", "kind": "part", "bodies": [body_b], "bom_properties": {}, "sketches": []}
+                {"id": "synthetic:test:component#a", "kind": "part", "bodies": [body_a], "bom_properties": {}},
+                {"id": "synthetic:test:component#b", "kind": "part", "bodies": [body_b], "bom_properties": {}}
             ]),
         );
         let rows: Vec<Value> = (0..4).map(|key| json!({
@@ -5688,7 +5688,7 @@ mod tests {
         wire["model"]["product_definitions"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"id": "f3d:model:component#bare", "kind": "part", "label": "Bare", "bodies": [], "bom_properties": {}, "sketches": []}));
+            .push(json!({"id": "f3d:model:component#bare", "kind": "part", "label": "Bare", "bodies": [], "bom_properties": {}}));
         wire["model"]["occurrences"]
             .as_array_mut()
             .unwrap()
@@ -5778,7 +5778,7 @@ mod tests {
         };
         wire["model"]["product_definitions"] = json!([
             {"id": "f3d:model:component#block", "kind": "part", "label": "Block", "bodies": [body], "sketches": sketches, "bom_properties": {}},
-            {"id": "f3d:model:component#other", "kind": "part", "label": "Other", "bodies": ["synthetic:copy:body#copy"], "bom_properties": {}, "sketches": []},
+            {"id": "f3d:model:component#other", "kind": "part", "label": "Other", "bodies": ["synthetic:copy:body#copy"], "bom_properties": {}},
         ]);
         wire["model"]["occurrences"] = json!([
             placed(0, "block", root(), 0.0),
@@ -5832,8 +5832,8 @@ mod tests {
             .push(json!({"id": "synthetic:block:feature#extrude", "ordinal": 100, "name": "Extrude", "suppressed": false, "product_definition": "f3d:model:component#block", "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {"profile": {"kind":"planar", "value": {"kind": "sketch", "value": sketch}}, "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"}, "extent": {"kind": "one_sided",
                         "side": {"termination": {"kind": "blind", "length": 5.0}}}, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
         wire["model"]["product_definitions"] = json!([
-            {"id": "f3d:model:component#block", "kind": "part", "label": "Block", "bodies": [body], "bom_properties": {}, "sketches": []},
-            {"id": "f3d:model:component#layout", "kind": "part", "label": "Layout", "bodies": [], "bom_properties": {}, "sketches": []},
+            {"id": "f3d:model:component#block", "kind": "part", "label": "Block", "bodies": [body], "bom_properties": {}},
+            {"id": "f3d:model:component#layout", "kind": "part", "label": "Layout", "bodies": [], "bom_properties": {}},
         ]);
         let mut occurrences = vec![
             placed(0, "block", root(), 0.0),
@@ -5947,7 +5947,7 @@ mod tests {
             {"id": builder, "ordinal": 0, "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": sketch}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []},
             {"id": id("feature", "extrude"), "ordinal": 1, "suppressed": false, "product_definition": "f3d:model:component#block", "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {"profile": {"kind":"planar", "value": selection}, "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"}, "extent": {"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 3.0}}}, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}
         ]);
-        wire["model"]["product_definitions"] = json!([{"id": "f3d:model:component#block", "kind": "part", "bodies": [body], "bom_properties": {}, "sketches": []}]);
+        wire["model"]["product_definitions"] = json!([{"id": "f3d:model:component#block", "kind": "part", "bodies": [body], "bom_properties": {}}]);
         wire["model"]["occurrences"] = json!([
             placed(0, "block", root(), instances[0]),
             placed(1, "block", root(), instances[1])
@@ -5990,7 +5990,7 @@ mod tests {
         let root = "f3d:model:component#root";
         let body = wire["model"]["product_definitions"][0]["bodies"].clone();
         wire["model"]["product_definitions"] = json!([{
-            "id": root, "kind": "part", "bodies": body, "sketches": [], "bom_properties": {},
+            "id": root, "kind": "part", "bodies": body, "bom_properties": {},
             "storage": {"kind": "file", "document": {}}, "occurrences": [],
             "instance_bodies": []
         }]);
@@ -6455,7 +6455,7 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(
-                json!({"id": "f3d:model:component#carriage", "kind": "part", "label": "Carriage", "bom_properties": {}, "bodies": [], "sketches": []}),
+                json!({"id": "f3d:model:component#carriage", "kind": "part", "label": "Carriage", "bom_properties": {}, "bodies": []}),
             );
         wire["model"]["occurrences"]
             .as_array_mut()
@@ -6581,8 +6581,8 @@ mod tests {
         let body = wire["geometry"]["bodies"][0]["id"].clone();
         let frame_bodies = if frame_owns { json!([body]) } else { json!([]) };
         wire["model"]["product_definitions"] = json!([
-            {"id": "f3d:model:component#frame", "kind": "part", "label": "Frame", "bodies": frame_bodies, "bom_properties": {}, "sketches": []},
-            {"id": "f3d:model:component#block", "kind": "part", "label": "Block", "bodies": [body], "bom_properties": {}, "sketches": []},
+            {"id": "f3d:model:component#frame", "kind": "part", "label": "Frame", "bodies": frame_bodies, "bom_properties": {}},
+            {"id": "f3d:model:component#block", "kind": "part", "label": "Block", "bodies": [body], "bom_properties": {}},
         ]);
         wire["model"]["occurrences"] = rows.unwrap_or_else(|| {
             json!([
@@ -6601,7 +6601,7 @@ mod tests {
             })
         {
             wire["model"]["product_definitions"].as_array_mut().unwrap().push(
-                json!({"id": "f3d:model:component#mid", "kind": "part", "label": "Mid", "bodies": [], "bom_properties": {}, "sketches": []}));
+                json!({"id": "f3d:model:component#mid", "kind": "part", "label": "Mid", "bodies": [], "bom_properties": {}}));
         }
         (part, wire)
     }
@@ -7883,7 +7883,7 @@ mod tests {
         wire["model"]["product_definitions"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"id": "f3d:model:component#mid", "kind": "part", "label": "Mid", "bodies": [], "bom_properties": {}, "sketches": []}));
+            .push(json!({"id": "f3d:model:component#mid", "kind": "part", "label": "Mid", "bodies": [], "bom_properties": {}}));
         Model {
             ir: crate::test_products::read(&wire),
             ..model
@@ -9437,7 +9437,7 @@ mod tests {
         wire["model"]["product_definitions"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"id": "f3d:model:component#outer", "kind": "part", "label": "Outer", "bodies": [], "bom_properties": {}, "sketches": []}));
+            .push(json!({"id": "f3d:model:component#outer", "kind": "part", "label": "Outer", "bodies": [], "bom_properties": {}}));
         let model = Model {
             ir: crate::test_products::read(&wire),
             ..model

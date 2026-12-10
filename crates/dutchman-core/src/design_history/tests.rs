@@ -557,18 +557,20 @@ fn an_operand_outside_the_allowlist_is_refused_naming_the_key() {
 }
 
 #[test]
-fn it_does_nothing_when_model_history_exists_or_design_has_none() {
+fn it_projects_without_touching_the_model_and_does_nothing_when_design_has_none() {
     let mut ir = block(Some(blind(5.0)));
     let mut report = Report::default();
     assert!(project(&mut ir, &mut report).is_some());
     let before = crate::ir_wire::to_value(&ir).unwrap()["model"].clone();
     let mut again = Report::default();
-    assert!(project(&mut ir, &mut again).is_none());
+    // The projection only reads the design: the document keeps no model history, so a second
+    // projection states the same rows and the model is untouched.
+    assert!(project(&mut ir, &mut again).is_some());
     assert_eq!(
         crate::ir_wire::to_value(&ir).unwrap()["model"].clone(),
         before
     );
-    assert!(again.losses().is_empty());
+    assert_eq!(again.losses().len(), report.losses().len());
 
     let mut empty = cadmpeg_ir::examples::unit_cube().unwrap();
     assert!(project(&mut empty, &mut Report::default()).is_none());

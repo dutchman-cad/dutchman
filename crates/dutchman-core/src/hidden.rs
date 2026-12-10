@@ -707,7 +707,7 @@ mod tests {
             .push(json!({"id": id("body", 0), "kind": "solid", "visible": false}));
         let target = m["bodies"][0]["id"].clone();
         let m = &mut wire["model"];
-        m["product_definitions"] = json!([{"id": "test:model:component#box", "kind": "part", "bodies": [target], "bom_properties": {}, "sketches": []}]);
+        m["product_definitions"] = json!([{"id": "test:model:component#box", "kind": "part", "bodies": [target], "bom_properties": {}}]);
         m["features"] = json!([{"id": "test:model:feature#cut", "ordinal": 0, "suppressed": false, "outputs": [target], "definition": {"kind": "operation", "value": {"kind": "combine", "value": {"op": "cut", "keep_tools": false, "operands": {"target": {"kind": "bodies", "value": [target]},
                     "tools": {"kind": "bodies", "value": [id("body", 0)]}}, "destination": "target_component"}}}, "dependencies": [], "source_properties": {}, "source_content": []}]);
         model.ir = crate::test_products::read(&wire);
@@ -754,7 +754,7 @@ mod tests {
         wire["model"]["product_definitions"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"id": "test:model:component#tool", "kind": "part", "bodies": [tool], "bom_properties": {}, "sketches": []}));
+            .push(json!({"id": "test:model:component#tool", "kind": "part", "bodies": [tool], "bom_properties": {}}));
         wire["model"]["occurrences"] = json!([{
             "id": "test:model:occurrence#tool", "ordinal": 0,
             "prototype": {"kind": "local", "definition": "test:model:component#tool"},
@@ -830,7 +830,7 @@ mod tests {
     fn a_shown_link_keeps_geometry_hidden_in_the_source_container() {
         let document = json!({"geometry": {"bodies": [{"id": "b", "visible": true}]}, "model": {
             "features": [{"native_ref": "Body", "outputs": ["b"]}],
-            "product_definitions": [{"id": "part", "kind": "part", "bodies": ["b"], "bom_properties": {}, "sketches": []}],
+            "product_definitions": [{"id": "part", "kind": "part", "bodies": ["b"], "bom_properties": {}}],
             "occurrences": [
                 {"id": "source", "prototype": {"kind": "local", "definition": "part"}, "native_ref": "Body", "ordinal": 0, "scale": [1, 1, 1]},
                 {"id": "link", "prototype": {"kind": "local", "definition": "part"}, "native_ref": "Link", "ordinal": 0, "scale": [1, 1, 1]}]
@@ -943,9 +943,9 @@ mod tests {
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         let second = wire["geometry"]["bodies"][1]["id"].clone();
         wire["model"]["product_definitions"] = json!([
-            {"id": "test:model:component#container", "kind": "group", "bom_properties": {}, "bodies": [], "sketches": []},
-            {"id": "test:model:component#nested", "kind": "group", "bom_properties": {}, "bodies": [], "sketches": []},
-            {"id": "test:model:component#part", "kind": "part", "bodies": [second], "bom_properties": {}, "sketches": []},
+            {"id": "test:model:component#container", "kind": "group", "bom_properties": {}, "bodies": []},
+            {"id": "test:model:component#nested", "kind": "group", "bom_properties": {}, "bodies": []},
+            {"id": "test:model:component#part", "kind": "part", "bodies": [second], "bom_properties": {}},
         ]);
         let occurrence = |id: &str, definition: &str, parent: Value, visible: bool| {
             json!({
@@ -1140,7 +1140,7 @@ mod tests {
             .iter()
             .map(|body| body["id"].clone())
             .collect();
-        wire["model"]["product_definitions"] = json!([{"id": "fcstd:model:component#body", "kind": "part", "label": "Body", "bodies": ids, "bom_properties": {}, "sketches": []}]);
+        wire["model"]["product_definitions"] = json!([{"id": "fcstd:model:component#body", "kind": "part", "label": "Body", "bodies": ids, "bom_properties": {}}]);
         model.ir = crate::test_products::read(&wire);
         let (shown, _) = shown(&model).unwrap().unwrap();
         assert_eq!(shown.ir.geometry.bodies.len(), 1);

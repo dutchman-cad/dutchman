@@ -82,7 +82,7 @@ fn incomplete_second_joint_discards_the_complete_prefix_and_keeps_the_reason() {
         feature("second", unread),
     ]));
     assert_eq!(result.source, Source::Declined);
-    assert_eq!(result.rows, vec![json!({"legacy":true})]);
+    assert!(result.rows.is_empty(), "{:?}", result.rows);
     assert!(
         matches!(result.fallback,Some(Fallback::Incomplete(reason)) if reason.contains("resolved"))
     );
@@ -172,7 +172,7 @@ fn limits_keep_their_signed_literal_values() {
 fn missing_design_does_not_claim_that_no_joints_existed() {
     let result = read_document(json!({"model":{"assembly_joints":[{"id":"old"}]}}));
     assert_eq!(result.fallback, Some(Fallback::MissingScope));
-    assert_eq!(result.rows, vec![json!({"legacy":true})]);
+    assert!(result.rows.is_empty(), "{:?}", result.rows);
 }
 #[test]
 fn depth_and_record_caps_keep_the_complete_legacy_reading() {

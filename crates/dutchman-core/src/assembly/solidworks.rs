@@ -650,7 +650,7 @@ mod tests {
                 "prototype":{"kind":"unresolved"}, "transform":IDENTITY, "scale":[1,1,1]}),
             ],
         );
-        wire["model"]["product_definitions"] = json!([{"id": "synthetic:assembly:component#holder", "kind": "part", "source_name": "Holder", "bodies": [], "bom_properties": {}, "sketches": []}]);
+        wire["model"]["product_definitions"] = json!([{"id": "synthetic:assembly:component#holder", "kind": "part", "source_name": "Holder", "bodies": [], "bom_properties": {}}]);
         let source = Model {
             ir: crate::test_products::read(&wire),
             ..cube.clone()
