@@ -1597,6 +1597,8 @@ mod tests {
                 "kind": "sketch", "value": {}}}},
         ]});
         let mut ctx = Context::testing(&model);
+        // The outward forms need SolidCraft 0.54.0; never depend on the test machine's default.
+        ctx.target_version = "0.58.0".parse().unwrap();
         ctx.feature_names
             .insert("box".to_owned(), "Box1".to_owned());
         ctx.sketches.insert("s".to_owned(), sketch());
