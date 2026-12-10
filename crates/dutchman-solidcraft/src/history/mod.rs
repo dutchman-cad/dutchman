@@ -1641,7 +1641,19 @@ fn map_into(
             name: name(feature).map(str::to_owned),
             kind: kind(feature),
             status,
-            reason,
+            // Every row that did not become a target feature explains why.
+            reason: reason
+                .filter(|reason| !reason.trim().is_empty())
+                .or_else(|| match status {
+                    FeatureStatus::Mapped => None,
+                    FeatureStatus::NotNeeded => {
+                        Some("the target needs no feature for this source row".to_owned())
+                    }
+                    FeatureStatus::LeftOut => Some("this source feature was left out".to_owned()),
+                    FeatureStatus::Blocked => {
+                        Some("this source feature is not supported yet".to_owned())
+                    }
+                }),
             ordinal: feature.get("ordinal").and_then(Value::as_u64),
             variant: variant(feature),
             profile_unverified: false,
@@ -4096,22 +4108,36 @@ mod tests {
 
     #[test]
     fn tree_nodes_build_nothing_and_block_nothing() {
-        // The design layer carries no tree node: a timeline states features, and a feature the
-        // projection does not carry becomes a native row, which stops the history. The node
-        // itself does not build geometry, so the history stops at it.
         let body = design::native(2, "Body", "tree_node");
-        let model = with(cube(), vec![datum(1), body], Vec::new());
+        let unsupported = design::native(3, "Unsupported", "unknown_operation");
+        let later = design::native(4, "Later", "unknown_operation");
+        let model = with(cube(), vec![datum(1), body, unsupported, later], Vec::new());
         let mapping = map(
             &model,
             &mut Report::default(),
             crate::SolidCraftVersion::default(),
         );
-        assert_eq!(
-            mapping.result.unwrap_err(),
-            "feature \"Body\": native is not mapped yet"
-        );
+        assert!(mapping.result.unwrap_err().contains("Unsupported"));
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
-        assert_eq!(statuses[0], FeatureStatus::NotNeeded);
+        assert_eq!(
+            statuses,
+            [
+                FeatureStatus::NotNeeded,
+                FeatureStatus::NotNeeded,
+                FeatureStatus::Blocked,
+                FeatureStatus::Blocked,
+            ]
+        );
+        assert_eq!(mapping.features[1].kind, "tree_node");
+        for row in &mapping.features {
+            assert!(
+                row.status == FeatureStatus::Mapped
+                    || row
+                        .reason
+                        .as_deref()
+                        .is_some_and(|reason| !reason.trim().is_empty())
+            );
+        }
     }
 
     #[test]

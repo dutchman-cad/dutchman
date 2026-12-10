@@ -98,6 +98,14 @@ pub(super) fn project(
             | "combine",
         ) => super::body::project(operation, feature, plan, sketches, binder),
         Some("unresolved") => Err("the source states only its family".to_owned()),
+        // Readers retain tree structure as a native operation in design. It has no
+        // geometry recipe; parameters are read independently from the design arena.
+        Some("native")
+            if text(payload(operation), "kind").and_then(|kind| kind.rsplit(':').next())
+                == Some("tree_node") =>
+        {
+            Ok((json!({"kind": "tree_node", "value": {}}), Vec::new()))
+        }
         Some("native") => Err("the source states only its own kind".to_owned()),
         Some(other) => Err(format!("a {other} is not projected yet")),
         None => Err("its operation is malformed".to_owned()),
