@@ -5,7 +5,11 @@ use serde_json::{json, Value};
 fn pick(kind: &str, ids: &[Value]) -> Value {
     let picks: Vec<_> = ids
         .iter()
-        .map(|id| json!({"target":{"kind":kind,"value":id}}))
+        .map(|id| if matches!(kind, "body" | "face" | "edge") {
+            json!({"target":{"kind":"native","value":{}},"native":{"codec":"test","value":{"kind":"text","value":id}},"resolved":[{"kind":kind,"value":id}]})
+        } else {
+            json!({"target":{"kind":kind,"value":id}})
+        })
         .collect();
     json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}})
 }
@@ -74,11 +78,7 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
         }
         "move_body" => {
             let copies = v.get("copies").and_then(Value::as_u64).unwrap_or(0);
-            let mut bodies = selection(v.get("bodies")?, "body")?;
-            // The move projection reads resolved identities; the target retains the pick's meaning.
-            for p in bodies.pointer_mut("/picks/value")?.as_array_mut()? {
-                p["resolved"] = json!([p["target"].clone()]);
-            }
+            let bodies = selection(v.get("bodies")?, "body")?;
             (
                 "transform_bodies",
                 json!({"bodies":bodies,"transformation":transformation(v.get("translation"),v.get("rotation"))?,"mode":if copies == 0 {json!({"kind":"move"})} else {json!({"kind":"copy","count":lit(json!(copies)),"divisions":lit(json!(1))})}}),
@@ -138,7 +138,7 @@ mod tests {
             ),
             (
                 "split_body",
-                json!({"targets":bodies,"tool":{"kind":"plane","value":{"plane":"test:feature#1"}}}),
+                json!({"targets":bodies,"tool":{"kind":"plane","value":{"plane":"test:design:feature#1"}}}),
             ),
             (
                 "split_face",

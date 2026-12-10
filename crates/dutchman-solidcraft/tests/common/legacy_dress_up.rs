@@ -6,7 +6,11 @@ use super::{lit, resolved};
 fn picks(ids: &[Value], kind: &str) -> Value {
     let rows: Vec<_> = ids
         .iter()
-        .map(|id| json!({"target": {"kind":kind,"value":id}}))
+        .map(|id| if matches!(kind, "body" | "face" | "edge") {
+            json!({"target":{"kind":"native","value":{}},"native":{"codec":"test","value":{"kind":"text","value":id}},"resolved":[{"kind":kind,"value":id}]})
+        } else {
+            json!({"target":{"kind":kind,"value":id}})
+        })
         .collect();
     json!({"at":{"kind":"input"},"picks":{"kind":"named","value":rows}})
 }
@@ -151,8 +155,10 @@ mod tests {
 
     #[test]
     fn dress_up_rows_deserialize_as_current_cadmpeg_operations() {
-        let edges = json!({"kind":"historical","value":{"state":"input","edges":["edge"]}});
-        let faces = json!({"kind":"historical","value":{"state":"input","faces":["face"]}});
+        let edges =
+            json!({"kind":"historical","value":{"state":"input","edges":["test:geometry:edge#1"]}});
+        let faces =
+            json!({"kind":"historical","value":{"state":"input","faces":["test:geometry:face#1"]}});
         let fillet = operation(
             "fillet",
             &json!({"groups":[{"edges":edges,"radius":{"kind":"constant","radius":1.0}}]}),

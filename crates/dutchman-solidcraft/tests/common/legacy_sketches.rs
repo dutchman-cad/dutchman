@@ -141,25 +141,6 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
             .cloned()
             .unwrap_or_else(|| json!(super::SCOPE));
         let mut records = source["geometry"].clone();
-        if let Some(fields) = records.as_object_mut() {
-            fields.retain(|key, _| {
-                matches!(
-                    key.as_str(),
-                    "bodies"
-                        | "regions"
-                        | "shells"
-                        | "faces"
-                        | "loops"
-                        | "coedges"
-                        | "edges"
-                        | "vertices"
-                        | "surfaces"
-                        | "curves"
-                        | "pcurves"
-                        | "points"
-                )
-            });
-        }
         let history = source
             .pointer("/model/history_bodies")
             .and_then(Value::as_array)
@@ -181,6 +162,15 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
         }
         let mut delta = serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default())
             .unwrap_or_else(|_| json!({}));
+        // Historical snapshots may predate newly required topology arenas. Keep every
+        // supplied arena and fill only absent arenas from the complete geometry view.
+        if let (Some(fields), Some(geometry)) =
+            (records.as_object_mut(), source["geometry"].as_object())
+        {
+            for key in geometry.keys() {
+                fields.entry(key.clone()).or_insert_with(|| json!([]));
+            }
+        }
         delta["records"] = records;
         evaluations
             .retain(|evaluation| evaluation["of"]["value"]["value"]["value"] != feature["id"]);
@@ -194,6 +184,27 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_evaluations_keep_every_geometry_arena() {
+        let mut source = serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
+        let outputs: Vec<_> = source["geometry"]["bodies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|body| body["id"].clone())
+            .collect();
+        source["model"]["features"] = json!([{
+            "id": super::super::feature_id(1), "outputs": outputs
+        }]);
+        let mut wire = source.clone();
+        stored_outputs(&source, &mut wire);
+        let records = &wire["design"]["evaluations"][0]["content"]["delta"]["records"];
+        assert_eq!(records, &source["geometry"]);
+        let _: cadmpeg_ir::design::evaluation::StateDelta =
+            serde_json::from_value(wire["design"]["evaluations"][0]["content"]["delta"].clone())
+                .unwrap();
+    }
 
     #[test]
     fn dimensions_bind_parameters_instead_of_copying_solved_values() {
