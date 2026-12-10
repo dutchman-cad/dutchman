@@ -45,8 +45,8 @@ itself and the errors when the export job can't be written stay English for now.
 
 The saved Onshape API pacing control and queued-batch confirmation, including the call
 and pacing estimate and confirmation buttons, use English and German catalog text.
-The pacing value and batch estimate use a decimal comma in German; the pacing control
-also accepts comma input.
+The pacing value uses a decimal comma in German and accepts comma input. Batch estimates
+show whole seconds or whole minutes, with separate counts for queued links and API calls.
 
 The **Connect Onshape** window uses the catalogs too: its title, the Keychain note, the link
 field's label and hint, the API keys form with its **Test connection** and **Save** buttons,

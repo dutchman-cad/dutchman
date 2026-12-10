@@ -610,9 +610,11 @@
   "send_to_app.report": "Report a problem",
   "send_to_app.close": "Close",
   "onshape.batch_title": "Onshape API calls",
-  "onshape.batch_before": "The remaining queued documents need about ",
-  "onshape.batch_after": " of your yearly Onshape API calls (2,500 on Free plans). Continue?",
-  "onshape.batch_estimate": "Remaining queued fetches: about {calls} calls; about {seconds} seconds of pacing, plus network and processing time. Listing documents for this estimate uses up to three calls per link.",
   "onshape.batch_continue": "Continue",
-  "onshape.batch_cancel": "Cancel"
+  "onshape.batch_cancel": "Cancel",
+  "onshape.batch_question": "Fetching the {links} queued links uses about {calls} of your yearly Onshape API calls (2,500 on Free plans) and takes about {time}, plus network and processing time. Continue?",
+  "onshape.pace_seconds": "{count} seconds",
+  "onshape.pace_minutes": "{count} minutes",
+  "onshape.pace_second": "1 second",
+  "onshape.pace_minute": "1 minute"
 }

@@ -9291,6 +9291,13 @@ fn onshape_pacing_screenshots() {
             (false, _) => "Minimum seconds between API calls (queued links too)",
         };
         h.get_by_label(label);
+        if !batch {
+            // This label is still pending in German, so the catalog uses English.
+            let open = h.get_by_label("Open");
+            let rect = open.rect();
+            assert!(rect.top() >= 0.0 && rect.bottom() <= 800.0);
+            assert!(rect.left() >= 0.0 && rect.right() <= 1180.0);
+        }
         let image = h.render().unwrap();
         assert_eq!(image.dimensions(), (1180, 800));
         image

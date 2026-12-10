@@ -1348,39 +1348,49 @@ impl App {
             .resizable(false)
             .movable(false)
             .show(ctx, |ui| {
-                let (before, number, mut after) =
-                    crate::onshape::approval_parts(approval.estimate, approval.resume);
-                let before = if batch {
-                    after = i18n::text(locale, Text::OnshapeBatchAfter).to_owned();
-                    i18n::text(locale, Text::OnshapeBatchBefore).to_owned()
-                } else {
-                    before
-                };
-                let mut text = egui::text::LayoutJob::default();
-                let plain = egui::TextStyle::Body.resolve(ui.style());
-                let bold =
-                    egui::FontId::new(plain.size, egui::FontFamily::Name(theme::SEMIBOLD.into()));
-                let colour = ui.visuals().text_color();
-                for (part, font) in [(before, &plain), (number, &bold), (after, &plain)] {
-                    text.append(&part, 0.0, egui::TextFormat::simple(font.clone(), colour));
-                }
-                ui.label(text);
-                if let Some(calls) = approval.estimate {
+                if let Some(calls) = approval.estimate.filter(|_| batch) {
+                    let links = self
+                        .intake
+                        .queue
+                        .iter()
+                        .filter(|source| matches!(source, crate::paste::Source::Onshape(_)))
+                        .count()
+                        .saturating_add(1);
+                    let calls_text = dutchman::onshape::calls_text(calls);
+                    let calls_text = if locale == i18n::Locale::De {
+                        calls_text.replace(',', ".")
+                    } else {
+                        calls_text
+                    };
                     ui.label(i18n::format(
                         locale,
-                        Text::OnshapeBatchEstimate,
+                        Text::OnshapeBatchQuestion,
                         &[
-                            ("calls", &calls.to_string()),
+                            ("links", &links.to_string()),
+                            ("calls", &calls_text),
                             (
-                                "seconds",
-                                &i18n::decimal(
+                                "time",
+                                &i18n::pacing_time(
                                     locale,
                                     f64::from(calls.saturating_sub(1)) * self.intake.min_interval,
-                                    1..=1,
                                 ),
                             ),
                         ],
                     ));
+                } else {
+                    let (before, number, after) =
+                        crate::onshape::approval_parts(approval.estimate, approval.resume);
+                    let mut text = egui::text::LayoutJob::default();
+                    let plain = egui::TextStyle::Body.resolve(ui.style());
+                    let bold = egui::FontId::new(
+                        plain.size,
+                        egui::FontFamily::Name(theme::SEMIBOLD.into()),
+                    );
+                    let colour = ui.visuals().text_color();
+                    for (part, font) in [(before, &plain), (number, &bold), (after, &plain)] {
+                        text.append(&part, 0.0, egui::TextFormat::simple(font.clone(), colour));
+                    }
+                    ui.label(text);
                 }
                 ui.horizontal(|ui| {
                     go = ui

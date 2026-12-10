@@ -139,18 +139,6 @@
     "source": "Onshape API calls",
     "text": "Onshape-API-Aufrufe"
   },
-  "onshape.batch_before": {
-    "source": "The remaining queued documents need about ",
-    "text": "Die verbleibenden Dokumente in der Warteschlange benötigen etwa "
-  },
-  "onshape.batch_after": {
-    "source": " of your yearly Onshape API calls (2,500 on Free plans). Continue?",
-    "text": " Ihrer jährlichen Onshape-API-Aufrufe (2.500 im kostenlosen Tarif). Fortfahren?"
-  },
-  "onshape.batch_estimate": {
-    "source": "Remaining queued fetches: about {calls} calls; about {seconds} seconds of pacing, plus network and processing time. Listing documents for this estimate uses up to three calls per link.",
-    "text": "Verbleibende Abrufe: etwa {calls} Aufrufe; etwa {seconds} Sekunden Wartezeit zwischen Aufrufen, zuzüglich Netzwerk- und Verarbeitungszeit. Die Dokumentauflistung für diese Schätzung benötigt bis zu drei Aufrufe pro Link."
-  },
   "onshape.batch_continue": {
     "source": "Continue",
     "text": "Weiter"
@@ -158,5 +146,25 @@
   "onshape.batch_cancel": {
     "source": "Cancel",
     "text": "Abbrechen"
+  },
+  "onshape.batch_question": {
+    "source": "Fetching the {links} queued links uses about {calls} of your yearly Onshape API calls (2,500 on Free plans) and takes about {time}, plus network and processing time. Continue?",
+    "text": "Das Abrufen der {links} Links in der Warteschlange benötigt etwa {calls} Ihrer jährlichen Onshape-API-Aufrufe (2.500 im kostenlosen Tarif) und dauert etwa {time}, zuzüglich Netzwerk- und Verarbeitungszeit. Fortfahren?"
+  },
+  "onshape.pace_seconds": {
+    "source": "{count} seconds",
+    "text": "{count} Sekunden"
+  },
+  "onshape.pace_minutes": {
+    "source": "{count} minutes",
+    "text": "{count} Minuten"
+  },
+  "onshape.pace_second": {
+    "source": "1 second",
+    "text": "1 Sekunde"
+  },
+  "onshape.pace_minute": {
+    "source": "1 minute",
+    "text": "1 Minute"
   }
 }

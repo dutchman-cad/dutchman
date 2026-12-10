@@ -361,11 +361,24 @@ impl Panel {
             .max_height(height)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
-                    .max_height((height - 36.0).max(160.0))
+                    .max_height((height - 160.0).max(80.0))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        link = self.window_body(ui, ctx, can_open);
+                        self.window_body(ui, ctx, can_open);
                     });
+                if self.connected && !self.changing_keys {
+                    ui.separator();
+                    if link_open_ui(
+                        ui,
+                        &self.link,
+                        can_open && !self.busy,
+                        &mut self.assembly_step,
+                        self.locale,
+                        (!self.bearer).then_some(self.keys_host.as_str()),
+                    ) {
+                        link = Some(std::mem::take(&mut self.link));
+                    }
+                }
             });
         self.open = open && link.is_none() && self.open;
         link
@@ -376,8 +389,7 @@ impl Panel {
         ui: &mut egui::Ui,
         ctx: &egui::Context,
         can_open: bool,
-    ) -> Option<String> {
-        let mut link = None;
+    ) {
         let keyed = self.connected && !self.changing_keys;
         let locale = self.locale;
         if self.explained {
@@ -393,18 +405,6 @@ impl Panel {
         }
         let focus = std::mem::take(&mut self.focus_link);
         let field = if keyed {
-            ui.horizontal(|ui| {
-                ui.label(i18n::text(locale, Text::OnshapeMinInterval));
-                ui.add(
-                    egui::DragValue::new(&mut self.min_interval)
-                        .range(0.0..=600.0)
-                        .speed(0.1)
-                        .custom_formatter(move |value, decimals| {
-                            i18n::decimal(locale, value, decimals)
-                        })
-                        .custom_parser(move |text| i18n::parse_decimal(locale, text)),
-                );
-            });
             link_field_ui(
                 ui,
                 &mut self.link,
@@ -515,16 +515,16 @@ impl Panel {
                 ui.label(i18n::text(locale, Text::OnshapeKeysHost));
                 ui.add_enabled(false, egui::TextEdit::singleline(&mut self.keys_host));
             }
-            if link_open_ui(
-                ui,
-                &self.link,
-                can_open && !self.busy,
-                &mut self.assembly_step,
-                self.locale,
-                (!self.bearer).then_some(self.keys_host.as_str()),
-            ) {
-                link = Some(std::mem::take(&mut self.link));
-            }
+            ui.label(i18n::text(locale, Text::OnshapeMinInterval));
+            ui.add(
+                egui::DragValue::new(&mut self.min_interval)
+                    .range(0.0..=600.0)
+                    .speed(0.1)
+                    .custom_formatter(move |value, decimals| {
+                        i18n::decimal(locale, value, decimals)
+                    })
+                    .custom_parser(move |text| i18n::parse_decimal(locale, text)),
+            );
         }
         if ui
             .add_enabled(
@@ -559,7 +559,6 @@ impl Panel {
             let p = theme::palette(ui);
             ui.label(RichText::new(text).color(if *good { p.tide } else { p.danger }));
         }
-        link
     }
 
     fn keys_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
