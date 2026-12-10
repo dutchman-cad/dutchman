@@ -252,7 +252,7 @@ pub(super) fn spatial_arenas(wire: &mut Value) {
             continue;
         }
         let rows:Vec<_>=rows.as_array().into_iter().flatten().filter_map(|row| {
-            let mut out=row.clone();
+            let mut out: Value;
             if arena=="spatial_sketches" {
                 let id=row.get("id")?;
                 let owner=wire["design"]["features"].as_array()?.iter().find(|f|f.pointer("/definition/operation/value")==Some(id))?.get("id")?;

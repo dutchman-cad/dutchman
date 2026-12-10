@@ -123,33 +123,6 @@ fn constraint(row: &Value) -> Value {
         "native_options": {}, "source_settings": {}})
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dimensions_bind_parameters_instead_of_copying_solved_values() {
-        let row = constraint(&json!({"id": "c", "sketch": "s", "definition": {
-            "kind": "distance", "entities": ["line"], "parameter": "width"}}));
-        assert_eq!(
-            row["relation"],
-            json!({"kind": "length", "value": {
-            "of": ["line"], "value": {"kind": "parameter", "value": "width"}}})
-        );
-    }
-
-    #[test]
-    fn perpendicular_uses_typed_operands() {
-        let row = constraint(&json!({"id": "c", "sketch": "s", "definition": {
-            "kind": "perpendicular", "first": "a", "second": "b"}}));
-        assert_eq!(
-            row["relation"]["value"],
-            json!({
-            "a": {"kind": "entity", "value": "a"}, "b": {"kind": "entity", "value": "b"}})
-        );
-    }
-}
-
 fn stored_outputs(source: &Value, wire: &mut Value) {
     let Some(features) = source.pointer("/model/features").and_then(Value::as_array) else {
         return;
@@ -216,4 +189,31 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
             "status": "current", "content": {"base": {"kind": "empty"}, "delta": delta}}));
     }
     wire["design"]["evaluations"] = json!(evaluations);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dimensions_bind_parameters_instead_of_copying_solved_values() {
+        let row = constraint(&json!({"id": "c", "sketch": "s", "definition": {
+            "kind": "distance", "entities": ["line"], "parameter": "width"}}));
+        assert_eq!(
+            row["relation"],
+            json!({"kind": "length", "value": {
+            "of": ["line"], "value": {"kind": "parameter", "value": "width"}}})
+        );
+    }
+
+    #[test]
+    fn perpendicular_uses_typed_operands() {
+        let row = constraint(&json!({"id": "c", "sketch": "s", "definition": {
+            "kind": "perpendicular", "first": "a", "second": "b"}}));
+        assert_eq!(
+            row["relation"]["value"],
+            json!({
+            "a": {"kind": "entity", "value": "a"}, "b": {"kind": "entity", "value": "b"}})
+        );
+    }
 }
