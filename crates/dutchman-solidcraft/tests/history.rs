@@ -28781,7 +28781,11 @@ fn drilled_cube(points: &[[f64; 2]], direction: [f64; 3]) -> Model {
 }
 
 fn hole_features(model: &Model) -> Vec<Value> {
-    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    // `single` and `flip` are written from SolidCraft 0.54, so the target is named rather than
+    // taken from whichever SolidCraft the test run finds.
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.58.0".parse().unwrap()));
     let (document, _) = convert(model, &writer);
     document["features"]
         .as_array()
