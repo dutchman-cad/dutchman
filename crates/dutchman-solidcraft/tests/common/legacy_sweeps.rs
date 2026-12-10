@@ -1,0 +1,344 @@
+//! Translate synthetic loft, sweep, helix and sheet rows to design operands.
+use super::{lit, output, profile, resolved, whole_sketch};
+use serde_json::{json, Value};
+
+fn pick(value: &Value) -> Option<Value> {
+    if let Some(sketch) = whole_sketch(value) {
+        return Some(profile(&sketch));
+    }
+    let spatial = value.get("kind")?.as_str()? == "spatial_sketch_curves";
+    let body = value.get("value")?;
+    let ids = body
+        .get("curves")
+        .or_else(|| body.get("entities"))?
+        .as_array()?;
+    let picks: Vec<_> = ids.iter().map(|id| json!({"target":{"kind":if spatial {"spatial_sketch_entity"} else {"sketch_entity"},"value":id}})).collect();
+    Some(json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}))
+}
+fn result(op: &Value, solid: bool) -> Option<Value> {
+    let mut out = output(op, Some(true))?;
+    if !solid {
+        out["body"] = json!({"kind":"sheet"});
+    }
+    Some(out)
+}
+fn extent(v: &Value) -> Value {
+    let mut out = json!({});
+    for (old, new) in [("along_fraction", "along"), ("against_fraction", "against")] {
+        if let Some(n) = v.get(old) {
+            out[new] = lit(n.clone());
+        }
+    }
+    out
+}
+pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
+    let mut out = match kind {
+        "spatial_sketch" => return Some(json!({"kind":"spatial_sketch","value":v.get("sketch")?})),
+        "sweep" => {
+            let shape = v.get("shape")?;
+            let section = shape.get("section")?;
+            let mut out = json!({"section":{"kind":"profile","at":{"kind":"input"}},"path":pick(v.get("path")?)?,"controls":{},"guides":[],"limits":{},"output":result(shape.get("op")?, shape.get("kind")?.as_str()? == "solid")?});
+            let mut sec = pick(section.get("value")?)?;
+            sec["kind"] = json!("profile");
+            out["section"] = sec;
+            if let Some(e) = v.get("path_extent") {
+                out["extent"] = extent(e);
+            }
+            for field in ["twist", "taper"] {
+                if let Some(n) = v.get(field) {
+                    let (key, tag) = if field == "twist" {
+                        ("twist", "angle")
+                    } else {
+                        ("scaling", "taper")
+                    };
+                    out["controls"][key] = json!({"kind":tag,"value":lit(n.clone())});
+                }
+            }
+            if let Some(n) = v.get("scale") {
+                out["controls"]["scaling"] = json!({"kind":"law","value":{"kind":"linear","value":{"start":lit(json!(1.0)),"end":lit(n.clone())}}});
+            }
+            if let Some(o) = v.get("orientation") {
+                let tag = match o.get("kind")?.as_str()? {
+                    "corrected_frenet" => "minimum_twist",
+                    "binormal" => "direction",
+                    k => k,
+                };
+                out["controls"]["orientation"] = if tag == "direction" {
+                    json!({"kind":tag,"value":resolved(o.get("direction")?.clone())})
+                } else {
+                    json!({"kind":tag})
+                };
+            }
+            if let Some(t) = v.get("transition").and_then(Value::as_str) {
+                out["transition"] = json!({"kind":match t {"transformed"=>"carried","right_corner"=>"mitre","round_corner"=>"round",k=>k}});
+            }
+            if let Some(g) = v.get("guide_rail") {
+                let mut rail = json!({"path":pick(g.get("path")?)?});
+                if let Some(e) = g.get("extent") {
+                    rail["extent"] = extent(e);
+                }
+                out["guides"] = json!([rail]);
+            }
+            out
+        }
+        "loft" => {
+            let mut out = json!({"sections":[],"cross":[],"guides":[],"shape":{},"output":result(v.get("op")?,v.get("solid").and_then(Value::as_bool).unwrap_or(true))?});
+            let mut sections = Vec::new();
+            for s in v.get("sections")?.as_array()? {
+                if s.get("kind")?.as_str()? == "point" {
+                    let p = s.get("value")?;
+                    let p = if p.get("kind").and_then(Value::as_str) == Some("point") {
+                        p.get("value")?
+                    } else {
+                        p
+                    };
+                    let key = if sections.is_empty() { "start" } else { "end" };
+                    out[key] = json!({"point":resolved(p.clone())});
+                } else {
+                    let mut form = pick(s.get("value")?)?;
+                    form["kind"] = json!("profile");
+                    sections.push(json!({"form":form}));
+                }
+            }
+            out["sections"] = json!(sections);
+            for k in ["closed", "ruled", "max_degree"] {
+                if let Some(n) = v.get(k) {
+                    out["shape"][k] = lit(n.clone());
+                }
+            }
+            if let Some(g) = v.get("guidance") {
+                if g.get("kind").and_then(Value::as_str) == Some("guides") {
+                    out["guides"] = json!(g
+                        .get("value")?
+                        .as_array()?
+                        .iter()
+                        .map(|p| Some(json!({"path":pick(p)?})))
+                        .collect::<Option<Vec<_>>>()?);
+                }
+            }
+            out
+        }
+        "helical_sweep" => {
+            let c = v.get("construction")?;
+            let z = c.get("axis_direction")?;
+            let frame = frame(c.get("axis_origin")?, z)?;
+            let law = match c.get("law")?.as_str()? {
+                "pitch_height_angle" => {
+                    json!({"kind":"pitch_height","value":{"pitch":lit(c.get("pitch")?.clone()),"height":lit(c.get("travel")?.get("height")?.clone())}})
+                }
+                "pitch_turns_angle" => {
+                    json!({"kind":"pitch_turns","value":{"pitch":lit(c.get("pitch")?.clone()),"turns":lit(c.get("turns")?.clone())}})
+                }
+                "height_turns_angle" => {
+                    json!({"kind":"height_turns","value":{"height":lit(c.get("travel")?.get("height")?.clone()),"turns":lit(c.get("turns")?.clone())}})
+                }
+                _ => return None,
+            };
+            let mut section = pick(c.get("profile")?)?;
+            section["kind"] = json!("profile");
+            let mut out = json!({"section":section,"helix":{"placement":resolved(frame),"shape":{"kind":"helix","value":{"law":law}},"hand":lit(json!(if c.get("left_handed")?.as_bool()? {"left"} else {"right"}))},"output":result(v.get("op")?,true)?});
+            if let Some(a) = c.get("cone_angle").filter(|a| a.as_f64() != Some(0.0)) {
+                out["helix"]["shape"]["value"]["taper"] =
+                    json!({"kind":"angle","value":lit(a.clone())});
+            }
+            out
+        }
+        "sheet_metal_contour_flange" => {
+            let c = v.get("construction")?;
+            let e = c.get("extent")?;
+            let span = match e.get("kind")?.as_str()? {
+                "one_sided" => super::between(
+                    json!({"kind":"at_origin"}),
+                    super::side_end(e.get("side")?)?,
+                ),
+                "symmetric" => {
+                    json!({"kind":"symmetric","measure":"total","amount":lit(e.get("side")?.get("termination")?.get("length")?.clone())})
+                }
+                "two_sided" => super::between(
+                    super::side_end(e.get("second")?)?,
+                    super::side_end(e.get("first")?)?,
+                ),
+                _ => return None,
+            };
+            return Some(
+                json!({"kind":"sheet_metal","value":{"kind":{"kind":"contour_flange","value":{
+                "profile":pick(c.get("profile")?)?,"extent":span,
+                "thickness":{"kind":"one_side","value":{"value":lit(c.get("thickness")?.clone()),"side":{"kind":c.get("side")?}}},
+                "bend":{"radius":lit(c.get("inside_radius")?.clone()),"radius_side":"inside"}
+            }},"native_options":{},"source_settings":{}}}),
+            );
+        }
+        "sheet_metal_edge_flange" => {
+            let edges = v.get("edges")?.get("value")?.get("edges")?.as_array()?;
+            let picks: Vec<_> = edges
+                .iter()
+                .map(|id| json!({"target":{"kind":"edge","value":id}}))
+                .collect();
+            let mut data = json!({"edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}},"bend":{"radius_side":"inside"}});
+            if let Some(r) = v.get("bend_radius") {
+                data["bend"]["radius"] = lit(r.clone());
+            }
+            if let Some(h) = v.get("height") {
+                data["height"] = json!({"kind":"distance","value":lit(h.get("value")?.clone())});
+            }
+            if let Some(a) = v.get("angle") {
+                data["angle"] = lit(a.clone());
+            }
+            if v.get("width").is_some() {
+                data["width"] = json!({"kind":"full"});
+            }
+            for (a, b) in [
+                ("height_datum", "height_datum"),
+                ("bend_position", "position"),
+            ] {
+                if let Some(s) = v.get(a).and_then(Value::as_str) {
+                    data[b] = json!(match s {
+                        "outer_faces" => "outer_sharp",
+                        "inner_faces" => "inner_sharp",
+                        "inside" => "material_inside",
+                        "outside" => "material_outside",
+                        k => k,
+                    });
+                }
+            }
+            return Some(
+                json!({"kind":"sheet_metal","value":{"kind":{"kind":"flange","value":data},"native_options":{},"source_settings":{}}}),
+            );
+        }
+        _ => return None,
+    };
+    out["native_options"] = json!({});
+    out["source_settings"] = json!({});
+    Some(json!({"kind":kind,"value":out}))
+}
+fn frame(origin: &Value, z: &Value) -> Option<Value> {
+    let x = z.get("x")?.as_f64()?;
+    let y = z.get("y")?.as_f64()?;
+    let zz = z.get("z")?.as_f64()?;
+    let n = x.hypot(y).hypot(zz);
+    if n == 0.0 {
+        return None;
+    }
+    let z = [x / n, y / n, zz / n];
+    let a = if z[0].abs() < 0.9 {
+        [0.0, z[2], -z[1]]
+    } else {
+        [-z[2], 0.0, z[0]]
+    };
+    let n = a[0].hypot(a[1]).hypot(a[2]);
+    let a = a.map(|v| v / n);
+    Some(
+        json!({"origin":origin,"x_axis":super::super::xyz(a),"y_axis":super::super::xyz([z[1]*a[2]-z[2]*a[1],z[2]*a[0]-z[0]*a[2],z[0]*a[1]-z[1]*a[0]]),"z_axis":super::super::xyz(z)}),
+    )
+}
+
+/// Move edited spatial arenas before the compatibility reader strips model-only fields.
+pub(super) fn spatial_arenas(wire: &mut Value) {
+    for arena in [
+        "spatial_sketches",
+        "spatial_sketch_entities",
+        "spatial_sketch_constraints",
+        "feature_input_topologies",
+    ] {
+        let Some(rows) = wire
+            .get_mut("model")
+            .and_then(Value::as_object_mut)
+            .and_then(|m| m.remove(arena))
+        else {
+            continue;
+        };
+        if arena == "feature_input_topologies" {
+            wire["design"]["input_topologies"] = rows;
+            continue;
+        }
+        let rows:Vec<_>=rows.as_array().into_iter().flatten().filter_map(|row| {
+            let mut out=row.clone();
+            if arena=="spatial_sketches" {
+                let id=row.get("id")?;
+                let owner=wire["design"]["features"].as_array()?.iter().find(|f|f.pointer("/definition/operation/value")==Some(id))?.get("id")?;
+                out=json!({"id":id,"owner":owner,"solve":{"status":"current"}});
+                if let Some(name)=row.get("name") {out["name"]=name.clone();}
+            } else if arena=="spatial_sketch_entities" {
+                let g=row.get("geometry")?;
+                let curve=spatial_curve(g)?;
+                out=json!({"id":row.get("id")?,"sketch":row.get("sketch")?,"construction":row.get("construction").and_then(Value::as_bool).unwrap_or(false),"definition":{"kind":"free","value":curve},"roles":row.get("design_roles").cloned().unwrap_or(json!([]))});
+            } else {
+                let d=row.get("definition")?;
+                out=json!({"id":row.get("id")?,"sketch":row.get("sketch")?,"relation":{"kind":d.get("kind")?,"value":{"a":{"kind":"entity","value":d.get("first")?},"b":{"kind":"entity","value":d.get("second")?}}}});
+            }
+            out["native_options"]=json!({});out["source_settings"]=json!({});Some(out)
+        }).collect();
+        wire["design"][arena] = json!(rows);
+    }
+}
+fn spatial_curve(g: &Value) -> Option<Value> {
+    let kind = g.get("kind")?.as_str()?;
+    if kind == "point" {
+        return Some(json!({"kind":"point","value":g.get("position")?}));
+    }
+    let mut bounded = json!({});
+    let carrier = match kind {
+        "line" => {
+            let start = g.get("start")?;
+            let end = g.get("end")?;
+            let delta = [
+                end.get("x")?.as_f64()? - start.get("x")?.as_f64()?,
+                end.get("y")?.as_f64()? - start.get("y")?.as_f64()?,
+                end.get("z")?.as_f64()? - start.get("z")?.as_f64()?,
+            ];
+            let n = delta[0].hypot(delta[1]).hypot(delta[2]);
+            if n == 0.0 {
+                return None;
+            }
+            bounded["range"] = json!([0.0, n]);
+            json!({"kind":"line","origin":start,"direction":super::super::xyz(delta.map(|v|v/n))})
+        }
+        "circle" | "arc" => {
+            let normal = g.get("normal")?;
+            let f = frame(&json!({"x":0,"y":0,"z":0}), normal)?;
+            if kind == "arc" {
+                bounded["range"] = json!([g.get("start_angle")?, g.get("end_angle")?]);
+            }
+            json!({"kind":"circle","center":g.get("center")?,"axis":normal,"ref_direction":g.get("reference_direction").unwrap_or(&f["x_axis"]),"radius":g.get("radius")?})
+        }
+        "nurbs" => {
+            let mut c = g.get("curve")?.clone();
+            c["kind"] = json!("nurbs");
+            c
+        }
+        _ => return None,
+    };
+    bounded["carrier"] = carrier;
+    Some(json!({"kind":"bounded","value":bounded}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sweep_and_loft_payloads_use_the_locked_design_types() {
+        let p = json!({"kind":"sketch","value":"test:sketch#1"});
+        let sweep=operation("sweep", &json!({"shape":{"kind":"solid","op":"new_body","section":{"kind":"profile","value":p}},"path":p,"twist":0.5})).unwrap();
+        let _: cadmpeg_ir::design::ops::swept::Sweep =
+            serde_json::from_value(sweep["value"].clone()).unwrap();
+        let loft=operation("loft", &json!({"op":"new_body","solid":true,"sections":[{"kind":"profile","value":p},{"kind":"profile","value":p}],"closed":false,"ruled":false})).unwrap();
+        let _: cadmpeg_ir::design::ops::swept::Loft =
+            serde_json::from_value(loft["value"].clone()).unwrap();
+    }
+
+    #[test]
+    fn spatial_lines_store_a_unit_carrier_and_distance_interval() {
+        let curve = spatial_curve(
+            &json!({"kind":"line","start":{"x":1,"y":2,"z":3},"end":{"x":1,"y":2,"z":8}}),
+        )
+        .unwrap();
+        let _: cadmpeg_ir::design::ops::sketch::SpatialCurve =
+            serde_json::from_value(curve.clone()).unwrap();
+        assert_eq!(curve["value"]["range"], json!([0.0, 5.0]));
+        assert_eq!(
+            curve["value"]["carrier"]["direction"],
+            json!({"x":0.0,"y":0.0,"z":1.0})
+        );
+    }
+}

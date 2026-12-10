@@ -217,6 +217,59 @@ fn curve(curve: &Value) -> Result<Value, String> {
         }
         Some("circle") => Ok(json!({"kind":"circle","center":point(body,"center")?,
             "normal":point(body,"normal")?,"radius":scalar(body,"radius")?})),
+        Some("bounded") => {
+            let carrier = body.get("carrier").ok_or("a spatial carrier is missing")?;
+            let range = body.get("range").and_then(Value::as_array);
+            match kind(carrier) {
+                Some("line") => {
+                    let origin = carrier
+                        .get("origin")
+                        .and_then(vector)
+                        .ok_or("a spatial line origin is missing")?;
+                    let direction = carrier
+                        .get("direction")
+                        .and_then(vector)
+                        .ok_or("a spatial line direction is missing")?;
+                    let range = range.ok_or("a spatial line interval is missing")?;
+                    let at = |i| -> Result<Value, String> {
+                        let t = range
+                            .get(i)
+                            .and_then(Value::as_f64)
+                            .ok_or("a spatial line bound is missing")?;
+                        Ok(xyz([
+                            origin[0] + t * direction[0],
+                            origin[1] + t * direction[1],
+                            origin[2] + t * direction[2],
+                        ]))
+                    };
+                    Ok(json!({"kind":"line","start":at(0)?,"end":at(1)?}))
+                }
+                Some("circle") => {
+                    let mut row = json!({"kind":"circle","center":point(carrier,"center")?,"normal":point(carrier,"axis")?,"radius":scalar(carrier,"radius")?});
+                    if let Some(range) = range {
+                        row["kind"] = json!("arc");
+                        row["reference_direction"] = point(carrier, "ref_direction")?;
+                        row["start_angle"] = range
+                            .first()
+                            .cloned()
+                            .ok_or("a spatial arc start is missing")?;
+                        row["end_angle"] = range
+                            .get(1)
+                            .cloned()
+                            .ok_or("a spatial arc end is missing")?;
+                    }
+                    Ok(row)
+                }
+                Some("nurbs") if range.is_none() => {
+                    let mut curve = carrier.clone();
+                    if let Some(fields) = curve.as_object_mut() {
+                        fields.remove("kind");
+                    }
+                    Ok(json!({"kind":"nurbs","curve":curve}))
+                }
+                _ => Err("this spatial carrier or interval is not supported yet".into()),
+            }
+        }
         // Other families require their full frame and parameterization, never samples.
         Some(family) => Err(format!("spatial {family} geometry is not supported yet")),
         None => Err("a spatial curve has no kind".into()),

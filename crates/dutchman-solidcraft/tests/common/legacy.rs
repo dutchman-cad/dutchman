@@ -29,6 +29,9 @@ mod primitives;
 #[path = "legacy_dress_up.rs"]
 mod dress_up;
 
+#[path = "legacy_sweeps.rs"]
+mod sweeps;
+
 /// [`dutchman_core::ir_wire::from_str`] for a document whose history is stated as model rows.
 pub fn from_str(text: &str) -> Result<CadIr, String> {
     from_value(serde_json::from_str(text).map_err(|e| e.to_string())?)
@@ -37,6 +40,7 @@ pub fn from_str(text: &str) -> Result<CadIr, String> {
 /// [`dutchman_core::ir_wire::from_value`] for a document whose history is stated as model rows.
 pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
     to_design(&mut wire);
+    sweeps::spatial_arenas(&mut wire);
     let scope = wire
         .pointer("/design/scopes/0/definition")
         .and_then(Value::as_str)
@@ -359,7 +363,9 @@ impl Ctx {
 
     fn feature(&self, row: &Value) -> Value {
         let mut out = json!({"id": row["id"], "name": row["name"],
-            "definition": {"operation": operation(&row["definition"]["value"])}});
+            "definition": {"operation": operation(if row["definition"]["kind"] == "post_process" {
+                &row["definition"]["value"]["operation"]
+            } else { &row["definition"]["value"] })}});
         if row["name"].is_null() {
             out.as_object_mut().unwrap().remove("name");
         }
@@ -421,7 +427,7 @@ fn operation(op: &Value) -> Value {
             })
         }
         "native" => value["kind"].as_str().map(native),
-        _ => None,
+        _ => sweeps::operation(kind, value),
     });
     converted.unwrap_or_else(|| native(kind))
 }
