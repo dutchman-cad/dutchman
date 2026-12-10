@@ -9,15 +9,26 @@ names, dimensions, geometry, or identifiers are reproduced here.
   continuation and rejects an unrelated native operation named Canvas. The old report
   records 3 of 6 history rows rebuilt. New counts require conversion with a new binary;
   the native class itself still needs confirmation from a decoded source model.
-- Relative sketch/body placement: blocked, not fixed. The old container contains
-  1 imported geometry feature and 3 reference sketches, with 1 component and
-  1 occurrence. No neutral source model or usable prebuilt Dutchman/cadmpeg decoder
-  was available at the checked executable locations. Comparing the source sketch
-  frames and body placement with the member's STEP is therefore still required.
-  No corrective translation or rotation has been guessed. The report contains
-  `f3d/assembly.operation-table-pose-native` for 1 unresolved operation table;
-  cadmpeg must resolve that pose before it can establish whether it explains the
-  mismatch. This is evidence of missing placement information, not proof of cause.
+- Relative sketch/body placement: blocked, not fixed. The saved container has
+  1 import and 3 reference sketches in the same component, under 1 identity
+  occurrence. The import has no feature-local transform. Thus a different saved
+  occurrence placement for the body and sketches is ruled out. Two sketch planes
+  are origin planes; the third is parallel, with reversed in-plane axes and only
+  a normal-direction origin offset. No in-plane plane-origin translation is
+  present in these saved sketch frames. This does not prove their curve coordinates
+  or the imported geometry are in the correct source frame.
+  The writer attaches reference sketches to the import component and preserves
+  their mapped planes; its global orientation transform affects their shared
+  occurrence. A global orientation choice cannot by itself explain relative drift.
+  The report records 1 operation table without a unique admitted direct occurrence
+  frame (`f3d/assembly.operation-table-pose-native`). This is a candidate upstream
+  gap, not an established cause: neither the expected frame nor a differing decoded
+  field has been measured, so no exact cadmpeg defect is claimed.
+  Released decoder help was inspected: inspect exposes a report, contents exposes
+  a listing, and convert offers a replay script, but none of their advertised
+  options exposes the full neutral IR. A source-frame comparison still needs a
+  CADIR-capable decoder or a diagnostic build. Native records were not parsed in
+  Dutchman or with an ad hoc native-file probe.
 - `f3d/settings.up-axis-unrecognized`: cadmpeg reports conflicting settings copies
   and cannot admit a document axis. Dutchman explicitly keeps the source axes.
   This global orientation choice cannot explain a relative sketch/body translation.
@@ -38,3 +49,14 @@ network host. No new builds were run on this machine. Targeted Rust regression a
 released-tool source/STEP placement comparisons remain to run; full CI is required.
 A light buildq job for released SolidCraft measurements was submitted and queued
 with 6 jobs waiting; no EXIT or measurement result was obtained during this lane.
+
+Round 2 verification: inspected the saved container's feature/component/occurrence
+structure and the writer's plane and reference-sketch mapping. Released CLI help
+commands succeeded. Submitted a light buildq job to evaluate the saved conversion
+and the independent STEP with the released geometry CLI. It queued with 6 waiting;
+no EXIT or geometry measurements were obtained. Per the lane's queue rule, this
+lane does not wait for a machine. Evaluation, source IR capture, and comparison of
+body bounds against sketch frames remain blocked on that diagnostic execution.
+No placement code, synthetic regression, or changelog fragment was added because
+an exact cause and justified correction have not been established. The earlier
+canvas fix and its synthetic regression are already committed in this branch.
