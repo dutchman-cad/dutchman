@@ -2,10 +2,24 @@
 
 `crates/dutchman-plugin` is a streaming WebAssembly component front end to Dutchman's
 normal CADIR → SolidCraft conversion pipeline. It reads Fusion `.f3d` and `.f3z`,
-Inventor `.ipt` and `.iam`, SolidWorks `.sldprt` and `.sldasm`, Solid Edge `.par`, `.psm`, and `.asm`, FreeCAD `.FCStd`, and
+Inventor `.ipt` and `.iam`, SolidWorks `.sldprt` and `.sldasm`, FreeCAD `.FCStd`, and
 downloaded Onshape `.onshape-bundle` files. The Onshape reader takes the bundle's bytes only
 and has no network client, so the plugin still asks for no network access.
 The result contains ordinary SolidCraft features and geometry and works without the plugin.
+
+## Open a file straight into SolidCraft
+
+With Dutchman installed and enabled in SolidCraft 0.60 or later, double-click a
+supported file associated with SolidCraft, choose **Open With > SolidCraft**, or
+launch SolidCraft with the file, for example `solidcraft bracket.ipt`. This also
+works when SolidCraft is already running. The Dutchman options form appears
+first; choose your options and open the file, or cancel to leave it unopened.
+
+Use `solidcraft --read-only bracket.ipt` to open the result read-only. The same
+options form appears first. SolidCraft handles read-only mode; Dutchman only
+reads the source file.
+
+Alibre and standalone Parasolid files are not supported yet by this plugin build. Use the Dutchman app for formats it supports beyond the plugin.
 
 It implements SolidCraft's importer interface: the `craft:plugin@0.2.0` package, in the world
 `dutchman-importer` (`wit/dutchman.wit`), which is SolidCraft's `importer-dialog-plugin` plus
@@ -31,7 +45,7 @@ SolidCraft's manifest allows no hyphen in an extension, so the Onshape bundle is
 `onshapebundle`. A downloaded `x.onshape-bundle` opens in SolidCraft after it is renamed
 `x.onshapebundle`; Dutchman reads both names as the same format.
 
-Open Fusion, Inventor, SolidWorks, Solid Edge, or FreeCAD files or designs exported from Onshape, with
+Open Fusion, Inventor, SolidWorks, or FreeCAD files, or designs exported from Onshape, with
 **File > Open**. Before reading
 native geometry, the plugin checks bounded archive indexes and the desktop app's measured
 memory/time estimate. The ceilings come from the host: at the start of each import the plugin reads
