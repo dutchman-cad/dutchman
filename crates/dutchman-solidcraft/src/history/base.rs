@@ -21,7 +21,7 @@ use crate::container::Container;
 use crate::step;
 
 /// A body only a stored state of the source's history holds.
-type StoredBody = dutchman_core::design_history::states::HistoryBody;
+type StoredBody = dutchman_core::design_history::states::StateBody;
 
 /// Stored solids have no construction recipe to lose.
 pub(crate) const STORED_SOLID: &str =

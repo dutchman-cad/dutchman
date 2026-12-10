@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 
 /// A body only a stored state of the history holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HistoryBody {
+pub struct StateBody {
     /// The body's id in the state that holds it.
     pub id: String,
     /// The body's name, when the state gives it one.
@@ -159,7 +159,7 @@ fn faces(topology: &Topology, body: &str) -> BTreeSet<String> {
 /// The bodies the state after `feature` holds that the state before it does not, and the final
 /// geometry does not hold either (or holds with other faces): the bodies the feature made that
 /// only the history keeps. Empty when the design layer stores no state on either side of it.
-pub fn made_by(ir: &CadIr, feature: &str) -> Vec<HistoryBody> {
+pub fn made_by(ir: &CadIr, feature: &str) -> Vec<StateBody> {
     let Some(place) = place(ir, feature) else {
         return Vec::new();
     };
@@ -184,7 +184,7 @@ pub fn made_by(ir: &CadIr, feature: &str) -> Vec<HistoryBody> {
         } else {
             None
         };
-        found.push(HistoryBody {
+        found.push(StateBody {
             id,
             name,
             evaluation: evaluation.clone(),
@@ -196,7 +196,7 @@ pub fn made_by(ir: &CadIr, feature: &str) -> Vec<HistoryBody> {
 
 /// The bodies the state before `feature` holds that the state after it does not: the bodies the
 /// feature consumed. Empty when the design layer stores no state on either side of it.
-pub fn consumed_by(ir: &CadIr, feature: &str) -> Vec<HistoryBody> {
+pub fn consumed_by(ir: &CadIr, feature: &str) -> Vec<StateBody> {
     let Some(place) = place(ir, feature) else {
         return Vec::new();
     };
@@ -209,7 +209,7 @@ pub fn consumed_by(ir: &CadIr, feature: &str) -> Vec<HistoryBody> {
     before
         .into_iter()
         .filter(|(id, _)| !after.contains_key(id))
-        .map(|(id, name)| HistoryBody {
+        .map(|(id, name)| StateBody {
             id,
             name,
             evaluation: evaluation.clone(),
@@ -219,7 +219,7 @@ pub fn consumed_by(ir: &CadIr, feature: &str) -> Vec<HistoryBody> {
 }
 
 /// The records of the stored state that holds `body`.
-pub fn topology(ir: &CadIr, body: &HistoryBody) -> Option<Topology> {
+pub fn topology(ir: &CadIr, body: &StateBody) -> Option<Topology> {
     let id = ir
         .design
         .evaluations
