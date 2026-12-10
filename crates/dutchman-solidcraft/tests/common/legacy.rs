@@ -1113,18 +1113,25 @@ mod preservation_tests {
     #[test]
     fn geometry_edits_preserve_the_original_design_records() {
         let mut wire = serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
-        wire["design"] = json!({
-            "scopes": [{"definition": SCOPE, "roots": [TIMELINE],
-                "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []}],
-            "containers": [{"kind": "ordered", "value": {"id": TIMELINE,
-                "kind": "timeline", "members": [{"kind": "feature", "value": feature_id(1)}],
-                "folders": [], "rollback": {"kind": "end"}}}],
-            "features": [super::super::datum(1, "Reference plane")],
-            "sketches": [], "sketch_entities": [], "sketch_constraints": [],
-            "spatial_sketches": [], "spatial_sketch_entities": [], "spatial_sketch_constraints": [],
-            "parameters": [], "spreadsheets": [], "sheet_metal_rules": [], "programs": [],
-            "configurations": [], "arrangements": [], "publications": [], "evaluations": []
-        });
+        // Start from the example's own design so every arena and the name table cadmpeg
+        // requires are present, then state the records this test checks.
+        if let Some(design) = wire["design"].as_object_mut() {
+            design.insert(
+                "scopes".to_owned(),
+                json!([{"definition": SCOPE, "roots": [TIMELINE],
+                    "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []}]),
+            );
+            design.insert(
+                "containers".to_owned(),
+                json!([{"kind": "ordered", "value": {"id": TIMELINE,
+                    "kind": "timeline", "members": [{"kind": "feature", "value": feature_id(1)}],
+                    "folders": [], "rollback": {"kind": "end"}}}]),
+            );
+            design.insert(
+                "features".to_owned(),
+                json!([super::super::datum(1, "Reference plane")]),
+            );
+        }
         let ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let mut view = dutchman_core::ir_wire::to_value(&ir).unwrap();
         let original = view["design"].clone();

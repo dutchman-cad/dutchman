@@ -124,9 +124,8 @@ mod tests {
 
     #[test]
     fn body_fixtures_use_typed_design_operations() {
-        let bodies = json!({"kind":"bodies","value":["test:body#1"]});
-        let faces =
-            json!({"kind":"historical","value":{"faces":["test:face#1"],"state":"test:state#1"}});
+        let bodies = json!({"kind":"bodies","value":["test:model:body#1"]});
+        let faces = json!({"kind":"historical","value":{"faces":["test:model:face#1"],"state":"test:design:state#1"}});
         for (kind, value) in [
             (
                 "base_feature",

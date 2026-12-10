@@ -174,7 +174,10 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
         delta["records"] = records;
         evaluations
             .retain(|evaluation| evaluation["of"]["value"]["value"]["value"] != feature["id"]);
-        evaluations.push(json!({"id": format!("test:evaluation:{}", feature["id"].as_str().unwrap_or("output")),
+        // An identity is `format:home:kind#key` with one `#`, so the feature id joins the key
+        // with its own `#` replaced.
+        let key = feature["id"].as_str().unwrap_or("output").replace('#', "_");
+        evaluations.push(json!({"id": format!("test:design:evaluation#{key}"),
             "scope": scope, "of": {"kind": "state", "value": {"kind": "after", "value": {"kind": "feature", "value": feature["id"]}}},
             "status": "current", "content": {"base": {"kind": "empty"}, "delta": delta}}));
     }
