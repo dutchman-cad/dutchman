@@ -20,6 +20,12 @@ name that feature for each kind.
 
 ## Parts (`.sldprt`)
 
+Solid regions with multiple shells are refused with a named solid/void relationship
+reason. The STEP fallback cannot reliably preserve these regions: separate shell imports
+can turn cavities into bodies or leave an open body with no measured volume. Export STEP
+from the source application and convert that file instead.
+
+
 | What the codec gives | What Dutchman does |
 |---|---|
 | The part B-rep, from the file's Parasolid body streams: analytic and NURBS carriers, offset and blend surfaces where they resolve, the active configuration's bodies. | Converts it: restated as STEP, written as SolidCraft's import container, like Fusion and Inventor. The body is named after the file. |
