@@ -776,3 +776,13 @@ Circular trim INTERSECT vertex sides identify the retained interval's start
 (-1) and end (+1) in the native circle direction. Clockwise carriers reverse
 that assignment when converted to increasing canonical angles. The face edge's
 separate side tag controls traversal of the resulting interval.
+When topology disambiguation includes construction witnesses, region recovery
+uses the non-construction curve network. Physical boundary incidences must
+identify one bounded face; construction curves never enter the emitted profile.
+Ambiguous or construction-only selections remain not supported yet.
+A zero-radius circle in a topology description is a point locator, not a
+boundary curve. Its surrounding region must be uniquely identified by a point
+strictly inside a recovered physical face; a point outside all bounded faces
+or on a boundary does not select one.
+Topology descriptions that resolve to the same recovered physical face select
+that face once.
