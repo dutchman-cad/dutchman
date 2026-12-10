@@ -84,11 +84,29 @@ fn seeds(
         // whole features, and the design names no model body a pick resolves to.
         Some("faces") => Ok((json!([{"kind": "faces"}]), Vec::new())),
         Some("bodies") => {
-            let bodies = super::body::selection(seeds.get("bodies"))?;
-            Ok((
-                json!([{"kind":"bodies","value":{"kind":"bodies","value":bodies}}]),
-                Vec::new(),
-            ))
+            let selection = seeds.get("bodies").ok_or("its body selection is missing")?;
+            if selection.pointer("/picks/kind").and_then(Value::as_str) == Some("unread") {
+                return Ok((
+                    json!([{"kind":"bodies","value":{"kind":"unresolved"}}]),
+                    Vec::new(),
+                ));
+            }
+            let bodies = super::body::selection(Some(selection))?;
+            let historical = plan.input_topologies.iter().find(|state| {
+                state.get("input_of").and_then(Value::as_str) == Some(feature)
+                    && bodies.iter().all(|id| {
+                        state
+                            .get("bodies")
+                            .and_then(Value::as_array)
+                            .is_some_and(|held| held.iter().any(|v| v.as_str() == Some(id)))
+                    })
+            });
+            let value = if let Some(state) = historical {
+                json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}})
+            } else {
+                json!({"kind":"bodies","value":bodies})
+            };
+            Ok((json!([{"kind":"bodies","value":value}]), Vec::new()))
         }
         _ => Err("its seeds are malformed".to_owned()),
     }
@@ -115,6 +133,9 @@ fn feature_picks(selection: &Value, feature: &str, plan: &Plan) -> Result<Vec<St
         .ok_or("its feature is not in the timeline")?;
     let mut ids = Vec::with_capacity(picks.len());
     for pick in picks {
+        if pick.get("resolved").is_some() {
+            return Err("patterns mixing feature and body seeds are not supported yet: SolidCraft requires one seed kind".to_owned());
+        }
         let target = pick.get("target").unwrap_or(&Value::Null);
         if kind(target) != Some("feature_result")
             || !pick.as_object().is_some_and(|pick| pick.len() == 1)
@@ -540,6 +561,16 @@ fn path(
             return Err("its instances turn with the path, which is not projected yet".to_owned())
         }
     }
+    if layout.pointer("/path/picks/kind").and_then(Value::as_str) == Some("unread") {
+        return Err("pattern paths from native are not supported yet: SolidCraft requires curves of an earlier mapped planar sketch".to_owned());
+    }
+    if layout
+        .pointer("/path/picks/value")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty)
+    {
+        return Err("its pattern path is not resolved".to_owned());
+    }
     let (sketch, _) = profile(layout.get("path"), feature, plan, sketches)
         .map_err(|reason| reason.replace("profile", "path"))?;
     let placed = run(layout.get("run").ok_or("it states no run")?, binder, "path")?;
@@ -868,6 +899,26 @@ mod resolved_body_tests {
                 "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}}});
         let (rows, dependencies) = seeds(Some(&operand), "consumer", &plan).unwrap();
         assert_eq!(rows[0]["value"]["value"], json!(["test:model:body#1"]));
+        assert!(dependencies.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod seed_regressions {
+    use super::*;
+
+    #[test]
+    fn unread_body_seeds_reach_the_mappers_specific_refusal() {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let plan = Plan::new(&design).unwrap();
+        let selection =
+            json!({"kind":"bodies","bodies":{"at":{"kind":"input"},"picks":{"kind":"unread"}}});
+        let (rows, dependencies) = seeds(Some(&selection), "consumer", &plan).unwrap();
+        assert_eq!(
+            rows,
+            json!([{"kind":"bodies","value":{"kind":"unresolved"}}])
+        );
         assert!(dependencies.is_empty());
     }
 }

@@ -29,7 +29,20 @@ pub(super) fn project(
                 let targets = if label == "split_face" {
                     historical(row.get("targets"), feature, plan)?
                 } else {
-                    json!({"kind":"bodies","value":selection(row.get("targets"))?})
+                    let bodies = selection(row.get("targets"))?;
+                    if let Some(state) = plan.input_topologies.iter().find(|state| {
+                        state.get("input_of").and_then(Value::as_str) == Some(feature)
+                            && bodies.iter().all(|id| {
+                                state
+                                    .get("bodies")
+                                    .and_then(Value::as_array)
+                                    .is_some_and(|held| held.iter().any(|v| v.as_str() == Some(id)))
+                            })
+                    }) {
+                        json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}})
+                    } else {
+                        json!({"kind":"bodies","value":bodies})
+                    }
                 };
                 let tool = row
                     .get("tool")
@@ -57,7 +70,11 @@ pub(super) fn project(
                         json!({"kind":"body","value":{"kind":"bodies","value":selection(Some(payload(tool)))?}})
                     }
                     Some("faces") => {
-                        json!({"kind":"faces","value":historical(Some(payload(tool)), feature, plan)?})
+                        json!({"kind":"faces","value":historical(Some(payload(tool)), feature, plan).map_err(|reason| {
+                            if reason == "its input topology is missing" {
+                                "a splitting face selection in this form is not supported yet".to_owned()
+                            } else { reason }
+                        })?})
                     }
                     Some("sketch") => {
                         let sketch = payload(tool)
@@ -320,6 +337,19 @@ fn named(value: Option<&Value>, expected: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+// Resolved topology identifies the operand; the target may name its producer.
+fn selection_kind(pick: &Value) -> Option<&Value> {
+    match pick.get("resolved") {
+        Some(value) => {
+            let [entity] = value.as_array()?.as_slice() else {
+                return None;
+            };
+            entity.get("kind")
+        }
+        None => pick.pointer("/target/kind"),
+    }
+}
+
 fn normalize(operation: &Value) -> Result<Value, String> {
     let value = payload(operation);
     for key in ["native_options", "source_settings"] {
@@ -354,7 +384,7 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         .ok_or("its split targets are not named")?;
     let target_kind = picks
         .first()
-        .and_then(|v| v.pointer("/target/kind"))
+        .and_then(selection_kind)
         .and_then(Value::as_str)
         .ok_or("its split target kind is missing")?;
     let label = match target_kind {
@@ -375,7 +405,7 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         .ok_or("its splitting tools are not named")?;
     let tool_kind = tool_picks
         .first()
-        .and_then(|v| v.pointer("/target/kind"))
+        .and_then(selection_kind)
         .and_then(Value::as_str)
         .ok_or("its splitting tool kind is missing")?;
     let tool = match tool_kind {

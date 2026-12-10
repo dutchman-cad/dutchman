@@ -80,3 +80,29 @@ fn unresolved_native_body_picks_keep_the_named_refusal() {
         .unwrap_err()
         .contains("native body reference"));
 }
+
+#[test]
+fn split_dispatch_uses_resolved_topology_instead_of_the_producer() {
+    let selection = |kind: &str| {
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"feature_result","value":"test:design:feature#1"},
+        "resolved":[{"kind":kind,"value":format!("test:model:{kind}#1")}]}]}})
+    };
+    for (target, label) in [("body", "split_body"), ("face", "split_face")] {
+        for tool in ["body", "face"] {
+            let operation = json!({"kind":"split","value":{"native_options":{},"source_settings":{},
+                "mode":{"kind":"by_tools","targets":selection(target),
+                    "tools":{"kind":"geometry","tools":selection(tool),"extend":{"kind":"off"}},
+                    "method":{"kind":"intersect"}}}});
+            let row = normalize(&operation).unwrap();
+            assert_eq!(row["kind"], label);
+            assert_eq!(
+                row["value"]["tool"]["kind"],
+                if tool == "face" { "faces" } else { "body" }
+            );
+        }
+    }
+    let ambiguous = json!({"target":{"kind":"feature_result","value":"test:design:feature#1"},
+        "resolved":[{"kind":"body","value":"test:model:body#1"},{"kind":"face","value":"test:model:face#1"}]});
+    assert!(selection_kind(&ambiguous).is_none());
+}
