@@ -519,7 +519,7 @@ fn circle_interval_in_model(
         if text(&circle.geometry, "kind")? != "circle" {
             return Err(refused.into());
         }
-        let points = intersections(circle, other)?;
+        let points = circle_trim_intersections(circle, other)?;
         let center = circle.geometry.get("center").ok_or(refused)?;
         let cx = super::number(center, "u")?;
         let cy = super::number(center, "v")?;
@@ -561,6 +561,78 @@ fn circle_interval_in_model(
         return Err(refused.into());
     }
     Ok([start, end])
+}
+
+/// Preserve finite line endpoints lost to arithmetic in the normalized quadratic.
+/// This tolerance scales with coordinate magnitude and segment length, not a CAD
+/// modelling tolerance; crossings farther outside the stored segment stay absent.
+fn circle_trim_intersections(circle: &Edge, other: &Edge) -> Mapping<Vec<[f64; 2]>> {
+    if text(&other.geometry, "kind")? != "line" {
+        return intersections(circle, other);
+    }
+    let conic = circle
+        .conic()?
+        .ok_or("the circle trim has no conic carrier")?;
+    let offset = conic.normalize([other.a[0] - conic.center[0], other.a[1] - conic.center[1]]);
+    let delta = conic.normalize([other.b[0] - other.a[0], other.b[1] - other.a[1]]);
+    let length = distance(other.a, other.b);
+    if !length.is_finite() || length == 0.0 {
+        return Err("the circle trimming line has no finite direction".into());
+    }
+    let scale = circle
+        .a
+        .into_iter()
+        .chain(circle.b)
+        .chain(other.a)
+        .chain(other.b)
+        .map(f64::abs)
+        .fold(1.0_f64, f64::max);
+    let slack = BOUNDARY_ROUNDOFF_FACTOR
+        * f64::EPSILON
+        * (1.0 + scale / length + scale / conic.radii[0].min(conic.radii[1]));
+    if !slack.is_finite() || slack >= 0.5 {
+        return Err(
+            "the circle trimming segment is too short to resolve its endpoint crossing".into(),
+        );
+    }
+    let mut result = Vec::new();
+    let roots =
+        if circle.tangent_peers.contains(&other.id) || other.tangent_peers.contains(&circle.id) {
+            if let Some(point) = tangent_contact(circle, other)? {
+                let direction = [other.b[0] - other.a[0], other.b[1] - other.a[1]];
+                vec![
+                    dot([point[0] - other.a[0], point[1] - other.a[1]], direction)
+                        / dot(direction, direction),
+                ]
+            } else {
+                return intersections(circle, other);
+            }
+        } else {
+            super::intersection::roots(&[
+                dot(offset, offset) - 1.0,
+                2.0 * dot(offset, delta),
+                dot(delta, delta),
+            ])?
+        };
+    for t in roots {
+        if !t.is_finite() || t < -slack || t > 1.0 + slack {
+            continue;
+        }
+        let point = if t.abs() <= slack {
+            other.a
+        } else if (t - 1.0).abs() <= slack {
+            other.b
+        } else {
+            [
+                other.a[0] + t * (other.b[0] - other.a[0]),
+                other.a[1] + t * (other.b[1] - other.a[1]),
+            ]
+        };
+        if on_curve(circle, point)? {
+            result.push(point);
+        }
+    }
+    Ok(result)
 }
 
 fn ellipse_interval(
@@ -2269,5 +2341,46 @@ mod circle_trim_tests {
         assert!((range[0] - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
         assert!((range[1] - 3.0 * std::f64::consts::FRAC_PI_2).abs() < 1e-12);
         assert_eq!(recovery.take_crossing_assumptions(), 2);
+    }
+}
+
+#[cfg(test)]
+mod circle_endpoint_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+    #[test]
+    fn circle_trim_keeps_roundoff_endpoint_but_rejects_an_actual_gap() {
+        let circle = Edge::new(
+            "round".into(),
+            &json!({"geometry":{
+            "kind":"circle","center":{"u":0.0,"v":0.0},"radius":5.0}}),
+        )
+        .unwrap();
+        // A generic 3-4-5 triangle: the segment ends a few ulps before its crossing.
+        for (gap, expected) in [(8.0 * f64::EPSILON, 1), (0.001, 0)] {
+            let line = Edge::new(
+                "cut".into(),
+                &json!({"geometry":{
+                "kind":"line","start":{"u":3.0,"v":7.0},
+                "end":{"u":3.0,"v":4.0+gap}}}),
+            )
+            .unwrap();
+            let points = circle_trim_intersections(&circle, &line).unwrap();
+            assert_eq!(points.len(), expected);
+            if expected == 1 {
+                assert_eq!(points[0], line.b);
+            }
+            let reversed = Edge::new(
+                "reverse".into(),
+                &json!({"geometry":{
+                "kind":"line","start":{"u":3.0,"v":4.0+gap},
+                "end":{"u":3.0,"v":7.0}}}),
+            )
+            .unwrap();
+            assert_eq!(
+                circle_trim_intersections(&circle, &reversed).unwrap().len(),
+                expected
+            );
+        }
     }
 }

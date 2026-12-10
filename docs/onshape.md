@@ -762,3 +762,6 @@ When a circular trim vertex has two crossings and no explicit order, the reader
 assumes canonical circle-angle order (side +1 lower, side -1 higher) and records
 `onshape/sketch-region.crossing-order-assumed`. The resulting boundary must still
 pass region closure and geometry checks.
+Circular trim crossings at finite line endpoints are snapped to the stored
+endpoint within a scale-aware arithmetic roundoff bound. Crossings farther
+outside the segment remain excluded; this does not extend the stored line.
