@@ -2999,6 +2999,11 @@ fn map_feature(
     ) {
         return datum::map(feature, ctx).map(|()| Mapped::Nothing);
     }
+    // A coordinate frame (a joint origin) builds no geometry; the joints that use it carry
+    // their own frames.
+    if operation_kind(feature) == Some("datum_frame") {
+        return Ok(Mapped::Nothing);
+    }
     if is_assembly_feature(feature) {
         return Ok(Mapped::Nothing);
     }

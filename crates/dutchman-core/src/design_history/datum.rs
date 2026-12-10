@@ -95,6 +95,14 @@ pub(super) fn project(feature: &Value) -> Result<Value, String> {
             "position": point(first, "point")?,
         }})),
         "points" => Err("a datum of several points is not projected yet".to_owned()),
+        // A coordinate frame (a Fusion joint origin) builds nothing; joints read their frames
+        // from the design, so the history keeps it as the resolved frame only.
+        "frame" => Ok(json!({"kind": "datum_frame", "value": {"frame": {
+            "origin": placed(first, "origin", "frame origin")?,
+            "x_axis": placed(first, "x_axis", "frame axis")?,
+            "y_axis": placed(first, "y_axis", "frame axis")?,
+            "z_axis": placed(first, "z_axis", "frame axis")?,
+        }}})),
         other => Err(format!("a datum {other} is not projected yet")),
     }
 }
@@ -164,6 +172,16 @@ mod tests {
         assert_eq!(datum.resolved[0]["origin"]["z"], 4.0);
         let projected = project(&wire).unwrap();
         assert_eq!(projected["kind"], "datum_plane");
+    }
+
+    #[test]
+    fn a_frame_is_projected_from_its_resolved_axes() {
+        let frame = json!({"origin":{"x":1.0,"y":2.0,"z":3.0},"x_axis":{"x":1.0,"y":0.0,"z":0.0},
+            "y_axis":{"x":0.0,"y":1.0,"z":0.0},"z_axis":{"x":0.0,"y":0.0,"z":1.0}});
+        let projected = project(&feature("frame", frame)).unwrap();
+        assert_eq!(projected["kind"], "datum_frame");
+        assert_eq!(projected["value"]["frame"]["origin"]["z"], 3.0);
+        assert_eq!(projected["value"]["frame"]["z_axis"]["z"], 1.0);
     }
 
     #[test]
