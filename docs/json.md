@@ -2556,3 +2556,6 @@ code, severity, stage, and JSON fields are unchanged; this is not a surface-face
 Datum history projection reports provenance keys retained as notes with Info code
 `design-history/native-options-kept`; the subject names the datum and the detail lists
 its native option keys. This uses the existing loss fields.
+
+The loss code `onshape/sketch.text-not-supported` reports skipped Onshape sketch
+text entities. Other solved entities in the sketch remain available for history.
