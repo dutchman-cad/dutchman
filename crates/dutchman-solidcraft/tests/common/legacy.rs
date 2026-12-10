@@ -530,6 +530,10 @@ fn side_end(side: &Value) -> Option<Value> {
     match termination["kind"].as_str() {
         Some("blind") => Some(amount(termination["length"].as_f64()?)),
         Some("through_all") => Some(json!({"kind": "through_all"})),
+        Some("to_face") => Some(json!({"kind":"to_geometry","value":{
+            "target":body::selection(&termination["face"], "face")?,
+            "offset":{"kind":"translated","value":lit(termination["offset"].clone())}
+        }})),
         _ => None,
     }
 }
@@ -551,6 +555,10 @@ fn extrude(value: &Value) -> Option<Value> {
     };
     let origin = match value["start"]["kind"].as_str()? {
         "profile_plane" => json!({"kind": "profile_plane"}),
+        "from_face" => {
+            json!({"kind":"faces","faces":body::selection(&value["start"]["face"], "face")?,
+            "offset":lit(value["start"]["offset"].clone())})
+        }
         "offset_profile_plane" => json!({"kind": "offset",
             "value": lit(json!(value["start"]["offset"].as_f64()?))}),
         _ => return None,
@@ -920,6 +928,10 @@ fn hole(value: &Value) -> Option<Value> {
     let limit = match extent["kind"].as_str() {
         None => None,
         Some("through_all") => Some(json!({"kind": "through_all"})),
+        Some("to_face") => Some(json!({"kind":"to_geometry","value":{
+            "target":body::selection(&termination["face"], "face")?,
+            "offset":{"kind":"translated","value":lit(termination["offset"].clone())}
+        }})),
         Some("blind") => Some(json!({"kind": "amount", "value": length(&extent["length"])?})),
         Some("to_first") => Some(json!({"kind": "next"})),
         Some("to_last") => Some(json!({"kind": "last"})),
@@ -1143,5 +1155,26 @@ mod preservation_tests {
             result["geometry"]["bodies"][0]["name"],
             json!("Renamed solid")
         );
+    }
+}
+
+#[cfg(test)]
+mod face_extent_schema_tests {
+    use super::*;
+
+    #[test]
+    fn face_limits_and_origins_use_typed_design_operands() {
+        let faces = json!({"kind":"resolved","value":{"faces":["test:input:face#top"]}});
+        let mut value = json!({"profile":{"kind":"sketch","value":"test:design:sketch#1"},
+            "direction":{"kind":"profile_normal"},"start":{"kind":"profile_plane"},
+            "extent":{"kind":"one_sided","side":{"termination":{"kind":"to_face","face":faces,"offset":2.0}}},"op":"new_body"});
+        for from_face in [false, true] {
+            if from_face {
+                value["start"] = json!({"kind":"from_face","face":faces,"offset":1.0});
+            }
+            let operation = extrude(&value).unwrap();
+            let _: cadmpeg_ir::design::feature::FeatureOperation =
+                serde_json::from_value(operation).unwrap();
+        }
     }
 }

@@ -13,7 +13,7 @@ fn pick(kind: &str, ids: &[Value]) -> Value {
         .collect();
     json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}})
 }
-fn selection(v: &Value, kind: &str) -> Option<Value> {
+pub(super) fn selection(v: &Value, kind: &str) -> Option<Value> {
     let ids = match v.get("kind")?.as_str()? {
         "bodies" | "faces" => v.get("value")?.as_array()?,
         "resolved" => v

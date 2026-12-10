@@ -15549,7 +15549,7 @@ fn blend_on(base: Model, kind: &str, dimension: Value, opposite: bool, z0: f64) 
     let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
     let mut group = json!({"edges": {"kind": "historical", "value": {
         "state": "f3d:model:feature-input-topology#1",
-        "edges": [if opposite { "opposite" } else { "near" }],
+        "edges": [if opposite { "test:input:entity#opposite" } else { "test:input:entity#near" }],
         "native": "synthetic input edge",
     }}});
     group[if kind == "fillet" { "radius" } else { "spec" }] = dimension;
@@ -15570,10 +15570,10 @@ fn blend_on(base: Model, kind: &str, dimension: Value, opposite: bool, z0: f64) 
             "supports": [], "tangent": {"x": 0.0, "y": 0.0, "z": 1.0},
             "start": {"x": xy, "y": xy, "z": z0},
             "end": {"x": xy, "y": xy, "z": z0 + 10.0},
-            "faces": if edge == "near" { json!(["front", "left"]) } else { json!(["back", "right"]) },
+            "faces": if edge == "test:input:entity#near" { json!(["front", "left"]) } else { json!(["back", "right"]) },
         })
     };
-    wire["model"]["feature_input_topologies"] = json!([{"id": "f3d:model:feature-input-topology#1", "input_of": "f3d:model:feature#3", "edges": ["near", "opposite"], "faces": ["front", "left", "back", "right"], "edge_geometry": [sample("near", 0.0), sample("opposite", 10.0)], "bodies": [], "face_owners": [], "face_geometry": [], "body_writers": [], "vertices": []}]);
+    wire["model"]["feature_input_topologies"] = json!([{"id": "f3d:model:feature-input-topology#1", "input_of": "f3d:model:feature#3", "edges": ["test:input:entity#near", "test:input:entity#opposite"], "faces": ["front", "left", "back", "right"], "edge_geometry": [sample("test:input:entity#near", 0.0), sample("test:input:entity#opposite", 10.0)], "bodies": [], "face_owners": [], "face_geometry": [], "body_writers": [], "vertices": []}]);
     Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..base
@@ -15959,15 +15959,15 @@ fn solidcraft_replays_closed_circle_work_with_a_connected_straight_edge_chain() 
     let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
     let model = &mut wire["model"];
     model["feature_input_topologies"][0]["edge_geometry"] = json!([
-        {"edge": "near", "start": {"x": 0, "y": 0, "z": 10},
+        {"edge": "test:input:entity#near", "start": {"x": 0, "y": 0, "z": 10},
             "end": {"x": 10, "y": 0, "z": 10}, "interior": {"x": 5, "y": 0, "z": 10},
             "supports": [], "tangent": {"x": 1, "y": 0, "z": 0}, "faces": ["front", "left"]},
-        {"edge": "opposite", "start": {"x": 10, "y": 0, "z": 10},
+        {"edge": "test:input:entity#opposite", "start": {"x": 10, "y": 0, "z": 10},
             "end": {"x": 10, "y": 10, "z": 10}, "interior": {"x": 10, "y": 5, "z": 10},
             "supports": [], "tangent": {"x": 0, "y": 1, "z": 0}, "faces": ["back", "right"]}
     ]);
     model["features"][2]["definition"]["value"]["value"]["groups"][0]["edges"]["value"]["edges"] =
-        json!(["near", "opposite"]);
+        json!(["test:input:entity#near", "test:input:entity#opposite"]);
     let model = Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..base
@@ -16332,7 +16332,7 @@ fn multibody_blend(kind: &str, dimension: Value) -> Model {
     m["features"][3]["ordinal"] = json!(3);
     m["features"][3]["outputs"] = json!(["synthetic:cube:body#0", "synthetic:lower:body#0"]);
     m["features"][3]["definition"]["value"]["value"]["groups"][0]["edges"]["value"]["edges"] =
-        json!(["lower", "near"]);
+        json!(["lower", "test:input:entity#near"]);
     let state = &mut m["feature_input_topologies"][0];
     state["edges"].as_array_mut().unwrap().push(json!("lower"));
     let mut lower = state["edge_geometry"][1].clone();
@@ -16351,7 +16351,7 @@ fn multibody_blend(kind: &str, dimension: Value) -> Model {
     later["definition"]["value"]["value"]["groups"][0]["edges"]["value"]["state"] =
         json!("synthetic:later:feature-input-topology#0");
     later["definition"]["value"]["value"]["groups"][0]["edges"]["value"]["edges"] =
-        json!(["opposite"]);
+        json!(["test:input:entity#opposite"]);
     let mut later_state = m["feature_input_topologies"][0].clone();
     later_state["id"] = json!("synthetic:later:feature-input-topology#0");
     later_state["input_of"] = json!("synthetic:later:feature#0");
@@ -16727,7 +16727,7 @@ fn blends_refuse_missing_foreign_or_ambiguous_input_geometry() {
     );
     check(
         cli,
-        |m| m["feature_input_topologies"][0]["edges"] = json!(["opposite"]),
+        |m| m["feature_input_topologies"][0]["edges"] = json!(["test:input:entity#opposite"]),
         "not a unique member",
     );
     check(
@@ -17890,7 +17890,7 @@ fn blends_keep_multiple_picks_and_groups_and_refuse_repeated_geometry_and_weight
     let base = input_blend("fillet", json!({"kind": "constant", "radius": 1.0}), false);
     let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
     wire["model"]["features"][2]["definition"]["value"]["value"]["groups"][0]["edges"]["value"]
-        ["edges"] = json!(["near", "opposite"]);
+        ["edges"] = json!(["test:input:entity#near", "test:input:entity#opposite"]);
     let model = Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..base.clone()
@@ -17905,7 +17905,8 @@ fn blends_keep_multiple_picks_and_groups_and_refuse_repeated_geometry_and_weight
     assert_eq!(document["features"][2]["body"], "unit cube");
     let sample = wire["model"]["feature_input_topologies"][0]["edge_geometry"][0].clone();
     wire["model"]["feature_input_topologies"][0]["edge_geometry"][1] = sample;
-    wire["model"]["feature_input_topologies"][0]["edge_geometry"][1]["edge"] = json!("opposite");
+    wire["model"]["feature_input_topologies"][0]["edge_geometry"][1]["edge"] =
+        json!("test:input:entity#opposite");
     let model = Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..base.clone()
@@ -24478,7 +24479,7 @@ fn variable_fillet_without_radius_origin_keeps_source_geometry() {
         let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
         let m = &mut wire["model"];
         m["features"][2]["definition"]["value"]["value"]["groups"][0]["edges"]["value"]["edges"] =
-            json!(["near", "opposite"]);
+            json!(["test:input:entity#near", "test:input:entity#opposite"]);
         m["feature_input_topologies"][0]["faces"] =
             json!(["front", "left", "back", "right", "top"]);
         let samples = m["feature_input_topologies"][0]["edge_geometry"]
