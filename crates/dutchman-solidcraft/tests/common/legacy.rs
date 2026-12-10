@@ -915,6 +915,7 @@ fn hole(value: &Value) -> Option<Value> {
         "extent",
         "bottom",
         "taper_angle",
+        "feature_input",
     ];
     if value
         .as_object()?
@@ -932,14 +933,26 @@ fn hole(value: &Value) -> Option<Value> {
         Some(placements) if value.get("profile").is_none_or(Value::is_null) => {
             let mut points = Vec::new();
             for placement in placements {
+                if placement["kind"] == "axis" {
+                    let mut point = resolved(Value::Null);
+                    point.as_object_mut()?.remove("resolved");
+                    point["inputs"] = json!([{"role":{"subject":"whole","relation":{"kind":"coincident"}},
+                        "reference":{"kind":"built","value":{"kind":"axis",
+                            "inputs":[],"after":[],"resolved_in":{},
+                            "resolved":{"origin":placement["origin"],"direction":unit3(&placement["axis"])?}}}}]);
+                    points.push(point);
+                    continue;
+                }
                 if placement["kind"] != "directed" {
                     return None;
                 }
                 let along = unit3(&placement["direction"])?;
-                if direction.get_or_insert_with(|| along.clone()) != &along {
-                    return None;
-                }
-                points.push(resolved(placement["position"].clone()));
+                let mut point = resolved(placement["position"].clone());
+                point["inputs"] = json!([{"role":{"subject":"whole","relation":{"kind":"coincident"}},
+                    "reference":{"kind":"built","value":{"kind":"axis",
+                        "inputs":[],"after":[],"resolved_in":{},
+                        "resolved":{"origin":placement["position"],"direction":along}}}}]);
+                points.push(point);
             }
             out.insert(
                 "positions".to_owned(),
@@ -1099,6 +1112,13 @@ fn hole(value: &Value) -> Option<Value> {
         Some("blind") => Some(json!({"kind": "amount", "value": length(&extent["length"])?})),
         Some("to_first") => Some(json!({"kind": "next"})),
         Some("to_last") => Some(json!({"kind": "last"})),
+        Some("through_next") => Some(json!({"kind":"native","value":"through_next"})),
+        Some("to_vertex") => Some(
+            json!({"kind":"to_point","value":json!({"inputs":[],"after":[],"resolved_in":{}})}),
+        ),
+        Some("to_shape") => Some(
+            json!({"kind":"to_plane","value":json!({"inputs":[],"after":[],"resolved_in":{}})}),
+        ),
         Some("to_face") => {
             if extent.get("offset").is_some_and(|offset| !offset.is_null()) {
                 return None;
@@ -1386,5 +1406,30 @@ mod ring_adapter_tests {
         let cut = extrude(&json!({"profile":{"kind":"sketch","value":"test:design:sketch#1"},"direction":{"kind":"profile_normal"},"start":{"kind":"profile_plane"},"extent":{"kind":"symmetric","side":{"termination":{"kind":"through_all"}}},"op":"cut"})).unwrap();
         assert_eq!(cut["value"]["span"]["start"]["kind"], "through_all");
         let _: cadmpeg_ir::design::feature::FeatureOperation = serde_json::from_value(cut).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod hole_encoding_tests {
+    use super::*;
+
+    #[test]
+    fn axis_and_directed_locations_keep_distinct_evidence() {
+        let operation = hole(&json!({"placements":[
+            {"kind":"axis","origin":{"x":5.0,"y":5.0,"z":6.0},"axis":{"x":0.0,"y":0.0,"z":1.0}},
+            {"kind":"directed","position":{"x":7.0,"y":7.0,"z":10.0},"direction":{"x":0.0,"y":0.0,"z":-1.0}}
+        ],"shape":{"diameter":4.0,"construction":{"kind":"form","value":{"kind":{"kind":"simple"}}}},
+        "extent":{"kind":"through_all"}})).unwrap();
+        let points = operation["value"]["positions"]["value"].as_array().unwrap();
+        assert!(points[0].get("resolved").is_none());
+        assert_eq!(points[1]["resolved"]["z"], 10.0);
+        assert_eq!(
+            points[1]["inputs"][0]["reference"]["value"]["resolved"]["direction"]["z"],
+            -1.0
+        );
+        serde_json::from_value::<cadmpeg_ir::design::ops::dressup::Hole>(
+            operation["value"].clone(),
+        )
+        .unwrap();
     }
 }

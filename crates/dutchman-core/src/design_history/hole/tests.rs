@@ -371,3 +371,61 @@ fn a_cosmetic_thread_names_its_face_size_pitch_and_length() {
     }));
     assert!(why.contains("tapped-hole rule"), "{why}");
 }
+
+fn axis_position(resolved: Option<Value>) -> Value {
+    let mut position = json!({"inputs":[{
+        "role":{"subject":"whole","relation":{"kind":"coincident"}},
+        "reference":{"kind":"built","value":{"kind":"axis",
+            "inputs":[],"after":[],"resolved_in":{},
+            "resolved":{"origin":xyz([5.0,5.0,6.0]),"direction":xyz([0.0,0.0,1.0])}}}
+    }],"after":[],"resolved_in":{}});
+    if let Some(resolved) = resolved {
+        position["resolved"] = resolved;
+    }
+    position
+}
+
+#[test]
+fn axis_positions_keep_an_unresolved_entry_intersection() {
+    let operation = hole(bore(4.0), |value| {
+        value.as_object_mut().unwrap().remove("direction");
+        value["positions"] = json!({"kind":"placed","value":[axis_position(None)]});
+    });
+    let row = hole_row(operation);
+    assert_eq!(row["kind"], "hole");
+    assert_eq!(
+        row["value"]["placements"][0],
+        json!({"kind":"axis",
+        "origin":xyz([5.0,5.0,6.0]),"axis":xyz([0.0,0.0,1.0])})
+    );
+}
+
+#[test]
+fn resolved_points_on_axes_keep_each_drilling_direction() {
+    let operation = hole(bore(4.0), |value| {
+        value.as_object_mut().unwrap().remove("direction");
+        let first = axis_position(Some(xyz([5.0, 5.0, 10.0])));
+        let mut second = axis_position(Some(xyz([7.0, 7.0, 10.0])));
+        second["inputs"][0]["reference"]["value"]["resolved"]["origin"] = xyz([7.0, 7.0, 6.0]);
+        second["inputs"][0]["reference"]["value"]["resolved"]["direction"] = xyz([0.0, 0.0, -1.0]);
+        value["positions"] = json!({"kind":"placed","value":[first,second]});
+    });
+    let row = hole_row(operation);
+    assert_eq!(
+        row["value"]["placements"][0]["direction"],
+        xyz([0.0, 0.0, 1.0])
+    );
+    assert_eq!(
+        row["value"]["placements"][1]["direction"],
+        xyz([0.0, 0.0, -1.0])
+    );
+}
+
+#[test]
+fn an_axis_position_with_additional_steps_is_refused() {
+    let mut position = axis_position(None);
+    position["after"] = json!([{"kind":"flip"}]);
+    assert!(super::placement_axis(&position)
+        .unwrap_err()
+        .contains("additional constraints"));
+}
