@@ -16,144 +16,130 @@ const IDENTITY: [[f64; 4]; 3] = [
 /// Return the complete ordered legacy-shaped joint rows for one definition.
 /// The callback owns legacy scope selection; failed prefixes never escape.
 /// This internal rollout reader does not enable design reads in conversion.
-pub fn read(
-    view: &ReadView,
-    definition: &str,
-    legacy: impl FnOnce() -> Vec<Value>,
-) -> ScopeRead<Value, String> {
-    view.read_design_first(
-        definition,
-        |_| legacy(),
-        |scope, record| {
-            let order = crate::design_history::timeline::scoped::read(view, definition, |_| vec![]);
-            if order.source != Source::Design && order.fallback != Some(Fallback::EmptyDesign) {
+pub fn read(view: &ReadView, definition: &str) -> ScopeRead<Value, String> {
+    view.read_design_first(definition, |scope, record| {
+        let order = crate::design_history::timeline::scoped::read(view, definition);
+        if order.source != Source::Design && order.fallback != Some(Fallback::EmptyDesign) {
+            return Err(format!(
+                "joint timeline is incomplete: {:?}",
+                order.fallback
+            ));
+        }
+        let features = index(scope.design.rows("features"))?;
+        let occurrences = index(scope.model.rows("occurrences"))?;
+        for name in ["active_configuration", "active_arrangements"] {
+            if record.get(name).is_some_and(nonempty) {
                 return Err(format!(
-                    "joint timeline is incomplete: {:?}",
-                    order.fallback
+                    "joint scope {name} resolution is not supported yet"
                 ));
             }
-            let features = index(scope.design.rows("features"))?;
-            let occurrences = index(scope.model.rows("occurrences"))?;
-            for name in ["active_configuration", "active_arrangements"] {
-                if record.get(name).is_some_and(nonempty) {
-                    return Err(format!(
-                        "joint scope {name} resolution is not supported yet"
-                    ));
+        }
+        let mut out = Vec::new();
+        for timeline in order.rows {
+            if timeline.positions.iter().any(|position| {
+                !matches!(
+                    position.rollback,
+                    crate::design_history::timeline::scoped::Rollback::Unstated
+                        | crate::design_history::timeline::scoped::Rollback::End
+                )
+            }) {
+                return Err("joint timeline rollback resolution is not supported yet".to_owned());
+            }
+            for id in timeline.members {
+                let feature = features
+                    .get(id.as_str())
+                    .ok_or("a joint feature is absent")?;
+                let definition = field(feature, "definition")?;
+                for name in ["unstated", "bindings"] {
+                    if definition.get(name).is_some_and(nonempty) {
+                        return Err(format!("joint feature {id} has unread {name}"));
+                    }
+                }
+                let suppressed = match feature.get("suppressed") {
+                    Some(value) if value.get("kind").and_then(Value::as_str) == Some("literal") => {
+                        field(value, "value")?
+                            .as_bool()
+                            .ok_or("joint suppression is not a boolean")?
+                    }
+                    _ => return Err(format!("joint feature {id} suppression is not stated")),
+                };
+                let operation = field(definition, "operation")?;
+                match text(operation, "kind")? {
+                    "joint" => out.push(project(
+                        &id,
+                        feature.get("name"),
+                        suppressed,
+                        field(operation, "value")?,
+                        &occurrences,
+                    )?),
+                    "place" => {
+                        let place = field(operation, "value")?;
+                        let occurrence = text(place, "occurrence")?;
+                        if !occurrences.contains_key(occurrence) {
+                            return Err("a placed occurrence is absent".to_owned());
+                        }
+                        if place.get("placement").is_some() || place.get("base").is_some() {
+                            return Err(
+                                "bound occurrence placement is not supported yet".to_owned()
+                            );
+                        }
+                        for (number, joint) in list(place, "constraints")?.iter().enumerate() {
+                            out.push(project(
+                                &format!("{id}:constraint:{number}"),
+                                feature.get("name"),
+                                suppressed,
+                                joint,
+                                &occurrences,
+                            )?);
+                        }
+                    }
+                    // Other features may contain assembly semantics: never assume silence.
+                    other => {
+                        return Err(format!(
+                            "joint scope operation {other} is not supported yet"
+                        ))
+                    }
+                }
+                if out.len() > MAX_ROWS {
+                    return Err("too many joint rows".to_owned());
                 }
             }
-            let mut out = Vec::new();
-            for timeline in order.rows {
-                if timeline.positions.iter().any(|position| {
-                    !matches!(
-                        position.rollback,
-                        crate::design_history::timeline::scoped::Rollback::Unstated
-                            | crate::design_history::timeline::scoped::Rollback::End
-                    )
-                }) {
-                    return Err(
-                        "joint timeline rollback resolution is not supported yet".to_owned()
-                    );
-                }
-                for id in timeline.members {
-                    let feature = features
-                        .get(id.as_str())
-                        .ok_or("a joint feature is absent")?;
-                    let definition = field(feature, "definition")?;
-                    for name in ["unstated", "bindings"] {
-                        if definition.get(name).is_some_and(nonempty) {
-                            return Err(format!("joint feature {id} has unread {name}"));
-                        }
-                    }
-                    let suppressed = match feature.get("suppressed") {
-                        Some(value)
-                            if value.get("kind").and_then(Value::as_str) == Some("literal") =>
-                        {
-                            field(value, "value")?
-                                .as_bool()
-                                .ok_or("joint suppression is not a boolean")?
-                        }
-                        _ => return Err(format!("joint feature {id} suppression is not stated")),
-                    };
-                    let operation = field(definition, "operation")?;
-                    match text(operation, "kind")? {
-                        "joint" => out.push(project(
-                            &id,
-                            feature.get("name"),
-                            suppressed,
-                            field(operation, "value")?,
-                            &occurrences,
-                        )?),
-                        "place" => {
-                            let place = field(operation, "value")?;
-                            let occurrence = text(place, "occurrence")?;
-                            if !occurrences.contains_key(occurrence) {
-                                return Err("a placed occurrence is absent".to_owned());
-                            }
-                            if place.get("placement").is_some() || place.get("base").is_some() {
-                                return Err(
-                                    "bound occurrence placement is not supported yet".to_owned()
-                                );
-                            }
-                            for (number, joint) in list(place, "constraints")?.iter().enumerate() {
-                                out.push(project(
-                                    &format!("{id}:constraint:{number}"),
-                                    feature.get("name"),
-                                    suppressed,
-                                    joint,
-                                    &occurrences,
-                                )?);
-                            }
-                        }
-                        // Other features may contain assembly semantics: never assume silence.
-                        other => {
-                            return Err(format!(
-                                "joint scope operation {other} is not supported yet"
-                            ))
-                        }
-                    }
-                    if out.len() > MAX_ROWS {
-                        return Err("too many joint rows".to_owned());
-                    }
-                }
+        }
+        if let Some(states) = record.get("occurrences").and_then(Value::as_object) {
+            if states.len() > MAX_ROWS {
+                return Err("too many occurrence states".to_owned());
             }
-            if let Some(states) = record.get("occurrences").and_then(Value::as_object) {
-                if states.len() > MAX_ROWS {
-                    return Err("too many occurrence states".to_owned());
+            for (id, state) in states {
+                if !occurrences.contains_key(id.as_str()) {
+                    return Err("an occurrence state names an absent occurrence".to_owned());
                 }
-                for (id, state) in states {
-                    if !occurrences.contains_key(id.as_str()) {
-                        return Err("an occurrence state names an absent occurrence".to_owned());
+                for name in [
+                    "configuration",
+                    "arrangements",
+                    "parameters",
+                    "flexible",
+                    "placement",
+                ] {
+                    if state.get(name).is_some_and(nonempty) {
+                        return Err(format!("occurrence {name} resolution is not supported yet"));
                     }
-                    for name in [
-                        "configuration",
-                        "arrangements",
-                        "parameters",
-                        "flexible",
-                        "placement",
-                    ] {
-                        if state.get(name).is_some_and(nonempty) {
-                            return Err(format!(
-                                "occurrence {name} resolution is not supported yet"
-                            ));
-                        }
-                    }
-                    match state.get("grounded") {
-                        Some(Value::Bool(true)) => out.push(json!({"id":format!("{id}:ground"),
+                }
+                match state.get("grounded") {
+                    Some(Value::Bool(true)) => out.push(json!({"id":format!("{id}:ground"),
                         "suppressed":false,"operands":{"kind":"grounded","value":{
                             "connector":{"frame":IDENTITY,"operand":{"container":{
                                 "kind":"occurrence","occurrence":id},"subelements":[]}},
                             "offset_frame":IDENTITY}}})),
-                        None | Some(Value::Bool(false)) => (),
-                        _ => return Err("occurrence grounding is not stated".to_owned()),
-                    }
+                    None | Some(Value::Bool(false)) => (),
+                    _ => return Err("occurrence grounding is not stated".to_owned()),
                 }
             }
-            if out.len() > MAX_ROWS {
-                return Err("too many joint rows".to_owned());
-            }
-            Ok(out)
-        },
-    )
+        }
+        if out.len() > MAX_ROWS {
+            return Err("too many joint rows".to_owned());
+        }
+        Ok(out)
+    })
 }
 
 fn nonempty(value: &Value) -> bool {

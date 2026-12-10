@@ -6,9 +6,7 @@ use cadmpeg_core::decode::{DecodeArena, DecodeContext, DecodePolicy};
 use cadmpeg_ir::geometry::SolvedCurveGeometry;
 use serde_json::{json, Value};
 
-#[allow(dead_code)]
 pub(crate) mod stored_bodies;
-#[allow(dead_code)]
 pub(crate) mod stored_state;
 
 const LIMIT: usize = 10_000;

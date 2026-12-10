@@ -21,16 +21,12 @@ pub struct Parameter {
     pub entry: ParameterEntry,
 }
 
-pub(crate) fn read(
-    view: &ReadView,
-    definition: &str,
-    legacy: impl FnOnce(Scope<'_>) -> Vec<Parameter>,
-) -> ScopeRead<Parameter, String> {
-    view.read_design_first(definition, legacy, |scope, record| {
+pub(crate) fn read(view: &ReadView, definition: &str) -> ScopeRead<Parameter, String> {
+    view.read_design_first(definition, |scope, record| {
         if record.get("active_configuration").is_some() {
             return Err("parameter configuration overrides are not supported yet".into());
         }
-        let timeline = super::timeline::scoped::read(view, definition, |_| Vec::new());
+        let timeline = super::timeline::scoped::read(view, definition);
         if timeline.source != Source::Design && timeline.fallback != Some(Fallback::EmptyDesign) {
             return Err(format!(
                 "parameter owner order is not established: {:?}",
@@ -251,33 +247,6 @@ fn expression(value: &Value) -> Result<String, String> {
             Ok(result)
         }
         _ => Err("the original text of a neutral expression is not stated".into()),
-    }
-}
-
-/// Resolve a dimension by identity, never by a possibly colliding display name.
-pub(crate) fn dimension<'a>(
-    value: &Value,
-    parameters: &'a [Parameter],
-) -> Result<(Option<&'a Parameter>, bool), String> {
-    if parameters.len() > MAX_RECORDS {
-        return Err("too many parameters to bind a dimension".into());
-    }
-    match kind(value) {
-        Some("literal") => Ok((None, false)),
-        Some("parameter" | "negated") => {
-            let id = payload(value)
-                .as_str()
-                .ok_or("a dimension has no parameter id")?;
-            let mut matches = parameters.iter().filter(|parameter| parameter.id == id);
-            let parameter = matches
-                .next()
-                .ok_or_else(|| format!("dimension parameter {id} is missing"))?;
-            if matches.next().is_some() {
-                return Err(format!("dimension parameter {id} is ambiguous"));
-            }
-            Ok((Some(parameter), kind(value) == Some("negated")))
-        }
-        _ => Err("this dimension kind is not supported yet".into()),
     }
 }
 

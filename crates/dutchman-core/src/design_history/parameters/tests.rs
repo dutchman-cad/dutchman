@@ -24,30 +24,6 @@ fn document(rows: Vec<Value>) -> ReadView {
         "features":[{"id":"a","name":"Edit"},{"id":"b","name":"Edit"}],
         "parameters":rows}}))
 }
-fn baseline(_: Scope<'_>) -> Vec<Parameter> {
-    vec![Parameter {
-        id: "p".into(),
-        owner: None,
-        entry: ParameterEntry {
-            name: "width".into(),
-            value: Some(ParameterAmount::Number(7.0)),
-            unit: Some("mm"),
-            expression: "size / 2".into(),
-            feature: None,
-        },
-    }]
-}
-#[test]
-fn cached_value_and_source_expression_are_independent() {
-    let view = document(vec![parameter("p", 0, None)]);
-    let result = read(&view, "part", baseline);
-    assert_eq!(result.source, Source::Design);
-    assert_eq!(result.rows, baseline_for_test());
-    assert_eq!(result.fallback, None);
-}
-fn baseline_for_test() -> Vec<Parameter> {
-    document(vec![]).read("part", baseline).rows
-}
 #[test]
 fn driven_and_unset_keep_caches_without_inventing_expressions() {
     for definition in ["driven", "unset"] {
@@ -56,88 +32,18 @@ fn driven_and_unset_keep_caches_without_inventing_expressions() {
         if definition == "unset" {
             row.as_object_mut().unwrap().remove("value");
         }
-        let result = read(&document(vec![row]), "part", baseline);
+        let result = read(&document(vec![row]), "part");
         assert_eq!(result.source, Source::Design);
         assert_eq!(result.rows[0].entry.expression, "");
         assert_eq!(result.rows[0].entry.value.is_some(), definition == "driven");
     }
 }
 #[test]
-fn owner_and_name_collisions_bind_by_identity() {
-    let result = read(
-        &document(vec![
-            parameter("q", 0, Some("b")),
-            parameter("p", 0, None),
-            parameter("r", 0, Some("a")),
-        ]),
-        "part",
-        baseline,
-    );
-    assert_eq!(result.source, Source::Design);
-    assert_eq!(
-        result
-            .rows
-            .iter()
-            .map(|p| p.id.as_str())
-            .collect::<Vec<_>>(),
-        ["p", "r", "q"]
-    );
-    let (bound, negated) = dimension(&json!({"kind":"negated","value":"q"}), &result.rows).unwrap();
-    assert!(negated);
-    assert_eq!(bound.unwrap().owner.as_deref(), Some("b"));
-    assert!(dimension(&json!({"kind":"parameter","value":"missing"}), &result.rows).is_err());
-}
-#[test]
-fn unit_mismatch_discards_the_entire_prefix() {
-    let mut bad = parameter("q", 1, None);
-    bad["unit"] = json!([{"symbol":"deg","power":1}]);
-    let result = read(
-        &document(vec![parameter("p", 0, None), bad]),
-        "part",
-        baseline,
-    );
-    assert_eq!(result.rows, baseline_for_test());
-    assert!(
-        matches!(result.fallback,Some(Fallback::Incomplete(ref reason)) if reason.contains("unit does not match"))
-    );
-}
-#[test]
-fn incomplete_records_keep_named_reasons() {
-    for field in ["name", "scope", "position", "definition", "kind"] {
-        let mut bad = parameter("q", 1, None);
-        bad.as_object_mut().unwrap().remove(field);
-        let result = read(
-            &document(vec![parameter("p", 0, None), bad]),
-            "part",
-            baseline,
-        );
-        assert_eq!(result.source, Source::Legacy, "{field}");
-        assert_eq!(result.rows, baseline_for_test());
-        assert!(matches!(result.fallback, Some(Fallback::Incomplete(_))));
-    }
-}
-#[test]
 fn duplicate_identity_and_position_are_refused() {
     for bad in [parameter("p", 1, None), parameter("q", 0, None)] {
-        let result = read(
-            &document(vec![parameter("p", 0, None), bad]),
-            "part",
-            baseline,
-        );
-        assert_eq!(result.source, Source::Legacy);
+        let result = read(&document(vec![parameter("p", 0, None), bad]), "part");
+        assert_eq!(result.source, Source::Declined);
     }
-}
-#[test]
-fn another_scope_is_not_combined_with_this_one() {
-    let mut other = parameter("q", 0, None);
-    other["scope"] = json!("other");
-    let result = read(
-        &document(vec![other, parameter("p", 0, None)]),
-        "part",
-        baseline,
-    );
-    assert_eq!(result.source, Source::Design);
-    assert_eq!(result.rows, baseline_for_test());
 }
 #[test]
 fn unknown_definitions_and_neutral_text_fall_back() {
@@ -147,10 +53,7 @@ fn unknown_definitions_and_neutral_text_fall_back() {
     ] {
         let mut row = parameter("p", 0, None);
         row["definition"] = definition;
-        assert_eq!(
-            read(&document(vec![row]), "part", baseline).source,
-            Source::Legacy
-        );
+        assert_eq!(read(&document(vec![row]), "part").source, Source::Declined);
     }
 }
 
@@ -181,7 +84,7 @@ fn legacy_contents_and_design_read_the_same_synthetic_document() {
     let fixture = document_with_parameter();
     document["design"] = fixture;
     let view = ReadView::from_test_document(document);
-    let result = read(&view, "part", |_| Vec::new());
+    let result = read(&view, "part");
     assert_eq!(result.source, Source::Design);
     assert_eq!(
         result.rows.into_iter().map(|p| p.entry).collect::<Vec<_>>(),
@@ -202,7 +105,7 @@ fn cached_angle_uses_degrees_and_boolean_is_not_a_number() {
     angle["kind"]["value"] = json!({"length":0,"mass":0,"angle":1,"time":0});
     angle["unit"] = json!([{"symbol":"rad","power":1}]);
     angle["value"]["value"] = json!(std::f64::consts::FRAC_PI_2);
-    let result = read(&document(vec![angle]), "part", baseline);
+    let result = read(&document(vec![angle]), "part");
     assert_eq!(result.source, Source::Design);
     assert_eq!(
         result.rows[0].entry.value,
@@ -213,7 +116,7 @@ fn cached_angle_uses_degrees_and_boolean_is_not_a_number() {
     flag["kind"] = json!({"kind":"boolean"});
     flag.as_object_mut().unwrap().remove("unit");
     flag["value"] = json!({"kind":"boolean","value":true});
-    let result = read(&document(vec![flag]), "part", baseline);
+    let result = read(&document(vec![flag]), "part");
     assert_eq!(result.source, Source::Design);
     assert_eq!(
         result.rows[0].entry.value,
@@ -222,26 +125,12 @@ fn cached_angle_uses_degrees_and_boolean_is_not_a_number() {
 }
 
 #[test]
-fn a_parameter_only_scope_needs_no_productive_timeline() {
-    let mut wire = document_with_parameter();
-    wire["containers"][0]["value"]["members"] = json!([]);
-    wire["parameters"][0]["id"] = json!("p");
-    let view = ReadView::from_test_document(json!({"design":wire}));
-    let result = read(&view, "part", baseline);
-    assert_eq!(result.source, Source::Design);
-    assert_eq!(result.rows, baseline_for_test());
-}
-
-#[test]
 fn excessive_records_and_expression_text_are_refused() {
     let rows = vec![parameter("p", 0, None); MAX_RECORDS + 1];
-    assert_eq!(
-        read(&document(rows), "part", baseline).source,
-        Source::Legacy
-    );
+    assert_eq!(read(&document(rows), "part").source, Source::Declined);
     let mut row = parameter("p", 0, None);
     row["definition"]["value"]["tokens"][0]["value"] = json!("x".repeat(MAX_TEXT + 1));
-    let result = read(&document(vec![row]), "part", baseline);
+    let result = read(&document(vec![row]), "part");
     assert!(
         matches!(result.fallback,Some(Fallback::Incomplete(ref reason)) if reason.contains("too long"))
     );

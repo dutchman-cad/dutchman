@@ -18,9 +18,6 @@ pub mod contents;
 mod decode;
 pub use decode::mesh_only_refusal;
 pub mod design_history;
-#[cfg(feature = "design-port-tests")]
-#[doc(hidden)]
-pub use design_history::design_port;
 pub mod drawing;
 mod error;
 pub mod estimate;
@@ -28,12 +25,9 @@ mod export_folder;
 mod format;
 mod fusion_archive;
 mod hidden;
-mod input_edges;
-#[allow(dead_code)] // Internal port boundary; converters retain their existing readers.
 mod ir_read;
 mod ir_retain;
 pub mod ir_wire;
-#[allow(dead_code)]
 mod joints;
 mod locate;
 mod memory;

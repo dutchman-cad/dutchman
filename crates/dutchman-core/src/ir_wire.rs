@@ -50,7 +50,7 @@ fn design_joints(document: &Value) -> Vec<Value> {
     scopes
         .iter()
         .flat_map(|definition| {
-            let read = crate::joints::read(&view, definition, Vec::new);
+            let read = crate::joints::read(&view, definition);
             if read.source == crate::ir_read::Source::Design {
                 read.rows
             } else {

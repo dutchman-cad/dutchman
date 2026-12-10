@@ -38,12 +38,8 @@ pub(crate) struct Timeline {
 }
 
 /// Read one scope completely or retain its legacy reading and the precise reason.
-pub(crate) fn read(
-    view: &ReadView,
-    definition: &str,
-    legacy: impl FnOnce(Scope<'_>) -> Vec<Timeline>,
-) -> ScopeRead<Timeline, String> {
-    view.read_design_first(definition, legacy, |scope, record| {
+pub(crate) fn read(view: &ReadView, definition: &str) -> ScopeRead<Timeline, String> {
+    view.read_design_first(definition, |scope, record| {
         let timeline = timeline(scope, record)?;
         if timeline.members.is_empty() {
             Ok(Vec::new())

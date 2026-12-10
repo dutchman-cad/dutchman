@@ -14,49 +14,11 @@
 //! `source_properties.projected_from = "design"`, and the report says the history came from the
 //! design layer.
 
-#[allow(dead_code)]
-mod datum;
-#[allow(dead_code)]
-mod dress_up;
 mod extent;
-#[allow(dead_code)]
-mod extrude;
-#[allow(dead_code)]
-mod helix;
-#[allow(dead_code)]
-mod hidden;
-#[allow(dead_code)]
-mod hole;
 mod json;
-#[allow(dead_code)]
-mod loft;
-#[allow(dead_code)]
-mod move_body;
-#[allow(dead_code)]
-mod move_face;
 mod ops;
-#[allow(dead_code)]
 mod parameters;
-#[allow(dead_code)]
-mod pattern;
-#[allow(dead_code)]
-mod retention;
-#[allow(dead_code)]
-mod revolve;
-mod sheet;
 mod sketch;
-#[allow(dead_code)]
-mod sketch_constraints;
-#[allow(dead_code)]
-mod sketch_geometry;
-#[allow(dead_code)]
-mod spatial;
-#[allow(dead_code)]
-mod split;
-#[allow(dead_code)]
-mod spreadsheets;
-#[allow(dead_code)]
-mod sweep;
 pub(crate) mod timeline;
 
 #[cfg(test)]
@@ -91,7 +53,7 @@ pub(crate) fn parameters_read(
     view: &crate::ir_read::ReadView,
     definition: &str,
 ) -> Vec<parameters::Parameter> {
-    parameters::read(view, definition, |_| Vec::new()).rows
+    parameters::read(view, definition).rows
 }
 
 /// The ordered history of one scope, complete or none.
@@ -99,7 +61,7 @@ pub(crate) fn timeline_read(
     view: &crate::ir_read::ReadView,
     definition: &str,
 ) -> Vec<timeline::scoped::Timeline> {
-    timeline::scoped::read(view, definition, |_| Vec::new()).rows
+    timeline::scoped::read(view, definition).rows
 }
 
 /// The product definition whose design scope owns each sketch, by sketch id: the scope whose
@@ -586,74 +548,5 @@ fn set_operation(row: &mut Value, operation: Value) {
             "definition".to_owned(),
             json!({"kind": "operation", "value": operation}),
         );
-    }
-}
-
-/// Internal entry points for cross-crate design-reader proofs.
-#[cfg(feature = "design-port-tests")]
-#[doc(hidden)]
-pub mod design_port {
-    pub use super::datum::{read as read_datums, Datum};
-    pub use super::dress_up::{read_drafts, read_offset_faces, read_shells, DressUp};
-    pub use super::extrude::{read as read_extrudes, Extrude};
-    pub use super::helix::{read as read_helixes, Helix};
-    pub use super::hidden::{read as read_hidden, Hidden};
-    pub use super::hole::{read as read_holes, Hole};
-    pub use super::loft::{read as read_lofts, Loft};
-    pub use super::move_body::{read as read_move_bodies, MoveBody};
-    pub use super::move_face::{read as read_move_faces, MoveFace};
-    pub use super::parameters::Parameter;
-    pub use super::pattern::{read as read_patterns, Pattern};
-    pub use super::retention::{read as read_retention, Retained};
-    pub use super::revolve::{read as read_revolves, Revolve};
-    pub use super::sheet::{read as read_sheet, Sheet};
-    pub use super::sketch_constraints::{read as read_constraints, Constraints};
-    pub use super::sketch_geometry::{read as read_geometry, Geometry};
-    pub use super::spatial::{read as read_spatial, Spatial};
-    pub use super::split::{read as read_splits, Split};
-    pub use super::sweep::{read as read_sweeps, Sweep};
-    pub use crate::ir_read::{Fallback, ReadView, Scope, ScopeRead, Source};
-    pub use crate::joints::read as read_joints;
-
-    /// Exercise the legacy typed retention boundary in cross-crate proofs.
-    pub fn legacy_retained_ids(
-        ir: &cadmpeg_ir::CadIr,
-        keep: &std::collections::BTreeSet<String>,
-    ) -> Result<std::collections::BTreeSet<String>, String> {
-        let predicate = |id: &str| keep.contains(id);
-        let mut selected = ir.clone();
-        selected.model = crate::ir_retain::model(&ir.model, &predicate)?;
-        selected.geometry = crate::ir_retain::geometry(&ir.geometry, &predicate);
-        selected.design = crate::ir_retain::design(&ir.design, &predicate);
-        let wire = crate::ir_wire::to_value(&selected).map_err(|error| error.to_string())?;
-        Ok(["model", "geometry"]
-            .into_iter()
-            .filter_map(|home| wire.get(home).and_then(serde_json::Value::as_object))
-            .flat_map(|home| home.values())
-            .filter_map(serde_json::Value::as_array)
-            .flatten()
-            .filter_map(|row| {
-                row.get("id")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned)
-            })
-            .collect())
-    }
-}
-
-#[cfg(feature = "design-port-tests")]
-impl design_port::Hidden {
-    pub fn legacy_bodies(document: &serde_json::Value) -> std::collections::BTreeSet<String> {
-        crate::hidden::hidden_bodies(
-            document,
-            document.get("model").unwrap_or(&serde_json::Value::Null),
-        )
-    }
-    /// Legacy oracle for synthetic parity proofs only.
-    pub fn legacy_concealed(document: &serde_json::Value) -> std::collections::BTreeSet<String> {
-        crate::hidden::concealed_occurrences(document, &Default::default())
-            .into_iter()
-            .map(str::to_owned)
-            .collect()
     }
 }

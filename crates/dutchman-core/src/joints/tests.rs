@@ -31,9 +31,7 @@ pub(crate) fn document(features: Vec<Value>) -> Value {
         "features":features}})
 }
 fn read_document(document: Value) -> ScopeRead<Value, String> {
-    read(&ReadView::from_test_document(document), "assembly", || {
-        vec![json!({"legacy":true})]
-    })
+    read(&ReadView::from_test_document(document), "assembly")
 }
 pub(crate) fn expected(id: &str, kind: &str) -> Value {
     let connector = |id| {
@@ -83,7 +81,7 @@ fn incomplete_second_joint_discards_the_complete_prefix_and_keeps_the_reason() {
         feature("first", joint(json!({"kind":"rigid"}))),
         feature("second", unread),
     ]));
-    assert_eq!(result.source, Source::Legacy);
+    assert_eq!(result.source, Source::Declined);
     assert_eq!(result.rows, vec![json!({"legacy":true})]);
     assert!(
         matches!(result.fallback,Some(Fallback::Incomplete(reason)) if reason.contains("resolved"))
@@ -127,7 +125,7 @@ fn duplicate_scope_feature_and_cyclic_path_are_declined() {
         .as_array_mut()
         .unwrap()
         .push(base["design"]["features"][0].clone());
-    assert_eq!(read_document(wire).source, Source::Legacy);
+    assert_eq!(read_document(wire).source, Source::Declined);
     let mut wire = base;
     let path = wire["design"]["features"][0]["definition"]["operation"]["value"]["connectors"][0]
         ["inputs"][0]["reference"]["value"]["picks"]["value"][0]["context"]["value"]
@@ -147,7 +145,7 @@ fn configuration_and_arrangement_overrides_fall_back_by_scope() {
     ] {
         let mut wire = document(vec![feature("f", joint(json!({"kind":"rigid"})))]);
         wire["design"]["scopes"][0]["occurrences"] = json!({"a":{key:value}});
-        assert_eq!(read_document(wire).source, Source::Legacy);
+        assert_eq!(read_document(wire).source, Source::Declined);
     }
 }
 #[test]
