@@ -7,7 +7,7 @@ fn picks(ids: &[Value], kind: &str) -> Value {
     let rows: Vec<_> = ids
         .iter()
         .map(|id| if matches!(kind, "body" | "face" | "edge") {
-            json!({"target":{"kind":"native","value":{}},"native":{"codec":"test","value":{"kind":"text","value":id}},"resolved":[{"kind":kind,"value":id}]})
+            json!({"target":{"kind":"feature_result","value":super::super::feature_id(1)},"resolved":[{"kind":kind,"value":id}]})
         } else {
             json!({"target":{"kind":kind,"value":id}})
         })

@@ -285,6 +285,30 @@ pub(super) const REVOLVE_KEYS: &[&str] = &[
     "source_settings",
 ];
 
+/// Face profiles retain their input membership proof; sketch profiles retain their carrier.
+fn swept_profile(
+    selection: Option<&Value>,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+) -> Result<(Value, Vec<String>), String> {
+    if selection
+        .and_then(|v| v.pointer("/picks/value"))
+        .and_then(Value::as_array)
+        .is_some_and(|picks| picks.iter().any(|pick| pick.get("resolved").is_some()))
+    {
+        return Ok((
+            super::body::historical(selection, feature, plan)?,
+            Vec::new(),
+        ));
+    }
+    let (sketch, carrier) = profile(selection, feature, plan, sketches)?;
+    Ok((
+        sketches.selected(selection.unwrap_or(&Value::Null), sketch),
+        vec![carrier.to_owned()],
+    ))
+}
+
 fn extrude(
     operation: &Value,
     feature: &str,
@@ -303,12 +327,13 @@ fn extrude(
             ("sheet_cut", "a sheet cut"),
         ],
     )?;
-    let (sketch, carrier) = profile(operation.get("profile"), feature, plan, sketches)?;
+    let (selected, dependencies) =
+        swept_profile(operation.get("profile"), feature, plan, sketches)?;
     let output = operation.get("output").unwrap_or(&Value::Null);
     let mut row = Map::new();
     row.insert(
         "profile".to_owned(),
-        json!({"kind": "planar", "value": sketches.selected(operation.get("profile").unwrap_or(&Value::Null), sketch)}),
+        json!({"kind": "planar", "value": selected}),
     );
     // The model row cannot leave a direction or a start out; what the design does not state
     // is written as the row's own unresolved state, which the mapper refuses by name.
@@ -340,7 +365,8 @@ fn extrude(
             row.insert("start".to_owned(), json!({"kind": "profile_plane"}));
         }
         Some(origin) if kind(origin) == Some("faces") => {
-            refuse_stated(origin, &["kind", "faces", "offset"], &[])?;
+            let origin = payload(origin);
+            refuse_stated(origin, &["faces", "offset"], &[])?;
             let face = super::body::historical(origin.get("faces"), feature, plan)?;
             let offset = origin
                 .get("offset")
@@ -401,10 +427,7 @@ fn extrude(
     if !row.contains_key("extent") {
         return Err("it states no extent".to_owned());
     }
-    Ok((
-        json!({"kind": "extrude", "value": row}),
-        vec![carrier.to_owned()],
-    ))
+    Ok((json!({"kind": "extrude", "value": row}), dependencies))
 }
 
 fn revolve(
@@ -419,14 +442,12 @@ fn revolve(
         REVOLVE_KEYS,
         &[("loops", "a loop nesting"), ("fit", "a profile fit")],
     )?;
-    let (sketch, carrier) = profile(operation.get("profile"), feature, plan, sketches)?;
+    let (selected, dependencies) =
+        swept_profile(operation.get("profile"), feature, plan, sketches)?;
     let output = operation.get("output").unwrap_or(&Value::Null);
     let mut construction = Map::new();
     // A revolve names its profile without the planar wrapper an extrude puts around it.
-    construction.insert(
-        "profile".to_owned(),
-        sketches.selected(operation.get("profile").unwrap_or(&Value::Null), sketch),
-    );
+    construction.insert("profile".to_owned(), selected);
     if let Some(axis) = operation.get("axis") {
         // The design states a construction; only what it resolved to is read.
         let resolved = axis.get("resolved");
@@ -460,10 +481,7 @@ fn revolve(
         json!({"kind": "resolved", "value": construction}),
     );
     row.insert("op".to_owned(), json!(required_op(output)?));
-    Ok((
-        json!({"kind": "revolve", "value": row}),
-        vec![carrier.to_owned()],
-    ))
+    Ok((json!({"kind": "revolve", "value": row}), dependencies))
 }
 
 /// Preserve resolved blend groups; never infer historical picks from the final body.
@@ -817,7 +835,7 @@ mod face_extent_tests {
         let faces = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"face","value":"test:brep:face#1"}}]}});
         let operation = json!({"profile":super::super::tests::whole_sketch(1),
             "direction":{"kind":"profile_normal"},
-            "origin":{"kind":"faces","faces":faces,"offset":{"kind":"literal","value":2.0}},
+            "origin":{"kind":"faces","value":{"faces":faces,"offset":{"kind":"literal","value":2.0}}},
             "span":{"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"to_geometry","value":{
                 "target":faces,"offset":{"kind":"translated","value":{"kind":"literal","value":3.0}}}}},
             "output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}}});
@@ -836,7 +854,15 @@ mod face_extent_tests {
         assert_eq!(row["value"]["extent"]["side"]["termination"]["offset"], 3.0);
         assert_eq!(row["value"]["start"]["face"]["value"]["state"], "input");
         assert_eq!(dependencies, vec![feature_id(1)]);
+        let mut face_profile = operation.clone();
+        face_profile["profile"] = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"feature_result","value":feature_id(1)},
+            "resolved":[{"kind":"face","value":"test:brep:face#1"}]}]}});
+        let (row, dependencies) = run(&face_profile, &plan).unwrap();
+        assert_eq!(row["value"]["profile"]["value"]["kind"], "historical");
+        assert!(dependencies.is_empty());
         plan.input_topologies.clear();
+        assert!(run(&face_profile, &plan).unwrap_err().contains("topology"));
         assert!(run(&operation, &plan).unwrap_err().contains("topology"));
     }
 }

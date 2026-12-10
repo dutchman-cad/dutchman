@@ -248,7 +248,7 @@ fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
     }
     Ok(bodies)
 }
-fn selection(value: Option<&Value>) -> Result<Vec<String>, String> {
+pub(super) fn selection(value: Option<&Value>) -> Result<Vec<String>, String> {
     named(value, "body")
 }
 fn named(value: Option<&Value>, expected: &str) -> Result<Vec<String>, String> {
@@ -284,17 +284,28 @@ fn named(value: Option<&Value>, expected: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for pick in picks {
-        if pick.as_object().is_none_or(|v| v.len() != 1) {
-            return Err("body instances are not supported yet".into());
-        }
+        super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
         let target = pick.get("target").ok_or("its body target is missing")?;
-        if target.as_object().is_none_or(|v| v.len() != 2) || kind(target) != Some(expected) {
-            return Err("its selection does not name bodies".into());
+        let id = if let Some(resolved) = pick.get("resolved") {
+            let [resolved] = resolved
+                .as_array()
+                .map(Vec::as_slice)
+                .ok_or("its selection identities are malformed")?
+            else {
+                return Err("its selection must resolve to one identity per pick".into());
+            };
+            if kind(resolved) != Some(expected) {
+                return Err("its selection resolves to another topology kind".into());
+            }
+            payload(resolved).as_str()
+        } else {
+            if target.as_object().is_none_or(|v| v.len() != 2) || kind(target) != Some(expected) {
+                return Err("its selection does not name bodies".into());
+            }
+            payload(target).as_str()
         }
-        let id = payload(target)
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .ok_or("its body identity is missing")?;
+        .filter(|id| !id.is_empty())
+        .ok_or("its body identity is missing")?;
         if !seen.insert(id) {
             return Err("its body selection repeats a body".into());
         }

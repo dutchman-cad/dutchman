@@ -83,10 +83,13 @@ fn seeds(
         // The mapper refuses a face seed or a body seed by its own reason: SolidCraft repeats
         // whole features, and the design names no model body a pick resolves to.
         Some("faces") => Ok((json!([{"kind": "faces"}]), Vec::new())),
-        Some("bodies") => Ok((
-            json!([{"kind": "bodies", "value": {"kind": "unresolved"}}]),
-            Vec::new(),
-        )),
+        Some("bodies") => {
+            let bodies = super::body::selection(seeds.get("bodies"))?;
+            Ok((
+                json!([{"kind":"bodies","value":{"kind":"bodies","value":bodies}}]),
+                Vec::new(),
+            ))
+        }
         _ => Err("its seeds are malformed".to_owned()),
     }
 }
@@ -848,5 +851,23 @@ mod tests {
         assert!(project_seeds(unknown, layout)
             .unwrap_err()
             .contains("not part of the history"));
+    }
+}
+
+#[cfg(test)]
+mod resolved_body_tests {
+    use super::*;
+
+    #[test]
+    fn body_seeds_keep_resolved_bodies() {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let plan = Plan::new(&design).unwrap();
+        let operand = json!({"kind":"bodies","bodies":{"at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"test:design:feature#1"},
+                "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}}});
+        let (rows, dependencies) = seeds(Some(&operand), "consumer", &plan).unwrap();
+        assert_eq!(rows[0]["value"]["value"], json!(["test:model:body#1"]));
+        assert!(dependencies.is_empty());
     }
 }
