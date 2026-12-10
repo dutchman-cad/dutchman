@@ -28814,6 +28814,20 @@ fn a_hole_pointing_out_of_the_part_keeps_its_direction_in_the_design() {
 #[test]
 fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
     let Some(cli) = solidcraft() else { return };
+    // Use the CLI's actual release: detected() intentionally caps the default output target.
+    let version = dutchman_solidcraft::solidcraft_version(&Verification::With(cli.clone()))
+        .and_then(|line| {
+            line.split_whitespace()
+                .last()?
+                .trim_start_matches('v')
+                .parse::<dutchman_solidcraft::SolidCraftVersion>()
+                .ok()
+        })
+        .expect("the configured SolidCraft CLI must report its release");
+    if !dutchman_solidcraft::VersionGate::HoleSketchPointSide.supported(version) {
+        eprintln!("skipped: a hole kept pointing out of the part needs SolidCraft 0.54 or newer");
+        return;
+    }
     let cut = |points: &[[f64; 2]], direction: [f64; 3]| {
         let volume = volumes(&cli, &written(&drilled_cube(points, direction)).0);
         assert_eq!(volume.len(), 1);
