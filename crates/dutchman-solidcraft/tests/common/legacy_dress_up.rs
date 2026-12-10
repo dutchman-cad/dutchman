@@ -27,6 +27,29 @@ fn selection(value: &Value, kind: &str) -> Option<Value> {
     ) {
         return Some(json!({"at":{"kind":"input"},"picks":{"kind":"unread"}}));
     }
+    if kind == "body" && value.get("kind")?.as_str()? == "generated" {
+        let bodies = value.pointer("/value/bodies")?.as_array()?;
+        let producer = bodies.first()?.get("feature")?;
+        if bodies
+            .iter()
+            .any(|body| body.get("feature") != Some(producer))
+        {
+            return None;
+        }
+        let rows: Option<Vec<_>> = bodies
+            .iter()
+            .map(|body| {
+                Some(json!({
+                    "target":{"kind":"feature_result","value":body.get("feature")?},
+                    "resolved":[{"kind":"body","value":body.get("local_id")?}]
+                }))
+            })
+            .collect();
+        return Some(
+            json!({"at":{"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":producer}}},
+            "picks":{"kind":"named","value":rows?}}),
+        );
+    }
     let ids = match value.get("kind")?.as_str()? {
         "historical" | "resolved" => value.get("value")?.get(&plural)?.as_array()?,
         name if name == plural => value.get("value")?.as_array()?,
@@ -325,5 +348,31 @@ mod repetition_regressions {
                 serde_json::from_value(row.clone()).unwrap();
             assert_eq!(row["value"]["seeds"]["bodies"]["picks"]["kind"], "unread");
         }
+    }
+}
+
+#[cfg(test)]
+mod generated_selection_tests {
+    use super::*;
+
+    #[test]
+    fn generated_bodies_are_picked_after_their_producer() {
+        let selected = selection(
+            &json!({"kind":"generated","value":{"bodies":[{
+            "feature":"f3d:model:feature#2","local_id":"cube"}],"native":"selection"}}),
+            "body",
+        )
+        .unwrap();
+        let _: cadmpeg_ir::design::selection::OrderedSelection =
+            serde_json::from_value(selected.clone()).unwrap();
+        assert_eq!(
+            selected["at"],
+            json!({"kind":"pinned","value":{"kind":"after","value":{
+            "kind":"feature","value":"f3d:model:feature#2"}}})
+        );
+        assert_eq!(
+            selected["picks"]["value"][0]["resolved"],
+            json!([{"kind":"body","value":"cube"}])
+        );
     }
 }
