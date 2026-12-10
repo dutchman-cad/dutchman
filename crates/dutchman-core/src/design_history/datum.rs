@@ -2,15 +2,13 @@
 //! is not a construction solver.
 use serde_json::{json, Value};
 
-use super::json::{kind, payload, text};
+use super::json::{kind, payload};
 
 const MAX_VALUES: usize = 100_000;
 
 struct Datum {
-    /// Keep the complete source row for identity, options and provenance proofs.
-    pub feature: Value,
-    pub element: String,
-    pub resolved: Vec<Value>,
+    element: String,
+    resolved: Vec<Value>,
 }
 
 /// Reads one datum feature completely from its own record: its typed operation, no overrides,
@@ -70,7 +68,6 @@ fn row(feature: &Value) -> Result<Datum, String> {
         );
     }
     Ok(Datum {
-        feature: feature.clone(),
         element: name.to_owned(),
         resolved,
     })
@@ -164,7 +161,6 @@ mod tests {
     fn design_only_plane_keeps_complete_source_row_and_resolved_frame() {
         let wire = feature("plane", plane());
         let datum = row(&wire).unwrap();
-        assert_eq!(datum.feature, wire);
         assert_eq!(datum.resolved[0]["origin"]["z"], 4.0);
         let projected = project(&wire).unwrap();
         assert_eq!(projected["kind"], "datum_plane");

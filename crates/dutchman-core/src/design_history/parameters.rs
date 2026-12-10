@@ -319,13 +319,6 @@ impl<'a> Binder<'a> {
     }
 
     /// The number of a dimension: its literal, or the resolved value of the parameter it binds.
-    /// A binder for a reader that resolves no parameters: a parameter-bound value declines,
-    /// as before parameters were projected.
-    pub(super) fn literal_only() -> Binder<'static> {
-        static NONE: Value = Value::Null;
-        Binder::new(&NONE)
-    }
-
     pub(super) fn number(&self, dimension: &Value) -> Result<f64, String> {
         if self.design.is_null() {
             return super::json::number(dimension);
