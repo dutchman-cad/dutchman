@@ -47,6 +47,10 @@ macro_rules! texts {
 }
 
 texts! {
+    ExpectFusion => "expect.fusion",
+    ExpectOnshape => "expect.onshape",
+    ExpectFusionMore => "expect.fusion_more",
+    ExpectOnshapeMore => "expect.onshape_more",
     DropZoneBoards => "drop_zone.boards" [programs],
     FormatListAnd => "formats.list_and" [programs, last],
     OnshapeLinkKeys => "onshape.link_keys",

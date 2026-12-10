@@ -612,5 +612,9 @@
   "sync_offer.note": "Will you keep editing this file? Dutchman Sync converts it again whenever it changes.",
   "sync_offer.button": "Keep it up to date",
   "sync_offer.cannot_open": "Cannot open Dutchman Sync: {reason}",
-  "help_menu.about_sync": "About Dutchman Sync"
+  "help_menu.about_sync": "About Dutchman Sync",
+  "expect.fusion": "* Linked components need a .f3z export.",
+  "expect.onshape": "* Converts one Part Studio at a time; Onshape assemblies aren't converted yet.",
+  "expect.fusion_more": "Learn more about exporting from Fusion",
+  "expect.onshape_more": "Learn more about exporting from Onshape"
 }
