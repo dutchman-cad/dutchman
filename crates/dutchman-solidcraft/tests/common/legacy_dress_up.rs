@@ -83,15 +83,25 @@ pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {
         }
         "pattern" => {
             let seeds = value.get("seeds")?.as_array()?;
-            let ids: Option<Vec<_>> = seeds
-                .iter()
-                .map(|s| {
-                    (s.get("kind")?.as_str()? == "feature")
-                        .then(|| s.get("value").cloned())
-                        .flatten()
-                })
-                .collect();
-            json!({"seeds":{"kind":"features","features":picks(&ids?,"feature_result")},"layout":layout(value.get("pattern")?)?,"instances":{"kind":"implicit","value":[]}})
+            let seed_kind = seeds.first()?.get("kind")?.as_str()?;
+            let seed = match seed_kind {
+                "feature" => {
+                    let ids: Option<Vec<_>> = seeds
+                        .iter()
+                        .map(|s| {
+                            (s.get("kind")?.as_str()? == "feature")
+                                .then(|| s.get("value").cloned())
+                                .flatten()
+                        })
+                        .collect();
+                    json!({"kind":"features","features":picks(&ids?,"feature_result")})
+                }
+                "bodies" if seeds.len() == 1 => {
+                    json!({"kind":"bodies","bodies":selection(seeds.first()?.get("value")?,"body")?})
+                }
+                _ => return None,
+            };
+            json!({"seeds":seed,"layout":layout(value.get("pattern")?)?,"instances":{"kind":"implicit","value":[]}})
         }
         _ => return None,
     };
@@ -151,6 +161,15 @@ fn layout(value: &Value) -> Option<Value> {
                 json!({"kind":"path","value":{"path":super::profile(value.pointer("/path/value")?.as_str()?),"run":{"spacing":{"kind":"pitch","value":{"count":lit(value.get("count")?.clone()),"pitch":lit(value.get("spacing")?.clone())}},"increments":[]}}}),
             )
         }
+        "scale" => {
+            let center = match value.pointer("/center/kind")?.as_str()? {
+                "first_seed_centroid" => json!({"kind":"centroid"}),
+                _ => return None,
+            };
+            return Some(
+                json!({"kind":"scale","value":{"center":center,"factor":lit(value.get("final_factor")?.clone()),"count":lit(value.get("count")?.clone())}}),
+            );
+        }
         "composite" => {
             let stages: Option<Vec<_>> = value
                 .get("stages")?
@@ -168,6 +187,19 @@ fn layout(value: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn body_seeds_and_refused_scale_layout_remain_typed() {
+        let row = operation("pattern", &json!({
+            "seeds":[{"kind":"bodies","value":{"kind":"bodies","value":["test:geometry:body#1"]}}],
+            "pattern":{"kind":"scale","center":{"kind":"first_seed_centroid"},"final_factor":2.0,"count":10001}
+        })).unwrap();
+        let _: cadmpeg_ir::design::feature::FeatureOperation =
+            serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(row["value"]["seeds"]["kind"], "bodies");
+        assert_eq!(row["value"]["layout"]["kind"], "scale");
+        assert_eq!(row["value"]["layout"]["value"]["count"], lit(json!(10001)));
+    }
 
     #[test]
     fn dress_up_rows_deserialize_as_current_cadmpeg_operations() {

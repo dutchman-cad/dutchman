@@ -126,7 +126,14 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
             .collect::<Vec<_>>());
         let mut boundaries: BTreeMap<String, Vec<Value>> = BTreeMap::new();
         let mut vertices: BTreeMap<String, String> = BTreeMap::new();
-        for (i, sample) in rows(input, "edge_geometry").iter().enumerate() {
+        // Membership is authoritative: samples retained by a negative fixture must
+        // not resurrect an edge that the fixture explicitly removed.
+        let selected_edges = rows(input, "edges");
+        let samples: Vec<_> = rows(input, "edge_geometry")
+            .into_iter()
+            .filter(|s| selected_edges.contains(&s["edge"]))
+            .collect();
+        for (i, sample) in samples.iter().enumerate() {
             let (curve, range) = carrier(sample);
             records["curves"]
                 .as_array_mut()
@@ -168,17 +175,20 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
             let geometry = rows(input, "face_geometry")
                 .into_iter()
                 .find(|f| f["face"] == face);
-            let shape = geometry.as_ref().map(|f| f["surface"].clone()).or_else(|| {
-                rows(&wire["geometry"], "faces")
-                    .iter()
-                    .find(|f| f["id"] == face)
-                    .and_then(|f| {
-                        rows(&wire["geometry"], "surfaces")
-                            .into_iter()
-                            .find(|s| s["id"] == f["surface"])
-                    })
-                    .map(|s| s["geometry"]["value"].clone())
-            });
+            let shape = geometry
+                .as_ref()
+                .and_then(|f| f.get("surface").filter(|s| !s.is_null()).cloned())
+                .or_else(|| {
+                    rows(&wire["geometry"], "faces")
+                        .iter()
+                        .find(|f| f["id"] == face)
+                        .and_then(|f| {
+                            rows(&wire["geometry"], "surfaces")
+                                .into_iter()
+                                .find(|s| s["id"] == f["surface"])
+                        })
+                        .map(|s| s["geometry"]["value"].clone())
+                });
             let shape = shape.or_else(|| infer_surface(wire, input, &face));
             let Some(shape) = shape else { continue };
             let coedges = boundaries.remove(name).unwrap_or_default();
@@ -199,7 +209,7 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
             records["faces"].as_array_mut().unwrap().push(json!({"id":face,"shell":id("shell",body_index),"surface":surface,"sense":if geometry.as_ref().is_some_and(|g|g["reversed"]==true){"reversed"}else{"forward"},"loops":if coedges.is_empty() {json!({"kind":"partial_unspecified","loops":[]})} else {json!({"kind":"classified","outer":ring,"inner":[]})}}));
         }
         // Edges without face adjacency are explicit wire members, not orphan records.
-        let wires: Vec<_> = rows(input, "edge_geometry")
+        let wires: Vec<_> = samples
             .into_iter()
             .filter(|s| rows(s, "faces").is_empty())
             .map(|s| json!({"kind":"wire_edge","id":s["edge"]}))
@@ -269,6 +279,45 @@ pub(super) fn qualify(wire: &mut Value) {
             }
         }
     }
+    // Selection-only labels need the same qualification even when no state exists.
+    fn selections(v: &Value, labels: &mut BTreeMap<String, String>) {
+        match v {
+            Value::Array(a) => {
+                for v in a {
+                    selections(v, labels);
+                }
+            }
+            Value::Object(o) => {
+                for (key, v) in o {
+                    if ["name", "native", "codec"].contains(&key.as_str()) {
+                        continue;
+                    }
+                    if let Some(kind) = match key.as_str() {
+                        "edges" => Some("edge"),
+                        "faces" => Some("face"),
+                        "vertices" => Some("vertex"),
+                        "bodies" => Some("body"),
+                        _ => None,
+                    } {
+                        for id in v
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .filter(|s| !s.contains('#'))
+                        {
+                            labels
+                                .entry(id.to_owned())
+                                .or_insert_with(|| format!("test:historical:{kind}#{id}"));
+                        }
+                    }
+                    selections(v, labels);
+                }
+            }
+            _ => {}
+        }
+    }
+    selections(wire, &mut labels);
     fn visit(v: &mut Value, labels: &BTreeMap<String, String>) {
         match v {
             Value::String(s) => {
@@ -297,6 +346,17 @@ pub(super) fn qualify(wire: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selection_only_labels_are_qualified_without_a_stored_input() {
+        let mut wire = json!({"model":{"features":[{"name":"lower","edges":["lower"]}]}});
+        qualify(&mut wire);
+        assert_eq!(
+            wire["model"]["features"][0]["edges"][0],
+            "test:historical:edge#lower"
+        );
+        assert_eq!(wire["model"]["features"][0]["name"], "lower");
+    }
 
     #[test]
     fn historical_labels_match_selections_without_renaming_display_names() {

@@ -169,7 +169,10 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
             );
         }
         "sheet_metal_edge_flange" => {
-            let edges = v.get("edges")?.get("value")?.get("edges")?.as_array()?;
+            let edges = v.get("edges")?.get("value")?;
+            let edges = edges
+                .as_array()
+                .or_else(|| edges.get("edges")?.as_array())?;
             let picks: Vec<_> = edges
                 .iter()
                 .map(|id| json!({"target":{"kind":"native","value":{}},"native":{"codec":"test","value":{"kind":"text","value":id}},"resolved":[{"kind":"edge","value":id}]}))
@@ -320,6 +323,25 @@ fn spatial_curve(g: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn final_body_edges_reach_the_typed_flange_projector() {
+        let row = operation(
+            "sheet_metal_edge_flange",
+            &json!({
+                "edges":{"kind":"edges","value":["test:geometry:edge#1"]},
+                "height":{"kind":"distance","value":30.0},"angle":1.5,"bend_radius":2.0
+            }),
+        )
+        .unwrap();
+        let _: cadmpeg_ir::design::feature::FeatureOperation =
+            serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(row["value"]["kind"]["kind"], "flange");
+        assert_eq!(
+            row["value"]["kind"]["value"]["edges"]["picks"]["value"][0]["resolved"][0]["value"],
+            "test:geometry:edge#1"
+        );
+    }
 
     #[test]
     fn sweep_and_loft_payloads_use_the_locked_design_types() {
