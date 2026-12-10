@@ -13,12 +13,20 @@ fn design_connector(connector: &Value) -> Value {
         None => json!({"kind": "native", "value": {"codec": "f3d",
             "value": {"kind": "text", "value": "external"}}}),
     };
+    let path = if connector
+        .pointer("/operand/container/kind")
+        .and_then(Value::as_str)
+        == Some("root")
+    {
+        Vec::new()
+    } else {
+        vec![json!({"occurrence": occurrence})]
+    };
     json!({"kind": "frame", "after": [], "resolved_in": {},
         "resolved": {"x_axis": column(0), "y_axis": column(1), "z_axis": column(2), "origin": column(3)},
         "inputs": [{"reference": {"kind": "picks", "value": {"at": {"kind": "current"},
             "picks": {"kind": "named", "value": [{"target": {"kind": "principal", "value": {"entity": "frame"}},
-                "context": {"kind": "occurrence", "value": [
-                    {"occurrence": occurrence}]}}]}}}}]})
+                "context": {"kind": "occurrence", "value": path}}]}}}}]})
 }
 
 fn literal(value: &Value) -> Value {
@@ -60,10 +68,10 @@ fn design_joint(row: &Value) -> Value {
     let mut limits = Vec::new();
     if let Some(range) = kind.get("angular_limits") {
         let mut bounds = serde_json::Map::new();
-        if let Some(minimum) = range.get("minimum") {
+        if let Some(minimum) = range.get("minimum").filter(|value| !value.is_null()) {
             bounds.insert("min".to_owned(), literal(minimum));
         }
-        if let Some(maximum) = range.get("maximum") {
+        if let Some(maximum) = range.get("maximum").filter(|value| !value.is_null()) {
             bounds.insert("max".to_owned(), literal(maximum));
         }
         limits.push(json!({"kind": "rotation", "axis": "z", "limits": bounds}));
@@ -166,6 +174,17 @@ pub(crate) fn legacy_joints_to_design(wire: &mut Value, scope: &str, timeline: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absent_limit_bounds_are_not_null_literals() {
+        let row = design_joint(&json!({"operands": {"value": {
+            "kind": {"kind": "revolute", "angular_limits": {
+                "minimum": null, "maximum": 1.0}},
+            "connectors": [{}, {}]}}}));
+        let bounds = &row["kind"]["value"]["limits"][0]["limits"];
+        assert!(bounds.get("min").is_none());
+        assert_eq!(bounds["max"], literal(&json!(1.0)));
+    }
 
     #[test]
     fn joints_extend_the_existing_timeline_and_ground_its_scope() {

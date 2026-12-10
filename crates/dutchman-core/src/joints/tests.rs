@@ -263,3 +263,12 @@ fn a_joint_naming_an_unplaced_or_foreign_component_is_left_out_alone() {
         "it joins a component of another design"
     );
 }
+
+#[test]
+fn an_empty_occurrence_path_names_the_design_root() {
+    let mut value = frame("a");
+    value["inputs"][0]["reference"]["value"]["picks"]["value"][0]["context"]["value"] = json!([]);
+    let row = connector(&value, &BTreeMap::new()).unwrap();
+    assert_eq!(row["operand"]["container"], json!({"kind": "root"}));
+    assert_eq!(row["frame"], json!(IDENTITY));
+}
