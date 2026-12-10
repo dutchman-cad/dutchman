@@ -220,6 +220,11 @@ fn recognises_all_format_extensions_and_shared_part_contents() {
             b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
             Format::AlibrePart,
         ),
+        (
+            "x.AD_ASM",
+            b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
+            Format::AlibreAssembly,
+        ),
         ("x.3dm", b"3D Geometry File Format       80", Format::Rhino),
         ("x.sat", b"700 0 0 0\n", Format::Acis),
         ("x.sab", b"ACIS BinaryFile", Format::Acis),
