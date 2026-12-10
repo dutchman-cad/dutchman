@@ -1115,7 +1115,7 @@ fn files_the_plugin_does_not_open_say_what_the_app_opens() {
             Error::UnknownFormat {
                 path: "folder.zip".into(),
             },
-            "whole folders and batches",
+            "whole folders, and batches",
         ),
     ] {
         let text = crate::notice::failure_in(name, &error);
