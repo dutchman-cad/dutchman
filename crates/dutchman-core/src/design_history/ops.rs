@@ -45,6 +45,8 @@ pub(super) fn project(
         }
         Some(family @ ("shell" | "draft" | "offset")) => super::dress_up::project(family, payload(operation), feature, &plan.input_topologies, binder),
         Some("sheet_metal") => super::sheet::project(payload(operation), feature, plan, sketches, binder),
+        Some("primitive") => super::primitive::project(payload(operation), binder),
+        Some("move_faces" | "delete_faces" | "replace_faces" | "transform_bodies" | "split" | "combine") => super::body::project(operation, feature, plan, sketches, binder),
         Some("unresolved") => Err("the source states only its family".to_owned()),
         Some("native") => Err("the source states only its own kind".to_owned()),
         Some(other) => Err(format!("a {other} is not projected yet")),
@@ -162,7 +164,7 @@ fn operation_of(output: &Value) -> Result<Option<&'static str>, String> {
 
 /// The Boolean of an output. A combination the design does not state is written as the model
 /// row's own unresolved state, which the mapper refuses with its own reason.
-fn required_op(output: &Value) -> Result<&'static str, String> {
+pub(super) fn required_op(output: &Value) -> Result<&'static str, String> {
     Ok(operation_of(output)?.unwrap_or("unresolved"))
 }
 
