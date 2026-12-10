@@ -272,3 +272,16 @@ fn an_empty_occurrence_path_names_the_design_root() {
     assert_eq!(row["operand"]["container"], json!({"kind": "root"}));
     assert_eq!(row["frame"], json!(IDENTITY));
 }
+
+#[test]
+fn an_unqualified_connector_keeps_its_root_frame() {
+    let mut root = frame("a");
+    root["inputs"][0]["reference"]["value"]["picks"]["value"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("context");
+    root["resolved"]["origin"]["x"] = json!(12.0);
+    let mapped = connector(&root, &BTreeMap::new()).unwrap();
+    assert_eq!(mapped["operand"]["container"], json!({"kind":"root"}));
+    assert_eq!(mapped["frame"][0][3], json!(12.0));
+}

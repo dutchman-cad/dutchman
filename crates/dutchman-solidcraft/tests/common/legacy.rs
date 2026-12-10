@@ -89,16 +89,71 @@ fn strip(wire: &mut Value, field: &str) -> bool {
 }
 
 fn to_design(wire: &mut Value) {
+    // Editing geometry or one projected arena must not round-trip every other arena
+    // through this deliberately partial adapter. Keep the original design records
+    // wherever the caller left the projected view unchanged.
+    let original_design = wire["design"].clone();
+    let original_view = dutchman_core::ir_wire::from_value(wire.clone())
+        .ok()
+        .and_then(|ir| dutchman_core::ir_wire::to_value(&ir).ok());
+    let unchanged = |arena: &str| {
+        original_view.as_ref().is_some_and(|original| {
+            wire["model"].get(arena).is_some()
+                && wire["model"].get(arena) == original["model"].get(arena)
+        })
+    };
+    let mut keep_features = unchanged("features");
+    let keep_sketches = unchanged("sketches");
+    let keep_entities = unchanged("sketch_entities");
+    let keep_parameters = unchanged("parameters");
     let Some(model) = wire.get_mut("model").and_then(Value::as_object_mut) else {
         return;
     };
-    let features = model.remove("features");
+    let mut features = model.remove("features");
+    // Reference sketches need owning design features even in an assembly with no
+    // body history. Preserve the product's stated ownership when creating them.
+    let definitions = model
+        .get("product_definitions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     let sketches = model.remove("sketches");
     let entities = model.remove("sketch_entities");
     let parameters = model.remove("parameters");
     model.remove("sketch_constraints");
     if features.is_none() && sketches.is_none() && entities.is_none() && parameters.is_none() {
         return;
+    }
+    if let Some(sketches) = sketches.as_ref().and_then(Value::as_array) {
+        let mut rows = features
+            .take()
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default();
+        for (index, sketch) in sketches.iter().enumerate() {
+            let Some(id) = sketch["id"].as_str() else {
+                continue;
+            };
+            if rows
+                .iter()
+                .any(|row| row["definition"].to_string().contains(id))
+            {
+                continue;
+            }
+            let mut carrier = json!({"id": format!("synthetic:reference:feature#{index}"),
+                "ordinal": rows.len(), "name": sketch["name"],
+                "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {
+                    "sketch": {"kind": "planar", "sketch": id}}}}});
+            if let Some(owner) = definitions.iter().find(|owner| {
+                owner["sketches"]
+                    .as_array()
+                    .is_some_and(|ids| ids.contains(&json!(id)))
+            }) {
+                carrier["product_definition"] = owner["id"].clone();
+            }
+            rows.push(carrier);
+            keep_features = false;
+        }
+        features = Some(json!(rows));
     }
     let design = wire["design"].take();
     let mut design = if design.is_object() {
@@ -192,7 +247,12 @@ fn to_design(wire: &mut Value) {
         let rows: Vec<Value> = parameters.as_array().cloned().unwrap_or_default();
         design["parameters"] = Value::Array(
             rows.iter()
-                .map(|row| parameter(row, &scope, &members))
+                .enumerate()
+                .map(|(position, row)| {
+                    let mut row = row.clone();
+                    row["ordinal"] = json!(position);
+                    parameter(&row, &scope, &members)
+                })
                 .collect(),
         );
         if design.get("scopes").is_none() {
@@ -200,6 +260,20 @@ fn to_design(wire: &mut Value) {
                 "occurrences": {}, "current": [], "unproduced": []}]);
             design["containers"] = json!([{"kind": "ordered", "value": {"id": timeline, "kind": "timeline",
                 "members": [], "folders": [], "rollback": {"kind": "end"}}}]);
+        }
+    }
+    for (keep, arena) in [
+        (keep_features, "features"),
+        (keep_features, "scopes"),
+        (keep_features, "containers"),
+        (keep_sketches, "sketches"),
+        (keep_entities, "sketch_entities"),
+        (keep_parameters, "parameters"),
+    ] {
+        if keep {
+            if let Some(rows) = original_design.get(arena) {
+                design[arena] = rows.clone();
+            }
         }
     }
     wire["design"] = design;
@@ -1009,5 +1083,34 @@ mod tests {
         let row = entity(&json!({"id": "spline", "sketch": "sketch",
             "geometry": {"kind": "nurbs", "curve": curve}}));
         assert_eq!(row["definition"]["value"]["value"], curve);
+    }
+}
+
+#[cfg(test)]
+mod preservation_tests {
+    use super::*;
+
+    #[test]
+    fn geometry_edits_preserve_the_original_design_records() {
+        let mut wire = serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
+        wire["design"] = json!({
+            "scopes": [{"definition": SCOPE, "roots": [TIMELINE],
+                "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []}],
+            "containers": [{"kind": "ordered", "value": {"id": TIMELINE,
+                "kind": "timeline", "members": [{"kind": "feature", "value": feature_id(1)}],
+                "folders": [], "rollback": {"kind": "end"}}}],
+            "features": [super::super::datum(1, "Reference plane")]
+        });
+        let ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let mut view = dutchman_core::ir_wire::to_value(&ir).unwrap();
+        let original = view["design"].clone();
+        view["geometry"]["bodies"][0]["name"] = json!("Renamed solid");
+        let rebuilt = from_value(view).unwrap();
+        let result = dutchman_core::ir_wire::to_value(&rebuilt).unwrap();
+        assert_eq!(result["design"], original);
+        assert_eq!(
+            result["geometry"]["bodies"][0]["name"],
+            json!("Renamed solid")
+        );
     }
 }

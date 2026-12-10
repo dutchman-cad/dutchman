@@ -355,7 +355,13 @@ fn connector(value: &Value, occurrences: &BTreeMap<&str, &Value>) -> Result<Valu
     let [pick] = list(picks, "value")? else {
         return Err("joint connector has several picks".to_owned());
     };
-    let context = field(pick, "context")?;
+    // An unqualified pick is in the owning definition: its frame is a root frame.
+    let Some(context) = pick.get("context") else {
+        return Ok(
+            json!({"frame":matrix,"operand":{"container":{"kind":"root"},
+            "subelements":[]}}),
+        );
+    };
     if text(context, "kind")? != "occurrence" {
         return Err(format!("{LEFT_OUT}it joins a component of another design"));
     }

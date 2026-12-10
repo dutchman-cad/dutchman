@@ -5,7 +5,9 @@ use serde_json::{json, Value};
 /// A connector's frame as the design states it: the placement's axes and origin, picked on one
 /// occurrence.
 fn design_connector(connector: &Value) -> Value {
-    let matrix = &connector["frame"];
+    let matrix = connector["frame"]
+        .get("matrix")
+        .unwrap_or(&connector["frame"]);
     let column = |c: usize| json!({"x": matrix[0][c], "y": matrix[1][c], "z": matrix[2][c]});
     // A connector in another design is stated as a native occurrence the design cannot place.
     let occurrence = match connector.pointer("/operand/container/occurrence") {
@@ -96,17 +98,38 @@ pub(crate) fn legacy_joints_to_design(wire: &mut Value, scope: &str, timeline: &
     else {
         return;
     };
-    if rows.is_empty() {
-        return;
+    // These rows replace the projected joint view; appending them to its source
+    // design would duplicate the same features on every fixture edit.
+    let mut replaced = std::collections::BTreeSet::new();
+    if let Some(features) = wire["design"]["features"].as_array_mut() {
+        features.retain(|feature| {
+            let joint = feature
+                .pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                == Some("joint");
+            if joint {
+                replaced.insert(feature["id"].clone().to_string());
+            }
+            !joint
+        });
+    }
+    if let Some(containers) = wire["design"]["containers"].as_array_mut() {
+        for container in containers {
+            if let Some(members) = container["value"]["members"].as_array_mut() {
+                members.retain(|member| !replaced.contains(&member["value"].to_string()));
+            }
+        }
     }
     let mut features = Vec::new();
     let mut grounded = serde_json::Map::new();
     for (index, row) in rows.iter().enumerate() {
         let id = row["id"].as_str().unwrap().to_owned();
         if row["operands"]["kind"] == "grounded" {
-            let occurrence = row["operands"]["value"]["connector"]["operand"]["container"]
-                ["occurrence"]
-                .as_str()
+            let connector = &row["operands"]["value"]["connector"];
+            let occurrence = connector
+                .pointer("/operand/container/occurrence")
+                .or_else(|| connector.pointer("/operand/occurrence"))
+                .and_then(Value::as_str)
                 .unwrap()
                 .to_owned();
             grounded.insert(
@@ -223,5 +246,24 @@ mod tests {
         let once = wire.clone();
         legacy_joints_to_design(&mut wire, "scope", "timeline");
         assert_eq!(wire, once);
+    }
+}
+
+#[cfg(test)]
+mod replacement_tests {
+    use super::*;
+
+    #[test]
+    fn editing_joint_rows_replaces_their_design_features() {
+        let frame = json!([[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]]);
+        let connector = json!({"frame":frame,"operand":{"container":{"kind":"root"}}});
+        let rows = json!([{"id":"joint", "operands":{"kind":"pair","value":{
+            "kind":{"kind":"fixed"},"connectors":[connector.clone(),connector]}}}]);
+        let mut wire = json!({"model":{"assembly_joints":rows.clone()}});
+        legacy_joints_to_design(&mut wire, "scope", "timeline");
+        let first = wire["design"].clone();
+        wire["model"]["assembly_joints"] = rows;
+        legacy_joints_to_design(&mut wire, "scope", "timeline");
+        assert_eq!(wire["design"], first);
     }
 }
