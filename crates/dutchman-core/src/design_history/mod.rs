@@ -20,8 +20,8 @@
 //! the parameter in source property `bound_parameter`; a parameter with no resolved value
 //! declines the feature, naming the parameter.
 
-mod datum;
 pub(crate) mod configuration;
+mod datum;
 mod extent;
 mod json;
 mod ops;
