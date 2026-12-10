@@ -91,7 +91,13 @@ const UNSHOWN: &str = "the source's final body has no chamfer face where either 
 const BOTH: &str = "the source's final body has a chamfer face both ways round, so which face takes the distance cannot be proven yet";
 /// Set by [`map`] on an edge group whose source set blends only the edges it lists.
 const LISTED: &str = "dutchman_listed_only";
-const CURVATURE: &str = "curvature-continuous fillets are not supported yet: SolidCraft rounds with a circular cross-section, which would change the fillet's shape";
+const CURVATURE: &str = "curvature-continuous fillets are not supported yet: SolidCraft's curvature-continuous fillet has a different fullness, which would change the fillet's shape";
+/// The first SolidCraft release whose `type: curvature` fillet can take the source's fullness.
+/// Up to 0.60.1 its fullness is fixed (equal in area to the circular fillet), while Fusion's
+/// differs, so the volumes differ by a few parts in ten thousand: too little for replay checks to
+/// catch reliably. None is known yet.
+const CURVATURE_BUILT_FROM: Option<crate::SolidCraftVersion> = None;
+const G2_GEOMETRY: &str = "curvature-continuous fillets require straight edges between planar faces with planar end faces; curved edges or non-planar faces are not supported yet";
 const SETS_UNREAD: &str = "its source set records cannot be read, so whether it runs on along tangent edges cannot be proven yet";
 const OVERLAPPING_CHAINS: &str = "overlapping blend groups with different tangent-chain settings are not supported yet: their combined edge selection cannot be proven equivalent";
 const SETS_UNMATCHED: &str = "its source sets do not line up with its edge groups, so which of them run on along tangent edges cannot be told yet";
@@ -110,6 +116,7 @@ pub(crate) struct Pending {
     pub(super) edges: Vec<Input>,
     /// A 45-degree chamfer, written as an equal-distance one.
     pub(super) angle_chamfer: bool,
+    pub(super) curvature: bool,
     /// Its edges may be proven square from SolidCraft's replayed faces
     /// ([`crate::VersionGate::SquareFaceChamfer`]), with every edge its tangent chain carries
     /// it on to; otherwise a straight edge needs square straight neighbors.
@@ -136,7 +143,10 @@ impl Pending {
     /// Whether proving it needs SolidCraft's faces of the bodies before it: a chamfer that
     /// depends on which faces meet at a full circle, or a 45-degree chamfer on a curved edge.
     pub(super) fn needs_faces(&self) -> bool {
-        (self.angle_chamfer && self.square_faces && self.edges.iter().any(|input| !input.straight))
+        self.curvature
+            || (self.angle_chamfer
+                && self.square_faces
+                && self.edges.iter().any(|input| !input.straight))
             || ((self.angle_chamfer || self.unequal.is_some())
                 && self.edges.iter().any(|input| input.circle.is_some()))
     }
@@ -288,11 +298,21 @@ pub(super) fn map(
         .and_then(Value::as_array)
         .filter(|groups| !groups.is_empty() && groups.len() <= LIMIT)
         .ok_or("its edge groups are missing")?;
+    let curvatures = source_curvatures(feature, kind, groups.len())?;
+    if curvatures.iter().any(|v| *v)
+        && CURVATURE_BUILT_FROM.is_none_or(|first| ctx.target_version < first)
+    {
+        return Err(CURVATURE.to_owned());
+    }
     let groups: Vec<Value> = groups
         .iter()
         .zip(source_chains(feature, kind, groups.len())?)
-        .map(|(group, chain)| {
+        .zip(curvatures)
+        .map(|((group, chain), curvature)| {
             let mut group = group.clone();
+            if let Some(fields) = group.as_object_mut() {
+                fields.insert("dutchman_curvature".to_owned(), json!(curvature));
+            }
             if let (Some(false), Some(fields)) = (chain, group.as_object_mut()) {
                 fields.insert(LISTED.to_owned(), json!(true));
             }
@@ -359,11 +379,40 @@ fn refuse_mixed_overlaps(groups: &[Value]) -> Result<(), String> {
     Ok(())
 }
 
+fn source_curvatures(feature: &Value, kind: &str, groups: usize) -> Result<Vec<bool>, String> {
+    if kind != "fillet" {
+        return Ok(vec![false; groups]);
+    }
+    let Some(text) = feature
+        .pointer("/source_properties/fillet:sets")
+        .and_then(Value::as_str)
+    else {
+        return Ok(vec![false; groups]);
+    };
+    let records: Value = serde_json::from_str(text).map_err(|_| SETS_UNREAD)?;
+    let sets = records
+        .get("sets")
+        .and_then(Value::as_array)
+        .filter(|s| !s.is_empty() && s.len() <= LIMIT)
+        .ok_or(SETS_UNREAD)?;
+    let flags: Vec<bool> = sets
+        .iter()
+        .map(|s| s.get("curvature_continuity").and_then(Value::as_bool) == Some(true))
+        .collect();
+    if flags.len() == groups {
+        return Ok(flags);
+    }
+    match flags.first() {
+        Some(first) if flags.iter().all(|v| v == first) => Ok(vec![*first; groups]),
+        _ => Err(SETS_UNMATCHED.to_owned()),
+    }
+}
+
 /// Whether each of a blend's `groups` edge groups runs on along tangent edges, where the source's
 /// own set records say so and CADIR does not: Fusion keeps a fillet's or chamfer's sets, one per
 /// edge group in group order, in `fillet:sets` or `chamfer:sets`. `None` where the source does not
 /// say; SolidCraft then runs the blend on along tangent edges, as the source's blend does. A
-/// curvature-continuous fillet set is refused: SolidCraft's fillets are circular in section.
+/// curvature-continuous fillet set is handled separately by the version and geometry proofs.
 fn source_chains(feature: &Value, kind: &str, groups: usize) -> Result<Vec<Option<bool>>, String> {
     let key = if kind == "fillet" {
         "fillet:sets"
@@ -382,12 +431,6 @@ fn source_chains(feature: &Value, kind: &str, groups: usize) -> Result<Vec<Optio
         .and_then(|list| list.get("sets").and_then(Value::as_array).cloned())
         .filter(|sets| !sets.is_empty() && sets.len() <= LIMIT)
         .ok_or(SETS_UNREAD)?;
-    if sets
-        .iter()
-        .any(|set| set.get("curvature_continuity").and_then(Value::as_bool) == Some(true))
-    {
-        return Err(CURVATURE.to_owned());
-    }
     let chains: Vec<Option<bool>> = sets
         .iter()
         .map(|set| set.get("tangent_chain").and_then(Value::as_bool))
@@ -442,6 +485,7 @@ fn smooth_continuation(
             group.get("radius"),
             group.get("spec"),
             group.get("tangency_weight"),
+            group.get("dutchman_curvature"),
             group.get(LISTED)
         ])
     };
@@ -519,7 +563,8 @@ fn without_taken(
     let size = json!([
         group.get("radius"),
         group.get("spec"),
-        group.get("tangency_weight")
+        group.get("tangency_weight"),
+        group.get("dutchman_curvature")
     ]);
     let selection = group.get("edges");
     let state = selection
@@ -579,6 +624,13 @@ fn group(
     report: &mut Report,
     trimmed: bool,
 ) -> Result<(Value, Pending), String> {
+    let curvature = group.get("dutchman_curvature").and_then(Value::as_bool) == Some(true);
+    if curvature && group.pointer("/radius/kind").and_then(Value::as_str) != Some("constant") {
+        return Err(
+            "curvature-continuous fillets with a non-constant radius are not supported yet"
+                .to_owned(),
+        );
+    }
     let mut out = Map::new();
     out.insert("type".to_owned(), json!(kind));
     out.insert("suppressed".to_owned(), json!(false));
@@ -598,7 +650,10 @@ fn group(
         match law.get("kind").and_then(Value::as_str) {
             Some("constant") => {
                 out.insert("radius".to_owned(), json!(length(law.get("radius"))?));
-                out.insert("style".to_owned(), json!({"type": "constant"}));
+                out.insert(
+                    "style".to_owned(),
+                    json!({"type": if curvature { "curvature" } else { "constant" }}),
+                );
             }
             Some("chordal") => {
                 // SolidCraft's chord style takes the same width the source gives: the distance
@@ -696,6 +751,9 @@ fn group(
         }
         _ => return Err("blends require edges from their own feature input topology; edges of the final body are not supported yet".to_owned()),
     };
+    if curvature && inputs.iter().any(|input| !input.straight) {
+        return Err(G2_GEOMETRY.to_owned());
+    }
     let square_faces = crate::VersionGate::SquareFaceChamfer.supported(ctx.target_version);
     if angle_chamfer
         && !square_faces
@@ -746,6 +804,7 @@ fn group(
         subject: String::new(),
         edges: inputs,
         angle_chamfer,
+        curvature,
         square_faces,
         unequal,
         face: None,
@@ -753,7 +812,7 @@ fn group(
         trimmed,
         path: false,
     };
-    if weighted {
+    if weighted && !curvature {
         report.push(
             Severity::Info,
             describe(feature),
@@ -1290,6 +1349,15 @@ pub(crate) fn prove(
                 .to_owned(),
         );
     }
+    if pending.curvature {
+        for (b, e) in &chosen {
+            let edges = &bodies.get(*b).ok_or(INPUT)?.1;
+            let edge = edges.get(*e).ok_or(INPUT)?;
+            if !curvature_geometry(edge, edges, faces.get(*b).map_or(&[], Vec::as_slice)) {
+                return Err(G2_GEOMETRY.to_owned());
+            }
+        }
+    }
     let mut selections: Vec<Selection> = Vec::new();
     for ((body, _), point) in chosen.iter().zip(picks) {
         let name = bodies.get(*body).map(|(name, _)| name).ok_or(INPUT)?;
@@ -1517,6 +1585,23 @@ fn circle_sides(
 /// The two faces of its body that SolidCraft names in a rebuilt `edge`'s name, `A|B`; `None`
 /// unless each name is that of exactly one face. A face a blend made names the edge it rounds,
 /// as in `F2:blend(F1:-x|F1:-y)`, so the split ignores a bar inside brackets.
+fn curvature_geometry(edge: &ReplayedEdge, edges: &[ReplayedEdge], faces: &[ReplayedFace]) -> bool {
+    let planar = |edge: &ReplayedEdge| {
+        edge_faces(edge, faces).is_some_and(|pair| pair.iter().all(|f| f.normal.is_some()))
+    };
+    straight(edge)
+        && planar(edge)
+        && [edge.start, edge.end].iter().all(|end| {
+            let neighbors: Vec<_> = edges
+                .iter()
+                .filter(|other| {
+                    other.name != edge.name && (near(other.start, *end) || near(other.end, *end))
+                })
+                .collect();
+            !neighbors.is_empty() && neighbors.iter().all(|other| planar(other))
+        })
+}
+
 fn edge_faces<'a>(edge: &ReplayedEdge, faces: &'a [ReplayedFace]) -> Option<[&'a ReplayedFace; 2]> {
     let mut depth = 0usize;
     let mut split = None;
@@ -2486,6 +2571,7 @@ mod tests {
             subject: "Treatment".to_owned(),
             edges,
             angle_chamfer: false,
+            curvature: false,
             square_faces: false,
             unequal: None,
             face: None,
@@ -3590,7 +3676,13 @@ mod tests {
         let mut weighted = rounded(&["a"], 2.0);
         weighted["tangency_weight"] = json!(1.0);
         let g2 = set_records("fillet:sets", &[(Some(true), Some(true))]);
-        let error = blend("fillet", json!([weighted.clone()]), g2, None).unwrap_err();
+        let error = blend(
+            "fillet",
+            json!([weighted.clone()]),
+            g2,
+            Some(crate::SolidCraftVersion::V0_44_1),
+        )
+        .unwrap_err();
         assert_eq!(error, super::CURVATURE);
         assert_eq!(
             code(&error).as_deref(),
@@ -3605,7 +3697,7 @@ mod tests {
             "fillet",
             json!([rounded(&["a"], 2.0), rounded(&["b"], 1.0)]),
             mixed,
-            None
+            Some(crate::SolidCraftVersion::V0_44_1)
         )
         .is_err());
         // A tangent-continuous one is the circular fillet it was.
@@ -3614,6 +3706,62 @@ mod tests {
         assert_eq!(main["radius"], "2 mm");
         assert_eq!(main["style"], json!({"type": "constant"}));
         assert!(main.get("tangent_chain").is_none(), "{main}");
+    }
+
+    #[test]
+    fn curvature_fillets_keep_their_named_refusal_until_solidcraft_builds_them() {
+        // No SolidCraft release takes the source's fullness yet, so no target maps it.
+        assert!(super::CURVATURE_BUILT_FROM.is_none());
+        for version in ["0.54.1", "0.58.0", "0.59.0", "0.60.1"] {
+            let error = blend(
+                "fillet",
+                json!([rounded(&["a"], 2.0)]),
+                set_records("fillet:sets", &[(Some(false), Some(true))]),
+                Some(version.parse().unwrap()),
+            )
+            .unwrap_err();
+            assert_eq!(error, super::CURVATURE);
+        }
+    }
+
+    #[test]
+    fn curvature_geometry_requires_planar_sides_and_ends() {
+        use crate::verify::{ReplayedEdge, ReplayedFace};
+        let edge = |name: &str, start, end| ReplayedEdge {
+            name: name.to_owned(),
+            start,
+            end,
+            mid: super::scale(super::add(start, end), 0.5),
+            length: super::distance(start, end),
+            index: None,
+            circle: None,
+        };
+        let picked = edge("a|b", [0.0; 3], [10.0, 0.0, 0.0]);
+        let edges = vec![
+            picked.clone(),
+            edge("a|start", [0.0; 3], [0.0, 1.0, 0.0]),
+            edge("a|end", [10.0, 0.0, 0.0], [10.0, 1.0, 0.0]),
+        ];
+        let mut faces: Vec<_> = ["a", "b", "start", "end"]
+            .iter()
+            .map(|name| ReplayedFace {
+                name: (*name).to_owned(),
+                area: 10.0,
+                normal: Some([0.0, 0.0, 1.0]),
+                point: [0.0; 3],
+                cylinder: None,
+            })
+            .collect();
+        assert!(super::curvature_geometry(&picked, &edges, &faces));
+        for index in 0..faces.len() {
+            faces[index].normal = None;
+            assert!(!super::curvature_geometry(&picked, &edges, &faces));
+            faces[index].normal = Some([0.0, 0.0, 1.0]);
+        }
+        let mut curved = picked.clone();
+        curved.length += 1.0;
+        assert!(!super::curvature_geometry(&curved, &edges, &faces));
+        assert!(!super::curvature_geometry(&picked, &edges, &[]));
     }
 
     #[test]

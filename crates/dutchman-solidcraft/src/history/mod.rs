@@ -1926,6 +1926,7 @@ fn map_into(
                         subject: describe(feature),
                         edges: Vec::new(),
                         angle_chamfer: false,
+                        curvature: false,
                         square_faces: false,
                         unequal: None,
                         face: Some(proof),
@@ -3102,6 +3103,19 @@ fn map_feature(
         Some("base_feature") if base::holds_none(definition) => Ok(Mapped::Nothing),
         Some("base_feature") => base::map(feature, definition, ctx).map(Mapped::Feature),
         Some("insert_bodies") => base::insert(feature, definition, ctx).map(Mapped::Feature),
+        // Older Fusion decoders retain canvases as native operations. Match the
+        // record class, never the editable feature name: a canvas changes no solid.
+        Some("native") if definition.get("kind").and_then(Value::as_str) == Some("Canvas") => {
+            Ok(Mapped::Nothing)
+        }
+        // cadmpeg synthesizes this sentinel when body states have no timeline owner.
+        // It is evidence of an unplaced change, not a geometry-neutral native row.
+        Some("native")
+            if feature.get("id").and_then(Value::as_str)
+                == Some("f3d:history-tail:feature#body") =>
+        {
+            Err("a Fusion body-state change has no resolved timeline position; not supported yet: cadmpeg must associate the trailing body states with their owning feature before this history can continue".to_owned())
+        }
         // A flat-pattern record describes the flattened sheet; it changes no solid.
         Some("native")
             if matches!(
@@ -4199,6 +4213,71 @@ mod tests {
             name,
             json!({"kind": "native", "value": {"kind": native_kind, "parameters": {}}}),
         )
+    }
+
+    #[test]
+    fn native_canvases_are_not_needed_and_history_continues() {
+        let model = with(
+            cube(),
+            json!([
+                datum(1, 0),
+                native_named(2, 1, "Reference", "Canvas"),
+                opaque(3, 2, "Later")
+            ]),
+            json!([]),
+        );
+        let mapping = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        );
+        assert_eq!(
+            mapping.result.unwrap_err(),
+            "feature \"Later\": native is not mapped yet"
+        );
+        assert_eq!(
+            mapping.features.get(1).map(|f| f.status),
+            Some(FeatureStatus::NotNeeded)
+        );
+
+        // A display name alone must never exempt an unknown geometry operation.
+        let empty = Value::Null;
+        let mut ctx = Context::testing(&empty);
+        let impostor = native_named(4, 3, "Canvas", "UnknownSolidOperation");
+        assert!(map_feature(&impostor, &mut ctx, &mut Report::default(), &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn fusion_unplaced_body_states_stop_with_a_specific_reason() {
+        let mut tail = opaque(2, 1, "Synthetic tail");
+        tail["id"] = json!("f3d:history-tail:feature#body");
+        let model = with(cube(), json!([datum(1, 0), tail]), json!([]));
+        let mapping = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        );
+        let reason = mapping.result.unwrap_err();
+        assert!(reason.contains("body-state change has no resolved timeline position"));
+        assert_eq!(
+            mapping.features.last().unwrap().status,
+            FeatureStatus::Blocked
+        );
+
+        // An editable display name cannot turn an arbitrary native row into a tail.
+        let model = with(
+            cube(),
+            json!([datum(1, 0), opaque(2, 1, "Unprojected body history")]),
+            json!([]),
+        );
+        let reason = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        )
+        .result
+        .unwrap_err();
+        assert!(reason.ends_with("native is not mapped yet"));
     }
 
     #[test]
