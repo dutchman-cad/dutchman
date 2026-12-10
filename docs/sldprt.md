@@ -260,3 +260,10 @@ source result before the feature is kept editable. Missing or incomplete input
 geometry, unsupported curve bounds, and unverified results keep the original
 geometry. Final geometry alone cannot identify the next face in an earlier
 feature's input.
+
+When cadmpeg reports `sldprt/geometry.carrier-approximated`, Dutchman names the
+approximate curve carriers, preserves the reader's fit evidence, and asks you to check
+curved faces against the source. Exact curved boundaries are not guaranteed. This warning
+is not proof that a surface was tessellated: planar faces can already be present in the
+stored native body, before Dutchman writes STEP. Dutchman does not infer replacement
+analytic surfaces from those planes.

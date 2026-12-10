@@ -2509,3 +2509,7 @@ label), and `body` (the reply's kind from its Content-Type header: `JSON`, `HTML
 request identifiers or response body text.
 
 Fetch reports also include `notes` (an array of strings) for non-fatal capture gaps, including the number of references to other documents whose geometry was not fetched. Versioned external Part Studios successfully stored in the bundle are excluded from this count; the report schema and fields are unchanged.
+
+SolidWorks `sldprt/geometry.carrier-approximated` loss details explain the risk to curved
+boundaries and recommend checking the source. They retain cadmpeg's fit evidence. The loss
+code, severity, stage, and JSON fields are unchanged; this is not a surface-faceting diagnosis.
