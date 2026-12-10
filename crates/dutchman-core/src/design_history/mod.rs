@@ -30,6 +30,8 @@
 
 pub(crate) mod configuration;
 mod datum;
+mod body;
+mod primitive;
 mod extent;
 mod hole;
 mod json;
@@ -306,7 +308,7 @@ impl Plan {
             .get(id)
             .and_then(|feature| feature.pointer("/definition/operation"))
             .and_then(kind)
-            .is_some_and(|kind| matches!(kind, "hole" | "fillet" | "chamfer"))
+            .is_some_and(|kind| matches!(kind, "hole" | "fillet" | "chamfer" | "move_faces" | "delete_faces" | "split"))
     }
 
     /// Writes the rows of one timeline feature: the sketches it owns, then itself.
