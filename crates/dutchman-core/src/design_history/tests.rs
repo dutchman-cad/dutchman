@@ -1331,3 +1331,28 @@ fn unread_join_targets_after_a_possible_body_are_refused_by_name() {
                 && loss.detail.contains("unread join targets")));
     }
 }
+
+#[test]
+fn structural_native_nodes_project_without_a_refusal() {
+    // The shared projection must not depend on the source codec's namespace.
+    for kind in [
+        "tree_node",
+        "onshape:tree_node",
+        "fusion:tree_node",
+        "freecad:tree_node",
+    ] {
+        let ir = design_only(
+            vec![feature(1, "Structural node", native(kind))],
+            Vec::new(),
+            None,
+        );
+        let mut report = Report::default();
+        let (rows, projected) = super::project(&ir, &mut report).unwrap();
+        assert_eq!(projected.unprojected, 0, "{kind}");
+        assert_eq!(projected.features, 1);
+        assert_eq!(
+            rows["features"][0]["definition"]["value"]["kind"],
+            "tree_node"
+        );
+    }
+}
