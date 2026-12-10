@@ -574,5 +574,15 @@
   "send_to_app.checking": "Checking source…",
   "send_to_app.convert_again": "Convert again with other options",
   "send_to_app.report": "Report a problem",
-  "send_to_app.close": "Close"
+  "send_to_app.close": "Close",
+  "batch.problems": "{count} files have real problems. Send them so Dutchman can fix them",
+  "batch.notes": "{count} files converted with notes only",
+  "batch.notes_shape": "These notes don't change the shape.",
+  "batch.send": "Send these {count} files privately",
+  "batch.consent": "Open the existing private Discord steps for each listed file. Attach each original file in the private conversation; nothing is posted publicly. Opening the steps does not upload a file.",
+  "batch.confirm": "Open private send steps",
+  "batch.cancel": "Cancel",
+  "batch.ready": "Private steps opened; attach the file in the private conversation",
+  "batch.perfect": "{count} files converted perfectly. Open them in SolidCraft",
+  "batch.open": "Open"
 }

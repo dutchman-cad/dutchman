@@ -1618,3 +1618,20 @@ numbered name. Inputs in the same batch always get separate output names.
 Matching STEP recovery replaces an unchanged partial native design automatically.
 A design you edited or put in its place still requires your replacement choice.
 Dutchman replaces without asking a design Dutchman made from this same file and that is unchanged since; anything else asks. The mark checks the source path and the document.json CRC, so an untouched older conversion from that same path also qualifies. Immediately before replacement, the entire file must still match the content digest and file identity checked before conversion or retry.
+
+### Review a completed batch
+
+The app groups completed results so you can review both successes and problems:
+
+- **Converted perfectly** means the full feature history rebuilt and shape verification
+  passed. Info notes do not disqualify a file. Use **Open** beside a file to open its output
+  in SolidCraft.
+- **Real problems** include shape differences, missing geometry or placements, and history
+  that stopped or flattened. The summary lists the affected original files.
+- **Notes only** stays collapsed. These notes do not change the shape.
+
+**Send these files privately** asks for confirmation, then opens the same private Discord
+steps as a single-file report for each problem file. Attach the originals in the private
+conversation; opening the steps does not upload them. Per-file results say whether those
+steps opened or show an error. Nothing is posted publicly. Files without verification or
+rebuilt history are not labeled perfect; their detailed result cards remain available.

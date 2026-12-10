@@ -218,6 +218,8 @@ pub struct App {
     /// The row whose file the DM step sends privately, and the saved bundle to send instead of
     /// the original, once "Send the whole file privately" was chosen in the review.
     private_send: Option<(usize, PrivateAttachment)>,
+    batch_confirm: bool,
+    batch_private_results: Vec<(usize, Result<(), String>)>,
     /// The row the "Is there a problem?" panel is about, once chosen; else the first that needs
     /// attention.
     report_row: Option<usize>,
@@ -769,6 +771,8 @@ impl App {
                 stored.as_ref().and_then(|v| v.get("report_policy")),
             ),
             private_send: None,
+            batch_confirm: false,
+            batch_private_results: Vec::new(),
             report_row: None,
             report_done: None,
             report_locale: crate::i18n::Locale::default(),
@@ -1502,6 +1506,11 @@ impl App {
 
     /// Supplies a synthetic result without decoding a design for UI review.
     #[cfg(feature = "test-support")]
+    pub fn preview_batch_for_test(&mut self, rows: Vec<Row>) {
+        self.rows = rows;
+    }
+
+    #[cfg(feature = "test-support")]
     pub fn preview_result_for_test(&mut self, row: Row) {
         self.rows = vec![row];
     }
@@ -1976,6 +1985,8 @@ impl App {
                 self.report_row = None;
                 self.report_done = None;
                 self.private_send = None;
+        self.batch_confirm = false;
+        self.batch_private_results.clear();
                 self.consent.card = None;
                 // Queued retries refer to the rows of the previous batch.
                 self.collision_retries.clear();
@@ -3642,6 +3653,8 @@ impl App {
                 self.report_row = None;
                 self.report_done = None;
                 self.private_send = None;
+        self.batch_confirm = false;
+        self.batch_private_results.clear();
                 self.consent.card = None;
                 self.output_expanded = false;
                 self.keep_used_downloads();
@@ -4609,6 +4622,8 @@ impl App {
         self.report_row = None;
         self.report_done = None;
         self.private_send = None;
+        self.batch_confirm = false;
+        self.batch_private_results.clear();
         self.consent.card = None;
         self.rows.clear();
         self.offset = 0;
@@ -4926,12 +4941,95 @@ impl App {
 
     /// The results. With `own_scroll` they fill the rest of the column and scroll inside it,
     /// and a placeholder shows until there are any.
+    fn batch_problem_indices(&self) -> Vec<usize> {
+        self.rows.iter().enumerate().filter_map(|(index, row)| {
+            (row.status == Status::Failed || row.report.as_ref().is_some_and(|report| {
+                crate::batch_summary::classify(report) == crate::batch_summary::Kind::Problem
+            })).then_some(index)
+        }).collect()
+    }
+
+    fn batch_summary(&mut self, ui: &mut egui::Ui) {
+        use crate::i18n::{format, text, Text};
+        let locale = self.report_locale;
+        let perfect: Vec<_> = self.rows.iter().filter(|row| row.status == Status::Converted && row.report.as_ref().is_some_and(|report| {
+            crate::batch_summary::classify(report) == crate::batch_summary::Kind::Perfect
+        })).collect();
+        ui.heading(format(locale, Text::BatchPerfect, &[("count", &perfect.len().to_string())]));
+        let mut open = None;
+        for row in perfect {
+            ui.horizontal(|ui| {
+                ui.label(file_name(&row.input));
+                if let Some(output) = &row.output {
+                    if ui.button(text(locale, Text::BatchOpen)).clicked() {
+                        open = Some(output.clone());
+                    }
+                }
+            });
+        }
+        if let Some(output) = open {
+            if let Err(error) = self.act(Action::Open(output), ui.ctx()) {
+                self.notice = Some(error);
+            }
+        }
+        let problems = self.batch_problem_indices();
+        let count = problems.len().to_string();
+        ui.heading(format(locale, Text::BatchProblems, &[("count", &count)]));
+        for index in &problems {
+            if let Some(row) = self.rows.get(*index) {
+                ui.label(file_name(&row.input));
+            }
+        }
+        if !problems.is_empty() {
+            if ui.button(format(locale, Text::BatchSend, &[("count", &count)])).clicked() {
+                self.batch_confirm = true;
+            }
+            if self.batch_confirm {
+                ui.label(text(locale, Text::BatchConsent));
+                if ui.button(text(locale, Text::BatchConfirm)).clicked() {
+                    self.batch_confirm = false;
+                    self.batch_private_results.clear();
+                    for index in problems {
+                        // Explicitly select the original, never a previously selected bundle.
+                        let result = self.act(Action::Private(index, None), ui.ctx())
+                            .and_then(|()| self.dm_dutchy(index, ui.ctx()));
+                        self.batch_private_results.push((index, result));
+                    }
+                }
+                if ui.button(text(locale, Text::BatchCancel)).clicked() {
+                    self.batch_confirm = false;
+                }
+            }
+        }
+        for (index, result) in &self.batch_private_results {
+            if let Some(row) = self.rows.get(*index) {
+                ui.label(format!("{}: {}", file_name(&row.input), match result {
+                    Ok(()) => text(locale, Text::BatchReady),
+                    Err(error) => error.as_str(),
+                }));
+            }
+        }
+        let notes: Vec<_> = self.rows.iter().filter(|row| row.report.as_ref().is_some_and(|report| {
+            crate::batch_summary::classify(report) == crate::batch_summary::Kind::Notes
+        })).collect();
+        if !notes.is_empty() {
+            egui::CollapsingHeader::new(format(locale, Text::BatchNotes, &[("count", &notes.len().to_string())]))
+                .default_open(false).show(ui, |ui| {
+                    ui.label(text(locale, Text::BatchNotesShape));
+                    for row in notes { ui.label(file_name(&row.input)); }
+                });
+        }
+    }
+
     fn results(&mut self, ui: &mut egui::Ui, view: &present::RunView, own_scroll: bool) {
         let p = *theme::palette(ui);
         let heading = section_label(ui, &p, "Results");
         let reveal = self.reveal.take();
         if reveal == Some(Reveal::Results) {
             heading.scroll_to_me(Some(Align::Min));
+        }
+        if log_ready && self.rows.len() > 1 {
+            self.batch_summary(ui);
         }
         let first = (reveal == Some(Reveal::FirstIssue)).then_some(view.first_to_show);
         let mut action = None;
@@ -6700,6 +6798,33 @@ fn board_mask_supported() -> bool {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    #[test]
+    fn batch_send_selects_only_problem_files_after_confirmation() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| App::new(cc));
+        h.state_mut().file_manager = |_| Ok(());
+        h.state_mut().rows = [
+            serde_json::json!({"ok": true, "mode": "history", "verification": {"status": "verified"}}),
+            serde_json::json!({"ok": true, "verification": {"status": "differs"}}),
+            serde_json::json!({"ok": true, "losses": [{"level": "Info", "subject": "geometry"}]}),
+        ].into_iter().enumerate().map(|(index, report)| Row {
+            input: PathBuf::from(format!("synthetic-{index}.f3d")), output: None,
+            status: Status::Converted, progress: None, report: Some(report), job: None, size: None,
+        }).collect();
+        h.run_steps(4);
+        assert_eq!(h.state().batch_problem_indices(), vec![1]);
+        assert!(h.state().batch_private_results.is_empty());
+        h.get_by_label("Send these 1 files privately").click();
+        h.run_steps(4);
+        assert!(h.state().batch_private_results.is_empty());
+        h.get_by_label("Open private send steps").click();
+        h.run_steps(4);
+        assert_eq!(h.state().batch_private_results.len(), 1);
+        assert_eq!(h.state().batch_private_results[0].0, 1);
+    }
+
     use serde_json::json;
 
     use super::*;
