@@ -1852,7 +1852,9 @@ mod tests {
     #[test]
     fn installed_version_notices_are_pure_and_non_blocking() {
         for (found, status, notice) in [
-            (Some("0.59.0"), "newer", Some("SolidCraft 0.59 is newer than this Dutchman knows. Designs are written for 0.52 and open fine in 0.59.")),
+            (Some("0.61.0"), "newer", Some("SolidCraft 0.61 is newer than this Dutchman knows. Designs are written for 0.52 and open fine in 0.61.")),
+            (Some("0.59.0"), "current", None),
+            (Some("0.60.0"), "current", None),
             (Some("0.17.9"), "too_old", Some("SolidCraft 0.17 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
             (Some("0.18.1"), "current", None),
             (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),
@@ -1873,7 +1875,7 @@ mod tests {
         ] {
             let mut report = json!({"solidcraft": solidcraft_values(None, found.map(str::to_owned))});
             assert_eq!(report["solidcraft"]["status"], status);
-            assert_eq!(report["solidcraft"]["known_newest"], "0.58");
+            assert_eq!(report["solidcraft"]["known_newest"], "0.60");
             assert_eq!(solidcraft_notice(&report).as_deref(), notice);
             report["error"] = json!({"message": "conversion failed"});
             assert!(solidcraft_notice(&report).is_none());
@@ -1908,7 +1910,7 @@ mod tests {
         conversion_choices(&mut report, Path::new("missing.ipt"), &options);
         assert_eq!(
             report["solidcraft"],
-            json!({"target": "0.25", "found": null, "known_newest": "0.58", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.60", "status": "none_found", "target_reason": "explicit"})
         );
     }
 
@@ -1934,7 +1936,7 @@ mod tests {
         assert_eq!(writer.resolved_version(), target);
         assert_eq!(
             solidcraft_info(&options).unwrap(),
-            json!({"target": "0.25", "found": null, "known_newest": "0.58", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.60", "status": "none_found", "target_reason": "explicit"})
         );
         assert!(options.reported_solidcraft_version().is_none());
         assert!(!dir.path().join("solidcraft-cli.spawned").exists());

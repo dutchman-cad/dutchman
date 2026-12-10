@@ -357,7 +357,7 @@ command-line tool, `solidcraft-cli`, which comes with every
 [SolidCraft release](https://github.com/tangency-labs/solidcraft/releases). Installing the
 SolidCraft app is enough: Dutchman finds the tool inside it (on macOS, the newest
 `SolidCraft*.app` in `/Applications` or `~/Applications`; on Windows, `Program Files\SolidCraft`, else the install folder the installer recorded in the
-registry). On Windows, the MSI installer and the portable ZIP include `solidcraft-cli.exe`; the
+registry; on Linux, a Flatpak install of SolidCraft when nothing else is found). On Windows, the MSI installer and the portable ZIP include `solidcraft-cli.exe`; the
 single-file `SolidCraft-…-windows-x64.exe` download does not.
 `--solidcraft PATH`, `SOLIDCRAFT_CLI`, or `solidcraft-cli` on your `PATH` or beside Dutchman come first. The
 desktop app says which one it checks with, and **Choose solidcraft-cli…** in its
@@ -375,7 +375,7 @@ it says so under the check option:
 
 Dutchman is made for the current SolidCraft (any release from the last two weeks);
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
-`convert`, `convert-all`, or `watch`. The current window is 0.43–0.58; roundtrip
+`convert`, `convert-all`, or `watch`. The current window is 0.43–0.60; roundtrip
 checks cover the 0.18.2 opens-in floor and newest release. Each design targets the found CLI's version,
 even with `--no-verify`, else the default (currently 0.52, because 0.53's evaluation is slow).
 Versions below 0.18.2 and malformed versions are refused. Older targets remain accepted
