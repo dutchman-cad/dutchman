@@ -46,14 +46,11 @@ pub(super) fn profile(
         return Err("the selected sketch has no resolved geometry and plane".into());
     }
     let loops = physical_faces(&sketch, model, &mut recovery.budget)?;
-    let mut picks = BTreeSet::new();
+    let mut picks = BTreeMap::new();
     let mut selected = BTreeSet::new();
     for (pick, face) in faces {
         recovery.budget.work(1)?;
         let pick = pick.as_str().filter(|s| !s.is_empty()).ok_or(REFUSED)?;
-        if !picks.insert(pick) {
-            return Err("the sketch-region selection repeats a deterministic id".into());
-        }
         kind(face, "FACE", "IMPRINT")?;
         if operation(face, ".imprint")? != native {
             return Err("regions from multiple sketches are not supported yet".into());
@@ -94,6 +91,11 @@ pub(super) fn profile(
             [] => return Err("a sketch-region boundary selects construction geometry without a matching closed physical face; this selection is not supported yet".into()),
             _ => return Err(REFUSED.into()),
         };
+        if let Some(previous) = picks.insert(pick, index) {
+            if previous != index {
+                return Err("the sketch-region selection repeats a deterministic id with different resolved boundaries".into());
+            }
+        }
         selected.insert(index);
     }
     let mut regions = Vec::new();

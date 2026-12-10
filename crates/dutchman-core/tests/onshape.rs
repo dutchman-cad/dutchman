@@ -2575,17 +2575,14 @@ fn construction_witnesses_select_a_completed_physical_face_once() {
         let source = |name| json!({"entityType":"EDGE","historyType":"CREATION","queryType":"SKETCH_ENTITY","operationId":[format!("{native}.wireOp")],"sketchEntityId":name});
         let vertex = |partner, side| json!([{"entityType":"VERTEX","historyType":"CREATION","queryType":"INTERSECT","operationId":[format!("{native}.imprint")],"derivedFrom":[source("round"),source(partner)]},side]);
         let mut queries = Vec::new();
-        for (i, (start, end)) in [("east", "middle"), ("middle", "north")]
-            .into_iter()
-            .enumerate()
-        {
+        for (start, end) in [("east", "middle"), ("middle", "north")].into_iter() {
             let edge = json!({"entityType":"EDGE","historyType":"CREATION","queryType":"IMPRINT","operationId":[format!("{native}.imprint")],"derivedFrom":source("round"),
                 "disambiguationData":[{"disambiguationType":"TOPOLOGY","entities":[vertex(start,-1),vertex(end,1)]}]});
             let guide = json!({"entityType":"EDGE","historyType":"CREATION","queryType":"IMPRINT","operationId":[format!("{native}.imprint")],"derivedFrom":source("guide")});
             let face = json!({"entityType":"FACE","historyType":"CREATION","queryType":"IMPRINT","operationId":[format!("{native}.imprint")],
                 "disambiguationData":[{"disambiguationType":"TOPOLOGY","entities":[[edge,-1],[guide,1]]}]});
             let mut query = response["features"][1]["parameters"][2]["queries"][0].clone();
-            query["deterministicIds"] = json!([format!("piece-{i}")]);
+            query["deterministicIds"] = json!(["same-physical-face"]);
             query["queryString"] = json!(format!(
                 "query=qCompressed(1.0,{},id);",
                 serde_json::to_string(&format!("%{}", stop_compact(&face))).unwrap()
@@ -2782,5 +2779,74 @@ fn construction_recovery_preserves_direction_at_a_left_support_corner() {
             .unwrap();
         assert!(matches!(name, "round" | "leg-a" | "leg-b" | "hole"));
         assert_eq!(usage["reversed"], matches!(name, "round" | "hole"));
+    }
+}
+
+#[test]
+fn repeated_region_ids_require_the_same_resolved_boundary() {
+    for physical in [false, true] {
+        for conflict in [false, true] {
+            let bytes = changed(&fixture("default-plane-regions"), |path, response| {
+                if !path.ends_with("features.json") {
+                    return;
+                }
+                let native = response["features"][0]["featureId"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                let circle = |name, x, construction| {
+                    json!({"btType":"BTMSketchCurve-4","entityId":name,"isConstruction":construction,
+                    "geometry":{"btType":"BTCurveGeometryCircle-115","xCenter":x,"yCenter":0,"radius":0.002,"xDir":1,"yDir":0}})
+                };
+                response["features"][0]["constraints"] = json!([]);
+                response["features"][0]["entities"] = json!([
+                    circle("a", 0.0, false),
+                    circle("b", 0.01, false),
+                    circle("guide", 0.02, true)
+                ]);
+                let mut queries = Vec::new();
+                for name in ["a", if conflict { "b" } else { "a" }] {
+                    let edge = |name| {
+                        json!([{"entityType":"EDGE","historyType":"CREATION","queryType":"IMPRINT","operationId":[format!("{native}.imprint")],
+                        "derivedFrom":{"entityType":"EDGE","historyType":"CREATION","queryType":"SKETCH_ENTITY","operationId":[format!("{native}.wireOp")],"sketchEntityId":name}},1])
+                    };
+                    let mut boundaries = vec![edge(name)];
+                    if physical {
+                        boundaries.push(edge("guide"));
+                    }
+                    let face = json!({"entityType":"FACE","historyType":"CREATION","queryType":"IMPRINT","operationId":[format!("{native}.imprint")],
+                        "disambiguationData":[{"disambiguationType":"TOPOLOGY","entities":boundaries}]});
+                    let mut q = response["features"][1]["parameters"][2]["queries"][0].clone();
+                    q["deterministicIds"] = json!(["same-pick"]);
+                    q["queryString"] = json!(format!(
+                        "query=qCompressed(1.0,{},id);",
+                        serde_json::to_string(&format!("%{}", stop_compact(&face))).unwrap()
+                    ));
+                    queries.push(q);
+                }
+                response["features"][1]["parameters"][2]["queries"] = json!(queries);
+            });
+            let (model, report) = read(&bytes).unwrap();
+            assert_eq!(
+                kinds(&model),
+                if conflict {
+                    vec!["sketch", "native"]
+                } else {
+                    vec!["sketch", "extrude"]
+                },
+                "{:?}",
+                report.losses()
+            );
+            if conflict {
+                assert!(report.losses().iter().any(|l| l
+                    .detail
+                    .contains("repeats a deterministic id with different resolved boundaries")));
+            } else {
+                let wire = timeline(&model);
+                let regions = &wire["model"]["features"][1]["definition"]["value"]["value"]
+                    ["profile"]["value"]["value"]["regions"];
+                assert_eq!(regions.as_array().unwrap().len(), 1);
+            }
+        }
     }
 }
