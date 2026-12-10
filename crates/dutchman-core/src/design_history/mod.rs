@@ -67,11 +67,16 @@ pub fn parameters(ir: &CadIr) -> Vec<Parameter> {
     let Ok(view) = crate::ir_read::ReadView::new(ir) else {
         return Vec::new();
     };
+    parameters_in(&view)
+}
+
+/// The parameters of every scope in `view`.
+pub(crate) fn parameters_in(view: &crate::ir_read::ReadView) -> Vec<Parameter> {
     view.design()
         .rows("scopes")
         .iter()
         .filter_map(|scope| text(scope, "definition"))
-        .flat_map(|definition| parameters_read(&view, definition))
+        .flat_map(|definition| parameters_read(view, definition))
         .collect()
 }
 

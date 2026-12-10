@@ -55,7 +55,9 @@ fn parameter_history(ir: &CadIr, document: &mut Value) {
             ))
         })
         .collect();
-    let mut parameters = crate::design_history::parameters(ir);
+    // Read from the document built so far: ReadView::new would call to_value again.
+    let view = crate::ir_read::ReadView::from_document(document.clone());
+    let mut parameters = crate::design_history::parameters_in(&view);
     parameters.sort_by_key(|parameter| positions.get(&parameter.id).copied().unwrap_or(0));
     let rows: Vec<Value> = parameters
         .into_iter()

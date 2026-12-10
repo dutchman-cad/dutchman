@@ -76,6 +76,12 @@ impl ReadView {
         })
     }
 
+    /// A view of a document already written by `ir_wire::to_value`'s first steps, so building it
+    /// never calls back into `to_value`.
+    pub(crate) fn from_document(document: Value) -> Self {
+        Self { document }
+    }
+
     pub(crate) fn model(&self) -> Layer<'_> {
         self.layer("model")
     }
