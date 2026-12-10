@@ -24151,7 +24151,7 @@ fn circular_body_copies(axis: [f64; 2], later: Option<(&str, Value)>) -> Model {
             "angle": std::f64::consts::TAU, "count": 4})),
         json!([{"kind": "bodies", "value": cube_body()}]),
     );
-    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let (x, y) = (5.0 - axis[0], 5.0 - axis[1]);
     let at = |turns: [f64; 2]| format!("{},{},5", axis[0] + turns[0], axis[1] + turns[1]);
     wire["model"]["features"][2]["source_properties"] = json!({"body_centers": format!(
@@ -24179,7 +24179,7 @@ fn circular_body_copies(axis: [f64; 2], later: Option<(&str, Value)>) -> Model {
             "definition": {"kind": "operation", "value": operation},
             "outputs": [], "dependencies": [], "source_properties": {}, "source_content": []}));
     }
-    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -24247,11 +24247,11 @@ fn body_pattern_copies_sharing_a_center_stop_the_pick() {
 #[test]
 fn body_pattern_copies_whose_centers_are_not_the_turned_seed_stop_the_pick() {
     let mut model = circular_body_copies([-20.0, 0.0], Some(("b", join_into_cube())));
-    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     // `b` sits 5 mm from where the seed turned twice would put it.
     wire["model"]["features"][2]["source_properties"]["body_centers"] =
         json!("seed:5,5,5;a:-25,25,5;b:-40,-5,5;c:-15,-25,5");
-    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -24268,12 +24268,12 @@ fn body_pattern_copies_whose_centers_are_not_the_turned_seed_stop_the_pick() {
 #[test]
 fn a_two_instance_body_pattern_keeps_solidcraft_names_when_its_copy_is_picked() {
     let mut model = circular_body_copies([-20.0, 0.0], Some(("b", join_into_cube())));
-    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["features"][2]["definition"]["value"]["value"]["pattern"]["count"] = json!(2);
     wire["model"]["features"][2]["source_properties"]["body_centers"] =
         json!("seed:5,5,5;b:-45,-5,5");
     wire["model"]["feature_result_topologies"][0]["members"] = json!([{"kind": "body", "id": "b"}]);
-    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -24291,7 +24291,7 @@ fn a_two_instance_body_pattern_keeps_solidcraft_names_when_its_copy_is_picked() 
 #[test]
 fn a_pick_of_a_pattern_copy_after_unnamed_copies_is_refused() {
     let mut model = circular_body_copies([-20.0, 0.0], Some(("b", join_into_cube())));
-    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     // An earlier pattern of the same cube that nothing picks from: SolidCraft names its
     // copies `unit cube (2)` and so on, which the history does not track.
     let features = wire["model"]["features"].as_array_mut().unwrap();
@@ -24302,7 +24302,7 @@ fn a_pick_of_a_pattern_copy_after_unnamed_copies_is_refused() {
     features[2]["ordinal"] = json!(3);
     features[3]["ordinal"] = json!(4);
     features.insert(2, earlier);
-    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
