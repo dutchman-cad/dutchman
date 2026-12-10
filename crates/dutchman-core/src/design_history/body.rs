@@ -1,12 +1,17 @@
 //! Design body and face operands adapted to the history mapper rows.
+use super::json::{kind, number, payload, text, vector, xyz};
+use super::{parameters::Binder, sketch::Sketches, Plan};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
-use super::json::{kind, payload, number, vector, xyz, text};
-use super::{Plan, parameters::Binder, sketch::Sketches};
 type Projection = Result<(Value, Vec<String>), String>;
 
-pub(super) fn project(operation: &Value, feature: &str, plan: &Plan,
-    sketches: &Sketches<'_>, _binder: &Binder<'_>) -> Projection {
+pub(super) fn project(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+    _binder: &Binder<'_>,
+) -> Projection {
     let label = kind(operation).ok_or("its body operation is missing")?;
     let value = payload(operation);
     let row = match label {
@@ -21,59 +26,125 @@ pub(super) fn project(operation: &Value, feature: &str, plan: &Plan,
                     fields.insert("operands".into(), json!({"target":{"kind":"bodies","value":target},"tools":{"kind":"bodies","value":tools}}));
                 }
             } else {
-                let targets = if label == "split_face" { historical(row.get("targets"), feature, plan)? }
-                    else { json!({"kind":"bodies","value":selection(row.get("targets"))?}) };
-                let tool = row.get("tool").ok_or("its splitting tool is not resolved")?;
+                let targets = if label == "split_face" {
+                    historical(row.get("targets"), feature, plan)?
+                } else {
+                    json!({"kind":"bodies","value":selection(row.get("targets"))?})
+                };
+                let tool = row
+                    .get("tool")
+                    .ok_or("its splitting tool is not resolved")?;
                 let tool = match kind(tool) {
-                    Some("body") => json!({"kind":"body","value":{"kind":"bodies","value":selection(Some(payload(tool)))?}}),
-                    Some("faces") => json!({"kind":"faces","value":historical(Some(payload(tool)), feature, plan)?}),
+                    Some("body") => {
+                        json!({"kind":"body","value":{"kind":"bodies","value":selection(Some(payload(tool)))?}})
+                    }
+                    Some("faces") => {
+                        json!({"kind":"faces","value":historical(Some(payload(tool)), feature, plan)?})
+                    }
                     Some("sketch") => {
-                        let sketch = payload(tool).as_str().ok_or("its splitting sketch is not resolved")?;
+                        let sketch = payload(tool)
+                            .as_str()
+                            .ok_or("its splitting sketch is not resolved")?;
                         let carrier = super::ops::carrier(sketch, feature, plan, sketches)?;
-                        return Ok((json!({"kind":label,"value":{"targets":targets,"tool":tool,"method":row.get("method")}}), vec![carrier.to_owned()]));
+                        return Ok((
+                            json!({"kind":label,"value":{"targets":targets,"tool":tool,"method":row.get("method")}}),
+                            vec![carrier.to_owned()],
+                        ));
                     }
                     _ => return Err("its splitting tool is not resolved".into()),
                 };
-                if let Some(fields) = row.as_object_mut() { fields.insert("targets".into(), targets); fields.insert("tool".into(), tool); }
+                if let Some(fields) = row.as_object_mut() {
+                    fields.insert("targets".into(), targets);
+                    fields.insert("tool".into(), tool);
+                }
             }
             json!({"kind":label,"value":row})
         }
         "transform_bodies" => {
-            super::ops::refuse_stated(value, &["bodies","transformation","mode","native_options","source_settings"], &[])?;
+            super::ops::refuse_stated(
+                value,
+                &[
+                    "bodies",
+                    "transformation",
+                    "mode",
+                    "native_options",
+                    "source_settings",
+                ],
+                &[],
+            )?;
             let bodies = moved_bodies(value.get("bodies"))?;
-            let mode = value.get("mode").ok_or("its move or copy mode is not resolved")?;
+            let mode = value
+                .get("mode")
+                .ok_or("its move or copy mode is not resolved")?;
             let copies = match kind(mode) {
                 Some("move") => 0.0,
                 Some("copy") => {
-                    if number(mode.get("divisions").ok_or("its copy divisions are not resolved")?)? != 1.0 { return Err("divided body copies are not supported yet".into()); }
+                    if number(
+                        mode.get("divisions")
+                            .ok_or("its copy divisions are not resolved")?,
+                    )? != 1.0
+                    {
+                        return Err("divided body copies are not supported yet".into());
+                    }
                     let n = number(mode.get("count").ok_or("its copy count is not resolved")?)?;
-                    if n.fract() != 0.0 || !(1.0..=100_000.0).contains(&n) { return Err("its copy count is not supported yet".into()); } n
+                    if n.fract() != 0.0 || !(1.0..=100_000.0).contains(&n) {
+                        return Err("its copy count is not supported yet".into());
+                    }
+                    n
                 }
                 _ => return Err("its move or copy mode is not resolved".into()),
             };
-            let (translation, rotation) = motion(value.get("transformation").ok_or("its body transform is absent")?)?;
+            let (translation, rotation) = motion(
+                value
+                    .get("transformation")
+                    .ok_or("its body transform is absent")?,
+            )?;
             let mut row = json!({"bodies":{"kind":"bodies","value":bodies},"copies":copies as u64,"translation":xyz(translation)});
-            if let (Some(rotation), Some(fields)) = (rotation, row.as_object_mut()) { fields.insert("rotation".into(), rotation); }
+            if let (Some(rotation), Some(fields)) = (rotation, row.as_object_mut()) {
+                fields.insert("rotation".into(), rotation);
+            }
             json!({"kind":"move_body","value":row})
         }
         "move_faces" => {
-            super::ops::refuse_stated(value, &["faces","transformation","native_options","source_settings"], &[])?;
-            let (translation, rotation) = motion(value.get("transformation").ok_or("the motion of its faces is not given")?)?;
+            super::ops::refuse_stated(
+                value,
+                &[
+                    "faces",
+                    "transformation",
+                    "native_options",
+                    "source_settings",
+                ],
+                &[],
+            )?;
+            let (translation, rotation) = motion(
+                value
+                    .get("transformation")
+                    .ok_or("the motion of its faces is not given")?,
+            )?;
             let motion = if let Some(rotation) = rotation {
-                if translation.iter().any(|n| *n != 0.0) { return Err("the motion of its faces is not resolved".into()); }
+                if translation.iter().any(|n| *n != 0.0) {
+                    return Err("the motion of its faces is not resolved".into());
+                }
                 json!({"kind":"rotate","axis_origin":rotation.get("origin"),"axis_dir":rotation.get("direction"),"angle":rotation.get("angle")})
             } else {
-                let [x,y,z] = translation;
+                let [x, y, z] = translation;
                 let distance = x.hypot(y).hypot(z);
-                if distance == 0.0 { return Err("the motion of its faces is not resolved".into()); }
+                if distance == 0.0 {
+                    return Err("the motion of its faces is not resolved".into());
+                }
                 json!({"kind":"translate","direction":xyz(translation.map(|n| n / distance)),"distance":distance})
             };
             json!({"kind":"move_face","value":{"faces":historical(value.get("faces"), feature, plan)?,"motion":motion}})
         }
         "delete_faces" => {
-            super::ops::refuse_stated(value, &["faces","heal","native_options","source_settings"], &[])?;
+            super::ops::refuse_stated(
+                value,
+                &["faces", "heal", "native_options", "source_settings"],
+                &[],
+            )?;
             let heal = match value.get("heal").and_then(kind) {
-                Some("open") => false, Some("extend") => true,
+                Some("open") => false,
+                Some("extend") => true,
                 _ => return Err("whether it heals the gap is not given".into()),
             };
             json!({"kind":"delete_face","value":{"faces":historical(value.get("faces"), feature, plan)?,"heal":heal}})
@@ -85,22 +156,64 @@ pub(super) fn project(operation: &Value, feature: &str, plan: &Plan,
 }
 fn historical(selection: Option<&Value>, feature: &str, plan: &Plan) -> Result<Value, String> {
     let faces = named(selection, "face")?;
-    let mut states = plan.input_topologies.iter().filter(|s| text(s,"input_of") == Some(feature));
+    let mut states = plan
+        .input_topologies
+        .iter()
+        .filter(|s| text(s, "input_of") == Some(feature));
     let state = states.next().ok_or("its input topology is missing")?;
-    if states.next().is_some() { return Err("its input topology is ambiguous".into()); }
-    let held = state.get("faces").and_then(Value::as_array).ok_or("its input faces are missing")?;
-    if faces.iter().any(|id| !held.iter().any(|v| v.as_str() == Some(id))) { return Err("some of its faces are not resolved in its input topology".into()); }
-    Ok(json!({"kind":"historical","value":{"state":state.get("id"),"faces":faces,"native":"design input faces"}}))
+    if states.next().is_some() {
+        return Err("its input topology is ambiguous".into());
+    }
+    let held = state
+        .get("faces")
+        .and_then(Value::as_array)
+        .ok_or("its input faces are missing")?;
+    if faces
+        .iter()
+        .any(|id| !held.iter().any(|v| v.as_str() == Some(id)))
+    {
+        return Err("some of its faces are not resolved in its input topology".into());
+    }
+    Ok(
+        json!({"kind":"historical","value":{"state":state.get("id"),"faces":faces,"native":"design input faces"}}),
+    )
 }
 fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
     let value = value.ok_or("its moved bodies are not given")?;
-    if value.pointer("/at/kind").and_then(Value::as_str) != Some("input") || value.get("native").is_some() { return Err("its moved bodies are not selected at input".into()); }
-    let picks = value.pointer("/picks/value").and_then(Value::as_array).filter(|v| !v.is_empty() && v.len() <= 10_000).ok_or("its moved bodies are not given")?;
+    if value.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || value.get("native").is_some()
+    {
+        return Err("its moved bodies are not selected at input".into());
+    }
+    let picks = value
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .filter(|v| !v.is_empty() && v.len() <= 10_000)
+        .ok_or("its moved bodies are not given")?;
     let mut bodies = Vec::new();
     for pick in picks {
-        if pick.get("context").is_some() || pick.get("domain").is_some() || pick.get("native").is_some() { return Err("moved body instances are not supported yet".into()); }
-        let resolved = pick.get("resolved").and_then(Value::as_array).filter(|v| !v.is_empty()).ok_or("its moved body identities are not resolved")?;
-        for body in resolved { if kind(body) != Some("body") { return Err("its selection does not resolve only to bodies".into()); } bodies.push(payload(body).as_str().ok_or("its moved body identity is absent")?.to_owned()); }
+        if pick.get("context").is_some()
+            || pick.get("domain").is_some()
+            || pick.get("native").is_some()
+        {
+            return Err("moved body instances are not supported yet".into());
+        }
+        let resolved = pick
+            .get("resolved")
+            .and_then(Value::as_array)
+            .filter(|v| !v.is_empty())
+            .ok_or("its moved body identities are not resolved")?;
+        for body in resolved {
+            if kind(body) != Some("body") {
+                return Err("its selection does not resolve only to bodies".into());
+            }
+            bodies.push(
+                payload(body)
+                    .as_str()
+                    .ok_or("its moved body identity is absent")?
+                    .to_owned(),
+            );
+        }
     }
     Ok(bodies)
 }

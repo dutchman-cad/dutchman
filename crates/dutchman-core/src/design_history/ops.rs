@@ -25,11 +25,19 @@ pub(super) fn project(
         Some("helical_sweep") => {
             super::helix::project(payload(operation), feature, plan, sketches, binder)
         }
-        Some("extrude") if operation.pointer("/value/output/body/kind").and_then(Value::as_str) == Some("thin") => {
-            let (operands, profile) = super::dress_up::thin_operands(payload(operation), feature, plan, sketches)?;
+        Some("extrude")
+            if operation
+                .pointer("/value/output/body/kind")
+                .and_then(Value::as_str)
+                == Some("thin") =>
+        {
+            let (operands, profile) =
+                super::dress_up::thin_operands(payload(operation), feature, plan, sketches)?;
             let (mut row, dependencies) = extrude(&operands, feature, plan, sketches, binder)?;
             if let Some(profile) = profile {
-                if let Some(fields) = row.get_mut("value").and_then(Value::as_object_mut) { fields.insert("profile".into(), profile); }
+                if let Some(fields) = row.get_mut("value").and_then(Value::as_object_mut) {
+                    fields.insert("profile".into(), profile);
+                }
             }
             Ok((row, dependencies))
         }
@@ -43,10 +51,21 @@ pub(super) fn project(
         Some("pattern") => {
             super::pattern::project(payload(operation), feature, plan, sketches, binder)
         }
-        Some(family @ ("shell" | "draft" | "offset")) => super::dress_up::project(family, payload(operation), feature, &plan.input_topologies, binder),
-        Some("sheet_metal") => super::sheet::project(payload(operation), feature, plan, sketches, binder),
+        Some(family @ ("shell" | "draft" | "offset")) => super::dress_up::project(
+            family,
+            payload(operation),
+            feature,
+            &plan.input_topologies,
+            binder,
+        ),
+        Some("sheet_metal") => {
+            super::sheet::project(payload(operation), feature, plan, sketches, binder)
+        }
         Some("primitive") => super::primitive::project(payload(operation), binder),
-        Some("move_faces" | "delete_faces" | "replace_faces" | "transform_bodies" | "split" | "combine") => super::body::project(operation, feature, plan, sketches, binder),
+        Some(
+            "move_faces" | "delete_faces" | "replace_faces" | "transform_bodies" | "split"
+            | "combine",
+        ) => super::body::project(operation, feature, plan, sketches, binder),
         Some("unresolved") => Err("the source states only its family".to_owned()),
         Some("native") => Err("the source states only its own kind".to_owned()),
         Some(other) => Err(format!("a {other} is not projected yet")),

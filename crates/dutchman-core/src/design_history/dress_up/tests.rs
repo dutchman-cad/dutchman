@@ -8,9 +8,15 @@ fn state() -> Value {
 }
 fn operands(family: &str) -> Value {
     match family {
-        "shell" => json!({"removed":pick(),"thickness":{"kind":"one_side","value":{"value":{"kind":"literal","value":2.0},"side":{"kind":"inside"}}},"faces":[]}),
-        "offset" => json!({"sets":[{"faces":pick(),"distance":{"kind":"literal","value":2.0}}],"result":{"kind":"move"}}),
-        _ => json!({"sets":[{"faces":pick(),"angle":{"kind":"one","value":{"kind":"literal","value":0.1}}}],"neutral":{"inputs":[{"reference":{"kind":"picks","value":pick()}}],"resolved":{"normal":{"x":0.0,"y":0.0,"z":1.0}}},"pull":{"resolved":{"x":0.0,"y":0.0,"z":1.0}}}),
+        "shell" => {
+            json!({"removed":pick(),"thickness":{"kind":"one_side","value":{"value":{"kind":"literal","value":2.0},"side":{"kind":"inside"}}},"faces":[]})
+        }
+        "offset" => {
+            json!({"sets":[{"faces":pick(),"distance":{"kind":"literal","value":2.0}}],"result":{"kind":"move"}})
+        }
+        _ => {
+            json!({"sets":[{"faces":pick(),"angle":{"kind":"one","value":{"kind":"literal","value":0.1}}}],"neutral":{"inputs":[{"reference":{"kind":"picks","value":pick()}}],"resolved":{"normal":{"x":0.0,"y":0.0,"z":1.0}}},"pull":{"resolved":{"x":0.0,"y":0.0,"z":1.0}}})
+        }
     }
 }
 #[test]
@@ -20,7 +26,10 @@ fn shell_keeps_removed_faces_and_wall_side() {
     let (row, _) = project("shell", &operands("shell"), "f", &[state()], &binder).unwrap();
     assert_eq!(row["value"]["thickness"], 2.0);
     assert_eq!(row["value"]["outward"], false);
-    assert_eq!(row["value"]["removed_faces"]["value"]["state"], "f:design-input");
+    assert_eq!(
+        row["value"]["removed_faces"]["value"]["state"],
+        "f:design-input"
+    );
 }
 #[test]
 fn offset_keeps_signed_distance_in_move_face_row() {
@@ -28,7 +37,10 @@ fn offset_keeps_signed_distance_in_move_face_row() {
     let binder = Binder::new(&design);
     let (row, _) = project("offset", &operands("offset"), "f", &[state()], &binder).unwrap();
     assert_eq!(row["kind"], "move_face");
-    assert_eq!(row["value"]["motion"], json!({"kind":"offset","distance":2.0}));
+    assert_eq!(
+        row["value"]["motion"],
+        json!({"kind":"offset","distance":2.0})
+    );
 }
 #[test]
 fn draft_keeps_neutral_face_and_angle() {
@@ -36,7 +48,10 @@ fn draft_keeps_neutral_face_and_angle() {
     let binder = Binder::new(&design);
     let (row, _) = project("draft", &operands("draft"), "f", &[state()], &binder).unwrap();
     assert_eq!(row["value"]["angle"], 0.1);
-    assert_eq!(row["value"]["anchor"]["plane"]["value"]["faces"], json!(["face"]));
+    assert_eq!(
+        row["value"]["anchor"]["plane"]["value"]["faces"],
+        json!(["face"])
+    );
 }
 #[test]
 fn missing_or_ambiguous_input_never_uses_final_geometry() {
@@ -66,34 +81,58 @@ fn unsupported_laws_remain_refusals() {
     let design = json!({});
     let binder = Binder::new(&design);
     for (family, key, value) in [
-        ("shell", "thickness", json!({"kind":"symmetric","value":{"kind":"literal","value":2.0}})),
+        (
+            "shell",
+            "thickness",
+            json!({"kind":"symmetric","value":{"kind":"literal","value":2.0}}),
+        ),
         ("shell", "face_meeting", json!("all")),
         ("shell", "faces", json!([{"faces":pick()}])),
         ("offset", "result", json!({"kind":"copy"})),
         ("offset", "sets", json!([])),
-        ("draft", "sets", json!([{"faces":pick(),"angle":{"kind":"symmetric","value":{"kind":"literal","value":0.1}}}])),
-        ("draft", "pull", json!({"resolved":{"x":1.0,"y":0.0,"z":0.0}})),
+        (
+            "draft",
+            "sets",
+            json!([{"faces":pick(),"angle":{"kind":"symmetric","value":{"kind":"literal","value":0.1}}}]),
+        ),
+        (
+            "draft",
+            "pull",
+            json!({"resolved":{"x":1.0,"y":0.0,"z":0.0}}),
+        ),
         ("draft", "neutral", json!({"inputs":[]})),
     ] {
         let mut op = operands(family);
         op[key] = value;
-        assert!(project(family, &op, "f", &[state()], &binder).is_err(), "{family}/{key}");
+        assert!(
+            project(family, &op, "f", &[state()], &binder).is_err(),
+            "{family}/{key}"
+        );
     }
 }
 
 #[test]
 fn thin_curve_profile_uses_the_existing_extrusion_projection() {
-    use crate::design_history::tests::{blind, design_only, extrude, feature, feature_id, new_body, square_sketch};
+    use crate::design_history::tests::{
+        blind, design_only, extrude, feature, feature_id, new_body, square_sketch,
+    };
     let mut operation = extrude(1, Some(blind(5.0)), new_body());
     operation["value"]["output"]["body"] = json!({"kind":"thin","thickness":{"kind":"symmetric","value":{"kind":"literal","value":1.0}}});
     operation["value"]["profile"] = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch_entity","value":"test:design:sketch-entity#10"}}]}});
-    let ir = design_only(vec![feature(1, "Thin", operation.clone())], vec![square_sketch(1, 1)], None);
+    let ir = design_only(
+        vec![feature(1, "Thin", operation.clone())],
+        vec![square_sketch(1, 1)],
+        None,
+    );
     let design = serde_json::to_value(&ir.design).unwrap();
     let plan = super::super::Plan::new(&design).unwrap();
     let sketches = super::super::sketch::Sketches::new(&design);
     let binder = Binder::new(&design);
-    let (row, _) = super::super::ops::project(&operation, &feature_id(1), &plan, &sketches, &binder).unwrap();
+    let (row, _) =
+        super::super::ops::project(&operation, &feature_id(1), &plan, &sketches, &binder).unwrap();
     assert_eq!(row["value"]["profile"]["value"]["kind"], "sketch_entities");
     operation["value"]["profile"]["picks"]["value"][0]["target"]["value"] = json!("missing");
-    assert!(super::super::ops::project(&operation, &feature_id(1), &plan, &sketches, &binder).is_err());
+    assert!(
+        super::super::ops::project(&operation, &feature_id(1), &plan, &sketches, &binder).is_err()
+    );
 }

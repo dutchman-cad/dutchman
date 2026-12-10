@@ -332,7 +332,7 @@ fn operation(op: &Value) -> Value {
                 json!({"kind": "sheet_metal", "value": {"kind": {"kind": "wall", "value": wall},
                     "native_options": {}, "source_settings": {}}})
             })
-        },
+        }
         "native" => value["kind"].as_str().map(native),
         _ => None,
     };
