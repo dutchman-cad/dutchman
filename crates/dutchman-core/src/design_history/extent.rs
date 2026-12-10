@@ -99,13 +99,54 @@ pub(super) fn extrude_selected(
 ) -> Result<(Value, bool), String> {
     let start = span.get("start").unwrap_or(&Value::Null);
     let stop = span.get("end").unwrap_or(&Value::Null);
-    if kind(start) != Some("to_geometry") && kind(stop) != Some("to_geometry") {
+    let object = |v: &Value| matches!(kind(v), Some("to_geometry" | "to_plane" | "to_point"));
+    if !object(start) && !object(stop) {
         return extrude(span, binder);
     }
     if kind(span) != Some("between") {
         return Err("its object span is malformed".into());
     }
     let side = |limit: &Value| -> Result<Value, String> {
+        if matches!(kind(limit), Some("to_plane" | "to_point")) {
+            let construction = payload(limit);
+            super::ops::refuse_stated(
+                construction,
+                &["inputs", "after", "resolved", "resolved_in"],
+                &[],
+            )?;
+            // Only a single resolved construction is proven here. Never discard steps or
+            // configuration-specific results when converting to a model-view endpoint.
+            for field in ["inputs", "after"] {
+                if construction
+                    .get(field)
+                    .and_then(Value::as_array)
+                    .is_none_or(|v| !v.is_empty())
+                {
+                    return Err("its limit construction is not supported yet".into());
+                }
+            }
+            if construction
+                .get("resolved_in")
+                .and_then(Value::as_object)
+                .is_none_or(|v| !v.is_empty())
+            {
+                return Err("its configured limit is not supported yet".into());
+            }
+            let resolved = construction.get("resolved").unwrap_or(&Value::Null);
+            let termination = if kind(limit) == Some("to_plane") {
+                json!({"kind":"to_plane", "plane": {
+                    "origin":resolved.get("origin"), "normal":resolved.get("normal"),
+                    "u_axis":resolved.get("x_axis")}, "native":"design plane limit"})
+            } else {
+                let vertex = if super::json::vector(resolved).is_some() {
+                    json!({"kind":"point","value":resolved})
+                } else {
+                    json!({"kind":"native","value":"unresolved design point"})
+                };
+                json!({"kind":"to_vertex", "vertex":vertex})
+            };
+            return Ok(json!({"termination":termination}));
+        }
         if kind(limit) != Some("to_geometry") {
             return match end(limit, binder)? {
                 End::Amount(n) if n > 0.0 => Ok(blind(n)),
@@ -212,5 +253,56 @@ mod object_tests {
         assert!(extrude_selected(&span, &binder, |v| Ok(v.clone()))
             .unwrap_err()
             .contains("far"));
+    }
+}
+
+#[cfg(test)]
+mod constructed_limit_tests {
+    use super::*;
+
+    #[test]
+    fn constructed_planes_keep_both_sides_and_the_full_frame() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let plane = json!({"kind":"to_plane","value":{"inputs":[],"after":[],"resolved_in":{},
+            "resolved":{"origin":{"x":37,"y":-23,"z":10},
+            "normal":{"x":0,"y":0,"z":-2},"x_axis":{"x":1,"y":0,"z":0}}}});
+        for reversed in [false, true] {
+            let origin = json!({"kind":"at_origin"});
+            let span = if reversed {
+                json!({"kind":"between","start":plane,"end":origin})
+            } else {
+                json!({"kind":"between","start":origin,"end":plane})
+            };
+            let (row, against) =
+                extrude_selected(&span, &binder, |_| Err("not a face".into())).unwrap();
+            assert_eq!(against, reversed);
+            assert_eq!(
+                row["side"]["termination"]["plane"]["origin"],
+                plane["value"]["resolved"]["origin"]
+            );
+            assert_eq!(
+                row["side"]["termination"]["plane"]["normal"],
+                plane["value"]["resolved"]["normal"]
+            );
+        }
+        let span = json!({"kind":"between","start":plane,"end":plane});
+        let (row, _) = extrude_selected(&span, &binder, |_| Err("not a face".into())).unwrap();
+        assert_eq!(row["kind"], "two_sided");
+        assert_eq!(row["first"], row["second"]);
+        let mut stepped = span.clone();
+        stepped["end"]["value"]["after"] = json!([{"kind":"unknown"}]);
+        assert!(extrude_selected(&stepped, &binder, |_| Ok(Value::Null)).is_err());
+    }
+
+    #[test]
+    fn unresolved_point_limits_reach_the_vertex_refusal() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let span = json!({"kind":"between","start":{"kind":"at_origin"},"end":{
+            "kind":"to_point","value":{"inputs":[],"after":[],"resolved_in":{}}}});
+        let (row, _) = extrude_selected(&span, &binder, |_| Err("not a face".into())).unwrap();
+        assert_eq!(row["side"]["termination"]["kind"], "to_vertex");
+        assert_eq!(row["side"]["termination"]["vertex"]["kind"], "native");
     }
 }
