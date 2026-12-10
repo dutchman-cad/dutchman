@@ -743,4 +743,8 @@ A UNION of face queries selects one region per face with one deterministic id ea
 A full circle can also be trimmed to an arc by two opposite-side INTERSECT
 vertices when each partner has exactly one solved crossing. Stored tangency can
 prove a circle contact; a finite line segment can isolate a single crossing.
-Multiple candidate crossings remain not supported yet without a crossing order.
+Circular trims with two candidate crossings use the reported fallback described below.
+When a circular trim vertex has two crossings and no explicit order, the reader
+assumes canonical circle-angle order (side +1 lower, side -1 higher) and records
+`onshape/sketch-region.crossing-order-assumed`. The resulting boundary must still
+pass region closure and geometry checks.
