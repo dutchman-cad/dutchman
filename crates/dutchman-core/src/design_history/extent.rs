@@ -91,6 +91,91 @@ pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool)
     }
 }
 
+/// A resolved constructed plane, with axes expressed in the mapper's frame names.
+pub(super) fn plane(value: &Value) -> Result<Value, String> {
+    super::ops::refuse_stated(value, &["inputs", "after", "resolved_in", "resolved"], &[])?;
+    if ["inputs", "after", "resolved_in"].iter().any(|key| {
+        value.get(key).is_some_and(|v| match v {
+            Value::Array(a) => !a.is_empty(),
+            Value::Object(o) => !o.is_empty(),
+            _ => true,
+        })
+    }) {
+        return Err("a dependent extent plane is not supported yet".into());
+    }
+    let frame = value
+        .get("resolved")
+        .ok_or("its extent plane is unresolved")?;
+    super::ops::refuse_stated(frame, &["origin", "normal", "x_axis"], &[])?;
+    for key in ["origin", "normal", "x_axis"] {
+        super::json::vector(
+            frame
+                .get(key)
+                .ok_or("its extent plane frame is incomplete")?,
+        )?;
+    }
+    Ok(
+        json!({"origin":frame.get("origin"),"normal":frame.get("normal"),"u_axis":frame.get("x_axis")}),
+    )
+}
+
+/// Current face picks are passed to the mapper, which proves their earlier-body
+/// placement. Never substitute current geometry for a historical input selection.
+pub(super) fn faces(
+    selection: Option<&Value>,
+    feature: &str,
+    plan: &super::Plan,
+) -> Result<Value, String> {
+    let value = selection.ok_or("its extent face selection is missing")?;
+    if value.pointer("/at/kind").and_then(Value::as_str) != Some("current") {
+        return super::body::historical(selection, feature, plan);
+    }
+    let _: cadmpeg_ir::design::selection::SetSelection = serde_json::from_value(value.clone())
+        .map_err(|e| format!("its extent selection is not completely readable: {e}"))?;
+    super::ops::refuse_stated(value, &["at", "picks"], &[])?;
+    if value.get("at") != Some(&json!({"kind":"current"})) {
+        return Err("its extent anchor is not supported yet".into());
+    }
+    let picks = value.get("picks").ok_or("its extent picks are missing")?;
+    if kind(picks) == Some("unread") {
+        return Ok(json!({"kind":"unresolved"}));
+    }
+    let picks = payload(picks)
+        .as_array()
+        .filter(|p| p.len() <= 10_000)
+        .ok_or("its extent picks are not a bounded named selection")?;
+    let mut ids = Vec::new();
+    for pick in picks {
+        super::ops::refuse_stated(pick, &["target", "resolved", "native"], &[])?;
+        if pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+            && picks.len() == 1
+        {
+            return Ok(json!({"kind":"native","value":pick.get("native")}));
+        }
+        if pick.get("native").is_some()
+            || pick.pointer("/target/kind").and_then(Value::as_str) != Some("feature_result")
+        {
+            return Err("its extent pick is not a resolved face".into());
+        }
+        let resolved = pick
+            .get("resolved")
+            .and_then(Value::as_array)
+            .ok_or("its extent face is unresolved")?;
+        let [face] = resolved.as_slice() else {
+            return Err("its extent pick does not resolve to one face".into());
+        };
+        if kind(face) != Some("face") {
+            return Err("its extent pick is not a face".into());
+        }
+        ids.push(
+            payload(face)
+                .as_str()
+                .ok_or("its extent face identity is missing")?,
+        );
+    }
+    Ok(json!({"kind":"faces","value":ids}))
+}
+
 /// Object limits retain historical face identities for the existing mapper's geometry proof.
 pub(super) fn extrude_selected(
     span: &Value,
@@ -99,13 +184,18 @@ pub(super) fn extrude_selected(
 ) -> Result<(Value, bool), String> {
     let start = span.get("start").unwrap_or(&Value::Null);
     let stop = span.get("end").unwrap_or(&Value::Null);
-    if kind(start) != Some("to_geometry") && kind(stop) != Some("to_geometry") {
+    if !matches!(kind(start), Some("to_geometry" | "to_plane"))
+        && !matches!(kind(stop), Some("to_geometry" | "to_plane"))
+    {
         return extrude(span, binder);
     }
     if kind(span) != Some("between") {
         return Err("its object span is malformed".into());
     }
     let side = |limit: &Value| -> Result<Value, String> {
+        if kind(limit) == Some("to_plane") {
+            return Ok(json!({"termination":{"kind":"to_plane","plane":plane(payload(limit))?}}));
+        }
         if kind(limit) != Some("to_geometry") {
             return match end(limit, binder)? {
                 End::Amount(n) if n > 0.0 => Ok(blind(n)),
@@ -121,7 +211,11 @@ pub(super) fn extrude_selected(
             Some(offset) if kind(offset) == Some("translated") => binder.number(payload(offset))?,
             Some(_) => return Err("its object offset is not supported yet".into()),
         };
-        Ok(json!({"termination":{"kind":"to_face","face":face,"offset":offset}}))
+        if body.get("offset").is_none() {
+            Ok(json!({"termination":{"kind":"to_shape","target":face}}))
+        } else {
+            Ok(json!({"termination":{"kind":"to_face","face":face,"offset":offset}}))
+        }
     };
     if kind(start) == Some("at_origin") {
         Ok((json!({"kind":"one_sided","side":side(stop)?}), false))
@@ -203,7 +297,7 @@ mod object_tests {
             let (row, against) = extrude_selected(&span, &binder, |v| Ok(v.clone())).unwrap();
             assert_eq!(against, reversed);
             assert_eq!(
-                row["side"]["termination"]["face"],
+                row["side"]["termination"]["target"],
                 json!({"face":"synthetic"})
             );
         }
@@ -212,5 +306,38 @@ mod object_tests {
         assert!(extrude_selected(&span, &binder, |v| Ok(v.clone()))
             .unwrap_err()
             .contains("far"));
+    }
+}
+
+#[cfg(test)]
+mod face_operand_tests {
+    use super::*;
+
+    #[test]
+    fn current_faces_do_not_require_or_replace_input_topology() {
+        let plan = super::super::Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        let mut selection = json!({"at":{"kind":"current"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"feature_result","value":"test:design:feature#1"},
+            "resolved":[{"kind":"face","value":"test:brep:face#1"}]}]}});
+        assert_eq!(
+            faces(Some(&selection), "consumer", &plan).unwrap(),
+            json!({"kind":"faces","value":["test:brep:face#1"]})
+        );
+        selection["at"] = json!({"kind":"input"});
+        assert!(faces(Some(&selection), "consumer", &plan)
+            .unwrap_err()
+            .contains("input topology"));
+        selection["at"] = json!({"kind":"current"});
+        selection["picks"]["value"][0]["context"] = json!({"unsupported":true});
+        assert!(faces(Some(&selection), "consumer", &plan).is_err());
+    }
+
+    #[test]
+    fn constructed_planes_keep_the_frame_and_refuse_dependencies() {
+        let mut construction = json!({"inputs":[],"after":[],"resolved_in":{},"resolved":{
+            "origin":{"x":0.0,"y":0.0,"z":12.0},"normal":{"x":0.0,"y":0.0,"z":1.0},"x_axis":{"x":1.0,"y":0.0,"z":0.0}}});
+        assert_eq!(plane(&construction).unwrap()["origin"]["z"], 12.0);
+        construction["after"] = json!(["test:design:feature#1"]);
+        assert!(plane(&construction).is_err());
     }
 }
