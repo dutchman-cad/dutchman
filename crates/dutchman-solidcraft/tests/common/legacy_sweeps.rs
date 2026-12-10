@@ -172,7 +172,7 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
             let edges = v.get("edges")?.get("value")?.get("edges")?.as_array()?;
             let picks: Vec<_> = edges
                 .iter()
-                .map(|id| json!({"target":{"kind":"edge","value":id}}))
+                .map(|id| json!({"target":{"kind":"native","value":{}},"native":{"codec":"test","value":{"kind":"text","value":id}},"resolved":[{"kind":"edge","value":id}]}))
                 .collect();
             let mut data = json!({"edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}},"bend":{"radius_side":"inside"}});
             if let Some(r) = v.get("bend_radius") {
@@ -318,7 +318,7 @@ mod tests {
 
     #[test]
     fn sweep_and_loft_payloads_use_the_locked_design_types() {
-        let p = json!({"kind":"sketch","value":"test:sketch#1"});
+        let p = json!({"kind":"sketch","value":"test:design:sketch#1"});
         let sweep=operation("sweep", &json!({"shape":{"kind":"solid","op":"new_body","section":{"kind":"profile","value":p}},"path":p,"twist":0.5})).unwrap();
         let _: cadmpeg_ir::design::ops::swept::Sweep =
             serde_json::from_value(sweep["value"].clone()).unwrap();

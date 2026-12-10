@@ -180,15 +180,24 @@ fn sort_arenas(value: &mut Value) {
         let Some(arenas) = value.get_mut(home).and_then(Value::as_object_mut) else {
             continue;
         };
-        for rows in arenas.values_mut() {
+        for (arena, rows) in arenas.iter_mut() {
+            let key = if home == "design" && arena == "scopes" {
+                "definition"
+            } else {
+                "id"
+            };
             let Some(rows) = rows.as_array_mut() else {
                 continue;
             };
             if rows
                 .iter()
-                .all(|row| row.get("id").is_some_and(Value::is_string))
+                .all(|row| row.get(key).is_some_and(Value::is_string))
             {
-                rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+                rows.sort_by(|a, b| {
+                    a.get(key)
+                        .and_then(Value::as_str)
+                        .cmp(&b.get(key).and_then(Value::as_str))
+                });
             }
         }
     }
@@ -204,7 +213,11 @@ fn sort_arenas(value: &mut Value) {
                 .iter()
                 .all(|row| row.get("id").is_some_and(Value::is_string))
             {
-                rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+                rows.sort_by(|a, b| {
+                    a.get("id")
+                        .and_then(Value::as_str)
+                        .cmp(&b.get("id").and_then(Value::as_str))
+                });
             }
         }
     }
@@ -218,6 +231,25 @@ pub fn from_str(text: &str) -> Result<CadIr, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scopes_sort_by_definition_without_reordering_timeline_members() {
+        let mut wire = serde_json::json!({"design": {
+            "scopes": [{"definition": "z"}, {"definition": "a"}],
+            "containers": [{"id": "timeline", "members": ["z", "a"]}]
+        }});
+        sort_arenas(&mut wire);
+        assert_eq!(
+            wire["design"]["scopes"],
+            serde_json::json!([
+                {"definition": "a"}, {"definition": "z"}
+            ])
+        );
+        assert_eq!(
+            wire["design"]["containers"][0]["members"],
+            serde_json::json!(["z", "a"])
+        );
+    }
 
     #[test]
     fn spatial_projection_rows_are_not_document_arenas() {

@@ -1119,7 +1119,11 @@ mod preservation_tests {
             "containers": [{"kind": "ordered", "value": {"id": TIMELINE,
                 "kind": "timeline", "members": [{"kind": "feature", "value": feature_id(1)}],
                 "folders": [], "rollback": {"kind": "end"}}}],
-            "features": [super::super::datum(1, "Reference plane")]
+            "features": [super::super::datum(1, "Reference plane")],
+            "sketches": [], "sketch_entities": [], "sketch_constraints": [],
+            "spatial_sketches": [], "spatial_sketch_entities": [], "spatial_sketch_constraints": [],
+            "parameters": [], "spreadsheets": [], "sheet_metal_rules": [], "programs": [],
+            "configurations": [], "arrangements": [], "publications": [], "evaluations": []
         });
         let ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let mut view = dutchman_core::ir_wire::to_value(&ir).unwrap();
