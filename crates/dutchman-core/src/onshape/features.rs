@@ -507,36 +507,48 @@ pub(super) fn dependencies(
         }
         for source in rows(parameter, "queries")? {
             let mut query = source.clone();
+            let mut named = vec![source.clone()];
             if source
                 .get("queryString")
                 .and_then(Value::as_str)
                 .is_some_and(|text| text.contains("qCompressed("))
             {
                 let resolved = super::query::resolved(source)?;
-                for (key, value) in resolved
-                    .as_object()
-                    .ok_or("dependency query is not an object")?
-                {
-                    if query.get(key).is_some_and(|outer| outer != value) {
-                        return Err("feature dependency query fields contradict each other".into());
-                    }
-                    query
-                        .as_object_mut()
+                if resolved.get("queryType").and_then(Value::as_str) == Some("UNION") {
+                    named = super::query::resolved_leaves(source)?;
+                } else {
+                    for (key, value) in resolved
+                        .as_object()
                         .ok_or("dependency query is not an object")?
-                        .insert(key.clone(), value.clone());
+                    {
+                        if query.get(key).is_some_and(|outer| outer != value) {
+                            return Err(
+                                "feature dependency query fields contradict each other".into()
+                            );
+                        }
+                        query
+                            .as_object_mut()
+                            .ok_or("dependency query is not an object")?
+                            .insert(key.clone(), value.clone());
+                    }
+                    named = vec![query.clone()];
                 }
             }
             let mut explicit = Vec::new();
-            if query.get("featureId").is_some() {
-                explicit.push(text(&query, "featureId")?.to_owned());
-            }
-            if query.get("operationId").is_some() {
-                for operation in rows(&query, "operationId")? {
-                    let (native, _) = operation
-                        .as_str()
-                        .and_then(|operation| operation.rsplit_once('.'))
-                        .ok_or("feature dependency operation is unresolved")?;
-                    explicit.push(native.to_owned());
+            for operand in &named {
+                if operand.get("featureId").is_some() {
+                    explicit.push(text(operand, "featureId")?.to_owned());
+                }
+                if operand.get("operationId").is_some() {
+                    for operation in rows(operand, "operationId")? {
+                        let (native, _) = operation
+                            .as_str()
+                            .and_then(|s| s.rsplit_once('.'))
+                            .ok_or("feature dependency operation is unresolved")?;
+                        if !explicit.iter().any(|known| known == native) {
+                            explicit.push(native.to_owned());
+                        }
+                    }
                 }
             }
             let historical = match (operation, key) {
@@ -664,14 +676,22 @@ pub(super) fn map(
         "hasOffset",
         "isVariable",
         "isPartial",
-        "allowEdgeOverflow",
     ] {
         if enabled(feature, key)? {
             return Err(format!("{key} is not supported yet"));
         }
     }
+    if text(feature, "featureType")? == "fillet"
+        && parameter(feature, "allowEdgeOverflow").is_ok()
+        && !enabled(feature, "allowEdgeOverflow")?
+    {
+        return Err("allowEdgeOverflow false is not supported yet".into());
+    }
     if enabled(feature, "symmetric")? && text(feature, "featureType")? != "extrude" {
         return Err("symmetric extents for this feature are not supported yet".into());
+    }
+    if text(feature, "featureType")? != "fillet" && enabled(feature, "allowEdgeOverflow")? {
+        return Err("allowEdgeOverflow is not supported yet".into());
     }
     let scope = scope_queries(feature, "booleanScope")?;
     let scoped = if !scope.is_empty() {

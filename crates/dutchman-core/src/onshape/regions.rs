@@ -155,14 +155,21 @@ pub(super) fn profile(
     let mut sketch = None;
     let mut regions = Vec::new();
     let mut picks = BTreeSet::new();
+    let mut faces = Vec::new();
     for source in queries {
         recovery.budget.work(1)?;
-        let [pick] = rows(source, "deterministicIds")? else {
+        let ids = rows(source, "deterministicIds")?;
+        let leaves = query::resolved_leaves(source)?;
+        if ids.is_empty() || ids.len() != leaves.len() {
             return Err(
                 "a sketch-region query needs one boundary description per deterministic region"
                     .into(),
             );
-        };
+        }
+        faces.extend(ids.iter().zip(leaves));
+    }
+    for (pick, resolved) in faces {
+        recovery.budget.work(1)?;
         let pick = pick
             .as_str()
             .filter(|s| !s.is_empty())
@@ -170,7 +177,6 @@ pub(super) fn profile(
         if !picks.insert(pick) {
             return Err("the sketch-region selection repeats a deterministic id".into());
         }
-        let resolved = query::resolved(source)?;
         kind(&resolved, "FACE", "IMPRINT")?;
         let native = operation(&resolved, ".imprint")?;
         let sketch_id = id("sketch", native);
@@ -233,7 +239,9 @@ pub(super) fn profile(
                     .is_none_or(Value::is_null),
                 _ => false,
             };
-            if edge.get("disambiguationData").is_some() {
+            let line_trim = edge.get("disambiguationData").is_some()
+                && entity.pointer("/geometry/kind").and_then(Value::as_str) == Some("line");
+            if edge.get("disambiguationData").is_some() && !line_trim {
                 let range = ellipse_interval(edge, native, source_id, inputs)?;
                 entity
                     .get_mut("geometry")
@@ -242,6 +250,12 @@ pub(super) fn profile(
                     .insert("bounds".to_owned(), json!(range));
             }
             let mut resolved = Edge::new(entity_id.clone(), &entity)?;
+            if line_trim {
+                recovery
+                    .budget
+                    .work(model.sketch_entities.len().saturating_mul(2))?;
+                resolved.trim_line(line_interval(edge, native, source_id, &resolved, model)?);
+            }
             let clockwise = super::boolean_field(
                 inputs
                     .sketch_entity(native, source_id)?
@@ -281,6 +295,125 @@ pub(super) fn profile(
         json!({"kind": "sketch_regions", "value": {"sketch": sketch.ok_or("the sketch-region selection is empty")?, "regions": regions}}),
     )
 }
+/// The part of a stored line that a region boundary keeps. The two `INTERSECT` vertices of the
+/// boundary edge each lie where the line meets another sketch line; the kept interval runs between
+/// them, as fractions of the stored segment from its start to its end.
+fn line_interval(
+    edge: &Value,
+    native: &str,
+    source: &str,
+    line: &Edge,
+    model: &History,
+) -> Mapping<[f64; 2]> {
+    let refused = "the sketch-region intersection trimming is not supported yet";
+    let [data] = rows(edge, "disambiguationData")? else {
+        return Err(refused.into());
+    };
+    if text(data, "disambiguationType")? != "TOPOLOGY" {
+        return Err(refused.into());
+    }
+    let [first, second] = rows(data, "entities")? else {
+        return Err(refused.into());
+    };
+    let mut sides = Vec::new();
+    let mut parameters = Vec::new();
+    for vertex in [first, second] {
+        let [vertex, side] = vertex.as_array().map(Vec::as_slice).ok_or(refused)? else {
+            return Err(refused.into());
+        };
+        let side = side
+            .as_i64()
+            .filter(|s| matches!(s, -1 | 1))
+            .ok_or(refused)?;
+        kind(vertex, "VERTEX", "INTERSECT")?;
+        if operation(vertex, ".imprint")? != native {
+            return Err(refused.into());
+        }
+        let [a, b] = rows(vertex, "derivedFrom")? else {
+            return Err(refused.into());
+        };
+        let mut partner = None;
+        let mut has_source = false;
+        for curve in [a, b] {
+            kind(curve, "EDGE", "SKETCH_ENTITY")?;
+            if operation(curve, ".wireOp")? != native {
+                return Err(refused.into());
+            }
+            let name = text(curve, "sketchEntityId")?;
+            if name == source {
+                has_source = true;
+            } else {
+                partner = Some(name);
+            }
+        }
+        if !has_source {
+            return Err(refused.into());
+        }
+        let partner = partner.ok_or(refused)?;
+        let other = model
+            .sketch_entities
+            .iter()
+            .find(|e| e.id().as_str() == id("entity", &format!("{native}/{partner}")))
+            .ok_or("a sketch-region trimming curve has no solved geometry")?;
+        let other = Edge::new(other.id().as_str().to_owned(), other)?;
+        if text(&other.geometry, "kind")? != "line" {
+            return Err(refused.into());
+        }
+        sides.push(side);
+        parameters.push(line_crossing(line, &other)?);
+    }
+    if sides.first() == sides.last() {
+        return Err(refused.into());
+    }
+    let [one, two] = parameters.as_slice() else {
+        return Err(refused.into());
+    };
+    if one == two {
+        return Err("the sketch-region intersection interval is ambiguous".into());
+    }
+    Ok([one.min(*two), one.max(*two)])
+}
+
+/// The fraction of `line` at which it meets `other`, with a meeting at an end of `line` taken
+/// as that end. The other line is crossed inside its own stored segment.
+fn line_crossing(line: &Edge, other: &Edge) -> Mapping<f64> {
+    let refused = "the sketch-region intersection is not a solved line crossing";
+    let direction = [line.b[0] - line.a[0], line.b[1] - line.a[1]];
+    let across = [other.b[0] - other.a[0], other.b[1] - other.a[1]];
+    let offset = [other.a[0] - line.a[0], other.a[1] - line.a[1]];
+    let determinant = cross(direction, across);
+    let along = cross(offset, across);
+    let beside = cross(offset, direction);
+    if ![determinant, along, beside].iter().all(|n| n.is_finite()) || determinant == 0.0 {
+        return Err(refused.into());
+    }
+    let extent = line
+        .a
+        .into_iter()
+        .chain(line.b)
+        .chain(other.a)
+        .chain(other.b);
+    let length = direction[0]
+        .hypot(direction[1])
+        .min(across[0].hypot(across[1]));
+    if length == 0.0 {
+        return Err(refused.into());
+    }
+    let slack = 32.0 * f64::EPSILON * extent.fold(1.0_f64, |a, b| a.max(b.abs())) / length;
+    let mut parameters = [along / determinant, beside / determinant];
+    for parameter in &mut parameters {
+        if !parameter.is_finite() || *parameter < -slack || *parameter > 1.0 + slack {
+            return Err(refused.into());
+        }
+        if parameter.abs() <= slack {
+            *parameter = 0.0;
+        } else if (*parameter - 1.0).abs() <= slack {
+            *parameter = 1.0;
+        }
+    }
+    Ok(parameters[0])
+}
+
 fn ellipse_interval(
     edge: &Value,
     native: &str,
@@ -498,6 +631,25 @@ impl Edge {
             side: 1,
             tangent_peers: BTreeSet::new(),
         })
+    }
+
+    fn trim_line(&mut self, [from, to]: [f64; 2]) {
+        let at = |t: f64| {
+            if t == 0.0 {
+                self.a
+            } else if t == 1.0 {
+                self.b
+            } else {
+                [
+                    self.a[0] + t * (self.b[0] - self.a[0]),
+                    self.a[1] + t * (self.b[1] - self.a[1]),
+                ]
+            }
+        };
+        let (a, b) = (at(from), at(to));
+        self.a = a;
+        self.b = b;
+        self.range = [from, to];
     }
 
     fn boundary(&self, reverse: bool) -> Value {

@@ -220,3 +220,27 @@ fn bounded_depth(value: &Value, depth: usize) -> Mapping<()> {
         _ => Ok(()),
     }
 }
+
+/// Expand a bounded union without evaluating FeatureScript.
+pub(super) fn resolved_leaves(query: &Value) -> Mapping<Vec<Value>> {
+    let root = resolved(query)?;
+    let mut pending = vec![&root];
+    let mut leaves = Vec::new();
+    let mut work = 0usize;
+    while let Some(value) = pending.pop() {
+        work = work.checked_add(1).ok_or(REFUSED)?;
+        if work > super::ROWS {
+            return Err(REFUSED.into());
+        }
+        if value.get("queryType").and_then(Value::as_str) == Some("UNION") {
+            let children = super::rows(value, "subqueries")?;
+            if children.is_empty() || pending.len().saturating_add(children.len()) > super::ROWS {
+                return Err(REFUSED.into());
+            }
+            pending.extend(children.iter().rev());
+        } else {
+            leaves.push(value.clone());
+        }
+    }
+    Ok(leaves)
+}

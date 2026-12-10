@@ -2560,3 +2560,6 @@ its native option keys. This uses the existing loss fields.
 Onshape losses may include `onshape/in-tree-reader` (informational): cadmpeg refused
 the bundle dialect or capability, and the legacy Part Studio reader was attempted.
 The detail includes the codec’s refusal reason, even if the fallback also fails.
+
+The loss code `onshape/sketch.text-not-supported` reports skipped Onshape sketch
+text entities. Other solved entities in the sketch remain available for history.
