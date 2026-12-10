@@ -1462,6 +1462,70 @@ fn two_dimensions_in_one_sketch_keep_the_history_with_distinct_ordinals() {
     assert_eq!(report["history"]["total"], 2, "{report:#}");
 }
 
+#[test]
+fn sketch_only_fetch_skips_step_and_converts_without_a_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut mock = prepare(PS, "PARTSTUDIO");
+    mock.replies.extend([
+        response(200,json!({"sourceMicroversion":MID,"features":[{
+            "btType":"BTMSketch-151","featureType":"newSketch","featureId":"sketch","name":"Sketch",
+            "parameters":[{"parameterId":"sketchPlane","queries":[{"btType":"BTMIndividualCreatedByQuery-137","featureId":"Top"}]}],
+            "entities":[{"btType":"BTMSketchPoint-158","entityId":"point","x":0.003,"y":0.004}],"constraints":[]
+        }]})),
+        snapshot_reply(&[]),
+        response(200, json!({"microversionId":MID,"bodies":[]})),
+    ]);
+    let features = mock.replies.remove(1).unwrap();
+    mock.replies.push_front(features);
+    let report = run(&mut mock, &dir, PS, 50).unwrap();
+    assert!(report.calls <= 6);
+    assert_eq!(report.calls as usize, mock.sent.len());
+    assert!(mock.sent.iter().all(|(method, path, _)| (method == "GET"
+        || path.ends_with("/featurescript"))
+        && !path.contains("/export/")));
+    assert!(mock.replies.is_empty());
+    let bundle = dir.path().join("test.onshape-bundle");
+    let mut report = dutchman_core::Report::default();
+    let model =
+        dutchman_core::read(dutchman_core::Format::OnshapeBundle, &bundle, &mut report).unwrap();
+    assert!(model.source_step.is_none());
+    assert!(model.ir.geometry.bodies.is_empty());
+    assert_eq!(
+        dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"]["sketches"]
+            .as_array()
+            .map_or(0, Vec::len),
+        1,
+        "{:?}",
+        report.losses()
+    );
+    let error = dutchman_solidcraft::restate_step(&model, &mut report).unwrap_err();
+    assert_eq!(error.kind(), "no_geometry");
+    assert_eq!(
+        error.to_string(),
+        "cannot convert this design: the Part Studio has only sketches, no bodies"
+    );
+    use dutchman_core::Writer;
+    let mut output = Vec::new();
+    dutchman_solidcraft::SolidCraftWriter::new()
+        .write(&model, &mut output, &mut report)
+        .unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(output)).unwrap();
+    let doc = zip_value(&mut zip, "document.json");
+    assert!(
+        doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "sketch"),
+        "{doc}"
+    );
+    assert!(doc["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|f| f["type"] == "sketch"));
+}
+
 /// A Part Studio holding one sketch of every kind a sketch-only document uses: lines, a
 /// point, a circle, an arc, a whole cubic spline (stored as a segment over its knot domain),
 /// and coincident, horizontal, vertical, length, midpoint, origin and diameter constraints.
@@ -2086,6 +2150,65 @@ fn a_fetched_face_sketch_uses_featurescript_plane_axes() {
         wire["model"]["sketches"][0]["placement"]["frame"]["origin"],
         json!({"x":40.0,"y":70.0,"z":5.0})
     );
+}
+
+#[test]
+fn a_fetched_face_sketch_without_a_stored_matrix_keeps_the_final_shape() {
+    let (model, report) = fetched_face_sketch(None);
+    assert_face_sketch_refused(&model, &report);
+}
+
+#[test]
+fn a_fetched_face_sketch_with_a_malformed_matrix_keeps_the_final_shape() {
+    for case in [
+        "short",
+        "scaled",
+        "sheared",
+        "reflected",
+        "projective",
+        "nonfinite",
+        "off-plane",
+        "tilted",
+    ] {
+        let mut matrix = face_sketch_matrix();
+        match case {
+            "short" => {
+                matrix.as_array_mut().unwrap().pop();
+            }
+            "scaled" => matrix[4] = json!(2.0),
+            "sheared" => matrix[0] = json!(0.5),
+            "reflected" => matrix[1] = json!(1.0),
+            "projective" => matrix[12] = json!(0.1),
+            "nonfinite" => matrix[3] = Value::Null,
+            "off-plane" => matrix[11] = json!(0.05),
+            "tilted" => {
+                matrix[1] = json!(0.0);
+                matrix[9] = json!(1.0);
+                matrix[2] = json!(1.0);
+                matrix[10] = json!(0.0);
+            }
+            _ => panic!("unknown matrix case: {case}"),
+        }
+        let (model, report) = fetched_face_sketch(Some(matrix));
+        assert_face_sketch_refused(&model, &report);
+    }
+}
+
+fn assert_face_sketch_refused(model: &dutchman_core::Model, report: &dutchman_core::Report) {
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    assert!(
+        dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"]["sketches"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
+    assert_eq!(
+        wire["model"]["features"][0]["definition"]["value"]["kind"],
+        "native"
+    );
+    assert!(model.source_step.is_some());
+    assert!(report.losses().iter().any(|loss| loss.subject == "Sketch"
+        && loss.code.as_deref() == Some("onshape/history.not-supported")
+        && loss.detail.contains("kept the final STEP geometry")));
 }
 
 /// Answers each endpoint from the fixtures, so a document of any size can be fetched.
@@ -3241,6 +3364,30 @@ fn six_features_share_one_final_snapshot_and_consumed_ids_fetch_rollback() {
             "Map"
         );
     }
+}
+
+#[test]
+fn old_layout_bundle_without_featurescript_remains_readable() {
+    // Public synthetic fixture, generated in the core test suite (see its fixture README).
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy.onshape-bundle");
+    let bytes = include_bytes!(
+        "../../dutchman-core/tests/fixtures/onshape-default-plane-regions.onshape-bundle"
+    );
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).unwrap();
+    assert!(archive
+        .file_names()
+        .all(|name| !name.unwrap().ends_with("featurescript.json")));
+    assert!(archive.by_name("partstudios/studio/features.json").is_ok());
+    std::fs::write(&path, bytes).unwrap();
+    let mut report = dutchman_core::Report::default();
+    let model =
+        dutchman_core::read(dutchman_core::Format::OnshapeBundle, &path, &mut report).unwrap();
+    assert!(
+        !dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"]["sketches"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
 }
 
 #[test]

@@ -99,8 +99,19 @@ fn captured_names(
             .ok_or("its body creator is missing")?;
         let known = super::reference::body_bindings(owner)?
             .is_some_and(|bindings| bindings.iter().any(|(id, _)| id == local));
-        // The design layer states no result topology of a feature, so nothing proves it.
-        let proven = false;
+        // The Onshape reader states the bodies each feature's stored rollback transition made.
+        let proven = ctx.arena("feature_result_topologies").iter().any(|state| {
+            state.get("output_of").and_then(Value::as_str) == Some(feature)
+                && state
+                    .get("members")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .any(|member| {
+                        member.get("kind").and_then(Value::as_str) == Some("body")
+                            && member.get("id").and_then(Value::as_str) == Some(local)
+                    })
+        });
         if !known || !proven {
             return Err("its generated body is not a captured earlier feature result".into());
         }

@@ -27,6 +27,7 @@ mod output_links;
 pub use evaluator::CliEvaluator;
 pub use evaluator::SolidCraftEvaluator;
 mod history;
+mod onshape_rows;
 mod placements;
 mod repeats;
 mod replay;
@@ -675,7 +676,9 @@ impl SolidCraftWriter {
         if let Some(references) = references {
             document::keep_sketches(&mut doc, references, model);
             let kept = references.features.len();
-            let left_out = model.ir.design.sketches.len().saturating_sub(kept);
+            let left_out = (model.ir.design.sketches.len()
+                + onshape_rows::rows(model, "sketches").len())
+            .saturating_sub(kept);
             if kept > 0 || left_out > 0 {
                 let noun = if kept == 1 { "sketch" } else { "sketches" };
                 let detail = if left_out > 0 {
@@ -1938,9 +1941,11 @@ fn sketches_only(model: &Model) -> bool {
     let Ok(features) = serde_json::to_value(&model.ir.design.features) else {
         return false;
     };
+    let onshape_sketches = onshape_rows::rows(model, "sketches");
+    let onshape_features = onshape_rows::rows(model, "features");
     model.assembly.is_none()
         && model.source_step.is_none()
-        && !model.ir.design.sketches.is_empty()
+        && (!model.ir.design.sketches.is_empty() || !onshape_sketches.is_empty())
         && features.as_array().into_iter().flatten().all(|feature| {
             feature
                 .pointer("/suppressed/value")
@@ -1951,6 +1956,22 @@ fn sketches_only(model: &Model) -> bool {
                         .pointer("/definition/operation/kind")
                         .and_then(Value::as_str),
                     Some("sketch" | "spatial_sketch" | "spreadsheet" | "datum" | "native")
+                )
+        })
+        && onshape_features.iter().all(|feature| {
+            feature.get("suppressed").and_then(Value::as_bool) == Some(true)
+                || matches!(
+                    feature
+                        .pointer("/definition/value/kind")
+                        .and_then(Value::as_str),
+                    Some(
+                        "sketch"
+                            | "tree_node"
+                            | "datum_principal_plane"
+                            | "datum_plane"
+                            | "datum_offset_plane"
+                            | "native"
+                    )
                 )
         })
         && matches!(step::geometry_restatable(model), Err(Error::NoGeometry(_)))

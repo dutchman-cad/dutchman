@@ -2,9 +2,20 @@
 //! to the native-codec rule: STEP decoding remains in cadmpeg, all writer policy is shared.
 
 mod archive;
+mod derived;
+mod expression;
+mod extent;
+mod features;
+mod intersection;
+mod query;
+mod regions;
+mod sketch;
+mod topology;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
+#[cfg(test)]
+use crate::Format;
 use crate::{Error, Model, Progress, Report, Severity};
 use archive::Bundle;
 
@@ -24,6 +35,23 @@ fn rows<'a>(row: &'a Value, key: &str) -> Mapping<&'a [Value]> {
         .filter(|a| a.len() <= ROWS)
         .map(Vec::as_slice)
         .ok_or_else(|| format!("{key} is missing or exceeds the row limit"))
+}
+
+fn number(row: &Value, key: &str) -> Mapping<f64> {
+    row.get(key)
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| format!("{key} has no finite value"))
+}
+
+// REST omits numeric zero and empty-list defaults. A present value must still
+// have the declared type; null and strings are not geometric zeroes.
+fn coordinate(row: &Value, key: &str) -> Mapping<f64> {
+    if row.get(key).is_none() {
+        Ok(0.0)
+    } else {
+        number(row, key)
+    }
 }
 
 fn optional_rows<'a>(row: &'a Value, key: &str) -> Mapping<&'a [Value]> {
@@ -46,6 +74,107 @@ fn microversion(row: &Value, key: &str, expected: &str) -> Mapping<()> {
         }
     }
     Ok(())
+}
+
+fn id(kind: &str, native: &str) -> String {
+    format!(
+        "onshape:model:{kind}#{}",
+        cadmpeg_ir::ids::IdentityKey::encode_key_text(native)
+    )
+}
+
+/// The history rows this reader builds from the bundle's REST records, in the shape the
+/// history mappers read (`model.features`, `sketches`, `sketch_entities`, ...). The design
+/// layer has no home for them, so they are kept in the `onshape` native namespace and the
+/// JSON view of the document (`ir_wire::to_value`) states them as model rows again.
+#[derive(Default)]
+pub(crate) struct History {
+    pub features: Vec<Value>,
+    pub sketches: Vec<Value>,
+    pub sketch_entities: Vec<Value>,
+    pub sketch_constraints: Vec<Value>,
+    pub parameters: Vec<Value>,
+    pub feature_input_topologies: Vec<Value>,
+    pub feature_result_topologies: Vec<Value>,
+}
+
+impl History {
+    fn arena(&self, name: &str) -> &[Value] {
+        match name {
+            "features" => &self.features,
+            "sketches" => &self.sketches,
+            "sketch_entities" => &self.sketch_entities,
+            "sketch_constraints" => &self.sketch_constraints,
+            "parameters" => &self.parameters,
+            "feature_input_topologies" => &self.feature_input_topologies,
+            _ => &self.feature_result_topologies,
+        }
+    }
+
+    /// States every row in the `onshape` native namespace of `ir`.
+    fn install(&self, ir: &mut cadmpeg_ir::CadIr) -> Mapping<()> {
+        for name in crate::ir_wire::HISTORY_ARENAS {
+            let rows = self.arena(name);
+            let mut records = Vec::with_capacity(rows.len());
+            for row in rows {
+                let identity = cadmpeg_ir::ids::Identity::try_from(
+                    row.get("id")
+                        .and_then(Value::as_str)
+                        .ok_or("a history row has no id")?,
+                )
+                .map_err(|error| error.to_string())?;
+                let Value::Object(fields) = row.clone() else {
+                    return Err("a history row is not an object".into());
+                };
+                records.push(
+                    cadmpeg_ir::native::NativeRecord::new(identity, fields)
+                        .map_err(|error| error.to_string())?,
+                );
+            }
+            records.sort_by(|a, b| a.id().cmp(b.id()));
+            ir.native
+                .namespace_mut(cadmpeg_ir::codec_id!("onshape"))
+                .arenas_mut()
+                .insert(
+                    cadmpeg_core::text::NonBlankString::new(name)
+                        .ok_or("the history arena has no name")?,
+                    records,
+                );
+        }
+        Ok(())
+    }
+}
+
+/// The identity of a history row, as the typed rows stated it.
+pub(crate) trait Row {
+    fn id(&self) -> RowId<'_>;
+}
+
+pub(crate) struct RowId<'a>(&'a str);
+
+impl<'a> RowId<'a> {
+    pub fn as_str(&self) -> &'a str {
+        self.0
+    }
+}
+
+impl Row for Value {
+    fn id(&self) -> RowId<'_> {
+        RowId(self.get("id").and_then(Value::as_str).unwrap_or(""))
+    }
+}
+
+fn push(arena: &mut Vec<Value>, row: Value) -> Mapping<()> {
+    if !row.get("id").is_some_and(Value::is_string) {
+        return Err("the resolved construction is not supported yet (the row has no id)".into());
+    }
+    arena.push(row);
+    Ok(())
+}
+
+// CADIR v11 separates the definition wrapper from its operation payload.
+fn definition(kind: &str, value: Value) -> Value {
+    json!({"kind": "operation", "value": {"kind": kind, "value": value}})
 }
 
 fn loss(report: &mut Report, subject: &str, reason: &str, has_step: bool, code: &str) {
@@ -188,6 +317,131 @@ fn part_studio_bodies(model: &mut Model) {
     }
 }
 
+/// The final STEP body each part-making feature made, by the part's name. A feature binds a
+/// body only when exactly one named part appears between its rollback states and exactly
+/// one STEP body, claimed by no other feature, carries that name. Anything else is left
+/// unbound rather than guessed.
+fn part_bodies(
+    creators: &[usize],
+    inputs: &topology::Inputs<'_>,
+    model: &Model,
+) -> std::collections::BTreeMap<usize, cadmpeg_ir::ids::BodyId> {
+    let mut named: std::collections::BTreeMap<&str, Vec<&cadmpeg_ir::ids::BodyId>> =
+        std::collections::BTreeMap::new();
+    for body in &model.ir.geometry.bodies {
+        if let Some(name) = body.name.as_deref() {
+            named.entry(name).or_default().push(&body.id);
+        }
+    }
+    let mut claims: std::collections::BTreeMap<usize, &cadmpeg_ir::ids::BodyId> =
+        std::collections::BTreeMap::new();
+    for &ordinal in creators {
+        let (Ok(before), Ok(after)) = (
+            inputs.parts(ordinal),
+            inputs.parts(ordinal.saturating_add(1)),
+        ) else {
+            continue;
+        };
+        let made: Vec<&Option<String>> = after
+            .iter()
+            .filter(|(id, _)| !before.contains_key(*id))
+            .map(|(_, name)| name)
+            .collect();
+        let [Some(name)] = made.as_slice() else {
+            continue;
+        };
+        if after.values().filter(|n| n.as_ref() == Some(name)).count() != 1 {
+            continue;
+        }
+        if let Some([body]) = named.get(name.as_str()).map(Vec::as_slice) {
+            claims.insert(ordinal, body);
+        }
+    }
+    claims
+        .iter()
+        .filter(|(_, body)| claims.values().filter(|b| b == body).count() == 1)
+        .map(|(ordinal, body)| (*ordinal, (*body).clone()))
+        .collect()
+}
+
+fn boolean_field(row: &Value, key: &str) -> Mapping<bool> {
+    match row.get(key) {
+        None => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(format!("{key} must be Boolean")),
+    }
+}
+fn suppression(feature: &Value) -> Mapping<bool> {
+    Ok(boolean_field(feature, "suppressed")? | boolean_field(feature, "parentSuppressed")?)
+}
+fn reserve_history<T>(
+    ctx: &cadmpeg_core::decode::DecodeContext<'_>,
+    rows: &mut Vec<T>,
+    count: usize,
+) -> Result<(), Error> {
+    rows.try_reserve(count).map_err(|_| {
+        let resource = cadmpeg_core::decode::ResourceLimit::allocation_failed(
+            cadmpeg_core::decode::ResourceDimension::RetainedBytes,
+            ctx.policy().limits.max_retained_bytes,
+            cadmpeg_core::decode::u64_from_index(count).saturating_mul(
+                cadmpeg_core::decode::u64_from_index(std::mem::size_of::<T>()),
+            ),
+            "Onshape history allocation",
+        );
+        Error::Decode(format!(
+            "{} during {}",
+            cadmpeg_core::CodecError::ResourceLimit(resource),
+            resource.operation
+        ))
+    })
+}
+
+fn admit_history(
+    ctx: &cadmpeg_core::decode::DecodeContext<'_>,
+    feature: &Value,
+    model: &mut History,
+) -> Result<(), Error> {
+    let count = |key| {
+        optional_rows(feature, key)
+            .map(<[Value]>::len)
+            .map_err(Error::Decode)
+    };
+    let mut entities = count("entities")?;
+    let mut constraints = 0usize;
+    let mut parameters =
+        usize::from(feature.get("featureType").and_then(Value::as_str) != Some("newSketch"));
+    let overflow = || Error::Decode("history count overflow".into());
+    for row in optional_rows(feature, "constraints").map_err(Error::Decode)? {
+        if let Ok(output) = sketch::constraint_output(row) {
+            entities = entities.checked_add(output.entities).ok_or_else(overflow)?;
+            constraints = constraints
+                .checked_add(output.constraints)
+                .ok_or_else(overflow)?;
+            parameters = parameters
+                .checked_add(output.parameters)
+                .ok_or_else(overflow)?;
+        }
+    }
+    let total = entities
+        .checked_add(constraints)
+        .and_then(|n| n.checked_add(parameters))
+        .and_then(|n| n.checked_add(2))
+        .ok_or_else(overflow)?;
+    ctx.charge_entities(
+        cadmpeg_core::decode::u64_from_index(total),
+        "Onshape history admission",
+    )
+    .map_err(crate::decode::onshape_failure)?;
+    reserve_history(ctx, &mut model.features, 1)?;
+    reserve_history(ctx, &mut model.sketches, 1)?;
+    reserve_history(ctx, &mut model.sketch_entities, entities)?;
+    reserve_history(ctx, &mut model.sketch_constraints, constraints)?;
+    reserve_history(ctx, &mut model.parameters, parameters)?;
+    reserve_history(ctx, &mut model.feature_input_topologies, 1)?;
+    reserve_history(ctx, &mut model.feature_result_topologies, 1)?;
+    Ok(())
+}
+
 pub(super) fn read(
     ctx: &cadmpeg_core::decode::DecodeContext<'_>,
     path: &std::path::Path,
@@ -231,8 +485,8 @@ fn read_studio(
     bundle: &Bundle,
     manifest: &Value,
     folder: &str,
-    _depth: usize,
-    _reference_budget: &mut usize,
+    depth: usize,
+    reference_budget: &mut usize,
     report: &mut Report,
     progress: Option<&Progress<'_>>,
 ) -> Result<Model, Error> {
@@ -251,7 +505,7 @@ fn read_studio(
         )),
     }
     let document = manifest.get("document").unwrap_or(&Value::Null);
-    text(document, "microversion").map_err(Error::Decode)?;
+    let mid = text(document, "microversion").map_err(Error::Decode)?;
     let elements = rows(manifest, "elements").map_err(Error::Decode)?;
     let root = manifest
         .get("root_element")
@@ -315,6 +569,7 @@ fn read_studio(
             &[]
         }
     };
+    let inputs = topology::Inputs::new(bundle, &prefix, mid, features).map_err(Error::Decode)?;
     let step_path = format!("{prefix}/export.step");
     let empty = || Model {
         ir: cadmpeg_ir::CadIr::empty(),
@@ -379,15 +634,441 @@ fn read_studio(
     } else {
         empty()
     };
-    if !features.is_empty() {
-        loss(
-            report,
-            "Onshape history",
-            "the Part Studio's feature history is not read through the design layer yet",
-            model.source_step.is_some(),
-            "onshape/history.not-supported",
+    // One body creator followed by modifying operations has an unambiguous final
+    // body identity. This binds writer body names, including through-all cuts.
+    // Several creators cannot be paired with final STEP bodies by list order.
+    let creators: Vec<usize> = features
+        .iter()
+        .enumerate()
+        .filter(|(_, feature)| {
+            matches!(
+                feature.get("featureType").and_then(Value::as_str),
+                Some("extrude" | "revolve")
+            ) && features::value(feature, "operationType") == Some("NEW")
+                && suppression(feature) == Ok(false)
+        })
+        .map(|(ordinal, _)| ordinal)
+        .collect();
+    let has_derived = features
+        .iter()
+        .any(|feature| derived::is_derived(feature) && suppression(feature) != Ok(true));
+    let single_body = (!has_derived && creators.len() == 1 && model.ir.geometry.bodies.len() == 1)
+        .then(|| model.ir.geometry.bodies.first().map(|body| body.id.clone()))
+        .flatten();
+    let parts = model.ir.geometry.bodies.len();
+    let part_bodies = if single_body.is_none() && parts > 1 && !creators.is_empty() {
+        let bound = part_bodies(&creators, &inputs, &model);
+        if bound.len() < parts {
+            report.push_coded(
+                Severity::Degraded,
+                "part names",
+                "onshape/history.part-not-matched",
+                format!(
+                    "{} of {} parts could not be matched by name to the feature that made \
+                     them; SolidCraft names those parts, and their colors are left out",
+                    parts.saturating_sub(bound.len()),
+                    parts
+                ),
+            );
+        }
+        bound
+    } else {
+        std::collections::BTreeMap::new()
+    };
+    let mut history = History::default();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut unresolved_variables = std::collections::BTreeSet::new();
+    for (ordinal, feature) in features.iter().enumerate() {
+        let native = match text(feature, "featureId") {
+            Ok(native) if seen.insert(native) => native,
+            _ => {
+                if feature.get("featureType").and_then(Value::as_str) == Some("assignVariable")
+                    && suppression(feature) != Ok(true)
+                {
+                    unresolved_variables.extend(
+                        history
+                            .parameters
+                            .iter()
+                            .filter(|parameter| parameter.get("owner").is_none_or(Value::is_null))
+                            .filter_map(|parameter| {
+                                parameter
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned)
+                            }),
+                    );
+                    if let Ok(parameters) = optional_rows(feature, "parameters") {
+                        unresolved_variables.extend(
+                            parameters
+                                .iter()
+                                .filter(|parameter| {
+                                    parameter.get("parameterId").and_then(Value::as_str)
+                                        == Some("name")
+                                })
+                                .filter_map(|parameter| {
+                                    parameter.get("value").and_then(Value::as_str)
+                                })
+                                .map(str::to_owned),
+                        );
+                    }
+                }
+                loss(
+                    report,
+                    &format!("Onshape feature at index {ordinal}"),
+                    "the feature id is missing or repeated; fetch a new bundle",
+                    model.source_step.is_some(),
+                    "onshape/history.not-supported",
+                );
+                continue;
+            }
+        };
+        let feature_id = id("feature", native);
+        let name = feature
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(native);
+        let suppressed = suppression(feature);
+        let bindings: Vec<_> =
+            if feature.get("featureType").and_then(Value::as_str) == Some("assignVariable") {
+                optional_rows(feature, "parameters")
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|p| p.get("parameterId").and_then(Value::as_str) == Some("name"))
+                    .filter_map(|p| p.get("value").and_then(Value::as_str))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        if suppressed.as_ref().is_ok_and(|s| !s) {
+            for name in &bindings {
+                if history.parameters.iter().any(|p| {
+                    p.get("owner").is_none_or(Value::is_null)
+                        && p.get("name").and_then(Value::as_str) == Some(*name)
+                }) {
+                    unresolved_variables.insert((*name).to_owned());
+                }
+            }
+        }
+        // Malformed record counts are local; caller budget/allocation failures stay fatal.
+        let admission = ["entities", "constraints", "parameters"]
+            .into_iter()
+            .try_for_each(|key| optional_rows(feature, key).map(|_| ()));
+        if admission.is_ok() {
+            admit_history(ctx, feature, &mut history)?;
+        } else {
+            ctx.charge_entities(1, "Onshape native feature admission")
+                .map_err(crate::decode::onshape_failure)?;
+            reserve_history(ctx, &mut history.features, 1)?;
+        }
+        let sizes = (
+            history.sketches.len(),
+            history.sketch_entities.len(),
+            history.sketch_constraints.len(),
+            history.parameters.len(),
+            history.feature_input_topologies.len(),
         );
+        let mut reference = None;
+        let mut dependencies = Vec::<String>::new();
+        let mapped = if let Err(reason) = admission {
+            Err(reason)
+        } else if let Err(reason) = &suppressed {
+            Err(reason.clone())
+        } else if suppressed == Ok(true) {
+            Ok(definition(
+                "native",
+                json!({"kind": "Suppressed Onshape feature", "parameters": {}}),
+            ))
+        } else if derived::is_derived(feature) {
+            derived::map(
+                ctx,
+                feature,
+                ordinal,
+                &inputs,
+                bundle,
+                folder,
+                depth,
+                reference_budget,
+                report,
+            )
+            .map(|captured| {
+                reference = Some(captured);
+                definition("stored_geometry", json!({}))
+            })
+        } else if has_derived
+            && feature.get("featureType").and_then(Value::as_str) == Some("boolean")
+        {
+            derived::boolean(feature, ordinal, &inputs, &history)
+        } else {
+            features::map(
+                feature,
+                ordinal,
+                &inputs,
+                &mut history,
+                report,
+                &unresolved_variables,
+            )
+            .and_then(|definition| {
+                dependencies =
+                    features::dependencies(feature, &definition, ordinal, &inputs, &history)?;
+                Ok(definition)
+            })
+        };
+        // A referenced studio shares the caller's resource session. Record losses
+        // remain local, but an exhausted caller budget must still stop conversion.
+        if let Some(resource) = ctx.resource_refusal() {
+            return Err(Error::Decode(format!(
+                "Onshape resource budget exhausted during {}",
+                resource.operation
+            )));
+        }
+        let mut definition = match mapped {
+            Ok(definition) => {
+                if suppressed != Ok(true)
+                    && !matches!(
+                        feature.get("featureType").and_then(Value::as_str),
+                        Some("newSketch" | "assignVariable")
+                    )
+                {
+                    if let Err(reason) =
+                        features::report_evaluated_variables(feature, &history, report)
+                    {
+                        loss(
+                            report,
+                            name,
+                            &reason,
+                            model.source_step.is_some(),
+                            "onshape/history.not-supported",
+                        );
+                    }
+                }
+                definition
+            }
+            Err(reason) => {
+                dependencies.clear();
+                history.sketches.truncate(sizes.0);
+                history.sketch_entities.truncate(sizes.1);
+                history.sketch_constraints.truncate(sizes.2);
+                history.parameters.truncate(sizes.3);
+                history.feature_input_topologies.truncate(sizes.4);
+                if suppressed != Ok(true) {
+                    let region_budget_exhausted = inputs
+                        .regions
+                        .try_borrow()
+                        .is_ok_and(|recovery| recovery.exhausted());
+                    let code = if !region_budget_exhausted
+                        && feature.get("featureType").and_then(Value::as_str) == Some("extrude")
+                        && features::value(feature, "bodyType") == Some("THIN")
+                    {
+                        "onshape/extrude.thin-not-supported"
+                    } else {
+                        "onshape/history.not-supported"
+                    };
+                    loss(report, name, &reason, model.source_step.is_some(), code);
+                }
+                definition(
+                    "native",
+                    json!({"kind": format!("Onshape {}: {reason}", feature.get("featureType").and_then(Value::as_str).unwrap_or("feature")), "parameters": {}}),
+                )
+            }
+        };
+        if definition.pointer("/value/kind").and_then(Value::as_str) == Some("native")
+            && suppressed != Ok(true)
+        {
+            if bindings.is_empty()
+                && feature.get("featureType").and_then(Value::as_str) == Some("assignVariable")
+            {
+                unresolved_variables.extend(
+                    history
+                        .parameters
+                        .iter()
+                        .filter(|p| p.get("owner").is_none_or(Value::is_null))
+                        .filter_map(|p| p.get("name").and_then(Value::as_str).map(str::to_owned)),
+                );
+            }
+            for name in &bindings {
+                unresolved_variables.insert((*name).to_owned());
+            }
+        }
+        if suppressed == Ok(false)
+            && definition.pointer("/value/kind").and_then(Value::as_str) == Some("tree_node")
+            && feature.get("featureType").and_then(Value::as_str) == Some("assignVariable")
+        {
+            for name in &bindings {
+                unresolved_variables.remove(*name);
+            }
+        }
+        let mut source_properties = match features::source_properties(feature, &definition) {
+            Ok(properties) => properties,
+            Err(reason) => {
+                loss(
+                    report,
+                    name,
+                    &reason,
+                    model.source_step.is_some(),
+                    "onshape/history.not-supported",
+                );
+                json!({})
+            }
+        };
+        if definition.pointer("/value/kind").and_then(Value::as_str) == Some("extrude")
+            && definition
+                .pointer("/value/value/extent/kind")
+                .and_then(Value::as_str)
+                == Some("symmetric")
+        {
+            if let Some(properties) = source_properties.as_object_mut() {
+                properties.insert("symmetric_distance_parameter".into(), json!("total"));
+            }
+        }
+        let captured = (|| -> Mapping<()> {
+            let properties = source_properties
+                .as_object_mut()
+                .ok_or("the feature source properties are not supported yet")?;
+            if let Some(reference) = reference {
+                properties.insert("design_reference".into(), json!(reference));
+            }
+            // Historical bodies can be consumed by a later Boolean and absent from final STEP.
+            // Keep their proven rollback identities/names separate from the final geometry.
+            if has_derived
+                && creators.contains(&ordinal)
+                && matches!(
+                    definition.pointer("/value/kind").and_then(Value::as_str),
+                    Some("extrude" | "revolve")
+                )
+                && definition
+                    .pointer("/value/value/op")
+                    .and_then(Value::as_str)
+                    == Some("new_body")
+            {
+                if let (Ok(before), Ok(after)) = (
+                    inputs.parts(ordinal),
+                    inputs.parts(ordinal.saturating_add(1)),
+                ) {
+                    let made: Vec<_> = after
+                        .iter()
+                        .filter(|(key, _)| !before.contains_key(*key))
+                        .collect();
+                    if let [(native, Some(name))] = made.as_slice() {
+                        properties.insert(
+                            "historical_bodies".into(),
+                            json!(serde_json::to_string(
+                                &json!([{"id": id("body", native), "name": name}])
+                            )
+                            .map_err(|error| error.to_string())?),
+                        );
+                    }
+                }
+            }
+            let historical = properties
+                .get("historical_bodies")
+                .or_else(|| properties.get("design_reference"))
+                .and_then(Value::as_str)
+                .map(serde_json::from_str::<Value>)
+                .transpose()
+                .map_err(|error| error.to_string())?;
+            let bodies = historical.as_ref().and_then(|value| {
+                value
+                    .as_array()
+                    .or_else(|| value.get("bodies").and_then(Value::as_array))
+            });
+            if let Some(bodies) = bodies {
+                let local: Vec<_> = bodies
+                    .iter()
+                    .filter_map(|body| body.get("id").and_then(Value::as_str))
+                    .collect();
+                push(
+                    &mut history.feature_result_topologies,
+                    json!({"id":id("result",native),"output_of":feature_id,"members":local.iter().map(|id|json!({"kind":"body","id":id})).collect::<Vec<_>>()}),
+                )?;
+            }
+            Ok(())
+        })();
+        if let Err(reason) = captured {
+            dependencies.clear();
+            source_properties = json!({});
+            definition = self::definition(
+                "native",
+                json!({"kind":format!("Onshape feature: {reason}"),"parameters":{}}),
+            );
+            loss(
+                report,
+                name,
+                &reason,
+                model.source_step.is_some(),
+                "onshape/history.not-supported",
+            );
+        }
+        if has_derived {
+            // Generated body references require direct producer dependencies, even
+            // when the timeline's preceding feature already depends on that producer.
+            for role in feature
+                .get("parameters")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|parameter| {
+                    match parameter.get("parameterId").and_then(Value::as_str) {
+                        Some("targets") => Some("target"),
+                        Some("tools") => Some("tools"),
+                        _ => None,
+                    }
+                })
+            {
+                if let Some(bodies) = definition
+                    .pointer(&format!("/value/value/operands/{role}/value/bodies"))
+                    .and_then(Value::as_array)
+                {
+                    for body in bodies {
+                        if let Some(producer) = body.get("feature").and_then(Value::as_str) {
+                            if !dependencies.iter().any(|id| id == producer) {
+                                dependencies.push(producer.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let outputs: Vec<_> = single_body
+            .iter()
+            .chain(part_bodies.get(&ordinal))
+            .filter(|_| {
+                definition
+                    .pointer("/value/value/op")
+                    .and_then(Value::as_str)
+                    == Some("new_body")
+                    && matches!(
+                        definition.pointer("/value/kind").and_then(Value::as_str),
+                        Some("extrude" | "revolve")
+                    )
+            })
+            .cloned()
+            .collect();
+        let mut row = json!({"id": feature_id, "ordinal": ordinal, "name": name, "dependencies": dependencies, "source_properties": source_properties, "source_content": [], "outputs": outputs, "definition": definition});
+        if let (Ok(suppressed), Some(row)) = (suppressed, row.as_object_mut()) {
+            row.insert("suppressed".into(), json!(suppressed));
+        }
+        if let Err(reason) = push(&mut history.features, row) {
+            loss(
+                report,
+                name,
+                &reason,
+                model.source_step.is_some(),
+                "onshape/history.not-supported",
+            );
+        }
+    }
+    if let Err(reason) = history.install(&mut model.ir) {
+        return Err(Error::Decode(format!(
+            "the Onshape history could not be stated in the document: {reason}"
+        )));
     }
     model.ir.finalize();
     Ok(model)
 }
+
+#[cfg(test)]
+mod rereview;
+#[cfg(test)]
+mod review;
+#[cfg(test)]
+mod tests;
