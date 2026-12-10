@@ -6074,11 +6074,11 @@ mod paste_inputs {
         );
     }
 
-    fn big_estimate(_link: String, _token: Option<PathBuf>) -> Result<u32, String> {
+    fn big_estimate(_link: String, _token: Option<PathBuf>, _pace: f64) -> Result<u32, String> {
         Ok(120)
     }
 
-    fn small_estimate(_link: String, _token: Option<PathBuf>) -> Result<u32, String> {
+    fn small_estimate(_link: String, _token: Option<PathBuf>, _pace: f64) -> Result<u32, String> {
         Ok(50)
     }
 
@@ -6102,7 +6102,7 @@ mod paste_inputs {
     }
 
     fn estimating_window(
-        estimate: fn(String, Option<PathBuf>) -> Result<u32, String>,
+        estimate: fn(String, Option<PathBuf>, f64) -> Result<u32, String>,
         fetch: fn(
             String,
             &Path,
@@ -8811,47 +8811,57 @@ fn installed_sync_switch_screenshot() {
     );
 }
 
-/// The Onshape panel at 1280x800, English, day: without keys and with saved keys, each with a
-/// document link pasted. Run it with `DUTCHMAN_GUI_SCREENSHOTS=<folder>`.
+/// Same connected Onshape panel in English and German, at 1280x800.
 #[cfg(feature = "test-support")]
 #[test]
 #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
 fn onshape_panel_screenshots() {
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
-    let link = "https://acme.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa/w/bbbbbbbbbbbbbbbbbbbbbbbb/e/cccccccccccccccccccccccc";
-    let cad = tempfile::tempdir().unwrap();
-    let mut index = String::new();
-    for connected in [false, true] {
-        let mut h = Harness::builder()
-            .with_size(egui::vec2(1280.0, 800.0))
-            .build_eframe(|cc| test_app(cc));
-        h.ctx.set_theme(ThemePreference::Light);
-        if connected {
-            h.state_mut().preview_onshape_enterprise(Some(link), "");
-        } else {
-            h.state_mut()
-                .preview_onshape_lifeboat(link, cad.path().to_path_buf());
+    if std::env::var_os("DUTCHMAN_ONSHAPE_SHOTS_CHILD").is_none() {
+        for language in ["en", "de"] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "onshape_panel_screenshots"])
+                .env("DUTCHMAN_ONSHAPE_SHOTS_CHILD", language)
+                .env("DUTCHMAN_LANGUAGE", language)
+                .status()
+                .unwrap();
+            assert!(status.success());
         }
-        h.run_steps(8);
-        shot(
-            &mut h,
-            &dir,
-            &mut index,
-            if connected {
-                "onshape-panel-keys"
-            } else {
-                "onshape-panel-no-keys"
-            },
-            "day",
-            if connected {
-                "Onshape panel with saved API keys and a link pasted."
-            } else {
-                "Onshape panel with no API keys and a link pasted."
-            },
-        );
+        let en = image::open(dir.join("onshape-panel-en-day.png"))
+            .unwrap()
+            .to_rgba8();
+        let de = image::open(dir.join("onshape-panel-de-day.png"))
+            .unwrap()
+            .to_rgba8();
+        let mut pair = image::RgbaImage::new(2560, 800);
+        image::imageops::replace(&mut pair, &en, 0, 0);
+        image::imageops::replace(&mut pair, &de, 1280, 0);
+        pair.save(dir.join("onshape-panel-en-de.png")).unwrap();
+        return;
     }
-    std::fs::write(dir.join("index-onshape-panel.md"), index).unwrap();
+    let language = std::env::var("DUTCHMAN_ONSHAPE_SHOTS_CHILD").unwrap();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_eframe(|cc| test_app(cc));
+    h.ctx.set_theme(ThemePreference::Light);
+    let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+    h.state_mut()
+        .preview_solidcraft(Some(&format!("{major}.{minor}.0")));
+    h.state_mut().preview_onshape_enterprise(
+        Some("https://cad.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa/w/bbbbbbbbbbbbbbbbbbbbbbbb/e/cccccccccccccccccccccccc"),
+        "",
+    );
+    h.run_steps(8);
+    let mut index = String::new();
+    shot(
+        &mut h,
+        &dir,
+        &mut index,
+        &format!("onshape-panel-{language}"),
+        "day",
+        "Connected Onshape panel with the saved API pacing setting; synthetic link, no network requests.",
+    );
 }
 
 /// A file dropped on the window while a conversion runs joins the list and says so; it is
@@ -9280,4 +9290,86 @@ fn batch_summary_screenshots() {
         );
     }
     std::fs::write(dir.join(format!("batch-summary-{locale}.md")), index).unwrap();
+}
+
+/// CI's screenshots workflow runs this integration target with test-support enabled.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn onshape_pacing_screenshots() {
+    let directory = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&directory).unwrap();
+    let directory = std::fs::canonicalize(directory).unwrap();
+    let Some(language) = std::env::var_os("DUTCHMAN_ONSHAPE_SHOT_LANGUAGE") else {
+        for language in ["en", "de"] {
+            // Keep all child settings and scratch beside the requested screenshots.
+            let state = tempfile::Builder::new()
+                .prefix(".onshape-state-")
+                .tempdir_in(&directory)
+                .unwrap();
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--ignored", "--exact", "onshape_pacing_screenshots"])
+                .env("DUTCHMAN_ONSHAPE_SHOT_LANGUAGE", language)
+                .env("DUTCHMAN_LANGUAGE", language)
+                .env("DUTCHMAN_GUI_SCREENSHOTS", &directory)
+                .current_dir(state.path());
+            for name in [
+                "HOME",
+                "TMPDIR",
+                "XDG_CONFIG_HOME",
+                "XDG_CACHE_HOME",
+                "XDG_DATA_HOME",
+                "XDG_STATE_HOME",
+                "LOCALAPPDATA",
+                "APPDATA",
+                "DUTCHMAN_USER_DIR",
+            ] {
+                let path = state.path().join(name);
+                std::fs::create_dir_all(&path).unwrap();
+                command.env(name, path);
+            }
+            command.env("DUTCHMAN_SYNC_STATE", state.path().join("sync-state.json"));
+            assert!(command.status().unwrap().success());
+        }
+        return;
+    };
+    let language = language.to_string_lossy();
+    assert!(matches!(language.as_ref(), "en" | "de"));
+    for batch in [false, true] {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1180.0, 800.0))
+            .build_eframe(move |cc| {
+                let mut app = test_app(cc);
+                app.preview_solidcraft(Some("0.57.0"));
+                app.preview_onshape_pacing_for_test(batch);
+                app
+            });
+        h.ctx.set_theme(ThemePreference::Light);
+        h.run_steps(16);
+        let label = match (batch, language.as_ref()) {
+            (true, "de") => "Weiter",
+            (true, _) => "Continue",
+            (false, "de") => {
+                "Mindestabstand zwischen API-Aufrufen in Sekunden (auch für Links in der Warteschlange)"
+            }
+            (false, _) => "Minimum seconds between API calls (queued links too)",
+        };
+        h.get_by_label(label);
+        if !batch {
+            // This label is still pending in German, so the catalog uses English.
+            let open = h.get_by_label("Open");
+            let rect = open.rect();
+            assert!(rect.top() >= 0.0 && rect.bottom() <= 800.0);
+            assert!(rect.left() >= 0.0 && rect.right() <= 1180.0);
+        }
+        let image = h.render().unwrap();
+        assert_eq!(image.dimensions(), (1180, 800));
+        image
+            .save(directory.join(format!(
+                "onshape-{}-{language}.png",
+                if batch { "batch" } else { "pacing" }
+            )))
+            .unwrap();
+    }
 }

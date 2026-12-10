@@ -971,6 +971,32 @@ impl App {
         self.onshape.preview(user);
     }
 
+    /// Holds synthetic Onshape pacing or batch approval state without fetching (UI screenshots).
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn preview_onshape_pacing_for_test(&mut self, batch: bool) {
+        let locale = crate::i18n::current_locale();
+        self.sync_state_path = None;
+        self.preview_onshape(Some("Synthetic designer"));
+        self.onshape_locale = locale;
+        self.onshape.locale = locale;
+        self.onshape.min_interval = 2.5;
+        self.onshape.link.clear();
+        self.onshape.open = !batch;
+        if batch {
+            self.intake.active = true; // Hold the queue; never fetch synthetic links.
+            self.intake.min_interval = 2.5;
+            self.intake
+                .queue
+                .push_back(crate::paste::Source::Onshape("Synthetic plate".into()));
+            self.intake.approval = Some(crate::paste::Approval {
+                link: "Synthetic bracket".into(),
+                estimate: Some(24),
+                resume: false,
+            });
+        }
+    }
+
     /// Shows Enterprise link and API key states without using saved credentials.
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
@@ -1036,14 +1062,14 @@ impl App {
         self.intake.fetch = fetch;
         self.intake.continue_fetch = fetch;
         // No estimate, so no question: the fetch runs as before.
-        self.intake.estimate = |_, _| Ok(0);
+        self.intake.estimate = |_, _, _| Ok(0);
     }
 
     /// Replaces the call estimate for headless UI tests.
     #[doc(hidden)]
     pub fn set_estimate_for_test(
         &mut self,
-        estimate: fn(String, Option<PathBuf>) -> Result<u32, String>,
+        estimate: fn(String, Option<PathBuf>, f64) -> Result<u32, String>,
     ) {
         self.intake.estimate = estimate;
     }
@@ -1140,6 +1166,7 @@ impl App {
 
     fn open_source(&mut self, source: crate::paste::Source, ctx: &egui::Context) {
         self.intake.assembly_step = self.onshape.assembly_step;
+        self.intake.min_interval = self.onshape.min_interval;
         if self.out_dir.is_none() {
             // Local inputs already supply their normal default. Online inputs have no
             // source folder, so use the existing output picker before starting work.
@@ -1314,27 +1341,68 @@ impl App {
         };
         let mut go = false;
         let mut cancel = false;
+        use crate::i18n::{self, Text};
+        let locale = self.onshape_locale;
+        let batch = !approval.resume && !self.intake.queue.is_empty();
         // Centred on the app window and fixed there, like a dialog.
-        egui::Window::new("Onshape API calls")
+        egui::Window::new(i18n::text(locale, Text::OnshapeBatchTitle))
+            .default_width(580.0)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
             .movable(false)
             .show(ctx, |ui| {
-                let (before, number, after) =
-                    crate::onshape::approval_parts(approval.estimate, approval.resume);
-                let mut text = egui::text::LayoutJob::default();
-                let plain = egui::TextStyle::Body.resolve(ui.style());
-                let bold =
-                    egui::FontId::new(plain.size, egui::FontFamily::Name(theme::SEMIBOLD.into()));
-                let colour = ui.visuals().text_color();
-                for (part, font) in [(before, &plain), (number, &bold), (after, &plain)] {
-                    text.append(&part, 0.0, egui::TextFormat::simple(font.clone(), colour));
+                if let Some(calls) = approval.estimate.filter(|_| batch) {
+                    let links = self
+                        .intake
+                        .queue
+                        .iter()
+                        .filter(|source| matches!(source, crate::paste::Source::Onshape(_)))
+                        .count()
+                        .saturating_add(1);
+                    let calls_text = dutchman::onshape::calls_text(calls);
+                    let calls_text = if locale == i18n::Locale::De {
+                        calls_text.replace(',', ".")
+                    } else {
+                        calls_text
+                    };
+                    ui.label(i18n::format(
+                        locale,
+                        Text::OnshapeBatchQuestion,
+                        &[
+                            ("links", &links.to_string()),
+                            ("calls", &calls_text),
+                            (
+                                "time",
+                                &i18n::pacing_time(
+                                    locale,
+                                    f64::from(calls.saturating_sub(1)) * self.intake.min_interval,
+                                ),
+                            ),
+                        ],
+                    ));
+                } else {
+                    let (before, number, after) =
+                        crate::onshape::approval_parts(approval.estimate, approval.resume);
+                    let mut text = egui::text::LayoutJob::default();
+                    let plain = egui::TextStyle::Body.resolve(ui.style());
+                    let bold = egui::FontId::new(
+                        plain.size,
+                        egui::FontFamily::Name(theme::SEMIBOLD.into()),
+                    );
+                    let colour = ui.visuals().text_color();
+                    for (part, font) in [(before, &plain), (number, &bold), (after, &plain)] {
+                        text.append(&part, 0.0, egui::TextFormat::simple(font.clone(), colour));
+                    }
+                    ui.label(text);
                 }
-                ui.label(text);
                 ui.horizontal(|ui| {
-                    go = ui.button("Continue").clicked();
-                    cancel = ui.button("Cancel").clicked();
+                    go = ui
+                        .button(i18n::text(locale, Text::OnshapeBatchContinue))
+                        .clicked();
+                    cancel = ui
+                        .button(i18n::text(locale, Text::OnshapeBatchCancel))
+                        .clicked();
                 });
             });
         if cancel {
@@ -5678,6 +5746,10 @@ impl eframe::App for App {
         let mut settings = saved_choices(&self.options, self.custom);
         if let Some(object) = settings.as_object_mut() {
             object.insert(
+                "onshape_min_interval".into(),
+                serde_json::json!(self.onshape.min_interval),
+            );
+            object.insert(
                 "onshape_assembly_step".into(),
                 serde_json::json!(self.onshape.assembly_step),
             );
@@ -7117,6 +7189,7 @@ mod tests {
         assert_eq!(stored[crate::onshape::KEYS_SAVED_KEY], Value::Bool(false));
         // Saved keys: the marker is on, and the next start shows connected without a read.
         harness.state_mut().preview_onshape(Some("Test designer"));
+        harness.state_mut().onshape.min_interval = 1.25;
         let mut storage = Storage::default();
         eframe::App::save(harness.state_mut(), &mut storage);
         let stored: Value =
@@ -7125,6 +7198,7 @@ mod tests {
         assert_eq!(stored[crate::onshape::KEYS_SAVED_KEY], Value::Bool(true));
         let restored = crate::onshape::Panel::new(&harness.ctx).restore_settings(Some(&stored));
         assert!(restored.connected());
+        assert_eq!(restored.min_interval, 1.25);
         assert_eq!(count.load(Ordering::SeqCst), 0);
     }
 
