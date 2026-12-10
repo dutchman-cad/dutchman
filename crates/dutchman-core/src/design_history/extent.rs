@@ -151,22 +151,40 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
     if kind(span) != Some("between") {
         return Err("its span is malformed".to_owned());
     }
-    let start = end(span.get("start").ok_or("the span has no start")?, binder)?;
-    let stop = end(span.get("end").ok_or("the span has no end")?, binder)?;
-    match (start, stop) {
-        (End::AtOrigin, End::Amount(amount)) => {
-            Ok(json!({"kind": "one_sided", "termination": angle(amount)?}))
+    let termination = |limit: &Value| -> Result<Value, String> {
+        match kind(limit) {
+            Some("amount") => angle(binder.number(payload(limit))?),
+            Some("through_all") => Ok(json!({"kind":"through_all"})),
+            Some("unread") => Ok(json!({"kind":"unresolved"})),
+            Some("next") => Ok(json!({"kind":"to_first"})),
+            Some("last") => Ok(json!({"kind":"to_last"})),
+            Some("native") => match payload(limit).as_str() {
+                Some(
+                    name @ ("through_next" | "to_first" | "to_last" | "to_vertex"
+                    | "offset_from_face" | "to_shape"),
+                ) => Ok(json!({"kind":name})),
+                _ => Err("this native revolve limit is not supported yet".into()),
+            },
+            Some("to_geometry") => {
+                super::ops::refuse_stated(payload(limit), &["target", "offset"], &[])?;
+                let offset = match payload(limit).get("offset") {
+                    None => 0.0,
+                    Some(offset) if kind(offset) == Some("translated") => {
+                        binder.number(payload(offset))?
+                    }
+                    Some(_) => return Err("this revolve offset is not supported yet".into()),
+                };
+                Ok(json!({"kind":"to_face","offset":offset}))
+            }
+            _ => Err("this revolve limit is not supported yet".into()),
         }
-        // Each amount measures travel on its own side, just as for extrusions.
-        // Keep both ends: the shared mapper decides whether SolidCraft can represent
-        // their combination, rather than silently replacing it with a one-sided turn.
-        (End::Amount(first), End::Amount(second)) => Ok(json!({
-            "kind": "two_sided", "first": angle(second)?, "second": angle(first)?
-        })),
-        (End::AtOrigin, End::ThroughAll) => Ok(json!({
-            "kind": "one_sided", "termination": {"kind": "through_all"}
-        })),
-        _ => Err("this span of a revolution is not projected yet".to_owned()),
+    };
+    let start = span.get("start").ok_or("the span has no start")?;
+    let stop = span.get("end").ok_or("the span has no end")?;
+    if kind(start) == Some("at_origin") {
+        Ok(json!({"kind":"one_sided","termination":termination(stop)?}))
+    } else {
+        Ok(json!({"kind":"two_sided","first":termination(stop)?,"second":termination(start)?}))
     }
 }
 
@@ -212,5 +230,33 @@ mod object_tests {
         assert!(extrude_selected(&span, &binder, |v| Ok(v.clone()))
             .unwrap_err()
             .contains("far"));
+    }
+}
+
+#[cfg(test)]
+mod revolve_limit_tests {
+    use super::*;
+    #[test]
+    fn refusal_limits_keep_their_kind_on_either_end() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        for (limit, expected) in [
+            (json!({"kind":"unread"}), "unresolved"),
+            (json!({"kind":"native","value":"to_vertex"}), "to_vertex"),
+            (json!({"kind":"through_all"}), "through_all"),
+            (
+                json!({"kind":"to_geometry","value":{"target":{},"offset":{"kind":"translated","value":{"kind":"literal","value":2.0}}}}),
+                "to_face",
+            ),
+        ] {
+            let one = json!({"kind":"between","start":{"kind":"at_origin"},"end":limit});
+            assert_eq!(
+                revolve(&one, &binder).unwrap()["termination"]["kind"],
+                expected
+            );
+            let two = json!({"kind":"between","start":limit,"end":{"kind":"amount","value":{"kind":"literal","value":1.0}}});
+            assert_eq!(revolve(&two, &binder).unwrap()["second"]["kind"], expected);
+        }
+        assert!(revolve(&json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"native","value":"unknown"}}), &binder).is_err());
     }
 }

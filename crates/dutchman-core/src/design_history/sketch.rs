@@ -218,6 +218,13 @@ fn curve(curve: &Value) -> Result<Value, String> {
             }
             Ok(row)
         }
+        Some("nurbs") => {
+            let curve: cadmpeg_ir::geometry::pcurve::PcurveNurbs =
+                serde_json::from_value(body.clone())
+                    .map_err(|e| format!("the spline is not completely readable: {e}"))?;
+            let curve = serde_json::to_value(curve).map_err(|e| e.to_string())?;
+            Ok(json!({"kind":"nurbs","curve":curve}))
+        }
         Some(other) => Err(format!("a {other} curve is not projected yet")),
         None => Err("a curve is malformed".to_owned()),
     }
@@ -235,6 +242,19 @@ fn boundary(region: &Value) -> Value {
 
 impl Sketches<'_> {
     pub(super) fn selected(&self, selection: &Value, sketch: &str) -> Value {
+        let entities: Vec<&Value> = selection
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|pick| {
+                let target = pick.get("target")?;
+                (kind(target) == Some("sketch_entity")).then(|| payload(target))
+            })
+            .collect();
+        if !entities.is_empty() {
+            return json!({"kind":"sketch_entities","value":{"sketch":sketch,"entities":entities}});
+        }
         let indices: Vec<usize> = selection
             .pointer("/picks/value")
             .and_then(Value::as_array)
@@ -287,4 +307,18 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
         };
         Some(json!({"id": row.get("id")?, "sketch": sketch, "definition": definition}))
     }).collect()
+}
+
+#[cfg(test)]
+mod curve_tests {
+    use super::*;
+    #[test]
+    fn spline_projection_validates_and_preserves_the_curve() {
+        let value = json!({"degree":2,"knots":[0.,0.,0.,1.,1.,1.],"poles":{"kind":"polynomial","points":[{"u":0.,"v":0.},{"u":1.,"v":2.},{"u":2.,"v":0.}]},"periodic":false});
+        assert_eq!(
+            curve(&json!({"kind":"nurbs","value":value})).unwrap()["curve"],
+            value
+        );
+        assert!(curve(&json!({"kind":"nurbs","value":{}})).is_err());
+    }
 }

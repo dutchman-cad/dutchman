@@ -128,14 +128,29 @@ pub(super) fn profile<'a>(
     let sketch = match kind(target) {
         Some("sketch") => payload(target).as_str(),
         Some("sketch_region") => text(payload(target), "sketch"),
+        Some("sketch_entity") => payload(target)
+            .as_str()
+            .and_then(|id| sketches.sketch_of(id)),
         _ => None,
     }
     .ok_or("its profile sketch is malformed")?;
+    let entity_profile = named
+        .iter()
+        .any(|pick| pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_entity"));
     for pick in named {
         let target = pick.get("target").unwrap_or(&Value::Null);
+        if entity_profile && kind(target) != Some("sketch_entity") {
+            return Err("mixed curve and region profile picks are not supported yet".into());
+        }
         let same = match kind(target) {
             Some("sketch") => payload(target).as_str() == Some(sketch),
             Some("sketch_region") => text(payload(target), "sketch") == Some(sketch),
+            Some("sketch_entity") => {
+                payload(target)
+                    .as_str()
+                    .and_then(|id| sketches.sketch_of(id))
+                    == Some(sketch)
+            }
             _ => false,
         };
         if !same || pick.as_object().is_none_or(|p| p.len() != 1) {
@@ -143,7 +158,11 @@ pub(super) fn profile<'a>(
         }
     }
     let carrier = carrier(sketch, feature, plan, sketches)?;
-    Ok((sketch, carrier))
+    let (sketch, _) = plan
+        .sketch_features
+        .get_key_value(sketch)
+        .ok_or("its profile sketch is not part of the history")?;
+    Ok((sketch.as_str(), carrier))
 }
 
 /// The feature row that carries `sketch`, once it is proven available before `feature`.
@@ -442,8 +461,14 @@ fn revolve(
         REVOLVE_KEYS,
         &[("loops", "a loop nesting"), ("fit", "a profile fit")],
     )?;
-    let (selected, dependencies) =
-        swept_profile(operation.get("profile"), feature, plan, sketches)?;
+    let (selected, dependencies) = match operation.get("profile") {
+        Some(profile)
+            if profile.pointer("/picks/kind").and_then(Value::as_str) != Some("unread") =>
+        {
+            swept_profile(Some(profile), feature, plan, sketches)?
+        }
+        _ => (json!({"kind":"unresolved"}), Vec::new()),
+    };
     let output = operation.get("output").unwrap_or(&Value::Null);
     let mut construction = Map::new();
     // A revolve names its profile without the planar wrapper an extrude puts around it.
@@ -470,15 +495,17 @@ fn revolve(
     if let Some(solid) = solid(output)? {
         construction.insert("solid".to_owned(), json!(solid));
     }
-    for (key, what) in [("axis", "an axis"), ("extent", "an extent")] {
-        if !construction.contains_key(key) {
-            return Err(format!("it states no resolved {what}"));
-        }
+    if let Some(missing) = ["profile", "axis", "extent"].into_iter().find(|key| {
+        construction
+            .get(*key)
+            .is_none_or(|v| kind(v) == Some("unresolved"))
+    }) {
+        construction.insert("kind".into(), json!(missing));
     }
     let mut row = Map::new();
     row.insert(
         "construction".to_owned(),
-        json!({"kind": "resolved", "value": construction}),
+        json!({"kind": if construction.get("profile").is_some_and(|p| kind(p) != Some("unresolved")) && construction.contains_key("axis") && construction.contains_key("extent") {"resolved"} else {"unresolved"}, "value": construction}),
     );
     row.insert("op".to_owned(), json!(required_op(output)?));
     Ok((json!({"kind": "revolve", "value": row}), dependencies))
@@ -819,6 +846,36 @@ mod blend_tests {
 mod face_extent_tests {
     use super::super::tests::{feature_id, sketch_id, square_sketch};
     use super::*;
+
+    #[test]
+    fn curve_profiles_keep_selected_entities_and_their_carrier() {
+        let (sketch, entities) = square_sketch(1, 1);
+        let entity = entities.first().unwrap()["id"].clone();
+        let d = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                {"kind":"feature","value":feature_id(1)}, {"kind":"feature","value":feature_id(2)}]}}],
+            "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                {"id":feature_id(2),"definition":{"operation":{"kind":"revolve","value":{}}}}],
+            "sketches":[sketch],"sketch_entities":entities});
+        let plan = Plan::new(&d).unwrap();
+        let sketches = Sketches::new(&d);
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch_entity","value":entity}}]}});
+        let (selected, dependencies) =
+            swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).unwrap();
+        assert_eq!(selected["value"]["entities"], json!([entity]));
+        assert_eq!(dependencies, [feature_id(1)]);
+    }
+
+    #[test]
+    fn missing_revolve_operands_keep_the_named_refusal() {
+        let d = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let plan = Plan::new(&d).unwrap();
+        let sketches = Sketches::new(&d);
+        let binder = Binder::new(&d);
+        let row = revolve(&json!({"profile":{"at":{"kind":"input"},"picks":{"kind":"unread"}},"output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}}}), "f", &plan, &sketches, &binder).unwrap().0;
+        assert_eq!(row["value"]["construction"]["kind"], "unresolved");
+        assert_eq!(row["value"]["construction"]["value"]["kind"], "profile");
+    }
 
     #[test]
     fn face_origins_and_limits_preserve_historical_operands() {

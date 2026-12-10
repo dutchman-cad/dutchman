@@ -404,11 +404,11 @@ impl Ctx {
             "definition": {"operation": operation(if row["definition"]["kind"] == "post_process" {
                 &row["definition"]["value"]["operation"]
             } else { &row["definition"]["value"] })}});
-        if row
-            .pointer("/definition/value/kind")
-            .and_then(Value::as_str)
-            == Some("stored_geometry")
-        {
+        if matches!(
+            row.pointer("/definition/value/kind")
+                .and_then(Value::as_str),
+            Some("stored_geometry" | "insert_bodies")
+        ) {
             out["definition"]["operation"]["value"]["bodies"] = row["outputs"].clone();
         }
         if row["name"].is_null() {
@@ -452,7 +452,7 @@ fn operation(op: &Value) -> Value {
         "extrude" => extrude(value),
         "revolve" => revolve(value),
         "sphere" | "torus" | "block" | "primitive" => primitives::operation(kind, value),
-        "stored_geometry" => Some(json!({"kind":"stored","value":{"bodies":[],"tessellations":[],"origin":{"kind":"base"},"native_options":{},"source_settings":{}}})),
+        "stored_geometry" | "insert_bodies" => Some(json!({"kind":"stored","value":{"bodies":[],"tessellations":[],"origin":{"kind":"base"},"native_options":{},"source_settings":{}}})),
         "hole" => hole(value),
         "cosmetic_thread" => cosmetic_thread(value),
         "sheet_metal_base_flange" => {
@@ -593,6 +593,14 @@ fn swept_profile(value: &Value) -> Option<Value> {
         };
         return body::selection(&json!({"kind":"faces","value":ids}), "face");
     }
+    if value["kind"] == "sketch_entities" {
+        let picks: Vec<Value> = value["value"]["entities"]
+            .as_array()?
+            .iter()
+            .map(|id| json!({"target":{"kind":"sketch_entity","value":id}}))
+            .collect();
+        return Some(json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}));
+    }
     Some(profile(&whole_sketch(value)?))
 }
 
@@ -622,15 +630,16 @@ fn extrude(value: &Value) -> Option<Value> {
         _ => return None,
     };
     let extent = &value["extent"];
-    let span = match extent["kind"].as_str()? {
+    let span = match extent["kind"].as_str().unwrap_or("") {
         "one_sided" => between(json!({"kind": "at_origin"}), side_end(&extent["side"])?),
         "symmetric" => {
             let termination = &extent["side"]["termination"];
-            if termination["kind"] != "blind" {
-                return None;
-            }
-            json!({"kind": "symmetric", "measure": "total",
+            if termination["kind"] == "through_all" {
+                between(json!({"kind":"through_all"}), json!({"kind":"through_all"}))
+            } else {
+                json!({"kind": "symmetric", "measure": "total",
                 "amount": lit(json!(termination["length"].as_f64()?))})
+            }
         }
         "two_sided" => between(side_end(&extent["second"])?, side_end(&extent["first"])?),
         _ => return None,
@@ -645,33 +654,52 @@ fn extrude(value: &Value) -> Option<Value> {
 
 fn revolve(value: &Value) -> Option<Value> {
     let construction = &value["construction"];
-    if construction["kind"] != "resolved" {
-        return None;
-    }
     let body = &construction["value"];
-    let selected = swept_profile(&body["profile"])?;
+    let selected = body
+        .get("profile")
+        .and_then(swept_profile)
+        .unwrap_or_else(|| json!({"at":{"kind":"input"},"picks":{"kind":"unread"}}));
     let angle = |termination: &Value| -> Option<Value> {
         match termination["kind"].as_str()? {
             "angle" => Some(amount(termination["angle"].as_f64()?)),
             "through_all" => Some(json!({"kind": "through_all"})),
-            _ => None,
+            "to_face" => {
+                let mut limit = json!({"kind":"to_geometry","value":{"target":body::selection(&termination["face"], "face")?}});
+                if let Some(offset) = termination.get("offset") {
+                    limit["value"]["offset"] =
+                        json!({"kind":"translated","value":lit(offset.clone())});
+                }
+                Some(limit)
+            }
+            "unresolved" => Some(json!({"kind":"unread"})),
+            other => Some(json!({"kind":"native","value":other})),
         }
     };
     let extent = &body["extent"];
-    let span = match extent["kind"].as_str()? {
+    let span = match extent["kind"].as_str().unwrap_or("") {
         "one_sided" => between(json!({"kind": "at_origin"}), angle(&extent["termination"])?),
         "two_sided" => between(angle(&extent["second"])?, angle(&extent["first"])?),
+        "symmetric" if extent["termination"]["kind"] != "angle" => {
+            between(json!({"kind":"at_origin"}), angle(&extent["termination"])?)
+        }
         "symmetric" => json!({"kind": "symmetric", "measure": "total",
             "amount": lit(json!(extent["termination"]["angle"].as_f64()?))}),
+        _ if body.get("extent").is_none() => Value::Null,
         _ => return None,
     };
     let output = output(&value["op"], body["solid"].as_bool().or(Some(true)))?;
-    Some(json!({"kind": "revolve", "value": {
+    let mut operation = json!({"kind": "revolve", "value": {
         "profile": selected,
         "axis": {"inputs": [], "after": [], "resolved_in": {},
             "resolved": {"origin": body["axis"]["origin"], "direction": body["axis"]["direction"]}},
         "span": span, "output": output,
-        "native_options": {}, "source_settings": {}}}))
+        "native_options": {}, "source_settings": {}}});
+    for key in ["profile", "axis", "span"] {
+        if operation["value"][key].is_null() || (key == "axis" && body.get("axis").is_none()) {
+            operation["value"].as_object_mut()?.remove(key);
+        }
+    }
+    Some(operation)
 }
 
 fn entity(row: &Value) -> Value {
@@ -1230,5 +1258,21 @@ mod face_extent_schema_tests {
             let _: cadmpeg_ir::design::feature::FeatureOperation =
                 serde_json::from_value(operation).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod ring_adapter_tests {
+    use super::*;
+    #[test]
+    fn unresolved_revolve_and_symmetric_through_cut_are_typed() {
+        let ring =
+            revolve(&json!({"construction":{"kind":"unresolved","value":{}},"op":"new_body"}))
+                .unwrap();
+        let _: cadmpeg_ir::design::feature::FeatureOperation =
+            serde_json::from_value(ring).unwrap();
+        let cut = extrude(&json!({"profile":{"kind":"sketch","value":"test:design:sketch#1"},"direction":{"kind":"profile_normal"},"start":{"kind":"profile_plane"},"extent":{"kind":"symmetric","side":{"termination":{"kind":"through_all"}}},"op":"cut"})).unwrap();
+        assert_eq!(cut["value"]["span"]["start"]["kind"], "through_all");
+        let _: cadmpeg_ir::design::feature::FeatureOperation = serde_json::from_value(cut).unwrap();
     }
 }
