@@ -109,4 +109,12 @@ fn p01a_history_keeps_its_datums_and_parameter_driven_extrusion() {
         .map(|loss| loss.detail.as_str())
         .collect();
     assert!(stopped.is_empty(), "{stopped:?}");
+    assert!(
+        report
+            .losses()
+            .iter()
+            .all(|loss| loss.code.as_deref() != Some("alibre/history.not-supported")),
+        "{:?}",
+        report.losses()
+    );
 }

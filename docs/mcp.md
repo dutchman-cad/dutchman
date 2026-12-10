@@ -1545,7 +1545,8 @@ face-profile object starts and ends retain `history/face-extrude-object`. Older
 targets retain both previous refusals and the original geometry.
 
 Alibre `.AD_PRT` and `.AD_SMP` conversion keeps embedded STEP geometry and
-reports `alibre/history.not-supported` for feature history, sketches and parameters.
+writes datums, parameters and mapped features as history; it reports
+`alibre/history.not-supported` only when no history rows can be written.
 If no usable geometry can be read, export STEP from Alibre Design and convert that
 file instead. See [Alibre Design](alibre.md).
 

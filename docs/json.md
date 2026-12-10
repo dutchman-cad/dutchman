@@ -2488,8 +2488,9 @@ position, and the drive name or id when available, even if the joint connectors
 cannot resolve. No report fields are added.
 
 Alibre geometry conversion reports `alibre/history.not-supported` as a degraded
-loss: embedded STEP geometry is retained, but feature history, sketches and
-parameters are not transferred.
+loss only when no history rows are written: the geometry is retained, but feature
+history, sketches and parameters are not transferred. When datums, parameters and
+mapped features are written as history, a feature that stops the history has its own loss.
 
 Conversion, batch, diagnose, and doctor reports add top-level `version` (Dutchman build version), `commit` (short build hash, or `unknown`), `solidcraft_target` (version string, or null before a target is chosen), `os`, and `arch` fields. Diagnostic JSONL start records include a human-readable `header`, `commit`, `arch`, and `solidcraft_target` alongside their existing version and OS fields.
 

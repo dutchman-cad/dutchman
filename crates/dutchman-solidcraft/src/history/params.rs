@@ -542,16 +542,18 @@ impl<'a> Bindings<'a> {
     fn references(&self, p: &DesignParameter) -> BTreeSet<String> {
         words(&p.expression)
             .into_iter()
-            .filter(|(_, stop, word)| {
-                !p.expression
-                    .get(*stop..)
-                    .is_some_and(|rest| rest.trim_start().starts_with('('))
-                    && (!reserved(word)
-                        || p.dependencies.iter().any(|id| {
-                            self.parameters
-                                .get(id.as_str())
-                                .is_some_and(|(dependency, _)| dependency.name == *word)
-                        }))
+            .filter(|(start, stop, word)| {
+                quoted_at(&p.expression, *start)
+                    || !p
+                        .expression
+                        .get(*stop..)
+                        .is_some_and(|rest| rest.trim_start().starts_with('('))
+                        && (!reserved(word)
+                            || p.dependencies.iter().any(|id| {
+                                self.parameters
+                                    .get(id.as_str())
+                                    .is_some_and(|(dependency, _)| dependency.name == *word)
+                            }))
             })
             .filter_map(|(_, _, word)| self.resolve(p, word).ok().map(|(id, _)| id.to_owned()))
             .collect()
@@ -577,6 +579,16 @@ impl<'a> Bindings<'a> {
         let mut end = 0;
         for (start, stop, word) in words(expression) {
             append(&mut out, expression.get(end..start).unwrap_or_default())?;
+            if quoted_at(expression, start) {
+                // A quoted name is always a reference, whatever the text inside says.
+                let name = self.resolve(p, word).map_err(|e| {
+                    let shown = expression.get(start..stop).unwrap_or(word);
+                    e.replace(word, shown)
+                })?;
+                append(&mut out, name.1)?;
+                end = stop;
+                continue;
+            }
             let call = expression
                 .get(stop..)
                 .is_some_and(|rest| rest.trim_start().starts_with('('));
@@ -634,6 +646,13 @@ fn names_dependency(bindings: &Bindings<'_>, p: &DesignParameter, word: &str) ->
     })
 }
 
+/// Whether the word at `start` is a quoted reference.
+fn quoted_at(expression: &str, start: usize) -> bool {
+    expression
+        .get(start..)
+        .is_some_and(|rest| rest.starts_with(['"', '\u{201c}']))
+}
+
 /// Whole identifiers, including qualified properties and label references. Numeric
 /// exponents are consumed with their number, so `1e-3` never names a parameter `e`.
 fn words(expression: &str) -> Vec<(usize, usize, &str)> {
@@ -654,6 +673,31 @@ fn words(expression: &str) -> Vec<(usize, usize, &str)> {
                 }
                 while chars.peek().is_some_and(|(_, c)| c.is_ascii_digit()) {
                     chars.next();
+                }
+            }
+            continue;
+        }
+        if c == '"' || c == '\u{201c}' {
+            // A quoted reference, as SolidWorks equations write them: `"Port1 C"`, `"D1@Sketch1"`.
+            let close = |q: char| if c == '"' { q == '"' } else { q == '\u{201d}' };
+            let mut stop = None;
+            for (i, q) in chars.by_ref() {
+                if close(q) {
+                    stop = Some(i + q.len_utf8());
+                    break;
+                }
+            }
+            if let Some(stop) = stop {
+                let inner_start = start + c.len_utf8();
+                let inner_stop = stop
+                    - expression[..stop]
+                        .chars()
+                        .next_back()
+                        .map_or(1, char::len_utf8);
+                if let Some(word) = expression.get(inner_start..inner_stop) {
+                    if !word.trim().is_empty() {
+                        out.push((start, stop, word));
+                    }
                 }
             }
             continue;
@@ -1572,5 +1616,67 @@ mod map_tests {
         );
         let names: Vec<&str> = kept.iter().filter_map(|p| p["name"].as_str()).collect();
         assert_eq!(names, ["diameter", "radius", "diameter_half_2"]);
+    }
+
+    fn quoted_run(rows: Vec<Value>) -> (Vec<Value>, Report) {
+        let model = with(cube(), json!([]), Value::Array(rows));
+        let mut report = Report::default();
+        let (params, _) = map(&model, &mut report);
+        (params, report)
+    }
+
+    fn real(v: f64) -> Value {
+        json!({"kind": "real", "value": v})
+    }
+
+    #[test]
+    fn quoted_names_are_references() {
+        let (params, report) = quoted_run(vec![
+            parameter(1, "Port1 C", "3", real(3.0), false),
+            parameter(2, "Lg (E)", "4", real(4.0), false),
+            parameter(3, "sin angle", "5", real(5.0), false),
+            parameter(4, "A", "6", real(6.0), false),
+            parameter(5, "r1", "\"Port1 C\"", real(3.0), false),
+            parameter(6, "r2", "\"Port1 C\" * 2", real(6.0), false),
+            parameter(7, "r3", "\"Lg (E)\" + 1", real(5.0), false),
+            parameter(8, "r4", "\"sin angle\" + 1", real(6.0), false),
+            parameter(9, "r5", "\"A\" + 15\u{b0}", real(6.0), false),
+            parameter(
+                10,
+                "r6",
+                "\u{201c}Port1 C\u{201d} * 2 + \"Lg (E)\"",
+                real(10.0),
+                false,
+            ),
+            parameter(11, "r7", "Port1 + 1", real(1.0), false),
+        ]);
+        // Only the bare `Port1` (r7) is refused; the renames are reported as renames.
+        let refused: Vec<_> = report
+            .losses()
+            .iter()
+            .filter(|l| l.detail.contains("not converted"))
+            .collect();
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(refused[0]
+            .detail
+            .ends_with("reference to parameter Port1 not converted"));
+        let by = |n: &str| params.iter().find(|p| p["name"] == n).unwrap()["expr"].clone();
+        assert_eq!(by("r1"), "Port1_C");
+        assert_eq!(by("r2"), "Port1_C * 2");
+        let lg = params[1]["name"].as_str().unwrap().to_owned();
+        assert_eq!(by("r3"), format!("{lg} + 1"));
+        assert_eq!(by("r4"), "sin_angle + 1");
+        assert_eq!(by("r5"), "A + 15 deg");
+        assert_eq!(by("r6"), format!("Port1_C * 2 + {lg}"));
+    }
+
+    #[test]
+    fn unknown_quoted_name_is_reported_with_its_quotes() {
+        let (params, report) =
+            quoted_run(vec![parameter(1, "r", "\"No Such\" * 2", real(8.0), false)]);
+        assert_eq!(params[0]["expr"], "8");
+        assert!(report.losses()[0]
+            .detail
+            .ends_with("reference to parameter \"No Such\" not converted"));
     }
 }
