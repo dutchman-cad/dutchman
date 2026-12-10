@@ -28,16 +28,16 @@
 //! the parameter in source property `bound_parameter`; a parameter with no resolved value
 //! declines the feature, naming the parameter.
 
+mod body;
 pub(crate) mod configuration;
 mod datum;
-mod body;
-mod primitive;
 mod extent;
 mod hole;
 mod json;
 mod ops;
 mod parameters;
 mod pattern;
+mod primitive;
 mod sketch;
 pub mod states;
 pub(crate) mod timeline;
@@ -308,7 +308,12 @@ impl Plan {
             .get(id)
             .and_then(|feature| feature.pointer("/definition/operation"))
             .and_then(kind)
-            .is_some_and(|kind| matches!(kind, "hole" | "fillet" | "chamfer" | "move_faces" | "delete_faces" | "split"))
+            .is_some_and(|kind| {
+                matches!(
+                    kind,
+                    "hole" | "fillet" | "chamfer" | "move_faces" | "delete_faces" | "split"
+                )
+            })
     }
 
     /// Writes the rows of one timeline feature: the sketches it owns, then itself.

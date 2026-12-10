@@ -11,7 +11,12 @@ fn boolean_disposition_is_preserved() {
 }
 #[test]
 fn boolean_options_cannot_disappear() {
-    for (key, value) in [("tools_after",json!("absorbed")),("new_component",json!({"occurrence":"synthetic"})),("native_options",json!({"unknown":true})),("source_settings",json!({"unknown":true}))] {
+    for (key, value) in [
+        ("tools_after", json!("absorbed")),
+        ("new_component", json!({"occurrence":"synthetic"})),
+        ("native_options", json!({"unknown":true})),
+        ("source_settings", json!({"unknown":true})),
+    ] {
         let mut op = json!({"kind":"combine","value":{"tools_after":"kept","native_options":{},"source_settings":{}}});
         op["value"][key] = value;
         assert!(normalize(&op).is_err());
@@ -25,7 +30,7 @@ fn unresolved_motion_is_refused() {
 #[test]
 fn translation_preserves_coordinates() {
     let (delta, rotation) = motion(&json!({"steps":[{"kind":"translate","value":{"direction":{"resolved":[0,1,0]},"distance":{"kind":"literal","value":7}}}]})).unwrap();
-    assert_eq!(delta, [0.0,7.0,0.0]);
+    assert_eq!(delta, [0.0, 7.0, 0.0]);
     assert!(rotation.is_none());
 }
 #[test]
