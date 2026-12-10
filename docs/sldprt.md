@@ -1,5 +1,21 @@
 # SolidWorks: what converts today, and what stands in the way
 
+## Compare placement with STEP
+
+By default, Dutchman rotates SolidWorks parts and assemblies +90° about X to
+stand their Y-up coordinates on SolidCraft's Z-up axis. A supplier STEP imported
+directly into SolidCraft may keep the original coordinates. For a comparison in
+the source frame, convert with `--keep-axes` (MCP: `no_stand_up: true`). This
+preserves the existing geometry and does not change the default conversion.
+
+The default placement maps `(x, y, z)` to `(x, -z, y)`, with no translation or
+scaling. It rotates the centroid and principal directions too; a centroid away
+from the origin can therefore appear to have shifted. Compare bounding boxes
+in the same frame and match repeated bodies by placement as well as volume;
+sorting equal-volume bodies can pair different occurrences. Matching volume,
+area, and bounds alone does not prove that two shapes are identical.
+
+
 Dutchman reads SolidWorks parts and assemblies through cadmpeg's SolidWorks codec (cadmpeg-registry's
 `sldprt` feature, at the same pin as f3d and Inventor). Improvements to SolidWorks
 decoding land in cadmpeg and reach Dutchman when the pin is bumped. This page says what
