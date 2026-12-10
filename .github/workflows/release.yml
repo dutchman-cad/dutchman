@@ -281,6 +281,18 @@ jobs:
           # The SolidCraft plugin: dutchman-plugin-<version>.zip -> dutchman-plugin.zip.
           cp "dutchman-plugin-$VERSION.zip" dutchman-plugin.zip
           sha256sum dutchman-plugin.zip > dutchman-plugin.zip.sha256
+          # SolidCraft installs a ZIP with plugin.json at its root. The plugin ZIPs must have it, and
+          # no app ZIP may, so neither can be mistaken for the other.
+          for file in dutchman-plugin.zip "dutchman-plugin-$VERSION.zip"; do
+            unzip -p "$file" plugin.json | python3 -c 'import json,sys; m=json.load(sys.stdin); assert m["id"] == "dutchman", m.get("id")' \
+              || { echo "$file has no Dutchman plugin.json at its root." >&2; exit 1; }
+          done
+          for file in dutchman-*windows-msvc.zip; do
+            if unzip -l "$file" plugin.json >/dev/null 2>&1; then
+              echo "$file is the app but has a plugin.json at its root." >&2
+              exit 1
+            fi
+          done
           ls -l
       - name: Create the draft release
         shell: bash
@@ -300,8 +312,21 @@ jobs:
             exit 1
           fi
           python3 scripts/release-notes.py "$VERSION" > notes.md
-          files=(dist/*)
-          gh release create "$tag" --draft --verify-tag --title "Dutchman $VERSION" -F notes.md "${files[@]}"
+          # The plugin ZIP goes up first, alone: GitHub lists assets in upload order, and plugin
+          # catalogs that take a release's first .zip then find the plugin, not the app.
+          gh release create "$tag" --draft --verify-tag --title "Dutchman $VERSION" -F notes.md \
+            dist/dutchman-plugin.zip dist/dutchman-plugin.zip.sha256
+          files=()
+          for file in dist/*; do
+            [[ "$file" == dist/dutchman-plugin.zip || "$file" == dist/dutchman-plugin.zip.sha256 ]] || files+=("$file")
+          done
+          gh release upload "$tag" "${files[@]}"
+          # A draft is not served by releases/tags/<tag>; list the releases to find it.
+          first=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$tag\") | [.assets | sort_by(.id)[] | select(.name | endswith(\".zip\"))][0].name")
+          if [[ "$first" != dutchman-plugin.zip ]]; then
+            echo "The release's first .zip is $first, not dutchman-plugin.zip." >&2
+            exit 1
+          fi
           echo "Draft release for $tag created $(since) after the run started." | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The pacman package, built from the draft release's own Linux x86_64 archive (nothing is
