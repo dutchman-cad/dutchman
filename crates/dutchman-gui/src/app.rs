@@ -5087,12 +5087,12 @@ impl App {
         if reveal == Some(Reveal::Results) {
             heading.scroll_to_me(Some(Align::Min));
         }
+        let log_ready = !self.running();
         if log_ready && self.rows.len() > 1 {
             self.batch_summary(ui);
         }
         let first = (reveal == Some(Reveal::FirstIssue)).then_some(view.first_to_show);
         let mut action = None;
-        let log_ready = !self.running();
         let running = !log_ready || self.diagnosis.is_some() || self.updater.blocks_conversions();
         if own_scroll && self.rows.is_empty() {
             panel(ui, &p, false, |ui| {
