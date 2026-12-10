@@ -1644,6 +1644,57 @@ impl Ring {
         }
         let tolerance = BOUNDARY_ROUNDOFF_FACTOR * f64::EPSILON * minimum.abs().max(1.0);
         let mut sign = None;
+        // At a corner the two one-sided derivatives need not have the same
+        // vertical sign. Their ordering at the support, rather than either
+        // derivative alone, determines the material side. Keep checking every
+        // support against the resulting sign below.
+        let tangent = |edge: &Edge, reversed: bool, end: bool| -> Mapping<[f64; 2]> {
+            let d = if let Some(conic) = edge.conic()? {
+                let t = if end != reversed {
+                    edge.range[1]
+                } else {
+                    edge.range[0]
+                };
+                let (c, s) = conic.vectors();
+                [
+                    -c[0] * t.sin() + s[0] * t.cos(),
+                    -c[1] * t.sin() + s[1] * t.cos(),
+                ]
+            } else {
+                [edge.b[0] - edge.a[0], edge.b[1] - edge.a[1]]
+            };
+            let length = d[0].hypot(d[1]);
+            if !length.is_finite() || length == 0.0 {
+                return Err("a boundary support has no finite tangent".into());
+            }
+            let sense = if reversed { -1.0 } else { 1.0 };
+            Ok([sense * d[0] / length, sense * d[1] / length])
+        };
+        for (index, (edge, reversed)) in self.edges.iter().enumerate() {
+            let endpoint = if *reversed { edge.a } else { edge.b };
+            if (endpoint[0] - minimum).abs() > tolerance {
+                continue;
+            }
+            let next = self
+                .edges
+                .get(index + 1)
+                .or_else(|| self.edges.first())
+                .ok_or("a boundary support has no following edge")?;
+            let incoming = tangent(edge, *reversed, true)?;
+            let outgoing = tangent(&next.0, next.1, false)?;
+            let turn = cross(incoming, outgoing);
+            let angular_roundoff = BOUNDARY_ROUNDOFF_FACTOR * f64::EPSILON;
+            if turn.abs() <= angular_roundoff {
+                continue;
+            }
+            let positive = turn > 0.0;
+            if sign.is_some_and(|previous| previous != positive) {
+                return Err(
+                    "the stored boundary direction is contradictory at its analytic support".into(),
+                );
+            }
+            sign = Some(positive);
+        }
         for (edge, reversed) in &self.edges {
             let mut derivatives = Vec::new();
             if let Some(conic) = edge.conic()? {
@@ -1656,12 +1707,15 @@ impl Ring {
                     .flatten()
                 {
                     let x = conic.center[0] + cosine[0] * t.cos() + sine[0] * t.sin();
-                    if (x - minimum).abs() <= tolerance {
+                    let dx = -cosine[0] * t.sin() + sine[0] * t.cos();
+                    // A nonvertical endpoint was checked as a corner above.
+                    if (x - minimum).abs() <= tolerance && dx.abs() <= tolerance {
                         derivatives.push(-cosine[1] * t.sin() + sine[1] * t.cos());
                     }
                 }
-            } else if (edge.a[0] - minimum).abs() <= tolerance
-                || (edge.b[0] - minimum).abs() <= tolerance
+            } else if ((edge.a[0] - minimum).abs() <= tolerance
+                || (edge.b[0] - minimum).abs() <= tolerance)
+                && (edge.b[0] - edge.a[0]).abs() <= tolerance
             {
                 derivatives.push(edge.b[1] - edge.a[1]);
             }
