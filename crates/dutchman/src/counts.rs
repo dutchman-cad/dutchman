@@ -31,6 +31,7 @@ words!(SourceFormat {
     AlibrePart => "alibre_part",
     Rhino => "rhino",
     Acis => "acis",
+    Parasolid => "parasolid",
     Step => "step",
     Iges => "iges",
     Openscad => "openscad",

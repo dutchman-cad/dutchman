@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 
 use dutchman_core::{read, read_bytes, Error, Format, Report};
 
+/// The two banner lines every Parasolid transmit file opens with, text and binary alike.
+const PARASOLID_BANNER: &[u8] = b"**ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz**************************\n**PARASOLID !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~0123456789**************************\n**END_OF_HEADER*****************************************************************\n";
+
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
@@ -225,6 +228,8 @@ fn recognises_all_format_extensions_and_shared_part_contents() {
         ("x.sab", b"ACIS BinaryFile", Format::Acis),
         ("x.smt", b"700 0 0 0\n", Format::Acis),
         ("x.smb", b"ASM BinaryFile", Format::Acis),
+        ("x.x_t", PARASOLID_BANNER, Format::Parasolid),
+        ("x.x_b", PARASOLID_BANNER, Format::Parasolid),
         ("x.step", b"ISO-10303-21;", Format::Step),
         ("x.stp", b"ISO-10303-21;", Format::Step),
         (
@@ -640,4 +645,19 @@ fn solidworks_synthetic_parts_and_assemblies_report_y_up_convention() {
         assert!(dutchman_core::Orientation::Auto.stands_up(found));
         assert!(!dutchman_core::Orientation::KeepAxes.stands_up(found));
     }
+}
+
+#[test]
+fn parasolid_is_listed_and_reads_geometry() {
+    assert_eq!(Format::Parasolid.id(), "parasolid");
+    assert_eq!(Format::Parasolid.extensions(), &["x_t", "x_b"]);
+    assert_eq!(Format::Parasolid.family(), "Parasolid");
+    assert!(Format::Parasolid.reads_geometry());
+    assert_eq!(Format::Parasolid.codec_id(), Some("xt"));
+    assert_eq!(Format::from_codec_id("xt"), Some(Format::Parasolid));
+    assert!(Format::supported_names().contains("Parasolid (.x_t, .x_b)"));
+    assert_eq!(
+        Format::Parasolid.status_for(Path::new("a.x_t")),
+        "Parasolid .x_t: reads geometry"
+    );
 }
