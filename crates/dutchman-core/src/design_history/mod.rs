@@ -142,7 +142,7 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
         return None;
     }
     let design = serde_json::to_value(&ir.design).ok()?;
-    let plan = match Plan::new(&design) {
+    let mut plan = match Plan::new(&design) {
         Ok(plan) => plan,
         Err(reason) => {
             report.push_coded(
@@ -156,6 +156,14 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
             return None;
         }
     };
+    // The faces and edges a pick can only name in the state just before its feature.
+    plan.input_topologies = plan
+        .order
+        .members
+        .iter()
+        .filter(|id| plan.reads_input_topology(id))
+        .filter_map(|id| states::input_topology(ir, id))
+        .collect();
     let mut out = Rows::default();
     let sketches = sketch::Sketches::new(&design);
     let binder = parameters::Binder::new(&design);
@@ -226,6 +234,15 @@ impl Plan {
             sketch_features,
             owned,
         })
+    }
+
+    /// Whether the feature's operation can pick faces or edges of its input state.
+    fn reads_input_topology(&self, id: &str) -> bool {
+        self.features
+            .get(id)
+            .and_then(|feature| feature.pointer("/definition/operation"))
+            .and_then(kind)
+            .is_some_and(|kind| matches!(kind, "hole" | "fillet" | "chamfer"))
     }
 
     /// Writes the rows of one timeline feature: the sketches it owns, then itself.

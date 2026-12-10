@@ -5,7 +5,7 @@
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
-use super::{consumed_by, made_by, topology};
+use super::{consumed_by, input_topology, made_by, topology};
 use crate::design_history::tests::{
     blind, cut, design_only, extrude, feature, feature_id, new_body, square_sketch,
 };
@@ -99,4 +99,21 @@ fn the_earlier_state_of_a_body_the_final_geometry_still_holds_is_kept_only_when_
     let made = made_by(&ir, &feature_id(1));
     assert_eq!(made.len(), 1, "{made:?}");
     assert_eq!(made[0].state_of.as_deref(), Some("synthetic:cube:body#0"));
+}
+
+#[test]
+fn the_input_topology_of_a_feature_is_the_state_stored_before_it() {
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let input = input_topology(&ir, &feature_id(2)).unwrap();
+    assert_eq!(input["input_of"], feature_id(2));
+    assert_eq!(input["faces"].as_array().unwrap().len(), 6, "{input}");
+    assert_eq!(input["edges"].as_array().unwrap().len(), 12);
+    let samples = input["edge_geometry"].as_array().unwrap();
+    assert_eq!(samples.len(), 12);
+    // Each cube edge borders two faces.
+    assert!(samples
+        .iter()
+        .all(|sample| sample["faces"].as_array().unwrap().len() == 2));
+    // The first feature has no stored state before it.
+    assert!(input_topology(&ir, &feature_id(1)).is_none());
 }
