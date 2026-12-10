@@ -1,6 +1,7 @@
 use super::*;
 
-fn selection(target: Value) -> Value {
+fn selection(target: impl Into<Value>) -> Value {
+    let target: Value = target.into();
     json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":target}]}})
 }
 fn position(id: &str, side: &str) -> Value {
