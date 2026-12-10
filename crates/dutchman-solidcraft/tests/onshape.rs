@@ -275,6 +275,106 @@ fn each_bundle_converts_with_expected_history_rows_and_losses() {
 }
 
 #[test]
+fn custom_feature_without_a_proven_shape_blocks_later_topology_features() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures/onshape-plate-fillet.onshape-bundle");
+    let mut input = zip::ZipArchive::new(Cursor::new(std::fs::read(path).unwrap())).unwrap();
+    let mut bundle = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..input.len() {
+        let mut member = input.by_index(i).unwrap();
+        let mut name = member.name().unwrap().into_owned();
+        let mut data = Vec::new();
+        member.read_to_end(&mut data).unwrap();
+        if name.ends_with("features.json") {
+            let mut response: Value = serde_json::from_slice(&data).unwrap();
+            response["features"].as_array_mut().unwrap().insert(
+                2,
+                json!({"featureId":"custom", "name":"Custom shape",
+                    "namespace":"synthetic", "featureType":"fixtureCustom", "parameters":[]}),
+            );
+            data = serde_json::to_vec(&response).unwrap();
+        } else if name.ends_with("bodydetails/index.json") {
+            data = serde_json::to_vec(&json!([3])).unwrap();
+        } else if name.ends_with("bodydetails/2.json") {
+            // The later fillet still has its own rollback selection geometry.
+            name = name.replace("bodydetails/2.json", "bodydetails/3.json");
+        }
+        bundle
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        bundle.write_all(&data).unwrap();
+    }
+    let bytes = bundle.finish().unwrap().into_inner();
+    let mut report = Report::default();
+    let source = dutchman_core::read_bytes(
+        Format::OnshapeBundle,
+        Path::new("synthetic.onshape-bundle"),
+        &bytes,
+        &mut report,
+    )
+    .unwrap();
+    // The custom feature has no proven shape, so the fillet's stored edge has no
+    // proven producer and the reader keeps the fillet as a native step.
+    let mut output = Vec::new();
+    SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .write(&source, &mut output, &mut report)
+        .unwrap();
+    let outcome = report.outcome().unwrap();
+    assert_eq!(outcome.features[2].status, FeatureStatus::Blocked);
+    assert_eq!(outcome.features[2].name.as_deref(), Some("Custom shape"));
+    // The format-neutral writer gives native rows a generic reason; the reader's
+    // named diagnostic must survive in the shared loss report.
+    let loss = report
+        .losses()
+        .iter()
+        .find(|loss| {
+            loss.subject == "Custom shape"
+                && loss.code.as_deref() == Some("onshape/history.not-supported")
+        })
+        .unwrap();
+    assert!(loss
+        .detail
+        .contains("custom FeatureScript feature Custom shape"));
+    assert!(loss
+        .detail
+        .contains("lacks complete per-feature body geometry"));
+    assert_eq!(loss.severity, dutchman_core::Severity::Degraded);
+    // With no proven input edge the reader keeps the fillet as a native step.
+    assert_eq!(outcome.features[3].kind, "native");
+    assert_eq!(outcome.features[3].status, FeatureStatus::Blocked);
+    assert!(outcome.features[3]
+        .reason
+        .as_deref()
+        .unwrap()
+        .contains("after the first blocking feature"));
+    assert_ne!(outcome.check, Check::Verified);
+    let doc = document(&output);
+    assert!(doc["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "import"));
+    assert!(!doc["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "fillet"));
+    let mut written = zip::ZipArchive::new(Cursor::new(output)).unwrap();
+    let mut found_step = false;
+    for i in 0..written.len() {
+        let mut member = written.by_index(i).unwrap();
+        if member.name().unwrap().ends_with(".step") {
+            let mut step = String::new();
+            member.read_to_string(&mut step).unwrap();
+            assert_eq!(Some(step), source.source_step);
+            found_step = true;
+        }
+    }
+    assert!(found_step);
+}
+
+#[test]
 fn export_step_is_the_reference_and_body_mismatches_preserve_it() {
     for mismatch in ["", "position", "box", "volume"] {
         let (model, mut report) = model("plate-fillet");
@@ -394,6 +494,65 @@ fn real_solidcraft_replays_the_synthetic_bodies_against_the_step_exports() {
             report.losses()
         );
     }
+}
+
+#[test]
+fn sketch_only_history_writes_without_an_import_or_step_blob() {
+    let (model, mut report) = sketch_only_model();
+    assert!(model.source_step.is_none());
+    assert!(model.ir.geometry.bodies.is_empty());
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    writer.convertible(&model).unwrap();
+    let mut bytes = Vec::new();
+    writer.write(&model, &mut bytes, &mut report).unwrap();
+    let doc = document(&bytes);
+    assert_eq!(doc["features"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["features"][0]["type"], "sketch");
+    assert!(matches!(
+        report.outcome().unwrap().check,
+        Check::NotApplicable(_)
+    ));
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    for i in 0..zip.len() {
+        assert!(!zip.by_index(i).unwrap().name().unwrap().ends_with(".step"));
+    }
+}
+
+/// The plate fixture's Part Studio cut down to its first sketch with no STEP export and no
+/// rollback bodies: a design of sketches only.
+fn sketch_only_model() -> (Model, Report) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures/onshape-plate-fillet.onshape-bundle");
+    let mut archive = zip::ZipArchive::new(Cursor::new(std::fs::read(path).unwrap())).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..archive.len() {
+        let mut member = archive.by_index(i).unwrap();
+        let name = member.name().unwrap().into_owned();
+        if name.ends_with("export.step") || name.contains("bodydetails/") {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        member.read_to_end(&mut bytes).unwrap();
+        if name.ends_with("features.json") {
+            let mut value: Value = serde_json::from_slice(&bytes).unwrap();
+            value["features"].as_array_mut().unwrap().truncate(1);
+            bytes = serde_json::to_vec(&value).unwrap();
+        }
+        output
+            .start_file(name.as_str(), zip::write::SimpleFileOptions::default())
+            .unwrap();
+        output.write_all(&bytes).unwrap();
+    }
+    let bytes = output.finish().unwrap().into_inner();
+    let mut report = Report::default();
+    let model = dutchman_core::read_bytes(
+        Format::OnshapeBundle,
+        Path::new("sketch-only.onshape-bundle"),
+        &bytes,
+        &mut report,
+    )
+    .unwrap();
+    (model, report)
 }
 
 /// Rebuild an owner-authored synthetic fixture in memory, changing REST responses only.
@@ -912,6 +1071,48 @@ fn an_open_divider_is_refused_before_writing_even_without_verification() {
                 report.outcome().unwrap().features[1].status,
                 FeatureStatus::Blocked
             );
+        }
+    }
+}
+
+/// A sketch-only design has no source bodies: a replay must run without a feature error and
+/// build no body, and one that builds a body or fails says so.
+#[test]
+fn sketch_only_designs_are_checked_by_a_clean_replay_without_bodies() {
+    for (eval, expected) in [
+        (json!({"bodies": [], "timeline": []}), "verified"),
+        (
+            json!({"bodies": [{"volume_mm3": 1.0}], "timeline": []}),
+            "differs",
+        ),
+        (
+            json!({"bodies": [], "timeline": [{"name": "Sketch", "error": "unsolved"}]}),
+            "differs",
+        ),
+    ] {
+        #[derive(Debug)]
+        struct Fixed(Value);
+        impl SolidCraftEvaluator for Fixed {
+            fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+                Ok(self.0.clone())
+            }
+            fn run(
+                &self,
+                _: &[u8],
+                _: &[Value],
+                _: Duration,
+                _: &str,
+            ) -> Result<Vec<Value>, String> {
+                Err("not used".to_owned())
+            }
+        }
+        let (model, mut report) = sketch_only_model();
+        let writer = SolidCraftWriter::new().evaluator(Arc::new(Fixed(eval)));
+        writer.write(&model, &mut Vec::new(), &mut report).unwrap();
+        let check = &report.outcome().unwrap().check;
+        match expected {
+            "verified" => assert_eq!(check, &Check::Verified),
+            _ => assert!(matches!(check, Check::Differs(_)), "{check:?}"),
         }
     }
 }

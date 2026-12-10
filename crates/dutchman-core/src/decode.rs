@@ -277,69 +277,64 @@ impl PlanningLimits {
     }
 }
 
-#[cfg(feature = "onshape")]
-pub(crate) fn onshape_failure(error: CodecError) -> Error {
-    let message = match &error {
-        CodecError::ResourceLimit(resource) => format!("{error} during {}", resource.operation),
-        _ => error.to_string(),
-    };
-    Error::Decode(message)
-}
-
-/// Decode a bundle's STEP member in its parent's resource session and panic guard.
-#[cfg(feature = "onshape")]
-pub(crate) fn onshape_step(
-    ctx: &DecodeContext<'_>,
-    path: &Path,
-    bytes: &[u8],
-    report: &mut Report,
-    progress: Option<&crate::Progress<'_>>,
-) -> Result<Model, Error> {
-    if let Some(progress) = progress {
-        progress.stage(Stage::Decode);
+/// The exact STEP text of an Onshape Part Studio bundle's `export.step`, which goes to
+/// SolidCraft as it is. The bundle already decoded, so its archive and manifest are valid;
+/// anything unexpected here leaves the geometry to be restated from the decoded model.
+fn onshape_step_text(format: Format, bytes: &[u8], report: &mut Report) -> Option<String> {
+    use std::io::Read;
+    if format != Format::OnshapeBundle {
+        return None;
     }
-    let catalog = InputCatalog::with_builtins();
-    let forced = forced_input("step").map_err(|error| Error::Decode(error.to_string()))?;
-    let root = View::over_retained(bytes);
-    let ResolvedSource::Native { codec, .. } = catalog
-        .resolve_source(ctx, root, forced)
-        .map_err(|error| Error::Decode(error.to_string()))?
-    else {
-        return Err(Error::Decode(
-            "Onshape STEP decoder is not available".into(),
-        ));
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
+    let manifest: serde_json::Value = {
+        let mut member = archive.by_name("manifest.json").ok()?;
+        let mut text = Vec::new();
+        member.by_ref().take(32 << 20).read_to_end(&mut text).ok()?;
+        serde_json::from_slice(&text).ok()?
     };
-    let _depth = ctx
-        .enter_nested("Onshape STEP member")
-        .map_err(|error| Error::Decode(error.to_string()))?;
-    let decoded = codec
-        .decode_with_context(
-            ctx,
-            root,
-            &cadmpeg_ir::report::strictness::Strictness::default(),
-            ContentDigest::Record,
-        )
-        .map_err(|error| decode_failure(Format::Step, error))?;
-    let (ir, decoded_report, fidelity) = decoded.into_parts();
-    if !decoded_report.geometry_transferred() {
-        return Err(Error::Decode(
-            "no geometry could be read from the Onshape STEP member".into(),
-        ));
+    let elements = manifest.get("elements")?.as_array()?;
+    if elements.is_empty()
+        || elements
+            .iter()
+            .any(|e| e.get("type").and_then(serde_json::Value::as_str) != Some("PARTSTUDIO"))
+    {
+        return None;
     }
-    report.extend_from_cadmpeg(&decoded_report.losses);
-    Ok(Model {
-        ir,
-        fidelity: Some(fidelity),
-        name: design_name(path),
-        source_file: path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned()),
-        assembly: None,
-        source_step: None,
-        configuration_geometry: Default::default(),
-        merge_bodies: false,
-        openscad: None,
-    })
+    let root = manifest
+        .get("root_element")
+        .and_then(serde_json::Value::as_str);
+    let element = elements.iter().find(|e| {
+        root.is_none_or(|root| e.get("id").and_then(serde_json::Value::as_str) == Some(root))
+    })?;
+    let id = element.get("id")?.as_str()?;
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
+    let mut member = archive
+        .by_name(&format!("partstudios/{id}/export.step"))
+        .ok()?;
+    let mut step = Vec::new();
+    member
+        .by_ref()
+        .take(256 << 20)
+        .read_to_end(&mut step)
+        .ok()?;
+    match String::from_utf8(step) {
+        Ok(text) => Some(text),
+        Err(_) => {
+            report.push_coded(
+                Severity::Degraded,
+                "Onshape STEP export",
+                "onshape/member.not-supported",
+                "the STEP text is not UTF-8; fetch a new bundle; kept the supported sketch geometry",
+            );
+            None
+        }
+    }
 }
 
 /// Whether `format` is one of the Solid Edge document kinds read through cadmpeg.
@@ -484,29 +479,6 @@ fn decode_unguarded(
     }
     if format == Format::OpenScad {
         return crate::openscad::read(path, bytes, report);
-    }
-    #[cfg(feature = "onshape")]
-    if !drawings && format == Format::OnshapeBundle {
-        let failure = |error| {
-            if planning.is_some() && matches!(&error, CodecError::ResourceLimit(_)) {
-                Error::MemoryBudget(format!("planning decoder resource limit reached: {error}"))
-            } else {
-                onshape_failure(error)
-            }
-        };
-        let arena = DecodeArena::new();
-        let (ctx, _) = DecodeContext::from_root_bytes(bytes, &arena, &policy).map_err(failure)?;
-        let result = crate::onshape::read(&ctx, path, bytes, report, progress);
-        ctx.finish_session().map_err(failure)?;
-        let mut model = result?;
-        if let Some(planning) = planning {
-            planning.check_features(model.ir.design.features.len())?;
-        }
-        with_fallback(&mut model.ir, report, &policy, bytes.len() as u64)?;
-        if let Some(planning) = planning {
-            planning.check_time()?;
-        }
-        return Ok(model);
     }
     let catalog = InputCatalog::with_builtins();
     let selection = Phase::new(
@@ -666,9 +638,11 @@ fn decode_unguarded(
             .file_name()
             .map(|name| name.to_string_lossy().into_owned()),
         assembly: None,
-        source_step: (format == Format::Step)
-            .then(|| String::from_utf8(bytes.to_vec()).ok())
-            .flatten(),
+        source_step: if format == Format::Step {
+            String::from_utf8(bytes.to_vec()).ok()
+        } else {
+            onshape_step_text(format, bytes, report)
+        },
         configuration_geometry,
         merge_bodies: false,
         openscad: None,
@@ -1863,23 +1837,6 @@ mod tests {
         // Not STEP text, or no product: not judged empty.
         assert!(!step_holds_no_shapes(b"\x00\x01 PRODUCT("));
         assert!(!step_holds_no_shapes(b"ISO-10303-21;\nDATA;\nENDSEC;\n"));
-    }
-
-    #[cfg(feature = "onshape")]
-    #[test]
-    fn onshape_resource_refusal_keeps_the_caller_operation() {
-        let mut policy = policy();
-        policy.limits.max_entities = 2;
-        let arena = DecodeArena::new();
-        let (ctx, _) = DecodeContext::from_root_bytes(&[], &arena, &policy).unwrap();
-        assert!(ctx
-            .charge_entities(3, "synthetic Onshape asset admission")
-            .is_err());
-        let error = onshape_failure(ctx.finish_session().unwrap_err()).to_string();
-        assert!(
-            error.contains("Entities") && error.contains("synthetic Onshape asset admission"),
-            "{error}"
-        );
     }
 
     #[test]
