@@ -20,7 +20,10 @@ pub(super) fn selection(v: &Value, kind: &str) -> Option<Value> {
             .get("value")?
             .get(if kind == "body" { "bodies" } else { "faces" })?
             .as_array()?,
-        "historical" => v.get("value")?.get("faces")?.as_array()?,
+        "historical" => v
+            .get("value")?
+            .get(if kind == "body" { "bodies" } else { "faces" })?
+            .as_array()?,
         _ => return None,
     };
     Some(pick(kind, ids))

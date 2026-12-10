@@ -21,6 +21,12 @@ fn selection(value: &Value, kind: &str) -> Option<Value> {
     } else {
         format!("{kind}s")
     };
+    if matches!(
+        value.get("kind")?.as_str()?,
+        "unresolved" | "native" | "native_set"
+    ) {
+        return Some(json!({"at":{"kind":"input"},"picks":{"kind":"unread"}}));
+    }
     let ids = match value.get("kind")?.as_str()? {
         "historical" | "resolved" => value.get("value")?.get(&plural)?.as_array()?,
         name if name == plural => value.get("value")?.as_array()?,
@@ -91,18 +97,24 @@ pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {
             let seed_kind = seeds.first()?.get("kind")?.as_str()?;
             let seed = match seed_kind {
                 "feature" => {
-                    let ids: Option<Vec<_>> = seeds
-                        .iter()
-                        .map(|s| {
-                            (s.get("kind")?.as_str()? == "feature")
-                                .then(|| s.get("value").cloned())
-                                .flatten()
-                        })
-                        .collect();
-                    json!({"kind":"features","features":picks(&ids?,"feature_result")})
+                    let mut rows = Vec::new();
+                    for seed in seeds {
+                        if seed["kind"] == "feature" {
+                            rows.push(
+                                json!({"target":{"kind":"feature_result","value":seed["value"]}}),
+                            );
+                        } else {
+                            let selection = selection(seed.get("value")?, "body")?;
+                            rows.extend(selection["picks"]["value"].as_array()?.iter().cloned());
+                        }
+                    }
+                    json!({"kind":"features","features":{"at":{"kind":"input"},"picks":{"kind":"named","value":rows}}})
                 }
                 "bodies" if seeds.len() == 1 => {
                     json!({"kind":"bodies","bodies":selection(seeds.first()?.get("value")?,"body")?})
+                }
+                "faces" => {
+                    json!({"kind":"faces","value":selection(seeds.first()?.get("value")?,"face")?})
                 }
                 _ => return None,
             };
@@ -132,6 +144,23 @@ fn layout(value: &Value) -> Option<Value> {
             }
             body
         }
+        "linear_offsets" | "circular_angles" => {
+            let linear = value["kind"] == "linear_offsets";
+            let offsets = value
+                .get(if linear { "offsets" } else { "angles" })?
+                .as_array()?;
+            let gaps: Option<Vec<_>> = offsets
+                .windows(2)
+                .map(|pair| Some(lit(json!(pair[1].as_f64()? - pair[0].as_f64()?))))
+                .collect();
+            let run = json!({"spacing":{"kind":"list","value":gaps?},"increments":[]});
+            return Some(if linear {
+                json!({"kind":"linear","value":{"first":{"direction":resolved(value.get("direction")?.clone()),"run":run}}})
+            } else {
+                json!({"kind":"circular","value":{"axis":resolved(json!({"origin":value.get("axis_origin")?,"direction":value.get("axis_dir")?})),"angular":run}})
+            });
+        }
+        "unresolved" => return Some(json!({"kind":"native","value":value.get("form")?})),
         "circular" => {
             let count = value.get("count")?.clone();
             let angle = value.get("angle")?.as_f64()?;
@@ -162,9 +191,16 @@ fn layout(value: &Value) -> Option<Value> {
                 "x_axis":{"x":axis[0]/length,"y":axis[1]/length,"z":axis[2]/length}}))})
         }
         "curve_driven" => {
+            let path = match value.get("path") {
+                Some(path) if path["kind"] == "sketch" => {
+                    super::profile(path.get("value")?.as_str()?)
+                }
+                Some(_) => json!({"at":{"kind":"input"},"picks":{"kind":"unread"}}),
+                None => json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[]}}),
+            };
             return Some(
-                json!({"kind":"path","value":{"path":super::profile(value.pointer("/path/value")?.as_str()?),"run":{"spacing":{"kind":"pitch","value":{"count":lit(value.get("count")?.clone()),"pitch":lit(value.get("spacing")?.clone())}},"increments":[]}}}),
-            )
+                json!({"kind":"path","value":{"path":path,"run":{"spacing":{"kind":"pitch","value":{"count":lit(value.get("count")?.clone()),"pitch":lit(value.get("spacing")?.clone())}},"increments":[]}}}),
+            );
         }
         "scale" => {
             let center = match value.pointer("/center/kind")?.as_str()? {
@@ -239,5 +275,25 @@ mod tests {
         let draft = operation("draft", &json!({"faces":faces,"anchor":{"kind":"neutral_plane","plane":faces},"angle":0.1,"outward":true})).unwrap();
         let _: cadmpeg_ir::design::ops::dressup::Draft =
             serde_json::from_value(draft["value"].clone()).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod repetition_regressions {
+    use super::*;
+
+    #[test]
+    fn offset_and_unread_seed_fixtures_keep_their_typed_meaning() {
+        for layout in [
+            json!({"kind":"linear_offsets","direction":{"x":1.0,"y":0.0,"z":0.0},"offsets":[0.0,20.0,60.0]}),
+            json!({"kind":"unresolved","form":"curve_driven"}),
+            json!({"kind":"curve_driven","spacing":20.0,"count":3}),
+            json!({"kind":"curve_driven","path":{"kind":"native","value":"path"},"spacing":20.0,"count":3}),
+        ] {
+            let row = operation("pattern", &json!({"seeds":[{"kind":"bodies","value":{"kind":"unresolved"}}],"pattern":layout})).unwrap();
+            let _: cadmpeg_ir::design::feature::FeatureOperation =
+                serde_json::from_value(row.clone()).unwrap();
+            assert_eq!(row["value"]["seeds"]["bodies"]["picks"]["kind"], "unread");
+        }
     }
 }
