@@ -20,6 +20,9 @@ use serde_json::{json, Map, Value};
 
 use super::{feature_id, lit, xyz, SCOPE, TIMELINE};
 
+#[path = "legacy_primitives.rs"]
+mod primitives;
+
 /// [`dutchman_core::ir_wire::from_str`] for a document whose history is stated as model rows.
 pub fn from_str(text: &str) -> Result<CadIr, String> {
     from_value(serde_json::from_str(text).map_err(|e| e.to_string())?)
@@ -314,6 +317,7 @@ fn operation(op: &Value) -> Value {
         "datum_principal_plane" => Some(principal(value["plane"].as_str().unwrap_or("top"))),
         "extrude" => extrude(value),
         "revolve" => revolve(value),
+        "sphere" | "torus" | "block" | "primitive" => primitives::operation(kind, value),
         "hole" => hole(value),
         "cosmetic_thread" => cosmetic_thread(value),
         "sheet_metal_base_flange" => {
