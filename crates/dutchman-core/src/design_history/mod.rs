@@ -734,7 +734,9 @@ impl Rows {
             sketches: self.sketches.len(),
             unprojected: self.unprojected,
         };
+        let constraints = sketch::constraints(&plan.design, &self.sketches);
         let rows = json!({
+            "sketch_constraints": constraints,
             "features": self.features,
             "sketches": self.sketches,
             "sketch_entities": self.entities,

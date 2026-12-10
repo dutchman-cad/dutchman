@@ -2,7 +2,7 @@
 
 use serde_json::{json, Map, Value};
 
-use super::json::{kind, literal, number, payload, vector, xyz};
+use super::json::{kind, literal, number, payload, text, vector, xyz};
 use super::parameters::Binder;
 use super::sketch::Sketches;
 use super::{extent, Plan};
@@ -123,19 +123,25 @@ pub(super) fn profile<'a>(
         return Err("its profile is not a named pick".to_owned());
     }
     let named = payload(picks).as_array().map_or(&[][..], Vec::as_slice);
-    let [pick] = named else {
-        return Err("its profile does not name exactly one sketch".to_owned());
-    };
+    let pick = named.first().ok_or("its profile names no sketch")?;
     let target = pick.get("target").unwrap_or(&Value::Null);
-    let only_target = pick.as_object().is_some_and(|pick| pick.len() == 1);
-    if kind(target) != Some("sketch") || !only_target {
-        return Err(
-            "its profile is not a whole sketch, which is all that is projected yet".to_owned(),
-        );
+    let sketch = match kind(target) {
+        Some("sketch") => payload(target).as_str(),
+        Some("sketch_region") => text(payload(target), "sketch"),
+        _ => None,
     }
-    let sketch = payload(target)
-        .as_str()
-        .ok_or("its profile sketch is malformed")?;
+    .ok_or("its profile sketch is malformed")?;
+    for pick in named {
+        let target = pick.get("target").unwrap_or(&Value::Null);
+        let same = match kind(target) {
+            Some("sketch") => payload(target).as_str() == Some(sketch),
+            Some("sketch_region") => text(payload(target), "sketch") == Some(sketch),
+            _ => false,
+        };
+        if !same || pick.as_object().is_none_or(|p| p.len() != 1) {
+            return Err("its profile picks are not boundaries of one sketch".to_owned());
+        }
+    }
     let carrier = carrier(sketch, feature, plan, sketches)?;
     Ok((sketch, carrier))
 }
@@ -180,10 +186,6 @@ pub(super) fn carrier<'a>(
         .build(sketch)
         .map_err(|reason| format!("its profile sketch {sketch} is not projected: {reason}"))?;
     Ok(carrier)
-}
-
-fn profile_row(sketch: &str) -> Value {
-    json!({"kind": "planar", "value": {"kind": "sketch", "value": sketch}})
 }
 
 /// The Boolean of a feature's output: `Some` when the design states one.
@@ -304,7 +306,10 @@ fn extrude(
     let (sketch, carrier) = profile(operation.get("profile"), feature, plan, sketches)?;
     let output = operation.get("output").unwrap_or(&Value::Null);
     let mut row = Map::new();
-    row.insert("profile".to_owned(), profile_row(sketch));
+    row.insert(
+        "profile".to_owned(),
+        json!({"kind": "planar", "value": sketches.selected(operation.get("profile").unwrap_or(&Value::Null), sketch)}),
+    );
     // The model row cannot leave a direction or a start out; what the design does not state
     // is written as the row's own unresolved state, which the mapper refuses by name.
     row.insert("start".to_owned(), json!({"kind": "unresolved"}));
@@ -405,7 +410,7 @@ fn revolve(
     // A revolve names its profile without the planar wrapper an extrude puts around it.
     construction.insert(
         "profile".to_owned(),
-        json!({"kind": "sketch", "value": sketch}),
+        sketches.selected(operation.get("profile").unwrap_or(&Value::Null), sketch),
     );
     if let Some(axis) = operation.get("axis") {
         // The design states a construction; only what it resolved to is read.
