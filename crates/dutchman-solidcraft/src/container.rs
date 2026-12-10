@@ -126,32 +126,34 @@ pub(crate) fn validate_numbers(value: &Value, path: &str, kind: &str) -> Result<
             }
         }
         // serde_json turns non-finite floating point values into null. Numeric
-        // slots must therefore reject null as well as out-of-range numbers.
+        // slots must therefore reject null as well as out-of-range numbers. A sketch
+        // constraint's slots name geometry (or nothing), so null there means "not set".
         Value::Null
-            if matches!(
-                kind,
-                "x" | "y"
-                    | "z"
-                    | "u"
-                    | "v"
-                    | "origin"
-                    | "position"
-                    | "start"
-                    | "end"
-                    | "center"
-                    | "transform"
-                    | "x_dir"
-                    | "y_dir"
-                    | "normal"
-                    | "radius"
-                    | "distance"
-                    | "length"
-                    | "angle"
-                    | "count"
-                    | "points"
-                    | "knots"
-                    | "weights"
-            ) =>
+            if !path.contains("/constraints/")
+                && matches!(
+                    kind,
+                    "x" | "y"
+                        | "z"
+                        | "u"
+                        | "v"
+                        | "origin"
+                        | "position"
+                        | "start"
+                        | "end"
+                        | "center"
+                        | "transform"
+                        | "x_dir"
+                        | "y_dir"
+                        | "normal"
+                        | "radius"
+                        | "distance"
+                        | "length"
+                        | "angle"
+                        | "count"
+                        | "points"
+                        | "knots"
+                        | "weights"
+                ) =>
         {
             return Err(reject())
         }
