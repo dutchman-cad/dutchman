@@ -47,12 +47,14 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         default_target(feature, selection, ctx)?
     };
     if points.is_empty() {
-        if body.is_none() {
+        // An empty face list is a closed shell only beside a body the source names itself:
+        // decoders also give an empty list when they could not tell the removed faces apart.
+        if body.is_none() || definition.get("bodies").is_none_or(Value::is_null) {
             return Err("a closed shell's target body is not resolved".to_owned());
         }
         if !crate::VersionGate::ClosedShell.supported(ctx.target_version) {
             return Err(format!(
-                "a shell that removes no face is written for SolidCraft 0.51.2 or newer (target {})",
+                "a shell that removes no face is written for SolidCraft 0.51 or newer (target {})",
                 ctx.target_version.minor()
             ));
         }
@@ -71,9 +73,9 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
 
 /// The body a shell that names none acts on. Its removed faces lie in an input state: the
 /// state's one body, or else the one body the state records as holding every removed face,
-/// resolved as a selection in that state. When it is the state's one body and the history
-/// has named no body yet, none: SolidCraft shells its one body. Otherwise the unique earlier
-/// named body. With several, SolidCraft needs an explicit body so an overlapping face cannot
+/// resolved as a selection in that state; when that recorded owner has no name, an error.
+/// When it is the state's one body and the history has named no body yet, none: SolidCraft
+/// shells its one body. Otherwise the unique earlier named body. With several, SolidCraft needs an explicit body so an overlapping face cannot
 /// select another.
 fn default_target(
     feature: &Value,
@@ -96,10 +98,18 @@ fn default_target(
         };
         if let Some(body) = owner {
             let selection = json!({"kind": "historical", "value": {"state": id, "bodies": [body]}});
-            if let Ok(names) = super::modify::body_names(feature, &selection, ctx) {
-                if let [name] = names.as_slice() {
-                    return Ok(Some(name.clone()));
-                }
+            let names = super::modify::body_names(feature, &selection, ctx);
+            if let Ok([name]) = names.as_deref() {
+                return Ok(Some(name.clone()));
+            }
+            // The state records which of its bodies holds the faces: never shell another one.
+            if held.len() > 1 {
+                return Err(match names {
+                    Err(err) => {
+                        format!("the body holding its removed faces is not resolved: {err}")
+                    }
+                    Ok(_) => "the body holding its removed faces is not one named body".to_owned(),
+                });
             }
             if held.len() == 1 && ctx.named_bodies.is_empty() && ctx.generated_bodies.is_empty() {
                 return Ok(None);
@@ -171,6 +181,20 @@ mod tests {
         );
         // Faces on two bodies name no one target.
         assert!(target(&faces("two", &["top", "other"]), &ctx).is_err());
+        // The state records that the faces lie on a body that has no name: never shell the one
+        // named body instead.
+        let mut unnamed = model.clone();
+        unnamed["feature_input_topologies"][1]["body_writers"] =
+            json!([{"body": "two:1", "writer": "f:a"}]);
+        let unnamed_ctx = {
+            let mut ctx = Context::testing(&unnamed);
+            ctx.feature_names.insert("f:a".into(), "A".into());
+            ctx.named_bodies.push(("a".into(), "Body A".into()));
+            ctx
+        };
+        assert!(target(&faces("two", &["top", "side"]), &unnamed_ctx)
+            .unwrap_err()
+            .contains("holding its removed faces"));
         // A state's one body the history could not name: SolidCraft shells its only body.
         let mut model = model.clone();
         model["feature_input_topologies"][0]["body_writers"] = json!([]);
@@ -195,7 +219,14 @@ mod tests {
         .unwrap();
         assert_eq!(shell["faces"], json!([]));
         assert_eq!(shell["body"], "Cube");
-        // A closed shell needs its body even when the history names none.
+        // A closed shell needs the source to name its body, even when the history holds one
+        // named body: an empty face list without one may only mean the faces were not told
+        // apart.
+        assert!(
+            map(&json!({"id": "shell"}), &definition(Value::Null), &mut ctx)
+                .unwrap_err()
+                .contains("target body is not resolved")
+        );
         let model = json!({});
         let mut ctx = Context::testing(&model);
         assert!(map(&json!({"id": "shell"}), &definition(Value::Null), &mut ctx).is_err());

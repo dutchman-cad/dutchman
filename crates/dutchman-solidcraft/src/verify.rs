@@ -582,8 +582,9 @@ pub enum VersionGate {
     /// Planar face translation and rotation with a replay proof.
     TransformFace,
     /// Shells that remove no face, leaving a closed hollow body. 0.18.2 refuses an empty
-    /// face set; the gate starts at the oldest release in the supported window. Like
-    /// `MoveBody`, it does not count towards the general history notice.
+    /// face set; the gate starts at 0.51.0, the oldest release in the window when it was
+    /// mapped, and the replay check proves it on newer CLIs. Like `MoveBody`, it does not
+    /// count towards the general history notice.
     ClosedShell,
     /// Linked Insert Design with cached bodies and a source file.
     LinkedDesign,
@@ -659,7 +660,7 @@ impl VersionGate {
             Self::MoveBody => SolidCraftVersion::V0_45_0,
             Self::Draft => SolidCraftVersion::V0_46_1,
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,
-            Self::ClosedShell => SolidCraftVersion::V0_51_2,
+            Self::ClosedShell => SolidCraftVersion::V0_51_0,
             Self::LinkedDesign => SolidCraftVersion::V0_44_0,
             Self::ThinExtrude => SolidCraftVersion::V0_44_0,
             Self::TopologicalEdges => SolidCraftVersion::V0_44_0,
@@ -773,6 +774,8 @@ impl SolidCraftVersion {
     pub const V0_52_0: Self = Self([0, 52, 0]);
     /// First release with inch Unified (UNC, UNF) thread designations.
     pub const V0_51_2: Self = Self([0, 51, 2]);
+    /// Oldest release in the window when closed hollow shells were mapped.
+    pub const V0_51_0: Self = Self([0, 51, 0]);
     pub const V0_50_0: Self = Self([0, 50, 0]);
     /// Oldest release in the window when 45-degree chamfers on open arcs were proven from
     /// SolidCraft's replayed faces.
@@ -5468,6 +5471,14 @@ mod version_tests {
         }
         assert_eq!(target.extension(), previous.extension());
         assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
+    fn closed_shells_start_at_the_oldest_release_in_their_window() {
+        let at = |version: &str| VersionGate::ClosedShell.supported(version.parse().unwrap());
+        assert!(!at("0.50.9"));
+        assert!(at("0.51.0"));
+        assert!(at("0.51.2"));
     }
 
     #[test]

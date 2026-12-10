@@ -21264,7 +21264,7 @@ fn a_shell_removing_no_face_hollows_its_body() {
         &model,
         &SolidCraftWriter::new()
             .verification(Verification::Off)
-            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_51_2)),
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_51_0)),
     );
     let shell = document["features"]
         .as_array()
@@ -21287,11 +21287,11 @@ fn a_shell_removing_no_face_hollows_its_body() {
         .iter()
         .any(|f| f["type"] == "shell"));
     assert!(
-        history_line(&report).contains("removes no face is written for SolidCraft 0.51.2"),
+        history_line(&report).contains("removes no face is written for SolidCraft 0.51 or newer"),
         "{}",
         history_line(&report)
     );
-    // The replay writes for the CLI's own version; older ones keep the final geometry.
+    // On a CLI the gate allows, the replay of the default target's shell has the hollow volume.
     if let Some(cli) = solidcraft().filter(|cli| {
         dutchman_solidcraft::VersionGate::ClosedShell.supported(
             dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone())),

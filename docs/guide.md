@@ -862,10 +862,13 @@ Older targets keep the previous point-only representation.
 
 Shells require removed faces from their own historical input topology, a resolved
 thickness and inward or outward direction, and a target body. A shell that selects no body
-acts on the body of its input state holding the removed faces, named through the feature
-that last wrote it, or else on the one earlier named body; when that state's one body has
-no name yet, SolidCraft shells its only body. A shell that removes no face hollows its
-body into a closed solid, for SolidCraft 0.51.2 or newer. A shell input-face
+acts on the body of its input state holding the removed faces, named through the features
+that made and later changed it, which must agree; when the state records that body but it
+has no name, the history stops there. Without such a record it acts on the one earlier named
+body; when that state's one body has no name yet, SolidCraft shells its only body. A shell
+that removes no face and names its body hollows that body into a closed solid, for
+SolidCraft 0.51 or newer; older targets keep the final shape with a named reason. A shell
+input-face
 blocker means the source selection or historical boundary is not supported yet; final-body
 faces cannot establish which face existed before shelling.
 
