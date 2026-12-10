@@ -33,13 +33,13 @@ report with `status` `running` holding every part finished so far):
 | `local-key.json` | Part numbers to your part names. **Do not share.** |
 
 `report.json` and `report.txt` hold part numbers, outcomes, the stage each part stopped at, the
-error kind and check-finding codes, times and sizes, and nothing else: no part names, file
+error kind and check-finding codes, times, and sizes, and nothing else: no part names, file
 names, paths, or geometry.
 
 Parts are numbered from 1 in the order of the design's structure (a sub-assembly, then the
 parts inside it, then the next part). The numbers depend only on the structure, so they are the
 same on every machine. They are ranked failures first (slowest first), then the parts that
-converted, slowest first and biggest first among equals.
+converted, both slowest first and biggest first among equals.
 
 ## Step 2: convert one part
 
@@ -61,7 +61,7 @@ dutchman repro big.f3z --out new-folder --from-diagnose findings
 ```
 
 With a diagnose report to go on, `repro` goes straight to the first failing part instead of
-converting the whole file, narrows that part to a body, feature or sketch, and
+converting the whole file, narrows that part to a body, feature, or sketch, and
 `kit/next-steps.md` names the part number and the feature kind to rebuild as a small file. See
 [Make a minimum reproduction](minimum-reproduction.md).
 
@@ -81,7 +81,7 @@ This runs the whole narrowing by itself, in five steps, and needs no AI assistan
    range each time, until feature N fails the same way and feature N - 1 does not. A part with
    80 features takes about seven tries.
 4. **Record the failure signature**: the kind of feature, its options, the shape of its profile
-   and the error code. It holds no names, paths or real dimensions.
+   and the error code. It holds no names, paths, or real dimensions.
 5. **Write the results.**
 
 It says where it is as it goes:
@@ -112,7 +112,7 @@ It writes these in `findings/diagnose/`, beside the ranking:
 |---|---|
 | `narrow.json` | What was found ([schema `dutchman.narrow/1`](json.md#dutchmannarrow1)). **Safe to share.** |
 | `signature.json` | The failure signature ([schema `dutchman.signature/1`](json.md#dutchmansignature1)). **Safe to share.** |
-| `narrow-state.json` | The checkpoint: numbers, categories and a hash of your file. Nothing to share. |
+| `narrow-state.json` | The checkpoint: numbers, categories, and a hash of your file. Nothing to share. |
 | `kit/anonymous.json` | The anonymous report. **Safe to share.** |
 | `kit/next-steps.md` | The steps to rebuild the failure as a small file. |
 | `kit/local-key.json` | The numbers back to your part and feature names. **Do not share.** |
@@ -191,7 +191,7 @@ The exit code is 2. `--no-memory-check` converts anyway.
 ## With an AI assistant
 
 Paste this into your assistant, and run the commands it asks for yourself. Give it
-`report.json`, `report.txt` and `kit/anonymous.json` only, never `local-key.json` or the file.
+`report.json`, `report.txt`, and `kit/anonymous.json` only, never `local-key.json` or the file.
 
 ```text
 I have a Fusion file I cannot share. I ran `dutchman diagnose` and this is its report.json
@@ -205,7 +205,7 @@ small file with made-up dimensions, and how to check that the small file fails t
 
 ## Rebuild recipes and known problems
 
-Narrowing writes a numbered recipe for Fusion, Inventor, SolidWorks and FreeCAD in
+Narrowing writes a numbered recipe for Fusion, Inventor, SolidWorks, and FreeCAD in
 `diagnose/kit/next-steps.md`, and includes the same recipe in `narrow.json`. The recorded
 feature options and profile counts describe what to recreate. Sizes such as 10 mm and
 20 mm are invented starting sizes, never measurements from the design. A recipe is a
@@ -222,7 +222,7 @@ ranking signature alone. There is no network lookup. The initial list is empty; 
 replay-confirmed entries should be added, with behavior and advice, never design information.
 
 Use `--bundle` to cut a reproduction without narrowing. Check failures also attempt a
-proven bundle during ordinary diagnosis, narrowing and doctor. The local
+proven bundle during ordinary diagnosis, narrowing, and doctor. The local
 `diagnose/repro/manifest.json` describes retained records and sizes, without contents.
 The gzip retains numeric geometry. Cuts that do not reproduce the original signature are
 widened and checked again; if proof still fails, no bundle is saved. Shrinking has a ten

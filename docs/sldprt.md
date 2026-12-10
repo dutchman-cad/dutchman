@@ -22,12 +22,12 @@ name that feature for each kind.
 
 | What the codec gives | What Dutchman does |
 |---|---|
-| The part B-rep, from the file's Parasolid body streams: analytic and NURBS carriers, offset and blend surfaces where they resolve, the active configuration's bodies. | Converts it: restated as STEP, written as SolidCraft's import container, like Fusion and Inventor. The body is named after the file. |
+| The part B-rep, from the file's Parasolid body streams: analytic and NURBS carriers, both offset and blend surfaces where they resolve, the active configuration's bodies. | Converts it: restated as STEP, written as SolidCraft's import container, both like Fusion and Inventor. The body is named after the file. |
 | No geometry (no Parasolid stream yields a body). | Stops: "no geometry could be read". |
 | Bodies with no face whose bounds can be written (for example a lone face whose edges have no curve). | Stops: "the model has no solids or surfaces SolidCraft can import". Faces that can be bounded convert as surfaces, with the rest reported. |
 | Losses: an unverified SolidWorks version, configurations inferred from geometry, opaque carriers, derived body hierarchy. | Printed as Degraded, with cadmpeg's loss code. |
 | Parameters, with their expressions (`Depth = 12.5mm`). | Mapped to SolidCraft parameters when the history maps. A length the file keeps next to rounded display text (6.35 mm shown as `0.25` in an inch document) is written as its stored value, not the bare display number. |
-| Feature history from the Keywords XML: extrusions with their operation, extent and depth; sketches; suppression state; many features only as `native` records. | Keeps editable features before the first blocker and resolved sketches, hidden beside the imported final shape; the report names the blocker (below). Without a body-building prefix, keeps reference sketches beside the import. |
+| Feature history from the Keywords XML: extrusions with their operation, extent, and depth; sketches; suppression state; many features only as `native` records. | Keeps editable features before the first blocker and resolved sketches, hidden beside the imported final shape; the report names the blocker (below). Without a body-building prefix, keeps reference sketches beside the import. |
 | Sketch geometry from the ResolvedFeatures records: lines, arcs, circles, ellipses, splines, coincidences, with a resolved plane. | Mapped as the sketch feature that binds it, and kept for reference when no feature maps. |
 
 A part saved with several configurations converts in the configuration it was saved in.
@@ -56,7 +56,7 @@ with its own resolved placement. A consumer needing a missing frame still stops 
 
 Shells map a resolved thickness and inward or outward direction with faces from their
 own historical input topology and one earlier named target body. Native selections,
-final-body faces, unsupported offset modes and unresolved historical boundaries remain
+final-body faces, unsupported offset modes, and unresolved historical boundaries remain
 specific blockers. The selected input faces must exist before shelling removes them.
 
 A through-all extrusion cut needs an earlier named body. Features replay in neutral
@@ -81,14 +81,14 @@ SolidWorks set:
 | Extrudes | Most map. One whose start is offset from its sketch plane replays out of place, and one whose sketch forms no closed profile has nothing to extrude: both keep the original shape and say why. A profile that arrives unresolved reports "unresolved profiles are not mapped yet"; one with no earlier sketch reports "its feature profile has no earlier active resolved planar sketch mapping; this is not supported yet". | [#788](https://github.com/dutchman-cad/dutchman/issues/788) |
 | Revolves | "its revolve profile is not resolved" (or its axis). | [#787](https://github.com/dutchman-cad/dutchman/issues/787) |
 | Holes | "its face is not resolved". | [#868](https://github.com/dutchman-cad/dutchman/issues/868) |
-| Sketch blocks | Definitions build no geometry. Resolved instances insert lines and points into their explicitly dependent host sketch with affine translation, rotation and scale; circles support similarity placements. Reader-assembled profiles are preserved. Missing definitions or placements, out-of-plane or collapsed placements, and unsupported transformed curves report a named reason. | cadmpeg / Dutchman |
+| Sketch blocks | Definitions build no geometry. Resolved instances insert lines and points into their explicitly dependent host sketch with affine translation, rotation, and scale; circles support similarity placements. Reader-assembled profiles are preserved. Missing definitions or placements, out-of-plane, or collapsed placements, and unsupported transformed curves report a named reason. | cadmpeg / Dutchman |
 | Patterns and mirrors | "it patterns nothing", or "cadmpeg does not decode what it repeats or how yet". | [#789](https://github.com/dutchman-cad/dutchman/issues/789) |
 | Fillets and chamfers | "its generated edge identity has no resolved source geometry, which is not supported yet"; variable fillets also need a proven chain direction (below). | [#869](https://github.com/dutchman-cad/dutchman/issues/869) |
 | Shells | "an unresolved face reference". | [#870](https://github.com/dutchman-cad/dutchman/issues/870) |
 | Sweeps | "it has no path", or "its swept shape is not resolved". | [#871](https://github.com/dutchman-cad/dutchman/issues/871) |
 | Lofts | "a loft needs between two and fifty sections". | [#872](https://github.com/dutchman-cad/dutchman/issues/872) |
 | Helices and spirals | A constant helix maps to a coil; "conical and spiral helical sweeps are not supported yet". | [#908](https://github.com/dutchman-cad/dutchman/issues/908) |
-| Sheet metal | Sheet-Metal, Corner Relief and Hem arrive untyped: "native is not mapped yet". | [#873](https://github.com/dutchman-cad/dutchman/issues/873) |
+| Sheet metal | Sheet-Metal, Corner Relief, and Hem arrive untyped: "native is not mapped yet". | [#873](https://github.com/dutchman-cad/dutchman/issues/873) |
 | Other untyped features (for example `EquationDrivenCurve`) | "native is not mapped yet". | cadmpeg |
 
 A pattern can arrive with decoded directions and instance counts but no seed operands
@@ -98,7 +98,7 @@ bodies. It does not establish that the source design repeats nothing. The decode
 needs to resolve those operands before Dutchman can rebuild the pattern. Dutchman keeps the
 original shape and does not substitute the preceding feature as a seed.
 
-Each needs the decoder to supply the missing reference, profile or feature type first; Dutchman
+Each needs the decoder to supply the missing reference, profile, or feature type first; Dutchman
 never selects a nearby sketch, infers contours from final faces, or picks edges and faces by
 guesswork. Geometry fidelity of the imported shape is tracked in
 [#867](https://github.com/dutchman-cad/dutchman/issues/867).

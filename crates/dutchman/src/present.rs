@@ -112,7 +112,7 @@ pub enum ReportCase {
 
 pub const REPORT_CONVERTED: &str = "Something wrong? Report this file";
 pub const SEND_CONVERTED_INTRO: &str =
-    "If the converted result has lost features, wrong placement or missing colors, help us fix it:";
+    "If the converted result has lost features, wrong placement, or missing colors, help us fix it:";
 
 /// The third card's note for a Fusion tool library.
 pub const SEND_TOOLS_STEP_NOTE: &str =
@@ -164,10 +164,10 @@ pub const SEND_DM_TITLE: &str = "DM Dutchy";
 pub const SEND_DM_BUTTON: &str = "Copy and open DM";
 pub const SEND_STEP_TITLE: &str = "Please add a STEP export";
 pub const SEND_STEP_TEXT: &str = "Strongly recommended: a STEP export of the exact same design \
-     (same version, part positions and state) lets us check every part. It really helps us fix it.";
+     (same version, part positions, and state) lets us check every part. It really helps us fix it.";
 /// The third card for a drawing, which has no STEP export: the same drawing as a PDF or DXF.
 pub const SEND_DRAWING_TITLE: &str = "Please add a PDF or DXF export";
-pub const SEND_DRAWING_TEXT: &str = "If you have one, a PDF or DXF export of the same drawing \
+pub const SEND_DRAWING_TEXT: &str = "If you have one, a PDF, or DXF export of the same drawing \
      lets us check what the sheets should show. It really helps us fix it.";
 pub const SEND_SMALL_PRINT: &str = "Only the Dutchman team sees it. It's never published or \
      used in public tests, and we delete it on request.";
@@ -692,19 +692,18 @@ pub fn missing_summary(missing: &[String]) -> String {
     let text = match missing.len() {
         0 => "Its part files were not found.".to_owned(),
         n => {
-            let mut text = format!(
+            let mut shown = missing.iter().take(SHOWN).cloned().collect::<Vec<_>>();
+            let names = if n > SHOWN {
+                shown.push(format!("{} more", n - SHOWN));
+                dutchman_core::join_list(&shown, dutchman_core::Conjunction::And)
+            } else {
+                shown.join(", ")
+            };
+            let text = format!(
                 "{n} part file{} not found: {}",
                 if n == 1 { " was" } else { "s were" },
-                missing
-                    .iter()
-                    .take(SHOWN)
-                    .map(String::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                names
             );
-            if n > SHOWN {
-                text.push_str(&format!(" and {} more", n - SHOWN));
-            }
             text
         }
     };
@@ -927,23 +926,24 @@ fn identity_note(report: &Value) -> Option<String> {
         .filter(|part| part.get("reason").and_then(Value::as_str) == Some("identity"))
         .filter_map(|part| part.get("part").and_then(Value::as_str))
         .collect();
-    let names = parts
+    let mut shown = parts
         .iter()
         .take(SHOWN)
-        .copied()
-        .collect::<Vec<_>>()
-        .join(", ");
+        .map(|name| (*name).to_owned())
+        .collect::<Vec<_>>();
+    let names = if parts.len() > SHOWN {
+        shown.push(format!("{} more", parts.len() - SHOWN));
+        dutchman_core::join_list(&shown, dutchman_core::Conjunction::And)
+    } else {
+        shown.join(", ")
+    };
     match parts.len() {
         0 => None,
         1 => Some(format!(
             "1 part may not be where the source has it, because its placement could not be read: {names}."
         )),
-        n if n <= SHOWN => Some(format!(
-            "{n} parts may not be where the source has them, because their placement could not be read: {names}."
-        )),
         n => Some(format!(
-            "{n} parts may not be where the source has them, because their placement could not be read: {names} and {} more.",
-            n - SHOWN
+            "{n} parts may not be where the source has them, because their placement could not be read: {names}."
         )),
     }
 }
@@ -1186,7 +1186,7 @@ mod tests {
             {"name": "part.f3d: Extrude 1", "kind": "extrude", "status": "mapped", "reapplied": true}
         ]}});
         let text = outcome(&report);
-        assert!(text.starts_with("Partial editable history, 43 of 235 features rebuilt, 76 kept and re-applied to the final body; the rest is one imported body."), "{text}");
+        assert!(text.starts_with("Partial editable history, 43 of 235 features rebuilt, 76 kept, and re-applied to the final body; the rest is one imported body."), "{text}");
         assert!(text.ends_with("Base Feature 1 holds the body as the design ends. The features after it are kept but re-apply to that body, so editing them may not change the shape."), "{text}");
         let plain = serde_json::json!({"ok": true, "mode": "partial_history",
             "history": {"rebuilt": 3, "needing": 4, "reapplied": 0, "features": []}});
@@ -1269,7 +1269,7 @@ mod tests {
             part("E", "only_stored_pose")
         ])));
         assert!(many.contains("4 parts may not be"), "{many}");
-        assert!(many.contains(": A, B, C and 1 more."), "{many}");
+        assert!(many.contains(": A, B, C, and 1 more."), "{many}");
         let stored = outcome(&report(serde_json::json!([part("E", "only_stored_pose")])));
         assert!(!stored.contains("may not be"), "{stored}");
     }
@@ -1557,7 +1557,7 @@ mod tests {
         );
         assert_eq!(
             missing_summary(&(0..7).map(|n| n.to_string()).collect::<Vec<_>>()),
-            "7 part files were not found: 0, 1, 2, 3, 4 and 2 more"
+            "7 part files were not found: 0, 1, 2, 3, 4, and 2 more"
         );
         assert!(!incomplete(&json!({"completeness": {"left_out": []}})));
     }
@@ -1769,7 +1769,7 @@ mod plain_note_tests {
 }
 
 /// Guidance for choosing the KiCad model library.
-pub const BOARD_MODELS_HELP: &str = "Point it at the folder that holds your KiCad 3D models (KiCad shows it under Preferences > Configure Paths, as KICAD10_3DMODEL_DIR, KICAD9_3DMODEL_DIR or KICAD8_3DMODEL_DIR).";
+pub const BOARD_MODELS_HELP: &str = "Point it at the folder that holds your KiCad 3D models (KiCad shows it under Preferences > Configure Paths, as KICAD10_3DMODEL_DIR, KICAD9_3DMODEL_DIR, or KICAD8_3DMODEL_DIR).";
 
 /// Shared board card wording for desktop and command-line consumers.
 pub fn board_model_text(report: &Value) -> Option<String> {

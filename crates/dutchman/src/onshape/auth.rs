@@ -34,10 +34,10 @@ impl Credentials {
         // Current access keys carry a prefix such as `on_`: any printable character but a space is
         // allowed, as for the secret.
         if !access.bytes().all(|b| b.is_ascii_graphic()) {
-            return refuse("The Onshape access key contains a space, tab or line break inside it; paste it again on one line.");
+            return refuse("The Onshape access key contains a space, tab, or line break inside it; paste it again on one line.");
         }
         if !secret.bytes().all(|b| b.is_ascii_graphic()) {
-            return refuse("The Onshape secret key contains a space, tab or line break inside it; paste it again on one line.");
+            return refuse("The Onshape secret key contains a space, tab, or line break inside it; paste it again on one line.");
         }
         Ok(Self {
             access,
@@ -328,7 +328,7 @@ impl Auth<'_> {
     pub fn denied_message(self) -> &'static str {
         match self {
             Self::ApiKeys(_) => "Onshape denied access; check that your API keys can read your own document.",
-            Self::Bearer(_) => "The Onshape bearer token expired or lacks access to this document. Obtain a fresh token with read access, replace the token file or DUTCHMAN_ONSHAPE_BEARER_TOKEN, and retry.",
+            Self::Bearer(_) => "The Onshape bearer token expired or lacks access to this document. Obtain a fresh token with read access, replace the token file, or DUTCHMAN_ONSHAPE_BEARER_TOKEN, and retry.",
         }
     }
 

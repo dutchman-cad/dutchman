@@ -4,7 +4,7 @@
 # Claiming an issue
 
 Comment `/claim` on an open issue before starting. The command must start the comment
-(after leading whitespace); commands in the middle, blockquotes, fenced code or indented
+(after leading whitespace); commands in the middle, blockquotes, fenced code, or indented
 code are ignored. A maintainer can also assign an issue to you; that counts as claiming it.
 Comment `/unclaim` to give it up. Bot comments, locked issues, closed
 issues and pull requests are ignored as command targets.
@@ -19,21 +19,21 @@ the draft deadline. Once a linked pull request exists, the claim lapses after **
 without activity from you, with one warning on day **4** of each quiet period. Your next
 activity starts a new quiet period and allows a new warning. The bot checks hourly.
 
-Activity includes your issue comments, linked PR comments and review replies, opening
+Activity includes your issue comments, linked PR comments, and review replies, opening
 a linked PR, marking it ready for review or reopening it, and commits authored by you.
 Other people's comments do not extend your claim. A review requesting changes starts a fresh five-day grace period, measured from
 the later of that review and your latest activity.
 
 Claims stay active while an open, ready (non-draft) linked PR waits on maintainers:
-your commit, ready-for-review event, reopening or reply is the last action, including
+your commit, ready-for-review event, either reopening or reply is the last action, including
 after a review. Claims also stay active while the issue or an open linked PR body says `Depends on #N`,
 `Depends on owner/repo#N`, or `Stacked on #N` and that dependency is open. A dependency
 returning 404 is treated as not open. Other lookup errors leave that issue alone, log a
 retry message, and allow the sweep to continue with other issues.
 
-Owner and maintainer claims (repository write, maintain or admin permission) never
+Owner and maintainer claims (repository write, maintain, or admin permission) never
 lapse automatically. Only the repository owner can release the owner's claim. Other
-claims can be released by the claimant or someone with write, maintain or admin
+claims can be released by the claimant or someone with write, maintain, or admin
 permission, checked through GitHub's collaborator permission API. Organization membership
 alone does not grant this permission.
 
@@ -65,7 +65,7 @@ starts unclaimed, without replaying commands from before closure.
 ## How claim dates and activity are tracked
 
 For `/claim` and linked PRs, the latest `claimed` label event supplies the claim date.
-For a manual assignment by someone with write, maintain or admin permission, the bot adds
+For a manual assignment by someone with write, maintain, or admin permission, the bot adds
 `claimed` and uses the matching `assigned` event’s `created_at` from the issue events API
 (`/issues/{number}/events`), recorded in its claim reply. Bot assignments and bot assignees
 do not start claims. Owner and maintainer assignments are labeled consistently with `/claim`
@@ -83,17 +83,17 @@ A failure while recording a new claim rolls back its assignment and newly added 
 
 The sweep reads only open issues labeled `claimed`, then fetches details for those
 issues. Linked PR candidates come from each issue's timeline; the bot verifies their
-current title, body, repository and author. Activity comes only from API reads: PR
-creation, author and committer dates of commits whose author login matches the claimant,
-reviews, review comments, issue and PR comments, and ready-for-review or reopened events.
+current title, body, repository, and author. Activity comes only from API reads: PR
+creation, both author and committer dates of commits whose author login matches the claimant,
+reviews, review comments, issue, and PR comments, and ready-for-review or reopened events.
 PR title/body edits alone do not reset inactivity. The bot never posts activity records
 or conflict notices on PRs. Warning markers contain the claim date, deadline phase
 and quiet-period start. Bot comments never count as claimant activity.
 
 No-op commands get a thumbs-up reaction; unexplained refusals get an eyes reaction.
-Informative claim, conflict, release and warning messages remain comments. Hidden command
+Informative claim, conflict, release, and warning messages remain comments. Hidden command
 receipts prevent replaying completed commands. Every run re-reads current issue state,
-assignees, labels, comments and linked PRs instead of relying on an event snapshot alone.
+assignees, labels, comments, and linked PRs instead of relying on an event snapshot alone.
 Pending runs in a concurrency group may be replaced during bursts; the next run reconciles
 current state and unprocessed commands, so duplicate or replaced events are harmless.
 
@@ -105,13 +105,13 @@ persisted. PR code is never checked out or executed. PR event fields arrive thro
 environment variables, never shell interpolation. The implementation uses Python's
 standard library and GitHub's REST API; user text cannot choose a command or API host.
 
-Top-level permissions are empty. Jobs grant contents read, issues write and pull requests
+Top-level permissions are empty. Jobs grant contents read, both issues write and pull requests
 read for current-state reconciliation. Comment and issue assignment/close/reopen handling retain
 per-issue concurrency; PR handling retains per-PR concurrency, with a separate hourly
 sweep group. There is no repository-wide group that could discard unrelated commands.
-Fresh reads, assignment conflict repair and idempotent receipts handle overlapping jobs.
+Fresh reads, assignment conflict repair, and idempotent receipts handle overlapping jobs.
 The workflow becomes active when it reaches the default branch.
 
-API failures log the HTTP method, API path and status without query parameters or tokens.
+API failures log the HTTP method, API path, and status without query parameters or tokens.
 A PR-event error produces a workflow warning and succeeds so bot failures cannot block
 a contributor’s PR; the hourly sweep retries. Comment-command errors still fail their job.

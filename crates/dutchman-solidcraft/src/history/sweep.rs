@@ -155,7 +155,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             .any(|key| extra.contains_key(*key))
         {
             return Err(
-                "sweeps combining a guide rail with orientation, twist or scale are not mapped yet"
+                "sweeps combining a guide rail with orientation, twist, or scale are not mapped yet"
                     .to_owned(),
             );
         }

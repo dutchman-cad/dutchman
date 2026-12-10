@@ -65,7 +65,7 @@
     "text": "Dies scheint eine Projektkopie ohne KiCads 3D-Modellbibliothek zu sein."
   },
   "board_models.help": {
-    "source": "Point it at the folder that holds your KiCad 3D models (KiCad shows it under Preferences > Configure Paths, as KICAD10_3DMODEL_DIR, KICAD9_3DMODEL_DIR or KICAD8_3DMODEL_DIR).",
+    "source": "Point it at the folder that holds your KiCad 3D models (KiCad shows it under Preferences > Configure Paths, as KICAD10_3DMODEL_DIR, KICAD9_3DMODEL_DIR, or KICAD8_3DMODEL_DIR).",
     "text": "Legen Sie die Modelle in einen Ordner namens 3dmodels neben der .kicad_pcb-Datei."
   },
   "board_models.dialog": {

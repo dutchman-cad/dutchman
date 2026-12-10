@@ -75,7 +75,7 @@ pub fn render(signature: &Signature) -> String {
             program.save
         ));
     }
-    text.push_str("1. Run `dutchman diagnose --same-failure <small file> --out <this folder>`. If it converts fine or fails differently, revisit the recorded options and profile above and try again.\n2. Run `dutchman diagnose --make-report <small file> --out <this folder>`. Review the ZIP before sharing: it contains the small file's geometry. Nothing is sent.\n\n");
+    text.push_str("1. Run `dutchman diagnose --same-failure <small file> --out <this folder>`. If it converts fine or fails differently, revisit the recorded options, and profile above and try again.\n2. Run `dutchman diagnose --make-report <small file> --out <this folder>`. Review the ZIP before sharing: it contains the small file's geometry. Nothing is sent.\n\n");
     text
 }
 

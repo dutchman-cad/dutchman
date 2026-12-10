@@ -432,7 +432,7 @@ mod tests {
             .first()
             .map(|part| format!("{}: {} bytes", part.role, part.bytes))
             .unwrap();
-        let summary = format!("Anonymous summary: {} bytes — app version, operating system, file format, source app, problem signature, your sharing choices and a code for updates", card.prepared.metadata("summary", false).to_string().len());
+        let summary = format!("Anonymous summary: {} bytes — app version, operating system, file format, source app, problem signature, your sharing choices, and a code for updates", card.prepared.metadata("summary", false).to_string().len());
         let kept = format!("Kept locally: {}", dir.path().display());
         let state = Consent {
             card: Some(card),

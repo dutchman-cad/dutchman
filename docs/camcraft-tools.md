@@ -16,7 +16,7 @@ that are tool libraries) with its other inputs, writing `<name>.camtools` at the
 - **Input:** a `.tools` export (a zip holding JSON) or a `.json` export. A `.json` file is taken as a
   tool library when it is an object with a `data` list (named in its first 8 KB) in which every
   entry is a holder (`type` `holder`) or a Fusion tool (a string `type` and a `geometry` object with
-  a Fusion size such as `DC`, or a `unit` beside `start-values`, `post-process`, `BMC` or `guid`),
+  a Fusion size such as `DC`, or a `unit` beside `start-values`, `post-process`, `BMC`, or `guid`),
   with at least one entry. A bare list is not taken. UTF-8 and UTF-16 (with their byte order mark)
   are read. Any other `.json` is not touched. A `.json` library converts exactly like a `.tools` one:
   `dutchman library.json`, `dutchman convert library.json -o tools.camtools`, and in `convert-all`.
@@ -24,7 +24,7 @@ that are tool libraries) with its other inputs, writing `<name>.camtools` at the
 - **Output:** `.camtools`, CamCraft's `camcraft-tools` file, lengths in millimeters. The tool library
   inside a CAM design (`.f3d`/`.f3z`) is decoded into CADIR when supported, but is not
   exported to CamCraft yet. Design conversion reports `f3d/cam-not-converted` when
-  decoded CAM records are present, with setup, operation and tool record counts.
+  decoded CAM records are present, with setup, operation, and tool record counts.
 - **Report:** the usual `dutchman.convert/1` report. Every tool CamCraft cannot hold and every field it
   has no place for is a named loss; the rest of the library is still converted. `--json` adds
   `tools: {read, written, not_written}`.
@@ -38,11 +38,11 @@ would be refused, instead of writing a file CamCraft will not open.
 | Level | Meaning |
 |---|---|
 | Dropped | The tool is not in the `.camtools`: a type CamCraft has no kind for, a missing size, a unit that is not millimeters or inches, or numbers CamCraft's rules refuse. The reason is given. |
-| Degraded | The tool is written, but not exactly: a face mill written as a flat end mill that does not cut at its center, a slot mill as a keyseat cutter, a center or spot drill as a drill, a countersink as a chamfer mill, a drill with no point angle (118 degrees), or a tool whose presets could not be used (placeholder 1000 rpm and 100 mm/min). |
-| Info | Fusion fields with data CamCraft has no place for (plunge, ramp, lead-in, lead-out, retract and transition feeds, coolant, ramp spindle speed, tip diameter, shoulder length, holder gauge length, offsets that differ from the tool number, turret and so on); presets that match no CamCraft material; values derived rather than read; a tool with no presets at all, which gets the placeholder 1000 rpm and 100 mm/min (the source had no cutting data, so nothing was changed); a name made unique; holder entries skipped. |
+| Degraded | The tool is written, but not exactly: a face mill written as a flat end mill that does not cut at its center, a slot mill as a keyseat cutter, a center, or spot drill as a drill, a countersink as a chamfer mill, a drill with no point angle (118 degrees), or a tool whose presets could not be used (placeholder 1000 rpm and 100 mm/min). |
+| Info | Fusion fields with data CamCraft has no place for (plunge, ramp, lead-in, lead-out, retract, and transition feeds, coolant, ramp spindle speed, tip diameter, shoulder length, holder gauge length, offsets that differ from the tool number, both turret and so on); presets that match no CamCraft material; values derived rather than read; a tool with no presets at all, which gets the placeholder 1000 rpm and 100 mm/min (the source had no cutting data, so nothing was changed); a name made unique; holder entries skipped. |
 
-A preset's `v_c` (surface speed) is not reported for a milling tool: it follows from `n` and the diameter. A Fusion field that is empty, zero, false or `disabled` is not reported. `guid`, `reference_guid`,
-`expressions`, `version`, `GRADE` and a preset's `name` and `description` hold no tool data and are
+A preset's `v_c` (surface speed) is not reported for a milling tool: it follows from `n` and the diameter. A Fusion field that is empty, zero, false, or `disabled` is not reported. `guid`, `reference_guid`,
+`expressions`, `version`, both `GRADE` and a preset's `name` and `description` hold no tool data and are
 not reported.
 
 ## Mapping
@@ -57,8 +57,8 @@ degrees.
 | `geometry.DC` | `diameter` | Required. Turning tools take `INSD` (inscribed circle) or `IC` when there is no `DC`. |
 | `geometry.LCF` | `flute_len` | Falls back to `LB`, then `OAL`, and says so. |
 | `geometry.LB`, `OAL` | `shank_len` | The longer of the two, minus the flute length. |
-| `geometry.SFDM` | `shank_d` | Defaults to the diameter. T-slot, keyseat, dovetail and lollipop cutters need a neck narrower than the head. |
-| `geometry.RE` | `corner_r`; `nose_radius` for boring, turning and form tools | A ball nose takes half the diameter. |
+| `geometry.SFDM` | `shank_d` | Defaults to the diameter. T-slot, keyseat, dovetail, and lollipop cutters need a neck narrower than the head. |
+| `geometry.RE` | `corner_r`; `nose_radius` for boring, turning, and form tools | A ball nose takes half the diameter. |
 | `geometry.SIG` | `tip_angle` | Drill point angle, countersink angle. |
 | `geometry.TA` | `tip_angle` | Chamfer mill: twice `TA` (CamCraft stores the included angle). Dovetail: 90 minus `TA` (CamCraft stores the angle between flank and bottom face). |
 | `geometry.TP` | `pitch` | Taps and thread mills. A threading insert with no width takes 0.866 x `TP`. |
@@ -70,7 +70,7 @@ degrees.
 | `post-process.number`, `product-link`, `post-process.comment` | `notes` | `.camtools` stores no controller tool number, so it travels in the notes as `Fusion tool number 5`. |
 | `holder.segments` | `holder_d`, `holder_len` | One cylinder: the widest segment and the total height. No holder writes 0 and 0. |
 | `start-values.presets` (turning) | `turning`, `rpm`, `feed` | A preset with a surface speed (`v_c`; feet per minute in an inch library) and a feed per revolution (`f_n`) and no spindle speed is constant surface speed: it becomes CamCraft's turning data (`vc` in m/min, `feed_per_rev` in mm), with 1000 rpm as the starting spindle speed (noted). A threading insert feeds one pitch per revolution. |
-| `start-values.presets` | `rpm`, `feed`, `cutting_data` | The feed falls back to the plunge feed for a drill or tap that states none. The first preset for all materials (else the first preset) gives `rpm` (`n`) and `feed` (`v_f`; or `f_n` x `n`; or `f_z` x `NOF` x `n`). Other presets for `aluminum`, `steel`, `stainless steel`, `cast iron`, `brass` or `plastic` become one cutting row each, with `stepdown` and `stepover` when the preset uses them. |
+| `start-values.presets` | `rpm`, `feed`, `cutting_data` | The feed falls back to the plunge feed for a drill or tap that states none. The first preset for all materials (else the first preset) gives `rpm` (`n`) and `feed` (`v_f`; or `f_n` x `n`; or `f_z` x `NOF` x `n`). Other presets for `aluminum`, `steel`, `stainless steel`, `cast iron`, `brass`, or `plastic` become one cutting row each, with `stepdown` and `stepover` when the preset uses them. |
 
 | Fusion `type` | CamCraft `kind` |
 |---|---|
@@ -85,7 +85,7 @@ degrees.
 | `plasma cutter`, `water jet cutter` | `torch`, `waterjet` (spindle speed 0) |
 | `turning general`, `turning grooving`, `turning threading`, `turning form` | `turning`, `groove`, `thread`, `form` |
 | `face mill`, `slot mill`, `center drill`, `spot drill`, `counter sink` | `end_mill`, `keyseat`, `drill`, `drill`, `taper` (reported as degraded) |
-| `form mill` | `thread_mill` | Only when `geometry.profile` draws two or more rows of equal teeth at one pitch: pitch, included flank angle, crest diameter and the cutting length (rows x pitch) are read from the profile; the profile itself (crest and root flats, neck) is named as not carried. One tooth (a single-form thread mill needs a pitch range Fusion does not store), uneven rows and curved profiles are not written. |
+| `form mill` | `thread_mill` | Only when `geometry.profile` draws two or more rows of equal teeth at one pitch: pitch, included flank angle, crest diameter, and the cutting length (rows x pitch) are read from the profile; the profile itself (crest and root flats, neck) is named as not carried. One tooth (a single-form thread mill needs a pitch range Fusion does not store), both uneven rows and curved profiles are not written. |
 | `tapered mill` | `taper` | Only when the tip is a sharp point (tip diameter 0, no corner radius): the cone's diameter at the cutting length comes from the taper angle. A flat or ball tip has no place in CamCraft's cone and the tool is not written. |
 | `radius mill`, `counter bore`, `reamer`, `laser cutter`, `marking`, `turning custom`, anything else | not written; named in the report |
 
@@ -127,7 +127,7 @@ not an Autodesk sample or an export used to infer new schema fields. It pairs a
 metric and an inch flat end mill with equivalent geometry and feeds, separated by
 an unsupported radius mill. The integration test checks normalization to mm and
 mm/min, unchanged rpm and flute count, metric holder dimensions independent of the
-tool's units, and named losses for the radius mill, ramp feed and coolant. It
+tool's units, and named losses for the radius mill, ramp feed, and coolant. It
 ensures an unsupported entry does not prevent later supported tools converting.
 
 Holder segments default to millimeters independently of the tool's unit; an

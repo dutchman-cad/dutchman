@@ -106,12 +106,12 @@ your Onshape API calls."; above 50 calls it asks you to continue first. See
 ## Project inputs
 
 Files whose names start with `~$` are lock files. They are ignored in project planning
-and excluded from job, failure and skipped-file counts.
+and excluded from job, failure, and skipped-file counts.
 
 ZIP directory data and ZIP64 extensible records are limited to 16 MiB each before
 the ZIP directory is allocated; entry budgets count every declared entry.
 
-Drop a CAD file, a folder, or a project `.zip`. The card shows assembly, part and STEP
+Drop a CAD file, a folder, or a project `.zip`. The card shows assembly, part, and STEP
 counts before conversion. A new folder beside the input, named `Project (SolidCraft)`,
 is selected automatically; **Choose…** can select another output folder. Existing folders
 receive a numbered alternative.
@@ -143,7 +143,7 @@ Inventor and SolidWorks assembly references select the top-level roots, which co
 with their parts resolved inside the project; unused parts convert afterwards. A same-name STEP export beside
 a native file is kept as a fallback if the native conversion fails.
 
-The **Inventor project** row under **Advanced** (the folder, **Automatic** and **Choose…**) appears only for inputs containing Inventor files.
+The **Inventor project** row under **Advanced** (the folder, **Automatic**, and **Choose…**) appears only for inputs containing Inventor files.
 Available memory is labeled as memory and hidden when unknown. Automatic SolidCraft
 selection compares the versions found on PATH, beside Dutchman and in installed applications, choosing
 the newest; `SOLIDCRAFT_CLI` remains an explicit override.
@@ -151,7 +151,7 @@ the newest; `SOLIDCRAFT_CLI` remains an explicit override.
 ### How Dutchman finds SolidCraft
 
 Dutchman checks histories with `solidcraft-cli`, the command-line tool that comes with
-SolidCraft. The desktop app, the command line and the server all search for it the same way,
+SolidCraft. The desktop app, the command line, and the server all search for it the same way,
 in this order:
 
 1. `SOLIDCRAFT_CLI`, an environment variable you can set to the full path of a
@@ -190,10 +190,10 @@ The window has three numbered steps, one under another, then a row with **Conver
 **2. Choose where to save them** has **Save to**, the output folder (cut in the middle when
 it is long), and **Choose…**. **3. Pick how to convert them** holds the conversion options,
 each label before its control: **Preset**, **Advanced** (**Part positions**, **Up axis** and
-the **Keep** checkboxes), **Output format**, **Existing files** and **Checks**. Mechanical
+the **Keep** checkboxes), **Output format**, **Existing files**, and **Checks**. Mechanical
 designs and other designs use the same layout.
 
-Open `dutchman-gui`, add design files, folders or project ZIPs, and press
+Open `dutchman-gui`, add design files, folders, or project ZIPs, and press
 **Convert**. Convert stays visible while you scroll through settings or results. The
 **Preset** selector starts at **Standard**:
 
@@ -240,7 +240,7 @@ When Standard leaves history out to fit in memory, its result card shows the
 history Info message even with the full loss log collapsed. The original geometry is kept.
 
 When a Fusion Base Feature holds its body as the design ends and later joins or cuts re-apply to it,
-the card counts those features apart ("43 of 235 features rebuilt, 76 kept and re-applied to the
+the card counts those features apart ("43 of 235 features rebuilt, both 76 kept and re-applied to the
 final body") and says "Base Feature 1 holds the body as the design ends. The features after it are
 kept but re-apply to that body, so editing them may not change the shape."
 
@@ -258,7 +258,7 @@ the loss `history/body-mismatch`.
 Each note on a result card leads with one plain sentence: what is missing or different and, when
 there is something to do, what to do. Notes that change nothing you see (records STEP has no place
 for or keeps as they are, an edge tolerance, a timeline folder, a placement statistic of nothing) are left out and not counted, and so is a note that is only
-a count of nothing. **Details**, under the notes, holds the code and message Dutchman wrote for
+a count of nothing. **Details**, under the notes, holds the code, and message Dutchman wrote for
 each note listed above it, for a bug report. **Save the full log…** saves every note, including
 those the card leaves out. A note Dutchman has no plain sentence for yet keeps its own words. When an
 editable history was written without being checked, the card says what "unverified" means: SolidCraft
@@ -270,7 +270,7 @@ wraps at spaces.
 
 A converted design opens in SolidCraft from its card, in the SolidCraft the version pill shows
 when you chose a `solidcraft-cli`: on macOS the `.app` that `solidcraft-cli` sits in (`open -a`),
-on Linux the `solidcraft` app, AppImage or Flatpak of the same install, on Windows the
+on Linux the `solidcraft` app, AppImage, or Flatpak of the same install, on Windows the
 `SolidCraft.exe` beside it. If that install has only the command-line tool, the card says so and
 opens nothing. With no `solidcraft-cli` chosen it is the app that `SOLIDCRAFT_APP` names, else
 `solidcraft` on `PATH` or beside Dutchman, else the system's app for `.sc` files, and the status
@@ -291,7 +291,7 @@ the version or **not found**, shorten **Update**, and put theme choices in a men
 When space is limited, header controls sit on a second row below the title and version,
 so Settings, the SolidCraft status, themes, problem reports, and updates stay reachable.
 The logo stays level with the title at every window width.
-Settings, the SolidCraft status, **Update**, **Donate** and **Discord** share one button
+Settings, the SolidCraft status, **Update**, **Donate**, and **Discord** share one button
 shape and height, and the theme choices and **Report a problem** sit on the same line.
 The header has **Donate** (opens the donate page at dutchmancad.xyz) and **Discord** (opens
 the Discord invite) beside Settings; each only opens your browser. **Settings** has **Show the
@@ -390,7 +390,7 @@ file's message is that details line, with its error code, then "Anything else we
 Before any file has finished, or while one is still converting, the message names only the
 version and how long it has been running.
 
-A row starting with the small label **Not on Discord?** and holding **File a GitHub issue ↗** and, last, **Review and send report** sits directly below the three steps.
+A row starting with the small label **Not on Discord?** and holding **File a GitHub issue ↗** and, last, **Review, and send report** sits directly below the three steps.
 While the file is still converting the cloud button is greyed out and says "Available when this
 file finishes". **Review and send report** opens the review for a direct upload to the cloud inbox; nothing is sent
 until you review it and click Send. **File a GitHub issue ↗** is the public backup. It opens the
@@ -418,9 +418,9 @@ Copy lets you save it elsewhere,
 using the same filename by default. Every card in a batch uses the same log; retries keep
 the other cards linked to their original run.
 
-Log names include UTC date and time, Dutchman version and result, for example
+Log names include UTC date and time, Dutchman version, and result, for example
 `2026-11-02_163710_dutchman-0.2.6_failed.jsonl`. A live or crashed run keeps `running`;
-completed runs use `converted`, `failed` or `stopped`. **Open diagnostics folder** opens the
+completed runs use `converted`, `failed`, or `stopped`. **Open diagnostics folder** opens the
 folder containing the newest 50 logs, including older time-only names.
 
 **Review and send report** names this run's log automatically and lets you show or copy it.
@@ -483,21 +483,21 @@ at the end.
 Versions are ordered by semver with pre-releases: `0.2.0-rc.1 < 0.2.0-rc.2 < 0.2.0 < 0.2.1`.
 A release candidate build reports `X.Y.Z-rc.N` (its Updates row and `dutchman --version`), so it
 is offered the final `X.Y.Z`; a nightly (`X.Y.Z-nightly.<commit>`) is too. Only final releases
-are ever offered, to anyone: the app, the Electronics module and CAD Lifeboat have no channel
+are ever offered, to anyone: the app, the Electronics module, and CAD Lifeboat have no channel
 for candidates.
 SolidCraft opens its releases page. While Dutchman's default SolidCraft (currently 0.52) is
 older than the newest supported release (0.60), the default is the recommended version: a
 SolidCraft on it, at any patch, shows **Up to date (0.52 is the recommended version)** in
 Settings and gets no update offer, and an older SolidCraft is offered 0.52, not 0.53. A
 SolidCraft already on the newest release is supported and shows **Up to date**. When the
-default and the newest release match again, any older SolidCraft is offered the newest. Offers wait until conversions, diagnosis and Fusion exports
+default and the newest release match again, any older SolidCraft is offered the newest. Offers wait until conversions, diagnosis, and Fusion exports
 finish. While installation runs, new conversions and exports wait. **Remind me later** waits three days; **Skip these versions** remembers each item and
 version separately. A newer version is eligible again.
 
 Closing the update prompt or pressing Escape dismisses it without skipping versions or
 setting a reminder. The offers remain available in Settings.
 
-**Settings > Updates** shows the same results, skipped versions and errors. **Check now**
+**Settings > Updates** shows the same results, both skipped versions and errors. **Check now**
 requests a combined pass. A source that cannot be reached does not hide other updates.
 
 The **CAD Lifeboat** row (with the gray note "Fusion and Onshape export") is the CAD Lifeboat
@@ -509,7 +509,7 @@ app's `Info.plist` on macOS, the package list for the `.deb` on Linux, or, for a
 version in its file name (in `~/Applications`, `~/.local/bin`, `~/AppImages` or `~/Downloads`).
 If the app is installed but records no readable version, the row says "Installed" and offers
 nothing, because there is nothing to compare. **Update** downloads the installer for how the
-app was installed (`.msi` or `-setup.exe` on Windows, `.dmg` on macOS, `.deb` or `.AppImage`
+app was installed (`.msi` or `-setup.exe` on Windows, `.dmg` on macOS, `.deb`, or `.AppImage`
 on Linux), checks it against the release's `SHA256SUMS`, and runs it: the Windows installers
 run on their own, the AppImage is replaced beside the old file, and the macOS disk image and
 the Linux package open in Finder or your software installer for you to finish.
@@ -558,7 +558,7 @@ checksum check deletes the download and leaves the installed copy untouched. **D
 remains available for a manual install.
 The release check and the Windows and AppImage downloads give up on their own: up to 15 seconds
 for the host-name lookup and then up to 15 seconds for each connection attempt, and 30 seconds
-without a single byte arriving. The release check, the API fallback and the checksum file also
+without a single byte arriving. The release check, the API fallback, and the checksum file also
 have 20 seconds in total; the package download has no total limit, so a slow download that keeps
 moving is never cut. The Homebrew and Scoop hand-offs run those tools, which are only bounded
 by the 15-minute limit on their commands.
@@ -574,7 +574,7 @@ Dutchman can be closed while a download is still running.
   After download and verification, the install window reopens if hidden. Dutchman asks
   before closing if conversions are running:
   **Finish files and install** stops new files from starting, lets active files finish,
-  then closes and installs. If the files finish before you answer, **Close and install**
+  then closes and installs. If the files finish before you answer; **Close and install**
   still asks for your confirmation. **Cancel install** deletes the prepared download and
   keeps Dutchman open; a queue already asked to stop stays stopped. New conversions wait
   while the installer is being prepared. Close an open diagnosis window after it finishes.
@@ -588,7 +588,7 @@ Dutchman can be closed while a download is still running.
   release programs beside the Windows executable identify a portable folder. Dutchman
   downloads and verifies the ZIP, stages all three programs and bundled guidance on the
   install volume, renames each file the package lists (the three programs and the files under
-  `docs`, `skills` and `AGENTS.md`) to `<name>.dutchman-old`, and puts the new files beside
+  `docs`, `skills`, and `AGENTS.md`) to `<name>.dutchman-old`, and puts the new files beside
   them. Your own files, including other files inside `docs` or `skills`, are never moved.
   If replacement fails, it attempts to restore the originals and explains any recovery
   needed. The running app keeps working; **Restart now** becomes available once conversions
@@ -641,7 +641,7 @@ the included copy. Downloads are verified before replacement. Errors appear in S
 
 The first time the app starts it asks whether to send daily conversion counts: formats and
 outcomes with rough sizes and times. The question says that Dutchman never sends your files,
-file names, paths or design content. Sharing is off unless you choose **Send daily conversion
+file names, paths, or design content. Sharing is off unless you choose **Send daily conversion
 counts**; **No thanks** keeps it off for good, and **Settings** opens **Settings > Privacy**.
 Nothing is counted or sent before you say yes, and closing the question leaves it for the next
 start.

@@ -2655,7 +2655,7 @@ mod outcome_tests {
         let Check::Unverified(why) = outcome(&histories, Vec::new()).check else {
             panic!("not unverified")
         };
-        assert!(why.contains("P0, P1, P2 and 497 more: timed out"), "{why}");
+        assert!(why.contains("P0, P1, P2, and 497 more: timed out"), "{why}");
         assert!(why.contains("Q: no SolidCraft"), "{why}");
         assert!(why.len() < 200, "{why}");
     }

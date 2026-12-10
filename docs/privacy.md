@@ -4,7 +4,7 @@ Converting and checking your files makes no network connections. This page lists
 network request Dutchman makes, when it runs, and how to stop it.
 
 Everything below happens only in the desktop app or Dutchman Sync, except the commands you
-run yourself (the Onshape fetch, link downloads and report sends start only when you ask).
+run yourself (the Onshape fetch, link downloads, and report sends start only when you ask).
 The command line never sends anything. Builds you compile from source never check for
 updates and never count or send usage statistics.
 
@@ -29,14 +29,14 @@ no answer, nothing is counted.
 | Field | Meaning |
 | --- | --- |
 | `v`, `day` | Report version (1) and the UTC date. |
-| `install_id` | A random UUID made after you say yes. It is not derived from your machine, name or account. **Reset ID** replaces it and deletes counts not sent yet. |
+| `install_id` | A random UUID made after you say yes. It is not derived from your machine, name, or account. **Reset ID** replaces it and deletes counts not sent yet. |
 | `version`, `os`, `arch` | Dutchman's release version, operating system and CPU family. |
 | `modules` | Installed module IDs with their versions (today: `electronics`), or empty. |
 | `solidcraft_version` | The SolidCraft release Dutchman found on this machine, or `null`. |
 | `counts` | Rows by source format, entry point (`app`, `cli`, `sync`, `fusion_export`, `onshape`) and outcome (`full_history`, `partial`, `geometry_only`, `refused`, `failed`): the number of conversions, how many contained each [loss code](json.md), and how many fell in each file-size and conversion-time range. |
 
 Sizes and times are ranges (for example `1MiB-10MiB` and `1s-10s`), never exact values. File
-names, paths, design contents, user and machine names, error text and IP addresses are never
+names, paths, design contents, user, and machine names, error text, and IP addresses are never
 in a report. Settings > Privacy > **Show the pending report** shows the exact JSON, one text
 per day, that would be sent next. A send posts that same text.
 
@@ -69,7 +69,7 @@ Here is a complete report, with illustrative numbers:
 **When it is sent.** Right after the day's first finished conversion batch, once the app is
 idle; then at most once every six hours, with at most six requests a day in all. The app sends
 a day's final counts at a later start, one request per earlier day, for up to seven days. It
-never sends while a conversion, diagnosis, Fusion export or Sync run is working, never when
+never sends while a conversion, diagnosis, Fusion export, or Sync run is working, never when
 Dutchman quits, never retries at once, and gives up on a request after five seconds. A failed
 send keeps the counts for a later one. Dutchman Sync sends under the same rules while it runs,
 using the same consent and the same local file.
@@ -83,7 +83,7 @@ connection itself necessarily passes through Cloudflare.
 
 **Where it is kept.** `telemetry.json` in Dutchman's per-user folder: `%APPDATA%\dutchman` on
 Windows, `~/Library/Application Support/dutchman` on macOS, `$XDG_CONFIG_HOME/dutchman` (or
-`~/.config/dutchman`) on Linux. It holds your choice, the ID, the pending daily counts and the
+`~/.config/dutchman`) on Linux. It holds your choice, the ID, the pending daily counts, and the
 time of the last attempts, and is capped at 256 KiB.
 
 **How to stop it.** Any one of these wins over your choice, stops counting, deletes the
@@ -91,7 +91,7 @@ pending counts and hides the first-start notice. Settings > Privacy says which o
 
 - Turn off **Settings > Privacy > Send daily conversion counts**. This stops sending at once
   and deletes the counts not sent yet.
-- Set `DO_NOT_TRACK=1` or `DUTCHMAN_NO_TELEMETRY=1`. Any value except empty, `0` or `false`
+- Set `DO_NOT_TRACK=1` or `DUTCHMAN_NO_TELEMETRY=1`. Any value except empty, `0`, or `false`
   turns it off.
 - An administrator's policy file with `{"UsageStatistics": 0}`: `%ProgramData%\Dutchman\policy.json`
   on Windows, `/Library/Application Support/Dutchman/policy.json` on macOS,
@@ -110,7 +110,7 @@ pending counts and hides the first-start notice. Settings > Privacy says which o
 | Report-policy refresh | `https://dutchmancad.xyz/report-policy.json` (the invite link and report limits; the request says nothing about your files) | At most once a day, where update checks run | `DUTCHMAN_UPDATE_CHECK=0`; turn off automatic checks |
 | Fusion exporter | The pinned exporter release on GitHub, with its manifest | Only when you choose **Install the Fusion exporter** or **Repair** | Do not choose it |
 | Fusion share links | The allowlisted Autodesk HTTPS hosts the link names | Only for a link you paste, after you confirm | Do not paste links |
-| Pasted download links | The Google Drive, GitHub or other supported host the link names | Only for a link you paste, after you confirm | Do not paste links |
+| Pasted download links | The Google Drive, GitHub, or other supported host the link names | Only for a link you paste, after you confirm | Do not paste links |
 | Onshape | `cad.onshape.com`, with your own Onshape sign-in | Only when you fetch an Onshape document | Do not fetch; disconnect your account in the Onshape window |
 | SolidCraft | The SolidCraft release links; finding a local SolidCraft is offline | A link opens only when you click it | Do not click it |
 | Report sending | Dutchman's report inbox, or Discord or GitHub in your browser | Only after you review a report and choose **Send** | Do not send |
@@ -120,6 +120,6 @@ Links Dutchman only opens (Download, Donate, Discord) open in your default brows
 that browser's privacy settings. Package managers you start from Dutchman (Homebrew or Scoop
 updates) contact their own sources under their own settings.
 
-No request carries your file names, paths or contents, except a report or file you choose to
-send yourself. Update and policy requests carry no cookies, identifiers or usage data;
+No request carries your file names, paths, or contents, except a report or file you choose to
+send yourself. Update and policy requests carry no cookies, identifiers, or usage data;
 GitHub and Cloudflare see the connecting IP address and ordinary HTTPS request details.

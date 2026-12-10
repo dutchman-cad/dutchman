@@ -441,12 +441,7 @@ fn iso_metric_class(class: &str) -> bool {
 
 /// `a`, `a and b`, or `a, b, and c`.
 fn series(items: &[String]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.clone(),
-        [first, second] => format!("{first} and {second}"),
-        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
-    }
+    dutchman_core::join_list(items, dutchman_core::Conjunction::And)
 }
 
 /// ISO 261 coarse pitches, for a metric designation that gives no pitch.

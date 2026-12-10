@@ -226,12 +226,7 @@ pub fn stop_message(held: u64, available: u64, catalog: &[parts::PartInfo]) -> O
 }
 
 fn join(items: &[String]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.clone(),
-        [first, last] => format!("{first} and {last}"),
-        [init @ .., last] => format!("{}, and {last}", init.join(", ")),
-    }
+    dutchman_core::join_list(items, dutchman_core::Conjunction::And)
 }
 
 #[cfg(test)]
