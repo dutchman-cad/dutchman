@@ -2400,3 +2400,86 @@ fn trimmed_line_regions_and_unions_resolve_with_conservative_refusals() {
         );
     }
 }
+
+#[test]
+fn circular_trim_vertex_sides_keep_one_turn_instead_of_complementary_arcs() {
+    for overlap in [false, true] {
+        let bytes = changed(&fixture("default-plane-regions"), |path, response| {
+            if !path.ends_with("features.json") {
+                return;
+            }
+            let native = response["features"][0]["featureId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            response["features"][0]["constraints"] = json!([]);
+            let mut entities = vec![
+                json!({"btType":"BTMSketchCurve-4","entityId":"round","geometry":{
+                "btType":"BTCurveGeometryCircle-115","xCenter":0.0,"yCenter":0.0,"radius":0.005,"xDir":1.0,"yDir":0.0}}),
+            ];
+            for (name, dx, dy) in [("east", 1.0, 0.0), ("north", 0.0, 1.0), ("west", -1.0, 0.0)] {
+                entities.push(json!({"btType":"BTMSketchCurveSegment-155","entityId":name,"isConstruction":true,
+                    "startParam":0.0025,"endParam":0.0075,"geometry":{"btType":"BTCurveGeometryLine-117",
+                    "pntX":0.0,"pntY":0.0,"dirX":dx,"dirY":dy}}));
+            }
+            response["features"][0]["entities"] = json!(entities);
+            let source = |name| {
+                json!({"entityType":"EDGE","historyType":"CREATION","queryType":"SKETCH_ENTITY",
+                "operationId":[format!("{native}.wireOp")],"sketchEntityId":name})
+            };
+            let vertex = |partner, side| {
+                json!([{"entityType":"VERTEX","historyType":"CREATION","queryType":"INTERSECT",
+                "operationId":[format!("{native}.imprint")],"derivedFrom":[source("round"),source(partner)]},side])
+            };
+            let pairs = if overlap {
+                [("east", "west"), ("west", "north"), ("north", "east")]
+            } else {
+                [("east", "north"), ("north", "west"), ("west", "east")]
+            };
+            let boundaries:Vec<_> = pairs.into_iter().map(|(start,end)| json!([{
+                "entityType":"EDGE","historyType":"CREATION","queryType":"IMPRINT","operationId":[format!("{native}.imprint")],
+                "derivedFrom":source("round"),"disambiguationData":[{"disambiguationType":"TOPOLOGY",
+                "entities":[vertex(start,-1),vertex(end,1)]}]},1])).collect();
+            let face = json!({"entityType":"FACE","historyType":"CREATION","queryType":"IMPRINT",
+                "operationId":[format!("{native}.imprint")],"disambiguationData":[{"disambiguationType":"TOPOLOGY","entities":boundaries}]});
+            let query = &mut response["features"][1]["parameters"][2]["queries"][0];
+            query["deterministicIds"] = json!(["disc"]);
+            query["queryString"] = json!(format!(
+                "query=qCompressed(1.0,{},id);",
+                serde_json::to_string(&format!("%{}", stop_compact(&face))).unwrap()
+            ));
+        });
+        let (model, report) = read(&bytes).unwrap();
+        assert_eq!(
+            kinds(&model),
+            if overlap {
+                vec!["sketch", "native"]
+            } else {
+                vec!["sketch", "extrude"]
+            },
+            "{:?}",
+            report.losses()
+        );
+        if overlap {
+            assert!(report
+                .losses()
+                .iter()
+                .any(|l| l.detail.contains("overlapping angular interiors")));
+        } else {
+            let wire = timeline(&model);
+            let region = &wire["model"]["features"][1]["definition"]["value"]["value"]["profile"]
+                ["value"]["value"]["regions"][0];
+            assert_eq!(region["outer_boundary"].as_array().unwrap().len(), 3);
+            let sweep: f64 = region["outer_boundary"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|edge| {
+                    edge["parameter_range"][1].as_f64().unwrap()
+                        - edge["parameter_range"][0].as_f64().unwrap()
+                })
+                .sum();
+            assert!((sweep - std::f64::consts::TAU).abs() < 1e-12);
+        }
+    }
+}

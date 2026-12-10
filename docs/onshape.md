@@ -772,3 +772,7 @@ Segment endpoint and adjacent boundary checks use the same contact tolerance.
 Arcs on the same circular carrier are compared by angular intervals, including
 the angle seam. Adjacent arcs may share endpoints within roundoff; overlapping
 angular interiors remain refused. Separate region loops must not touch or overlap.
+Circular trim INTERSECT vertex sides identify the retained interval's start
+(-1) and end (+1) in the native circle direction. Clockwise carriers reverse
+that assignment when converted to increasing canonical angles. The face edge's
+separate side tag controls traversal of the resulting interval.
