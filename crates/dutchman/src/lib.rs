@@ -908,12 +908,16 @@ fn convert_prepared(
             dutchman_core::convert_with_progress(input, output, &writer, replace, search, progress)
         }
     };
+    let refused = converted
+        .as_ref()
+        .ok()
+        .and_then(|report| report.refused_command().cloned());
     let mut report = match converted {
         Ok(report) => convert_success(input, output, &report),
         Err(err) => json::error(json::CONVERT, json::input(input), &err),
     };
     if options.write_replay && report.get("ok").and_then(Value::as_bool) == Some(true) {
-        write_replay_script(output, replace, &mut report);
+        write_replay_script(output, replace, refused, &mut report);
     }
     if let (Some(solidcraft), Some(fields)) = (writer.solidcraft, report.as_object_mut()) {
         fields.insert("solidcraft".to_owned(), solidcraft);
@@ -929,12 +933,14 @@ fn convert_prepared(
 /// Writes the command script that rebuilds the history of the SolidCraft design `output` to
 /// `<output>.replay.json` (the file name with `.replay.json` in place of its suffix), and
 /// names it in `report` as `replay_script`; a script that cannot be written is reported as
-/// `replay_script_error`.
-fn write_replay_script(output: &Path, replace: bool, report: &mut Value) {
+/// `replay_script_error`. A feature SolidCraft refused on the verified replay is not in the
+/// design, so `refused` (its command, with a note naming the refusal) is the script's last step.
+fn write_replay_script(output: &Path, replace: bool, refused: Option<Value>, report: &mut Value) {
     let result = (|| {
         let design =
             std::fs::read(output).map_err(|err| format!("cannot read the design: {err}"))?;
-        let script = dutchman_solidcraft::replay_script(&design)?;
+        let mut script = dutchman_solidcraft::replay_script(&design)?;
+        script.extend(refused);
         let text = serde_json::to_string_pretty(&script).map_err(|err| err.to_string())?;
         let path = output.with_extension("replay.json");
         dutchman_core::safe_output::write_new(&path, text.as_bytes(), replace)

@@ -502,7 +502,8 @@ with the solved sketch. A disagreement keeps the measured literal and adds an in
 note naming the parameter and both values.
 
 Sketch dimensions keep parameter expressions when their operands map, including
-point-to-line distances and parallel-line spacing. A loss saying a historical thread face
+point-to-line distances and parallel-line spacing. An equation that names a variable in
+double quotes, as SolidWorks writes `"Port1 C"`, keeps that reference. A loss saying a historical thread face
 has no input surface geometry means the thread annotation could not be placed safely;
 see [Feature history](history.md#feature-by-feature). Check size edits on the editable body
 when the result also contains the original imported shape.

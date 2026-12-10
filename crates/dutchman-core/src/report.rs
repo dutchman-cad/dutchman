@@ -299,6 +299,9 @@ pub struct Report {
     history_check_skipped: Option<(u64, u64)>,
     verification_tolerances: Option<serde_json::Value>,
     verification_checks: Vec<serde_json::Value>,
+    /// The commands of features SolidCraft refused on its verified replay, in the order it
+    /// refused them; only `--write-replay` reads them, they are not part of the report.
+    refused_commands: Vec<serde_json::Value>,
     losses: Vec<Loss>,
     source_errors: Vec<SourceError>,
     source_error_total: u64,
@@ -1018,8 +1021,23 @@ impl Report {
         }
     }
 
+    /// Records the command of a feature SolidCraft refused on its verified replay and the
+    /// conversion then dropped, so a written replay can keep it.
+    pub fn record_refused_command(&mut self, command: serde_json::Value) {
+        if self.refused_commands.len() < MAX_NAMES {
+            self.refused_commands.push(command);
+        }
+    }
+
+    /// The command of the feature SolidCraft refused last, when it refused one.
+    pub fn refused_command(&self) -> Option<&serde_json::Value> {
+        self.refused_commands.last()
+    }
+
     /// Records every loss of `other`, after this report's own.
     pub fn append(&mut self, other: Report) {
+        self.refused_commands
+            .extend(other.refused_commands.iter().cloned());
         if let Some(note) = &other.result_note {
             self.set_result_note(note);
         }
@@ -1072,6 +1090,8 @@ impl Report {
 
     /// Records every loss of `other` under `prefix` (`part.ipt: …`), after this report's own.
     pub fn append_prefixed(&mut self, other: Report, prefix: &str) {
+        self.refused_commands
+            .extend(other.refused_commands.iter().cloned());
         if let Some(up) = other.up_axis.clone() {
             self.record_up_axis(up.found, up.disagreement);
         }

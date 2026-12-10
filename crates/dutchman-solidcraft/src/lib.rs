@@ -51,11 +51,11 @@ use dutchman_core::{
 use serde_json::{json, Value};
 
 pub use verify::{
-    cached_solidcraft_version, chosen_cli, discover, find_cli, search_report, solidcraft_minor,
-    solidcraft_status, solidcraft_version, target_loses_history, usable_cli, version_timed_out,
-    Discovery, NoCli, Place, SolidCraftVersion, Verification, VersionGate, CLI_ENV,
-    DEFAULT_SOLIDCRAFT, DEFAULT_TIMEOUT, NEWEST_SOLIDCRAFT, OLDEST_SOLIDCRAFT, VOLUME_TOLERANCE,
-    WINDOW_OLDEST,
+    cached_solidcraft_version, chosen_cli, discover, find_cli, flatpak_app_of, search_report,
+    solidcraft_minor, solidcraft_status, solidcraft_version, target_loses_history, usable_cli,
+    version_timed_out, Discovery, NoCli, Place, SolidCraftVersion, Verification, VersionGate,
+    CLI_ENV, DEFAULT_SOLIDCRAFT, DEFAULT_TIMEOUT, NEWEST_SOLIDCRAFT, OLDEST_SOLIDCRAFT,
+    VOLUME_TOLERANCE, WINDOW_OLDEST,
 };
 
 #[cfg(not(target_family = "wasm"))]
@@ -1004,7 +1004,7 @@ impl SolidCraftWriter {
                 .strip_prefix("replay differs (")
                 .and_then(|s| s.strip_suffix(')'))
                 .unwrap_or(&why);
-            let identified = self.stop_replay(mapping, error);
+            let identified = self.stop_replay(mapping, error, report);
             // An unverified pattern is represented as a replay difference so its
             // original stays visible; it is not a measured geometry mismatch.
             let measured = why.starts_with("replay differs (")
@@ -1157,7 +1157,7 @@ impl SolidCraftWriter {
                     )))
                 }
                 verify::Outcome::Differs(why) => {
-                    if !self.stop_replay(mapping, &why) {
+                    if !self.stop_replay(mapping, &why, report) {
                         mapping.result = Err(format!("cannot replay retained history: {why}"));
                         break;
                     }
@@ -1407,7 +1407,7 @@ impl SolidCraftWriter {
         }
     }
 
-    fn stop_replay(&self, mapping: &mut history::Mapping, why: &str) -> bool {
+    fn stop_replay(&self, mapping: &mut history::Mapping, why: &str, report: &mut Report) -> bool {
         let Ok(history) = &mut mapping.result else {
             return false;
         };
@@ -1432,6 +1432,15 @@ impl SolidCraftWriter {
                 .copied();
             let mut repaired = false;
             let mut dropped = 0usize;
+            // The refused feature is dropped below; a written replay keeps its command.
+            // A sketch is not a command, so only the features built from one are kept.
+            if let Some(feature) = history
+                .features
+                .get(at)
+                .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
+            {
+                report.record_refused_command(replay::refused_command(feature, why));
+            }
             if history
                 .features
                 .get(at)

@@ -120,6 +120,19 @@ pub fn convert(
     resolve: &dyn Fn(&str, &Path) -> Option<PathBuf>,
     evaluator: Option<std::sync::Arc<dyn SolidCraftEvaluator>>,
 ) -> Result<(Vec<u8>, String), Error> {
+    convert_with_progress(name, options, reader, resolve, evaluator, None)
+}
+
+/// [`convert`] that also reports decoding, history mapping and checks, feature by feature,
+/// to `progress`. The result is the same.
+pub fn convert_with_progress(
+    name: &str,
+    options: Options,
+    reader: &dutchman_core::source::SourceReader<'_>,
+    resolve: &dyn Fn(&str, &Path) -> Option<PathBuf>,
+    evaluator: Option<std::sync::Arc<dyn SolidCraftEvaluator>>,
+    progress: Option<&dutchman_core::Progress<'_>>,
+) -> Result<(Vec<u8>, String), Error> {
     validate_name(name).map_err(Error::Decode)?;
     let path = Path::new(name);
     let format =
@@ -159,7 +172,7 @@ pub fn convert(
         }
     };
     let mut report = Report::default();
-    let model = dutchman_core::source::read(
+    let model = dutchman_core::source::read_with_progress(
         format,
         path,
         options.include_hidden_bodies,
@@ -167,6 +180,7 @@ pub fn convert(
         &checked_reader,
         resolve,
         &mut report,
+        progress,
     )?;
     let mut design = Vec::new();
     // With the host's evaluator, the history is checked in SolidCraft itself, in a private
@@ -183,7 +197,7 @@ pub fn convert(
         Some(evaluator) => writer.evaluator(evaluator).verification(Verification::Auto),
         None => writer.verification(Verification::Off),
     };
-    writer.write(&model, &mut design, &mut report)?;
+    writer.write_with_progress(&model, &mut design, &mut report, progress)?;
     // The rotation is applied to the written design, so the writer leaves it to this choice.
     let orientation = match options.up_axis {
         UpAxis::Auto => dutchman_core::Orientation::Auto,
