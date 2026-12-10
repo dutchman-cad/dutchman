@@ -973,24 +973,29 @@ impl<'a> Context<'a> {
     }
 
     /// A feature's output in current geometry, or its own uniquely bound history state.
-    fn output_body(&self, feature: &Value, id: &str) -> Option<&'a Value> {
+    fn output_body(&self, feature: &Value, id: &str) -> Option<Value> {
         if let Some(body) = self.row("bodies", id) {
-            return Some(body);
+            return Some(body.clone());
         }
         if !crate::VersionGate::ScopedBodies.supported(self.target_version) {
             return None;
         }
         let producer = feature.get("id")?.as_str()?;
-        let mut bodies = self.arena("history_bodies").iter().filter(|body| {
-            body.get("produced_by").and_then(Value::as_str) == Some(producer)
-                && (body.pointer("/topology/body/id").and_then(Value::as_str) == Some(id)
-                    || body.get("state_of").and_then(Value::as_str) == Some(id))
-        });
-        let body = bodies.next()?;
+        let source = self.source?;
+        let made = dutchman_core::design_history::states::made_by(&source.ir, producer);
+        let mut bodies = made
+            .iter()
+            .filter(|body| body.id == id || body.state_of.as_deref() == Some(id));
+        let nest = bodies.next()?;
         if bodies.next().is_some() {
             return None;
         }
-        body.pointer("/topology/body")
+        let records = dutchman_core::design_history::states::topology(&source.ir, nest)?;
+        let body = records
+            .bodies
+            .iter()
+            .find(|body| body.id.as_str() == nest.id)?;
+        serde_json::to_value(body).ok()
     }
 
     /// A row of a CADIR arena by id.

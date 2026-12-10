@@ -26,10 +26,11 @@ mod json;
 mod ops;
 mod parameters;
 mod sketch;
+pub mod states;
 pub(crate) mod timeline;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 
