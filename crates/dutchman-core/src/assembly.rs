@@ -337,12 +337,83 @@ fn all_hidden(part: &Model) -> bool {
         && bodies.iter().all(|body| body.visible == Some(false))
 }
 
+/// SolidWorks does not load a suppressed component: it has no geometry and is neither shown nor
+/// counted in the assembly, so it is left out with everything it holds. cadmpeg states the
+/// suppressed instance with its placement; placing it hidden would put its part's volume and
+/// faces in the written design (SolidCraft counts hidden bodies), which the file does not have.
+/// Inventor and Solid Edge hold a suppressed component in the product, so those are placed hidden.
+fn leave_out_solidworks_suppressed(occurrences: &mut Vec<&Value>, report: &mut Report) {
+    let solidworks = |row: &Value| {
+        row.pointer("/prototype/document/path")
+            .and_then(Value::as_str)
+            .and_then(|path| Format::from_path(Path::new(path)))
+            .is_some_and(|format| {
+                matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly)
+            })
+    };
+    let mut dropped: BTreeSet<String> = occurrences
+        .iter()
+        .filter(|row| suppresses(row) && solidworks(row))
+        .filter_map(|row| row.get("id").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    if dropped.is_empty() {
+        return;
+    }
+    let top: Vec<String> = occurrences
+        .iter()
+        .filter(|row| {
+            row.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| dropped.contains(id))
+        })
+        .map(|row| {
+            row.get("name")
+                .and_then(Value::as_str)
+                .or_else(|| row.get("id").and_then(Value::as_str))
+                .unwrap_or("unnamed")
+                .to_owned()
+        })
+        .collect();
+    // What a suppressed component holds goes with it.
+    loop {
+        let before = dropped.len();
+        for row in occurrences.iter() {
+            if let (Some(id), Some(parent)) = (
+                row.get("id").and_then(Value::as_str),
+                row.pointer("/parent/occurrence").and_then(Value::as_str),
+            ) {
+                if dropped.contains(parent) {
+                    dropped.insert(id.to_owned());
+                }
+            }
+        }
+        if dropped.len() == before {
+            break;
+        }
+    }
+    occurrences.retain(|row| {
+        !row.get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| dropped.contains(id))
+    });
+    for name in top {
+        report.push_at(
+            Stage::Map,
+            Severity::Dropped,
+            format!("occurrence \"{name}\""),
+            "suppressed in the SolidWorks file, which does not load a suppressed component; left out"
+                .to_owned(),
+        );
+    }
+}
+
 /// Whether the source suppresses an occurrence. cadmpeg states `suppressed` on the occurrence
 /// itself where the source holds the instance out of the product: Inventor's and Solid Edge's
 /// suppressed components. There the component is neither shown nor counted, so it is placed
 /// hidden. Suppression an override states (Fusion's selection of a stored layout) never
-/// reaches here: the placed tree leaves that occurrence out. (SolidWorks leaves a suppressed
-/// component out of the decoded design; STEP, FreeCAD and Onshape state none.)
+/// reaches here: the placed tree leaves that occurrence out. (SolidWorks' suppressed components are
+/// left out before this, see `leave_out_solidworks_suppressed`; STEP, FreeCAD and Onshape state
+/// none.)
 fn suppresses(occurrence: &Value) -> bool {
     occurrence.get("suppressed").and_then(Value::as_bool) == Some(true)
 }
@@ -1088,6 +1159,7 @@ fn local_components_in_document(
             }
         })
         .collect();
+    leave_out_solidworks_suppressed(&mut occurrences, report);
     if occurrences.is_empty() {
         return Ok(None);
     }
