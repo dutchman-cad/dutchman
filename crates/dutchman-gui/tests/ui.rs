@@ -9230,7 +9230,9 @@ fn batch_summary_screenshots() {
                 .env("DUTCHMAN_BATCH_SHOTS_CHILD", locale)
                 .env("LANG", format!("{locale}.UTF-8"))
                 .env("LC_ALL", format!("{locale}.UTF-8"))
-                .envs(state.env()).status().unwrap();
+                .envs(state.env())
+                .status()
+                .unwrap();
             assert!(status.success());
         }
         return;
@@ -9239,8 +9241,12 @@ fn batch_summary_screenshots() {
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
     let mut index = String::new();
-    for (theme, name) in [(ThemePreference::Light, "day"), (ThemePreference::Dark, "night")] {
-        let mut harness = Harness::builder().with_size(egui::vec2(1280.0, 800.0))
+    for (theme, name) in [
+        (ThemePreference::Light, "day"),
+        (ThemePreference::Dark, "night"),
+    ] {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
             .build_eframe(test_app);
         harness.ctx.set_theme(theme);
         let rows = [
@@ -9254,12 +9260,24 @@ fn batch_summary_screenshots() {
         }).collect();
         harness.state_mut().preview_batch_for_test(rows);
         harness.run_steps(8);
-        shot(&mut harness, &dir, &mut index, &format!("batch-summary-{locale}"), name,
-            "Completed batch: perfect history and shape, real problems, harmless notes");
+        shot(
+            &mut harness,
+            &dir,
+            &mut index,
+            &format!("batch-summary-{locale}"),
+            name,
+            "Completed batch: perfect history and shape, real problems, harmless notes",
+        );
         harness.get_by_label("Send these 2 files privately").click();
         harness.run_steps(8);
-        shot(&mut harness, &dir, &mut index, &format!("batch-review-{locale}"), name,
-            "Private batch review before Send: summaries and original source attachments");
+        shot(
+            &mut harness,
+            &dir,
+            &mut index,
+            &format!("batch-review-{locale}"),
+            name,
+            "Private batch review before Send: summaries and original source attachments",
+        );
     }
     std::fs::write(dir.join(format!("batch-summary-{locale}.md")), index).unwrap();
 }

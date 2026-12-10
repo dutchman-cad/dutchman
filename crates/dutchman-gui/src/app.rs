@@ -1714,13 +1714,20 @@ impl App {
                 folder = saved;
             }
         }
-        let bundle_path = self
-            .rows
-            .get(index)
-            .map(|row| &row.input)
-            .filter(|path| attach_source || (crate::onshape::is_bundle(path) && path.is_file()));
+        let bundle_path =
+            self.rows.get(index).map(|row| &row.input).filter(|path| {
+                attach_source || (crate::onshape::is_bundle(path) && path.is_file())
+            });
         let bundle = bundle_path
-            .map(|path| if attach_source { crate::report_consent::Source::read(path) } else { crate::onshape::ReportBundle::read(path).map(|bundle| bundle.map(|bundle| crate::report_consent::Source::onshape(bundle.0))) })
+            .map(|path| {
+                if attach_source {
+                    crate::report_consent::Source::read(path)
+                } else {
+                    crate::onshape::ReportBundle::read(path).map(|bundle| {
+                        bundle.map(|bundle| crate::report_consent::Source::onshape(bundle.0))
+                    })
+                }
+            })
             .transpose()?
             .flatten();
         if let Some(bundle) = &bundle {
@@ -1989,8 +1996,8 @@ impl App {
                 self.report_row = None;
                 self.report_done = None;
                 self.private_send = None;
-        self.batch_confirm = false;
-        self.batch_private_results = Default::default();
+                self.batch_confirm = false;
+                self.batch_private_results = Default::default();
                 self.consent.card = None;
                 // Queued retries refer to the rows of the previous batch.
                 self.collision_retries.clear();
@@ -3657,8 +3664,8 @@ impl App {
                 self.report_row = None;
                 self.report_done = None;
                 self.private_send = None;
-        self.batch_confirm = false;
-        self.batch_private_results = Default::default();
+                self.batch_confirm = false;
+                self.batch_private_results = Default::default();
                 self.consent.card = None;
                 self.output_expanded = false;
                 self.keep_used_downloads();
@@ -4946,20 +4953,39 @@ impl App {
     /// The results. With `own_scroll` they fill the rest of the column and scroll inside it,
     /// and a placeholder shows until there are any.
     fn batch_problem_indices(&self) -> Vec<usize> {
-        self.rows.iter().enumerate().filter_map(|(index, row)| {
-            (row.status == Status::Failed || row.report.as_ref().is_some_and(|report| {
-                crate::batch_summary::classify(report) == crate::batch_summary::Kind::Problem
-            })).then_some(index)
-        }).collect()
+        self.rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| {
+                (row.status == Status::Failed
+                    || row.report.as_ref().is_some_and(|report| {
+                        crate::batch_summary::classify(report)
+                            == crate::batch_summary::Kind::Problem
+                    }))
+                .then_some(index)
+            })
+            .collect()
     }
 
     fn batch_summary(&mut self, ui: &mut egui::Ui) {
         use crate::i18n::{format, text, Text};
         let locale = self.report_locale;
-        let perfect: Vec<_> = self.rows.iter().filter(|row| row.status == Status::Converted && row.report.as_ref().is_some_and(|report| {
-            crate::batch_summary::classify(report) == crate::batch_summary::Kind::Perfect
-        })).collect();
-        ui.heading(format(locale, Text::BatchPerfect, &[("count", &perfect.len().to_string())]));
+        let perfect: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|row| {
+                row.status == Status::Converted
+                    && row.report.as_ref().is_some_and(|report| {
+                        crate::batch_summary::classify(report)
+                            == crate::batch_summary::Kind::Perfect
+                    })
+            })
+            .collect();
+        ui.heading(format(
+            locale,
+            Text::BatchPerfect,
+            &[("count", &perfect.len().to_string())],
+        ));
         let mut open = None;
         for row in perfect {
             ui.horizontal(|ui| {
@@ -4985,15 +5011,29 @@ impl App {
             }
         }
         if !problems.is_empty() {
-            if ui.add_enabled(!self.batch_confirm, egui::Button::new(format(locale, Text::BatchSend, &[("count", &count)]))).clicked() {
+            if ui
+                .add_enabled(
+                    !self.batch_confirm,
+                    egui::Button::new(format(locale, Text::BatchSend, &[("count", &count)])),
+                )
+                .clicked()
+            {
                 self.batch_private_results = Default::default();
                 for index in problems {
                     let result = self.prepare_consent(index, true);
-                    let card = if result.is_ok() { self.consent.card.take() } else { None };
+                    let card = if result.is_ok() {
+                        self.consent.card.take()
+                    } else {
+                        None
+                    };
                     if let Some(row) = self.rows.get(index) {
-                        self.batch_private_results.entries.push(crate::report_consent::BatchEntry::new(
-                            row.input.clone(), card, result.err(),
-                        ));
+                        self.batch_private_results.entries.push(
+                            crate::report_consent::BatchEntry::new(
+                                row.input.clone(),
+                                card,
+                                result.err(),
+                            ),
+                        );
                     }
                 }
                 self.batch_confirm = true;
@@ -5002,20 +5042,41 @@ impl App {
         if self.batch_confirm {
             let endpoint = dutchman::report_send::endpoint();
             #[cfg(feature = "test-support")]
-            let endpoint = self.consent.test_transport.as_ref().map(|(url, _)| url.clone()).or(endpoint);
-            if self.batch_private_results.ui(ui, endpoint, &mut self.consent.ids) {
+            let endpoint = self
+                .consent
+                .test_transport
+                .as_ref()
+                .map(|(url, _)| url.clone())
+                .or(endpoint);
+            if self
+                .batch_private_results
+                .ui(ui, endpoint, &mut self.consent.ids)
+            {
                 self.batch_confirm = false;
             }
         }
-        let notes: Vec<_> = self.rows.iter().filter(|row| row.report.as_ref().is_some_and(|report| {
-            crate::batch_summary::classify(report) == crate::batch_summary::Kind::Notes
-        })).collect();
+        let notes: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|row| {
+                row.report.as_ref().is_some_and(|report| {
+                    crate::batch_summary::classify(report) == crate::batch_summary::Kind::Notes
+                })
+            })
+            .collect();
         if !notes.is_empty() {
-            egui::CollapsingHeader::new(format(locale, Text::BatchNotes, &[("count", &notes.len().to_string())]))
-                .default_open(false).show(ui, |ui| {
-                    ui.label(text(locale, Text::BatchNotesShape));
-                    for row in notes { ui.label(file_name(&row.input)); }
-                });
+            egui::CollapsingHeader::new(format(
+                locale,
+                Text::BatchNotes,
+                &[("count", &notes.len().to_string())],
+            ))
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.label(text(locale, Text::BatchNotesShape));
+                for row in notes {
+                    ui.label(file_name(&row.input));
+                }
+            });
         }
     }
 
@@ -6817,7 +6878,10 @@ mod tests {
         h.get_by_label("Send these 1 files privately").click();
         h.run_steps(4);
         assert_eq!(h.state().batch_private_results.entries.len(), 1);
-        assert_eq!(h.state().batch_private_results.entries[0].file, PathBuf::from("synthetic-1.f3d"));
+        assert_eq!(
+            h.state().batch_private_results.entries[0].file,
+            PathBuf::from("synthetic-1.f3d")
+        );
         // Missing sources are shown as failures; opening review never submits a summary alone.
         assert!(h.state().batch_private_results.entries[0].card.is_none());
         assert!(h.state().consent.ids.is_empty());

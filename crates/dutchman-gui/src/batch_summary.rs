@@ -12,19 +12,57 @@ pub(crate) enum Kind {
 pub(crate) fn classify(report: &Value) -> Kind {
     let losses = report.get("losses").and_then(Value::as_array);
     let problem_loss = losses.into_iter().flatten().any(|loss| {
-        let area = loss.get("code").and_then(Value::as_str)
+        let area = loss
+            .get("code")
+            .and_then(Value::as_str)
             .and_then(|code| code.split('.').next())
-            .or_else(|| loss.get("subject").and_then(Value::as_str)
-                .and_then(|subject| subject.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').next()))
+            .or_else(|| {
+                loss.get("subject")
+                    .and_then(Value::as_str)
+                    .and_then(|subject| {
+                        subject
+                            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                            .next()
+                    })
+            })
             .unwrap_or_default();
-        let harmless = matches!(area, "appearance" | "material" | "presentation" | "scene" | "layer" | "viewport" | "colour" | "color" | "pmi" | "annotation" | "drawing" | "drawings" | "detail" | "hatch");
-        !harmless && matches!(loss.get("level").and_then(Value::as_str), Some("Degraded" | "Dropped"))
+        let harmless = matches!(
+            area,
+            "appearance"
+                | "material"
+                | "presentation"
+                | "scene"
+                | "layer"
+                | "viewport"
+                | "colour"
+                | "color"
+                | "pmi"
+                | "annotation"
+                | "drawing"
+                | "drawings"
+                | "detail"
+                | "hatch"
+        );
+        !harmless
+            && matches!(
+                loss.get("level").and_then(Value::as_str),
+                Some("Degraded" | "Dropped")
+            )
     });
-    let history_stopped = report.pointer("/history/rebuilt").or_else(|| report.pointer("/history/mapped"))
-        .and_then(Value::as_u64).zip(report.pointer("/history/needing")
-            .or_else(|| report.pointer("/history/total")).and_then(Value::as_u64))
+    let history_stopped = report
+        .pointer("/history/rebuilt")
+        .or_else(|| report.pointer("/history/mapped"))
+        .and_then(Value::as_u64)
+        .zip(
+            report
+                .pointer("/history/needing")
+                .or_else(|| report.pointer("/history/total"))
+                .and_then(Value::as_u64),
+        )
         .is_some_and(|(rebuilt, total)| rebuilt < total);
-    let verification = report.pointer("/verification/status").and_then(Value::as_str);
+    let verification = report
+        .pointer("/verification/status")
+        .and_then(Value::as_str);
     if report.get("ok").and_then(Value::as_bool) == Some(false)
         || dutchman::present::incomplete(report)
         || history_stopped
@@ -35,7 +73,10 @@ pub(crate) fn classify(report: &Value) -> Kind {
         Kind::Problem
     } else if verification == Some("verified")
         && report.get("mode").and_then(Value::as_str) == Some("history")
-        && !losses.into_iter().flatten().any(|loss| loss.get("level").and_then(Value::as_str) != Some("Info"))
+        && !losses
+            .into_iter()
+            .flatten()
+            .any(|loss| loss.get("level").and_then(Value::as_str) != Some("Info"))
     {
         Kind::Perfect
     } else if losses.is_some_and(|notes| !notes.is_empty()) {
@@ -52,28 +93,65 @@ mod tests {
 
     #[test]
     fn loss_levels_apply_to_every_subject_without_message_guessing() {
-        for subject in ["body", "geometry", "placement", "transform", "history", "feature", "solidcraft"] {
-            for (level, expected) in [("Info", Kind::Notes), ("Degraded", Kind::Problem), ("Dropped", Kind::Problem)] {
-                assert_eq!(classify(&json!({"ok": true, "losses": [{"level": level, "subject": subject, "message": "Synthetic note"}]})), expected);
+        for subject in [
+            "body",
+            "geometry",
+            "placement",
+            "transform",
+            "history",
+            "feature",
+            "solidcraft",
+        ] {
+            for (level, expected) in [
+                ("Info", Kind::Notes),
+                ("Degraded", Kind::Problem),
+                ("Dropped", Kind::Problem),
+            ] {
+                assert_eq!(
+                    classify(
+                        &json!({"ok": true, "losses": [{"level": level, "subject": subject, "message": "Synthetic note"}]})
+                    ),
+                    expected
+                );
             }
         }
     }
 
     #[test]
     fn perfect_requires_rebuilt_history_and_matching_shape() {
-        assert_eq!(classify(&json!({"ok": true, "mode": "history", "verification": {"status": "verified"}, "losses": [{"level": "Info", "subject": "seam edges"}]})), Kind::Perfect);
-        assert_eq!(classify(&json!({"ok": true, "mode": "history", "verification": {"status": "verified"}, "losses": [{"level": "Degraded", "subject": "color"}]})), Kind::Notes);
+        assert_eq!(
+            classify(
+                &json!({"ok": true, "mode": "history", "verification": {"status": "verified"}, "losses": [{"level": "Info", "subject": "seam edges"}]})
+            ),
+            Kind::Perfect
+        );
+        assert_eq!(
+            classify(
+                &json!({"ok": true, "mode": "history", "verification": {"status": "verified"}, "losses": [{"level": "Degraded", "subject": "color"}]})
+            ),
+            Kind::Notes
+        );
     }
 
     #[test]
     fn verification_and_completeness_override_info_notes() {
         for status in ["differs", "flattened", "partial"] {
-            assert_eq!(classify(&json!({"ok": true, "verification": {"status": status}})), Kind::Problem);
+            assert_eq!(
+                classify(&json!({"ok": true, "verification": {"status": status}})),
+                Kind::Problem
+            );
         }
         for status in ["verified", "none"] {
-            assert_eq!(classify(&json!({"ok": true, "verification": {"status": status}})), Kind::Fine);
+            assert_eq!(
+                classify(&json!({"ok": true, "verification": {"status": status}})),
+                Kind::Fine
+            );
         }
-        for report in [json!({"ok": false}), json!({"ok": true, "mode": "partial_history"}), json!({"ok": true, "completeness": {"left_out": [{}]}})] {
+        for report in [
+            json!({"ok": false}),
+            json!({"ok": true, "mode": "partial_history"}),
+            json!({"ok": true, "completeness": {"left_out": [{}]}}),
+        ] {
             assert_eq!(classify(&report), Kind::Problem);
         }
     }

@@ -666,7 +666,9 @@ mod tests {
 /// A bounded original attachment, using the same report envelope as an Onshape archive.
 pub(crate) struct Source(pub Vec<u8>, String);
 impl Source {
-    pub fn onshape(bytes: Vec<u8>) -> Self { Self(bytes, "Onshape bundle".into()) }
+    pub fn onshape(bytes: Vec<u8>) -> Self {
+        Self(bytes, "Onshape bundle".into())
+    }
     pub fn read(path: &std::path::Path) -> Result<Option<Self>, String> {
         use std::io::Read;
         const CAP: u64 = 128 * 1024 * 1024;
@@ -677,13 +679,20 @@ impl Source {
         if bytes.len() as u64 > CAP {
             return Err(format!("Too large: {} Use the original file with the private-send card's DM/upload-link route.", report_send::SIZE_NOTICE));
         }
-        let role = if crate::onshape::is_bundle(path) { "Onshape bundle" } else { "Source file" };
+        let role = if crate::onshape::is_bundle(path) {
+            "Onshape bundle"
+        } else {
+            "Source file"
+        };
         Ok(Some(Self(bytes, role.into())))
     }
 }
 impl report_send::BundleSource for Source {
     fn parts(&self) -> Result<Vec<report_send::BundlePart>, String> {
-        Ok(vec![report_send::BundlePart { role: self.1.clone(), bytes: self.0.clone() }])
+        Ok(vec![report_send::BundlePart {
+            role: self.1.clone(),
+            bytes: self.0.clone(),
+        }])
     }
 }
 
@@ -699,23 +708,44 @@ pub(crate) struct BatchEntry {
 }
 impl BatchEntry {
     pub fn new(file: PathBuf, card: Option<Card>, error: Option<String>) -> Self {
-        Self { file, error: error.or_else(|| card.is_none().then(|| "No report is available; prepare this file’s report and retry.".into())), card }
+        Self {
+            file,
+            error: error.or_else(|| {
+                card.is_none()
+                    .then(|| "No report is available; prepare this file’s report and retry.".into())
+            }),
+            card,
+        }
     }
 }
 impl Batch {
     /// One explicit consent applies only to the frozen list shown in this review.
-    pub fn ui(&mut self, ui: &mut egui::Ui, endpoint: Option<String>, ids: &mut Vec<String>) -> bool {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        endpoint: Option<String>,
+        ids: &mut Vec<String>,
+    ) -> bool {
         ui.heading("Review private batch upload");
         ui.label("Send uploads each summary and attached original source file privately to the cloud inbox. Source files contain private geometry. Logs stay local. Public test permission is off.");
         for entry in &mut self.entries {
             ui.separator();
             ui.label(entry.file.display().to_string());
-            if let Some(error) = &entry.error { ui.label(error); }
-            let mut consent = Consent { card: entry.card.take(), ..Default::default() };
+            if let Some(error) = &entry.error {
+                ui.label(error);
+            }
+            let mut consent = Consent {
+                card: entry.card.take(),
+                ..Default::default()
+            };
             consent.poll();
             entry.card = consent.card;
             if let Some(card) = &mut entry.card {
-                ui.label(format!("Attached source: {} bytes compressed; request limit: {} bytes", card.prepared.bundle_size, report_send::MAX_REQUEST));
+                ui.label(format!(
+                    "Attached source: {} bytes compressed; request limit: {} bytes",
+                    card.prepared.bundle_size,
+                    report_send::MAX_REQUEST
+                ));
                 ui.collapsing("Summary to send", |ui| {
                     ui.label(card.prepared.metadata("bundle", false).to_string());
                 });
@@ -728,11 +758,18 @@ impl Batch {
                 }
             }
         }
-        if ui.add_enabled(!self.started, egui::Button::new("Send")).clicked() {
+        if ui
+            .add_enabled(!self.started, egui::Button::new("Send"))
+            .clicked()
+        {
             self.started = true;
             for entry in &mut self.entries {
-                let Some(card) = &mut entry.card else { continue };
-                if !card.prepared.can_send_bundle() { continue; }
+                let Some(card) = &mut entry.card else {
+                    continue;
+                };
+                if !card.prepared.can_send_bundle() {
+                    continue;
+                }
                 let prepared = card.prepared.clone();
                 let folder = card.folder.clone();
                 let endpoint = endpoint.clone();
@@ -740,15 +777,31 @@ impl Batch {
                 let (tx, rx) = channel();
                 card.rx = Some(rx);
                 card.status = "Sending…".into();
-                if !ids.contains(&prepared.report_id) { ids.push(prepared.report_id.clone()); }
+                if !ids.contains(&prepared.report_id) {
+                    ids.push(prepared.report_id.clone());
+                }
                 std::thread::spawn(move || {
-                    let result = report_send::submit(&prepared, &folder, "bundle", false, true, endpoint.as_deref());
+                    let result = report_send::submit(
+                        &prepared,
+                        &folder,
+                        "bundle",
+                        false,
+                        true,
+                        endpoint.as_deref(),
+                    );
                     let _ = tx.send(result);
                     ctx.request_repaint();
                 });
             }
         }
-        ui.add_enabled(!self.entries.iter().any(|entry| entry.card.as_ref().is_some_and(|card| card.rx.is_some())), egui::Button::new("Close batch review")).clicked()
+        ui.add_enabled(
+            !self
+                .entries
+                .iter()
+                .any(|entry| entry.card.as_ref().is_some_and(|card| card.rx.is_some())),
+            egui::Button::new("Close batch review"),
+        )
+        .clicked()
     }
 }
 
@@ -761,20 +814,44 @@ mod batch_tests {
     #[test]
     fn batch_requires_send_and_skips_oversized_sources() {
         let dir = tempfile::tempdir().unwrap();
-        let source = Source(b"synthetic source attachment".to_vec(), "Source file".into());
+        let source = Source(
+            b"synthetic source attachment".to_vec(),
+            "Source file".into(),
+        );
         let mut batch = Batch::default();
         for (id, oversized) in [("0123456789abcdef", false), ("1123456789abcdef", true)] {
             let folder = dir.path().join(id);
-            let mut prepared = Prepared::new(id, "step", "converted-with-problem", Some(&source), &folder).unwrap();
-            if oversized { prepared.bundle_size = report_send::MAX_REQUEST; }
-            batch.entries.push(BatchEntry::new(PathBuf::from(id), Some(Card::new(0, prepared, folder)), None));
+            let mut prepared =
+                Prepared::new(id, "step", "converted-with-problem", Some(&source), &folder)
+                    .unwrap();
+            if oversized {
+                prepared.bundle_size = report_send::MAX_REQUEST;
+            }
+            batch.entries.push(BatchEntry::new(
+                PathBuf::from(id),
+                Some(Card::new(0, prepared, folder)),
+                None,
+            ));
         }
-        let mut h = Harness::builder().with_size(egui::vec2(1280.0, 1200.0)).build_state(|ctx, state: &mut Batch| {
-            egui::CentralPanel::default().show(ctx, |ui| { state.ui(ui, None, &mut Vec::new()); });
-        }, batch);
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 1200.0))
+            .build_state(
+                |ctx, state: &mut Batch| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        state.ui(ui, None, &mut Vec::new());
+                    });
+                },
+                batch,
+            );
         h.run_steps(3);
         for entry in &h.state().entries {
-            assert!(!entry.card.as_ref().unwrap().folder.join("submission.json").exists());
+            assert!(!entry
+                .card
+                .as_ref()
+                .unwrap()
+                .folder
+                .join("submission.json")
+                .exists());
         }
         h.get_by_label("Send").click();
         h.run_steps(3);
@@ -782,13 +859,27 @@ mod batch_tests {
         // Wait for the worker so the temporary report folder outlives the attempt.
         let card = h.state_mut().entries[0].card.as_mut().unwrap();
         if let Some(rx) = card.rx.take() {
-            let result = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap().unwrap();
+            let result = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
             assert_eq!(result.get("sent").and_then(Value::as_bool), Some(false));
         }
         assert!(card.folder.join("submission.json").exists());
-        let metadata: Value = serde_json::from_slice(&std::fs::read(card.folder.join("submission.json")).unwrap()).unwrap();
-        assert_eq!(metadata.pointer("/consent/choice").and_then(Value::as_str), Some("bundle"));
+        let metadata: Value =
+            serde_json::from_slice(&std::fs::read(card.folder.join("submission.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            metadata.pointer("/consent/choice").and_then(Value::as_str),
+            Some("bundle")
+        );
         assert!(h.state().entries[1].card.as_ref().unwrap().rx.is_none());
-        assert!(!h.state().entries[1].card.as_ref().unwrap().folder.join("submission.json").exists());
+        assert!(!h.state().entries[1]
+            .card
+            .as_ref()
+            .unwrap()
+            .folder
+            .join("submission.json")
+            .exists());
     }
 }
