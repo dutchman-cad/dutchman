@@ -848,3 +848,60 @@ fn a_dimension_naming_no_parameter_declines() {
     project(&mut ir, &mut report).unwrap();
     assert_eq!(operation_kind(&ir), "native");
 }
+
+#[test]
+fn loft_projection_requires_resolved_output_and_plain_preceding_sections() {
+    let section = |n| {
+        let mut selection = whole_sketch(n);
+        selection["kind"] = json!("profile");
+        json!({"form": selection})
+    };
+    let operation = json!({"kind":"loft", "value": {
+        "sections": [section(1), section(2)], "shape": {}, "cross": [], "guides": [],
+        "output": output(new_body()), "native_options": {}, "source_settings": {}
+    }});
+    for (change, expected) in [
+        ("resolved", None),
+        ("output", Some("Boolean")),
+        ("guides", Some("guides")),
+        ("shape", Some("shape")),
+        ("section", Some("continuity")),
+    ] {
+        let mut op = operation.clone();
+        match change {
+            "output" => op["value"]["output"] = json!({}),
+            "guides" => op["value"]["guides"] = json!([whole_sketch(1)]),
+            "shape" => op["value"]["shape"] = json!({"closed": lit(json!(true))}),
+            "section" => op["value"]["sections"][0]["continuity"] = json!("tangent"),
+            _ => {}
+        }
+        let mut ir = design_only(
+            vec![
+                feature(1, "Lower", json!({"kind":"sketch","value":sketch_id(1)})),
+                feature(2, "Upper", json!({"kind":"sketch","value":sketch_id(2)})),
+                feature(3, "Loft", operation.clone()),
+            ],
+            vec![square_sketch(1, 1), square_sketch(2, 2)],
+            None,
+        );
+        if let Some(reason) = expected {
+            let design = serde_json::to_value(&ir.design).unwrap();
+            let plan = super::Plan::new(&design).unwrap();
+            let sketches = super::sketch::Sketches::new(&design);
+            let binder = super::parameters::Binder::new(&design);
+            let error =
+                super::ops::project(&op, &feature_id(3), &plan, &sketches, &binder).unwrap_err();
+            assert!(error.contains(reason), "{change}: {error}");
+        } else {
+            let mut report = Report::default();
+            let projected = project(&mut ir, &mut report).unwrap();
+            assert_eq!(projected.unprojected, 0, "{:?}", report.losses());
+            let rows = serde_json::to_value(&ir.model.features).unwrap();
+            assert_eq!(rows[2]["definition"]["value"]["kind"], "loft");
+            assert_eq!(
+                rows[2]["dependencies"],
+                json!([feature_id(1), feature_id(2)])
+            );
+        }
+    }
+}
