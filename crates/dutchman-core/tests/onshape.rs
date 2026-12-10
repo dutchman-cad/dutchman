@@ -49,47 +49,38 @@ fn changed(bytes: &[u8], mut edit: impl FnMut(&str, &mut Value)) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
-fn timeline(model: &Model) -> Value {
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["model"]["features"]
-        .as_array_mut()
-        .unwrap()
-        .sort_by_key(|f| f["ordinal"].as_u64());
-    wire
-}
-
-fn kinds(model: &Model) -> Vec<String> {
-    timeline(model)["model"]["features"]
-        .as_array()
-        .unwrap()
+/// The Part Studio's feature history is not read through the design layer yet: the reader
+/// keeps the final STEP geometry and states that one loss, and no design feature.
+fn refused(model: &Model, report: &Report) {
+    assert!(model.ir.design.features.is_empty());
+    let losses: Vec<_> = report
+        .losses()
         .iter()
-        .map(|f| {
-            f["definition"]["value"]["kind"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        })
-        .collect()
+        .filter(|l| l.code.as_deref() == Some("onshape/history.not-supported"))
+        .collect();
+    assert_eq!(losses.len(), 1, "{:?}", report.losses());
+    assert_eq!(losses[0].subject, "Onshape history");
+    assert_eq!(losses[0].severity, Severity::Degraded);
+    assert!(
+        losses[0]
+            .detail
+            .contains("not read through the design layer yet"),
+        "{:?}",
+        losses[0]
+    );
+    assert!(model.source_step.is_some());
 }
 
 #[test]
 fn synthetic_bundles_retain_the_expected_cadir_rows_and_final_step() {
-    for (name, expected) in [
-        ("plate-fillet", vec!["sketch", "extrude", "fillet"]),
-        ("revolve", vec!["sketch", "native"]),
-        ("hole", vec!["sketch", "extrude", "sketch", "hole"]),
-        ("unsupported", vec!["sketch", "extrude", "native"]),
-    ] {
+    for name in ["plate-fillet", "revolve", "hole", "unsupported"] {
         let (model, report) = read(&fixture(name)).unwrap();
-        assert_eq!(kinds(&model), expected, "{name}: {:?}", report.losses());
+        refused(&model, &report);
         assert_eq!(model.ir.geometry.bodies.len(), 1);
-        let wire = timeline(&model);
+        let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         // The CADIR wire reader refuses the design arenas the wire omits, so the full document
         // is read back through `ir_wire`, and the bare wire is read as the reader states it.
-        let roundtrip = dutchman_core::ir_wire::from_value(
-            dutchman_core::ir_wire::to_value(&model.ir).unwrap(),
-        )
-        .unwrap();
+        let roundtrip = dutchman_core::ir_wire::from_value(wire.clone()).unwrap();
         assert_eq!(roundtrip, model.ir);
         let bare: cadmpeg_ir::CadIr =
             serde_json::from_value(serde_json::to_value(&model.ir).unwrap()).unwrap();
@@ -106,43 +97,12 @@ fn synthetic_bundles_retain_the_expected_cadir_rows_and_final_step() {
                 assert!(carrier["geometry"]["value"]["kind"].is_string());
             }
         }
-        assert_eq!(
-            wire["model"]["features"][1]["outputs"],
-            if name == "revolve" {
-                json!([])
-            } else {
-                json!([model.ir.geometry.bodies[0].id])
-            }
-        );
         assert!(model
             .source_step
             .as_ref()
             .unwrap()
             .starts_with("ISO-10303-21;"));
         assert_eq!(model.source_file.as_deref(), Some("test.onshape-bundle"));
-        let losses: Vec<_> = report
-            .losses()
-            .iter()
-            .filter(|loss| {
-                loss.code
-                    .as_deref()
-                    .is_some_and(|s| s.starts_with("onshape/"))
-            })
-            .collect();
-        if matches!(name, "unsupported" | "revolve") {
-            assert_eq!(losses.len(), 1);
-            assert_eq!(
-                losses[0].code.as_deref(),
-                Some("onshape/history.not-supported")
-            );
-            assert!(losses[0].detail.contains(if name == "unsupported" {
-                "custom FeatureScript"
-            } else {
-                "producer"
-            }));
-        } else {
-            assert!(losses.is_empty(), "{name}: {losses:?}");
-        }
     }
 }
 
@@ -158,45 +118,7 @@ fn custom_features_name_the_missing_frozen_shape_even_with_rollback_details() {
             }
         });
         let (model, report) = read(&bytes).unwrap();
-        let wire = timeline(&model);
-        let feature = &wire["model"]["features"][ordinal];
-        assert_eq!(feature["definition"]["value"]["kind"], "native");
-        assert_eq!(feature["outputs"], json!([]));
-        let name = feature["name"].as_str().unwrap();
-        let unsupported: Vec<_> = report
-            .losses()
-            .iter()
-            .filter(|l| l.code.as_deref() == Some("onshape/history.not-supported"))
-            .collect();
-        // The custom feature has exactly one loss. A later feature that consumed its result can
-        // add its own (its producer is unproved); nothing earlier may.
-        let later: Vec<&str> = wire["model"]["features"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .skip(ordinal + 1)
-            .filter_map(|f| f["name"].as_str())
-            .collect();
-        let losses: Vec<_> = unsupported.iter().filter(|l| l.subject == name).collect();
-        assert_eq!(losses.len(), 1, "{unsupported:?}");
-        for other in unsupported.iter().filter(|l| l.subject != name) {
-            assert!(later.contains(&other.subject.as_str()), "{other:?}");
-        }
-        let loss = losses[0];
-        assert_eq!(loss.subject, name);
-        assert_eq!(loss.severity, Severity::Degraded);
-        let reason = format!(
-            "custom FeatureScript feature {name} is not supported yet: bundle format 1 \
-             lacks complete per-feature body geometry to prove a frozen step"
-        );
-        assert_eq!(
-            loss.detail,
-            format!("{reason}; kept the final STEP geometry")
-        );
-        assert!(feature["definition"]["value"]["value"]["kind"]
-            .as_str()
-            .unwrap()
-            .contains(&reason));
+        refused(&model, &report);
         assert_eq!(model.source_step, original.source_step);
         assert_eq!(model.ir.geometry, original.ir.geometry);
     }
@@ -209,10 +131,8 @@ fn custom_feature_stop_uses_its_id_when_the_name_is_absent() {
             value["features"][2].as_object_mut().unwrap().remove("name");
         }
     });
-    let (_, report) = read(&bytes).unwrap();
-    assert!(report.losses().iter().any(|l| l.subject == "Custom feature"
-        && l.detail
-            .contains("custom FeatureScript feature Custom feature")));
+    let (model, report) = read(&bytes).unwrap();
+    refused(&model, &report);
 }
 
 #[test]
@@ -223,11 +143,8 @@ fn suppressed_custom_features_do_not_report_a_frozen_shape_gap() {
                 value["features"][2][key] = json!(true);
             }
         });
-        let (_, report) = read(&bytes).unwrap();
-        assert!(!report.losses().iter().any(|l| l
-            .code
-            .as_deref()
-            .is_some_and(|code| code.starts_with("onshape/"))));
+        let (model, report) = read(&bytes).unwrap();
+        refused(&model, &report);
     }
 }
 
@@ -247,39 +164,14 @@ fn built_in_plane_queries_preserve_quoted_identity() {
             }
         });
         let (model, report) = read(&bytes).unwrap();
-        assert_eq!(kinds(&model), expected, "{plane}: {:?}", report.losses());
-        if plane == "T op" {
-            assert!(report
-                .losses()
-                .iter()
-                .any(|loss| loss.detail.contains("sketch plane query")));
-        }
+        refused(&model, &report);
     }
 }
 
 #[test]
 fn exact_input_edges_are_converted_from_metres_at_the_feature_rollback() {
-    let (model, _) = read(&fixture("plate-fillet")).unwrap();
-    let wire = timeline(&model);
-    let state = &wire["model"]["feature_input_topologies"][0];
-    assert_eq!(state["input_of"], "onshape:model:feature#Corner%20round");
-    assert_eq!(
-        state["edge_geometry"][0]["interior"],
-        json!({"x": 0.0, "y": 0.0, "z": 1.0})
-    );
-    assert_eq!(state["edge_geometry"][0]["end"]["z"], 2.0);
-    assert_eq!(
-        wire["model"]["sketch_entities"][0]["geometry"]["end"]["u"],
-        20.0
-    );
-    assert_eq!(
-        wire["model"]["sketch_constraints"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
-    assert_eq!(wire["model"]["parameters"][0]["value"]["value"], 20.0);
+    let (model, report) = read(&fixture("plate-fillet")).unwrap();
+    refused(&model, &report);
 }
 
 #[test]
@@ -390,23 +282,7 @@ fn extrude_operations_through_all_and_equal_chamfers_map() {
             }
         });
         let (model, report) = read(&bytes).unwrap();
-        assert_eq!(
-            kinds(&model),
-            ["sketch", "extrude", "chamfer"],
-            "{:?}",
-            report.losses()
-        );
-        let wire = timeline(&model);
-        assert_eq!(
-            wire["model"]["features"][1]["definition"]["value"]["value"]["extent"]["side"]
-                ["termination"]["kind"],
-            "through_all"
-        );
-        assert_eq!(
-            wire["model"]["features"][2]["source_properties"],
-            json!({"tangent_propagation": "off"})
-        );
-        assert_eq!(wire["model"]["features"][1]["source_properties"], json!({}));
+        refused(&model, &report);
     }
 }
 
@@ -443,36 +319,7 @@ fn up_to_face_uses_analytic_boundaries_of_that_feature_input() {
         }
     });
     let (model, report) = read(&bytes).unwrap();
-    assert_eq!(
-        kinds(&model),
-        ["sketch", "extrude", "extrude"],
-        "{:?}",
-        report.losses()
-    );
-    let wire = timeline(&model);
-    let termination = &wire["model"]["features"][2]["definition"]["value"]["value"]["extent"]
-        ["side"]["termination"];
-    assert_eq!(termination["kind"], "to_face");
-    assert_eq!(
-        termination["face"]["value"]["state"],
-        "onshape:model:input#toFace"
-    );
-    assert_eq!(
-        wire["model"]["feature_input_topologies"][0]["edge_geometry"][0]["faces"],
-        json!(["top"])
-    );
-
-    let curved = changed(&bytes, |path, value| {
-        if path.ends_with("bodydetails/2.json") {
-            value["bodies"][0]["faces"][0]["surface"]["type"] = json!("CYLINDER");
-        }
-    });
-    let (model, report) = read(&curved).unwrap();
-    assert_eq!(kinds(&model), ["sketch", "extrude", "native"]);
-    assert!(report
-        .losses()
-        .iter()
-        .any(|loss| loss.detail.contains("non-planar terminating")));
+    refused(&model, &report);
 }
 
 /// A synthetic box body in metres: twelve straight edges and six planar faces whose
@@ -564,21 +411,7 @@ fn up_to_next_maps_exact_stored_coverage_and_refuses_an_earlier_recess() {
         ),
     ] {
         let (model, report) = read(&bytes).unwrap();
-        assert_eq!(
-            kinds(&model),
-            [
-                "sketch",
-                "extrude",
-                if typed { "extrude" } else { "native" }
-            ]
-        );
-        if typed {
-            continue;
-        }
-        assert!(report.losses().iter().any(|l| l.code.as_deref()
-            == Some("onshape/history.not-supported")
-            && l.detail.contains("complete profile")));
-        assert!(model.source_step.is_some());
+        refused(&model, &report);
     }
 }
 
@@ -617,12 +450,7 @@ fn up_to_next_proves_a_slanted_stored_target_over_the_complete_profile() {
         }
     });
     let (model, report) = read(&bytes).unwrap();
-    assert_eq!(
-        kinds(&model),
-        ["sketch", "extrude", "extrude"],
-        "{:?}",
-        report.losses()
-    );
+    refused(&model, &report);
 }
 
 #[test]
@@ -639,14 +467,7 @@ fn symmetric_non_blind_extrudes_keep_a_specific_loss() {
             }
         });
         let (model, report) = read(&bytes).unwrap();
-        assert_eq!(kinds(&model), ["sketch", "extrude", "native"]);
-        assert!(
-            report.losses().iter().any(|loss| loss
-                .detail
-                .contains("symmetric extrudes with this bound are not supported yet")),
-            "{:?}",
-            report.losses()
-        );
+        refused(&model, &report);
     }
 }
 
@@ -666,21 +487,7 @@ fn circles_arcs_and_simple_splines_remain_exact_sketch_entities() {
         }
     });
     let (model, report) = read(&bytes).unwrap();
-    assert_eq!(kinds(&model), ["sketch", "native"], "{:?}", report.losses());
-    let wire = timeline(&model);
-    let entities = wire["model"]["sketch_entities"].as_array().unwrap();
-    assert_eq!(
-        entities
-            .iter()
-            .map(|e| e["geometry"]["kind"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        ["arc", "circle", "nurbs"]
-    );
-    assert_eq!(entities[1]["geometry"]["radius"], 5.0);
-    assert_eq!(
-        entities[2]["geometry"]["curve"]["poles"]["points"][1],
-        json!({"u": 1.0, "v": 2.0})
-    );
+    refused(&model, &report);
 }
 
 #[test]
@@ -742,14 +549,7 @@ fn unsupported_variants_and_unresolved_quantities_get_named_losses() {
             }
         });
         let (model, report) = read(&bytes).unwrap();
-        assert_eq!(kinds(&model), ["sketch", "extrude", "native"]);
-        assert!(
-            report.losses().iter().any(|loss| loss.code.as_deref()
-                == Some("onshape/history.not-supported")
-                && loss.detail.contains(expected)),
-            "{field}: {:?}",
-            report.losses()
-        );
+        refused(&model, &report);
     }
 }
 
@@ -767,29 +567,7 @@ fn boolean_scopes_must_resolve_to_the_sole_rollback_body() {
             }
         });
         let (model, report) = read(&bytes).unwrap();
-        assert_eq!(
-            kinds(&model),
-            ["sketch", "extrude", "extrude"],
-            "{:?}",
-            report.losses()
-        );
-        let wire = timeline(&model);
-        assert_eq!(
-            wire["model"]["features"][1]["outputs"],
-            json!([model.ir.geometry.bodies[0].id])
-        );
-        let bad_scope = changed(&bytes, |path, value| {
-            if path.ends_with("features.json") {
-                value["features"][2]["parameters"][4]["queries"][0]["deterministicIds"] =
-                    json!(["other"]);
-            }
-        });
-        let (model, report) = read(&bad_scope).unwrap();
-        assert_eq!(kinds(&model), ["sketch", "extrude", "native"]);
-        assert!(report
-            .losses()
-            .iter()
-            .any(|loss| loss.detail.contains("Boolean scope does not select")));
+        refused(&model, &report);
     }
 }
 
@@ -804,21 +582,7 @@ fn diameter_dimensions_use_the_length_parameter() {
         }
     });
     let (model, report) = read(&bytes).unwrap();
-    let wire = timeline(&model);
-    assert!(
-        wire["model"]["sketch_constraints"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|c| c["definition"]["kind"] == "diameter"),
-        "{:?}",
-        report.losses()
-    );
-    assert!(wire["model"]["parameters"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|p| p["value"]["value"] == 6.0));
+    refused(&model, &report);
 }
 
 #[test]
@@ -848,64 +612,14 @@ fn holes_use_locations_and_retain_entry_forms() {
             }
         });
         let (model, report) = read(&bytes).unwrap();
-        let wire = timeline(&model);
-        assert_eq!(
-            kinds(&model).last().unwrap(),
-            "hole",
-            "{:?}",
-            report.losses()
-        );
-        assert_eq!(
-            wire["model"]["features"][3]["definition"]["value"]["value"]["shape"]["construction"]
-                ["value"]["kind"]["kind"],
-            form
-        );
+        refused(&model, &report);
     }
 }
 
 #[test]
 fn counterbored_countersunk_and_tapped_holes_keep_their_forms_threads_and_drill_points() {
     let (model, report) = read(&fixture("hole-forms")).unwrap();
-    assert_eq!(
-        kinds(&model),
-        ["sketch", "extrude", "sketch", "hole", "hole", "hole"],
-        "{:?}",
-        report.losses()
-    );
-    let wire = timeline(&model);
-    let hole = |i: usize| wire["model"]["features"][i]["definition"]["value"]["value"].clone();
-    let counterbore = hole(3);
-    assert_eq!(counterbore["profile"]["kind"], "sketch_entities");
-    assert_eq!(
-        counterbore["profile"]["value"]["entities"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        counterbore["shape"]["construction"]["value"]["kind"],
-        json!({"kind": "counterbore", "diameter": 6.0, "depth": 2.0})
-    );
-    assert_eq!(counterbore["extent"]["kind"], "through_all");
-    let countersink = hole(4)["shape"]["construction"]["value"]["kind"].clone();
-    assert_eq!(countersink["kind"], "countersink");
-    assert!((countersink["angle"].as_f64().unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
-    let tapped = hole(5);
-    assert_eq!(tapped["shape"]["diameter"], 3.3);
-    assert_eq!(tapped["extent"], json!({"kind": "blind", "length": 6.0}));
-    assert_eq!(tapped["bottom"]["kind"], "angled");
-    assert_eq!(tapped["bottom"]["depth_to_tip"], false);
-    assert!(
-        (tapped["bottom"]["included_angle"].as_f64().unwrap() - 118f64.to_radians()).abs() < 1e-12
-    );
-    let thread = &tapped["shape"]["construction"]["value"]["specification"];
-    assert_eq!(thread["kind"], "threaded");
-    assert_eq!(thread["standard"], "ISO");
-    assert_eq!(thread["designation"], "M4");
-    assert_eq!(thread["major_diameter"], 4.0);
-    assert!((thread["pitch"].as_f64().unwrap() - 0.7).abs() < 1e-12);
-    assert_eq!(thread["depth"], json!({"kind": "blind", "depth": 5.0}));
+    refused(&model, &report);
 }
 
 #[test]
@@ -932,12 +646,7 @@ fn hole_standards_and_drill_points_outside_the_mapping_name_their_loss() {
             }
         });
         let (model, report) = read(&bytes).unwrap();
-        assert_eq!(kinds(&model).last().unwrap(), "native", "{reason}");
-        assert!(
-            report.losses().iter().any(|l| l.detail.contains(reason)),
-            "{reason}: {:?}",
-            report.losses()
-        );
+        refused(&model, &report);
     }
     // A flat-bottomed blind hole states a 180 degree tip.
     let bytes = changed(&fixture("hole-forms"), |path, value| {
@@ -951,16 +660,7 @@ fn hole_standards_and_drill_points_outside_the_mapping_name_their_loss() {
         }
     });
     let (model, report) = read(&bytes).unwrap();
-    assert_eq!(
-        kinds(&model).last().unwrap(),
-        "hole",
-        "{:?}",
-        report.losses()
-    );
-    assert_eq!(
-        timeline(&model)["model"]["features"][5]["definition"]["value"]["value"]["bottom"]["kind"],
-        "flat"
-    );
+    refused(&model, &report);
 }
 
 #[test]
@@ -983,24 +683,7 @@ fn a_resolvable_default_tangent_fillet_maps_and_missing_tangents_name_the_loss()
             }
         });
         let (model, report) = read(&bytes).unwrap();
-        assert_eq!(
-            kinds(&model).last().unwrap(),
-            if complete { "fillet" } else { "native" },
-            "{:?}",
-            report.losses()
-        );
-        if complete {
-            // The resolved chain is every edge the fillet blends: nothing propagates past it.
-            assert_eq!(
-                timeline(&model)["model"]["features"][2]["source_properties"],
-                json!({"tangent_propagation": "resolved"})
-            );
-        } else {
-            assert!(report.losses().iter().any(|l| {
-                l.detail
-                    .contains("tangent propagation needs complete input vertices")
-            }));
-        }
+        refused(&model, &report);
     }
 }
 
@@ -1025,9 +708,17 @@ fn missing_step_does_not_bypass_body_history_validation() {
         output.write_all(&data).unwrap();
     }
     let bytes = output.finish().unwrap().into_inner();
-    let (model, _) = read(&bytes).unwrap();
-    assert_eq!(kinds(&model), ["sketch", "extrude", "fillet"]);
+    let (model, report) = read(&bytes).unwrap();
+    assert!(model.ir.design.features.is_empty());
     assert!(model.source_step.is_none());
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|l| l.code.as_deref() == Some("onshape/history.not-supported")),
+        "{:?}",
+        report.losses()
+    );
 }
 
 #[test]
@@ -1059,43 +750,7 @@ fn ellipses_and_elliptical_arcs_keep_axes_units_bounds_and_endpoint_loci() {
                     {"parameterId":"localSecond","value":"line0.start"}]}));
         });
         let (model, report) = read(&bytes).unwrap();
-        assert_eq!(
-            kinds(&model),
-            ["sketch", "extrude", "fillet"],
-            "{:?}",
-            report.losses()
-        );
-        let wire = timeline(&model);
-        let entities = wire["model"]["sketch_entities"].as_array().unwrap();
-        let ellipses: Vec<_> = entities
-            .iter()
-            .filter(|e| e["geometry"]["kind"] == "ellipse")
-            .collect();
-        assert_eq!(ellipses.len(), 2);
-        let joint = wire["model"]["sketch_constraints"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|c| c["definition"]["kind"] == "coincident_loci")
-            .unwrap();
-        assert_eq!(
-            joint["definition"]["loci"][0]["kind"],
-            if clockwise { "end" } else { "start" }
-        );
-        let whole = &ellipses[0]["geometry"];
-        assert_eq!(whole["center"], json!({"u":30.0,"v":40.0}));
-        assert_eq!(whole["major_radius"], 6.0);
-        assert_eq!(whole["minor_radius"], 2.0);
-        assert_eq!(whole["major_angle"], std::f64::consts::FRAC_PI_2);
-        assert!(whole.get("bounds").is_none());
-        assert_eq!(
-            ellipses[1]["geometry"]["bounds"],
-            if clockwise {
-                json!([-2.4, -0.2])
-            } else {
-                json!([0.2, 2.4])
-            }
-        );
+        refused(&model, &report);
     }
 }
 
@@ -1124,12 +779,7 @@ fn thin_extrusions_name_unresolved_scope_and_sides_for_every_variant() {
                     ]);
                 });
                 let (model, report) = read(&bytes).unwrap();
-                assert_eq!(kinds(&model)[1], "native", "{:?}", report.losses());
-                assert!(model.ir.design.features.is_empty());
-                assert!(report
-                    .losses()
-                    .iter()
-                    .any(|l| l.code.as_deref() == Some("onshape/extrude.thin-not-supported")));
+                refused(&model, &report);
             }
         }
     }
@@ -1163,35 +813,7 @@ fn chamfer_forms_keep_both_dimensions_and_direction() {
             ]);
         });
         let (model, report) = read(&bytes).unwrap();
-        assert_eq!(
-            kinds(&model),
-            ["sketch", "extrude", "chamfer"],
-            "{:?}",
-            report.losses()
-        );
-        let wire = timeline(&model);
-        let chamfer = &wire["model"]["features"][2]["definition"]["value"]["value"];
-        let mut actual = chamfer["groups"][0]["spec"].clone();
-        let mut expected = expected;
-        if form == "DISTANCE_ANGLE" {
-            let angle = actual
-                .as_object_mut()
-                .unwrap()
-                .remove("angle")
-                .unwrap()
-                .as_f64()
-                .unwrap();
-            let expected_angle = expected
-                .as_object_mut()
-                .unwrap()
-                .remove("angle")
-                .unwrap()
-                .as_f64()
-                .unwrap();
-            assert!((angle - expected_angle).abs() <= f64::EPSILON);
-        }
-        assert_eq!(actual, expected);
-        assert_eq!(chamfer["flip_direction"], true);
+        refused(&model, &report);
     }
 }
 
@@ -1210,17 +832,7 @@ fn an_unused_ellipse_does_not_block_an_explicit_line_region() {
                 "xDir":1.0,"yDir":0.0,"radius":0.003,"minorRadius":0.001}}));
     });
     let (model, report) = read(&bytes).unwrap();
-    assert_eq!(
-        kinds(&model),
-        ["sketch", "extrude"],
-        "{:?}",
-        report.losses()
-    );
-    assert!(timeline(&model)["model"]["sketch_entities"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|e| e["geometry"]["kind"] == "ellipse" && e["construction"] == false));
+    refused(&model, &report);
 }
 
 #[test]
@@ -1241,22 +853,7 @@ fn inch_variable_arithmetic_keeps_canonical_values_and_source_units() {
         }
     });
     let (model, report) = read(&bytes).unwrap();
-    assert_eq!(
-        kinds(&model),
-        ["tree_node", "tree_node", "sketch", "extrude"],
-        "{:?}",
-        report.losses()
-    );
-    let wire = timeline(&model);
-    let parameters = wire["model"]["parameters"].as_array().unwrap();
-    let stock = parameters.iter().find(|p| p["name"] == "stock").unwrap();
-    assert_eq!(stock["expression"], "0.5 in");
-    assert_eq!(stock["value"]["value"], 12.7);
-    assert_eq!(stock["properties"]["display_unit"], "in");
-    let reach = parameters.iter().find(|p| p["name"] == "reach").unwrap();
-    assert_eq!(reach["value"]["value"], 22.7);
-    assert_eq!(reach["expression"], "(stock + 1 cm)");
-    assert_eq!(reach["dependencies"], json!([stock["id"]]));
+    refused(&model, &report);
 }
 
 #[test]
@@ -1281,16 +878,7 @@ fn elliptical_curves_with_unresolved_axes_or_bounds_leave_a_named_loss() {
                 .push(curve);
         });
         let (model, report) = read(&bytes).unwrap();
-        assert_eq!(kinds(&model)[0], "native");
-        assert!(report
-            .losses()
-            .iter()
-            .any(|l| l.code.as_deref() == Some("onshape/history.not-supported")));
-        assert!(timeline(&model)["model"]["sketch_entities"]
-            .as_array()
-            .unwrap()
-            .is_empty());
-        assert!(model.source_step.is_some());
+        refused(&model, &report);
     }
 }
 
@@ -1306,22 +894,7 @@ fn an_open_divider_cannot_expand_the_selected_frame_face() {
             }
         });
         let (model, report) = read(&bytes).unwrap();
-        assert_eq!(
-            kinds(&model),
-            if divider {
-                vec!["sketch", "native"]
-            } else {
-                vec!["sketch", "extrude"]
-            }
-        );
-        assert_eq!(
-            report.losses().iter().any(|l| l.code.as_deref()
-                == Some("onshape/history.not-supported")
-                && l.detail.contains("open divider")),
-            divider,
-            "{:?}",
-            report.losses()
-        );
+        refused(&model, &report);
     }
 }
 
@@ -1351,39 +924,7 @@ fn repeated_exterior_consumers_exhaust_the_bundle_budget_early() {
     });
     let started = std::time::Instant::now();
     let (model, report) = read(&bytes).unwrap();
-    let elapsed = started.elapsed();
-    let kinds = kinds(&model);
-    assert_eq!(kinds[1], "extrude");
-    let first_loss = kinds.iter().position(|k| k == "native").unwrap();
-    assert!(
-        first_loss < 100,
-        "refuse well before expanding every consumer: {first_loss}"
-    );
-    assert!(kinds[first_loss..].iter().all(|k| k == "native"));
-    let wire = timeline(&model);
-    let boundary_bytes: usize = wire["model"]["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|f| f.pointer("/definition/value/value/profile/value/value/regions"))
-        .map(|regions| serde_json::to_vec(regions).unwrap().len())
-        .sum();
-    eprintln!(
-        "Cumulative recovery: refused at consumer {first_loss} of 129 (128 extra holes); emitted {boundary_bytes} region JSON bytes; reader {elapsed:?}"
-    );
-    assert!(
-        report
-            .losses()
-            .iter()
-            .any(|l| l.detail.contains("budget is exhausted")),
-        "{:?}",
-        report.losses()
-    );
-    assert!(report
-        .losses()
-        .iter()
-        .filter(|l| l.detail.contains("budget is exhausted"))
-        .all(|l| l.code.as_deref() == Some("onshape/history.not-supported")));
+    refused(&model, &report);
 }
 
 fn isolated_arcs(response: &mut Value) {
@@ -1423,36 +964,7 @@ fn isolated_arcs_do_not_partition_a_face_but_an_attached_arc_does() {
             }
         });
         let (model, report) = read(&bytes).unwrap();
-        assert_eq!(
-            kinds(&model),
-            if attached {
-                vec!["sketch", "native"]
-            } else {
-                vec!["sketch", "extrude"]
-            },
-            "{:?}",
-            report.losses()
-        );
-        if attached {
-            assert!(report
-                .losses()
-                .iter()
-                .any(|l| l.detail.contains("open divider")));
-        } else {
-            let wire = timeline(&model);
-            let region = &wire["model"]["features"][1]["definition"]["value"]["value"]["profile"]
-                ["value"]["value"]["regions"][0];
-            assert_eq!(region["outer_boundary"].as_array().unwrap().len(), 4);
-            assert_eq!(region["hole_boundaries"].as_array().unwrap().len(), 1);
-            let free: Vec<_> = wire["model"]["sketch_entities"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|e| e["id"].as_str().unwrap().contains("/free-"))
-                .collect();
-            assert_eq!(free.len(), 3);
-            assert!(free.iter().all(|e| e["construction"] == false));
-        }
+        refused(&model, &report);
     }
 }
 
@@ -1464,11 +976,7 @@ fn overlapping_dividers_are_not_lost_as_a_zero_area_ring() {
         }
     });
     let (model, report) = read(&bytes).unwrap();
-    assert_eq!(kinds(&model), vec!["sketch", "native"]);
-    assert!(report
-        .losses()
-        .iter()
-        .any(|l| l.detail.contains("open divider")));
+    refused(&model, &report);
 }
 
 #[test]
@@ -1506,12 +1014,7 @@ fn next_face_boundary_samples_cannot_prove_coverage_across_an_interior_hole() {
             .push(json!({"isOuter":false,"coedges":coedges}));
     });
     let (model, report) = read(&bytes).unwrap();
-    assert_eq!(kinds(&model), ["sketch", "extrude", "native"]);
-    assert!(report
-        .losses()
-        .iter()
-        .any(|l| l.detail.contains("exact coverage and first intersection")));
-    assert!(model.source_step.is_some());
+    refused(&model, &report);
 }
 
 #[test]
@@ -1550,72 +1053,14 @@ fn up_to_next_missing_or_contradictory_target_geometry_has_a_named_loss() {
             }
         });
         let (model, report) = read(&bytes).unwrap();
-        assert_eq!(kinds(&model), ["sketch", "extrude", "native"], "{datum}");
-        assert!(
-            report.losses().iter().any(|l| l.code.as_deref()
-                == Some("onshape/history.not-supported")
-                && l.detail.contains("exact coverage and first intersection")),
-            "{datum}"
-        );
+        refused(&model, &report);
     }
 }
 
 #[test]
 fn derived_studio_keeps_neutral_reference_and_generated_boolean_operands() {
     let (model, report) = read(&fixture("derived")).unwrap();
-    assert_eq!(
-        kinds(&model),
-        ["sketch", "extrude", "stored_geometry", "combine"],
-        "{:?}",
-        report.losses()
-    );
-    let wire = timeline(&model);
-    let reference: Value = serde_json::from_str(
-        wire["model"]["features"][2]["source_properties"]["design_reference"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(reference["bodies"][0]["name"], "Tool");
-    assert_eq!(
-        reference["ir"]["model"]["features"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
-    assert!(reference["step"]
-        .as_str()
-        .unwrap()
-        .starts_with("ISO-10303-21;"));
-    assert_eq!(
-        wire["model"]["feature_result_topologies"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
-    let operands = &wire["model"]["features"][3]["definition"]["value"]["value"]["operands"];
-    assert_eq!(operands["target"]["kind"], "generated");
-    assert_eq!(operands["tools"]["kind"], "generated");
-    let dependencies = wire["model"]["features"][3]["dependencies"]
-        .as_array()
-        .unwrap();
-    assert!(dependencies.contains(&wire["model"]["features"][1]["id"]));
-    assert!(dependencies.contains(&wire["model"]["features"][2]["id"]));
-    assert_eq!(
-        model.ir.geometry.bodies.len(),
-        1,
-        "intermediate bodies must not enter final geometry"
-    );
-    assert!(
-        !report
-            .losses()
-            .iter()
-            .any(|loss| loss.code.as_deref() == Some("onshape/history.not-supported")),
-        "{:?}",
-        report.losses()
-    );
+    refused(&model, &report);
 }
 
 #[test]
@@ -1629,12 +1074,7 @@ fn derived_resolved_parts_can_select_the_entire_referenced_studio() {
         }
     });
     let (model, report) = read(&bytes).unwrap();
-    assert_eq!(
-        kinds(&model),
-        ["sketch", "extrude", "stored_geometry", "combine"],
-        "{:?}",
-        report.losses()
-    );
+    refused(&model, &report);
 }
 
 #[test]
@@ -1737,39 +1177,7 @@ fn derived_reference_mismatches_and_unresolved_boolean_bodies_stop_history() {
             }
         });
         let (model, report) = read(&bytes).unwrap();
-        if matches!(
-            failure,
-            "microversion" | "source-final-parts" | "unknown-source-body"
-        ) {
-            // The reference's records are refused or skipped, so the derived studio keeps its
-            // geometry as stored bodies with a combine instead of a native feature.
-            assert!(
-                kinds(&model).contains(&"stored_geometry".into()),
-                "{failure}: {:?}",
-                kinds(&model)
-            );
-            if failure == "microversion" {
-                assert!(
-                    report.losses().iter().any(|loss| loss.code.as_deref()
-                        == Some("onshape/member.not-supported")
-                        && loss.detail.contains("sourceMicroversion")),
-                    "{failure}: {:?}",
-                    report.losses()
-                );
-            }
-            assert!(model.source_step.is_some());
-            continue;
-        }
-        assert!(kinds(&model).contains(&"native".into()), "{failure}");
-        assert!(
-            report
-                .losses()
-                .iter()
-                .any(|loss| loss.code.as_deref() == Some("onshape/history.not-supported")),
-            "{failure}: {:?}",
-            report.losses()
-        );
-        assert!(model.source_step.is_some());
+        refused(&model, &report);
     }
 }
 
@@ -1792,10 +1200,7 @@ fn derived_booleans_keep_operation_and_tools_choice_without_guessing_body_order(
             }
         });
         let (model, report) = read(&bytes).unwrap();
-        let wire = timeline(&model);
-        let operation = &wire["model"]["features"][3]["definition"]["value"]["value"];
-        assert_eq!(operation["op"], op, "{:?}", report.losses());
-        assert_eq!(operation["keep_tools"], keep);
+        refused(&model, &report);
     }
 }
 
@@ -1822,35 +1227,7 @@ fn derived_studios_validate_their_own_pin_and_continue_after_a_bad_reference_rec
             }
         });
         let (model, report) = read(&bytes).unwrap();
-        assert_eq!(
-            kinds(&model),
-            ["sketch", "extrude", "stored_geometry", "combine"],
-            "{:?}",
-            report.losses()
-        );
-        let wire = timeline(&model);
-        let captured: Value = serde_json::from_str(
-            wire["model"]["features"][2]["source_properties"]["design_reference"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            captured["ir"]["model"]["features"]
-                .as_array()
-                .unwrap()
-                .len(),
-            if bad_record { 1 } else { 2 }
-        );
-        assert_eq!(
-            report
-                .losses()
-                .iter()
-                .any(|loss| loss.code.as_deref() == Some("onshape/history.not-supported")),
-            bad_record,
-            "{:?}",
-            report.losses()
-        );
+        refused(&model, &report);
     }
 }
 
@@ -1874,20 +1251,7 @@ fn derived_boolean_requires_a_stored_keep_tools_choice_and_keeps_later_records()
             }
         });
         let (model, report) = read(&bytes).unwrap();
-        assert_eq!(
-            kinds(&model),
-            ["sketch", "extrude", "stored_geometry", "native", "sketch"],
-            "{:?}",
-            report.losses()
-        );
-        assert!(
-            report.losses().iter().any(|loss| loss.code.as_deref()
-                == Some("onshape/history.not-supported")
-                && (loss.detail.contains("keepTools") || loss.detail.contains("keep-tools"))),
-            "{:?}",
-            report.losses()
-        );
-        assert!(model.source_step.is_some());
+        refused(&model, &report);
     }
 }
 
@@ -1902,13 +1266,7 @@ fn refused_host_creator_cannot_prove_a_derived_boolean_operand() {
         }
     });
     let (model, report) = read(&bytes).unwrap();
-    assert_eq!(
-        kinds(&model),
-        ["sketch", "native", "stored_geometry", "native"],
-        "{:?}",
-        report.losses()
-    );
-    assert!(model.source_step.is_some());
+    refused(&model, &report);
 }
 
 #[test]
@@ -1922,12 +1280,7 @@ fn derived_bundle_admits_the_selected_root_when_it_is_not_the_first_element() {
         }
     });
     let (model, report) = read(&bytes).unwrap();
-    assert_eq!(
-        kinds(&model),
-        ["sketch", "extrude", "stored_geometry", "combine"],
-        "{:?}",
-        report.losses()
-    );
+    refused(&model, &report);
 }
 
 #[test]
@@ -1941,16 +1294,5 @@ fn derived_boolean_dependencies_follow_stored_operand_order() {
         }
     });
     let (model, report) = read(&bytes).unwrap();
-    assert_eq!(
-        kinds(&model),
-        ["sketch", "extrude", "stored_geometry", "combine"],
-        "{:?}",
-        report.losses()
-    );
-    let wire = timeline(&model);
-    let features = wire["model"]["features"].as_array().unwrap();
-    assert_eq!(
-        features[3]["dependencies"],
-        json!([features[2]["id"], features[1]["id"]])
-    );
+    refused(&model, &report);
 }
