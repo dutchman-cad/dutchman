@@ -158,7 +158,7 @@ Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro
 
 v0.5.1 bundles Electronics v0.2.0-rc.3. [Electronics v0.3.1](https://github.com/dutchman-cad/dutchman-electronics/releases/tag/v0.3.1) is available in **Settings > Updates** or from the [module releases](https://github.com/dutchman-cad/dutchman-electronics/releases). It adds Eagle and Fusion Electronics `.brd` boards and IPC-2581 exports, and lists the layers of tscircuit boards; the bundled v0.2.0-rc.3 reads the other board formats. Recognized Gerber fabrication ZIPs open as boards; ordinary project ZIPs are unpacked for project conversion.
 
-v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54 and 0.55. Support for newer releases up to 0.58 is in development and not part of v0.5.1. Designs open in SolidCraft 0.18.2 and newer. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
+v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54 and 0.55. Support for newer releases up to 0.60 is in development and not part of v0.5.1. Designs open in SolidCraft 0.18.2 and newer. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
 
 A design Dutchman can't finish reading is stopped after 20 minutes with no progress (60 in all); in a Fusion `.f3z` archive it's left out and named, and the rest converts. Set `DUTCHMAN_DESIGN_TIME_LIMIT` to more minutes to give a large design longer.
 
