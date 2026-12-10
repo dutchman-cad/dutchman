@@ -20,6 +20,7 @@ impl ClosedProfile {
             _ => return Err("the complete profile needs closed sketch regions".into()),
         };
         let mut budget = Budget {
+            assumed_crossings: 0,
             work: WORK_LIMIT,
             output: OUTPUT_LIMIT,
             bytes: OUTPUT_BYTES,
