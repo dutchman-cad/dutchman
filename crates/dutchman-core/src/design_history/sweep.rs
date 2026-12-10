@@ -1,0 +1,282 @@
+//! Design operands projected for the existing history mapper.
+use std::collections::BTreeMap;
+use serde_json::{json, Value};
+use super::json::{kind, number, payload, text, vector, xyz};
+use super::{Plan, sketch::Sketches, parameters::Binder};
+pub(super) fn project(operation: &Value, feature: &str, plan: &Plan, _sketches: &Sketches<'_>, _binder: &Binder<'_>) -> Result<(Value, Vec<String>), String> {
+ let _: cadmpeg_ir::design::ops::swept::Sweep = serde_json::from_value(operation.clone()).map_err(|e| format!("the sweep is not completely readable: {e}"))?;
+ let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches").chain(super::json::rows(&plan.design, "spatial_sketches")).cloned().collect();
+ let entity_rows: Vec<Value> = super::json::rows(&plan.design, "sketch_entities").chain(super::json::rows(&plan.design, "spatial_sketch_entities")).cloned().collect();
+ let sketches = index(&sketches_rows)?;
+ let entities = index(&entity_rows)?;
+ let positions = plan.positions.iter().map(|(k,v)| (k.as_str(), *v)).collect();
+ let selections = Selections { sketches: &sketches, entities: &entities, positions: &positions, consumer: feature };
+ for field in ["native_options", "source_settings"] {
+ if operation.get(field).and_then(Value::as_object).is_none_or(|m| !m.is_empty()) { return Err(format!("sweep {field} are not supported yet")); }
+ }
+ let row = normalize(operation, &selections)?;
+ let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
+ Ok((json!({"kind":"sweep","value":row.get("kind").map_or_else(|| row.clone(), |_| { let mut r = row.clone(); if let Some(o) = r.as_object_mut() { o.remove("kind"); } r })}), dependencies))
+}
+fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
+    let mut out = BTreeMap::new();
+    for row in rows {
+        let id = text(row, "id").ok_or("a sweep operand has no id")?;
+        if out.insert(id, row).is_some() {
+            return Err("sweep operand identities are ambiguous".into());
+        }
+    }
+    Ok(out)
+}
+
+struct Selections<'a> {
+    sketches: &'a BTreeMap<&'a str, &'a Value>,
+    entities: &'a BTreeMap<&'a str, &'a Value>,
+    positions: &'a BTreeMap<&'a str, usize>,
+    consumer: &'a str,
+}
+
+impl Selections<'_> {
+    fn read(&self, selection: &Value, what: &str) -> Result<Value, String> {
+        if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+            || selection.get("native").is_some()
+        {
+            return Err(format!("its {what} has no resolved input selection"));
+        }
+        let picks = selection
+            .get("picks")
+            .ok_or_else(|| format!("its {what} is not resolved"))?;
+        let picks = match kind(picks) {
+            Some("named") => payload(picks).as_array(),
+            _ => None,
+        }
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| format!("its {what} is not resolved"))?;
+        let mut sketch_id = None;
+        let mut curves = Vec::new();
+        let mut spatial = false;
+        for pick in picks {
+            if pick.as_object().is_none_or(|p| p.len() != 1) {
+                return Err(format!(
+                    "its {what} occurrence or orientation is not supported yet"
+                ));
+            }
+            let target = pick
+                .get("target")
+                .ok_or_else(|| format!("its {what} is not resolved"))?;
+            let id = payload(target)
+                .as_str()
+                .ok_or_else(|| format!("its {what} target is missing"))?;
+            let sketch = match kind(target) {
+                Some("sketch") if picks.len() == 1 => id,
+                Some("sketch_entity" | "spatial_sketch_entity") => {
+                    spatial = kind(target) == Some("spatial_sketch_entity");
+                    let entity = self
+                        .entities
+                        .get(id)
+                        .ok_or_else(|| format!("its {what} curve is missing"))?;
+                    curves.push(id);
+                    text(entity, "sketch").ok_or("a sweep curve has no sketch")?
+                }
+                _ => return Err(format!("its {what} selection is not supported yet")),
+            };
+            if sketch_id.is_some_and(|s| s != sketch) {
+                return Err(format!("its {what} spans several sketches"));
+            }
+            sketch_id = Some(sketch);
+        }
+        let id = sketch_id.ok_or_else(|| format!("its {what} is not resolved"))?;
+        let sketch = self
+            .sketches
+            .get(id)
+            .ok_or_else(|| format!("its {what} sketch is missing"))?;
+        let owner = text(sketch, "owner").ok_or("a sweep sketch has no owner")?;
+        let producer = self
+            .positions
+            .get(owner)
+            .ok_or("a sweep sketch owner is outside the scope")?;
+        let consumer = self
+            .positions
+            .get(self.consumer)
+            .ok_or("a sweep is outside the scope")?;
+        if producer >= consumer {
+            return Err(format!("its {what} sketch is not available at input"));
+        }
+        if curves.is_empty() {
+            return Ok(json!({"kind":"sketch","value":id}));
+        }
+        Ok(
+            json!({"kind":if spatial {"spatial_sketch_curves"} else {"sketch_curves"},
+            "value":{"sketch":id,"curves":curves}}),
+        )
+    }
+}
+
+fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
+    let section = op
+        .get("section")
+        .ok_or("its sweep section is not resolved")?;
+    let section = match kind(section) {
+        Some("profile") => {
+            let profile = selections.read(section, "section")?;
+            json!({"kind":"profile","value":{"kind":"planar","value":profile}})
+        }
+        Some("generated") => json!({"kind":"generated"}),
+        _ => return Err("its sweep section is not resolved".into()),
+    };
+    let output = op.get("output").ok_or("its swept shape is not resolved")?;
+    let shape = match output.get("body").and_then(kind) {
+        Some("solid") => "solid",
+        Some("sheet") => "surface",
+        _ => return Err("its swept shape is not resolved".into()),
+    };
+    let boolean = output
+        .get("boolean")
+        .ok_or("its sweep combination is not resolved")?;
+    let boolean = match kind(boolean) {
+        Some("new_body") => "new_body",
+        Some("apply") if boolean.get("targets").is_none() => {
+            match boolean.get("op").and_then(kind) {
+                Some(k @ ("join" | "cut" | "intersect")) => k,
+                _ => return Err("its sweep combination is not supported yet".into()),
+            }
+        }
+        _ => return Err("its sweep targets are not supported yet".into()),
+    };
+    let path = selections.read(op.get("path").ok_or("it has no path")?, "path")?;
+    let mut row =
+        json!({"kind":"sweep","shape":{"kind":shape,"section":section,"op":boolean},"path":path});
+    let fields = row
+        .as_object_mut()
+        .ok_or("a sweep row could not be built")?;
+    if let Some(extent) = op.get("extent") {
+        fields.insert("path_extent".into(), extent_row(extent)?);
+    }
+    if op
+        .get("placement")
+        .is_some_and(|p| kind(p) != Some("in_place"))
+        || op
+            .get("limits")
+            .and_then(Value::as_object)
+            .is_none_or(|v| !v.is_empty())
+    {
+        return Err("sweep positioning or relimiting is not supported yet".into());
+    }
+    if let Some(transition) = op.get("transition") {
+        let name = match kind(transition) {
+            Some("carried") => "transformed",
+            Some("mitre") => "right_corner",
+            Some("round") => "round_corner",
+            _ => return Err("its sweep corner transition is not supported yet".into()),
+        };
+        fields.insert("transition".into(), json!(name));
+    }
+    let controls = op.get("controls").ok_or("its sweep controls are missing")?;
+    if let Some(orientation) = controls.get("orientation") {
+        let value = match kind(orientation) {
+            Some("minimum_twist") => json!({"kind":"corrected_frenet"}),
+            Some("fixed") => json!({"kind":"fixed"}),
+            Some("direction") => {
+                let construction = payload(orientation);
+                if construction
+                    .get("resolved_in")
+                    .and_then(Value::as_object)
+                    .is_none_or(|v| !v.is_empty())
+                {
+                    return Err("its sweep binormal configurations are not supported yet".into());
+                }
+                let direction = construction
+                    .get("resolved")
+                    .and_then(vector)
+                    .ok_or("its sweep binormal direction is not resolved")?;
+                json!({"kind":"binormal","direction":xyz(direction)})
+            }
+            Some("curve") => json!({"kind":"auxiliary"}),
+            Some("surface") => json!({"kind":"guide_surface"}),
+            Some(k @ ("frenet" | "follow_path")) => json!({"kind":k}),
+            _ => return Err("its sweep orientation is not supported yet".into()),
+        };
+        fields.insert("orientation".into(), value);
+    }
+    if let Some(twist) = controls.get("twist") {
+        if kind(twist) != Some("angle") {
+            return Err("sweep twist laws are not supported yet".into());
+        }
+        fields.insert("twist".into(), json!(number(payload(twist))?));
+    }
+    if let Some(scaling) = controls.get("scaling") {
+        match kind(scaling) {
+            Some("taper") => {
+                fields.insert("taper".into(), json!(number(payload(scaling))?));
+            }
+            Some("law") if kind(payload(scaling)) == Some("linear") => {
+                let law = payload(payload(scaling));
+                let start = number(
+                    law.get("start")
+                        .ok_or("its sweep start scale is not resolved")?,
+                )?;
+                if start != 1.0 {
+                    return Err("sweeps with a scaled start section are not supported yet".into());
+                }
+                let end = number(
+                    law.get("end")
+                        .ok_or("its sweep end scale is not resolved")?,
+                )?;
+                fields.insert("scale".into(), json!(end));
+            }
+            _ => return Err("sweep scale laws are not supported yet".into()),
+        }
+    }
+    let guides = op
+        .get("guides")
+        .and_then(Value::as_array)
+        .ok_or("its sweep guides are missing")?;
+    if guides.len() > 1 {
+        return Err("several sweep guides are not supported yet".into());
+    }
+    if let Some(guide) = guides.first() {
+        let mut rail = json!({"path":selections.read(guide.get("path").ok_or("its guide rail is missing")?, "guide rail")?});
+        if let Some(extent) = guide.get("extent") {
+            if let Some(fields) = rail.as_object_mut() {
+                fields.insert("extent".into(), extent_row(extent)?);
+            }
+        }
+        fields.insert("guide_rail".into(), rail);
+    }
+    Ok(row)
+}
+
+fn extent_row(extent: &Value) -> Result<Value, String> {
+    let mut row = serde_json::Map::new();
+    for (source, target) in [("along", "along_fraction"), ("against", "against_fraction")] {
+        if let Some(value) = extent.get(source) {
+            row.insert(target.into(), json!(number(value)?));
+        }
+    }
+    Ok(Value::Object(row))
+}
+
+
+#[cfg(test)]
+mod tests;
+
+/// Name every sketch carrier read by the normalized operand and verify its rows.
+pub(super) fn dependencies(row: &Value, feature: &str, plan: &Plan, sketches: &Sketches<'_>) -> Result<Vec<String>, String> {
+    let mut refs = Vec::new();
+    crate::assembly::strings(row, &mut refs);
+    let mut dependencies = std::collections::BTreeSet::new();
+    for id in refs {
+        if let Some(carrier) = plan.sketch_features.get(id) {
+            sketches.build(id)?;
+            dependencies.insert(carrier.clone());
+        } else if let Some(record) = super::json::rows(&plan.design, "spatial_sketches").find(|r| text(r, "id") == Some(id)) {
+            let owner = text(record, "owner").ok_or("a spatial sketch has no owner")?;
+            let producer = plan.positions.get(owner).ok_or("a spatial sketch owner is outside the scope")?;
+            let consumer = plan.positions.get(feature).ok_or("its feature is not in the timeline")?;
+            if producer >= consumer { return Err("its path sketch is not available at input".into()); }
+            super::spatial::project(&plan.design, id)?;
+            dependencies.insert(owner.to_owned());
+        }
+    }
+    Ok(dependencies.into_iter().collect())
+}

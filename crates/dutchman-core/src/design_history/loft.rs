@@ -1,0 +1,229 @@
+//! Design operands projected for the existing history mapper.
+use std::collections::BTreeMap;
+use serde_json::{json, Value};
+use super::json::{kind, literal, payload, text};
+use super::{Plan, sketch::Sketches, parameters::Binder};
+pub(super) fn project(operation: &Value, feature: &str, plan: &Plan, _sketches: &Sketches<'_>, _binder: &Binder<'_>) -> Result<(Value, Vec<String>), String> {
+ let _: cadmpeg_ir::design::ops::swept::Loft = serde_json::from_value(operation.clone()).map_err(|e| format!("the loft is not completely readable: {e}"))?;
+ let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches").chain(super::json::rows(&plan.design, "spatial_sketches")).cloned().collect();
+ let entity_rows: Vec<Value> = super::json::rows(&plan.design, "sketch_entities").chain(super::json::rows(&plan.design, "spatial_sketch_entities")).cloned().collect();
+ let sketches = index(&sketches_rows)?;
+ let entities = index(&entity_rows)?;
+ let positions = plan.positions.iter().map(|(k,v)| (k.as_str(), *v)).collect();
+ let selections = Selections { sketches: &sketches, entities: &entities, positions: &positions, consumer: *plan.positions.get(feature).ok_or("a loft has no timeline position")? };
+ let row = normalize(operation, &selections)?;
+ let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
+ Ok((json!({"kind":"loft","value":row}), dependencies))
+}
+fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
+    let mut out = BTreeMap::new();
+    for row in rows {
+        let id = text(row, "id").ok_or("a loft operand has no identity")?;
+        if out.insert(id, row).is_some() {
+            return Err("loft operand identities are ambiguous".into());
+        }
+    }
+    Ok(out)
+}
+
+struct Selections<'a> {
+    sketches: &'a BTreeMap<&'a str, &'a Value>,
+    entities: &'a BTreeMap<&'a str, &'a Value>,
+    positions: &'a BTreeMap<&'a str, usize>,
+    consumer: usize,
+}
+
+impl Selections<'_> {
+    fn sketch(&self, id: &str) -> Result<(), String> {
+        let row = self
+            .sketches
+            .get(id)
+            .ok_or("a loft section or path sketch is missing")?;
+        let owner = text(row, "owner").ok_or("a loft sketch owner is missing")?;
+        let producer = self
+            .positions
+            .get(owner)
+            .ok_or("a loft sketch belongs to another scope")?;
+        if *producer >= self.consumer {
+            return Err("a loft input sketch is not available before the loft".into());
+        }
+        Ok(())
+    }
+
+    fn selection(&self, selection: &Value, path: bool) -> Result<Value, String> {
+        if selection.get("at").and_then(kind) != Some("input") || selection.get("native").is_some()
+        {
+            return Err("a loft section or path has no resolved input selection".into());
+        }
+        let picks = selection
+            .get("picks")
+            .ok_or("a loft selection has no picks")?;
+        if kind(picks) != Some("named") {
+            return Err("a loft section or path is unresolved".into());
+        }
+        let picks = payload(picks)
+            .as_array()
+            .filter(|p| !p.is_empty())
+            .ok_or("a loft selection is empty")?;
+        let mut sketch = None;
+        let mut curves = Vec::new();
+        for pick in picks {
+            if pick.as_object().is_none_or(|p| p.len() != 1) {
+                return Err("loft selection contexts are not supported yet".into());
+            }
+            let target = pick.get("target").ok_or("a loft pick has no target")?;
+            let id = payload(target)
+                .as_str()
+                .ok_or("a loft target has no identity")?;
+            if kind(target) == Some("sketch") && picks.len() == 1 {
+                self.sketch(id)?;
+                return Ok(json!({"kind":"sketch","value":id}));
+            }
+            if !path || kind(target) != Some("sketch_entity") {
+                return Err("this loft section selection is not supported yet".into());
+            }
+            let entity = self
+                .entities
+                .get(id)
+                .ok_or("a loft path entity is missing")?;
+            let owner = text(entity, "sketch").ok_or("a loft path entity has no sketch")?;
+            self.sketch(owner)?;
+            if sketch.is_some_and(|s| s != owner) {
+                return Err("a loft path crosses sketches".into());
+            }
+            sketch = Some(owner);
+            curves.push(id);
+        }
+        Ok(json!({"kind":"sketch_curves","value":{"sketch":sketch,"curves":curves}}))
+    }
+}
+
+fn absent(value: &Value, keys: &[&str]) -> Result<(), String> {
+    if keys.iter().any(|k| value.get(k).is_some()) {
+        return Err("these loft shape or section controls are not supported yet".into());
+    }
+    Ok(())
+}
+
+fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String> {
+    for key in ["native_options", "source_settings"] {
+        if value
+            .get(key)
+            .and_then(Value::as_object)
+            .is_none_or(|m| !m.is_empty())
+        {
+            return Err("loft native options are not supported yet".into());
+        }
+    }
+    if value
+        .get("cross")
+        .and_then(Value::as_array)
+        .is_none_or(|v| !v.is_empty())
+    {
+        return Err("cross loft sections are not supported yet".into());
+    }
+    absent(value, &["correspondence"])?;
+    let mut sections = Vec::new();
+    let point = |p: &Value| -> Result<Value, String> {
+        absent(p, &["condition"])?;
+        let p = p.get("point").ok_or("a loft point is missing")?;
+        if p.get("resolved_in")
+            .and_then(Value::as_object)
+            .is_none_or(|m| !m.is_empty())
+        {
+            return Err("loft point configurations are not supported yet".into());
+        }
+        let v = p
+            .get("resolved")
+            .and_then(super::json::vector)
+            .ok_or("a loft point section has no resolved position")?;
+        Ok(json!({"kind":"point","value":{"kind":"point","value":super::json::xyz(v)}}))
+    };
+    if let Some(start) = value.get("start") {
+        sections.push(point(start)?);
+    }
+    for section in value
+        .get("sections")
+        .and_then(Value::as_array)
+        .ok_or("loft sections are missing")?
+    {
+        absent(
+            section,
+            &["flip", "seam", "condition", "trim_support", "spine_point"],
+        )?;
+        let form = section
+            .get("form")
+            .ok_or("a loft section form is missing")?;
+        if kind(form) != Some("profile") {
+            return Err("placed loft sections are not supported yet".into());
+        }
+        sections.push(json!({"kind":"profile","value":selections.selection(form, false)?}));
+    }
+    if let Some(end) = value.get("end") {
+        sections.push(point(end)?);
+    }
+    let mut out = json!({"sections":sections});
+    let object = out.as_object_mut().ok_or("a loft row cannot be formed")?;
+    let shape = value
+        .get("shape")
+        .ok_or("loft shape controls are missing")?;
+    absent(
+        shape,
+        &["style", "rebuild", "relimit", "smoothing", "section_law"],
+    )?;
+    for key in ["closed", "ruled", "max_degree"] {
+        if let Some(d) = shape.get(key) {
+            object.insert(
+                key.into(),
+                literal(d)
+                    .ok_or("a loft shape control is unresolved")?
+                    .clone(),
+            );
+        }
+    }
+    let output = value.get("output").ok_or("loft output is missing")?;
+    object.insert(
+        "solid".into(),
+        match output.get("body").and_then(kind) {
+            Some("solid") => json!(true),
+            Some("sheet") => json!(false),
+            _ => return Err("the loft output form is unresolved".into()),
+        },
+    );
+    let boolean = output.get("boolean");
+    let op = match boolean.and_then(kind) {
+        Some("new_body") => "new_body",
+        Some("apply") => {
+            let b = boolean.ok_or("loft combination is missing")?;
+            if b.get("targets").is_some() {
+                return Err("named loft combination targets are not supported yet".into());
+            }
+            b.get("op")
+                .and_then(kind)
+                .filter(|op| matches!(*op, "join" | "cut" | "intersect"))
+                .unwrap_or("unresolved")
+        }
+        _ => "unresolved",
+    };
+    object.insert("op".into(), json!(op));
+    let guides = value
+        .get("guides")
+        .and_then(Value::as_array)
+        .ok_or("loft guides are missing")?;
+    let mut rails = Vec::new();
+    for guide in guides {
+        absent(guide, &["tangency", "influence"])?;
+        rails.push(selections.selection(guide.get("path").ok_or("a loft path is missing")?, true)?);
+    }
+    if value.get("spine").is_some() {
+        return Err("lofts along a centerline are not mapped yet".into());
+    }
+    if !rails.is_empty() {
+        object.insert("guidance".into(), json!({"kind":"guides","value":rails}));
+    }
+    Ok(out)
+}
+
+
+#[cfg(test)]
+mod tests;

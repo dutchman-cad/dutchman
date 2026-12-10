@@ -32,6 +32,10 @@ pub(crate) mod configuration;
 mod datum;
 mod extent;
 mod hole;
+mod sweep;
+mod loft;
+mod helix;
+mod spatial;
 mod json;
 mod ops;
 mod parameters;
@@ -216,6 +220,7 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
 
 /// The history the design states, ahead of any row.
 struct Plan {
+    design: Value,
     input_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
@@ -290,6 +295,7 @@ impl Plan {
             .map(|(position, id)| (id.clone(), position))
             .collect();
         Ok(Self {
+            design: design.clone(),
             input_topologies: Vec::new(),
             positions,
             order,
@@ -365,6 +371,24 @@ impl Plan {
             bound: Vec::new(),
             owner: self.owners.get(id).cloned().flatten(),
         };
+        if kind(operation) == Some("spatial_sketch") {
+            let built = refusal.map_or_else(
+                || payload(operation).as_str().ok_or_else(|| "the 3D sketch it binds is not resolved".to_owned()).and_then(|id| spatial::project(&self.design, id)),
+                Err,
+            );
+            match built {
+                Ok((sketch, entities, constraints)) => {
+                    let mut row = out.row(&header);
+                    set_operation(&mut row, json!({"kind":"spatial_sketch","value":{"sketch":payload(operation)}}));
+                    out.features.push(row);
+                    out.spatial_sketches.push(sketch);
+                    out.spatial_entities.extend(entities);
+                    out.spatial_constraints.extend(constraints);
+                }
+                Err(reason) => out.operation_feature(header, operation, Err(reason), report),
+            }
+            return;
+        }
         if let Some(sketch) = sketch_of(feature) {
             let built = match refusal {
                 Some(reason) => Err(reason),
@@ -512,6 +536,9 @@ fn unsupported_envelope(feature: &Value) -> Option<String> {
 #[derive(Default)]
 struct Rows {
     features: Vec<Value>,
+    spatial_sketches: Vec<Value>,
+    spatial_entities: Vec<Value>,
+    spatial_constraints: Vec<Value>,
     sketches: Vec<Value>,
     entities: Vec<Value>,
     unprojected: usize,
@@ -685,6 +712,9 @@ impl Rows {
             "features": self.features,
             "sketches": self.sketches,
             "sketch_entities": self.entities,
+            "spatial_sketches": self.spatial_sketches,
+            "spatial_sketch_entities": self.spatial_entities,
+            "spatial_sketch_constraints": self.spatial_constraints,
         });
         if self.rolled_back > 0 {
             report.push_coded(

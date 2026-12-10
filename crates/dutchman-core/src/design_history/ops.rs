@@ -20,6 +20,9 @@ pub(super) fn project(
     binder: &Binder<'_>,
 ) -> Projection {
     match kind(operation) {
+        Some("sweep") => super::sweep::project(payload(operation), feature, plan, sketches, binder),
+        Some("loft") => super::loft::project(payload(operation), feature, plan, sketches, binder),
+        Some("helical_sweep") => super::helix::project(payload(operation), feature, plan, sketches, binder),
         Some("extrude") => extrude(payload(operation), feature, plan, sketches, binder),
         Some("revolve") => revolve(payload(operation), feature, plan, sketches, binder),
         Some(kind @ ("fillet" | "chamfer")) => {
