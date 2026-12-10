@@ -238,3 +238,11 @@ source result before the feature is kept editable. Missing or incomplete input
 geometry, unsupported curve bounds, and unverified results keep the original
 geometry. Final geometry alone cannot identify the next face in an earlier
 feature's input.
+
+### Placement verification
+
+SolidWorks part reports include `sldprt/placement.unverified` when bodies are decoded.
+Replay verifies the written design against that decoded geometry; it does not independently
+prove the native part or configuration coordinate frame. Compare placement with a STEP
+export from the same configuration before using the part in an assembly. The warning does
+not change geometry, orientation, or placement.

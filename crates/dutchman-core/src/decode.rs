@@ -380,6 +380,19 @@ fn alibre_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut Repo
     );
 }
 
+/// Replay can check the decoded shape, but cannot independently establish its native frame.
+fn solidworks_placement_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut Report) {
+    if format != Format::SolidWorksPart || ir.geometry.bodies.is_empty() {
+        return;
+    }
+    report.push_coded(
+        Severity::Degraded,
+        "body placement",
+        "sldprt/placement.unverified",
+        "SolidWorks body placement is unverified: replay checks against the decoded body, which does not independently establish the native part or configuration frame. Compare placement with a STEP export from the same configuration before using the part in an assembly",
+    );
+}
+
 /// What to say when cadmpeg read a file but found no body in it. Creo parts keep much of their
 /// geometry in features cadmpeg does not resolve yet, so they point to a STEP export.
 pub(crate) fn no_geometry_message(format: Format) -> String {
@@ -633,6 +646,7 @@ fn decode_unguarded(
     crate::cam_note::record(&ir, report);
     solid_edge_history_note(format, &ir, report);
     alibre_history_note(format, &ir, report);
+    solidworks_placement_note(format, &ir, report);
     if format == Format::FreeCadDocument {
         crate::source_errors::record(&ir, report);
     }
@@ -2011,6 +2025,26 @@ pub(crate) fn preflight_codec(prefix: &[u8]) -> Option<&'static str> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    #[test]
+    fn solidworks_placement_is_explicitly_unverified() {
+        let ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let mut report = crate::Report::default();
+        super::solidworks_placement_note(crate::Format::SolidWorksPart, &ir, &mut report);
+        assert_eq!(report.losses().len(), 1);
+        let loss = &report.losses()[0];
+        assert_eq!(loss.code.as_deref(), Some("sldprt/placement.unverified"));
+        assert_eq!(loss.severity, crate::Severity::Degraded);
+        assert!(loss.detail.contains("same configuration"));
+        for (format, ir) in [
+            (crate::Format::Step, ir),
+            (crate::Format::SolidWorksPart, cadmpeg_ir::CadIr::empty()),
+        ] {
+            let mut report = crate::Report::default();
+            super::solidworks_placement_note(format, &ir, &mut report);
+            assert!(report.losses().is_empty());
+        }
+    }
+
     #[test]
     fn alibre_geometry_names_history_loss() {
         let ir = cadmpeg_ir::CadIr::empty();

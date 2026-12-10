@@ -2509,3 +2509,9 @@ label), and `body` (the reply's kind from its Content-Type header: `JSON`, `HTML
 request identifiers or response body text.
 
 Fetch reports also include `notes` (an array of strings) for non-fatal capture gaps, including the number of references to other documents whose geometry was not fetched. Versioned external Part Studios successfully stored in the bundle are excluded from this count; the report schema and fields are unchanged.
+
+SolidWorks parts with decoded bodies include the degraded loss code
+`sldprt/placement.unverified`, with subject `body placement`. This warns that native part
+or configuration placement has no independent reference check. A successful replay against
+decoded source geometry does not clear this warning or establish agreement with an external
+STEP export. No report fields or schema versions change.
