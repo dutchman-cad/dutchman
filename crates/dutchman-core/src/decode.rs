@@ -367,10 +367,7 @@ fn solid_edge_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut 
 /// Says in the report that an Alibre part's body arrives as geometry only, when cadmpeg's reader
 /// produced no feature rows for it. A part with history rows reports what stopped per feature.
 fn alibre_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut Report) {
-    if format != Format::AlibrePart
-        || !ir.model.features.is_empty()
-        || !ir.design.features.is_empty()
-    {
+    if format != Format::AlibrePart || !ir.design.features.is_empty() {
         return;
     }
     report.push_coded(
@@ -1970,7 +1967,7 @@ mod tests {
     #[test]
     fn alibre_history_rows_drop_the_history_note() {
         let mut ir = cadmpeg_ir::CadIr::empty();
-        ir.model.features.push(
+        ir.design.features.push(
             serde_json::from_value(serde_json::json!({"id": "test:design:feature#0", "ordinal": 0, "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": "test:design:sketch#1"}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}))
             .unwrap(),
         );
