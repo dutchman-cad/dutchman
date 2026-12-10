@@ -101,6 +101,8 @@ Planar up-to-face ends with circular or mixed line/arc boundaries need SolidCraf
 0.52 or newer. Fusion also supports starts at those planar faces and resolved
 analytic curved ends at that version. A recovered Fusion circular start reports
 `history/extent-face-inferred`; review that inferred face in SolidCraft.
+Fusion designs saved without design history keep their imported bodies and planar sketches, without inventing a feature timeline.
+
 Fusion body-state changes without a resolved timeline position stop history with a
 named reason. They retain the imported final shape until cadmpeg associates those
 states with an owning feature; they are not skipped as geometry-neutral records.
