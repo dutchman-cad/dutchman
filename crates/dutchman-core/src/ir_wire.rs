@@ -22,6 +22,7 @@ pub fn to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
             model.extend(rows);
         }
     }
+    parameter_history(ir, &mut document);
     onshape_history(&mut document);
     let joints = design_joints(&document);
     if let (Some(model), false) = (
@@ -31,6 +32,61 @@ pub fn to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
         model.insert("assembly_joints".to_owned(), Value::Array(joints));
     }
     Ok(document)
+}
+
+/// Parameter rows use the same complete scope read as the parameter list and binder.
+/// Angles in the model-history view are radians; the public list uses degrees.
+fn parameter_history(ir: &CadIr, document: &mut Value) {
+    use crate::contents::ParameterAmount;
+    use serde_json::json;
+
+    if ir.design.parameters.is_empty() {
+        return;
+    }
+    let positions: std::collections::BTreeMap<String, u64> = ir
+        .design
+        .parameters
+        .iter()
+        .filter_map(|parameter| {
+            let row = serde_json::to_value(parameter).ok()?;
+            Some((
+                row.get("id")?.as_str()?.to_owned(),
+                row.get("position").and_then(Value::as_u64).unwrap_or(0),
+            ))
+        })
+        .collect();
+    let mut parameters = crate::design_history::parameters(ir);
+    parameters.sort_by_key(|parameter| positions.get(&parameter.id).copied().unwrap_or(0));
+    let rows: Vec<Value> = parameters
+        .into_iter()
+        .enumerate()
+        .map(|(ordinal, parameter)| {
+            let (kind, value) = match parameter.entry.value {
+                Some(ParameterAmount::Number(value)) => match parameter.entry.unit {
+                    Some("mm") => ("length", json!(value)),
+                    Some("deg") => ("angle", json!(value.to_radians())),
+                    _ => ("real", json!(value)),
+                },
+                Some(ParameterAmount::Integer(value)) => ("integer", json!(value)),
+                Some(ParameterAmount::Boolean(value)) => ("boolean", json!(value)),
+                Some(ParameterAmount::Text(value)) => ("text", json!(value)),
+                None => ("unresolved", Value::Null),
+            };
+            let mut row = json!({
+                "id": parameter.id, "ordinal": ordinal,
+                "name": parameter.entry.name, "expression": parameter.entry.expression,
+                "value": {"kind": kind, "value": value},
+                "dependencies": parameter.dependencies, "properties": {},
+            });
+            if let (Some(owner), Some(object)) = (parameter.owner, row.as_object_mut()) {
+                object.insert("owner".to_owned(), json!(owner));
+            }
+            row
+        })
+        .collect();
+    if let Some(model) = document.get_mut("model").and_then(Value::as_object_mut) {
+        model.insert("parameters".to_owned(), Value::Array(rows));
+    }
 }
 
 /// The history arenas of the Onshape bundle reader. It builds its own model-history rows from

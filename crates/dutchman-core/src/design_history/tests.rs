@@ -1059,3 +1059,38 @@ fn a_component_that_has_no_history_of_its_own_does_not_stop_the_others() {
     assert_eq!(written.features, 2);
     assert!(rows(&ir).iter().all(|row| owner(row) == Some(SCOPE)));
 }
+
+#[test]
+fn document_view_keeps_parameter_rows_when_a_fixture_edits_its_history() {
+    let mut length = length_parameter(1, "Height", Some(10.0));
+    length["position"] = json!(0);
+    length["owner"] = json!({"kind": "feature", "value": feature_id(1)});
+    let mut angle = length_parameter(2, "Angle", Some(std::f64::consts::FRAC_PI_2));
+    angle["position"] = json!(1);
+    angle["kind"]["value"] = json!({"length": 0, "mass": 0, "angle": 1, "time": 0});
+    angle["unit"] = json!([{"symbol": "rad", "power": 1}]);
+    let ir = design_with_parameters(
+        vec![feature(
+            1,
+            "Base",
+            json!({"kind": "native", "value": {
+            "kind": "test:base", "native_options": {}, "source_settings": {}}}),
+        )],
+        Vec::new(),
+        None,
+        vec![length, angle],
+    );
+    let view = crate::ir_wire::to_value(&ir).unwrap();
+    let rows = view["model"]["parameters"].as_array().unwrap();
+    assert_eq!(rows[0]["name"], "Height");
+    let height = rows.iter().find(|row| row["name"] == "Height").unwrap();
+    assert_eq!(height["owner"], feature_id(1));
+    assert_eq!(height["value"], json!({"kind": "length", "value": 10.0}));
+    let angle = rows.iter().find(|row| row["name"] == "Angle").unwrap();
+    assert_eq!(angle["value"]["kind"], "angle");
+    assert!(
+        (angle["value"]["value"].as_f64().unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-12
+    );
+    let again = crate::ir_wire::from_value(view.clone()).unwrap();
+    assert_eq!(crate::ir_wire::to_value(&again).unwrap(), view);
+}
