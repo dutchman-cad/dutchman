@@ -92,7 +92,7 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
             let m = v.get("motion")?;
             let transform = match m.get("kind")?.as_str()? {
                 "translate" => {
-                    json!({"steps":[{"kind":"translate","value":{"direction":resolved(m.get("direction")?.clone()),"distance":lit(m.get("distance")?.clone())}}]})
+                    json!({"steps":[{"kind":"translate","value":{"direction":resolved(json!({"x":m.pointer("/direction/x")?.as_f64()?,"y":m.pointer("/direction/y")?.as_f64()?,"z":m.pointer("/direction/z")?.as_f64()?})),"distance":lit(json!(m.get("distance")?.as_f64()?))}}]})
                 }
                 "rotate" => transformation(
                     None,

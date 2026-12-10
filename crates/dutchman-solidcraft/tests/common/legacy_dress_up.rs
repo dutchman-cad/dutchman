@@ -16,9 +16,14 @@ fn picks(ids: &[Value], kind: &str) -> Value {
 }
 
 fn selection(value: &Value, kind: &str) -> Option<Value> {
+    let plural = if kind == "body" {
+        "bodies".to_owned()
+    } else {
+        format!("{kind}s")
+    };
     let ids = match value.get("kind")?.as_str()? {
-        "historical" | "resolved" => value.get("value")?.get(format!("{kind}s"))?.as_array()?,
-        name if name == format!("{kind}s") => value.get("value")?.as_array()?,
+        "historical" | "resolved" => value.get("value")?.get(&plural)?.as_array()?,
+        name if name == plural => value.get("value")?.as_array()?,
         _ => return None,
     };
     Some(picks(ids, kind))

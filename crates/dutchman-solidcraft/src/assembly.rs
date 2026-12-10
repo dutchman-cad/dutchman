@@ -1955,6 +1955,14 @@ impl Builder<'_> {
             return Vec::new();
         }
         let owners = sketch_owners(model);
+        let definitions =
+            serde_json::to_value(&model.ir.model.product_definitions).unwrap_or_default();
+        let component_owner = |owner: &str| {
+            definitions.as_array().into_iter().flatten().any(|row| {
+                row.get("id").and_then(Value::as_str) == Some(owner)
+                    && row.pointer("/storage/kind").and_then(Value::as_str) != Some("file")
+            })
+        };
         let mut groups: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
         let mut unplaced_owner = 0;
         for sketch in &model.ir.design.sketches {
@@ -1967,7 +1975,8 @@ impl Builder<'_> {
                 Some(component) => *component,
                 None => {
                     let home = self.slice_sketches.get(&id).copied().unwrap_or(0);
-                    unplaced_owner += usize::from(owner.is_some() && home == 0);
+                    unplaced_owner +=
+                        usize::from(owner.is_some_and(|id| component_owner(id)) && home == 0);
                     home
                 }
             };

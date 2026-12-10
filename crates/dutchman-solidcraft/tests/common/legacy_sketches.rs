@@ -237,9 +237,7 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
             }
             records["bodies"] = json!([body]);
         } else if let Some(bodies) = records["bodies"].as_array_mut() {
-            if bodies.iter().any(|body| !outputs.contains(&body["id"])) {
-                continue;
-            }
+            bodies.retain(|body| outputs.contains(&body["id"]));
         }
         if records["bodies"].as_array().is_none_or(Vec::is_empty) {
             continue;

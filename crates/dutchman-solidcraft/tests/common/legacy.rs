@@ -183,6 +183,26 @@ fn to_design(wire: &mut Value) {
         }
         features = Some(json!(rows));
     }
+    // Legacy output-only features belong to the component owning their bodies.
+    if let Some(rows) = features.as_mut().and_then(Value::as_array_mut) {
+        for row in rows {
+            if row.get("product_definition").is_none() {
+                if let Some(owner) = definitions.iter().find(|owner| {
+                    row["outputs"].as_array().is_some_and(|outputs| {
+                        !outputs.is_empty()
+                            && outputs.iter().all(|id| {
+                                owner["bodies"]
+                                    .as_array()
+                                    .is_some_and(|ids| ids.contains(id))
+                            })
+                    })
+                }) {
+                    row["product_definition"] = owner["id"].clone();
+                    keep_features = false;
+                }
+            }
+        }
+    }
     let design = wire["design"].take();
     let mut design = if design.is_object() {
         design
@@ -384,6 +404,13 @@ impl Ctx {
             "definition": {"operation": operation(if row["definition"]["kind"] == "post_process" {
                 &row["definition"]["value"]["operation"]
             } else { &row["definition"]["value"] })}});
+        if row
+            .pointer("/definition/value/kind")
+            .and_then(Value::as_str)
+            == Some("stored_geometry")
+        {
+            out["definition"]["operation"]["value"]["bodies"] = row["outputs"].clone();
+        }
         if row["name"].is_null() {
             out.as_object_mut().unwrap().remove("name");
         }
@@ -425,6 +452,7 @@ fn operation(op: &Value) -> Value {
         "extrude" => extrude(value),
         "revolve" => revolve(value),
         "sphere" | "torus" | "block" | "primitive" => primitives::operation(kind, value),
+        "stored_geometry" => Some(json!({"kind":"stored","value":{"bodies":[],"tessellations":[],"origin":{"kind":"base"},"native_options":{},"source_settings":{}}})),
         "hole" => hole(value),
         "cosmetic_thread" => cosmetic_thread(value),
         "sheet_metal_base_flange" => {
@@ -569,8 +597,8 @@ fn extrude(value: &Value) -> Option<Value> {
     let origin = match value["start"]["kind"].as_str()? {
         "profile_plane" => json!({"kind": "profile_plane"}),
         "from_face" => {
-            json!({"kind":"faces","faces":body::selection(&value["start"]["face"], "face")?,
-            "offset":lit(value["start"]["offset"].clone())})
+            json!({"kind":"faces","value":{"faces":body::selection(&value["start"]["face"], "face")?,
+            "offset":lit(value["start"]["offset"].clone())}})
         }
         "offset_profile_plane" => json!({"kind": "offset",
             "value": lit(json!(value["start"]["offset"].as_f64()?))}),

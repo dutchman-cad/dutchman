@@ -82,7 +82,17 @@ fn design_joint(row: &Value) -> Value {
         Some("aligned") => "aligned",
         _ => "opposed",
     };
-    json!({"connectors": [design_connector(&pair["connectors"][0]), design_connector(&pair["connectors"][1])],
+    let mut second = design_connector(&pair["connectors"][1]);
+    // The current slider offset is its motion distance. Carry the independent
+    // legacy axial translation in the second connector's local frame.
+    if family == "slider" {
+        for axis in ["x", "y", "z"] {
+            let origin = second["resolved"]["origin"][axis].as_f64().unwrap_or(0.0);
+            let direction = second["resolved"]["z_axis"][axis].as_f64().unwrap_or(0.0);
+            second["resolved"]["origin"][axis] = json!(origin + direction * at(2));
+        }
+    }
+    json!({"connectors": [design_connector(&pair["connectors"][0]), second],
         "alignment": {"kind": alignment}, "native_options": {}, "source_settings": {},
         "kind": {"kind": "motion", "value": {"motion": motion, "offset": offset,
             "limits": limits, "drives": []}}})
