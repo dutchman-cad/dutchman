@@ -112,7 +112,8 @@ pub(super) fn plane(value: &Value) -> Result<Value, String> {
             frame
                 .get(key)
                 .ok_or("its extent plane frame is incomplete")?,
-        )?;
+        )
+        .ok_or("its extent plane frame is not a vector")?;
     }
     Ok(
         json!({"origin":frame.get("origin"),"normal":frame.get("normal"),"u_axis":frame.get("x_axis")}),
