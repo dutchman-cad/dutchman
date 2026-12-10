@@ -4114,7 +4114,7 @@ mod tests {
         );
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
         assert_eq!(statuses[0], FeatureStatus::NotNeeded);
-        assert_eq!(statuses[1], FeatureStatus::NotSupported);
+        assert_eq!(statuses[1], FeatureStatus::Blocked);
     }
 
     #[test]
@@ -4133,7 +4133,7 @@ mod tests {
         );
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
         assert_eq!(statuses[0], FeatureStatus::NotNeeded);
-        assert_eq!(statuses[1], FeatureStatus::NotSupported);
+        assert_eq!(statuses[1], FeatureStatus::Blocked);
     }
 
     #[test]
@@ -4203,7 +4203,7 @@ mod tests {
             "feature \"Flat Pattern\": native is not mapped yet"
         );
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
-        assert_eq!(statuses.get(1), Some(&FeatureStatus::NotSupported));
+        assert_eq!(statuses.get(1), Some(&FeatureStatus::Blocked));
     }
 
     #[test]
