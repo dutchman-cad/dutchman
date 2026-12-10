@@ -21,7 +21,7 @@ use crate::container::Container;
 use crate::step;
 
 /// A body only a stored state of the source's history holds.
-type Nest = dutchman_core::design_history::states::HistoryBody;
+type StoredBody = dutchman_core::design_history::states::HistoryBody;
 
 /// Stored solids have no construction recipe to lose.
 pub(crate) const STORED_SOLID: &str =
@@ -335,7 +335,7 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
 
 /// The history bodies of the source that `feature` made, from the stored states of its design
 /// layer.
-fn made_by(model: &Model, feature: &str) -> Vec<Nest> {
+fn made_by(model: &Model, feature: &str) -> Vec<StoredBody> {
     dutchman_core::design_history::states::made_by(&model.ir, feature)
 }
 
@@ -343,14 +343,14 @@ fn made_by(model: &Model, feature: &str) -> Vec<Nest> {
 /// history body the source keeps for it, from the stored state after the feature. The design
 /// layer keeps one only when a later feature changes the body. None for a base feature of
 /// several bodies, or when the source keeps none or more than one.
-fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<Nest> {
+fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<StoredBody> {
     let [_] = ids else {
         return None;
     };
     produced(feature, ctx)
 }
 
-fn produced(feature: &Value, ctx: &Context) -> Option<Nest> {
+fn produced(feature: &Value, ctx: &Context) -> Option<StoredBody> {
     let id = feature.get("id").and_then(Value::as_str)?;
     let mut nests = made_by(ctx.source?, id).into_iter();
     match (nests.next(), nests.next()) {
@@ -366,7 +366,7 @@ fn produced(feature: &Value, ctx: &Context) -> Option<Nest> {
 fn import_history_body(
     feature: &Value,
     body: &str,
-    nest: &Nest,
+    nest: &StoredBody,
     ctx: &mut Context,
 ) -> Result<Value, String> {
     let id = ctx.id();
@@ -407,7 +407,7 @@ fn import_history_body(
 
 /// A model holding only the records of the stored state that holds `nest`, with `model`'s source
 /// and tolerances. The state's references resolve among its own records.
-fn nested_model(model: &Model, nest: &Nest, name: &str) -> Result<Model, String> {
+fn nested_model(model: &Model, nest: &StoredBody, name: &str) -> Result<Model, String> {
     let records = dutchman_core::design_history::states::topology(&model.ir, nest)
         .ok_or("its stored state does not resolve")?;
     let mut ir = cadmpeg_ir::CadIr::empty();
@@ -429,7 +429,7 @@ fn nested_model(model: &Model, nest: &Nest, name: &str) -> Result<Model, String>
 
 /// The name a history body is imported under: its own, or `Body`, made unique among the bodies
 /// already named.
-fn unique_name(nest: &Nest, ctx: &Context) -> String {
+fn unique_name(nest: &StoredBody, ctx: &Context) -> String {
     let base = nest
         .name
         .as_deref()
@@ -445,7 +445,7 @@ fn unique_name(nest: &Nest, ctx: &Context) -> String {
     body
 }
 
-fn import_produced(feature: &Value, nest: &Nest, ctx: &mut Context) -> Result<Value, String> {
+fn import_produced(feature: &Value, nest: &StoredBody, ctx: &mut Context) -> Result<Value, String> {
     let id = ctx.id();
     let name = name(feature)
         .map(str::to_owned)
@@ -477,7 +477,7 @@ fn require_history_version(ctx: &Context) -> Result<(), String> {
 }
 
 /// The STEP text of the body of a history body `nest`, as `label` feature `name` imports it.
-fn nest_step(label: &str, name: &str, nest: &Nest, ctx: &Context) -> Result<String, String> {
+fn nest_step(label: &str, name: &str, nest: &StoredBody, ctx: &Context) -> Result<String, String> {
     require_history_version(ctx)?;
     let model = ctx.source.ok_or("its source geometry is not available")?;
     let part = nested_model(model, nest, name)?;
