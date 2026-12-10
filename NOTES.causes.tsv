@@ -1,0 +1,278 @@
+count	file	line	first_panic
+40	index.rs	78	access index 0 of JSON null
+6	history.rs	11083	`Option::unwrap()` on a `None` value
+4	history.rs	20414	out of bounds: the len is 0 but the index is 0
+4	index.rs	72	access index 0 of JSON array of length 0
+2	history.rs	21465	`Option::unwrap()` on a `None` value
+2	history.rs	10327	`Result::unwrap()` on an `Err` value: "missing field `vertex_bends` at line 1 column 15794"
+2	history.rs	18205	`left == right` failed
+2	history.rs	1830	`left == right` failed
+2	history.rs	20451	out of bounds: the len is 0 but the index is 0
+2	index.rs	72	access index 1 of JSON array of length 0
+1	assembly.rs	8648	0.0, 0.0, 30.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]
+1	assembly.rs	8898	1: it joins a component of another design"]
+1	assembly.rs	7155	[[1.0, 0.0, 0.0, 200.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] != [[1.0, 0.0, 0.0, 100.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]
+1	assembly.rs	6096	`Option::unwrap()` on a `None` value
+1	assembly.rs	6306	`Option::unwrap()` on a `None` value
+1	assembly.rs	6288	`Option::unwrap()` on a `None` value
+1	assembly.rs	6166	`Option::unwrap()` on a `None` value
+1	assembly.rs	8992	`left == right` failed
+1	assembly.rs	9155	`left == right` failed
+1	assembly.rs	7756	`left == right` failed
+1	assembly.rs	6358	`left == right` failed
+1	assembly.rs	8964	`left == right` failed
+1	assembly.rs	6751	`left == right` failed
+1	assembly.rs	3269	failed: doc["appearances"]["bodies"].get(expected).is_some()
+1	assembly.rs	6233	failed: feature_ids(&part).contains(&"synthetic:model:feature#sketch".to_owned())
+1	assembly.rs	6275	failed: feature_ids(&part).contains(&"synthetic:model:feature#sketch".to_owned())
+1	assembly.rs	3368	failed: looks.contains_key(if stored { "Stored solid" } else { "Block" })
+1	assembly.rs	6850	out of bounds: the len is 0 but the index is 0
+1	cli.rs	3516	.FCStd: reads geometry
+1	cli.rs	3331	`Option::unwrap()` on a `None` value
+1	cli.rs	3998	`left == right` failed
+1	cli.rs	3443	`left == right` failed: {"bracket":null,"failing_parts":0,"features":null,"first_failing_feature":null,"known_failure":null,"part":null,"parts":1,"recipe":null,"schema":"dutchman.narrow/1","scope":nul
+1	cli.rs	3386	failed: !stopped.status.success()
+1	decode.rs	1972	`Result::unwrap()` on an `Err` value: Error("unknown field `kind`, expected one of `operation`, `assembly`, `refine`, `fuzzy_tolerance`", line: 0, column: 0)
+1	helpers.rs	38	`Option::unwrap()` on a `None` value
+1	helpers.rs	85	`Option::unwrap()` on a `None` value
+1	helpers.rs	64	`left == right` failed
+1	helpers.rs	204	failed: !matches!(outcome.check, Check::Flattened(_))
+1	helpers.rs	127	failed: mapping.features.is_ok()
+1	history.rs	6427	
+1	history.rs	7761	
+1	history.rs	27108	
+1	history.rs	20757	25mm
+1	history.rs	478	Rail sketch: Empty sketch placeholder: cadmpeg supplied no drawable sketch geometry; the decoded model does not identify whether this sketch was empty in the source or its curves were not read yet; fl
+1	history.rs	494	Rail sketch: Empty sketch placeholder: cadmpeg supplied no drawable sketch geometry; the decoded model does not identify whether this sketch was empty in the source or its curves were not read yet; fl
+1	history.rs	22622	Rail sketch: Empty sketch placeholder: cadmpeg supplied no drawable sketch geometry; the decoded model does not identify whether this sketch was empty in the source or its curves were not read yet; fl
+1	history.rs	25112	Report { history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs
+1	history.rs	25052	Report { history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs
+1	history.rs	23808	Report { history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs
+1	history.rs	23863	Report { history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs
+1	history.rs	13919	[Loss { severity: Info, subject: "step/design.parametric-records-omitted", code: Some("step/design.parametric-records-omitted"), detail: "21 parametric/design record(s) were not represented in STEP: s
+1	history.rs	14139	[Loss { severity: Info, subject: "step/design.parametric-records-omitted", code: Some("step/design.parametric-records-omitted"), detail: "21 parametric/design record(s) were not represented in STEP: s
+1	history.rs	14599	`Option::unwrap()` on a `None` value
+1	history.rs	5686	`Option::unwrap()` on a `None` value
+1	history.rs	8159	`Option::unwrap()` on a `None` value
+1	history.rs	1561	`Option::unwrap()` on a `None` value
+1	history.rs	1279	`Option::unwrap()` on a `None` value
+1	history.rs	10131	`Option::unwrap()` on a `None` value
+1	history.rs	27418	`Option::unwrap()` on a `None` value
+1	history.rs	14668	`Option::unwrap()` on a `None` value
+1	history.rs	14968	`Option::unwrap()` on a `None` value
+1	history.rs	10005	`Option::unwrap()` on a `None` value
+1	history.rs	713	`Option::unwrap()` on a `None` value
+1	history.rs	1491	`Option::unwrap()` on a `None` value
+1	history.rs	9835	`Option::unwrap()` on a `None` value
+1	history.rs	10076	`Option::unwrap()` on a `None` value
+1	history.rs	16031	`Option::unwrap()` on a `None` value
+1	history.rs	4629	`Option::unwrap()` on a `None` value
+1	history.rs	10682	`Option::unwrap()` on a `None` value
+1	history.rs	6863	`Option::unwrap()` on a `None` value
+1	history.rs	18073	`Option::unwrap()` on a `None` value
+1	history.rs	1313	`Option::unwrap()` on a `None` value
+1	history.rs	22486	`Option::unwrap()` on a `None` value
+1	history.rs	22664	`Option::unwrap()` on a `None` value
+1	history.rs	22527	`Option::unwrap()` on a `None` value
+1	history.rs	27192	`Option::unwrap()` on a `None` value
+1	history.rs	27143	`Option::unwrap()` on a `None` value
+1	history.rs	26464	`Option::unwrap()` on a `None` value
+1	history.rs	2821	`Result::unwrap()` on an `Err` value: "axis: resolved: direction must have unit length at line 1 column 15553"
+1	history.rs	1177	`Result::unwrap()` on an `Err` value: "end: resolved: unknown field `kind`, expected one of `x`, `y`, `z` at line 1 column 15740"
+1	history.rs	11462	`Result::unwrap()` on an `Err` value: "not of the form codec:name at line 1 column 408"
+1	history.rs	7255	`Result::unwrap()` on an `Err` value: "resolved: direction must have unit length at line 1 column 16643"
+1	history.rs	10327	`Result::unwrap()` on an `Err` value: "thickness: side: unknown variant `centered`, expected one of `inside`, `outside`, `left`, `right`, `native` at line 1 column 15797"
+1	history.rs	14017	`Result::unwrap()` on an `Err` value: "unknown field `axis_angle`, expected one of `vertex`, `axis`, `focal`, `range` at line 1 column 17441"
+1	history.rs	2229	`Result::unwrap()` on an `Err` value: "unknown variant `native`, expected one of `point`, `line`, `infinite_line`, `circle`, `arc`, `ellipse`, `parabola`, `hyperbola`, `nurbs`, `spatial` at line 1 col
+1	history.rs	26986	`Result::unwrap()` on an `Err` value: "unknown variant `sketch_profiles`, expected one of `entity`, `native`, `sketch`, `sketch_entity`, `spatial_sketch_entity`, `sketch_region`, `sketch_frame`, `datu
+1	history.rs	3059	`Result::unwrap()` on an `Err` value: Checks { message: "cadmpeg's model of it fails its checks (1 errors): evaluation evaluates the tool body of fcstd:design:feature#AdditiveHelix, whose operation in
+1	history.rs	11935	`left != right` failed
+1	history.rs	18825	`left == right` failed
+1	history.rs	15403	`left == right` failed
+1	history.rs	11599	`left == right` failed
+1	history.rs	5027	`left == right` failed
+1	history.rs	5007	`left == right` failed
+1	history.rs	21615	`left == right` failed
+1	history.rs	21667	`left == right` failed
+1	history.rs	985	`left == right` failed
+1	history.rs	2080	`left == right` failed
+1	history.rs	4059	`left == right` failed
+1	history.rs	3483	`left == right` failed
+1	history.rs	5614	`left == right` failed
+1	history.rs	3744	`left == right` failed
+1	history.rs	1900	`left == right` failed
+1	history.rs	272	`left == right` failed
+1	history.rs	2121	`left == right` failed
+1	history.rs	21699	`left == right` failed
+1	history.rs	6953	`left == right` failed
+1	history.rs	21760	`left == right` failed
+1	history.rs	1857	`left == right` failed
+1	history.rs	2036	`left == right` failed
+1	history.rs	18363	`left == right` failed
+1	history.rs	16600	`left == right` failed
+1	history.rs	8904	`left == right` failed
+1	history.rs	3947	`left == right` failed
+1	history.rs	9035	`left == right` failed
+1	history.rs	9176	`left == right` failed
+1	history.rs	7553	`left == right` failed
+1	history.rs	5058	`left == right` failed
+1	history.rs	3828	`left == right` failed
+1	history.rs	5722	`left == right` failed
+1	history.rs	6344	`left == right` failed
+1	history.rs	26340	`left == right` failed
+1	history.rs	4092	`left == right` failed
+1	history.rs	19555	`left == right` failed
+1	history.rs	2988	`left == right` failed
+1	history.rs	5132	`left == right` failed
+1	history.rs	26116	`left == right` failed
+1	history.rs	11684	`left == right` failed
+1	history.rs	2156	`left == right` failed
+1	history.rs	19259	`left == right` failed
+1	history.rs	18611	`left == right` failed
+1	history.rs	7117	`left == right` failed
+1	history.rs	7174	`left == right` failed
+1	history.rs	8836	`left == right` failed
+1	history.rs	22395	`left == right` failed
+1	history.rs	20858	`left == right` failed
+1	history.rs	27782	`left == right` failed
+1	history.rs	27816	`left == right` failed
+1	history.rs	4233	`left == right` failed
+1	history.rs	8798	`left == right` failed
+1	history.rs	12036	`left == right` failed
+1	history.rs	15290	`left == right` failed
+1	history.rs	9352	`left == right` failed
+1	history.rs	9437	`left == right` failed
+1	history.rs	583	`left == right` failed
+1	history.rs	3913	`left == right` failed
+1	history.rs	1779	`left == right` failed
+1	history.rs	23934	`left == right` failed: 0.44.0 tool: Report { history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, bo
+1	history.rs	21280	`left == right` failed: 2 of 2 features rebuilt; unverified: verification turned off
+1	history.rs	21321	`left == right` failed: 2 of 2 features rebuilt; unverified: verification turned off
+1	history.rs	11488	`left == right` failed: FeatureOutcome { source_id: Some("inventor:model:feature#0"), selected_face_ids: [], output: FeatureOutput { ids: [], method: NoOutput }, name: Some("Corner1"), kind: "native",
+1	history.rs	17826	`left == right` failed: Report { history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants:
+1	history.rs	26268	`left == right` failed: Report { history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants:
+1	history.rs	23542	`left == right` failed: Report { history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants:
+1	history.rs	9694	`left == right` failed: Report { history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants:
+1	history.rs	25647	`left == right` failed: Report { history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants:
+1	history.rs	23064	`left == right` failed: Report { history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants:
+1	history.rs	2593	`left == right` failed: Report { history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants:
+1	history.rs	21792	`left == right` failed: Report { history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants:
+1	history.rs	17526	`left == right` failed: Report { history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants:
+1	history.rs	25774	`left == right` failed: Report { history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants:
+1	history.rs	24990	`left == right` failed: Report { history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants:
+1	history.rs	8474	`left == right` failed: Report { history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants:
+1	history.rs	27990	`left == right` failed: Report { history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants:
+1	history.rs	24684	`left == right` failed: Report { history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants:
+1	history.rs	24769	`left == right` failed: Report { history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants:
+1	history.rs	14243	`left == right` failed: [Loss { severity: Info, subject: "step/design.parametric-records-omitted", code: Some("step/design.parametric-records-omitted"), detail: "12 parametric/design record(s) were no
+1	history.rs	445	`left == right` failed: [Object {"fit": Array [Array [Number(0.0), Number(0.0), Number(0.0)], Array [Number(0.0), Number(0.0), Number(30.0)]], "id": String("w1"), "pts": Array [Array [Number(0.0), Num
+1	history.rs	20897	`left == right` failed: [Object {"id": String("k1"), "l": Number(0), "type": String("horizontal")}, Object {"id": String("k2"), "l": Number(1), "type": String("vertical")}, Object {"a": Number(0), "b"
+1	history.rs	25886	`left == right` failed: extra body false: Report { history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: Non
+1	history.rs	14494	`left == right` failed: flattened: feature "Modify": an unresolved body reference is not supported yet: cadmpeg did not resolve it to a model body
+1	history.rs	9914	`left == right` failed: not written: no feature history cadmpeg decodes: its one feature is kept in its native form
+1	history.rs	21836	`left == right` failed: {"features":[{"id":1,"name":"Base sketch","plane":{"name":"XY","type":"origin"},"sketch":{"constraints":[{"id":"k1","l":0,"type":"horizontal"},{"id":"k2","l":1,"type":"vertical
+1	history.rs	1130	along a centerline are not mapped yet
+1	history.rs	22878	cube","step":"","step_blob":"blobs/d7a85a92f392b61150475a82bb42ed911d7c8ea62db9761b901dac2e884868e8.step","suppressed":false,"type":"import"},{"component":1,"id":4,"name":"Base sketch","plane":{"name"
+1	history.rs	20832	deg
+1	history.rs	13993	failed: !report.losses().iter().any(|loss|
+1	history.rs	14183	failed: !report.losses().iter().any(|loss|
+1	history.rs	6482	failed: construction_flags(&document).iter().all(|(_, construction)| !construction)
+1	history.rs	26375	failed: document["features"].as_array().unwrap().iter().any(|f|
+1	history.rs	26718	failed: document["features"].as_array().unwrap().iter().any(|f| f["type"] == "draft")
+1	history.rs	14316	failed: document["features"][0]["sketch"]["constraints"].as_array().unwrap().is_empty()
+1	history.rs	2182	failed: document["params"].as_array().unwrap().iter().any(|p| p["name"] == "side")
+1	history.rs	23192	failed: extrude.reason.as_deref().unwrap().contains("without proven interior selections")
+1	history.rs	8017	failed: history_line(&report).contains("body without an earlier mapped name")
+1	history.rs	26149	failed: history_line(&report).contains("draft on a symmetric or two-sided extrude")
+1	history.rs	13505	failed: history_line(&report).contains("draft on a symmetric or two-sided extrude")
+1	history.rs	15515	failed: history_line(&report).contains("earlier feature has not named")
+1	history.rs	9423	failed: history_line(&report).contains("it holds no bodies")
+1	history.rs	3011	failed: history_line(&report).contains("no radial growth or cone angle")
+1	history.rs	13768	failed: history_line(&report).contains("not along the selected extrude side")
+1	history.rs	3673	failed: history_line(&report).contains("revolve axis is not resolved")
+1	history.rs	27649	failed: history_line(&report).contains("through-all cut has no earlier named body")
+1	history.rs	6534	failed: history_line(&report).starts_with("2 of 2 features rebuilt")
+1	history.rs	6788	failed: history_line(&report).starts_with("2 of 2 features rebuilt")
+1	history.rs	6748	failed: history_line(&report).starts_with("2 of 2 features rebuilt")
+1	history.rs	11797	failed: history_line(&report).starts_with("2 of 2 features rebuilt")
+1	history.rs	11821	failed: history_line(&report).starts_with("2 of 2 features rebuilt")
+1	history.rs	3576	failed: history_line(&report).starts_with("2 of 2 features rebuilt")
+1	history.rs	13745	failed: history_line(&report).starts_with("3 of 3 features rebuilt")
+1	history.rs	7286	failed: history_line(&report).starts_with("3 of 3 features rebuilt")
+1	history.rs	7621	failed: history_line(&report).starts_with("3 of 3 features rebuilt")
+1	history.rs	7495	failed: history_line(&report).starts_with("3 of 3 features rebuilt")
+1	history.rs	7463	failed: history_line(&report).starts_with("3 of 3 features rebuilt")
+1	history.rs	7400	failed: history_line(&report).starts_with("3 of 3 features rebuilt")
+1	history.rs	7432	failed: history_line(&report).starts_with("3 of 3 features rebuilt")
+1	history.rs	7679	failed: history_line(&report).starts_with("4 of 4 features rebuilt")
+1	history.rs	7885	failed: history_line(&report).starts_with("4 of 4 features rebuilt")
+1	history.rs	14220	failed: loss.detail.contains("solver scalar identities have no sketch entity binding")
+1	history.rs	18895	failed: matches!(report.outcome().unwrap().check, Check::NotApplicable(_))
+1	history.rs	18119	failed: matches!(report.outcome().unwrap().check, Check::Partial(_))
+1	history.rs	19304	failed: params.iter().any(|p|
+1	history.rs	18043	failed: report.losses().iter().any(|loss|
+1	history.rs	18787	failed: report.outcome().unwrap().features.iter().any(|f|
+1	history.rs	21738	failed: report.outcome().unwrap().features[1].reason.as_deref().unwrap().contains("could not be confirmed")
+1	history.rs	4251	feature "Hole": its face is not proven to exist before the hole
+1	history.rs	4277	feature "Hole": its face is not proven to exist before the hole
+1	history.rs	4322	feature "Hole": its face is not proven to exist before the hole
+1	history.rs	4371	feature "Hole": its face is not proven to exist before the hole
+1	history.rs	20522	of 18 constraints not carried (native design relation: its native operands have no resolved neutral relation ×11 [#1, #2, #3, #4, #5, #6, #7, #8 and 3 more]); its geometry is exact"]
+1	history.rs	22362	of 2 features rebuilt; unverified: verification turned off
+1	history.rs	3622	of 2 features rebuilt; unverified: verification turned off
+1	history.rs	17752	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	17863	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	6240	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	6268	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	5828	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	16680	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	16700	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	16837	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	16852	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	16633	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	25940	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	15700	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	25160	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	25086	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	28162	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	26949	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	3245	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	6172	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	6083	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	6035	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	5990	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	5925	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	5786	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	6121	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	history.rs	8397	{ severity: Info, subject: "step/design.parametric-records-omitted", code: Some("step/design.parametric-records-omitted"), detail: "11 parametric/design record(s) were not represented in STEP: scope=2
+1	history.rs	8242	{ severity: Info, subject: "step/design.parametric-records-omitted", code: Some("step/design.parametric-records-omitted"), detail: "12 parametric/design record(s) were not represented in STEP: scope=2
+1	history.rs	20644	{ severity: Info, subject: "step/design.parametric-records-omitted", code: Some("step/design.parametric-records-omitted"), detail: "15 parametric/design record(s) were not represented in STEP: scope=2
+1	history.rs	8344	{ severity: Info, subject: "step/design.parametric-records-omitted", code: Some("step/design.parametric-records-omitted"), detail: "15 parametric/design record(s) were not represented in STEP: scope=2
+1	history.rs	20591	{ severity: Info, subject: "step/design.parametric-records-omitted", code: Some("step/design.parametric-records-omitted"), detail: "17 parametric/design record(s) were not represented in STEP: scope=2
+1	history.rs	8299	{ severity: Info, subject: "step/design.parametric-records-omitted", code: Some("step/design.parametric-records-omitted"), detail: "25 parametric/design record(s) were not represented in STEP: scope=2
+1	history.rs	23238	{ source_id: Some("f3d:model:feature#2"), selected_face_ids: [], output: FeatureOutput { ids: [], method: NoOutput }, name: Some("Block"), kind: "native", status: Blocked, reason: Some("native is not 
+1	history.rs	23301	{ source_id: Some("f3d:model:feature#2"), selected_face_ids: [], output: FeatureOutput { ids: [], method: NoOutput }, name: Some("Block"), kind: "native", status: Blocked, reason: Some("native is not 
+1	history.rs	23110	{ source_id: Some("f3d:model:feature#2"), selected_face_ids: [], output: FeatureOutput { ids: [], method: NoOutput }, name: Some("Block"), kind: "native", status: Blocked, reason: Some("native is not 
+1	index.rs	72	access index 1 of JSON array of length 1
+1	mcp.rs	299	failed: report["features"]["verdicts"][verdict].as_u64().unwrap() > 0
+1	ops.rs	833	`Result::unwrap()` on an `Err` value: "its body selection is not completely readable: unknown variant `face`, expected one of `entity`, `native`, `sketch`, `sketch_entity`, `spatial_sketch_entity`, `s
+1	preflight.rs	296	`left == right` failed
+1	sketch.rs	2587	`left == right` failed
+1	tests.rs	636	`Result::unwrap()` on an `Err` value: "unknown variant `rack_pinion`, expected one of `rigid`, `revolute`, `slider`, `cylindrical`, `planar`, `ball`, `pin_slot`, `native` at line 1 column 1638"
+1	tests.rs	769	`left == right` failed
+1	tests.rs	226	`left == right` failed
+1	tests.rs	801	`left == right` failed
+1	tests.rs	162	`left == right` failed
+1	tests.rs	271	`left == right` failed
+1	tests.rs	123	`left == right` failed
+1	tests.rs	299	failed: report.losses().iter().any(|loss|
+1	tests.rs	444	failed: script.contains("parameter_table(json.loads(")
+1	topological_edges.rs	452	`Option::unwrap()` on a `None` value
+1	topological_edges.rs	28	`Result::unwrap()` on an `Err` value: "content: unknown variant `test:historical:edge#ring`, expected `vertex` or `ring` at line 1 column 10815"
+1	topological_edges.rs	28	`Result::unwrap()` on an `Err` value: "unknown variant `test:historical:edge#second`, expected `second` at line 1 column 34201"
+1	topological_edges.rs	799	`left == right` failed
+1	topological_edges.rs	397	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	topological_edges.rs	732	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	topological_edges.rs	210	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	topological_edges.rs	233	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
+1	topological_edges.rs	547	{ history_not_asked: false, result_note: None, board_bodies: None, board_summary: None, board_model_details: None, board_mask: None, board_variant: None, board_variants: [], board_source_inputs: [], b
