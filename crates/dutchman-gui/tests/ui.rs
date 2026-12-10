@@ -9249,13 +9249,17 @@ fn batch_summary_screenshots() {
             ("handle.f3d", serde_json::json!({"ok": true, "verification": {"status": "flattened"}, "losses": []})),
             ("cover.f3d", serde_json::json!({"ok": true, "losses": [{"level": "Info", "subject": "seam edges", "message": "Seam edges kept on the imported body"}]})),
         ].into_iter().map(|(name, report)| dutchman_gui::app::Row {
-            input: PathBuf::from(name), output: Some(PathBuf::from(name).with_extension("sc")),
+            input: { let path = dir.join(name); std::fs::write(&path, b"synthetic screenshot source").unwrap(); path }, output: Some(PathBuf::from(name).with_extension("sc")),
             status: Status::Converted, progress: None, report: Some(report), job: None, size: None,
         }).collect();
         harness.state_mut().preview_batch_for_test(rows);
         harness.run_steps(8);
         shot(&mut harness, &dir, &mut index, &format!("batch-summary-{locale}"), name,
             "Completed batch: perfect history and shape, real problems, harmless notes");
+        harness.get_by_label("Send these 2 files privately").click();
+        harness.run_steps(8);
+        shot(&mut harness, &dir, &mut index, &format!("batch-review-{locale}"), name,
+            "Private batch review before Send: summaries and original source attachments");
     }
     std::fs::write(dir.join(format!("batch-summary-{locale}.md")), index).unwrap();
 }

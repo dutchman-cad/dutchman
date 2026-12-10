@@ -219,7 +219,7 @@ pub struct App {
     /// the original, once "Send the whole file privately" was chosen in the review.
     private_send: Option<(usize, PrivateAttachment)>,
     batch_confirm: bool,
-    batch_private_results: Vec<(usize, Result<(), String>)>,
+    batch_private_results: crate::report_consent::Batch,
     /// The row the "Is there a problem?" panel is about, once chosen; else the first that needs
     /// attention.
     report_row: Option<usize>,
@@ -772,7 +772,7 @@ impl App {
             ),
             private_send: None,
             batch_confirm: false,
-            batch_private_results: Vec::new(),
+            batch_private_results: Default::default(),
             report_row: None,
             report_done: None,
             report_locale: crate::i18n::Locale::default(),
@@ -1649,6 +1649,10 @@ impl App {
     }
 
     fn open_consent(&mut self, index: usize) -> Result<(), String> {
+        self.prepare_consent(index, false)
+    }
+
+    fn prepare_consent(&mut self, index: usize, attach_source: bool) -> Result<(), String> {
         if self.salt.is_none() {
             self.salt = Some(dutchman::anon::Salt::random()?);
         }
@@ -1714,15 +1718,15 @@ impl App {
             .rows
             .get(index)
             .map(|row| &row.input)
-            .filter(|path| crate::onshape::is_bundle(path) && path.is_file());
+            .filter(|path| attach_source || (crate::onshape::is_bundle(path) && path.is_file()));
         let bundle = bundle_path
-            .map(|path| crate::onshape::ReportBundle::read(path))
+            .map(|path| if attach_source { crate::report_consent::Source::read(path) } else { crate::onshape::ReportBundle::read(path).map(|bundle| bundle.map(|bundle| crate::report_consent::Source::onshape(bundle.0))) })
             .transpose()?
             .flatten();
         if let Some(bundle) = &bundle {
             // Keep each fetched revision separate from earlier report attachments.
             folder = folder
-                .join("onshape")
+                .join(if attach_source { "source" } else { "onshape" })
                 .join(dutchman::report_send::hash(&bundle.0));
         }
         let prepared = if folder.join("prepared.json").exists() {
@@ -1986,7 +1990,7 @@ impl App {
                 self.report_done = None;
                 self.private_send = None;
         self.batch_confirm = false;
-        self.batch_private_results.clear();
+        self.batch_private_results = Default::default();
                 self.consent.card = None;
                 // Queued retries refer to the rows of the previous batch.
                 self.collision_retries.clear();
@@ -3654,7 +3658,7 @@ impl App {
                 self.report_done = None;
                 self.private_send = None;
         self.batch_confirm = false;
-        self.batch_private_results.clear();
+        self.batch_private_results = Default::default();
                 self.consent.card = None;
                 self.output_expanded = false;
                 self.keep_used_downloads();
@@ -4623,7 +4627,7 @@ impl App {
         self.report_done = None;
         self.private_send = None;
         self.batch_confirm = false;
-        self.batch_private_results.clear();
+        self.batch_private_results = Default::default();
         self.consent.card = None;
         self.rows.clear();
         self.offset = 0;
@@ -4981,32 +4985,26 @@ impl App {
             }
         }
         if !problems.is_empty() {
-            if ui.button(format(locale, Text::BatchSend, &[("count", &count)])).clicked() {
-                self.batch_confirm = true;
-            }
-            if self.batch_confirm {
-                ui.label(text(locale, Text::BatchConsent));
-                if ui.button(text(locale, Text::BatchConfirm)).clicked() {
-                    self.batch_confirm = false;
-                    self.batch_private_results.clear();
-                    for index in problems {
-                        // Explicitly select the original, never a previously selected bundle.
-                        let result = self.act(Action::Private(index, None), ui.ctx())
-                            .and_then(|()| self.dm_dutchy(index, ui.ctx()));
-                        self.batch_private_results.push((index, result));
+            if ui.add_enabled(!self.batch_confirm, egui::Button::new(format(locale, Text::BatchSend, &[("count", &count)]))).clicked() {
+                self.batch_private_results = Default::default();
+                for index in problems {
+                    let result = self.prepare_consent(index, true);
+                    let card = if result.is_ok() { self.consent.card.take() } else { None };
+                    if let Some(row) = self.rows.get(index) {
+                        self.batch_private_results.entries.push(crate::report_consent::BatchEntry::new(
+                            row.input.clone(), card, result.err(),
+                        ));
                     }
                 }
-                if ui.button(text(locale, Text::BatchCancel)).clicked() {
-                    self.batch_confirm = false;
-                }
+                self.batch_confirm = true;
             }
         }
-        for (index, result) in &self.batch_private_results {
-            if let Some(row) = self.rows.get(*index) {
-                ui.label(format!("{}: {}", file_name(&row.input), match result {
-                    Ok(()) => text(locale, Text::BatchReady),
-                    Err(error) => error.as_str(),
-                }));
+        if self.batch_confirm {
+            let endpoint = dutchman::report_send::endpoint();
+            #[cfg(feature = "test-support")]
+            let endpoint = self.consent.test_transport.as_ref().map(|(url, _)| url.clone()).or(endpoint);
+            if self.batch_private_results.ui(ui, endpoint, &mut self.consent.ids) {
+                self.batch_confirm = false;
             }
         }
         let notes: Vec<_> = self.rows.iter().filter(|row| row.report.as_ref().is_some_and(|report| {
@@ -6815,14 +6813,14 @@ mod tests {
         }).collect();
         h.run_steps(4);
         assert_eq!(h.state().batch_problem_indices(), vec![1]);
-        assert!(h.state().batch_private_results.is_empty());
+        assert!(h.state().batch_private_results.entries.is_empty());
         h.get_by_label("Send these 1 files privately").click();
         h.run_steps(4);
-        assert!(h.state().batch_private_results.is_empty());
-        h.get_by_label("Open private send steps").click();
-        h.run_steps(4);
-        assert_eq!(h.state().batch_private_results.len(), 1);
-        assert_eq!(h.state().batch_private_results[0].0, 1);
+        assert_eq!(h.state().batch_private_results.entries.len(), 1);
+        assert_eq!(h.state().batch_private_results.entries[0].file, PathBuf::from("synthetic-1.f3d"));
+        // Missing sources are shown as failures; opening review never submits a summary alone.
+        assert!(h.state().batch_private_results.entries[0].card.is_none());
+        assert!(h.state().consent.ids.is_empty());
     }
 
     use serde_json::json;

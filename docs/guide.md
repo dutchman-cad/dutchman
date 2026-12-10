@@ -1630,8 +1630,13 @@ The app groups completed results so you can review both successes and problems:
   that stopped or flattened. The summary lists the affected original files.
 - **Notes only** stays collapsed. These notes do not change the shape.
 
-**Send these files privately** asks for confirmation, then opens the same private Discord
-steps as a single-file report for each problem file. Attach the originals in the private
-conversation; opening the steps does not upload them. Per-file results say whether those
-steps opened or show an error. Nothing is posted publicly. Files without verification or
+**Send these N files privately** opens one review listing only the problem files,
+with each report summary and its original source attachment (the original
+`.onshape-bundle` for Onshape). Nothing is uploaded until you click **Send**.
+Send uploads each through the private cloud report inbox and shows per-file progress
+and results: sent, too large, or failed with a reason. The same 25 MiB request limit
+and reserved metadata overhead apply as in the single-file review. Files that cannot
+fit must use their original source with the private-send card's DM/upload-link route;
+the review identifies those files rather than silently sending only their summaries.
+Logs stay local and public test permission stays off. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.

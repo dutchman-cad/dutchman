@@ -616,10 +616,10 @@
   "batch.notes": "{count} files converted with notes only",
   "batch.notes_shape": "These notes don't change the shape.",
   "batch.send": "Send these {count} files privately",
-  "batch.consent": "Open the existing private Discord steps for each listed file. Attach each original file in the private conversation; nothing is posted publicly. Opening the steps does not upload a file.",
-  "batch.confirm": "Open private send steps",
+  "batch.consent": "Review each summary and attached original source file. Nothing is uploaded until Send.",
+  "batch.confirm": "Send",
   "batch.cancel": "Cancel",
-  "batch.ready": "Private steps opened; attach the file in the private conversation",
+  "batch.ready": "Sent privately to the cloud inbox",
   "batch.perfect": "{count} files converted perfectly. Open them in SolidCraft",
   "batch.open": "Open"
 }

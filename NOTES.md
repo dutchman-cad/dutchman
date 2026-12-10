@@ -1,23 +1,22 @@
-# Completed batch review
+# Completed batch review, round 2
 
-The classifier is in crates/dutchman-gui/src/batch_summary.rs. It reads the existing
-JSON Report fields: ok, losses.level, losses.subject/code, verification.status,
-mode, and the shared present::incomplete completeness/placement policy.
-Non-Info geometry/history losses, verification differences, flattening, partial history,
-and failed conversions count as problems. Appearance and annotation losses are notes.
-A perfect result requires history mode and verified shape, with at most Info losses.
-Unknown/unverified results stay in their detailed cards, without a perfect claim.
+Problem-file selection still uses batch_summary's existing classification. The batch
+button now freezes only those rows into one review, showing each original file,
+attachment size, exact report metadata, and privacy terms. No report is submitted
+before Send. Source attachments use report_send::Prepared and submit, just as the
+single-file Onshape attachment review does; the single-file flow remains available.
+Onshape keeps its original .onshape-bundle archive.
 
-Screenshot case: batch_summary_screenshots, 1280x800, English and German locales,
-light and dark. Synthetic bracket, housing, handle, and cover names cover all groups.
-German strings follow the pending-English catalog convention.
+Send starts background uploads and each row displays the actual transport result.
+Unreadable sources fail with their reason; over-limit sources are identified for the
+original-file DM/upload-link fallback. They never silently become summary-only sends.
+The existing compressed bundle, complete multipart request and uncompressed source
+limits apply. Logs stay local and public test permission is off.
 
-Private reporting reuses Action::Private and dm_dutchy, with one batch confirmation.
-The existing route is manual Discord attachment, not a file upload API. Per-file
-results mean steps opened, not delivery. Multiple calls open the same private DM and
-copy each report message in turn; the clipboard retains the last message. Actual
-attachment/delivery remains manual. An automatic batch uploader is not available in
-the existing path, so automatic delivery cannot be claimed or tested here.
+Updated consent/selection tests, added a batch consent and oversized-source test,
+and extended batch_summary_screenshots with the review before Send in both themes
+and locales. Screenshot attachments are synthetic bytes. Updated the desktop and
+guide sections, pending-English strings, and changelog.
 
-Cargo and GUI rendering were not run in this lane, as instructed. CI must compile,
-format, test classification and consent selection, and render the screenshot case.
+No cargo, builds, tests, or screenshot rendering were run, as instructed. CI still
+needs to compile, format, lint, run the GUI tests and render the screenshot case.
