@@ -360,7 +360,7 @@ fn part(name: &str, features: u64) -> Model {
     let rows: Vec<Value> = (1..=features)
         .map(|at| {
             json!({"id": format!("test:design:feature#{}", at + 1000), "name": format!("SecretFeature{at}"),
-                "definition": {"operation": {"kind": "native", "value": {"kind": "Mystery", "native_options": {}, "source_settings": {}}}}})
+                "definition": {"operation": {"kind": "native", "value": {"kind": "test:Mystery", "native_options": {}, "source_settings": {}}}}})
         })
         .collect();
     if !rows.is_empty() {

@@ -2177,20 +2177,40 @@ fn a_part_keeps_only_the_decode_losses_of_its_own_design() {
 #[cfg(test)]
 #[test]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
-fn sketch_owner_lists_override_feature_owners_and_unresolved_sketches_have_none() {
+fn a_sketch_belongs_to_the_scope_whose_timeline_holds_its_owning_feature() {
+    // The design layer is the only owner of a sketch: the scope whose timeline holds the feature
+    // that owns it. (A component's own list of sketches, which used to override this, is gone.)
     let mut wire = serde_json::to_value(cadmpeg_ir::CadIr::empty()).unwrap();
-    let owner_a = "test:model:component#a";
-    let owner_b = "test:model:component#b";
-    let listed = "test:model:sketch#listed";
-    let feature_only = "test:model:sketch#feature";
-    wire["model"]["product_definitions"] = json!([
-        {"id": owner_a, "kind": "part", "bodies": [], "sketches": [listed], "bom_properties": {}, "storage":{"kind":"embedded"}, "occurrences":[], "instance_bodies":[]},
-        {"id": owner_b, "kind": "part", "bodies": [], "bom_properties": {}, "sketches": [], "storage":{"kind":"embedded"}, "occurrences":[], "instance_bodies":[]}
+    let (owner_a, owner_b) = ("test:design:component#a", "test:design:component#b");
+    let (timeline_a, timeline_b) = ("test:design:container#a", "test:design:container#b");
+    let (feature_a, feature_b) = ("test:design:feature#a", "test:design:feature#b");
+    let (first, second, stray) = (
+        "test:design:sketch#first",
+        "test:design:sketch#second",
+        "test:design:sketch#stray",
+    );
+    let native = json!({"kind": "native", "value": {"kind": "test:Sketch", "native_options": {}, "source_settings": {}}});
+    let sketch = |id: &str, owner: &str| {
+        json!({"id": id, "owner": owner, "plane": {"kind": "unresolved"},
+            "solve": {"status": "current"}, "native_options": {}, "source_settings": {}})
+    };
+    let design = &mut wire["design"];
+    design["scopes"] = json!([
+        {"definition": owner_a, "roots": [timeline_a], "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []},
+        {"definition": owner_b, "roots": [timeline_b], "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []},
     ]);
-    wire["model"]["features"] = json!([
-        {"id": "test:model:feature#listed", "ordinal": 0, "product_definition": owner_b, "suppressed": false, "outputs": [], "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": listed}}}}, "dependencies": [], "source_properties": {}, "source_content": []},
-        {"id": "test:model:feature#feature", "ordinal": 1, "product_definition": owner_b, "suppressed": false, "outputs": [], "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": feature_only}}}}, "dependencies": [], "source_properties": {}, "source_content": []},
-        {"id": "test:model:feature#unresolved", "ordinal": 2, "product_definition": owner_b, "suppressed": false, "outputs": [], "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "unresolved"}}}}, "dependencies": [], "source_properties": {}, "source_content": []}
+    design["containers"] = json!([
+        {"kind": "ordered", "value": {"id": timeline_a, "kind": "timeline", "members": [{"kind": "feature", "value": feature_a}], "folders": [], "rollback": {"kind": "end"}}},
+        {"kind": "ordered", "value": {"id": timeline_b, "kind": "timeline", "members": [{"kind": "feature", "value": feature_b}], "folders": [], "rollback": {"kind": "end"}}},
+    ]);
+    design["features"] = json!([
+        {"id": feature_a, "name": "A", "definition": {"operation": native}},
+        {"id": feature_b, "name": "B", "definition": {"operation": native}},
+    ]);
+    design["sketches"] = json!([
+        sketch(first, feature_a),
+        sketch(second, feature_b),
+        sketch(stray, "test:design:feature#elsewhere"),
     ]);
     let model = Model {
         ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
@@ -2206,8 +2226,8 @@ fn sketch_owner_lists_override_feature_owners_and_unresolved_sketches_have_none(
     assert_eq!(
         sketch_owners(&model),
         BTreeMap::from([
-            (listed.to_owned(), owner_a.to_owned()),
-            (feature_only.to_owned(), owner_b.to_owned()),
+            (first.to_owned(), owner_a.to_owned()),
+            (second.to_owned(), owner_b.to_owned()),
         ])
     );
 }

@@ -4,6 +4,8 @@
 #![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+mod common;
+
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -23,7 +25,7 @@ fn feature(id: &str, ordinal: u64, definition: Value) -> Value {
 
 fn model(wire: &Value) -> Model {
     Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         fidelity: None,
         name: "Synthetic edge selections".to_owned(),
         source_file: None,

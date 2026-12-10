@@ -735,14 +735,9 @@ mod tests {
     }
 
     fn model() -> Model {
-        let mut wire = serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
-        wire["model"]["parameters"] = json!([{
-            "id":"f3d:model:parameter#1", "name":"depth", "expression":"10 mm",
-            "value":{"kind":"length","value":10}, "ordinal":0,
-            "dependencies":[],"properties":{}
-        }]);
-        Model {
-            ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        use crate::testing::design::{datum, parameter, with_design};
+        let model = Model {
+            ir: cadmpeg_ir::examples::unit_cube().unwrap(),
             fidelity: None,
             name: "Cube".to_owned(),
             source_file: None,
@@ -751,7 +746,26 @@ mod tests {
             merge_bodies: false,
             openscad: None,
             assembly: None,
-        }
+        };
+        with_design(
+            model,
+            vec![datum(1, "XY")],
+            Vec::new(),
+            vec![parameter(1, "depth", "10 mm", "length", Some(10.0), None)],
+        )
+    }
+
+    /// `model` with the rows of its design parameters edited.
+    fn edited(model: &mut Model, edit: impl FnOnce(&mut Vec<Value>)) {
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let rows = wire["design"]["parameters"].as_array_mut().unwrap();
+        edit(rows);
+        rows.sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    }
+
+    fn set_expression(row: &mut Value, expression: &str) {
+        row["definition"]["value"]["tokens"][0]["value"] = json!(expression);
     }
 
     #[test]
@@ -811,13 +825,10 @@ mod tests {
             assert!(!failed(&report));
         }
         let mut model = model();
-        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        wire["model"]["parameters"][0]["expression"] = json!("unsupported()");
-        wire["model"]["parameters"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("value");
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        edited(&mut model, |rows| {
+            set_expression(&mut rows[0], "unsupported()");
+            rows[0].as_object_mut().unwrap().remove("value");
+        });
         let report = parameters(&model, Ok(vec![json!({"parameters":[]})]));
         assert_eq!(report[0]["name"], Value::Null);
         assert_eq!(report[0]["check"]["status"], "not_checked");
@@ -840,25 +851,23 @@ mod tests {
     #[test]
     fn renamed_parameter_identity_is_retained_without_checking_its_value() {
         let mut model = model();
-        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        wire["model"]["parameters"][0]["name"] = json!("depth value");
-        let mut angle = wire["model"]["parameters"][0].clone();
-        angle["id"] = json!("f3d:model:parameter#2");
-        angle["name"] = json!("angle");
-        angle["ordinal"] = json!(1);
-        angle["expression"] = json!("90 deg");
-        angle["value"] = json!({"kind":"angle","value":std::f64::consts::FRAC_PI_2});
-        wire["model"]["parameters"]
-            .as_array_mut()
-            .unwrap()
-            .push(angle);
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        edited(&mut model, |rows| {
+            rows[0]["name"] = json!("depth value");
+            rows.push(crate::testing::design::parameter(
+                2,
+                "angle",
+                "90 deg",
+                "angle",
+                Some(std::f64::consts::FRAC_PI_2),
+                None,
+            ));
+        });
         let report = parameters(
             &model,
             Ok(vec![json!({"parameters":[
             {"name":"depth_value","unit":"mm","value":11}, {"name":"angle","unit":"rad","value":90} ]})]),
         );
-        assert_eq!(report[0]["source_id"], "f3d:model:parameter#1");
+        assert_eq!(report[0]["source_id"], "synthetic:design:parameter#1");
         assert_eq!(report[0]["name"], "depth_value");
         assert_eq!(report[0]["check"]["status"], "not_checked");
         assert_eq!(report[1]["check"]["status"], "pass");
@@ -910,16 +919,13 @@ mod tests {
             ("depth", "2 + 2"),
         ] {
             let mut model = model();
-            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-            wire["model"]["parameters"][0]["name"] = json!(name);
-            wire["model"]["parameters"][0]["expression"] = json!(expression);
-            if name == "depth" {
-                wire["model"]["parameters"][0]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("value");
-            }
-            model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+            edited(&mut model, |rows| {
+                rows[0]["name"] = json!(name);
+                set_expression(&mut rows[0], expression);
+                if name == "depth" {
+                    rows[0].as_object_mut().unwrap().remove("value");
+                }
+            });
             let mut report = Report::default();
             let outcome = compare_report(
                 &NoParameterReplay,

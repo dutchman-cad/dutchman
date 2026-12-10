@@ -244,3 +244,33 @@ pub(crate) fn design_parameter(
     }
     row
 }
+
+/// Design-layer input builders, shared with the integration tests.
+#[path = "../tests/common/mod.rs"]
+pub(crate) mod design;
+
+/// Design rows given as a list or a JSON array.
+pub(crate) trait Rows {
+    fn rows(self) -> Vec<Value>;
+}
+
+impl Rows for Vec<Value> {
+    fn rows(self) -> Vec<Value> {
+        self
+    }
+}
+
+impl Rows for Value {
+    fn rows(self) -> Vec<Value> {
+        match self {
+            Value::Array(rows) => rows,
+            other => vec![other],
+        }
+    }
+}
+
+/// `model` with its history stated as design rows (see [`design`]): `features` in timeline
+/// order, and `parameters`.
+pub(crate) fn design_with(model: Model, features: impl Rows, parameters: impl Rows) -> Model {
+    design::with_design(model, features.rows(), Vec::new(), parameters.rows())
+}

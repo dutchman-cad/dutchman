@@ -272,7 +272,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::testing::{cube, feature, with};
+    use crate::testing::design::{datum, lit, native};
+    use crate::testing::{cube, design_with as with};
 
     #[test]
     fn a_design_without_history_has_one_part_and_says_why_nothing_maps() {
@@ -291,23 +292,17 @@ mod tests {
 
     #[test]
     fn each_feature_gets_the_mappers_verdict() {
-        let native = json!({"kind": "native", "value": {"kind": "X", "parameters": {}}});
-        let mut suppressed = feature(2, 1, "Hidden", native.clone());
-        suppressed["suppressed"] = json!(true);
+        let mut suppressed = native(2, "Hidden", "X");
+        suppressed["suppressed"] = lit(json!(true));
         let model = with(
             cube(),
-            json!([
-                feature(
-                    1,
-                    0,
-                    "XY",
-                    json!({"kind": "datum_principal_plane", "value": {"plane": "top"}})
-                ),
+            vec![
+                datum(1, "XY"),
                 suppressed,
-                feature(3, 2, "Odd", native.clone()),
-                feature(4, 3, "Later", native),
-            ]),
-            json!([]),
+                native(3, "Odd", "X"),
+                native(4, "Later", "X"),
+            ],
+            vec![],
         );
         let parts = SolidCraftWriter::new().verdicts(&model);
         let verdicts: Vec<(Option<&str>, Verdict)> = parts[0]

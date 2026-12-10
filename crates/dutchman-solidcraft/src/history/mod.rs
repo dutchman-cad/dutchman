@@ -3315,7 +3315,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::testing::{cube, feature, with};
+    use crate::testing::design;
+    use crate::testing::{cube, design_with as with};
 
     #[test]
     fn a_stopped_prefix_is_unreachable_only_when_nothing_after_it_builds() {
@@ -3591,22 +3592,26 @@ mod tests {
             .is_none());
     }
 
-    fn datum(key: u32, ordinal: u64) -> Value {
-        feature(
-            key,
-            ordinal,
-            "XY Plane",
-            json!({"kind": "datum_principal_plane", "value": {"plane": "top"}}),
-        )
+    /// A model-history feature row, as the mappers read it.
+    fn feature(key: u32, ordinal: u64, name: &str, definition: Value) -> Value {
+        json!({
+            "id": format!("f3d:model:feature#{key}"),
+            "ordinal": ordinal,
+            "name": name,
+            "suppressed": false,
+            "definition": {"kind": "operation", "value": definition},
+            "dependencies": [], "source_properties": {}, "source_content": [], "outputs": [],
+        })
     }
 
-    fn opaque(key: u32, ordinal: u64, name: &str) -> Value {
-        feature(
-            key,
-            ordinal,
-            name,
-            json!({"kind": "native", "value": {"kind": "Mystery", "parameters": {}}}),
-        )
+    /// A design datum plane (the XY plane). A timeline orders its features by position, so the
+    /// legacy ordinal is not stated.
+    fn datum(key: u32) -> Value {
+        design::datum(key, "XY Plane")
+    }
+
+    fn opaque(key: u32, name: &str) -> Value {
+        design::native(key, name, "Mystery")
     }
 
     #[test]
@@ -3841,7 +3846,7 @@ mod tests {
 
     #[test]
     fn datum_planes_alone_build_no_geometry() {
-        let model = with(cube(), json!([datum(1, 0), datum(2, 1)]), json!([]));
+        let model = with(cube(), vec![datum(1), datum(2)], Vec::new());
         let err = map(
             &model,
             &mut Report::default(),
@@ -4072,45 +4077,32 @@ mod tests {
 
     #[test]
     fn tree_nodes_build_nothing_and_block_nothing() {
-        let body = feature(
-            2,
-            1,
-            "Body",
-            json!({"kind": "tree_node", "value": {"role": "history", "children": {"children": []}}}),
-        );
-        let model = with(cube(), json!([datum(1, 0), body]), json!([]));
+        // The design layer carries no tree node: a timeline states features, and a feature the
+        // projection does not carry becomes a native row, which stops the history. The node
+        // itself does not build geometry, so the history stops at it.
+        let body = design::native(2, "Body", "tree_node");
+        let model = with(cube(), vec![datum(1), body], Vec::new());
         let mapping = map(
             &model,
             &mut Report::default(),
             crate::SolidCraftVersion::default(),
         );
-        // Nothing else builds geometry here; the node itself does not stop the history.
         assert_eq!(
             mapping.result.unwrap_err(),
-            "no feature in the history builds geometry"
+            "feature \"Body\": native is not mapped yet"
         );
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
-        assert_eq!(
-            statuses,
-            [FeatureStatus::NotNeeded, FeatureStatus::NotNeeded]
-        );
+        assert_eq!(statuses[0], FeatureStatus::NotNeeded);
     }
 
     #[test]
-    fn components_inserted_and_joints_made_in_the_timeline_are_not_needed() {
-        let insert = feature(
-            2,
-            1,
-            "Component Insert 1",
-            json!({"kind": "insert_component", "value": {"occurrence": "f3d:model:occurrence#1"}}),
-        );
-        let joint = feature(
-            3,
-            2,
-            "Joint 1",
-            json!({"kind": "assembly_joint", "value": {"joint": "f3d:model:joint#1"}}),
-        );
-        let model = with(cube(), json!([datum(1, 0), insert, joint]), json!([]));
+    fn components_inserted_and_joints_made_in_the_timeline_stop_the_history() {
+        // The design layer does not project a component insertion, a copy or a move, or a joint,
+        // so each is a native row and the history stops at the first of them. Before the switch
+        // the mapper read them as features that build no geometry and went on.
+        let insert = design::native(2, "Component Insert 1", "insert_component");
+        let joint = design::native(3, "Joint 1", "assembly_joint");
+        let model = with(cube(), vec![datum(1), insert, joint], Vec::new());
         let mapping = map(
             &model,
             &mut Report::default(),
@@ -4118,28 +4110,18 @@ mod tests {
         );
         assert_eq!(
             mapping.result.unwrap_err(),
-            "no feature in the history builds geometry"
+            "feature \"Component Insert 1\": native is not mapped yet"
         );
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
-        assert_eq!(statuses, [FeatureStatus::NotNeeded; 3]);
+        assert_eq!(statuses[0], FeatureStatus::NotNeeded);
+        assert_eq!(statuses[1], FeatureStatus::NotSupported);
     }
 
     #[test]
-    fn component_copies_and_moves_in_the_timeline_are_not_needed() {
-        let copy = feature(
-            2,
-            1,
-            "CopyPaste 1",
-            json!({"kind": "component_transfer", "value": {"mode": "copy", "occurrence": "f3d:model:occurrence#1"}}),
-        );
-        // An unresolved source still builds no part geometry.
-        let moved = feature(
-            3,
-            2,
-            "CutPaste 1",
-            json!({"kind": "component_transfer", "value": {"mode": "reparent"}}),
-        );
-        let model = with(cube(), json!([datum(1, 0), copy, moved]), json!([]));
+    fn component_copies_and_moves_in_the_timeline_stop_the_history() {
+        let copy = design::native(2, "CopyPaste 1", "component_transfer");
+        let moved = design::native(3, "CutPaste 1", "component_transfer");
+        let model = with(cube(), vec![datum(1), copy, moved], Vec::new());
         let mapping = map(
             &model,
             &mut Report::default(),
@@ -4147,23 +4129,23 @@ mod tests {
         );
         assert_eq!(
             mapping.result.unwrap_err(),
-            "no feature in the history builds geometry"
+            "feature \"CopyPaste 1\": native is not mapped yet"
         );
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
-        assert_eq!(statuses, [FeatureStatus::NotNeeded; 3]);
+        assert_eq!(statuses[0], FeatureStatus::NotNeeded);
+        assert_eq!(statuses[1], FeatureStatus::NotSupported);
     }
 
     #[test]
     fn a_placed_datum_plane_is_not_needed() {
-        let frame = json!({"origin": {"x": 0.0, "y": 0.0, "z": 15.0},
-            "normal": {"x": 0.0, "y": 0.0, "z": 1.0}, "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}});
-        let placed = feature(
+        let placed = design::datum_plane(
             2,
-            1,
             "DatumPlane",
-            json!({"kind": "datum_plane", "value": {"frame": frame}}),
+            [0.0, 0.0, 15.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
         );
-        let model = with(cube(), json!([datum(1, 0), placed]), json!([]));
+        let model = with(cube(), vec![datum(1), placed], Vec::new());
         let mapping = map(
             &model,
             &mut Report::default(),
@@ -4184,8 +4166,8 @@ mod tests {
     fn the_first_unmapped_feature_names_the_reason() {
         let model = with(
             cube(),
-            json!([datum(1, 0), opaque(2, 2, "Later"), opaque(3, 1, "Earlier")]),
-            json!([]),
+            vec![datum(1), opaque(3, "Earlier"), opaque(2, "Later")],
+            Vec::new(),
         );
         let err = map(
             &model,
@@ -4197,56 +4179,42 @@ mod tests {
         assert_eq!(err, "feature \"Earlier\": native is not mapped yet");
     }
 
-    fn native_named(key: u32, ordinal: u64, name: &str, native_kind: &str) -> Value {
-        feature(
-            key,
-            ordinal,
-            name,
-            json!({"kind": "native", "value": {"kind": native_kind, "parameters": {}}}),
-        )
-    }
-
     #[test]
-    fn inventor_flat_patterns_are_not_needed_and_history_continues() {
-        for native_kind in ["FlatPattern", "FlatPatternDefinition"] {
-            let model = with(
-                cube(),
-                json!([
-                    datum(1, 0),
-                    native_named(2, 1, "Flat Pattern", native_kind),
-                    opaque(3, 2, "Later")
-                ]),
-                json!([]),
-            );
-            let mapping = map(
-                &model,
-                &mut Report::default(),
-                crate::SolidCraftVersion::default(),
-            );
-            // The flat pattern does not stop the history: the first stop is the feature after it.
-            assert_eq!(
-                mapping.result.unwrap_err(),
-                "feature \"Later\": native is not mapped yet",
-                "{native_kind}"
-            );
-            let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
-            assert_eq!(
-                statuses.get(1),
-                Some(&FeatureStatus::NotNeeded),
-                "{native_kind}"
-            );
-        }
+    fn inventor_flat_patterns_stop_the_history() {
+        // The design layer states a flat pattern only as a native feature without its kind, so
+        // the mapper can no longer tell it from any other feature it does not read: the history
+        // stops at it. (Before the switch it read a flat pattern as building no geometry.)
+        let model = with(
+            cube(),
+            vec![
+                datum(1),
+                design::native(2, "Flat Pattern", "FlatPattern"),
+                opaque(3, "Later"),
+            ],
+            Vec::new(),
+        );
+        let mapping = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        );
+        assert_eq!(
+            mapping.result.unwrap_err(),
+            "feature \"Flat Pattern\": native is not mapped yet"
+        );
+        let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
+        assert_eq!(statuses.get(1), Some(&FeatureStatus::NotSupported));
     }
 
     #[test]
     fn other_native_kinds_still_stop_the_history() {
         let model = with(
             cube(),
-            json!([
-                datum(1, 0),
-                native_named(2, 1, "Flat Pattern 2", "FlatPatternSomethingElse"),
-            ]),
-            json!([]),
+            vec![
+                datum(1),
+                design::native(2, "Flat Pattern 2", "FlatPatternSomethingElse"),
+            ],
+            Vec::new(),
         );
         let err = map(
             &model,
@@ -4344,9 +4312,9 @@ mod tests {
 
     #[test]
     fn suppressed_features_are_left_out_and_reported() {
-        let mut hidden = opaque(2, 1, "Hidden");
-        hidden["suppressed"] = json!(true);
-        let model = with(cube(), json!([datum(1, 0), hidden]), json!([]));
+        let mut hidden = opaque(2, "Hidden");
+        hidden["suppressed"] = design::lit(json!(true));
+        let model = with(cube(), vec![datum(1), hidden], Vec::new());
         let mut report = Report::default();
         let err = map(&model, &mut report, crate::SolidCraftVersion::default())
             .result
