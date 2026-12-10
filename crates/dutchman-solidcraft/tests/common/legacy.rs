@@ -807,25 +807,19 @@ fn hole(value: &Value) -> Option<Value> {
         if let Some(pitch) = specification["pitch"].as_f64() {
             spec.insert("pitch".to_owned(), length(&json!(pitch))?);
         }
-        match specification["hand"].as_str() {
-            Some(hand @ ("left" | "right")) => {
-                spec.insert("hand".to_owned(), json!(hand));
-            }
-            _ => {}
+        if let Some(hand @ ("left" | "right")) = specification["hand"].as_str() {
+            spec.insert("hand".to_owned(), json!(hand));
         }
         if let Some(modeled) = specification["modeled"].as_bool() {
             spec.insert("modeled".to_owned(), lit(json!(modeled)));
         }
         match specification["depth"]["kind"].as_str() {
             Some("blind") => {
-                if let Some(depth) = length(&specification["depth"]["depth"]) {
-                    spec.insert(
-                        "length".to_owned(),
-                        json!({"kind": "blind", "value": depth}),
-                    );
-                } else {
-                    return None;
-                }
+                let depth = length(&specification["depth"]["depth"])?;
+                spec.insert(
+                    "length".to_owned(),
+                    json!({"kind": "blind", "value": depth}),
+                );
             }
             Some("tapped_standard") => {
                 spec.insert("length".to_owned(), json!({"kind": "standard"}));
