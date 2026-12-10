@@ -23,6 +23,9 @@ use super::{feature_id, lit, xyz, SCOPE, TIMELINE};
 #[path = "legacy_primitives.rs"]
 mod primitives;
 
+#[path = "legacy_dress_up.rs"]
+mod dress_up;
+
 /// [`dutchman_core::ir_wire::from_str`] for a document whose history is stated as model rows.
 pub fn from_str(text: &str) -> Result<CadIr, String> {
     from_value(serde_json::from_str(text).map_err(|e| e.to_string())?)
@@ -371,6 +374,9 @@ fn native(kind: &str) -> Value {
 fn operation(op: &Value) -> Value {
     let kind = op["kind"].as_str().unwrap_or("unknown");
     let value = &op["value"];
+    if let Some(converted) = dress_up::operation(kind, value) {
+        return converted;
+    }
     let converted = match kind {
         "sketch" => match (
             value.pointer("/sketch/kind").and_then(Value::as_str),

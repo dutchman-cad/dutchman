@@ -173,10 +173,39 @@ pub(super) fn project(
                     )
                 }
             }
-            let direction = pull
-                .get("resolved")
-                .and_then(super::json::vector)
-                .ok_or("its draft direction is not resolved")?;
+            let direction =
+                if let Some(direction) = pull.get("resolved").and_then(super::json::vector) {
+                    direction
+                } else {
+                    // A perpendicular construction on this neutral plane states the
+                    // implicit pull even when no cached direction was stored.
+                    let inputs = pull
+                        .get("inputs")
+                        .and_then(Value::as_array)
+                        .ok_or("its draft direction is not resolved")?;
+                    let [input] = inputs.as_slice() else {
+                        return Err("its draft direction is not resolved".into());
+                    };
+                    if input.pointer("/role/subject").and_then(Value::as_str) != Some("whole")
+                        || input.pointer("/role/relation/kind").and_then(Value::as_str)
+                            != Some("perpendicular")
+                        || input.pointer("/reference/kind").and_then(Value::as_str) != Some("built")
+                        || input
+                            .pointer("/reference/value/kind")
+                            .and_then(Value::as_str)
+                            != Some("plane")
+                        || input.pointer("/reference/value/inputs") != neutral.get("inputs")
+                    {
+                        return Err("its draft direction is not resolved".into());
+                    }
+                    let mut direction = normal;
+                    if input.get("reversed").and_then(Value::as_bool) == Some(true) {
+                        for component in &mut direction {
+                            *component = -*component;
+                        }
+                    }
+                    direction
+                };
             let same = normal == direction;
             let opposite = normal.iter().zip(direction.iter()).all(|(a, b)| *a == -*b);
             if !same && !opposite {
