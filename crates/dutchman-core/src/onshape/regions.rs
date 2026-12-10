@@ -1358,7 +1358,7 @@ fn source_loops(sketch: &str, model: &History, budget: &mut Budget) -> Mapping<L
         if wire.pointer("/geometry/kind").and_then(Value::as_str) == Some("point") {
             continue;
         }
-        edges.push(Edge::new(entity.id().as_str().to_owned(), &wire)?);
+        edges.push(Edge::new(entity.id().as_str().to_owned(), wire)?);
     }
     attach_tangencies(&mut edges, model, budget)?;
     let scale = edges

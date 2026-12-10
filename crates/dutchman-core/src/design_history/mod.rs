@@ -431,18 +431,22 @@ fn sort_scopes(
             };
             let mut refs = Vec::new();
             crate::assembly::strings(feature.get("definition").unwrap_or(&Value::Null), &mut refs);
-            needs[index].extend(
-                refs.into_iter()
-                    .filter_map(|id| builder.get(id).copied())
-                    .filter(|there| *there != index),
-            );
+            if let Some(need) = needs.get_mut(index) {
+                need.extend(
+                    refs.into_iter()
+                        .filter_map(|id| builder.get(id).copied())
+                        .filter(|there| *there != index),
+                );
+            }
         }
     }
     let mut done: BTreeSet<usize> = BTreeSet::new();
     let mut sorted = Vec::new();
     while sorted.len() < order.scopes.len() {
         let next = (0..order.scopes.len())
-            .find(|index| !done.contains(index) && needs[*index].is_subset(&done))
+            .find(|index| {
+                !done.contains(index) && needs.get(*index).is_some_and(|need| need.is_subset(&done))
+            })
             .ok_or("the components' histories use each other's sketches, so they have no order")?;
         done.insert(next);
         sorted.push(next);
@@ -453,7 +457,7 @@ fn sort_scopes(
         .collect();
     order.scopes = sorted
         .into_iter()
-        .filter_map(|index| scopes[index].take())
+        .filter_map(|index| scopes.get_mut(index).and_then(Option::take))
         .collect();
     order.members = order
         .scopes

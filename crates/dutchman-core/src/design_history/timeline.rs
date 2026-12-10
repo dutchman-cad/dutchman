@@ -75,7 +75,7 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
         order.rolled_back.extend(rolled_back.iter().cloned());
         order.scopes.push(ScopeOrder {
             definition,
-            members: flat.members[first..].to_vec(),
+            members: flat.members.get(first..).unwrap_or_default().to_vec(),
             rolled_back,
         });
     }

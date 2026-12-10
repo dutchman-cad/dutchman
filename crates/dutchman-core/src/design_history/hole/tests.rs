@@ -63,7 +63,7 @@ fn bore(diameter: f64) -> Value {
 }
 
 fn project_hole(operation: Value) -> (Vec<Value>, Report) {
-    let mut ir = design_only(
+    let ir = design_only(
         vec![
             feature(1, "Block", extrude(1, Some(blind(10.0)), new_body())),
             feature(2, "Hole", operation),
@@ -72,7 +72,7 @@ fn project_hole(operation: Value) -> (Vec<Value>, Report) {
         None,
     );
     let mut report = Report::default();
-    super::super::project(&mut ir, &mut report);
+    super::super::project(&ir, &mut report);
     let mut rows = crate::ir_wire::to_value(&ir).unwrap()["model"]["features"]
         .as_array()
         .unwrap()
