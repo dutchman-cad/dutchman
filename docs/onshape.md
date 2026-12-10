@@ -786,3 +786,5 @@ strictly inside a recovered physical face; a point outside all bounded faces
 or on a boundary does not select one.
 Topology descriptions that resolve to the same recovered physical face select
 that face once.
+
+Physical region recovery checks the analytic turn at a support corner as well as smooth support tangents, preserving directed boundaries when a line meets a trimmed circle at the leftmost corner. Contradictory support orientations still refuse the region.

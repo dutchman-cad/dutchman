@@ -2683,3 +2683,104 @@ fn degenerate_circle_locators_need_a_bounded_physical_face() {
         }
     }
 }
+
+#[test]
+fn construction_recovery_preserves_direction_at_a_left_support_corner() {
+    let bytes = changed(&fixture("default-plane-regions"), |path, response| {
+        if !path.ends_with("features.json") {
+            return;
+        }
+        let native = response["features"][0]["featureId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        response["features"][0]["constraints"] = json!([]);
+        let circle = |name, x, y, r, construction| {
+            json!({"btType":"BTMSketchCurve-4","entityId":name,"isConstruction":construction,
+            "geometry":{"btType":"BTCurveGeometryCircle-115","xCenter":x,"yCenter":y,"radius":r,"xDir":1.0,"yDir":0.0}})
+        };
+        let line = |name, x, y, dx, dy, from, to, construction| {
+            json!({"btType":"BTMSketchCurveSegment-155","entityId":name,"isConstruction":construction,
+            "startParam":from,"endParam":to,"geometry":{"btType":"BTCurveGeometryLine-117","pntX":x,"pntY":y,"dirX":dx,"dirY":dy}})
+        };
+        response["features"][0]["entities"] = json!([
+            circle("round", 0.0, 0.0, 0.002, false),
+            circle("hole", 0.0, 0.00225, 0.0001, false),
+            circle("guide", 0.0, 0.0, 0.001, true),
+            line(
+                "leg-a",
+                2.0_f64.sqrt() * 0.001,
+                2.0_f64.sqrt() * 0.001,
+                -2.0_f64.sqrt(),
+                3.0 - 2.0_f64.sqrt(),
+                0.0,
+                0.001,
+                false
+            ),
+            line(
+                "leg-b",
+                0.0,
+                0.003,
+                -2.0_f64.sqrt(),
+                2.0_f64.sqrt() - 3.0,
+                0.0,
+                0.001,
+                false
+            ),
+            line("east", 0.0, 0.0, 1.0, 1.0, 0.001, 0.003, true),
+            line("north", 0.0, 0.0, -1.0, 1.0, 0.001, 0.003, true),
+            line("middle", 0.0, 0.0, 0.0, 1.0, 0.0005, 0.002, true)
+        ]);
+        let source = |name| json!({"entityType":"EDGE","historyType":"CREATION","queryType":"SKETCH_ENTITY","operationId":[format!("{native}.wireOp")],"sketchEntityId":name});
+        let vertex = |partner, side| json!([{"entityType":"VERTEX","historyType":"CREATION","queryType":"INTERSECT","operationId":[format!("{native}.imprint")],"derivedFrom":[source("round"),source(partner)]},side]);
+        let mut queries = Vec::new();
+        for (i, (start, end)) in [("east", "middle"), ("middle", "north")]
+            .into_iter()
+            .enumerate()
+        {
+            let edge = json!({"entityType":"EDGE","historyType":"CREATION","queryType":"IMPRINT","operationId":[format!("{native}.imprint")],"derivedFrom":source("round"),
+                "disambiguationData":[{"disambiguationType":"TOPOLOGY","entities":[vertex(start,-1),vertex(end,1)]}]});
+            let guide = json!({"entityType":"EDGE","historyType":"CREATION","queryType":"IMPRINT","operationId":[format!("{native}.imprint")],"derivedFrom":source("guide")});
+            let face = json!({"entityType":"FACE","historyType":"CREATION","queryType":"IMPRINT","operationId":[format!("{native}.imprint")],
+                "disambiguationData":[{"disambiguationType":"TOPOLOGY","entities":[[edge,-1],[guide,1]]}]});
+            let mut query = response["features"][1]["parameters"][2]["queries"][0].clone();
+            query["deterministicIds"] = json!([format!("piece-{i}")]);
+            query["queryString"] = json!(format!(
+                "query=qCompressed(1.0,{},id);",
+                serde_json::to_string(&format!("%{}", stop_compact(&face))).unwrap()
+            ));
+            queries.push(query);
+        }
+        response["features"][1]["parameters"][2]["queries"] = json!(queries);
+    });
+    let (model, report) = read(&bytes).unwrap();
+    assert_eq!(
+        kinds(&model),
+        vec!["sketch", "extrude"],
+        "{:?}",
+        report.losses()
+    );
+    let wire = timeline(&model);
+    let regions = wire["model"]["features"][1]["definition"]["value"]["value"]["profile"]["value"]
+        ["value"]["regions"]
+        .as_array()
+        .unwrap();
+    assert_eq!(regions.len(), 1);
+    assert_eq!(regions[0]["outer_boundary"].as_array().unwrap().len(), 3);
+    assert_eq!(regions[0]["hole_boundaries"].as_array().unwrap().len(), 1);
+    for usage in regions[0]["outer_boundary"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(regions[0]["hole_boundaries"][0].as_array().unwrap())
+    {
+        let name = usage["entity"]
+            .as_str()
+            .unwrap()
+            .rsplit('/')
+            .next()
+            .unwrap();
+        assert!(matches!(name, "round" | "leg-a" | "leg-b" | "hole"));
+        assert_eq!(usage["reversed"], matches!(name, "round" | "hole"));
+    }
+}
