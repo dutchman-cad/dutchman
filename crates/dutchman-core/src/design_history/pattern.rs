@@ -91,6 +91,10 @@ fn seeds(
                     Vec::new(),
                 ));
             }
+            if selection.pointer("/at/kind").and_then(Value::as_str) == Some("pinned") {
+                let (value, dependencies) = generated_seeds(selection, feature, plan)?;
+                return Ok((json!([{"kind":"bodies","value":value}]), dependencies));
+            }
             let bodies = super::body::selection(Some(selection))?;
             let historical = plan.input_topologies.iter().find(|state| {
                 state.get("input_of").and_then(Value::as_str) == Some(feature)
@@ -110,6 +114,80 @@ fn seeds(
         }
         _ => Err("its seeds are malformed".to_owned()),
     }
+}
+
+/// A producer's body identities belong to the state immediately after that producer.
+fn generated_seeds(
+    selection: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<(Value, Vec<String>), String> {
+    let _: cadmpeg_ir::design::selection::OrderedSelection =
+        serde_json::from_value(selection.clone())
+            .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
+    let producer = selection
+        .pointer("/at/value/value/value")
+        .and_then(Value::as_str)
+        .filter(|_| {
+            selection.pointer("/at/value/kind").and_then(Value::as_str) == Some("after")
+                && selection
+                    .pointer("/at/value/value/kind")
+                    .and_then(Value::as_str)
+                    == Some("feature")
+        })
+        .ok_or("its body selection is not at its input state")?;
+    let consumer = plan
+        .positions
+        .get(feature)
+        .ok_or("its feature is not in the timeline")?;
+    match plan.positions.get(producer) {
+        Some(position) if position < consumer => {}
+        Some(_) => {
+            return Err(format!(
+                "its seed {producer} is not available before this feature"
+            ))
+        }
+        None => return Err(format!("its seed {producer} is not part of the history")),
+    }
+    super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
+    let picks = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .filter(|picks| {
+            !picks.is_empty()
+                && picks.len() <= 10_000
+                && selection.pointer("/picks/kind").and_then(Value::as_str) == Some("named")
+        })
+        .ok_or("its body picks are empty or exceed the selection limit")?;
+    let mut bodies = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for pick in picks {
+        super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
+        if pick.pointer("/target/kind").and_then(Value::as_str) != Some("feature_result")
+            || pick.pointer("/target/value").and_then(Value::as_str) != Some(producer)
+        {
+            return Err("its generated body does not name its anchored producer".into());
+        }
+        let resolved = pick
+            .get("resolved")
+            .and_then(Value::as_array)
+            .ok_or("its body picks are not resolved")?;
+        let [body] = resolved.as_slice() else {
+            return Err("its selection must resolve to one identity per pick".into());
+        };
+        let id = payload(body)
+            .as_str()
+            .filter(|id| !id.is_empty() && kind(body) == Some("body"))
+            .ok_or("its body identity is missing")?;
+        if !seen.insert(id) {
+            return Err("its body selection repeats a body".into());
+        }
+        bodies.push(json!({"feature":producer,"local_id":id}));
+    }
+    Ok((
+        json!({"kind":"generated","value":{"bodies":bodies}}),
+        vec![producer.to_owned()],
+    ))
 }
 
 fn feature_picks(selection: &Value, feature: &str, plan: &Plan) -> Result<Vec<String>, String> {
@@ -920,5 +998,41 @@ mod seed_regressions {
             json!([{"kind":"bodies","value":{"kind":"unresolved"}}])
         );
         assert!(dependencies.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod generated_seed_tests {
+    use super::*;
+
+    #[test]
+    fn generated_body_seeds_keep_the_producer_state_and_dependency() {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&design).unwrap();
+        plan.positions.insert("maker".into(), 0);
+        plan.positions.insert("pattern".into(), 1);
+        let mut selection = json!({"at":{"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":"maker"}}},
+            "picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"maker"},
+                "resolved":[{"kind":"body","value":"cube"}]}]}});
+        let operand = json!({"kind":"bodies","bodies":selection});
+        let (rows, dependencies) = seeds(Some(&operand), "pattern", &plan).unwrap();
+        assert_eq!(
+            rows,
+            json!([{"kind":"bodies","value":{"kind":"generated","value":{
+            "bodies":[{"feature":"maker","local_id":"cube"}]}}}])
+        );
+        assert_eq!(dependencies, vec!["maker"]);
+        plan.positions.insert("maker".into(), 2);
+        assert_eq!(
+            generated_seeds(&selection, "pattern", &plan).unwrap_err(),
+            "its seed maker is not available before this feature"
+        );
+        plan.positions.insert("maker".into(), 0);
+        selection["picks"]["value"][0]["target"]["value"] = json!("other");
+        assert_eq!(
+            generated_seeds(&selection, "pattern", &plan).unwrap_err(),
+            "its generated body does not name its anchored producer"
+        );
     }
 }
