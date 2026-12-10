@@ -303,7 +303,7 @@ Variable expressions have a 65,536-byte input limit, 10,000 operands and
 ## Fetching a document
 
 `dutchman onshape fetch <document-url> [--out FILE] [--version VERSION_ID] [--bearer-token-file FILE]
-[--max-calls N] [--yes] [--json] [--assembly-step]`
+[--max-calls N] [--min-interval SECONDS] [--yes] [--json] [--assembly-step]`
 uses the Onshape API keys you saved (see below) to fetch an offline `.onshape-bundle`. The MCP
 `onshape_fetch` tool takes `document_url`, optional `out`, `version`, `max_calls`,
 `min_interval`, `bearer_token_file`, and `assembly_step`.
@@ -322,6 +322,15 @@ and so on. An explicit `--out` is used exactly as given, and an existing
 output is replaced only after a successful fetch.
 
 ### Before you fetch
+
+In the app's Onshape panel, set **Minimum seconds between API calls (queued links too)**
+from 0 to 600 (default 0). The setting is saved and applies across queued links using
+the same pacing as the CLI. Before fetching multiple queued links, the app asks you
+to confirm their approximate total call count once for the batch and shows the pacing
+time; network, processing, retries and polling can add time. Listing documents to
+estimate them uses up to three calls per link. After a batch finishes or you stop
+it, the next batch of more than one link asks again; a single link asks only above the usual call threshold. MCP's `onshape_fetch` accepts `min_interval` in seconds
+with the same range and default.
 
 - **You need Onshape API keys.** Fetching reads the document through the Onshape API with your
   own keys. Converting a `.onshape-bundle` you already have needs no keys. Make them in Onshape
@@ -353,7 +362,7 @@ output is replaced only after a successful fetch.
   The value is a number from 0 to 600 and the default is 0, which adds no wait. It does not
   change how a 429 is handled: Dutchman still waits for `Retry-After`, retries up to three
   times, and stops when Onshape asks for more than ten minutes. A paced fetch takes longer, by
-  about the interval times its call count. The desktop app does not have this setting yet.
+  about the interval times its call count.
 
 ### Connect your Onshape account
 
