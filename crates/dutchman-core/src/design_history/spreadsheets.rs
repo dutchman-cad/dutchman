@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cadmpeg_ir::spreadsheets::Spreadsheet;
+use cadmpeg_ir::design::spreadsheet::Spreadsheet;
 use serde_json::Value;
 
 use crate::ir_read::{Fallback, ReadView, Scope, ScopeRead, Source};

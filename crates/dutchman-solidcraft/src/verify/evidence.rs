@@ -2,7 +2,7 @@
 //! supplement continuous measurements without rejecting periodic seams or free-form
 //! patch splits. Raw counts do not prove surface equivalence or manifoldness.
 use super::*;
-use cadmpeg_ir::features::parameters::ParameterValue;
+use crate::source_params::ParameterValue;
 use dutchman_core::{Model, Report};
 use serde_json::json;
 
@@ -339,7 +339,8 @@ fn parameters(model: &Model, replayed: Result<Vec<Value>, String>) -> Value {
             }
         }
     }
-    model.ir.model.parameters.iter().take(MAX_ROWS).map(|parameter| {
+    let source = crate::source_params::of(model);
+    source.iter().take(MAX_ROWS).map(|parameter| {
         let name = names.get(parameter.id.as_str());
         let expected = parameter_value(parameter.value.as_ref());
         let unit = match parameter.value.as_ref() {
@@ -380,7 +381,7 @@ fn parameters(model: &Model, replayed: Result<Vec<Value>, String>) -> Value {
         } else {
             skipped("Mapped parameter is absent or renamed after replay")
         };
-        json!({"source_id":parameter.id, "name":name, "unit":unit, "written_unit":written_unit, "check":check})
+        json!({"source_id":parameter.id.as_str(), "name":name, "unit":unit, "written_unit":written_unit, "check":check})
     }).collect()
 }
 
@@ -493,16 +494,14 @@ pub(crate) fn compare_report(
         outcome = Outcome::Unverified("No source bodies were measured".to_owned());
     }
     let (_, names) = crate::history::params::map(model, &mut Report::default());
-    let has_parameter_checks = model
-        .ir
-        .model
-        .parameters
-        .iter()
-        .take(MAX_ROWS)
-        .any(|parameter| {
-            names.get(parameter.id.as_str()) == Some(&parameter.name)
-                && parameter_value(parameter.value.as_ref()).is_some()
-        });
+    let has_parameter_checks =
+        crate::source_params::of(model)
+            .iter()
+            .take(MAX_ROWS)
+            .any(|parameter| {
+                names.get(parameter.id.as_str()) == Some(&parameter.name)
+                    && parameter_value(parameter.value.as_ref()).is_some()
+            });
     let params = if !has_parameter_checks {
         Ok(Vec::new())
     } else {
@@ -1190,7 +1189,7 @@ mod tests {
         joined["edges"] = json!(24);
         joined["face_types"] = json!({"plane":12});
         let mut model = model();
-        model.ir.model.parameters.clear();
+        model.ir.design.parameters.clear();
         for missing_hole in [false, true] {
             let mut drilled = second.clone();
             if missing_hole {

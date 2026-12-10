@@ -153,21 +153,3 @@ fn spreadsheet_read_retains_contents_and_history_rows() {
         wire["design"]["spreadsheets"].as_array().unwrap()
     );
 }
-
-#[test]
-fn spreadsheet_wire_and_reproduction_selection_retain_layout() {
-    let mut ir = cadmpeg_ir::examples::unit_cube().unwrap();
-    let wire = document();
-    ir.model.spreadsheets =
-        vec![serde_json::from_value(wire["model"]["spreadsheets"][0].clone()).unwrap()];
-    let design_sheet: cadmpeg_ir::design::spreadsheet::Spreadsheet =
-        serde_json::from_value(wire["design"]["spreadsheets"][0].clone()).unwrap();
-    ir.design.spreadsheets = vec![design_sheet];
-    let retained_model = crate::ir_retain::model(&ir.model, &|_| true).unwrap();
-    let retained_design = crate::ir_retain::design(&ir.design, &|_| true);
-    assert_eq!(retained_model.spreadsheets, ir.model.spreadsheets);
-    assert_eq!(retained_design.spreadsheets, ir.design.spreadsheets);
-    let again = crate::ir_wire::from_value(crate::ir_wire::to_value(&ir).unwrap()).unwrap();
-    assert_eq!(again.model.spreadsheets, ir.model.spreadsheets);
-    assert_eq!(again.design.spreadsheets, ir.design.spreadsheets);
-}

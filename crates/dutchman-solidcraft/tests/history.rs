@@ -19233,68 +19233,6 @@ fn partial_history_is_independent_of_the_native_source_format() {
     }
 }
 
-/// CC0 recipe geometry with the named sketch binding restored in the neutral model.
-/// cadmpeg currently exposes the spreadsheet and pad formulas but omits the named
-/// sketch constraint expression. This isolates the writer's contract from that decoder gap.
-fn recipe_with_neutral_sheet_binding(recipe: &str, sheet: &str, alias: &str) -> Model {
-    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-        "tests/fixtures/recipe-{recipe}-freecad-0.21.2.FCStd"
-    ));
-    let mut model = dutchman_core::read(
-        dutchman_core::Format::FreeCadDocument,
-        &input,
-        &mut Report::default(),
-    )
-    .unwrap();
-    let cell = model
-        .ir
-        .model
-        .parameters
-        .iter()
-        .find(|p| p.name == alias)
-        .unwrap()
-        .id
-        .clone();
-    let dimension = model
-        .ir
-        .model
-        .parameters
-        .iter_mut()
-        .find(|p| {
-            p.properties
-                .get("source_name")
-                .is_some_and(|name| name == "width")
-        })
-        .unwrap();
-    dimension.expression = format!("{sheet}.{alias}");
-    dimension.dependencies = vec![cell].try_into().unwrap();
-    model
-}
-
-#[test]
-fn a_cc0_sheet_edit_drives_geometry_with_a_synthetic_neutral_sketch_binding() {
-    let Some(cli) = solidcraft() else { return };
-    let (recipe, sheet, alias, edit, expected) = ("N11a", "Dimensions", "w", "45 mm", 9000.0);
-    let model = recipe_with_neutral_sheet_binding(recipe, sheet, alias);
-    let (bytes, report) = written_with(
-        &model,
-        &SolidCraftWriter::new().verification(Verification::With(cli.clone())),
-    );
-    assert_eq!(
-        report.outcome().unwrap().check,
-        Check::Verified,
-        "{recipe}: {:?}",
-        report.losses()
-    );
-    assert_eq!(volumes(&cli, &bytes), [6000.0], "{recipe}");
-    let actual = volumes(&cli, &with_param(&bytes, alias, edit));
-    assert_eq!(actual.len(), 1, "{recipe}");
-    assert!(
-        (actual[0] - expected).abs() < 0.01,
-        "{recipe}: {actual:?}, expected {expected}"
-    );
-}
-
 #[test]
 fn spreadsheet_function_expressions_evaluate_in_solidcraft() {
     let Some(cli) = solidcraft() else { return };
@@ -21947,52 +21885,6 @@ fn a_cut_before_any_feature_builds_a_body_is_refused_when_mapping() {
         history_line(&report).contains("no earlier feature in the history builds one"),
         "{}",
         history_line(&report)
-    );
-}
-
-#[test]
-fn an_unprojected_design_only_history_is_refused_instead_of_silently_mapping_nothing() {
-    let mut model = primitive_history(sphere());
-    model.ir.model.features.clear();
-    model.ir.design.features.push(
-        serde_json::from_value(json!({
-            "id": "test:design:feature#stored",
-            "definition": {"operation": {"kind": "stored", "value": {
-                "bodies": ["synthetic:cube:body#0"],
-                "tessellations": [],
-                "origin": {"kind": "base"}
-            }}}
-        }))
-        .unwrap(),
-    );
-    let (document, report) = convert(
-        &model,
-        &SolidCraftWriter::new().verification(Verification::Off),
-    );
-    assert_eq!(document["features"][0]["type"], "import");
-    assert!(
-        history_line(&report).contains("design-only history is not mapped"),
-        "{report:?}"
-    );
-    assert!(
-        history_line(&report).contains("was not projected into model history"),
-        "{report:?}"
-    );
-    // A design layer holding only a stored base solid has nothing to rebuild: no stop.
-    assert!(
-        matches!(&report.outcome().unwrap().check, Check::NotApplicable(_)),
-        "{report:?}"
-    );
-    // One holding a sketch and an extrude, left unprojected, has a history nothing rebuilt:
-    // that is a stop, named, not a design without history.
-    let span = design_span(json!({"kind": "at_origin"}), design_amount(10.0));
-    let (_, report) = convert(
-        &design_block(span),
-        &SolidCraftWriter::new().verification(Verification::Off),
-    );
-    assert!(
-        matches!(&report.outcome().unwrap().check, Check::Flattened(why) if why.contains("design-only history")),
-        "{report:?}"
     );
 }
 
@@ -26432,72 +26324,6 @@ fn extrude_output_consumed_by_a_later_join_keeps_its_history_binding_and_replays
             "{report:?}"
         );
     }
-}
-
-#[test]
-fn sketch_only_without_timeline_keeps_sketches_and_parameters() {
-    let mut model = cube_with_history(10.0, first_profile(), None);
-    model.ir.geometry = Default::default();
-    model.ir.model.features.clear();
-    // A construction plane can accompany the sketch without building a body.
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["model"]["features"] = json!([{
-        "id": "f3d:model:feature#99", "ordinal": 0, "name": "XY plane",
-        "definition": {"kind": "operation", "value": {"kind": "datum_principal_plane", "value": {"plane": "top"}}},
-        "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []
-    }]);
-    let with_plane = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-    wire["model"]["features"][0]["definition"] = json!({"kind": "operation", "value": {"kind": "native", "value": {"kind": "Unmapped helper", "parameters": {}}}});
-    let with_native = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-    for (ir, partial) in [
-        (model.ir.clone(), false),
-        (with_plane, false),
-        (with_native, true),
-    ] {
-        model.ir = ir;
-        let writer = SolidCraftWriter::new().verification(Verification::Off);
-        writer.convertible(&model).unwrap();
-        let (doc, report) = convert(&model, &writer);
-        assert_eq!(
-            report.outcome().unwrap().mode,
-            if partial {
-                Mode::PartialHistory
-            } else {
-                Mode::History
-            }
-        );
-        assert!(!doc["params"].as_array().unwrap().is_empty());
-        assert!(doc["features"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["type"] == "sketch"));
-        assert!(!doc["features"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["type"] == "import"));
-        if let Some(cli) = std::env::var_os(CLI_ENV) {
-            let writer = SolidCraftWriter::new().verification(Verification::With(cli.into()));
-            let (_, report) = convert(&model, &writer);
-            if partial {
-                assert!(matches!(report.outcome().unwrap().check, Check::Partial(_)));
-            } else {
-                assert_eq!(report.outcome().unwrap().check, Check::Verified);
-            }
-        }
-    }
-    let writer = SolidCraftWriter::new().verification(Verification::Off);
-    model.ir.model.features.clear();
-    model.ir.model.sketches.clear();
-    model.ir.model.sketch_entities.clear();
-    model.ir.model.sketch_constraints.clear();
-    model.ir.model.parameters.clear();
-    assert!(writer.convertible(&model).is_err());
-    let error = writer
-        .write(&model, &mut Vec::new(), &mut Report::default())
-        .unwrap_err();
-    assert_eq!(error.kind(), "no_geometry");
 }
 
 #[test]

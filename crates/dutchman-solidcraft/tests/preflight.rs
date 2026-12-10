@@ -49,15 +49,7 @@ fn components_without_exportable_geometry_have_no_planned_history() {
         } else {
             empty.ir.geometry.faces.clear();
         }
-        empty.ir.model.features = serde_json::from_value(serde_json::json!([{
-            "id": "f3d:model:feature#1", "ordinal": 0, "name": "History",
-            "suppressed": false, "dependencies": [], "source_properties": {},
-            "source_content": [], "outputs": [],
-            "definition": {"kind": "operation", "value": {
-                "kind": "tree_node", "value": {"role": "history", "children": {"children": []}}
-            }}
-        }]))
-        .unwrap();
+        empty.ir.design.features.clear();
         let mut model = cube.clone();
         model.ir.geometry.bodies.clear();
         model.assembly = Some(Assembly {

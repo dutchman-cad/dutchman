@@ -7,9 +7,14 @@ use serde_json::{json, Value};
 
 use super::ops::{refuse_stated, EXTRUDE_KEYS, REVOLVE_KEYS};
 use super::{
-    project, CODE_CONSTRUCTION, CODE_DECLINED, CODE_FEATURE, CODE_PROJECTED, CODE_ROLLED_BACK,
+    Projected, CODE_CONSTRUCTION, CODE_DECLINED, CODE_FEATURE, CODE_PROJECTED, CODE_ROLLED_BACK,
 };
 use crate::Report;
+
+/// Projects the design's history; the rows themselves are read back through the document view.
+fn project(ir: &mut CadIr, report: &mut Report) -> Option<Projected> {
+    super::project(ir, report).map(|(_, projected)| projected)
+}
 
 const SCOPE: &str = "test:design:product-definition#1";
 const TIMELINE: &str = "test:design:container#1";
@@ -570,7 +575,6 @@ fn several_scopes_are_declined_by_name() {
     let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
     let mut report = Report::default();
     assert!(project(&mut ir, &mut report).is_none());
-    assert!(ir.model.features.is_empty());
     assert_eq!(codes(&report), [CODE_DECLINED]);
 }
 

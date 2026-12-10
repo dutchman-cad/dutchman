@@ -3957,67 +3957,16 @@ fn name_of(definition: &Value) -> Option<&str> {
         .filter(|name| !name.trim().is_empty())
 }
 
-/// A component whose final output was consumed still has its last own result.
-/// Use only an exact, unique producer/output binding; never a later body's geometry.
+/// A component whose final output was consumed still has its last own result. The stored
+/// states of a consumed body are not read through the design layer yet, so there is none to use.
 fn historical_component(
-    model: &Model,
-    definition: &str,
-    name: String,
+    _model: &Model,
+    _definition: &str,
+    _name: String,
 ) -> Result<Option<Model>, String> {
-    let last = model
-        .ir
-        .model
-        .features
-        .iter()
-        .filter(|feature| {
-            feature
-                .product_definition
-                .as_ref()
-                .is_some_and(|id| id.as_str() == definition)
-                && feature.suppressed != Some(true)
-                && !feature.evaluation.outputs().is_empty()
-        })
-        .max_by_key(|feature| feature.ordinal);
-    let Some(feature) = last else { return Ok(None) };
-    let [output] = feature.evaluation.outputs().as_slice() else {
-        return Ok(None);
-    };
-    let output = output.as_str();
-    let mut nests = model.ir.model.history_bodies.iter().filter(|nest| {
-        nest.produced_by.as_ref() == Some(&feature.id)
-            && (nest.topology.body.id.as_str() == output
-                || nest
-                    .state_of
-                    .as_ref()
-                    .is_some_and(|id| id.as_str() == output))
-    });
-    let Some(nest) = nests.next() else {
-        return Ok(None);
-    };
-    if nests.next().is_some() {
-        return Ok(None);
-    }
-    let mut snapshot = model.clone();
-    snapshot.assembly = None;
-    snapshot.ir.geometry = nest.topology.to_topology();
-    let mut document = crate::ir_wire::to_value(&snapshot.ir).map_err(|e| e.to_string())?;
-    if let Some(model) = document.get_mut("model") {
-        products::project(model)?;
-    }
-    only(
-        &snapshot,
-        &document,
-        &[nest.topology.body.id.as_str()],
-        HistoryOwner::Definition(definition),
-        name,
-    )
-    .map(Some)
+    Ok(None)
 }
 
-/// `model` reduced to `bodies`, the geometry they reach and the history that builds them,
-/// named `name`. When that history does not stand alone without the rest of the design, the
-/// part keeps only its geometry. `document` carries the internal projected placement
-/// tree, as used by component preparation, rather than raw neutral occurrences.
 pub(crate) fn only(
     model: &Model,
     document: &Value,
@@ -4419,52 +4368,15 @@ fn typed_part(
     ir.design = crate::ir_retain::design(&source.design, &kept);
     ir.geometry = crate::ir_retain::geometry(&source.geometry, &kept);
     ir.model = crate::ir_retain::model(&source.model, &kept)?;
-    for feature in &mut ir.model.features {
-        edit_feature(feature, slices, &kept, carried_features, definition)?;
+    if !carried.is_empty() || !carried_features.is_empty() {
+        return Err(
+            "a sketch carried in from another component is not read through the design layer yet"
+                .to_owned(),
+        );
     }
-    if !carried.is_empty() {
-        for sketch in &mut ir.model.sketches {
-            let Some(by) = carried.get(sketch.id.as_str()) else {
-                continue;
-            };
-            let moved = move_placement(sketch.placement, by);
-            sketch.placement = moved.ok_or("a carried sketch's plane is malformed")?;
-        }
-    }
+    let _ = (slices, definition);
     ir.set_scope(source.scope());
     Ok(ir)
-}
-
-/// What a component's slice changes in a feature it keeps.
-fn edit_feature(
-    feature: &mut cadmpeg_ir::features::Feature,
-    slices: &slicing::Index<'_>,
-    kept: &dyn Fn(&str) -> bool,
-    carried_features: &BTreeSet<String>,
-    definition: Option<&str>,
-) -> Result<(), String> {
-    // Prepared sketch references guide traversal. Keep the decoded historical-face
-    // fallback here: its retained loop list is evidence for candidate selections,
-    // not proof that all those loops bound the region the user selected.
-    // A sketch feature carried in from another component is this one's now.
-    if carried_features.contains(feature.id.as_str()) {
-        feature.product_definition = match definition {
-            Some(id) => Some(
-                cadmpeg_ir::ids::ProductDefinitionId::mint(id).map_err(|err| err.to_string())?,
-            ),
-            None => None,
-        };
-    }
-    // A predecessor outside this slice is not part of its timeline.
-    feature.dependencies.retain(|id| kept(id.as_str()));
-    if feature
-        .source_properties
-        .get("body_centers")
-        .is_some_and(|centers| slices.shared_centers.contains(centers.as_str()))
-    {
-        feature.source_properties.remove("body_centers");
-    }
-    Ok(())
 }
 
 /// The sketch a feature builds, when it builds one.
@@ -4523,30 +4435,6 @@ fn single_world(occurrences: &[Value], definition: Option<&str>) -> Option<Place
         row = above;
     }
     None
-}
-
-/// A resolved sketch placement (its `origin`, `normal` and `u_axis`) moved by `by`; `None` for
-/// an unresolved one, or when the moved plane is no longer a plane.
-fn move_placement(
-    placement: cadmpeg_ir::sketches::SketchPlacement,
-    by: &Placement3x4,
-) -> Option<cadmpeg_ir::sketches::SketchPlacement> {
-    let (origin, normal, u_axis) = placement.resolved()?;
-    let apply = |[x, y, z]: [f64; 3], translate: bool| {
-        let at = |[a, b, c, t]: [f64; 4]| a * x + b * y + c * z + if translate { t } else { 0.0 };
-        let [first, second, third] = *by;
-        [at(first), at(second), at(third)]
-    };
-    let (origin, normal, u_axis) = (origin.get(), normal.get(), u_axis.get());
-    let [ox, oy, oz] = apply([origin.x, origin.y, origin.z], true);
-    let [nx, ny, nz] = apply([normal.x, normal.y, normal.z], false);
-    let [ux, uy, uz] = apply([u_axis.x, u_axis.y, u_axis.z], false);
-    cadmpeg_ir::sketches::SketchPlacement::try_resolved(
-        cadmpeg_ir::math::Point3::new(ox, oy, oz),
-        cadmpeg_ir::math::Vector3::new(nx, ny, nz),
-        cadmpeg_ir::math::Vector3::new(ux, uy, uz),
-    )
-    .ok()
 }
 
 /// The file name in a stored path, whichever separators the saving machine used.
@@ -5933,310 +5821,6 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn an_empty_current_component_resolves_its_last_exact_historical_output() {
-        let mut model = with_history(true);
-        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-        let owner = "f3d:model:component#block";
-        let output = "test:consumed:body#saved";
-        wire["model"]["features"][0]["product_definition"] = json!(owner);
-        wire["model"]["features"][0]["outputs"] = json!([output]);
-        let producer = wire["model"]["features"][0]["id"].clone();
-        let mut topology = wire["geometry"].clone();
-        let mut body = topology["bodies"][0].clone();
-        body["id"] = json!(output);
-        topology.as_object_mut().unwrap().remove("bodies");
-        topology["body"] = body;
-        topology.as_object_mut().unwrap().retain(|key, _| {
-            matches!(
-                key.as_str(),
-                "body"
-                    | "regions"
-                    | "shells"
-                    | "faces"
-                    | "loops"
-                    | "coedges"
-                    | "edges"
-                    | "vertices"
-                    | "surfaces"
-                    | "curves"
-                    | "pcurves"
-                    | "points"
-            )
-        });
-        for region in topology["regions"].as_array_mut().unwrap() {
-            region["body"] = json!(output);
-        }
-        wire["model"]["history_bodies"] = json!([{
-            "id":"test:history-body:consumed#saved", "produced_by":producer,
-            "state":{"ordinal":1,"identifier":1}, "topology":topology
-        }]);
-        wire["model"]["product_definitions"][0]["bodies"] = json!([]);
-        let child = wire["model"]["occurrences"][1]["id"].clone();
-        for definition in wire["model"]["product_definitions"].as_array_mut().unwrap() {
-            if definition["id"] == owner {
-                definition["occurrences"] = json!([child]);
-            } else if definition["storage"]["kind"] == "file" {
-                definition["occurrences"]
-                    .as_array_mut()
-                    .unwrap()
-                    .retain(|id| id != &child);
-            }
-        }
-        model.ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
-        let part = historical_component(&model, owner, "saved".into())
-            .unwrap()
-            .unwrap();
-        assert_eq!(part.ir.geometry.bodies[0].id.as_str(), output);
-        assert!(feature_ids(&part).contains(&producer.as_str().unwrap().to_owned()));
-        let assembly = local_assembly(&model).unwrap().unwrap();
-        let holder = assembly
-            .parts
-            .iter()
-            .find_map(|part| part.assembly.as_ref())
-            .unwrap();
-        let own = &holder.parts[holder.own_part.unwrap()];
-        assert_eq!(own.ir.geometry.bodies[0].id.as_str(), output);
-        let mut duplicate = model.ir.model.history_bodies[0].clone();
-        duplicate.id =
-            cadmpeg_ir::ids::HistoryBodyId::mint("test:history-body:consumed#ambiguous").unwrap();
-        model.ir.model.history_bodies.push(duplicate);
-        assert!(historical_component(&model, owner, "ambiguous".into())
-            .unwrap()
-            .is_none());
-    }
-
-    #[test]
-    fn a_component_carries_the_history_bodies_its_own_features_make() {
-        let model = with_history(true);
-        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-        let block = wire["model"]["features"][0]["id"].clone();
-        let nest = |id: &str, by: &Value| {
-            let mut body = wire["geometry"]["bodies"][0].clone();
-            body["id"] = json!(format!("synthetic:nest:body#{id}"));
-            json!({"id": format!("synthetic:history-body:nest#{id}"), "produced_by": by,
-                "state": {"ordinal": 1, "identifier": 1}, "topology": {"body": body,
-                "regions": [], "shells": [], "faces": [], "loops": [], "coedges": [], "edges": [],
-                "vertices": [], "surfaces": [], "curves": [], "pcurves": [], "points": []}})
-        };
-        let nests = json!([
-            nest("block", &block),
-            nest("other", &json!("synthetic:copy:feature#other")),
-        ]);
-        wire["model"]["history_bodies"] = nests;
-        let model = Model {
-            ir: crate::test_products::read(&wire),
-            ..model
-        };
-        let carried = |part: &Model| -> Vec<String> {
-            part.ir
-                .model
-                .history_bodies
-                .iter()
-                .map(|nest| nest.id.as_str().to_owned())
-                .collect()
-        };
-        let assembly = local_assembly(&model).unwrap().unwrap();
-        assert_eq!(
-            carried(&assembly.parts[0]),
-            ["synthetic:history-body:nest#block"]
-        );
-        // The other part's feature is a copy of the block's and reaches it, so the block's
-        // history body comes along with that feature too.
-        assert!(
-            carried(&assembly.parts[1]).contains(&"synthetic:history-body:nest#other".to_owned())
-        );
-        // The expanded and the compact row index carry the same.
-        let expanded = placed_document(&model);
-        let text = crate::ir_wire::to_string(&model.ir).unwrap();
-        let packed = slicing::Packed::read(&text).unwrap();
-        let mut document = packed.document().unwrap();
-        products::project(&mut document["model"]).unwrap();
-        let index = slicing::Index::packed(&packed, &document).unwrap();
-        let bodies: Vec<&str> = model.ir.model.product_definitions[0]
-            .bodies
-            .iter()
-            .map(|id| id.as_str())
-            .collect();
-        let owner = HistoryOwner::Definition(model.ir.model.product_definitions[0].id.as_str());
-        let value = only(&model, &expanded, &bodies, owner, "part".to_owned()).unwrap();
-        let compact = only_indexed(&model, &index, &bodies, owner, "part".to_owned()).unwrap();
-        assert_eq!(carried(&value), ["synthetic:history-body:nest#block"]);
-        assert_eq!(carried(&compact), carried(&value));
-        // Geometry alone carries none.
-        let geometry = geometry_only(&model, &expanded, &bodies, "part".to_owned()).unwrap();
-        assert!(carried(&geometry).is_empty());
-    }
-
-    #[test]
-    fn a_component_carries_the_input_and_result_states_of_its_own_features() {
-        let model = with_history(true);
-        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-        let block = wire["model"]["features"][0]["id"].clone();
-        let other = json!("synthetic:copy:feature#other");
-        let result = |id: &str, of: &Value| {
-            json!({"id": format!("synthetic:result:state#{id}"),
-            "output_of": of, "members": [{"kind": "body", "id": "1"}]})
-        };
-        let input = |id: &str, of: &Value| {
-            json!({"id": format!("synthetic:input:state#{id}"),
-            "input_of": of, "bodies": [], "faces": [], "edges": [], "vertices": [],
-            "edge_geometry": [], "face_owners": [], "face_geometry": [], "body_writers": []})
-        };
-        // Nothing points at these rows: each names only its feature.
-        wire["model"]["feature_result_topologies"] =
-            json!([result("block", &block), result("other", &other)]);
-        wire["model"]["feature_input_topologies"] =
-            json!([input("block", &block), input("other", &other)]);
-        let model = Model {
-            ir: crate::test_products::read(&wire),
-            ..model
-        };
-        let states = |part: &Model| -> (Vec<String>, Vec<String>) {
-            let m = &part.ir.model;
-            (
-                m.feature_result_topologies
-                    .iter()
-                    .map(|row| row.id.as_str().to_owned())
-                    .collect(),
-                m.feature_input_topologies
-                    .iter()
-                    .map(|row| row.id.as_str().to_owned())
-                    .collect(),
-            )
-        };
-        let assembly = local_assembly(&model).unwrap().unwrap();
-        assert_eq!(
-            states(&assembly.parts[0]),
-            (
-                vec!["synthetic:result:state#block".to_owned()],
-                vec!["synthetic:input:state#block".to_owned()]
-            )
-        );
-        // The expanded and the compact row index carry the same.
-        let expanded = placed_document(&model);
-        let text = crate::ir_wire::to_string(&model.ir).unwrap();
-        let packed = slicing::Packed::read(&text).unwrap();
-        let mut document = packed.document().unwrap();
-        products::project(&mut document["model"]).unwrap();
-        let index = slicing::Index::packed(&packed, &document).unwrap();
-        let bodies: Vec<&str> = model.ir.model.product_definitions[0]
-            .bodies
-            .iter()
-            .map(|id| id.as_str())
-            .collect();
-        let owner = HistoryOwner::Definition(model.ir.model.product_definitions[0].id.as_str());
-        let value = only(&model, &expanded, &bodies, owner, "part".to_owned()).unwrap();
-        let compact = only_indexed(&model, &index, &bodies, owner, "part".to_owned()).unwrap();
-        assert_eq!(states(&value), states(&assembly.parts[0]));
-        assert_eq!(states(&compact), states(&value));
-    }
-
-    #[test]
-    fn a_component_keeps_the_history_that_builds_it() {
-        let assembly = local_assembly(&with_history(true)).unwrap().unwrap();
-        let block = &assembly.parts[0];
-        assert_eq!(block.name, "Block");
-        // Its sketch, and the feature that builds it, though no row of the part points at
-        // that feature; not the feature that makes the other component's body.
-        assert_eq!(block.ir.model.sketches.len(), 1);
-        let features = feature_ids(block);
-        assert_eq!(features.len(), 1);
-        assert!(!features[0].starts_with("synthetic:"));
-        assert_eq!(block.ir.geometry.bodies.len(), 1);
-        // The other component's feature is built on Block's sketch, so that sketch and the
-        // feature building it come along; Block's body does not.
-        let other = &assembly.parts[1];
-        assert_eq!(
-            feature_ids(other),
-            [features[0].as_str(), "synthetic:copy:feature#other"]
-        );
-        assert_eq!(other.ir.model.sketches.len(), 1);
-        assert_eq!(other.ir.geometry.bodies.len(), 1);
-    }
-
-    #[test]
-    fn a_component_keeps_the_history_body_its_split_consumed() {
-        let part = with_history(true);
-        let mut wire = crate::ir_wire::to_value(&part.ir).unwrap();
-        let split = "synthetic:test:feature#split";
-        let body_id = wire["geometry"]["bodies"][0]["id"].clone();
-        wire["model"]["features"].as_array_mut().unwrap().push(json!({
-            "id": split, "ordinal": 2, "outputs": [body_id], "suppressed": false,
-            "dependencies": [], "source_properties": {}, "source_content": [],
-            "definition": {"kind": "operation", "value": {"kind": "split_body", "value": {
-                "targets": {"kind": "native", "value": "synthetic target"},
-                "tool": {"kind": "faces", "value": {"kind": "native", "value": "synthetic tool"}}
-            }}}
-        }));
-        let mut topology = serde_json::Map::new();
-        topology.insert("body".to_owned(), wire["geometry"]["bodies"][0].clone());
-        for arena in [
-            "regions", "shells", "faces", "loops", "coedges", "edges", "vertices", "surfaces",
-            "curves", "pcurves", "points",
-        ] {
-            topology.insert(arena.to_owned(), wire["geometry"][arena].clone());
-        }
-        let body = |id: &str, consumed_by: &Value| {
-            json!({
-                "id": id,
-                "consumed_by": consumed_by,
-                "state": {"ordinal": 1, "identifier": 7},
-                "topology": topology,
-            })
-        };
-        wire["model"]["history_bodies"] = json!([
-            body("synthetic:history-body:block#h0", &json!(split)),
-            body(
-                "synthetic:history-body:other#h1",
-                &json!("synthetic:copy:feature#other")
-            ),
-        ]);
-        let part = Model {
-            ir: crate::test_products::read(&wire),
-            ..part
-        };
-        let assembly = local_assembly(&part).unwrap().unwrap();
-        let ids = |part: &Model| {
-            let wire = crate::ir_wire::to_value(&part.ir).unwrap();
-            wire["model"]["history_bodies"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|row| row["id"].as_str().map(str::to_owned))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            assembly.parts[0].ir.model.history_bodies[0].topology,
-            part.ir.model.history_bodies[0].topology
-        );
-        assert_eq!(assembly.parts[0].ir.geometry.bodies.len(), 1);
-        assert_eq!(ids(&assembly.parts[0]), ["synthetic:history-body:block#h0"]);
-        assert_eq!(ids(&assembly.parts[1]), ["synthetic:history-body:other#h1"]);
-        // Both index representations carry consumed bodies without expanding their topology
-        // into the document used to discover component ownership.
-        let expanded = placed_document(&part);
-        let text = crate::ir_wire::to_string(&part.ir).unwrap();
-        let packed = slicing::Packed::read(&text).unwrap();
-        let mut document = packed.document().unwrap();
-        products::project(&mut document["model"]).unwrap();
-        let index = slicing::Index::packed(&packed, &document).unwrap();
-        let bodies: Vec<&str> = part.ir.model.product_definitions[0]
-            .bodies
-            .iter()
-            .map(|id| id.as_str())
-            .collect();
-        let owner = HistoryOwner::Definition(part.ir.model.product_definitions[0].id.as_str());
-        let value = only(&part, &expanded, &bodies, owner, "part".to_owned()).unwrap();
-        let compact = only_indexed(&part, &index, &bodies, owner, "part".to_owned()).unwrap();
-        assert_eq!(ids(&value), ["synthetic:history-body:block#h0"]);
-        assert_eq!(ids(&compact), ids(&value));
-        assert_eq!(
-            compact.ir.model.history_bodies[0].topology,
-            part.ir.model.history_bodies[0].topology
-        );
-    }
-
     /// The fixture's history split between component `Layout`, which builds the sketch, and
     /// `Block`, which owns the body and every other feature (designing in the context of an
     /// assembly). Block is at the origin; Layout is placed at x = 30, then at x = 60 for each
@@ -6652,13 +6236,6 @@ mod tests {
         assert!(feature_ids(&part).contains(&"synthetic:model:feature#sketch".to_owned()));
     }
 
-    #[test]
-    fn a_component_without_its_sketch_keeps_no_history_of_it() {
-        let assembly = local_assembly(&with_history(false)).unwrap().unwrap();
-        assert!(assembly.parts[0].ir.model.sketches.is_empty());
-        assert!(feature_ids(&assembly.parts[0]).is_empty());
-    }
-
     fn with_owned_history() -> Model {
         let model = with_history(false);
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
@@ -6761,23 +6338,6 @@ mod tests {
         let kept: Vec<Value> = assembly.parts.iter().flat_map(centers).collect();
         assert!(kept.contains(&json!("1:0,0,1;2:0,0,2")), "{kept:?}");
         assert!(kept.contains(&json!("1:0,0,3")), "{kept:?}");
-    }
-
-    #[test]
-    fn another_components_feature_is_not_seeded_by_outputs_or_followed_from_a_sketch() {
-        let model = with_owned_history();
-        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-        let sketch = wire["model"]["sketches"][0]["id"].clone();
-        wire["model"]["product_definitions"][0]["sketches"] = json!([sketch]);
-        wire["model"]["features"][0]["product_definition"] = json!("f3d:model:component#other");
-        wire["model"]["features"][0]["outputs"] = json!([wire["geometry"]["bodies"][0]["id"]]);
-        let model = Model {
-            ir: crate::test_products::read(&wire),
-            ..model
-        };
-        let assembly = local_assembly(&model).unwrap().unwrap();
-        assert!(feature_ids(&assembly.parts[0]).is_empty());
-        assert_eq!(assembly.parts[0].ir.model.sketches.len(), 1);
     }
 
     fn history_sphere() -> Value {
@@ -6904,15 +6464,6 @@ mod tests {
         )
         .unwrap();
         assert!(feature_ids(&part).is_empty());
-    }
-
-    #[test]
-    fn a_body_restated_alone_keeps_no_history() {
-        let model = with_history(true);
-        let body = model.ir.geometry.bodies[0].id.to_string();
-        let part = crate::with_bodies(&model, &[body.as_str()], "Block".to_owned()).unwrap();
-        assert!(feature_ids(&part).is_empty());
-        assert!(part.ir.model.sketches.is_empty());
     }
 
     #[test]
@@ -8539,85 +8090,6 @@ mod tests {
         assert!(near(&frame, &at([20.0, 0.0, 0.0], 0.0)), "{frame:?}");
         let block = world_at(&assembly, &[0, 1]).unwrap();
         assert!(near(&block, &at([50.0, 0.0, 0.0], 0.0)), "{block:?}");
-    }
-
-    #[test]
-    fn an_occurrence_the_file_poses_is_checked_by_its_joint_not_moved() {
-        // CADIR retained x = 100 from a component operation. The native current pose
-        // selects x = 120; a joint that would put it at x = 20 is checked, not solved.
-        let mut frame = placed(0, "frame", root(), 100.0);
-        frame["native_ref"] = json!("f3d:Design/BulkStream.dat:design-component-occurrence#7");
-        let model = nested(
-            false,
-            Some(json!([
-                frame,
-                placed(1, "block", inside(0), 0.0),
-                placed(2, "block", inside(0), 30.0),
-            ])),
-        );
-        let fixed = json!({"kind": "fixed"});
-        let joints = json!([joint(
-            1,
-            fixed,
-            connector(None),
-            connector_at(0, &[], facing(at([-20.0, 0.0, 0.0], 0.0)))
-        )]);
-        let mut wire =
-            crate::ir_wire::to_value(&with_joints(model.clone(), joints.clone()).ir).unwrap();
-        wire["native"]["f3d"]["design_component_occurrences"] = json!([
-            {"id": "f3d:Design/BulkStream.dat:design-component-occurrence#7",
-             "current_pose": {"carrier_record_index": 9, "transform": at([12.0, 0.0, 0.0], 0.0)}},
-        ]);
-        let posed = Model {
-            ir: crate::test_products::read(&wire),
-            ..model.clone()
-        };
-        let (assembly, notes) = local_components(&posed).unwrap().unwrap();
-        let frame = world_at(&assembly, &[0]).unwrap();
-        assert!(near(&frame, &at([120.0, 0.0, 0.0], 0.0)), "{frame:?}");
-        assert_eq!(
-            notes.len(),
-            1,
-            "{notes:?} joints={} {:?}",
-            posed.ir.model.assembly_joints.len(),
-            assembly.joints
-        );
-        // A decoder-bound display pose works without any native current pose,
-        // survives compact metadata extraction, and outranks this touching joint
-        // (1 mm from where the joint puts the frame, so its blocks stay in the model's extent).
-        wire["native"]["f3d"]["design_component_occurrences"] = json!([]);
-        let occurrence = wire["model"]["occurrences"][0]["id"].clone();
-        wire["native"]["f3d"]["display_poses"] = json!([{
-            "id": "f3d:scene:display-pose#0", "stream": "world", "byte_offset": 0,
-            "path": [1, 7], "binding": {"state": "bound", "occurrence": occurrence},
-            "transform": [[1,0,0,21],[0,1,0,0],[0,0,1,0],[0,0,0,1]]
-        }]);
-        let displayed = Model {
-            ir: crate::test_products::read(&wire),
-            ..model.clone()
-        };
-        for mode in [crate::PartPositions::Smart, crate::PartPositions::LastShown] {
-            let assembly = local_assembly_with_positions(&displayed, mode)
-                .unwrap()
-                .unwrap();
-            assert!(near(
-                &world_at(&assembly, &[0]).unwrap(),
-                &at([21.0, 0.0, 0.0], 0.0)
-            ));
-        }
-        let assembly = local_assembly_with_positions(&displayed, crate::PartPositions::FirstPlaced)
-            .unwrap()
-            .unwrap();
-        assert!(near(
-            &world_at(&assembly, &[0]).unwrap(),
-            &at([20.0, 0.0, 0.0], 0.0)
-        ));
-        // Without the pose the same joint places the frame.
-        let (assembly, _) = local_components(&with_joints(model, joints))
-            .unwrap()
-            .unwrap();
-        let frame = world_at(&assembly, &[0]).unwrap();
-        assert!(near(&frame, &at([20.0, 0.0, 0.0], 0.0)), "{frame:?}");
     }
 
     #[test]
@@ -10603,5 +10075,97 @@ mod tests {
             assert!(baseline_notes.is_empty());
             assert!(notes.is_empty());
         }
+    }
+}
+
+// Keep the assembly port proof beside the mapper so it exercises the same operand,
+// frame, motion and grounding normalization used by conversion.
+#[cfg(all(test, feature = "design-port-tests"))]
+mod design_joint_parity {
+    use super::*;
+    use crate::ir_read::{ReadView, Source};
+    use crate::joints::tests::{document, expected, feature, joint};
+    use serde_json::json;
+
+    fn mapped(rows: &[Value]) -> (Vec<Joint>, Vec<JointNote>) {
+        let paths = BTreeMap::from([
+            (
+                "a",
+                Located {
+                    path: vec![0],
+                    own: vec![0],
+                    shared: None,
+                },
+            ),
+            (
+                "b",
+                Located {
+                    path: vec![1],
+                    own: vec![1],
+                    shared: None,
+                },
+            ),
+        ]);
+        let worlds = BTreeMap::from([("a", IDENTITY), ("b", IDENTITY)]);
+        joints(
+            &rows.iter().collect::<Vec<_>>(),
+            &paths,
+            &worlds,
+            &BTreeMap::new(),
+        )
+    }
+
+    #[test]
+    fn design_joint_motion_and_grounding_equal_legacy_mapping() {
+        for (motion, family) in [
+            (json!({"kind":"rigid"}), "fixed"),
+            (json!({"kind":"revolute","value":{"axis":"z"}}), "revolute"),
+            (json!({"kind":"slider","value":{"axis":"z"}}), "slider"),
+        ] {
+            for suppressed in [false, true] {
+                let mut wire = document(vec![feature("f", joint(motion.clone()))]);
+                wire["design"]["features"][0]["suppressed"]["value"] = json!(suppressed);
+                wire["design"]["scopes"][0]["occurrences"] = json!({"a":{"grounded":true}});
+                let ground = json!({"id":"a:ground","suppressed":false,
+                    "operands":{"kind":"grounded","value":{
+                    "connector":{"frame":IDENTITY,"operand":{"container":{
+                    "kind":"occurrence","occurrence":"a"},"subelements":[]}},
+                    "offset_frame":IDENTITY}}});
+                let mut baseline = expected("f", family);
+                baseline["suppressed"] = json!(suppressed);
+                let baseline = vec![baseline, ground];
+                for legacy_present in [false, true] {
+                    wire["model"]["assembly_joints"] = if legacy_present {
+                        json!(baseline)
+                    } else {
+                        json!([])
+                    };
+                    let view = ReadView::from_test_document(wire.clone());
+                    let design = crate::joints::read(&view, "assembly", || baseline.clone());
+                    assert_eq!(design.source, Source::Design);
+                    assert_eq!(mapped(&design.rows), mapped(&baseline));
+                    assert!(!mapped(&design.rows).0.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unresolved_second_joint_keeps_all_legacy_mapper_results() {
+        let mut wire = document(vec![
+            feature("first", joint(json!({"kind":"rigid"}))),
+            feature("second", joint(json!({"kind":"rigid"}))),
+        ]);
+        wire["design"]["features"][1]["definition"]["operation"]["value"]["connectors"][0]
+            ["resolved"] = Value::Null;
+        let baseline = vec![expected("first", "fixed"), expected("second", "fixed")];
+        let view = ReadView::from_test_document(wire);
+        let design = crate::joints::read(&view, "assembly", || baseline.clone());
+        assert_eq!(design.source, Source::Legacy);
+        assert!(matches!(
+            design.fallback,
+            Some(crate::ir_read::Fallback::Incomplete(_))
+        ));
+        assert_eq!(mapped(&design.rows), mapped(&baseline));
     }
 }

@@ -30,6 +30,24 @@ impl<'a> Layer<'a> {
             .map_or(&[], Vec::as_slice)
     }
 
+    pub(crate) fn arenas(self) -> impl Iterator<Item = &'a [Value]> {
+        self.value
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(|map| map.values())
+            .filter_map(Value::as_array)
+            .map(Vec::as_slice)
+    }
+
+    /// Preserve the distinction between omitted and unreadable model arenas.
+    pub(crate) fn record_rows(self, arena: &str) -> Result<&'a [Value], ()> {
+        match self.value.and_then(|value| value.get(arena)) {
+            None => Ok(&[]),
+            Some(Value::Array(rows)) => Ok(rows),
+            Some(_) => Err(()),
+        }
+    }
+
     /// Match existing row readers: the first row wins when IDs are repeated.
     /// Do not build a map that silently makes the last row authoritative.
     pub(crate) fn find(self, arena: &str, id: &str) -> Option<&'a Value> {
@@ -77,6 +95,11 @@ impl ReadView {
         Self { document }
     }
 
+    /// A view of an already written document.
+    pub(crate) fn from_document(document: Value) -> Self {
+        Self { document }
+    }
+
     pub(crate) fn new(ir: &CadIr) -> Result<Self, serde_json::Error> {
         Ok(Self {
             document: crate::ir_wire::to_value(ir)?,
@@ -93,6 +116,13 @@ impl ReadView {
 
     pub(crate) fn design(&self) -> Layer<'_> {
         self.layer("design")
+    }
+
+    pub(crate) fn has_native_namespace(&self, name: &str) -> bool {
+        self.document
+            .get("native")
+            .and_then(|native| native.get(name))
+            .is_some()
     }
 
     fn layer(&self, name: &str) -> Layer<'_> {

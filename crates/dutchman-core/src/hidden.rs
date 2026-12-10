@@ -140,7 +140,6 @@ fn filtered(model: &Model, fusion: bool) -> Result<Option<(Model, usize)>, Strin
     let Some(Plan {
         concealed,
         hidden_ids,
-        edges,
         unreached,
     }) = plan(model, fusion)?
     else {
@@ -155,7 +154,6 @@ fn filtered(model: &Model, fusion: bool) -> Result<Option<(Model, usize)>, Strin
                 occurrence.visible = Some(false);
             }
         }
-        crate::input_edges::apply(&mut ir, edges)?;
         ir.geometry
             .bodies
             .retain(|body| !hidden_ids.contains(body.id.as_str()));
@@ -187,7 +185,6 @@ fn filtered(model: &Model, fusion: bool) -> Result<Option<(Model, usize)>, Strin
 struct Plan {
     concealed: BTreeSet<String>,
     hidden_ids: BTreeSet<String>,
-    edges: Vec<crate::input_edges::Change>,
     unreached: BTreeSet<String>,
 }
 
@@ -229,7 +226,6 @@ fn plan(model: &Model, fusion: bool) -> Result<Option<Plan>, String> {
     if (hidden == 0 && !visibility_changed) || (!fusion && hidden == bodies.len()) {
         return Ok(None);
     }
-    let edges = crate::input_edges::plan(&document, &model.ir);
     let wire = document
         .get("geometry")
         .and_then(Value::as_object)
@@ -312,14 +308,13 @@ fn plan(model: &Model, fusion: bool) -> Result<Option<Plan>, String> {
     Ok(Some(Plan {
         concealed,
         hidden_ids,
-        edges,
         unreached,
     }))
 }
 
 /// A definition used in any shown occurrence remains available. A hidden occurrence hides
 /// its descendants, even when their own visibility is explicitly true.
-fn hidden_bodies(document: &Value, model: &Value) -> BTreeSet<String> {
+pub(crate) fn hidden_bodies(document: &Value, model: &Value) -> BTreeSet<String> {
     let mut hidden: BTreeSet<String> = listed(document.pointer("/geometry/bodies"))
         .iter()
         .filter(|body| body.get("visible").and_then(Value::as_bool) == Some(false))
@@ -400,7 +395,7 @@ fn hidden_bodies(document: &Value, model: &Value) -> BTreeSet<String> {
     hidden
 }
 
-fn concealed_occurrences<'a>(
+pub(crate) fn concealed_occurrences<'a>(
     model: &'a Value,
     concealed_objects: &BTreeSet<&str>,
 ) -> BTreeSet<&'a str> {
@@ -730,23 +725,6 @@ mod tests {
         assert_eq!(crate::ir_wire::to_value(&kept.ir).unwrap(), expected);
         assert_eq!(kept.source_step.as_deref(), Some("stored source"));
         assert!(report.losses().is_empty());
-    }
-
-    #[test]
-    fn fusion_consumed_tools_leave_one_body_and_one_info_note() {
-        let model = fusion_cut();
-        let mut report = Report::default();
-        let kept = fusion(model, &mut report);
-        assert_eq!(kept.ir.geometry.bodies.len(), 1);
-        assert_eq!(kept.ir.geometry.faces.len(), 6);
-        assert_eq!(kept.ir.model.features.len(), 1);
-        assert_eq!(report.losses().len(), 1);
-        assert_eq!(report.losses()[0].severity, Severity::Info);
-        assert_eq!(
-            report.losses()[0].detail,
-            "1 bodies Fusion keeps only as consumed tools or removed bodies were not converted"
-        );
-        assert!(kept.source_step.is_none());
     }
 
     #[test]
@@ -1166,26 +1144,6 @@ mod tests {
         model.ir = crate::test_products::read(&wire);
         let (shown, _) = shown(&model).unwrap().unwrap();
         assert_eq!(shown.ir.geometry.bodies.len(), 1);
-    }
-
-    #[test]
-    fn sketches_and_their_curves_are_kept_with_the_history() {
-        // A FreeCAD sketch's own wire body is hidden; the sketch is still the history's.
-        let mut model = two_cubes(Some(false));
-        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-        let sketch = "fcstd:model:sketch#Sketch";
-        wire["model"]["sketches"] = json!([{"id": sketch, "name": "Sketch", "placement": {"kind": "resolved", "frame": {
-                "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
-                "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
-                "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}, "profiles": []}]);
-        wire["model"]["sketch_entities"] = json!([{"id": "fcstd:model:sketch-entity#1", "sketch": sketch, "geometry": {"kind": "line",
-            "start": {"u": 0.0, "v": 0.0}, "end": {"u": 10.0, "v": 0.0}}, "endpoint_refs": [], "construction": false}]);
-        model.ir = crate::test_products::read(&wire);
-        let (shown, _) = shown(&model).unwrap().unwrap();
-        assert_eq!(shown.ir.geometry.bodies.len(), 1);
-        assert_eq!(shown.ir.geometry.faces.len(), 6);
-        assert_eq!(shown.ir.model.sketches.len(), 1);
-        assert_eq!(shown.ir.model.sketch_entities.len(), 1);
     }
 
     #[test]

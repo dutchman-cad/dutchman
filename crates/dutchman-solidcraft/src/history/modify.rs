@@ -99,17 +99,8 @@ fn captured_names(
             .ok_or("its body creator is missing")?;
         let known = super::reference::body_bindings(owner)?
             .is_some_and(|bindings| bindings.iter().any(|(id, _)| id == local));
-        let proven = ctx.source.is_some_and(|source| {
-            source
-                .ir
-                .model
-                .feature_result_topologies
-                .iter()
-                .any(|state| {
-                    state.output_of.as_str() == feature
-                        && state.bodies().iter().any(|body| body.as_str() == local)
-                })
-        });
+        // The design layer states no result topology of a feature, so nothing proves it.
+        let proven = false;
         if !known || !proven {
             return Err("its generated body is not a captured earlier feature result".into());
         }

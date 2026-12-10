@@ -1179,17 +1179,10 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
         if !crate::VersionGate::ScopedBodies.supported(ctx.target_version) || outputs.len() != 1 {
             return None;
         }
+        // The design layer states no history body that produced the output, so nothing
+        // proves the unconfirmed names.
         if !ctx.confirming_consumed_bodies {
-            let producer = feature.get("id")?.as_str()?;
-            let mut bodies = ctx.source?.ir.model.history_bodies.iter().filter(|body| {
-                body.produced_by
-                    .as_ref()
-                    .is_some_and(|id| id.as_str() == producer)
-            });
-            bodies.next()?;
-            if bodies.next().is_some() {
-                return None;
-            }
+            return None;
         }
     }
     let mut taken: std::collections::BTreeSet<String> = ctx

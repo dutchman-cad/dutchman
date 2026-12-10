@@ -1068,10 +1068,10 @@ impl<'a> Context<'a> {
     /// A source parameter of `name` as a length in mm, when the source gives it one.
     fn source_length(&self, name: &str) -> Option<f64> {
         let model = self.source?;
-        for parameter in &model.ir.model.parameters {
+        for parameter in &crate::source_params::of(model) {
             if parameter.name == name {
                 return match parameter.value.as_ref() {
-                    Some(cadmpeg_ir::features::parameters::ParameterValue::Length(length)) => {
+                    Some(crate::source_params::ParameterValue::Length(length)) => {
                         Some(length.get())
                     }
                     _ => None,
@@ -2166,10 +2166,6 @@ pub(crate) fn sketches(model: &Model, report: &mut Report) -> (History, usize) {
     sketches_where(model, &OnceCell::new(), report, &|_| true)
 }
 
-/// The arenas the reference sketches read, in the wire form of the model. Built the first
-/// time it is asked for, so a conversion that maps several groups of sketches builds it once.
-pub(crate) type SketchWire = OnceCell<Option<Value>>;
-
 /// [`sketches`] for the sketches whose ids `wanted` accepts; the count left out is of those.
 /// `wire` is shared between calls on the same model.
 pub(crate) fn sketches_where(
@@ -2181,7 +2177,7 @@ pub(crate) fn sketches_where(
     let mut kept = History::default();
     let count = model
         .ir
-        .model
+        .design
         .sketches
         .iter()
         .filter(|sketch| wanted(sketch.id.as_str()))
@@ -2195,7 +2191,7 @@ pub(crate) fn sketches_where(
     // Reference sketches read only the neutral arenas in `wire::SKETCH_ARENAS`. Keep those
     // expanded once, without expanding native records or the rest of the model.
     let Some(wire) = wire
-        .get_or_init(|| wire::only_arenas(&model.ir.model, wire::SKETCH_ARENAS).ok())
+        .get_or_init(|| wire::only_arenas(&model.ir, wire::SKETCH_ARENAS).ok())
         .as_ref()
     else {
         return (kept, count);
@@ -2263,6 +2259,10 @@ pub(crate) fn sketches_where(
     kept.next_id = ctx.next_id;
     (kept, left_out)
 }
+
+/// The arenas the reference sketches read, in the wire form of the model. Built the first
+/// time it is asked for, so a conversion that maps several groups of sketches builds it once.
+pub(crate) type SketchWire = OnceCell<Option<Value>>;
 
 /// What SolidCraft rebuilt before each blend, as [`crate::verify::replay_edges`] reports it.
 pub(crate) type Replayed = Result<Vec<Result<crate::verify::Replay, String>>, String>;

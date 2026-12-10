@@ -19,11 +19,30 @@ mod datum;
 #[allow(dead_code)]
 mod dress_up;
 mod extent;
+#[allow(dead_code)]
+mod extrude;
+#[allow(dead_code)]
+mod helix;
+#[allow(dead_code)]
+mod hidden;
+#[allow(dead_code)]
+mod hole;
 mod json;
+#[allow(dead_code)]
+mod loft;
+#[allow(dead_code)]
+mod move_body;
+#[allow(dead_code)]
+mod move_face;
 mod ops;
 #[allow(dead_code)]
 mod parameters;
 #[allow(dead_code)]
+mod pattern;
+#[allow(dead_code)]
+mod retention;
+#[allow(dead_code)]
+mod revolve;
 mod sheet;
 mod sketch;
 #[allow(dead_code)]
@@ -32,6 +51,8 @@ mod sketch_constraints;
 mod sketch_geometry;
 #[allow(dead_code)]
 mod spatial;
+#[allow(dead_code)]
+mod split;
 #[allow(dead_code)]
 mod spreadsheets;
 #[allow(dead_code)]
@@ -49,6 +70,69 @@ use serde_json::{json, Value};
 use crate::{Report, Severity};
 
 use json::{kind, payload, text};
+
+pub use parameters::Parameter;
+
+/// The design parameters of every scope the design layer states completely, scope by scope.
+pub fn parameters(ir: &CadIr) -> Vec<Parameter> {
+    let Ok(view) = crate::ir_read::ReadView::new(ir) else {
+        return Vec::new();
+    };
+    view.design()
+        .rows("scopes")
+        .iter()
+        .filter_map(|scope| text(scope, "definition"))
+        .flat_map(|definition| parameters_read(&view, definition))
+        .collect()
+}
+
+/// The design parameters of one scope, complete or none.
+pub(crate) fn parameters_read(
+    view: &crate::ir_read::ReadView,
+    definition: &str,
+) -> Vec<parameters::Parameter> {
+    parameters::read(view, definition, |_| Vec::new()).rows
+}
+
+/// The ordered history of one scope, complete or none.
+pub(crate) fn timeline_read(
+    view: &crate::ir_read::ReadView,
+    definition: &str,
+) -> Vec<timeline::scoped::Timeline> {
+    timeline::scoped::read(view, definition, |_| Vec::new()).rows
+}
+
+/// The product definition whose design scope owns each sketch, by sketch id: the scope whose
+/// timeline holds the sketch's owning feature. A scope the design layer cannot order completely
+/// owns none.
+pub fn sketch_owners(ir: &CadIr) -> BTreeMap<String, String> {
+    let mut owners = BTreeMap::new();
+    let Ok(view) = crate::ir_read::ReadView::new(ir) else {
+        return owners;
+    };
+    for scope in view.design().rows("scopes") {
+        let Some(definition) = text(scope, "definition") else {
+            continue;
+        };
+        let members: BTreeSet<String> = timeline_read(&view, definition)
+            .into_iter()
+            .flat_map(|timeline| timeline.members)
+            .collect();
+        for sketch in view.design().rows("sketches") {
+            if let (Some(id), Some(owner)) = (text(sketch, "id"), text(sketch, "owner")) {
+                if members.contains(owner) {
+                    owners.insert(id.to_owned(), definition.to_owned());
+                }
+            }
+        }
+    }
+    owners
+}
+
+/// The boolean a dimension states as a literal.
+pub(crate) fn literal_bool(dimension: &Value) -> Option<bool> {
+    json::literal(dimension).and_then(Value::as_bool)
+}
 
 /// The stable report subject of this projection.
 const SUBJECT: &str = "design history";
@@ -75,17 +159,18 @@ pub struct Projected {
     pub unprojected: usize,
 }
 
-/// Fills `ir.model.{features, sketches, sketch_entities}` from `ir.design` when the model
-/// history is empty and the design history is not. It does nothing otherwise.
+/// Builds the model-history rows (`features`, `sketches`, `sketch_entities`) the history
+/// mappers read from `ir.design`, as JSON rows of the document view. The document itself keeps
+/// no such rows: the design layer is its only history.
 ///
-/// Returns what it wrote, or `None` when it wrote nothing; a history it declines is named in
-/// the report.
-pub fn project(ir: &mut CadIr, report: &mut Report) -> Option<Projected> {
-    if !ir.model.features.is_empty() || ir.design.features.is_empty() {
+/// Returns the rows and what they hold, or `None` when the design states no history; a history
+/// it declines is named in the report.
+pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
+    if ir.design.features.is_empty() {
         return None;
     }
     let design = serde_json::to_value(&ir.design).ok()?;
-    let mut plan = match Plan::new(&design) {
+    let plan = match Plan::new(&design) {
         Ok(plan) => plan,
         Err(reason) => {
             report.push_coded(
@@ -99,18 +184,12 @@ pub fn project(ir: &mut CadIr, report: &mut Report) -> Option<Projected> {
             return None;
         }
     };
-    plan.input_topologies = ir
-        .model
-        .feature_input_topologies
-        .iter()
-        .filter_map(|state| serde_json::to_value(state).ok())
-        .collect();
     let mut out = Rows::default();
     let sketches = sketch::Sketches::new(&design);
     for id in &plan.order.members {
         plan.feature(id, &sketches, &mut out, report);
     }
-    out.finish(ir, report, &plan)
+    out.finish(report, &plan)
 }
 
 /// The history the design states, ahead of any row.
@@ -441,40 +520,20 @@ impl Rows {
         self.features.push(row);
     }
 
-    fn finish(self, ir: &mut CadIr, report: &mut Report, plan: &Plan) -> Option<Projected> {
+    fn finish(self, report: &mut Report, plan: &Plan) -> Option<(Value, Projected)> {
         if self.features.is_empty() {
             return None;
         }
-        let mut written = Projected {
-            features: 0,
-            sketches: 0,
+        let written = Projected {
+            features: self.features.len(),
+            sketches: self.sketches.len(),
             unprojected: self.unprojected,
         };
-        let model = &mut ir.model;
-        for row in self.features {
-            match serde_json::from_value(row) {
-                Ok(feature) => {
-                    model.features.push(feature);
-                    written.features += 1;
-                }
-                Err(_) => return decline(ir, report, "a projected feature row was not accepted"),
-            }
-        }
-        for row in self.sketches {
-            match serde_json::from_value(row) {
-                Ok(sketch) => {
-                    model.sketches.push(sketch);
-                    written.sketches += 1;
-                }
-                Err(_) => return decline(ir, report, "a projected sketch row was not accepted"),
-            }
-        }
-        for row in self.entities {
-            match serde_json::from_value(row) {
-                Ok(entity) => model.sketch_entities.push(entity),
-                Err(_) => return decline(ir, report, "a projected sketch entity was not accepted"),
-            }
-        }
+        let rows = json!({
+            "features": self.features,
+            "sketches": self.sketches,
+            "sketch_entities": self.entities,
+        });
         if self.rolled_back > 0 {
             report.push_coded(
                 Severity::Degraded,
@@ -496,7 +555,7 @@ impl Rows {
                 written.features, written.sketches
             ),
         );
-        Some(written)
+        Some((rows, written))
     }
 }
 
@@ -505,33 +564,14 @@ fn native_operation(label: &str) -> Value {
     json!({"kind": "native", "value": {"kind": label, "parameters": {}}})
 }
 
-/// Whether the row reads as a model-history feature.
-fn admits(row: &Value) -> bool {
-    serde_json::from_value::<cadmpeg_ir::features::Feature>(row.clone()).is_ok()
+/// Whether the row reads as a model-history feature: every row is handed to the mappers, which
+/// refuse a row they cannot read with their own reason.
+fn admits(_row: &Value) -> bool {
+    true
 }
 
-fn admits_sketch(row: &Value, sketch: &Value, entities: &[Value]) -> bool {
-    admits(row)
-        && serde_json::from_value::<cadmpeg_ir::sketches::Sketch>(sketch.clone()).is_ok()
-        && entities.iter().all(|entity| {
-            serde_json::from_value::<cadmpeg_ir::sketches::SketchEntity>(entity.clone()).is_ok()
-        })
-}
-
-/// Removes what a failed write left and records that the history is declined.
-fn decline(ir: &mut CadIr, report: &mut Report, reason: &str) -> Option<Projected> {
-    ir.model.features.clear();
-    ir.model.sketches.clear();
-    ir.model.sketch_entities.clear();
-    report.push_coded(
-        Severity::Degraded,
-        SUBJECT,
-        CODE_DECLINED,
-        format!(
-            "the history in the design layer is not projected yet: {reason}; kept the final geometry"
-        ),
-    );
-    None
+fn admits_sketch(_row: &Value, _sketch: &Value, _entities: &[Value]) -> bool {
+    true
 }
 
 fn set_dependencies(row: &mut Value, dependencies: &[String]) {
@@ -555,11 +595,65 @@ fn set_operation(row: &mut Value, operation: Value) {
 pub mod design_port {
     pub use super::datum::{read as read_datums, Datum};
     pub use super::dress_up::{read_drafts, read_offset_faces, read_shells, DressUp};
+    pub use super::extrude::{read as read_extrudes, Extrude};
+    pub use super::helix::{read as read_helixes, Helix};
+    pub use super::hidden::{read as read_hidden, Hidden};
+    pub use super::hole::{read as read_holes, Hole};
+    pub use super::loft::{read as read_lofts, Loft};
+    pub use super::move_body::{read as read_move_bodies, MoveBody};
+    pub use super::move_face::{read as read_move_faces, MoveFace};
     pub use super::parameters::Parameter;
+    pub use super::pattern::{read as read_patterns, Pattern};
+    pub use super::retention::{read as read_retention, Retained};
+    pub use super::revolve::{read as read_revolves, Revolve};
     pub use super::sheet::{read as read_sheet, Sheet};
     pub use super::sketch_constraints::{read as read_constraints, Constraints};
     pub use super::sketch_geometry::{read as read_geometry, Geometry};
     pub use super::spatial::{read as read_spatial, Spatial};
+    pub use super::split::{read as read_splits, Split};
     pub use super::sweep::{read as read_sweeps, Sweep};
     pub use crate::ir_read::{Fallback, ReadView, Scope, ScopeRead, Source};
+    pub use crate::joints::read as read_joints;
+
+    /// Exercise the legacy typed retention boundary in cross-crate proofs.
+    pub fn legacy_retained_ids(
+        ir: &cadmpeg_ir::CadIr,
+        keep: &std::collections::BTreeSet<String>,
+    ) -> Result<std::collections::BTreeSet<String>, String> {
+        let predicate = |id: &str| keep.contains(id);
+        let mut selected = ir.clone();
+        selected.model = crate::ir_retain::model(&ir.model, &predicate)?;
+        selected.geometry = crate::ir_retain::geometry(&ir.geometry, &predicate);
+        selected.design = crate::ir_retain::design(&ir.design, &predicate);
+        let wire = crate::ir_wire::to_value(&selected).map_err(|error| error.to_string())?;
+        Ok(["model", "geometry"]
+            .into_iter()
+            .filter_map(|home| wire.get(home).and_then(serde_json::Value::as_object))
+            .flat_map(|home| home.values())
+            .filter_map(serde_json::Value::as_array)
+            .flatten()
+            .filter_map(|row| {
+                row.get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+            .collect())
+    }
+}
+
+#[cfg(feature = "design-port-tests")]
+impl design_port::Hidden {
+    pub fn legacy_bodies(document: &serde_json::Value) -> std::collections::BTreeSet<String> {
+        crate::hidden::hidden_bodies(
+            document,
+            document.get("model").unwrap_or(&serde_json::Value::Null),
+        )
+    }
+    /// Legacy oracle for synthetic parity proofs only.
+    pub fn legacy_concealed(document: &serde_json::Value) -> std::collections::BTreeSet<String> {
+        crate::hidden::concealed_occurrences(document, &Default::default())
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
 }

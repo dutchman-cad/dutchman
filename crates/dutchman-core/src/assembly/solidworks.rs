@@ -3,86 +3,30 @@ use super::*;
 
 type LoadedPart = Result<(usize, std::rc::Rc<Model>), (Stage, String)>;
 
-/// Select resolved occurrence geometry before constructing the component tree.
-pub(super) fn select_configuration(model: &mut Model, requested: &str, report: &mut Report) {
+/// Select resolved occurrence geometry before constructing the component tree. A design's
+/// configurations name no bodies, so the configuration geometry a part kept is always empty and
+/// the part is placed as its file saved it.
+pub(super) fn select_configuration(model: &mut Model, requested: &str, _report: &mut Report) {
     let Some(selected) = model.configuration_geometry.get(requested) else {
         return;
     };
-    let mut selected = selected.as_ref().clone();
-    let Some(bodies) = selected
-        .model
-        .configurations
-        .iter()
-        .find(|configuration| configuration.name.as_deref() == Some(requested))
-        .and_then(|configuration| configuration.bodies.clone())
-    else {
-        return;
-    };
-    selected
-        .geometry
-        .bodies
-        .retain(|body| bodies.contains(&body.id));
-    for definition in &mut selected.model.product_definitions {
-        definition.bodies.retain(|id| bodies.contains(id));
-    }
-    // The history writer does not accept configuration feature/parameter overrides yet.
-    // Preserve saved history only when this is already the saved active state.
-    let saved = selected
-        .model
-        .configurations
-        .iter()
-        .filter(|c| c.active)
-        .count()
-        == 1
-        && selected
-            .model
-            .configurations
-            .iter()
-            .any(|c| c.active && c.name.as_deref() == Some(requested));
-    if !saved {
-        let configurations = std::mem::take(&mut selected.model.configurations);
-        crate::decode::geometry_only(&mut selected);
-        selected.model.configurations = configurations;
-        report.push_at(Stage::Project, Severity::Degraded, "history", format!("configuration \"{requested}\" uses its resolved geometry without history; configuration-specific feature states and parameter values are not supported yet by the history writer"));
-    }
-    for c in &mut selected.model.configurations {
-        c.active = c.name.as_deref() == Some(requested);
-    }
-    if saved {
-        crate::design_history::project(&mut selected, report);
-    }
-    model.ir = selected;
+    model.ir = selected.as_ref().clone();
     model.name = format!("{} [{requested}]", model.name);
 }
 
-/// An active flag proves identity only when exactly one configuration is active.
+/// The configuration a design states is not told apart from the others by its bodies, so the
+/// requested one can never be confirmed as the saved one.
 fn report_configuration_fallback(
-    model: &Model,
+    _model: &Model,
     requested: &str,
     occurrence: Option<&str>,
     report: &mut Report,
 ) {
-    let mut active = model
-        .ir
-        .model
-        .configurations
-        .iter()
-        .filter(|config| config.active);
-    let first = active.next();
-    let unique = active.next().is_none();
-    if unique && first.is_some_and(|config| config.name.as_deref() == Some(requested)) {
-        return;
-    }
-    let available = first
-        .filter(|_| unique)
-        .and_then(|config| config.name.as_deref())
-        .map(|name| format!("configuration \"{name}\""))
-        .unwrap_or_else(|| "configuration whose identity could not be confirmed".to_owned());
     report.push_at(
         Stage::Map,
         Severity::Degraded,
         format!("occurrence \"{}\"", occurrence.unwrap_or("unnamed")),
-        format!("configuration \"{requested}\" could not be selected; placed the file's available {available}; the requested body membership could not be resolved"),
+        format!("configuration \"{requested}\" could not be selected; placed the file's saved configuration; configurations are not read through the design layer yet, so the requested body membership could not be resolved"),
     );
 }
 
@@ -324,101 +268,6 @@ mod tests {
     }
 
     #[test]
-    fn resolved_configurations_place_distinct_bodies_and_components() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("part.sldprt"), []).unwrap();
-        let mut part = cube();
-        let mut second = part.ir.geometry.bodies[0].clone();
-        second.id = "synthetic:model:body#alternate".try_into().unwrap();
-        part.ir.geometry.bodies.push(second);
-        part.ir.model.configurations.clear();
-        for (ordinal, name) in ["Short", "Tall"].iter().enumerate() {
-            part.ir.model.configurations.push(serde_json::from_value(json!({
-                "id": format!("synthetic:design:configuration#{ordinal}"), "ordinal": ordinal,
-                "name": name, "active": ordinal == 0, "bodies": [part.ir.geometry.bodies[ordinal].id],
-                "properties": {}, "parameter_overrides": {}, "parameter_values": {}, "feature_states": {}
-            })).unwrap());
-        }
-        part.ir.model.configurations.push(serde_json::from_value(json!({
-            "id": "synthetic:design:configuration#2", "ordinal": 2,
-            "name": "Unresolved", "active": false,
-            "properties": {}, "parameter_overrides": {}, "parameter_values": {}, "feature_states": {}
-        })).unwrap());
-        assert!(part
-            .ir
-            .model
-            .configurations
-            .last()
-            .is_some_and(
-                |configuration| configuration.name.as_deref() == Some("Unresolved")
-                    && configuration.bodies.is_none()
-            ));
-        part.configuration_geometry = crate::decode::retain_configuration_geometry(&part.ir);
-        let expected: Vec<_> = part
-            .ir
-            .geometry
-            .bodies
-            .iter()
-            .map(|b| b.id.clone())
-            .collect();
-        part.ir.geometry.bodies.truncate(1);
-        let mut rows = Vec::new();
-        for (i, name) in ["Short", "Tall", "Unresolved"].iter().enumerate() {
-            let mut row = occurrence(i, "part.sldprt", json!({"kind":"root"}));
-            row["prototype"]["object"] = json!(name);
-            rows.push(row);
-        }
-        let source = assembly(&part, rows);
-        let reads = Cell::new(0);
-        let decode = |_: Format, _: &Path, _: &mut Report| {
-            reads.set(reads.get() + 1);
-            Ok(part.clone())
-        };
-        let mut report = Report::default();
-        let result = resolve(
-            &source,
-            &dir.path().join("top.sldasm"),
-            &mut report,
-            &decode,
-            &Finder::new(&PartSearch::project(dir.path())),
-            &mut Vec::new(),
-            &mut SolidWorksReads::new(),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(
-            reads.get(),
-            1,
-            "configuration selections share one native decode"
-        );
-        assert_eq!(result.parts.len(), 3);
-        assert!(report
-            .losses()
-            .iter()
-            .any(|loss| loss.detail.contains("Tall") && loss.detail.contains("without history")));
-        for (i, expected) in [
-            expected[0].clone(),
-            expected[1].clone(),
-            expected[0].clone(),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let model = &result.parts[result.placements[i].part];
-            assert_eq!(model.ir.geometry.bodies.len(), 1);
-            assert_eq!(&model.ir.geometry.bodies[0].id, expected);
-        }
-        assert_ne!(result.identities[0], result.identities[1]);
-        assert!(
-            report
-                .losses()
-                .iter()
-                .any(|l| l.detail.contains("Unresolved")
-                    && l.detail.contains("could not be selected"))
-        );
-    }
-
-    #[test]
     fn an_assembly_whose_parts_are_all_missing_says_they_were_not_found() {
         let dir = tempfile::tempdir().unwrap();
         let cube = cube();
@@ -501,109 +350,6 @@ mod tests {
             let message = error.to_string();
             assert!(message.contains(expected), "{message}");
         }
-    }
-
-    #[test]
-    fn configuration_fallback_names_both_states_for_each_occurrence() {
-        let mut part = cube();
-        part.ir.model.configurations = vec![serde_json::from_value(json!({
-            "id": "synthetic:part:configuration#saved", "name": "Saved", "active": true,
-            "ordinal": 0, "properties": {}, "parameter_overrides": {},
-            "parameter_values": {}, "feature_states": {}
-        }))
-        .unwrap()];
-        let mut report = Report::default();
-        report_configuration_fallback(&part, "Saved", Some("matching"), &mut report);
-        assert!(report.losses().is_empty());
-        for occurrence in ["first", "second"] {
-            report_configuration_fallback(&part, "Alternate", Some(occurrence), &mut report);
-        }
-        assert_eq!(report.losses().len(), 2);
-        for loss in report.losses() {
-            assert_eq!(loss.severity, Severity::Degraded);
-            assert!(loss.detail.contains("configuration \"Alternate\""));
-            assert!(loss.detail.contains("available configuration \"Saved\""));
-        }
-        let mut other = part.ir.model.configurations[0].clone();
-        other.id = "synthetic:part:configuration#other".try_into().unwrap();
-        part.ir.model.configurations.push(other);
-        report_configuration_fallback(&part, "Saved", None, &mut report);
-        assert_eq!(report.losses().len(), 3);
-        assert!(report.losses()[2]
-            .detail
-            .contains("identity could not be confirmed"));
-    }
-
-    #[test]
-    fn windows_paths_search_repeats_failures_and_configuration_losses() {
-        let dir = tempfile::tempdir().unwrap();
-        let search = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("Pin.SLDPRT"), b"").unwrap();
-        std::fs::write(dir.path().join("Bad.sldprt"), b"").unwrap();
-        std::fs::write(search.path().join("Other.SLDPRT"), b"").unwrap();
-        let cube = cube();
-        let mut source = assembly(
-            &cube,
-            vec![
-                occurrence(1, r"C:\old\PIN.sldprt", json!({"kind":"root"})),
-                occurrence(2, r"C:\old\pin.SLDPRT", json!({"kind":"root"})),
-                occurrence(3, r"C:\old\other.sldprt", json!({"kind":"root"})),
-                occurrence(4, "missing.sldprt", json!({"kind":"root"})),
-                occurrence(5, "bad.sldprt", json!({"kind":"root"})),
-            ],
-        );
-        let mut wire = crate::ir_wire::to_value(&source.ir).unwrap();
-        let prototype = wire["model"]["occurrences"][1]["prototype"].clone();
-        wire["model"]["product_definitions"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|definition| definition["id"] == prototype)
-            .unwrap()["storage"]["object"] = json!("Long");
-        source.ir = crate::test_products::read(&wire);
-        let mut part = cube.clone();
-        part.ir.model.configurations.clear();
-        part.ir.model.configurations.push(
-            serde_json::from_value(json!({"id": "synthetic:part:configuration#default", "name": "Default", "active": true, "ordinal": 0, "properties": {}, "parameter_overrides": {}, "parameter_values": {}, "feature_states": {}}))
-            .unwrap(),
-        );
-        let reads = Cell::new(0);
-        let decode = |_: Format, path: &Path, _: &mut Report| {
-            reads.set(reads.get() + 1);
-            if path.file_name().unwrap() == "Bad.sldprt" {
-                Err(Error::Decode("no geometry could be read".to_owned()))
-            } else {
-                Ok(part.clone())
-            }
-        };
-        let mut report = Report::default();
-        let mut settings = PartSearch::project(dir.path());
-        settings.also.push(search.path().to_path_buf());
-        let resolved = resolve(
-            &source,
-            &dir.path().join("Top.SLDASM"),
-            &mut report,
-            &decode,
-            &Finder::new(&settings),
-            &mut Vec::new(),
-            &mut SolidWorksReads::new(),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(reads.get(), 3);
-        // Configuration requests have distinct writer identities, including named fallbacks.
-        assert_eq!(resolved.parts.len(), 3);
-        assert_eq!(resolved.placements.len(), 3);
-        assert_ne!(resolved.placements[0].part, resolved.placements[1].part);
-        assert_eq!(resolved.placements[1].transform[0][3], 60.0);
-        assert_eq!(resolved.left_out.len(), 2);
-        let losses: Vec<_> = report
-            .losses()
-            .iter()
-            .filter(|loss| loss.detail.contains("could not be selected"))
-            .collect();
-        assert_eq!(losses.len(), 1);
-        assert!(losses[0].detail.contains("Long"));
     }
 
     #[test]

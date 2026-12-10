@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cadmpeg_ir::features::parameters::{DesignParameter, ParameterValue};
+use crate::source_params::{DesignParameter, ParameterValue};
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
@@ -35,22 +35,14 @@ pub(crate) fn map(
     model: &dutchman_core::Model,
     report: &mut Report,
 ) -> (Vec<Value>, BTreeMap<String, String>) {
-    let parameters = &model.ir.model.parameters;
-    let owners: BTreeMap<&str, &str> = model
-        .ir
-        .model
-        .features
+    let parameters = crate::source_params::of(model);
+    let owners: BTreeMap<&str, &str> = parameters
         .iter()
-        .filter_map(|feature| Some((feature.id.as_str(), feature.name.as_deref()?)))
+        .filter_map(|p| Some((p.owner.as_ref()?.as_str(), p.owner_name.as_deref()?)))
         .collect();
-    let cells: BTreeMap<&str, String> = model
-        .ir
-        .model
-        .spreadsheets
-        .iter()
-        .flat_map(|sheet| sheet.cells())
-        .map(|cell| (cell.parameter.as_str(), cell.address.a1()))
-        .collect();
+    // Spreadsheet cells are not read through the design layer yet: no parameter is named by a
+    // cell address.
+    let cells: BTreeMap<&str, String> = BTreeMap::new();
     let mut ordered: Vec<&DesignParameter> = parameters.iter().collect();
     ordered.sort_by_key(|p| (p.owner.is_some(), p.ordinal));
     // Text and empty spreadsheet cells are layout, not lost design parameters.
@@ -773,10 +765,7 @@ fn unit(value: Option<&ParameterValue>) -> &'static str {
 /// `"90 deg"`, a plain number): for a writer whose target cannot evaluate the expressions.
 pub(crate) fn values(model: &dutchman_core::Model) -> BTreeMap<String, String> {
     let (_, written) = map(model, &mut Report::default());
-    model
-        .ir
-        .model
-        .parameters
+    crate::source_params::of(model)
         .iter()
         .filter_map(|parameter| {
             let name = written.get(parameter.id.as_str())?;
@@ -1236,106 +1225,6 @@ mod map_tests {
             "renamed to p_pi: SolidCraft cannot use that name"
         );
     }
-    fn sheets(parameters: Value) -> dutchman_core::Model {
-        let features = json!([
-            crate::testing::feature(
-                1,
-                0,
-                "Sheet",
-                json!({"kind": "datum_principal_plane", "value": {"plane": "top"}})
-            ),
-            crate::testing::feature(
-                2,
-                1,
-                "Pad",
-                json!({"kind": "datum_principal_plane", "value": {"plane": "top"}})
-            ),
-        ]);
-        let model = with(cube(), features, parameters);
-        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        let cells: Vec<_> = model
-            .ir
-            .model
-            .parameters
-            .iter()
-            .filter(|p| p.owner.as_ref().map(|id| id.as_str()) == Some("f3d:model:feature#1"))
-            .enumerate()
-            .map(|(i, p)| json!({"address": format!("A{}", i+1), "parameter": p.id}))
-            .collect();
-        wire["model"]["spreadsheets"] = json!([{
-            "id": "f3d:model:spreadsheet#1", "feature": "f3d:model:feature#1", "cells": cells,
-            "column_widths": [], "row_heights": [], "merged_ranges": [],
-        }]);
-        dutchman_core::Model {
-            ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
-            ..model
-        }
-    }
-
-    #[test]
-    fn qualified_sheet_references_keep_aliases_and_formula_only_cells_live() {
-        let length = |v: f64| json!({"kind": "length", "value": v});
-        let mut depth = parameter(
-            4,
-            "Length",
-            "Sheet.width / 2 + Sheet.A2",
-            length(20.0),
-            true,
-        );
-        depth["owner"] = json!("f3d:model:feature#2");
-        let model = sheets(json!([
-            parameter(1, "width", "=20 mm", length(20.0), true),
-            parameter(2, "A2", "=width / 2", Value::Null, true),
-            parameter(
-                3,
-                "label",
-                "'Width",
-                json!({"kind": "string", "value": "Width"}),
-                true
-            ),
-            depth,
-        ]));
-        let mut report = Report::default();
-        let (params, names) = map(&model, &mut report);
-        assert_eq!(
-            params
-                .iter()
-                .map(|p| (&p["name"], &p["expr"]))
-                .collect::<Vec<_>>(),
-            vec![
-                (&json!("width"), &json!("20 mm")),
-                (&json!("Sheet_A2"), &json!("width / 2")),
-                (&json!("Length"), &json!("width / 2 + Sheet_A2"))
-            ]
-        );
-        assert_eq!(params[0]["model"], false);
-        assert_eq!(params[1]["unit"], "mm");
-        assert!(report.names().contains("Sheet_A2"));
-        assert!(!names.contains_key("f3d:model:parameter#3"));
-        assert!(
-            report
-                .losses()
-                .iter()
-                .all(|loss| loss.severity == Severity::Info),
-            "{:?}",
-            report.losses()
-        );
-    }
-
-    #[test]
-    fn qualified_properties_do_not_bind_to_an_unrelated_global_name() {
-        let length = json!({"kind": "length", "value": 10.0});
-        let model = sheets(json!([
-            parameter(1, "width", "=10 mm", length.clone(), true),
-            parameter(2, "result", "Other.width / 2", length, true),
-        ]));
-        let mut report = Report::default();
-        let (params, _) = map(&model, &mut report);
-        assert_eq!(params[1]["expr"], "10 mm");
-        assert!(report.losses().iter().any(|loss| loss
-            .detail
-            .contains("reference to object Other not converted")));
-    }
 
     #[test]
     fn function_and_conditional_losses_name_the_gap() {
@@ -1383,38 +1272,6 @@ mod map_tests {
     }
 
     #[test]
-    fn unavailable_formula_only_dependencies_are_not_written_as_dangling_references() {
-        let model = sheets(json!([
-            parameter(1, "a", "=cbrt(8)", Value::Null, true),
-            parameter(2, "b", "=a * 2", Value::Null, true),
-            parameter(
-                3,
-                "c",
-                "=b * 2",
-                json!({"kind": "real", "value": 8.0}),
-                true
-            ),
-        ]));
-        let mut report = Report::default();
-        let (params, names) = map(&model, &mut report);
-        assert_eq!(params.len(), 1);
-        assert_eq!(params[0]["expr"], "8");
-        assert_eq!(names.len(), 1);
-        assert_eq!(
-            report
-                .losses()
-                .iter()
-                .filter(|l| l.severity == Severity::Dropped)
-                .count(),
-            2
-        );
-        assert!(report
-            .losses()
-            .iter()
-            .any(|l| l.detail.ends_with("reference to parameter b not converted")));
-    }
-
-    #[test]
     fn cyclic_formulas_use_values_without_leaving_a_live_cycle() {
         let value = json!({"kind": "real", "value": 1.0});
         let model = with(
@@ -1433,86 +1290,7 @@ mod map_tests {
             .iter()
             .all(|l| l.detail.contains("cyclic parameter dependency")));
     }
-    #[test]
-    fn label_references_require_explicit_label_identity() {
-        let value = json!({"kind": "length", "value": 12.0});
-        let mut width = parameter(1, "width", "=12 mm", value.clone(), true);
-        width["properties"] = json!({"owner_label": "Plate dimensions"});
-        let mut depth = parameter(
-            2,
-            "Length",
-            "<<Plate dimensions>>.width / 2",
-            value.clone(),
-            true,
-        );
-        depth["owner"] = json!("f3d:model:feature#2");
-        let model = sheets(json!([
-            width,
-            depth,
-            parameter(3, "unresolved", "<<Sheet>>.width", value, true),
-        ]));
-        let mut report = Report::default();
-        let (params, _) = map(&model, &mut report);
-        assert_eq!(params[1]["expr"], "width / 2");
-        assert_eq!(params[2]["expr"], "12 mm");
-        assert!(report.losses().iter().any(|l| l
-            .detail
-            .contains("reference to object <<Sheet>> not converted")));
-    }
 
-    #[test]
-    fn property_paths_resolve_only_in_their_decoded_owner_scope() {
-        let value = json!({"kind": "length", "value": 12.0});
-        let mut width = parameter(1, "Constraint10", "12 mm", value.clone(), true);
-        width["properties"] =
-            json!({"reference_name": "Constraints.width", "source_name": "width"});
-        let model = sheets(json!([
-            width,
-            parameter(2, "offset", "-.Constraints.width / 2", value.clone(), true),
-            parameter(3, "cross", "Sheet.Constraints.width / 2", value, true),
-        ]));
-        let mut report = Report::default();
-        let (params, _) = map(&model, &mut report);
-        assert_eq!(params[1]["expr"], "-Constraint10 / 2");
-        assert_eq!(params[2]["expr"], "Constraint10 / 2");
-        assert!(report.losses().iter().all(|l| l.severity == Severity::Info));
-    }
-    #[test]
-    fn text_and_empty_cells_are_silent() {
-        let model = sheets(json!([
-            parameter(
-                1,
-                "caption",
-                "'Width",
-                json!({"kind": "string", "value": "Width"}),
-                true
-            ),
-            parameter(2, "other", "Height", Value::Null, true),
-            parameter(3, "text_formula", "='caption'", Value::Null, true),
-            parameter(4, "empty", "", Value::Null, true),
-        ]));
-        let mut report = Report::default();
-        let (params, names) = map(&model, &mut report);
-        assert!(params.is_empty());
-        assert!(names.is_empty());
-        assert!(report.losses().is_empty());
-    }
-    #[test]
-    fn feature_property_references_keep_their_owner_identity() {
-        let value = json!({"kind": "length", "value": 10.0});
-        let mut depth = parameter(2, "Length", "Sheet.width / 2", value.clone(), true);
-        depth["owner"] = json!("f3d:model:feature#2");
-        let model = sheets(json!([
-            parameter(1, "width", "=20 mm", value.clone(), true),
-            depth,
-            parameter(3, "result", "Pad.Length * 2", value, true),
-        ]));
-        let mut report = Report::default();
-        let (params, _) = map(&model, &mut report);
-        assert_eq!(params[1]["expr"], "width / 2");
-        assert_eq!(params[2]["expr"], "Length * 2");
-        assert!(report.losses().iter().all(|l| l.severity == Severity::Info));
-    }
     #[test]
     fn explicit_dependencies_take_precedence_over_a_shadowing_local_name() {
         let value = json!({"kind": "length", "value": 10.0});

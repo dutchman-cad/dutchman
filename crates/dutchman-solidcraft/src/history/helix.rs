@@ -367,3 +367,85 @@ fn dimension(
     }
     format!("{value}{suffix}")
 }
+
+#[cfg(test)]
+mod design_tests {
+    use super::*;
+    use dutchman_core::design_port::{read_helixes, ReadView, Source};
+    fn document(law: &str, hand: &str) -> Value {
+        let delta = json!({"records":{},"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]});
+        json!({"design":{
+        "scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","members":[{"kind":"feature","value":"sketch-owner"},{"kind":"feature","value":"coil"}]}}],
+        "sketches":[{"id":"test:model:sketch#s","owner":"sketch-owner"}],
+        "features":[{"id":"sketch-owner","definition":{"operation":{"kind":"sketch"}}},
+            {"id":"coil","name":"Helix","suppressed":false,"definition":{"operation":{"kind":"helical_sweep","value":{
+                "section":{"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch","value":"test:model:sketch#s"}}]}},
+                "helix":{"placement":{"inputs":[],"after":[],"resolved_in":{},"resolved":{"origin":{"x":0.0,"y":0.0,"z":0.0},"x_axis":{"x":1.0,"y":0.0,"z":0.0},"y_axis":{"x":0.0,"y":1.0,"z":0.0},"z_axis":{"x":0.0,"y":0.0,"z":1.0}}},
+                    "shape":{"kind":"helix","value":{"law":{"kind":law,"value":{"pitch":{"kind":"literal","value":5.0},"height":{"kind":"literal","value":20.0}}}}},
+                    "hand":{"kind":"literal","value":hand}},
+                "output":{"boolean":{"kind":"new_body"}},"native_options":{},"source_settings":{}}}}}],
+        "evaluations":[{"id":"in","scope":"part","status":"current","of":position("coil","before"),"content":{"base":{"kind":"empty"},"delta":delta}},
+            {"id":"out","scope":"part","status":"current","of":position("coil","after"),"content":{"base":{"kind":"evaluation","value":"in"},"delta":delta}}]}})
+    }
+
+    fn position(id: &str, side: &str) -> Value {
+        json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":id}}})
+    }
+
+    #[test]
+    fn design_helix_and_legacy_operand_produce_identical_coil_rows_and_reports() {
+        let document = document("pitch_height", "right");
+        let read = read_helixes(&ReadView::from_test_document(document), "part", |_| vec![]);
+        assert_eq!(read.source, Source::Design, "{:?}", read.fallback);
+        let baseline = json!({"op":"new_body","construction":{
+            "profile":{"kind":"sketch","value":"test:model:sketch#s"},
+            "axis_origin":{"x":0.0,"y":0.0,"z":0.0},
+            "axis_direction":{"x":0.0,"y":0.0,"z":1.0},
+            "law":"pitch_height_angle","pitch":5.0,
+            "travel":{"kind":"axial","height":20.0},"turns":4.0,
+            "cone_angle":0.0,"left_handed":false,"reversed":false}});
+        let wire = json!({"sketches":[{"id":"test:model:sketch#s","profiles":[]}],"sketch_entities":[{"id":"circle","sketch":"test:model:sketch#s","construction":false,"geometry":{"kind":"circle","center":{"u":10.0,"v":0.0},"radius":1.0}}],"features":[]});
+        let run = |operand: &Value, tilted: bool| {
+            let mut ctx = Context::new(&wire);
+            ctx.sketches.insert(
+                "test:model:sketch#s".into(),
+                Mapped {
+                    feature: 10,
+                    origin: [0.0; 3],
+                    normal: if tilted {
+                        [0.0, 0.0, 1.0]
+                    } else {
+                        [0.0, 1.0, 0.0]
+                    },
+                    x_dir: [1.0, 0.0, 0.0],
+                    y_dir: if tilted {
+                        [0.0, 1.0, 0.0]
+                    } else {
+                        [0.0, 0.0, -1.0]
+                    },
+                    points: vec![],
+                    point_displacement: 0.0,
+                    shapes: Default::default(),
+                },
+            );
+            let mut report = Report::default();
+            let mut preceding = [json!({"id":10,"name":"Profile"})];
+            let row = map(
+                &read.rows[0].feature,
+                operand,
+                &mut ctx,
+                &mut report,
+                &mut preceding,
+            );
+            (row, format!("{report:?}"), preceding, ctx.extra)
+        };
+        for tilted in [false, true] {
+            assert!(run(&baseline, tilted).0.is_ok());
+            assert_eq!(
+                run(&read.rows[0].definition, tilted),
+                run(&baseline, tilted)
+            );
+        }
+    }
+}

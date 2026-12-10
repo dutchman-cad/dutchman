@@ -269,8 +269,7 @@ fn hidden_nested_copy_keeps_source_tolerances_and_measured_totals() {
     // The hidden copy's complete topology (including measured properties) survives.
     let got = serde_json::to_value(&part.ir.geometry).unwrap();
     assert_eq!(got["bodies"][0], topology["bodies"][0]);
-    assert!(part.ir.model.history_bodies.is_empty());
-    assert!(part.ir.model.features.is_empty());
+    assert!(part.ir.design.features.is_empty());
 }
 
 #[test]

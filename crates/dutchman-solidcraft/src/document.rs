@@ -170,7 +170,7 @@ pub(crate) fn original_looks(doc: &mut Value, looks: &History) {
 
 /// A reader can opt in to retaining parameters without a mapped sketch.
 fn retain_parameters(model: &Model) -> bool {
-    model.ir.model.parameters.iter().any(|parameter| {
+    crate::source_params::of(model).iter().any(|parameter| {
         parameter
             .properties
             .get("retain_without_sketches")
@@ -502,7 +502,7 @@ fn report_scoped_attributes_with_seen(
 
 /// Records what an import design does not carry over from the model.
 pub(crate) fn report_unmapped(model: &Model, references: Option<&History>, report: &mut Report) {
-    let m = &model.ir.model;
+    let m = &model.ir.design;
     let sketches = if references.is_none() {
         m.sketches.len()
     } else {

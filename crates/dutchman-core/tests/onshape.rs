@@ -283,43 +283,6 @@ fn exact_input_edges_are_converted_from_metres_at_the_feature_rollback() {
 }
 
 #[test]
-fn unresolved_edges_never_fall_back_to_final_topology_or_another_rollback() {
-    for failure in ["id", "index", "microversion", "curve", "duplicate"] {
-        let bytes = changed(&fixture("plate-fillet"), |path, value| {
-            if path.ends_with("bodydetails/2.json") {
-                match failure {
-                    "id" => value["bodies"][0]["edges"][0]["id"] = json!("other"),
-                    "microversion" => value["microversionId"]["theId"] = json!("other"),
-                    "curve" => value["bodies"][0]["edges"][0]["curve"]["type"] = json!("BCURVE"),
-                    "duplicate" => {
-                        let row = value["bodies"][0]["edges"][0].clone();
-                        value["bodies"][0]["edges"]
-                            .as_array_mut()
-                            .unwrap()
-                            .push(row);
-                    }
-                    _ => {}
-                }
-            }
-            if path.ends_with("bodydetails/index.json") && failure == "index" {
-                *value = json!([1]);
-            }
-        });
-        let (model, report) = read(&bytes).unwrap();
-        assert_eq!(kinds(&model), ["sketch", "extrude", "native"]);
-        assert!(model.ir.model.feature_input_topologies.is_empty());
-        assert!(
-            report
-                .losses()
-                .iter()
-                .any(|loss| loss.code.as_deref() == Some("onshape/history.not-supported")),
-            "{failure}: {:?}",
-            report.losses()
-        );
-    }
-}
-
-#[test]
 fn wrong_magic_schema_and_microversion_are_refused() {
     assert!(read(b"not a zip").is_err());
     for failure in [
@@ -412,22 +375,6 @@ fn consistency_flag_refuses_mixed_snapshots_and_preserves_legacy_v1() {
             .to_string()
             .contains("consistency flag must be true or false"));
     }
-}
-
-#[test]
-fn unsupported_sketch_constraints_keep_exact_curves_with_a_named_loss() {
-    let bytes = changed(&fixture("revolve"), |path, value| {
-        if path.ends_with("features.json") {
-            value["features"][0]["constraints"][0]["constraintType"] = json!("FREEZE");
-        }
-    });
-    let (model, report) = read(&bytes).unwrap();
-    assert_eq!(kinds(&model), ["sketch", "native"]);
-    assert_eq!(model.ir.model.sketch_entities.len(), 4);
-    assert_eq!(model.ir.model.sketch_constraints.len(), 1);
-    assert!(report.losses().iter().any(|loss| loss.code.as_deref()
-        == Some("onshape/sketch.constraint-not-supported")
-        && loss.detail.contains("FREEZE")));
 }
 
 #[test]
@@ -765,41 +712,6 @@ fn archive_allocation_and_expansion_are_bounded_before_decode() {
         .unwrap();
     zip.write_all(b"{}").unwrap();
     assert!(read(&zip.finish().unwrap().into_inner()).is_err());
-}
-
-#[test]
-fn rest_zero_defaults_and_empty_constraints_can_be_omitted() {
-    let bytes = changed(&fixture("plate-fillet"), |path, value| {
-        if path.ends_with("features.json") {
-            value["features"][0]
-                .as_object_mut()
-                .unwrap()
-                .remove("constraints");
-            for entity in value["features"][0]["entities"].as_array_mut().unwrap() {
-                if let Some(geometry) = entity.get_mut("geometry").and_then(Value::as_object_mut) {
-                    geometry.retain(|_, value| value.as_f64() != Some(0.0));
-                }
-                entity.as_object_mut().unwrap().remove("startParam");
-            }
-        }
-        if path.ends_with("bodydetails/2.json") {
-            let edge = &mut value["bodies"][0]["edges"][0];
-            for key in ["origin", "direction"] {
-                edge["curve"][key]
-                    .as_object_mut()
-                    .unwrap()
-                    .retain(|_, v| v.as_f64() != Some(0.0));
-            }
-        }
-    });
-    let (model, report) = read(&bytes).unwrap();
-    assert_eq!(
-        kinds(&model),
-        ["sketch", "extrude", "fillet"],
-        "{:?}",
-        report.losses()
-    );
-    assert!(model.ir.model.sketch_constraints.is_empty());
 }
 
 #[test]

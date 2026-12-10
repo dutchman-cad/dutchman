@@ -186,7 +186,7 @@ fn topology(
     let policy = cadmpeg_core::decode::DecodePolicy::default();
     let context = cadmpeg_core::decode::DecodeContext::for_loaded_input(&arena, &policy, 0)
         .map_err(|e| e.to_string())?;
-    let validation = cadmpeg_ir::validate::validate_neutral_for_decode(&context, &ir, Vec::new())
+    let validation = cadmpeg_ir::validate::validate_neutral_for_decode(&context, &ir)
         .map_err(|e| e.to_string())?;
     context.finish_session().map_err(|e| e.to_string())?;
     if let Some(finding) = validation.findings.iter().find(|f| {

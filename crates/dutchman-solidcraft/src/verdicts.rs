@@ -157,13 +157,13 @@ impl SolidCraftWriter {
         let mut parameters = BTreeSet::new();
         descendant_records(model, model, &mut features, &mut parameters);
         let mut ir = model.ir.clone();
-        ir.model
+        ir.design
             .features
             .retain(|row| !features.contains(row.id.as_str()));
-        ir.model
+        ir.design
             .parameters
             .retain(|row| !parameters.contains(row.id.as_str()));
-        if ir.model.features.is_empty() && ir.model.parameters.is_empty() {
+        if ir.design.features.is_empty() && ir.design.parameters.is_empty() {
             return;
         }
         let mut own = Model {
@@ -259,8 +259,8 @@ fn descendant_records<'a>(
     if let Some(assembly) = &model.assembly {
         for part in &assembly.parts {
             if part.source_file == root.source_file {
-                features.extend(part.ir.model.features.iter().map(|row| row.id.as_str()));
-                parameters.extend(part.ir.model.parameters.iter().map(|row| row.id.as_str()));
+                features.extend(part.ir.design.features.iter().map(|row| row.id.as_str()));
+                parameters.extend(part.ir.design.parameters.iter().map(|row| row.id.as_str()));
             }
             descendant_records(root, part, features, parameters);
         }

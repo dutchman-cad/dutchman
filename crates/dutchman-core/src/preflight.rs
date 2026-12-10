@@ -553,12 +553,7 @@ pub fn prepare(path: &Path, budget: Budget, started: Instant) -> Prepared {
 }
 
 fn feature_count(model: &crate::Model) -> usize {
-    let own = model
-        .ir
-        .model
-        .features
-        .len()
-        .max(model.ir.design.features.len());
+    let own = model.ir.design.features.len();
     model.assembly.as_ref().map_or(own, |assembly| {
         assembly
             .parts

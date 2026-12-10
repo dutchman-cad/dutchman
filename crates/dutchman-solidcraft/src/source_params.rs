@@ -1,0 +1,94 @@
+//! The design parameters of a model as the parameter mapper reads them: one record each, with
+//! the source's expression text and evaluated value, taken from the design layer.
+
+use std::collections::BTreeMap;
+
+use dutchman_core::contents::ParameterAmount;
+use dutchman_core::Model;
+
+/// An identity, as text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Id(String);
+
+impl Id {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Id {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A finite number.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Real(f64);
+
+impl Real {
+    pub(crate) fn get(self) -> f64 {
+        self.0
+    }
+}
+
+/// An evaluated value: lengths in millimeters, angles in radians.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ParameterValue {
+    Length(Real),
+    Angle(Real),
+    Real(Real),
+    Integer(i64),
+    Boolean(bool),
+    String(String),
+}
+
+/// One design parameter.
+#[derive(Clone, Debug)]
+pub(crate) struct DesignParameter {
+    pub(crate) id: Id,
+    /// The feature that owns it; `None` for a design (user) parameter.
+    pub(crate) owner: Option<Id>,
+    /// The name of the owning feature, when it has one.
+    pub(crate) owner_name: Option<String>,
+    pub(crate) ordinal: u32,
+    pub(crate) name: String,
+    pub(crate) expression: String,
+    pub(crate) value: Option<ParameterValue>,
+    /// The parameters its expression names, by identity. The design layer states none in the
+    /// source text it keeps, so names alone tie an expression to its parameters.
+    pub(crate) dependencies: Vec<Id>,
+    pub(crate) properties: BTreeMap<String, String>,
+}
+
+/// The model's design parameters, in the order the design layer states them.
+pub(crate) fn of(model: &Model) -> Vec<DesignParameter> {
+    dutchman_core::design_history::parameters(&model.ir)
+        .into_iter()
+        .enumerate()
+        .map(|(ordinal, parameter)| {
+            let entry = parameter.entry;
+            let value = entry.value.map(|amount| match (amount, entry.unit) {
+                (ParameterAmount::Number(n), Some("mm")) => ParameterValue::Length(Real(n)),
+                (ParameterAmount::Number(n), Some("deg")) => {
+                    ParameterValue::Angle(Real(n.to_radians()))
+                }
+                (ParameterAmount::Number(n), _) => ParameterValue::Real(Real(n)),
+                (ParameterAmount::Integer(n), _) => ParameterValue::Integer(n),
+                (ParameterAmount::Boolean(b), _) => ParameterValue::Boolean(b),
+                (ParameterAmount::Text(t), _) => ParameterValue::String(t),
+            });
+            DesignParameter {
+                id: Id(parameter.id),
+                owner: parameter.owner.map(Id),
+                owner_name: entry.feature,
+                ordinal: u32::try_from(ordinal).unwrap_or(u32::MAX),
+                name: entry.name,
+                expression: entry.expression,
+                value,
+                dependencies: Vec::new(),
+                properties: BTreeMap::new(),
+            }
+        })
+        .collect()
+}

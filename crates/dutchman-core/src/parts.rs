@@ -18,6 +18,8 @@
 //! Part names are private. [`PartInfo::name`] is for the key that stays on the user's
 //! machine, never for anything shared.
 
+use serde_json::Value;
+
 use crate::{Assembly, Model};
 
 /// One numbered part of a design.
@@ -83,13 +85,11 @@ pub fn entity_count(model: &Model) -> u64 {
         pcurves,
     );
     macro_rules! count { ($($arena:ident),+ $(,)?) => { $( total = total.saturating_add(m.$arena.len()); )+ }; }
-    count!(
-        features,
-        sketches,
-        parameters,
-        product_definitions,
-        occurrences
-    );
+    count!(product_definitions, occurrences);
+    let d = &model.ir.design;
+    total = total.saturating_add(d.features.len());
+    total = total.saturating_add(d.sketches.len());
+    total = total.saturating_add(d.parameters.len());
     total as u64
 }
 
@@ -167,33 +167,26 @@ pub fn select(model: &Model, number: usize, children: bool) -> Result<Model, Sel
     }
 }
 
-/// How many features of `model`'s history a conversion would try: those not suppressed.
+/// How many features of `model`'s history a conversion would try: those of its design layer's
+/// timeline that are not suppressed.
 pub fn history_length(model: &Model) -> usize {
-    model
-        .ir
-        .model
-        .features
+    let suppressed = crate::contents::suppressed(model);
+    let Ok(view) = crate::ir_read::ReadView::new(&model.ir) else {
+        return 0;
+    };
+    let scopes: Vec<String> = view
+        .design()
+        .rows("scopes")
         .iter()
-        .filter(|feature| feature.suppressed != Some(true))
-        .count()
-}
-
-/// The arena positions of `model`'s features, in timeline order.
-fn timeline(model: &Model) -> Vec<usize> {
-    let features = &model.ir.model.features;
-    let mut order: Vec<usize> = (0..features.len()).collect();
-    order.sort_by_key(|&at| features.get(at).map(|feature| feature.ordinal));
-    order
-}
-
-/// Where feature `number` (from 1, counted as [`history_length`] counts) is in `model`'s
-/// feature arena.
-pub fn feature_position(model: &Model, number: usize) -> Option<usize> {
-    let features = &model.ir.model.features;
-    timeline(model)
-        .into_iter()
-        .filter(|&at| features.get(at).is_some_and(|f| f.suppressed != Some(true)))
-        .nth(number.checked_sub(1)?)
+        .filter_map(|row| row.get("definition").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect();
+    scopes
+        .iter()
+        .flat_map(|definition| crate::design_history::timeline_read(&view, definition))
+        .map(|timeline| timeline.members.len())
+        .sum::<usize>()
+        .saturating_sub(suppressed.len())
 }
 
 /// Why a history cannot be cut at a feature.
@@ -203,10 +196,19 @@ pub struct PastTheEnd {
     pub number: usize,
     /// How many features the history has.
     pub total: usize,
+    /// The history has the feature, but cutting a design-layer history there is not read yet.
+    pub unread: bool,
 }
 
 impl std::fmt::Display for PastTheEnd {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.unread {
+            return write!(
+                f,
+                "cutting the history after feature {} is not read through the design layer yet; only the whole history ({} features) or none (0) can be tried",
+                self.number, self.total
+            );
+        }
         write!(
             f,
             "there is no feature {}: this history has {} {}",
@@ -235,27 +237,24 @@ pub fn stop_at_feature(model: &Model, number: usize) -> Result<Model, PastTheEnd
 fn cut_history(model: &mut Model, number: usize) -> Result<(), PastTheEnd> {
     let total = history_length(model);
     if number > total {
-        return Err(PastTheEnd { number, total });
+        return Err(PastTheEnd {
+            number,
+            total,
+            unread: false,
+        });
     }
-    let last = feature_position(model, number);
-    let mut keep = vec![false; model.ir.model.features.len()];
-    if let Some(last) = last {
-        for at in timeline(model) {
-            if let Some(slot) = keep.get_mut(at) {
-                *slot = true;
-            }
-            if at == last {
-                break;
-            }
-        }
+    if number == total {
+        return Ok(());
     }
-    let mut flags = keep.into_iter();
-    model
-        .ir
-        .model
-        .features
-        .retain(|_| flags.next().unwrap_or(false));
-    Ok(())
+    if number == 0 {
+        model.ir.design = Default::default();
+        return Ok(());
+    }
+    Err(PastTheEnd {
+        number,
+        total,
+        unread: true,
+    })
 }
 
 /// A sub-assembly's parts, or the design's, around part `number`.
@@ -395,54 +394,28 @@ fn walk<'a>(assembly: &'a Assembly, number: usize, seen: &mut usize) -> Option<&
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
-    use serde_json::{json, Value};
-
     use super::*;
-    use crate::{Format, Report};
-
-    /// The synthetic unit cube with history rows at these ordinals, each `(ordinal, suppressed)`.
-    fn with_history(rows: &[(u64, bool)]) -> Model {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/generated_unit_cube.f3d");
-        let mut model = crate::read(Format::FusionArchive, &path, &mut Report::default()).unwrap();
-        let mut ir = crate::ir_wire::to_value(&model.ir).unwrap();
-        ir["model"]["features"] = Value::Array(
-            rows.iter()
-                .map(|(ordinal, suppressed)| {
-                    json!({"id": format!("f3d:model:feature#{}", ordinal + 100), "ordinal": ordinal, "name": format!("f{ordinal}"), "suppressed": suppressed, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "X", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []})
-                })
-                .collect(),
-        );
-        model.ir = crate::ir_wire::from_value(ir).unwrap();
-        model
-    }
-
-    fn ordinals(model: &Model) -> Vec<u64> {
-        let mut kept: Vec<u64> = model.ir.model.features.iter().map(|f| f.ordinal).collect();
-        kept.sort_unstable();
-        kept
-    }
 
     #[test]
-    fn a_history_is_cut_in_timeline_order_counting_only_active_features() {
-        // Arena order differs from timeline order, and ordinal 2 is suppressed.
-        let model = with_history(&[(3, false), (1, false), (2, true), (4, false)]);
-        assert_eq!(history_length(&model), 3);
-        assert_eq!(ordinals(&stop_at_feature(&model, 0).unwrap()), [0u64; 0]);
-        assert_eq!(ordinals(&stop_at_feature(&model, 1).unwrap()), [1]);
-        assert_eq!(ordinals(&stop_at_feature(&model, 2).unwrap()), [1, 2, 3]);
-        assert_eq!(ordinals(&stop_at_feature(&model, 3).unwrap()), [1, 2, 3, 4]);
-        let past = stop_at_feature(&model, 4).unwrap_err();
-        assert_eq!(
-            past.to_string(),
-            "there is no feature 4: this history has 3 features"
-        );
-        assert_eq!(
-            model.ir.model.features[feature_position(&model, 2).unwrap()].ordinal,
-            3
-        );
-        assert_eq!(feature_position(&model, 0), None);
-        assert_eq!(feature_position(&model, 4), None);
+    fn a_history_cut_past_its_end_or_inside_it_says_why() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/generated_unit_cube.f3d");
+        let model = crate::read(
+            crate::Format::FusionArchive,
+            &path,
+            &mut crate::Report::default(),
+        )
+        .unwrap();
+        let total = history_length(&model);
+        assert!(stop_at_feature(&model, total).is_ok());
+        assert!(stop_at_feature(&model, 0)
+            .unwrap()
+            .ir
+            .design
+            .features
+            .is_empty());
+        let past = stop_at_feature(&model, total + 1).unwrap_err();
+        assert!(past.to_string().starts_with("there is no feature"));
     }
 
     #[test]
