@@ -29,6 +29,9 @@ mod primitives;
 #[path = "legacy_dress_up.rs"]
 mod dress_up;
 
+#[path = "legacy_states.rs"]
+mod states;
+
 #[path = "legacy_sweeps.rs"]
 mod sweeps;
 
@@ -42,6 +45,7 @@ pub fn from_str(text: &str) -> Result<CadIr, String> {
 
 /// [`dutchman_core::ir_wire::from_value`] for a document whose history is stated as model rows.
 pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
+    states::qualify(&mut wire);
     let legacy = wire.clone();
     to_design(&mut wire);
     sweeps::spatial_arenas(&mut wire);
@@ -148,12 +152,21 @@ fn to_design(wire: &mut Value) {
             let Some(id) = sketch["id"].as_str() else {
                 continue;
             };
-            if rows
-                .iter()
-                .any(|row| row["definition"].to_string().contains(id))
+            if let Some(row) = rows
+                .iter_mut()
+                .find(|row| row["definition"].to_string().contains(id))
             {
+                if let Some(owner) = definitions.iter().find(|owner| {
+                    owner["sketches"]
+                        .as_array()
+                        .is_some_and(|ids| ids.contains(&json!(id)))
+                }) {
+                    row["product_definition"] = owner["id"].clone();
+                    keep_features = false;
+                }
                 continue;
             }
+            // Existing synthetic reference features must follow edits to product ownership too.
             let mut carrier = json!({"id": format!("synthetic:reference:feature#{index}"),
                 "ordinal": rows.len(), "name": sketch["name"],
                 "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {
