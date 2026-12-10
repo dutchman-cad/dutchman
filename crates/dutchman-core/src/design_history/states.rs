@@ -246,6 +246,12 @@ pub(crate) fn input_topology(ir: &CadIr, feature: &str) -> Option<Value> {
     let state = ir
         .resolved_evaluation_state(&evaluation.id, &ResourceLimits::default())
         .ok()?;
+    // A state of several bodies (an assembly's scope) or past the sampling bound is never
+    // sampled, so decide that on the typed records before copying them to JSON: the copy of a
+    // whole assembly's geometry for each blend ran a large assembly out of memory.
+    if state.records().bodies.len() != 1 || state.records().faces.len() > SAMPLED_EDGES {
+        return None;
+    }
     let records = state.records().clone();
     let rows = serde_json::to_value(&records).ok()?;
     let by_id = |arena: &str| -> BTreeMap<&str, &Value> {
