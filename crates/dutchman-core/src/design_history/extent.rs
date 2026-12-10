@@ -176,6 +176,48 @@ pub(super) fn faces(
     Ok(json!({"kind":"faces","value":ids}))
 }
 
+/// Recognize only a plane coincident with one face at the feature's input state.
+/// Extra constraints or post steps must never silently become a face-surface pick.
+fn face_surface_input(
+    construction: &Value,
+    resolve: &impl Fn(&Value) -> Result<Value, String>,
+) -> Result<bool, String> {
+    let Some(inputs) = construction.get("inputs").and_then(Value::as_array) else {
+        return Ok(false);
+    };
+    let [input] = inputs.as_slice() else {
+        return Ok(false);
+    };
+    let Some(selection) = input.pointer("/reference/value") else {
+        return Ok(false);
+    };
+    if input.get("role") != Some(&json!({"subject":"whole","relation":{"kind":"coincident"}}))
+        || input.pointer("/reference/kind").and_then(Value::as_str) != Some("picks")
+        || selection.get("at") != Some(&json!({"kind":"input"}))
+    {
+        return Ok(false);
+    }
+    super::ops::refuse_stated(input, &["role", "reference"], &[])?;
+    let _: cadmpeg_ir::design::construction::Construction<
+        cadmpeg_ir::design::construction::kinds::Plane,
+    > = serde_json::from_value(construction.clone())
+        .map_err(|e| format!("its limit construction is not completely readable: {e}"))?;
+    let picks = selection.pointer("/picks/value").and_then(Value::as_array);
+    let Some([pick]) = picks.map(Vec::as_slice) else {
+        return Ok(false);
+    };
+    super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
+    super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
+    if pick.pointer("/target/kind").and_then(Value::as_str) != Some("feature_result")
+        || !matches!(pick.get("resolved").and_then(Value::as_array).map(Vec::as_slice),
+            Some([face]) if kind(face) == Some("face"))
+    {
+        return Ok(false);
+    }
+    resolve(selection)?;
+    Ok(true)
+}
+
 /// Object limits retain historical face identities for the existing mapper's geometry proof.
 pub(super) fn extrude_selected(
     span: &Value,
@@ -201,7 +243,12 @@ pub(super) fn extrude_selected(
             )?;
             // Only a single resolved construction is proven here. Never discard steps or
             // configuration-specific results when converting to a model-view endpoint.
+            let face_surface =
+                kind(limit) == Some("to_plane") && face_surface_input(construction, &resolve)?;
             for field in ["inputs", "after"] {
+                if field == "inputs" && face_surface {
+                    continue;
+                }
                 if construction
                     .get(field)
                     .and_then(Value::as_array)
@@ -218,7 +265,7 @@ pub(super) fn extrude_selected(
                 return Err("its configured limit is not supported yet".into());
             }
             let resolved = construction.get("resolved").unwrap_or(&Value::Null);
-            let termination = if kind(limit) == Some("to_plane") {
+            let mut termination = if kind(limit) == Some("to_plane") {
                 json!({"kind":"to_plane", "plane": {
                     "origin":resolved.get("origin"), "normal":resolved.get("normal"),
                     "u_axis":resolved.get("x_axis")}, "native":"design plane limit"})
@@ -230,6 +277,9 @@ pub(super) fn extrude_selected(
                 };
                 json!({"kind":"to_vertex", "vertex":vertex})
             };
+            if face_surface {
+                termination["source"] = json!("face_surface");
+            }
             return Ok(json!({"termination":termination}));
         }
         if kind(limit) != Some("to_geometry") {
@@ -400,6 +450,44 @@ mod constructed_limit_tests {
         let mut stepped = span.clone();
         stepped["end"]["value"]["after"] = json!([{"kind":"unknown"}]);
         assert!(extrude_selected(&stepped, &binder, |_| Ok(Value::Null)).is_err());
+    }
+
+    #[test]
+    fn face_surface_limits_preserve_provenance_and_refuse_extra_constraints() {
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"feature_result","value":"test:design:feature#1"},
+            "resolved":[{"kind":"face","value":"test:shape:face#1"}]}]}});
+        let construction = json!({"inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},
+            "reference":{"kind":"picks","value":selection}}], "after":[],"resolved_in":{},
+            "resolved":{"origin":{"x":0,"y":5,"z":10},
+                "normal":{"x":0,"y":0,"z":1},"x_axis":{"x":1,"y":0,"z":0}}});
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let span = json!({"kind":"between","start":{"kind":"at_origin"},
+            "end":{"kind":"to_plane","value":construction}});
+        let (row, _) = extrude_selected(&span, &binder, |v| {
+            assert_eq!(v, &selection);
+            Ok(json!({"kind":"historical"}))
+        })
+        .unwrap();
+        assert_eq!(row["side"]["termination"]["source"], "face_surface");
+        assert_eq!(
+            row["side"]["termination"]["plane"]["origin"],
+            construction["resolved"]["origin"]
+        );
+        assert!(extrude_selected(&span, &binder, |_| Err("missing input face".into())).is_err());
+        for field in ["after", "inputs"] {
+            let mut unsupported = span.clone();
+            unsupported["end"]["value"][field]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({}));
+            assert!(extrude_selected(&unsupported, &binder, |_| Ok(Value::Null)).is_err());
+        }
+        let mut configured = span.clone();
+        configured["end"]["value"]["resolved_in"] =
+            json!({"test:design:configuration#1":construction["resolved"]});
+        assert!(extrude_selected(&configured, &binder, |_| Ok(Value::Null)).is_err());
     }
 
     #[test]
