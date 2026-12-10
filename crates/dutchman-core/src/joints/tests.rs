@@ -263,3 +263,16 @@ fn a_joint_naming_an_unplaced_or_foreign_component_is_left_out_alone() {
         "it joins a component of another design"
     );
 }
+
+#[test]
+fn an_unqualified_connector_keeps_its_root_frame() {
+    let mut root = frame("a");
+    root["inputs"][0]["reference"]["value"]["picks"]["value"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("context");
+    root["resolved"]["origin"]["x"] = json!(12.0);
+    let mapped = connector(&root, &BTreeMap::new()).unwrap();
+    assert_eq!(mapped["operand"]["container"], json!({"kind":"root"}));
+    assert_eq!(mapped["frame"][0][3], json!(12.0));
+}
