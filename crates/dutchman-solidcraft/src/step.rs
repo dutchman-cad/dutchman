@@ -87,7 +87,7 @@ fn geometry_plan(model: &Model) -> Result<cadmpeg_ir::codec::write::ExportPlan, 
             .and_then(std::ffi::OsStr::to_str)
             .is_some_and(|ext| ext.eq_ignore_ascii_case("sldprt"))
     }) && model.ir.geometry.regions.iter().any(|region| {
-        region.shells.len() > 1
+        region.stated_shells().count() > 1
             && model.ir.geometry.bodies.iter().any(|body| {
                 body.id == region.body && body.kind == cadmpeg_ir::topology::BodyKind::Solid
             })
