@@ -499,7 +499,9 @@ fn blend(kind: &str, operation: &Value, feature: &str, topologies: &[Value]) -> 
                     return Err("its blend profile is not supported yet".into());
                 }
                 if let Some(weight) = section.get("weight") {
-                    row["tangency_weight"] = weight.clone();
+                    if let Some(map) = row.as_object_mut() {
+                        map.insert("tangency_weight".to_owned(), weight.clone());
+                    }
                 }
                 section.get("size").ok_or("its blend size is missing")?
             } else {
@@ -533,12 +535,19 @@ fn blend(kind: &str, operation: &Value, feature: &str, topologies: &[Value]) -> 
                 }
                 _ => return Err("its blend dimension law is not supported yet".into()),
             };
-            row[if kind == "fillet" { "radius" } else { "spec" }] = dimension;
+            if let Some(map) = row.as_object_mut() {
+                map.insert(
+                    (if kind == "fillet" { "radius" } else { "spec" }).to_owned(),
+                    dimension,
+                );
+            }
             groups.push(row);
         }
         let mut normalized = json!({"groups":groups});
         if let Some(flip) = flip {
-            normalized["flip_direction"] = flip;
+            if let Some(map) = normalized.as_object_mut() {
+                map.insert("flip_direction".to_owned(), flip);
+            }
         }
         return blend(kind, &normalized, feature, topologies);
     }

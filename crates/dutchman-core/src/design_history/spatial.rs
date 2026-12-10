@@ -247,16 +247,16 @@ fn curve(curve: &Value) -> Result<Value, String> {
                 Some("circle") => {
                     let mut row = json!({"kind":"circle","center":point(carrier,"center")?,"normal":point(carrier,"axis")?,"radius":scalar(carrier,"radius")?});
                     if let Some(range) = range {
-                        row["kind"] = json!("arc");
-                        row["reference_direction"] = point(carrier, "ref_direction")?;
-                        row["start_angle"] = range
+                        let start = range
                             .first()
                             .cloned()
                             .ok_or("a spatial arc start is missing")?;
-                        row["end_angle"] = range
+                        let end = range
                             .get(1)
                             .cloned()
                             .ok_or("a spatial arc end is missing")?;
+                        row = json!({"kind":"arc","center":point(carrier,"center")?,"normal":point(carrier,"axis")?,"radius":scalar(carrier,"radius")?,
+                            "reference_direction":point(carrier,"ref_direction")?,"start_angle":start,"end_angle":end});
                     }
                     Ok(row)
                 }
