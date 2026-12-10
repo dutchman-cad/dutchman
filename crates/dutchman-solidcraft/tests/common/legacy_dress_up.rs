@@ -1,0 +1,184 @@
+//! Translate synthetic dress-up and repetition rows into current design operands.
+use serde_json::{json, Value};
+
+use super::{lit, resolved};
+
+fn picks(ids: &[Value], kind: &str) -> Value {
+    let rows: Vec<_> = ids
+        .iter()
+        .map(|id| json!({"target": {"kind":kind,"value":id}}))
+        .collect();
+    json!({"at":{"kind":"input"},"picks":{"kind":"named","value":rows}})
+}
+
+fn selection(value: &Value, kind: &str) -> Option<Value> {
+    let ids = match value.get("kind")?.as_str()? {
+        "historical" | "resolved" => value.get("value")?.get(format!("{kind}s"))?.as_array()?,
+        name if name == format!("{kind}s") => value.get("value")?.as_array()?,
+        _ => return None,
+    };
+    Some(picks(ids, kind))
+}
+
+pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {
+    let mut out = match kind {
+        "fillet" | "chamfer" => {
+            let mut sets = Vec::new();
+            for group in value.get("groups")?.as_array()? {
+                let edges = selection(group.get("edges")?, "edge")?;
+                let dimension = group.get(if kind == "fillet" { "radius" } else { "spec" })?;
+                let size = match dimension.get("kind")?.as_str()? {
+                    "constant" => {
+                        json!({"kind":"radius","value":lit(dimension.get("radius")?.clone())})
+                    }
+                    "chordal" => {
+                        json!({"kind":"chord","value":lit(dimension.get("chord_length")?.clone())})
+                    }
+                    "distance" => {
+                        json!({"kind":"distance","value":lit(dimension.get("distance")?.clone())})
+                    }
+                    "two_distances" => {
+                        json!({"kind":"distances","value":{"first":lit(dimension.get("first")?.clone()),"second":lit(dimension.get("second")?.clone())}})
+                    }
+                    "distance_angle" => {
+                        json!({"kind":"distance_angle","value":{"distance":lit(dimension.get("distance")?.clone()),"angle":lit(dimension.get("angle")?.clone())}})
+                    }
+                    "variable" => {
+                        let points: Option<Vec<_>> = dimension.get("points")?.as_array()?.iter().map(|point| Some(json!({"at":{"kind":"parameter","value":{"along":{"kind":"chain"},"fraction":lit(point.get("parameter")?.clone())}},"value":lit(point.get("radius")?.clone())}))).collect();
+                        json!({"kind":"variable","value":{"points":points?}})
+                    }
+                    _ => return None,
+                };
+                let mut set = if kind == "fillet" {
+                    json!({"kind":"edges","edges":edges,"section":{"size":size},"hold":[null,null]})
+                } else {
+                    json!({"edges":edges,"size":size,"flip":lit(value.get("flip_direction").cloned().unwrap_or(json!(false)))})
+                };
+                if kind == "fillet" {
+                    if let Some(weight) = group.get("tangency_weight") {
+                        set["section"]["weight"] = lit(weight.clone());
+                    }
+                }
+                sets.push(set);
+            }
+            json!({"sets":sets,"controls":{"corners":[],"limits":[],"transitions":[]}})
+        }
+        "draft" => {
+            let plane = selection(value.pointer("/anchor/plane")?, "face")?;
+            let outward = value.get("outward")?.as_bool()?;
+            let angle = value.get("angle")?.as_f64()?;
+            let neutral = json!({"inputs":[{"reference":{"kind":"picks","value":plane}}],"after":[],"resolved_in":{}});
+            let pull = json!({"inputs":[{"role":{"subject":"whole","relation":{"kind":"perpendicular"}},"reference":{"kind":"built","value":{"kind":"plane","inputs":neutral["inputs"],"after":[],"resolved_in":{}}},"reversed":outward}],"after":[],"resolved_in":{}});
+            json!({"sets":[{"faces":selection(value.get("faces")?,"face")?,"angle":{"kind":"one","value":lit(json!(angle))}}],"neutral":neutral,"pull":pull})
+        }
+        "shell" => {
+            json!({"removed":selection(value.get("removed_faces")?,"face")?,"faces":[],"thickness":{"kind":"one_side","value":{"value":lit(value.get("thickness")?.clone()),"side":{"kind":if value.get("outward")?.as_bool()? {"outside"} else {"inside"}}}}})
+        }
+        "move_face" if value.pointer("/motion/kind")?.as_str()? == "offset" => {
+            json!({"sets":[{"faces":selection(value.get("faces")?,"face")?,"distance":lit(value.pointer("/motion/distance")?.clone())}],"result":{"kind":"move"}})
+        }
+        "pattern" => {
+            let seeds = value.get("seeds")?.as_array()?;
+            let ids: Option<Vec<_>> = seeds
+                .iter()
+                .map(|s| {
+                    (s.get("kind")?.as_str()? == "feature")
+                        .then(|| s.get("value").cloned())
+                        .flatten()
+                })
+                .collect();
+            json!({"seeds":{"kind":"features","features":picks(&ids?,"feature_result")},"layout":layout(value.get("pattern")?)?,"instances":{"kind":"implicit","value":[]}})
+        }
+        _ => return None,
+    };
+    out["native_options"] = json!({});
+    out["source_settings"] = json!({});
+    Some(json!({"kind":if kind == "move_face" {"offset"} else {kind},"value":out}))
+}
+
+fn run(value: &Value) -> Option<Value> {
+    let mut run = json!({"spacing":{"kind":"pitch","value":{"count":lit(value.get("count")?.clone()),"pitch":lit(value.get("spacing")?.clone())}},"increments":[]});
+    if value.get("symmetric").and_then(Value::as_bool) == Some(true) {
+        run["sides"] = json!({"kind":"symmetric","value":{"count":"total"}});
+    }
+    Some(json!({"direction":resolved(value.get("direction")?.clone()),"run":run}))
+}
+
+fn layout(value: &Value) -> Option<Value> {
+    let body = match value.get("kind")?.as_str()? {
+        "linear" => {
+            let mut body = json!({"first":run(value)?});
+            if let Some(second) = value.get("second") {
+                body["second"] = run(second)?;
+            }
+            body
+        }
+        "circular" => {
+            let count = value.get("count")?.clone();
+            let angle = value.get("angle")?.as_f64()?;
+            let spacing = if (angle - std::f64::consts::TAU).abs() < 1e-9 {
+                json!({"kind":"fit","value":{"count":lit(count)}})
+            } else {
+                json!({"kind":"span","value":{"count":lit(count),"span":lit(json!(angle))}})
+            };
+            json!({"axis":resolved(json!({"origin":value.get("axis_origin")?,"direction":value.get("axis_dir")?})),"angular":{"spacing":spacing,"increments":[]}})
+        }
+        "mirror" => {
+            json!({"plane":resolved(json!({"origin":value.get("plane_origin")?,"normal":value.get("plane_normal")?}))})
+        }
+        "curve_driven" => {
+            return Some(
+                json!({"kind":"path","value":{"path":super::profile(value.pointer("/path/value")?.as_str()?),"run":{"spacing":{"kind":"pitch","value":{"count":lit(value.get("count")?.clone()),"pitch":lit(value.get("spacing")?.clone())}},"increments":[]}}}),
+            )
+        }
+        "composite" => {
+            let stages: Option<Vec<_>> = value
+                .get("stages")?
+                .as_array()?
+                .iter()
+                .map(|stage| layout(stage.get("pattern")?))
+                .collect();
+            return Some(json!({"kind":"composite","value":stages?}));
+        }
+        _ => return None,
+    };
+    Some(json!({"kind":value.get("kind")?,"value":body}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dress_up_rows_deserialize_as_current_cadmpeg_operations() {
+        let edges = json!({"kind":"historical","value":{"state":"input","edges":["edge"]}});
+        let faces = json!({"kind":"historical","value":{"state":"input","faces":["face"]}});
+        let fillet = operation(
+            "fillet",
+            &json!({"groups":[{"edges":edges,"radius":{"kind":"constant","radius":1.0}}]}),
+        )
+        .unwrap();
+        let _: cadmpeg_ir::design::ops::dressup::Fillet =
+            serde_json::from_value(fillet["value"].clone()).unwrap();
+        let chamfer = operation("chamfer", &json!({"groups":[{"edges":edges,"spec":{"kind":"two_distances","first":1.0,"second":2.0}}]})).unwrap();
+        let _: cadmpeg_ir::design::ops::dressup::Chamfer =
+            serde_json::from_value(chamfer["value"].clone()).unwrap();
+        let shell = operation(
+            "shell",
+            &json!({"removed_faces":faces,"thickness":1.0,"outward":false}),
+        )
+        .unwrap();
+        let _: cadmpeg_ir::design::ops::dressup::ShellFeature =
+            serde_json::from_value(shell["value"].clone()).unwrap();
+        let offset = operation(
+            "move_face",
+            &json!({"faces":faces,"motion":{"kind":"offset","distance":-2.0}}),
+        )
+        .unwrap();
+        let _: cadmpeg_ir::design::ops::dressup::Offset =
+            serde_json::from_value(offset["value"].clone()).unwrap();
+        let draft = operation("draft", &json!({"faces":faces,"anchor":{"kind":"neutral_plane","plane":faces},"angle":0.1,"outward":true})).unwrap();
+        let _: cadmpeg_ir::design::ops::dressup::Draft =
+            serde_json::from_value(draft["value"].clone()).unwrap();
+    }
+}

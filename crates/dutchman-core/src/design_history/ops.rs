@@ -417,6 +417,95 @@ fn revolve(
 
 /// Preserve resolved blend groups; never infer historical picks from the final body.
 fn blend(kind: &str, operation: &Value, feature: &str, topologies: &[Value]) -> Projection {
+    // Current cadmpeg writes typed sets; normalize only the operands this reader
+    // can represent, then use the same topology and dimension checks below.
+    if let Some(sets) = operation.get("sets").and_then(Value::as_array) {
+        refuse_stated(
+            operation,
+            &["sets", "controls", "native_options", "source_settings"],
+            &[],
+        )?;
+        if let Some(controls) = operation.get("controls") {
+            refuse_stated(controls, &["corners", "limits", "transitions"], &[])?;
+            for field in ["corners", "limits", "transitions"] {
+                if controls
+                    .get(field)
+                    .and_then(Value::as_array)
+                    .is_some_and(|v| !v.is_empty())
+                {
+                    return Err(format!("its blend {field} are not supported yet"));
+                }
+            }
+        }
+        let mut groups = Vec::new();
+        let mut flip = None;
+        for set in sets {
+            let mut row =
+                json!({"edges": set.get("edges").ok_or("its input edges are not given")?});
+            let size = if kind == "fillet" {
+                refuse_stated(set, &["kind", "edges", "section", "hold"], &[])?;
+                if super::json::kind(set) != Some("edges") {
+                    return Err("face blends are not supported yet".into());
+                }
+                if set
+                    .get("hold")
+                    .and_then(Value::as_array)
+                    .is_some_and(|v| v.iter().any(|v| !v.is_null()))
+                {
+                    return Err("held blends are not supported yet".into());
+                }
+                let section = set.get("section").ok_or("its blend section is missing")?;
+                refuse_stated(section, &["size", "weight", "profile"], &[])?;
+                if section
+                    .get("profile")
+                    .is_some_and(|v| super::json::kind(v) != Some("circular"))
+                {
+                    return Err("its blend profile is not supported yet".into());
+                }
+                if let Some(weight) = section.get("weight") {
+                    row["tangency_weight"] = weight.clone();
+                }
+                section.get("size").ok_or("its blend size is missing")?
+            } else {
+                refuse_stated(set, &["edges", "size", "flip", "reference"], &[])?;
+                if set.get("reference").is_some() {
+                    return Err("its chamfer reference face is not supported yet".into());
+                }
+                if let Some(value) = set.get("flip") {
+                    if flip.as_ref().is_some_and(|previous| previous != value) {
+                        return Err("different chamfer directions are not supported yet".into());
+                    }
+                    flip = Some(value.clone());
+                }
+                set.get("size").ok_or("its blend size is missing")?
+            };
+            let dimension = match super::json::kind(size) {
+                Some("radius") => json!({"kind":"constant","radius":payload(size)}),
+                Some("chord") => json!({"kind":"chordal","chord_length":payload(size)}),
+                Some("distance") => json!({"kind":"distance","distance":payload(size)}),
+                Some("distances") => {
+                    json!({"kind":"two_distances","first":payload(size).get("first"),"second":payload(size).get("second")})
+                }
+                Some("distance_angle") => {
+                    json!({"kind":"distance_angle","distance":payload(size).get("distance"),"angle":payload(size).get("angle")})
+                }
+                Some("variable") => {
+                    return Err(
+                        "variable rounds need a proven chain direction, which is not supported yet"
+                            .into(),
+                    )
+                }
+                _ => return Err("its blend dimension law is not supported yet".into()),
+            };
+            row[if kind == "fillet" { "radius" } else { "spec" }] = dimension;
+            groups.push(row);
+        }
+        let mut normalized = json!({"groups":groups});
+        if let Some(flip) = flip {
+            normalized["flip_direction"] = flip;
+        }
+        return blend(kind, &normalized, feature, topologies);
+    }
     refuse_stated(
         operation,
         &[
@@ -557,6 +646,22 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
 #[cfg(test)]
 mod blend_tests {
     use super::*;
+
+    #[test]
+    fn typed_fillet_sets_keep_their_input_edges_and_radius() {
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"edge","value":"edge"}}]}});
+        let operation = json!({"sets":[{"kind":"edges","edges":selection,"section":{"size":{"kind":"radius","value":{"kind":"literal","value":2.0}}},"hold":[null,null]}],"controls":{"corners":[],"limits":[],"transitions":[]},"native_options":{},"source_settings":{}});
+        let state = json!({"id":"input","input_of":"blend","edges":["edge"]});
+        let (row, _) = blend("fillet", &operation, "blend", &[state]).unwrap();
+        assert_eq!(
+            row["value"]["groups"][0]["radius"],
+            json!({"kind":"constant","radius":2.0})
+        );
+        assert_eq!(
+            row["value"]["groups"][0]["edges"]["value"]["state"],
+            "input"
+        );
+    }
 
     #[test]
     fn named_blend_edges_use_only_the_features_own_input_state() {
