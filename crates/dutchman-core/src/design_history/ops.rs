@@ -364,7 +364,12 @@ fn revolve(
 }
 
 /// Preserve resolved blend groups; never infer historical picks from the final body.
-fn blend(kind: &str, operation: &Value, feature: &str, topologies: &[Value]) -> Projection {
+pub(super) fn blend(
+    kind: &str,
+    operation: &Value,
+    feature: &str,
+    topologies: &[Value],
+) -> Projection {
     refuse_stated(
         operation,
         &[
@@ -437,6 +442,9 @@ fn blend(kind: &str, operation: &Value, feature: &str, topologies: &[Value]) -> 
                 .ok_or("its chamfer direction is bound to a parameter, which is not projected yet")?
                 .clone(),
         );
+    } else if kind == "chamfer" {
+        // The history row always states the chamfer side; an unstated one is not reversed.
+        result.insert("flip_direction".to_owned(), json!(false));
     }
     Ok((json!({"kind": kind, "value": result}), Vec::new()))
 }

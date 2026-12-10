@@ -22,6 +22,8 @@
 
 // `datum::read`, the scoped reader, has no converter caller yet; the projection uses `project`.
 #[allow(dead_code)]
+mod blend;
+#[allow(dead_code)]
 mod datum;
 #[allow(dead_code)]
 mod dress_up;
@@ -581,6 +583,7 @@ fn set_operation(row: &mut Value, operation: Value) {
 #[cfg(feature = "design-port-tests")]
 #[doc(hidden)]
 pub mod design_port {
+    pub use super::blend::{read as read_blends, Blend};
     pub use super::datum::{read as read_datums, Datum};
     pub use super::dress_up::{read_drafts, read_offset_faces, read_shells, DressUp};
     pub use super::move_face::{read as read_move_faces, MoveFace};
@@ -591,4 +594,5 @@ pub mod design_port {
     pub use super::spatial::{read as read_spatial, Spatial};
     pub use super::sweep::{read as read_sweeps, Sweep};
     pub use crate::ir_read::{Fallback, ReadView, Scope, ScopeRead, Source};
+    pub use crate::joints::read as read_joints;
 }

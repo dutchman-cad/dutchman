@@ -24,6 +24,31 @@ pub fn read(
     resolve: &dyn Fn(&str, &Path) -> Option<PathBuf>,
     report: &mut Report,
 ) -> Result<Model, Error> {
+    read_with_progress(
+        format,
+        name,
+        include_hidden,
+        part_positions,
+        reader,
+        resolve,
+        report,
+        None,
+    )
+}
+
+/// [`read`] that also tells `progress` when each file's decoding starts.
+#[cfg(feature = "source-reader")]
+#[allow(clippy::too_many_arguments)]
+pub fn read_with_progress(
+    format: Format,
+    name: &Path,
+    include_hidden: bool,
+    part_positions: crate::PartPositions,
+    reader: &SourceReader<'_>,
+    resolve: &dyn Fn(&str, &Path) -> Option<PathBuf>,
+    report: &mut Report,
+    progress: Option<&Progress<'_>>,
+) -> Result<Model, Error> {
     read_decoded(
         format,
         name,
@@ -41,7 +66,7 @@ pub fn read(
                 });
             }
             names::saw_path(path, report);
-            decode_source_bytes(format, path, &bytes, include_hidden, report, None)
+            decode_source_bytes(format, path, &bytes, include_hidden, report, progress)
         },
         resolve,
         report,
