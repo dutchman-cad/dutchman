@@ -221,3 +221,18 @@ fn stale_connector_dependencies_and_occurrence_placements_keep_legacy_scope() {
     assert!(matches!(result.fallback, Some(Fallback::Incomplete(reason))
         if reason.contains("placement")));
 }
+#[test]
+fn ball_cylindrical_and_planar_motions_read_as_their_own_families() {
+    for (motion, family) in [
+        (json!({"kind":"ball"}), "ball"),
+        (
+            json!({"kind":"cylindrical","value":{"axis":"z"}}),
+            "cylindrical",
+        ),
+        (json!({"kind":"planar","value":{"axis":"z"}}), "planar"),
+    ] {
+        let result = read_document(document(vec![feature("f", joint(motion))]));
+        assert_eq!(result.source, Source::Design, "{family}");
+        assert_eq!(result.rows[0]["operands"]["value"]["kind"]["kind"], family);
+    }
+}

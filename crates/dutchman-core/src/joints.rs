@@ -229,7 +229,8 @@ fn project(
     let freedom = field(motion, "motion")?;
     let family = match text(freedom, "kind")? {
         "rigid" => "fixed",
-        "revolute" | "slider" => {
+        "ball" => "ball",
+        "revolute" | "slider" | "cylindrical" | "planar" => {
             if text(field(freedom, "value")?, "axis")? != "z" {
                 return Err("joint motion axis is not supported yet".to_owned());
             }

@@ -118,6 +118,143 @@ pub(crate) fn read(wire: &Value) -> cadmpeg_ir::CadIr {
     }
     model["product_definitions"] = json!(definitions);
     model["occurrences"] = json!(rows);
+    legacy_joints_to_design(&mut wire);
     crate::ir_wire::from_str(&wire.to_string())
         .unwrap_or_else(|error| panic!("fixture IR: {error}"))
+}
+
+/// A connector's frame as the design states it: the placement's axes and origin, picked on one
+/// occurrence.
+fn design_connector(connector: &Value) -> Value {
+    let matrix = &connector["frame"];
+    let column = |c: usize| json!({"x": matrix[0][c], "y": matrix[1][c], "z": matrix[2][c]});
+    let occurrence = connector
+        .pointer("/operand/container/occurrence")
+        .cloned()
+        .unwrap_or(Value::Null);
+    json!({"kind": "frame", "after": [], "resolved_in": {},
+        "resolved": {"x_axis": column(0), "y_axis": column(1), "z_axis": column(2), "origin": column(3)},
+        "inputs": [{"reference": {"kind": "picks", "value": {"at": {"kind": "current"},
+            "picks": {"kind": "named", "value": [{"target": {"kind": "origin", "value": "frame"},
+                "context": {"kind": "occurrence", "value": [
+                    {"occurrence": {"kind": "occurrence", "value": occurrence}}]}}]}}}}]})
+}
+
+fn literal(value: &Value) -> Value {
+    json!({"kind": "literal", "value": value})
+}
+
+/// One legacy-shaped joint row (`operands.pair`) as the design layer's joint feature.
+fn design_joint(row: &Value) -> Value {
+    let pair = &row["operands"]["value"];
+    let kind = &pair["kind"];
+    let family = kind["kind"].as_str().unwrap_or("fixed");
+    let motion = match family {
+        "fixed" => json!({"kind": "rigid"}),
+        "ball" => json!({"kind": "ball"}),
+        other => json!({"kind": other, "value": {"axis": "z"}}),
+    };
+    let translation = kind["translation_offset"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let at = |i: usize| translation.get(i).and_then(Value::as_f64).unwrap_or(0.0);
+    let mut offset = serde_json::Map::new();
+    for (name, value) in [("x", at(0)), ("y", at(1))] {
+        if value != 0.0 {
+            offset.insert(name.to_owned(), literal(&json!(value)));
+        }
+    }
+    let z = if family == "slider" {
+        kind["distance"].as_f64().unwrap_or(0.0)
+    } else {
+        at(2)
+    };
+    if z != 0.0 {
+        offset.insert("z".to_owned(), literal(&json!(z)));
+    }
+    if let Some(angle) = kind["angle"].as_f64().filter(|angle| *angle != 0.0) {
+        offset.insert("angle".to_owned(), literal(&json!(angle)));
+    }
+    let mut limits = Vec::new();
+    if let Some(range) = kind.get("angular_limits") {
+        let mut bounds = serde_json::Map::new();
+        if let Some(minimum) = range.get("minimum") {
+            bounds.insert("min".to_owned(), literal(minimum));
+        }
+        if let Some(maximum) = range.get("maximum") {
+            bounds.insert("max".to_owned(), literal(maximum));
+        }
+        limits.push(json!({"kind": "rotation", "axis": "z", "limits": bounds}));
+    }
+    let alignment = match pair["frame_sense"].as_str() {
+        Some("aligned") => "aligned",
+        _ => "opposed",
+    };
+    json!({"connectors": [design_connector(&pair["connectors"][0]), design_connector(&pair["connectors"][1])],
+        "alignment": {"kind": alignment}, "native_options": {}, "source_settings": {},
+        "kind": {"kind": "motion", "value": {"motion": motion, "offset": offset,
+            "limits": limits, "drives": []}}})
+}
+
+/// A fixture that states joints as legacy rows (`model.assembly_joints`) states them as the
+/// design layer's joint features in one timeline, with grounded occurrences on the scope.
+fn legacy_joints_to_design(wire: &mut Value) {
+    let Some(rows) = wire["model"]
+        .as_object_mut()
+        .and_then(|model| model.remove("assembly_joints"))
+        .and_then(|rows| rows.as_array().cloned())
+    else {
+        return;
+    };
+    if rows.is_empty() {
+        return;
+    }
+    let mut features = Vec::new();
+    let mut grounded = serde_json::Map::new();
+    for (index, row) in rows.iter().enumerate() {
+        let id = row["id"].as_str().unwrap().to_owned();
+        if row["operands"]["kind"] == "grounded" {
+            let occurrence = row["operands"]["value"]["connector"]["operand"]["container"]
+                ["occurrence"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            grounded.insert(
+                occurrence,
+                json!({"arrangements": [], "grounded": true, "parameters": {}}),
+            );
+            continue;
+        }
+        features.push(json!({"id": format!("synthetic:design:feature#joint{index}"), "name": id,
+            "suppressed": {"kind": "literal", "value": row["suppressed"].as_bool().unwrap_or(false)},
+            "definition": {"operation": {"kind": "joint", "value": design_joint(row)}}}));
+    }
+    let members: Vec<Value> = features
+        .iter()
+        .map(|feature| json!({"kind": "feature", "value": feature["id"]}))
+        .collect();
+    let design = &mut wire["design"];
+    let push = |design: &mut Value, arena: &str, rows: Vec<Value>| {
+        let mut all = design[arena].as_array().cloned().unwrap_or_default();
+        all.extend(rows);
+        design[arena] = Value::Array(all);
+    };
+    push(
+        design,
+        "scopes",
+        vec![
+            json!({"definition": "synthetic:design:product-definition#fixture", "roots": ["synthetic:design:container#fixture"],
+            "active_arrangements": [], "occurrences": grounded, "current": [], "unproduced": []}),
+        ],
+    );
+    push(
+        design,
+        "containers",
+        vec![
+            json!({"kind": "ordered", "value": {"id": "synthetic:design:container#fixture", "kind": "timeline",
+            "members": members, "folders": [], "rollback": {"kind": "end"}}}),
+        ],
+    );
+    push(design, "features", features);
 }
