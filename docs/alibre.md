@@ -20,3 +20,10 @@ converted geometry can be edited in SolidCraft.
 If the file cannot be read or has no usable ACIS body, export STEP from Alibre
 Design and convert that export instead. Alibre assemblies (`.AD_ASM`) are not
 supported yet.
+
+Plain lofts through two to fifty whole sketch profiles can also be projected when the
+decoded design explicitly states the output Boolean and solid or surface body form.
+Guide curves, section continuity and other loft shape controls are not supported yet.
+A decoded extrusion, revolution or loft without an output Boolean cannot rebuild:
+the reader must resolve that operation first. Dutchman keeps the final geometry rather
+than guessing whether the feature creates, joins or removes a body.
