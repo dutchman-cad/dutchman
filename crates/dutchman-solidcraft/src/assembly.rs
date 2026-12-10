@@ -782,7 +782,7 @@ fn parts_by_reason<'a>(parts: impl Iterator<Item = (&'a String, &'a String)>) ->
     }
     let more = |count: usize| {
         if count > LISTED {
-            format!(" and {} more", count - LISTED)
+            format!(", and {} more", count - LISTED)
         } else {
             String::new()
         }

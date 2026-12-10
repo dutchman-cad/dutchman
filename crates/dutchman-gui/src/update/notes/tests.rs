@@ -11,7 +11,7 @@ fn html_becomes_markdown_with_only_the_supported_elements() {
 <p><img src=\"https://x/y.png\"></p><script>alert(1)</script><!-- hidden --><h1>Big</h1>";
     assert_eq!(
         html_to_markdown(html),
-        "## What's new\n\nIntro with **bold**, *soft*, and `dutchman report` and a link.\nNext.\n\n- **One.** First & best\n- Two\n  - Inner\n\n1. a\n2. b\n\n# Big"
+        "## What's new\n\nIntro with **bold**, *soft* and `dutchman report` and a link.\nNext.\n\n- **One.** First & best\n- Two\n  - Inner\n\n1. a\n2. b\n\n# Big"
     );
 }
 

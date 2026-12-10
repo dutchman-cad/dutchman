@@ -341,7 +341,7 @@ mod tests {
         ),
         (
             Text::ReportPanelNoFileIntro,
-            "Tell us on Discord, before, or after you convert. A GitHub issue is the backup.",
+            "Tell us on Discord, before or after you convert. A GitHub issue is the backup.",
         ),
         (
             Text::ReportPanelRunningIntro,
