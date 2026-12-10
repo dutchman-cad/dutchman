@@ -755,3 +755,6 @@ Tangent region contacts use a length tolerance of 1e-6 times the local curve
 size (with the sketch point tolerance as a floor). Close analytic crossings
 merge before segment filtering; constrained tangencies resolve to one contact.
 Segment endpoint and adjacent boundary checks use the same contact tolerance.
+Arcs on the same circular carrier are compared by angular intervals, including
+the angle seam. Adjacent arcs may share endpoints within roundoff; overlapping
+angular interiors remain refused. Separate region loops must not touch or overlap.
