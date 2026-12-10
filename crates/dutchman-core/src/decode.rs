@@ -651,10 +651,12 @@ fn decode_unguarded(
         planning.check_time()?;
     }
     drop_removed_bodies(&mut ir, report);
-    if format == Format::SolidWorksPart {
-        refuse_configurations(&ir)?;
-    }
-    let configuration_geometry = Default::default();
+    let configuration_geometry = if format == Format::SolidWorksPart {
+        retain_configuration_geometry(&ir)
+    } else {
+        Default::default()
+    };
+    report_left_out_configurations(&ir, report);
     // The history the mappers read comes from the design layer; say what it holds.
     crate::design_history::project(&ir, report);
 
@@ -1491,16 +1493,149 @@ fn drop_removed_bodies(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) {
     }
 }
 
-/// The configurations a part states are not read through the design layer yet: a design's
-/// configurations name no bodies, so which bodies belong to the saved configuration cannot be
-/// told. A part with more than one configuration is refused instead of converting every body.
-fn refuse_configurations(ir: &cadmpeg_ir::CadIr) -> Result<(), Error> {
-    if ir.design.configurations.len() > 1 {
-        return Err(Error::Decode(
-            "this part has several configurations, and configurations are not read through the design layer yet. Save the configuration you want as its own file and convert that. Not supported yet; please report the file".to_owned(),
-        ));
+/// The configuration whose state the current geometry holds, when exactly one scope names one.
+pub(crate) fn active_configuration(
+    ir: &cadmpeg_ir::CadIr,
+) -> Option<&cadmpeg_ir::design::configuration::DesignConfiguration> {
+    let mut named = ir
+        .design
+        .scopes
+        .iter()
+        .filter_map(|scope| scope.active_configuration.as_ref());
+    let id = named.next()?;
+    if named.next().is_some() {
+        return None;
     }
-    Ok(())
+    ir.design
+        .configurations
+        .iter()
+        .find(|configuration| &configuration.id == id)
+}
+
+/// The state the design stores for a configuration, when it stores exactly one: its bodies and
+/// the records they reach. A configuration with no stored state, or with several, has no
+/// membership to read, and none is guessed.
+fn stored_state(
+    ir: &cadmpeg_ir::CadIr,
+    configuration: &cadmpeg_ir::design::ids::ConfigurationId,
+) -> Option<cadmpeg_ir::design::edit::state_view::ResolvedState> {
+    let mut stored = ir.design.evaluations.iter().filter(|evaluation| {
+        evaluation.configuration.as_ref() == Some(configuration)
+            && evaluation.content.is_some()
+            && matches!(evaluation.of, cadmpeg_ir::design::refs::Evaluated::State(_))
+    });
+    let evaluation = stored.next()?;
+    if stored.next().is_some() {
+        return None;
+    }
+    ir.resolved_evaluation_state(&evaluation.id, &ResourceLimits::desktop())
+        .ok()
+}
+
+/// The configurations of the part by name, each with the document as that configuration holds
+/// it. The current geometry is the active configuration's state, so that one is the document
+/// itself; another configuration's bodies are the state the design stores for it. A name that
+/// two configurations share, or a configuration with no stored state, is not retained:
+/// unknown membership is never guessed.
+pub(crate) fn retain_configuration_geometry(
+    ir: &cadmpeg_ir::CadIr,
+) -> std::collections::BTreeMap<String, std::sync::Arc<cadmpeg_ir::CadIr>> {
+    let active = active_configuration(ir).map(|configuration| &configuration.id);
+    let mut base = None;
+    let mut out = std::collections::BTreeMap::new();
+    for configuration in &ir.design.configurations {
+        let Some(name) = configuration.name.as_ref().map(|name| name.as_str()) else {
+            continue;
+        };
+        if ir
+            .design
+            .configurations
+            .iter()
+            .filter(|other| other.name.as_ref().map(|n| n.as_str()) == Some(name))
+            .count()
+            != 1
+        {
+            continue;
+        }
+        let state = if Some(&configuration.id) == active {
+            None
+        } else {
+            match stored_state(ir, &configuration.id) {
+                Some(state) => Some(state),
+                None => continue,
+            }
+        };
+        let snapshot = base.get_or_insert_with(|| {
+            let mut snapshot = ir.clone();
+            snapshot.model.tessellations = Vec::new();
+            snapshot.model.appearance_bindings.retain(|binding| {
+                !matches!(
+                    binding.target.entity,
+                    cadmpeg_ir::appearance::AppearanceTarget::Tessellation(_)
+                        | cadmpeg_ir::appearance::AppearanceTarget::TriangleGroup { .. }
+                )
+            });
+            snapshot
+        });
+        let mut snapshot = snapshot.clone();
+        if let Some(state) = state {
+            snapshot.geometry = state.records().clone();
+            for definition in &mut snapshot.model.product_definitions {
+                definition.bodies = state
+                    .records()
+                    .bodies
+                    .iter()
+                    .filter(|body| state.owners().get(&body.id) == Some(&definition.id))
+                    .map(|body| body.id.clone())
+                    .collect();
+            }
+        }
+        out.insert(name.to_owned(), std::sync::Arc::new(snapshot));
+    }
+    out
+}
+
+/// Says which bodies are not in the converted design because only other configurations hold
+/// them: the current geometry is the saved configuration's, and the design stores the others
+/// apart. A body no stored state lists is not counted.
+fn report_left_out_configurations(ir: &cadmpeg_ir::CadIr, report: &mut Report) {
+    use std::collections::BTreeSet;
+    let Some(active) = active_configuration(ir) else {
+        return;
+    };
+    let current: BTreeSet<_> = ir.geometry.bodies.iter().map(|body| &body.id).collect();
+    let mut left = BTreeSet::new();
+    for configuration in ir
+        .design
+        .configurations
+        .iter()
+        .filter(|configuration| configuration.id != active.id)
+    {
+        if let Some(state) = stored_state(ir, &configuration.id) {
+            left.extend(
+                state
+                    .records()
+                    .bodies
+                    .iter()
+                    .map(|body| body.id.clone())
+                    .filter(|id| !current.contains(id)),
+            );
+        }
+    }
+    let count = left.len();
+    if count == 0 {
+        return;
+    }
+    let bodies = if count == 1 { "body" } else { "bodies" };
+    let name = active.name.as_ref().map_or("unnamed", |name| name.as_str());
+    report.push_coded(
+        Severity::Info,
+        "configurations",
+        "dutchman/configuration.inactive-bodies-left-out",
+        format!(
+            "{count} {bodies} of other configurations left out; converted the saved configuration \"{name}\""
+        ),
+    );
 }
 
 pub(crate) fn geometry_only(ir: &mut cadmpeg_ir::CadIr) {
@@ -2651,5 +2786,186 @@ mod tests {
         assert_eq!(archive_retained_budget(Some(2 * GIB), 2, GIB), Some(0));
         assert_eq!(archive_member_peak(1), ARCHIVE_MEMBER_PEAK_FLOOR);
         assert_eq!(archive_member_peak(u64::MAX), u64::MAX);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod configuration_tests {
+    use super::*;
+    use cadmpeg_core::text::NonBlankString;
+    use cadmpeg_ir::design::configuration::{DesignConfiguration, Overrides};
+    use cadmpeg_ir::design::evaluation::{
+        Evaluation, EvaluationStatus, StateBase, StateContent, StateDelta,
+    };
+    use cadmpeg_ir::design::ids::{ConfigurationId, ContainerId, EvaluationId};
+    use cadmpeg_ir::design::refs::{Evaluated, Position};
+    use cadmpeg_ir::design::scope::DesignScope;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn configuration_id(ordinal: u32) -> ConfigurationId {
+        ConfigurationId::try_from(format!("test:design:configuration#{ordinal}")).unwrap()
+    }
+
+    fn configuration(ir: &cadmpeg_ir::CadIr, ordinal: u32, name: &str) -> DesignConfiguration {
+        DesignConfiguration {
+            id: configuration_id(ordinal),
+            scope: ir.model.product_definitions[0].id.clone(),
+            name: NonBlankString::new(name.to_owned()),
+            position: Some(ordinal),
+            parent: None,
+            comment: None,
+            overrides: Overrides::default(),
+            active_arrangements: BTreeSet::new(),
+            materials: Vec::new(),
+            unstated: None,
+            native_ref: None,
+        }
+    }
+
+    /// The state of configuration `ordinal`, holding the body `alternate` the current geometry
+    /// does not.
+    fn stored(ir: &cadmpeg_ir::CadIr, ordinal: u32, alternate: &str) -> Evaluation {
+        let mut body = ir.geometry.bodies[0].clone();
+        body.id = format!("synthetic:model:body#{alternate}")
+            .try_into()
+            .unwrap();
+        let definition = ir.model.product_definitions[0].id.clone();
+        Evaluation {
+            id: EvaluationId::try_from(format!("test:design:evaluation#{ordinal}")).unwrap(),
+            scope: definition.clone(),
+            configuration: Some(configuration_id(ordinal)),
+            of: Evaluated::State(Position::Start(
+                ContainerId::try_from("test:design:container#1").unwrap(),
+            )),
+            status: EvaluationStatus::Current,
+            content: Some(StateContent {
+                base: StateBase::Empty,
+                delta: StateDelta {
+                    owners: BTreeMap::from([(body.id.clone(), Some(definition))]),
+                    records: cadmpeg_ir::document::Topology {
+                        bodies: vec![body],
+                        ..Default::default()
+                    },
+                    ..StateDelta::default()
+                },
+            }),
+            native_ref: None,
+        }
+    }
+
+    /// A part whose current geometry is the saved configuration "Short", with a stored state
+    /// of "Tall" that holds one more body and a configuration "Unresolved" that stores none.
+    fn configured() -> cadmpeg_ir::CadIr {
+        let mut ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let definition = ir.model.product_definitions[0].id.clone();
+        ir.design.configurations = vec![
+            configuration(&ir, 0, "Short"),
+            configuration(&ir, 1, "Tall"),
+            configuration(&ir, 2, "Unresolved"),
+        ];
+        ir.design.scopes = vec![DesignScope {
+            definition,
+            roots: Vec::new(),
+            active_configuration: Some(configuration_id(0)),
+            active_arrangements: BTreeSet::new(),
+            occurrences: BTreeMap::new(),
+            current: Vec::new(),
+            unproduced: BTreeSet::new(),
+            unstated: None,
+        }];
+        ir.design.evaluations = vec![stored(&ir, 1, "alternate")];
+        ir
+    }
+
+    fn body_ids(ir: &cadmpeg_ir::CadIr) -> Vec<String> {
+        ir.geometry
+            .bodies
+            .iter()
+            .map(|body| body.id.as_str().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn the_saved_configuration_is_the_document_and_another_is_its_stored_state() {
+        let ir = configured();
+        let retained = retain_configuration_geometry(&ir);
+        assert_eq!(
+            retained.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["Short", "Tall"],
+            "a configuration with no stored state is never guessed"
+        );
+        assert_eq!(body_ids(&retained["Short"]), body_ids(&ir));
+        assert_eq!(
+            body_ids(&retained["Tall"]),
+            ["synthetic:model:body#alternate"]
+        );
+        assert_eq!(
+            retained["Tall"].model.product_definitions[0]
+                .bodies
+                .iter()
+                .map(|id| id.as_str())
+                .collect::<Vec<_>>(),
+            ["synthetic:model:body#alternate"]
+        );
+        assert!(
+            retained["Tall"].model.tessellations.is_empty(),
+            "no mesh is kept for a configuration"
+        );
+    }
+
+    #[test]
+    fn a_name_two_configurations_share_selects_neither() {
+        let mut ir = configured();
+        ir.design.configurations[2].name = NonBlankString::new("Tall".to_owned());
+        let retained = retain_configuration_geometry(&ir);
+        assert_eq!(
+            retained.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["Short"]
+        );
+    }
+
+    #[test]
+    fn two_stored_states_of_one_configuration_are_not_chosen_between() {
+        let mut ir = configured();
+        let mut other = stored(&ir, 1, "second");
+        other.id = EvaluationId::try_from("test:design:evaluation#9").unwrap();
+        ir.design.evaluations.push(other);
+        assert!(!retain_configuration_geometry(&ir).contains_key("Tall"));
+    }
+
+    #[test]
+    fn bodies_only_other_configurations_hold_are_left_out_and_reported() {
+        let ir = configured();
+        let mut report = Report::default();
+        report_left_out_configurations(&ir, &mut report);
+        let [loss] = report.losses() else {
+            panic!("{:?}", report.losses());
+        };
+        assert_eq!(loss.severity, Severity::Info);
+        assert_eq!(loss.subject, "configurations");
+        assert_eq!(
+            loss.code.as_deref(),
+            Some("dutchman/configuration.inactive-bodies-left-out")
+        );
+        assert_eq!(
+            loss.detail,
+            "1 body of other configurations left out; converted the saved configuration \"Short\""
+        );
+    }
+
+    #[test]
+    fn nothing_is_said_without_a_saved_configuration_or_a_stored_state() {
+        let mut ir = configured();
+        ir.design.evaluations.clear();
+        let mut report = Report::default();
+        report_left_out_configurations(&ir, &mut report);
+        assert!(report.losses().is_empty());
+        let mut ir = configured();
+        ir.design.scopes[0].active_configuration = None;
+        report_left_out_configurations(&ir, &mut report);
+        assert!(report.losses().is_empty());
+        assert!(active_configuration(&ir).is_none());
+        assert!(retain_configuration_geometry(&ir).contains_key("Tall"));
     }
 }
