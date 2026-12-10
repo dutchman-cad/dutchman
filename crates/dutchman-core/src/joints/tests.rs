@@ -236,3 +236,30 @@ fn ball_cylindrical_and_planar_motions_read_as_their_own_families() {
         assert_eq!(result.rows[0]["operands"]["value"]["kind"]["kind"], family);
     }
 }
+#[test]
+fn a_joint_naming_an_unplaced_or_foreign_component_is_left_out_alone() {
+    let path = |value: &mut Value| -> &mut Value {
+        &mut value["connectors"][1]["inputs"][0]["reference"]["value"]["picks"]["value"][0]
+            ["context"]["value"][0]["occurrence"]
+    };
+    let mut absent = joint(json!({"kind":"rigid"}));
+    *path(&mut absent) = json!({"kind":"occurrence","value":"gone"});
+    let mut foreign = joint(json!({"kind":"rigid"}));
+    *path(&mut foreign) = json!({"kind":"native","value":"elsewhere"});
+    let result = read_document(document(vec![
+        feature("first", joint(json!({"kind":"rigid"}))),
+        feature("absent", absent),
+        feature("foreign", foreign),
+    ]));
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows.len(), 3);
+    assert_eq!(result.rows[0], expected("first", "fixed"));
+    assert_eq!(
+        result.rows[1]["frame_projection_error"],
+        "it joins a component the design does not place"
+    );
+    assert_eq!(
+        result.rows[2]["frame_projection_error"],
+        "it joins a component of another design"
+    );
+}

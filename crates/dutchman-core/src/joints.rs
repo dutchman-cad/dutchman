@@ -7,6 +7,10 @@ use crate::ir_read::{Fallback, ReadView, ScopeRead, Source};
 
 const MAX_ROWS: usize = 100_000;
 const MAX_PATH: usize = 64;
+/// Prefix of a connector refusal that leaves this one joint out, with the reason that follows,
+/// instead of declining the scope: the joint names a component the design does not place or one
+/// of another design.
+const LEFT_OUT: &str = "left out: ";
 const IDENTITY: [[f64; 4]; 3] = [
     [1.0, 0.0, 0.0, 0.0],
     [0.0, 1.0, 0.0, 0.0],
@@ -67,7 +71,7 @@ pub fn read(view: &ReadView, definition: &str) -> ScopeRead<Value, String> {
                 };
                 let operation = field(definition, "operation")?;
                 match text(operation, "kind")? {
-                    "joint" => out.push(project(
+                    "joint" => out.push(project_or_leave_out(
                         &id,
                         feature.get("name"),
                         suppressed,
@@ -86,7 +90,7 @@ pub fn read(view: &ReadView, definition: &str) -> ScopeRead<Value, String> {
                             );
                         }
                         for (number, joint) in list(place, "constraints")?.iter().enumerate() {
-                            out.push(project(
+                            out.push(project_or_leave_out(
                                 &format!("{id}:constraint:{number}"),
                                 feature.get("name"),
                                 suppressed,
@@ -196,6 +200,23 @@ fn literal(value: &Value) -> Result<f64, String> {
 }
 fn optional_number(value: &Value, name: &str) -> Result<f64, String> {
     value.get(name).map_or(Ok(0.0), literal)
+}
+
+/// [`project`], except that a joint the design cannot place is kept as a row that states why,
+/// which the assembly leaves out alone.
+fn project_or_leave_out(
+    id: &str,
+    name: Option<&Value>,
+    suppressed: bool,
+    joint: &Value,
+    occurrences: &BTreeMap<&str, &Value>,
+) -> Result<Value, String> {
+    match project(id, name, suppressed, joint, occurrences) {
+        Err(reason) if reason.starts_with(LEFT_OUT) => Ok(json!({"id":id,"name":name,
+            "suppressed":suppressed,
+            "frame_projection_error":reason.trim_start_matches(LEFT_OUT)})),
+        other => other,
+    }
 }
 
 fn project(
@@ -336,7 +357,7 @@ fn connector(value: &Value, occurrences: &BTreeMap<&str, &Value>) -> Result<Valu
     };
     let context = field(pick, "context")?;
     if text(context, "kind")? != "occurrence" {
-        return Err("joint connector context is not supported yet".to_owned());
+        return Err(format!("{LEFT_OUT}it joins a component of another design"));
     }
     let path = list(context, "value")?;
     if path.is_empty() || path.len() > MAX_PATH {
@@ -350,11 +371,16 @@ fn connector(value: &Value, occurrences: &BTreeMap<&str, &Value>) -> Result<Valu
         }
         let occurrence = field(step, "occurrence")?;
         if text(occurrence, "kind")? != "occurrence" {
-            return Err("native joint path is not supported yet".to_owned());
+            return Err(format!("{LEFT_OUT}it joins a component of another design"));
         }
         let id = text(occurrence, "value")?;
-        if !occurrences.contains_key(id) || !seen.insert(id) {
-            return Err("joint path is missing or cyclic".to_owned());
+        if !occurrences.contains_key(id) {
+            return Err(format!(
+                "{LEFT_OUT}it joins a component the design does not place"
+            ));
+        }
+        if !seen.insert(id) {
+            return Err("joint path is cyclic".to_owned());
         }
         ids.push(id);
     }
