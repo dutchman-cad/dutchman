@@ -1,71 +1,8 @@
-//! Edge reachability and sampling over the geometry of stored intermediate results.
-
-use std::collections::{BTreeMap, BTreeSet};
+//! Edge sampling over the geometry of stored intermediate results.
 
 use cadmpeg_core::decode::{DecodeArena, DecodeContext, DecodePolicy};
 use cadmpeg_ir::geometry::SolvedCurveGeometry;
 use serde_json::{json, Value};
-
-pub(crate) mod stored_bodies;
-pub(crate) mod stored_state;
-
-const LIMIT: usize = 10_000;
-
-pub(crate) fn reachable<'a>(
-    body: &'a Value,
-    rows: &BTreeMap<&'a str, &'a Value>,
-    children: &BTreeMap<&'a str, Vec<&'a Value>>,
-    remaining: &mut usize,
-) -> Option<BTreeSet<&'a str>> {
-    let mut reached = BTreeSet::new();
-    let mut visited = BTreeSet::new();
-    let mut queue = vec![(body, 0)];
-    while let Some((row, level)) = queue.pop() {
-        *remaining = remaining.checked_sub(1)?;
-        if level == 5 {
-            reached.insert(row.get("edge")?.as_str()?);
-            continue;
-        }
-        let mut ids = Vec::new();
-        if level == 0 || level == 2 {
-            let id = row.get("id")?.as_str()?;
-            for candidate in children.get(id).into_iter().flatten() {
-                *remaining = remaining.checked_sub(1)?;
-                ids.push(candidate.get("id")?.as_str()?);
-            }
-            if level == 2 {
-                for member in row.get("members")?.as_array()? {
-                    if member.get("kind").and_then(Value::as_str) == Some("wire_edge") {
-                        reached.insert(member.get("id")?.as_str()?);
-                    }
-                }
-            }
-        } else {
-            let path = match level {
-                1 => "/shells",
-                3 => "/loops/loops",
-                4 => "/boundary/coedges",
-                _ => return None,
-            };
-            for member in row.pointer(path)?.as_array()? {
-                ids.push(member.as_str()?);
-            }
-        }
-        if ids.len() > LIMIT || reached.len() > LIMIT {
-            return None;
-        }
-        for id in ids {
-            *remaining = remaining.checked_sub(1)?;
-            if visited.insert(id) {
-                if visited.len() > LIMIT {
-                    return None;
-                }
-                queue.push((*rows.get(id)?, level + 1));
-            }
-        }
-    }
-    Some(reached)
-}
 
 pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Value> {
     // Evaluation is third-party code on file-controlled geometry, with the decoder's guard
