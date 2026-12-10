@@ -1,4 +1,8 @@
 use super::*;
+
+fn selection(target: Value) -> Value {
+    json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":target}]}})
+}
 fn position(id: &str, side: &str) -> Value {
     json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":id}}})
 }

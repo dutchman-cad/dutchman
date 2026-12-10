@@ -21,7 +21,7 @@ fn run(value: Value) -> Result<(Value, Vec<String>), String> {
         &feature_id(2),
         &Plan::new(&d).unwrap(),
         &Sketches::new(&d),
-        &Binder::literal_only(),
+        &Binder::new(&Value::Null),
     )
 }
 fn selection(target: Value) -> Value {
@@ -123,7 +123,7 @@ fn flange_uses_only_its_own_input_edges() {
         &feature_id(2),
         &plan,
         &Sketches::new(&d),
-        &Binder::literal_only(),
+        &Binder::new(&Value::Null),
     )
     .unwrap()
     .0;
@@ -135,7 +135,7 @@ fn flange_uses_only_its_own_input_edges() {
         &feature_id(2),
         &plan,
         &Sketches::new(&d),
-        &Binder::literal_only()
+        &Binder::new(&Value::Null)
     )
     .unwrap_err()
     .contains("input state"));
