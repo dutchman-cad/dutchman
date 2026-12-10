@@ -38,10 +38,9 @@ class CiResultTests(unittest.TestCase):
         needs["changes"]["outputs"] = {key: "true" for key in ("code", "rust", "docker")}
         needs["changes"]["outputs"]["full"] = str(full).lower()
         if event == "merge_group":
-            active |= {"placements", "solidcraft-roundtrip", "test-macos"}
+            active |= {"placements", "solidcraft-roundtrip"}
             needs["placements"]["result"] = "success"
             needs["solidcraft-roundtrip"]["result"] = "success"
-            needs["test-macos"]["result"] = "success"
         needs["changes"]["outputs"].update(platform=str(platform).lower(), floor=str(floor).lower(),
                                              plugin=str(plugin).lower(), macos=str(macos).lower())
         if pin:
@@ -262,8 +261,11 @@ class CiResultTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("test-macos", result.stderr)
 
-    def test_queue_requires_macos(self):
-        result = self.check_results("merge_group", failed="test-macos")
+    def test_queue_does_not_run_macos(self):
+        # A hosted macOS runner is rarely free, so the queue never waits for one: macOS runs
+        # on main, nightly and on pull requests that touch macOS paths.
+        self.assertEqual(self.check_results("merge_group").returncode, 0)
+        result = self.check_results("merge_group", results={"test-macos": "success"})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("test-macos", result.stderr)
 
