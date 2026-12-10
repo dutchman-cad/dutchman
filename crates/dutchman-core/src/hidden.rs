@@ -1068,68 +1068,72 @@ mod tests {
     }
 
     #[test]
-    fn blends_keep_their_stored_base_edges_when_hidden_geometry_is_removed() {
-        for kind in ["fillet", "chamfer"] {
-            let mut model = two_cubes(Some(false));
-            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-            // The stored base is elsewhere: its sample cannot come from the visible cube.
-            for (arena, path) in [
-                ("points", "/position/x"),
-                ("curves", "/geometry/value/origin/x"),
-                ("surfaces", "/geometry/value/origin/x"),
-            ] {
-                for row in wire["geometry"][arena].as_array_mut().unwrap() {
-                    if row["id"].as_str().unwrap().ends_with("~copy") {
-                        let x = row.pointer_mut(path).unwrap();
-                        *x = json!(x.as_f64().unwrap() + 30.0);
-                    }
+    fn stored_states_keep_their_base_edges_when_hidden_geometry_is_removed() {
+        use crate::design_history::tests::{
+            blind, cut, design_only, extrude, feature, feature_id, new_body, square_sketch,
+        };
+        // The design stores the state before its second feature elsewhere (30 mm along x): the
+        // edges a later pick names come from that state, not from the visible geometry.
+        let scope = "test:design:product-definition#1";
+        let cube = cadmpeg_ir::examples::unit_cube().unwrap();
+        let mut earlier = serde_json::to_value(&cube.geometry).unwrap();
+        for (arena, path) in [
+            ("points", "/position/x"),
+            ("curves", "/geometry/value/origin/x"),
+            ("surfaces", "/geometry/value/origin/x"),
+        ] {
+            for row in earlier[arena].as_array_mut().unwrap() {
+                if let Some(x) = row.pointer_mut(path) {
+                    *x = json!(x.as_f64().unwrap() + 30.0);
                 }
             }
-            let body = wire["geometry"]["bodies"][1]["id"].clone();
-            let edge = wire["geometry"]["edges"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|edge| edge["id"].as_str().unwrap().ends_with("~copy"))
-                .unwrap()["id"]
-                .clone();
-            let dimension = if kind == "fillet" {
-                json!({"radius": {"kind": "constant", "radius": 0.5}})
-            } else {
-                json!({"spec": {"kind": "distance", "distance": 0.5}})
-            };
-            let mut group = dimension;
-            group["edges"] = json!({"kind": "resolved", "value": {
-                "edges": [edge], "native": "synthetic base selection"}});
-            wire["model"]["features"] = json!([
-                {"id": "test:model:feature#base", "ordinal": 0, "outputs": [body], "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "synthetic", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": []},
-                {"id": "test:model:feature#blend", "ordinal": 1, "dependencies": ["test:model:feature#base"], "suppressed": false, "definition": {"kind": "operation", "value": {"kind": kind, "value": {"groups": [group]}}}, "source_properties": {}, "source_content": [], "outputs": []}
-            ]);
-            if kind == "chamfer" {
-                wire["model"]["features"][1]["definition"]["value"]["value"]["flip_direction"] =
-                    json!(false);
-            }
-            model.ir = crate::test_products::read(&wire);
-            let (shown, _) = shown(&model).unwrap().unwrap();
-            assert_eq!(shown.ir.geometry.bodies.len(), 1);
-            assert!(shown
-                .ir
-                .geometry
-                .edges
-                .iter()
-                .all(|e| e.id.as_str() != edge.as_str().unwrap()));
-            let kept = crate::ir_wire::to_value(&shown.ir).unwrap();
-            let selection =
-                &kept["model"]["features"][1]["definition"]["value"]["value"]["groups"][0]["edges"];
-            assert_eq!(selection["kind"], "historical");
-            let state = &kept["model"]["feature_input_topologies"][0];
-            assert_eq!(state["input_of"], "test:model:feature#blend");
-            assert_eq!(state["edges"], json!([edge]));
-            assert_eq!(state["edge_geometry"].as_array().unwrap().len(), 1);
-            assert!(state["edge_geometry"][0]["interior"].is_object());
-            assert!(state["edge_geometry"][0]["interior"]["x"].as_f64().unwrap() >= 30.0);
-            assert!(state["edge_geometry"][0]["tangent"].is_object());
         }
+        let earlier: Value = serde_json::from_str(
+            &earlier
+                .to_string()
+                .replace("synthetic:cube:", "synthetic:earlier:"),
+        )
+        .unwrap();
+        let mut nothing = earlier.clone();
+        for arena in nothing.as_object_mut().unwrap().values_mut() {
+            *arena = json!([]);
+        }
+        let state = |n: u32, feature: u32, records: &Value| {
+            json!({"id": format!("test:design:evaluation#{n}"), "scope": scope, "status": "current",
+                "of": {"kind": "state", "value": {"kind": "after",
+                    "value": {"kind": "feature", "value": feature_id(feature)}}},
+                "content": {"base": {"kind": "empty"}, "delta": {"records": records, "removed": [],
+                    "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
+        };
+        let history = design_only(
+            vec![
+                feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+                feature(2, "Blend", extrude(2, Some(blind(2.0)), cut())),
+            ],
+            vec![square_sketch(1, 1), square_sketch(2, 2)],
+            None,
+        );
+        let mut document = crate::ir_wire::to_value(&history).unwrap();
+        let mut design = document["design"].take();
+        design["evaluations"] = json!([state(1, 1, &earlier), state(2, 2, &nothing)]);
+        let mut model = two_cubes(Some(false));
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        wire["design"] = design;
+        model.ir = crate::ir_wire::from_value(wire).unwrap();
+        let before = crate::design_history::states::input_topology(&model.ir, &feature_id(2))
+            .expect("the state before the second feature");
+        let (shown, _) = shown(&model).unwrap().unwrap();
+        assert_eq!(shown.ir.geometry.bodies.len(), 1);
+        let kept = crate::design_history::states::input_topology(&shown.ir, &feature_id(2))
+            .expect("the stored state survives the removal");
+        assert_eq!(kept, before);
+        assert_eq!(kept["input_of"], feature_id(2));
+        assert_eq!(kept["edges"].as_array().unwrap().len(), 12);
+        let samples = kept["edge_geometry"].as_array().unwrap();
+        assert_eq!(samples.len(), 12);
+        assert!(samples
+            .iter()
+            .all(|sample| sample["interior"]["x"].as_f64().is_some_and(|x| x >= 29.0)));
     }
 
     #[test]
