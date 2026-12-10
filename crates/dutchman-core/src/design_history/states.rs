@@ -19,6 +19,7 @@ use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::CadIr;
+use serde_json::{json, Value};
 
 /// A body only a stored state of the history holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -229,6 +230,114 @@ pub fn topology(ir: &CadIr, body: &HistoryBody) -> Option<Topology> {
     ir.resolved_evaluation_state(&id, &ResourceLimits::default())
         .ok()
         .map(|state| state.records().clone())
+}
+
+/// The most edges of a stored input state the projection samples.
+const SAMPLED_EDGES: usize = 2_000;
+
+/// The input topology of `feature` as the history mappers read it: the faces and edges of the
+/// state stored just before it, with each edge sampled and the faces beside it named. A face
+/// that borders an edge the projection cannot sample (a carrier other than a line or a circle)
+/// is left out, so a pick of it is refused rather than read from a partial boundary. `None`
+/// when the design layer stores no state before the feature, or the state holds several bodies.
+pub(crate) fn input_topology(ir: &CadIr, feature: &str) -> Option<Value> {
+    let place = place(ir, feature)?;
+    let evaluation = evaluation(ir, place.scope, &place.before)?;
+    let state = ir
+        .resolved_evaluation_state(&evaluation.id, &ResourceLimits::default())
+        .ok()?;
+    let records = state.records().clone();
+    let rows = serde_json::to_value(&records).ok()?;
+    let by_id = |arena: &str| -> BTreeMap<&str, &Value> {
+        rows.get(arena)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
+            .collect()
+    };
+    let (bodies, faces, loops, coedges, surfaces) = (
+        by_id("bodies"),
+        by_id("faces"),
+        by_id("loops"),
+        by_id("coedges"),
+        by_id("surfaces"),
+    );
+    let mut bodies = bodies.keys();
+    let (Some(body), None) = (bodies.next().copied(), bodies.next()) else {
+        return None;
+    };
+    if faces.len() > SAMPLED_EDGES {
+        return None;
+    }
+    let text = |row: &Value, key: &str| row.get(key).and_then(Value::as_str).map(str::to_owned);
+    // The faces each edge borders.
+    let mut edge_faces: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for (&face, row) in &faces {
+        let loop_ids: Vec<&Value> = match row.get("loops") {
+            Some(set) if set.get("kind").and_then(Value::as_str) == Some("classified") => {
+                let mut ids = vec![set.get("outer")?];
+                ids.extend(set.get("inner")?.as_array()?);
+                ids
+            }
+            Some(set) => set.get("loops")?.as_array()?.iter().collect(),
+            None => return None,
+        };
+        for id in loop_ids {
+            let ring = loops.get(id.as_str()?)?;
+            for coedge in ring.pointer("/boundary/coedges")?.as_array()? {
+                let edge = text(coedges.get(coedge.as_str()?)?, "edge")?;
+                edge_faces.entry(edge).or_default().push(face);
+            }
+        }
+    }
+    if edge_faces.len() > SAMPLED_EDGES {
+        return None;
+    }
+    let mut sampled = Vec::new();
+    let mut unsampled: BTreeSet<&str> = BTreeSet::new();
+    let mut geometry_ir = CadIr::empty();
+    geometry_ir.geometry = records;
+    for (edge, beside) in &edge_faces {
+        match crate::input_edges::sample(&geometry_ir, edge, body) {
+            Some(mut sample) => {
+                if let Some(fields) = sample.as_object_mut() {
+                    fields.insert("faces".to_owned(), json!(beside));
+                }
+                sampled.push(sample);
+            }
+            None => unsampled.extend(beside.iter().copied()),
+        }
+    }
+    let mut kept = Vec::new();
+    let mut face_geometry = Vec::new();
+    let mut owners = Vec::new();
+    for (&face, row) in &faces {
+        if unsampled.contains(face) {
+            continue;
+        }
+        let Some(surface) = text(row, "surface")
+            .and_then(|id| surfaces.get(id.as_str()).copied())
+            .and_then(|surface| surface.pointer("/geometry/value"))
+        else {
+            continue;
+        };
+        let reversed = match row.get("sense").and_then(Value::as_str) {
+            Some("forward") => false,
+            Some("reversed") => true,
+            _ => continue,
+        };
+        kept.push(face);
+        face_geometry.push(json!({"face": face, "surface": surface, "reversed": reversed}));
+        owners.push(json!({"face": face, "body": body}));
+    }
+    let edges: Vec<&str> = edge_faces.keys().map(String::as_str).collect();
+    Some(json!({
+        "id": format!("{feature}:design-input"), "input_of": feature, "bodies": [body],
+        "faces": kept, "edges": edges, "edge_geometry": sampled,
+        "face_geometry": face_geometry, "face_owners": owners,
+        "body_writers": [], "vertices": [],
+    }))
 }
 
 #[cfg(test)]
