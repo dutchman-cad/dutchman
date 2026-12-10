@@ -928,10 +928,6 @@ fn hole(value: &Value) -> Option<Value> {
     let limit = match extent["kind"].as_str() {
         None => None,
         Some("through_all") => Some(json!({"kind": "through_all"})),
-        Some("to_face") => Some(json!({"kind":"to_geometry","value":{
-            "target":body::selection(&termination["face"], "face")?,
-            "offset":{"kind":"translated","value":lit(termination["offset"].clone())}
-        }})),
         Some("blind") => Some(json!({"kind": "amount", "value": length(&extent["length"])?})),
         Some("to_first") => Some(json!({"kind": "next"})),
         Some("to_last") => Some(json!({"kind": "last"})),
