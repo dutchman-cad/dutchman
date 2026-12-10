@@ -264,7 +264,12 @@ pub(super) fn spatial_arenas(wire: &mut Value) {
                 out=json!({"id":row.get("id")?,"sketch":row.get("sketch")?,"construction":row.get("construction").and_then(Value::as_bool).unwrap_or(false),"definition":{"kind":"free","value":curve},"roles":row.get("design_roles").cloned().unwrap_or(json!([]))});
             } else {
                 let d=row.get("definition")?;
-                out=json!({"id":row.get("id")?,"sketch":row.get("sketch")?,"relation":{"kind":d.get("kind")?,"value":{"a":{"kind":"entity","value":d.get("first")?},"b":{"kind":"entity","value":d.get("second")?}}}});
+                let kind = d.get("kind")?.as_str()?;
+                let mut relation = json!({"kind":if kind == "point_distance" {"distance"} else {kind},"value":{"a":{"kind":"entity","value":d.get("first")?},"b":{"kind":"entity","value":d.get("second")?}}});
+                if kind == "point_distance" {
+                    relation["value"]["value"] = json!({"kind":"parameter","value":d.get("parameter")?});
+                }
+                out=json!({"id":row.get("id")?,"sketch":row.get("sketch")?,"relation":relation});
             }
             out["native_options"]=json!({});out["source_settings"]=json!({});Some(out)
         }).collect();
@@ -339,6 +344,27 @@ mod tests {
         assert_eq!(
             curve["value"]["carrier"]["direction"],
             json!({"x":0.0,"y":0.0,"z":1.0})
+        );
+    }
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+
+    #[test]
+    fn spatial_point_distance_uses_the_current_dimension_relation() {
+        let mut wire = json!({"model": {"spatial_sketch_constraints": [{
+            "id": "test:design:constraint#1", "sketch": "test:design:sketch#1",
+            "definition": {"kind": "point_distance", "first": "test:design:entity#1",
+                "second": "test:design:entity#2", "parameter": "test:design:parameter#1"}
+        }]}, "design": {}});
+        spatial_arenas(&mut wire);
+        let relation = &wire["design"]["spatial_sketch_constraints"][0]["relation"];
+        assert_eq!(relation["kind"], "distance");
+        assert_eq!(
+            relation["value"]["value"],
+            json!({"kind":"parameter","value":"test:design:parameter#1"})
         );
     }
 }

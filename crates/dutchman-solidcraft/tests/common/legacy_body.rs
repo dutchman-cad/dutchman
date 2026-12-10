@@ -31,7 +31,7 @@ fn transformation(translation: Option<&Value>, rotation: Option<&Value>) -> Opti
         steps.push(json!({"kind":"rotate","value":{"axis":resolved(json!({"origin":r.get("origin")?,"direction":r.get("direction")?})),"angle":lit(r.get("angle")?.clone())}}));
     }
     if let Some(t) = translation {
-        steps.push(json!({"kind":"point_to_point","value":{"from":resolved(json!({"x":0,"y":0,"z":0})),"to":resolved(t.clone())}}));
+        steps.push(json!({"kind":"point_to_point","value":{"from":resolved(json!({"x":0.0,"y":0.0,"z":0.0})),"to":resolved(json!({"x":t.get("x")?.as_f64()?,"y":t.get("y")?.as_f64()?,"z":t.get("z")?.as_f64()?}))}}));
     }
     Some(json!({"steps":steps}))
 }

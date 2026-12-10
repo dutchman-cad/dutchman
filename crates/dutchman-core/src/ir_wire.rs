@@ -181,22 +181,24 @@ fn sort_arenas(value: &mut Value) {
             continue;
         };
         for (arena, rows) in arenas.iter_mut() {
-            let key = if home == "design" && arena == "scopes" {
-                "definition"
+            let key = if home == "design" && arena == "containers" {
+                "/value/id"
+            } else if home == "design" && arena == "scopes" {
+                "/definition"
             } else {
-                "id"
+                "/id"
             };
             let Some(rows) = rows.as_array_mut() else {
                 continue;
             };
             if rows
                 .iter()
-                .all(|row| row.get(key).is_some_and(Value::is_string))
+                .all(|row| row.pointer(key).is_some_and(Value::is_string))
             {
                 rows.sort_by(|a, b| {
-                    a.get(key)
+                    a.pointer(key)
                         .and_then(Value::as_str)
-                        .cmp(&b.get(key).and_then(Value::as_str))
+                        .cmp(&b.pointer(key).and_then(Value::as_str))
                 });
             }
         }
@@ -266,6 +268,19 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&again).unwrap(),
             serde_json::to_value(&ir).unwrap()
+        );
+    }
+
+    #[test]
+    fn containers_sort_by_their_payload_identity() {
+        let mut wire = serde_json::json!({"design": {"containers": [
+            {"kind": "ordered", "value": {"id": "test:design:container#z"}},
+            {"kind": "unordered", "value": {"id": "test:design:container#a"}}
+        ]}});
+        sort_arenas(&mut wire);
+        assert_eq!(
+            wire["design"]["containers"][0]["value"]["id"],
+            "test:design:container#a"
         );
     }
 

@@ -128,7 +128,23 @@ fn layout(value: &Value) -> Option<Value> {
             json!({"axis":resolved(json!({"origin":value.get("axis_origin")?,"direction":value.get("axis_dir")?})),"angular":{"spacing":spacing,"increments":[]}})
         }
         "mirror" => {
-            json!({"plane":resolved(json!({"origin":value.get("plane_origin")?,"normal":value.get("plane_normal")?}))})
+            let normal = value.get("plane_normal")?;
+            let [x, y, z] = [
+                normal.get("x")?.as_f64()?,
+                normal.get("y")?.as_f64()?,
+                normal.get("z")?.as_f64()?,
+            ];
+            let axis = if x.abs() < z.abs() {
+                [0.0, -z, y]
+            } else {
+                [-y, x, 0.0]
+            };
+            let length = axis[0].hypot(axis[1]).hypot(axis[2]);
+            if length == 0.0 {
+                return None;
+            }
+            json!({"plane":resolved(json!({"origin":value.get("plane_origin")?,"normal":normal,
+                "x_axis":{"x":axis[0]/length,"y":axis[1]/length,"z":axis[2]/length}}))})
         }
         "curve_driven" => {
             return Some(
