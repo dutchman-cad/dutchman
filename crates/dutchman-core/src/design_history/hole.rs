@@ -63,13 +63,21 @@ pub(super) fn project(
             }
         }
         Some("placed") => {
-            let direction = direction.ok_or("its drilling direction is not stated")?;
             let placements = payload(positions)
                 .as_array()
                 .filter(|list| !list.is_empty() && list.len() <= 4096)
                 .ok_or("its placed positions are empty or exceed the location limit")?;
             let mut rows = Vec::new();
             for placement in placements {
+                if let Some(axis) = placement_axis(placement)? {
+                    if let Some(position) = placement.get("resolved").and_then(vector) {
+                        rows.push(json!({"kind":"directed", "position":xyz(position), "direction":axis.1}));
+                    } else {
+                        rows.push(json!({"kind":"axis", "origin": axis.0, "axis": axis.1}));
+                    }
+                    continue;
+                }
+                let direction = direction.ok_or("its drilling direction is not stated")?;
                 let position = placement
                     .get("resolved")
                     .and_then(vector)
@@ -163,6 +171,71 @@ pub(super) fn project(
         row.insert("taper_angle".to_owned(), json!(binder.number(taper)?));
     }
     Ok((json!({"kind": "hole", "value": row}), dependencies))
+}
+
+/// A position constrained to an axis leaves the entry intersection to the hole mapper.
+/// Do not turn the axis origin into a resolved drilling point.
+fn placement_axis(placement: &Value) -> Result<Option<(Value, Value)>, String> {
+    let Some(inputs) = placement.get("inputs").and_then(Value::as_array) else {
+        return Ok(None);
+    };
+    let [input] = inputs.as_slice() else {
+        return Ok(None);
+    };
+    if input.pointer("/role/subject").and_then(Value::as_str) != Some("whole")
+        || input.pointer("/role/relation/kind").and_then(Value::as_str) != Some("coincident")
+        || input.pointer("/reference/kind").and_then(Value::as_str) != Some("built")
+        || input
+            .pointer("/reference/value/kind")
+            .and_then(Value::as_str)
+            != Some("axis")
+    {
+        return Ok(None);
+    }
+    if placement.get("solution").is_some()
+        || placement.get("mode").is_some()
+        || placement
+            .get("after")
+            .and_then(Value::as_array)
+            .is_none_or(|v| !v.is_empty())
+        || input.get("value").is_some()
+        || input.get("reversed").is_some()
+    {
+        return Err(
+            "its axis position states additional constraints, which are not projected yet"
+                .to_owned(),
+        );
+    }
+    let axis = input
+        .pointer("/reference/value")
+        .ok_or("its placement axis is missing")?;
+    if axis
+        .get("inputs")
+        .and_then(Value::as_array)
+        .is_none_or(|v| !v.is_empty())
+        || axis
+            .get("after")
+            .and_then(Value::as_array)
+            .is_none_or(|v| !v.is_empty())
+        || axis.get("solution").is_some()
+        || axis.get("mode").is_some()
+    {
+        return Err(
+            "its placement axis has additional constraints, which are not projected yet".to_owned(),
+        );
+    }
+    let resolved = axis
+        .get("resolved")
+        .ok_or("its placement axis is not resolved")?;
+    let origin = resolved
+        .get("origin")
+        .and_then(vector)
+        .ok_or("its placement axis origin is not resolved")?;
+    let direction = resolved
+        .get("direction")
+        .and_then(vector)
+        .ok_or("its placement axis direction is not resolved")?;
+    Ok(Some((xyz(origin), xyz(direction))))
 }
 
 /// A thread on a cylindrical face as a `cosmetic_thread` row.
@@ -420,7 +493,34 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
     if selection.get("native").is_some() {
         return Err("its start face has a native selection, which is not projected yet".to_owned());
     }
+    if plan.input_topologies.len() > 10_000 {
+        return Err("its input topology exceeds the face resolution limit".to_owned());
+    }
     if let Some(faces) = resolved_faces(selection) {
+        let states: Vec<_> = plan
+            .input_topologies
+            .iter()
+            .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature))
+            .take(2)
+            .collect();
+        if states.len() > 1 {
+            return Err("its historical input topology is ambiguous".to_owned());
+        }
+        if let Some(state) = states.first() {
+            let members = state
+                .get("faces")
+                .and_then(Value::as_array)
+                .filter(|members| members.len() <= 10_000)
+                .ok_or("its input faces are missing or exceed the face limit")?;
+            if faces
+                .iter()
+                .all(|face| members.iter().any(|member| member.as_str() == Some(face)))
+            {
+                return Ok(json!({"kind":"historical","value":{
+                    "state":state.get("id").ok_or("its input topology has no id")?,
+                    "faces":faces,"native":"design input faces"}}));
+            }
+        }
         return Ok(json!({"kind": "faces", "value": faces}));
     }
     if selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named") {
@@ -621,6 +721,9 @@ fn extent(
                 }
                 None => Ok(ends("to_shape")),
             }
+        }
+        Some("native") if payload(limit).as_str() == Some("through_next") => {
+            Ok(ends("through_next"))
         }
         Some("native" | "unread") => Ok(ends("unresolved")),
         _ => Err("its extent is malformed".to_owned()),
