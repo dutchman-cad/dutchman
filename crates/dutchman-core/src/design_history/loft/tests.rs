@@ -49,3 +49,18 @@ fn projects_source_operands_and_refuses_unknown_options() {
         json!({"unknown":true});
     assert!(operand(&doc).is_err());
 }
+
+#[test]
+fn unread_topological_edge_rails_keep_the_named_refusal() {
+    let mut doc = document();
+    let path =
+        json!({"at":{"kind":"input"},"picks":{"kind":"unread"},"native":["topological-edge rail"]});
+    let _: cadmpeg_ir::design::selection::OrderedSelection =
+        serde_json::from_value(path.clone()).unwrap();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["guides"] =
+        json!([{"path":path}]);
+    assert_eq!(
+        operand(&doc).unwrap_err(),
+        "a guide rail of topological edges is not mapped yet"
+    );
+}

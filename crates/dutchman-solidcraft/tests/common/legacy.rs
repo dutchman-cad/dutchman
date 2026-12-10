@@ -1000,14 +1000,16 @@ fn hole(value: &Value) -> Option<Value> {
         out.insert("start".to_owned(), body::selection(face, "face")?);
     }
     let shape = &value["shape"];
-    if shape.get("exit_kind").is_some_and(|kind| !kind.is_null()) {
-        return None;
-    }
     let construction = &shape["construction"];
-    if construction["kind"] != "form" {
+    if construction["kind"] != "form" && construction["kind"] != "native_thread" {
         return None;
     }
-    let form = &construction["value"]["kind"];
+    let simple = json!({"kind":"simple"});
+    let form = if construction["kind"] == "native_thread" {
+        &simple
+    } else {
+        &construction["value"]["kind"]
+    };
     let mut bore = Map::new();
     bore.insert("kind".to_owned(), json!("bore"));
     if !shape["diameter"].is_null() {
@@ -1104,6 +1106,20 @@ fn hole(value: &Value) -> Option<Value> {
     if !value["taper_angle"].is_null() {
         bore.insert("taper".to_owned(), angle(&value["taper_angle"])?);
     }
+    if let Some(exit) = shape.get("exit_kind").filter(|v| !v.is_null()) {
+        if exit["kind"] != "chamfer" {
+            return None;
+        }
+        bore.insert(
+            "far_chamfer".to_owned(),
+            json!({"diameter":length(&exit["diameter"])?,"angle":angle(&exit["angle"])?}),
+        );
+    }
+    if construction["kind"] == "native_thread" {
+        let native = &construction["value"];
+        bore.insert("bottom".to_owned(), drill(&native["drill_point_angle"])?);
+        out.insert("thread".to_owned(), json!({"major_diameter":length(&native["major_diameter"])?,"pitch":length(&native["pitch"])?,"length":{"kind":"blind","value":length(&native["thread_depth"])?},"modeled":lit(json!(true))}));
+    }
     out.insert("shape".to_owned(), Value::Object(bore));
     let extent = &value["extent"];
     let limit = match extent["kind"].as_str() {
@@ -1120,12 +1136,11 @@ fn hole(value: &Value) -> Option<Value> {
             json!({"kind":"to_plane","value":json!({"inputs":[],"after":[],"resolved_in":{}})}),
         ),
         Some("to_face") => {
-            if extent.get("offset").is_some_and(|offset| !offset.is_null()) {
-                return None;
+            let mut limit = json!({"kind":"to_geometry","value":{"target":body::selection(&extent["face"], "face")?}});
+            if let Some(offset) = extent.get("offset").filter(|v| !v.is_null()) {
+                limit["value"]["offset"] = json!({"kind":"translated","value":lit(offset.clone())});
             }
-            Some(
-                json!({"kind": "to_geometry", "value": {"target": face_pick(face_ids(&extent["face"])?)?}}),
-            )
+            Some(limit)
         }
         Some("unresolved") => Some(json!({"kind": "native", "value": "unresolved"})),
         Some(_) => return None,

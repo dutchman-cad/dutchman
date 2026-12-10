@@ -76,6 +76,18 @@ impl Selections<'_> {
     }
 
     fn selection(&self, selection: &Value, path: bool) -> Result<Value, String> {
+        if path
+            && selection
+                .get("native")
+                .and_then(Value::as_array)
+                .is_some_and(|names| {
+                    names
+                        .iter()
+                        .any(|name| name.as_str() == Some("topological-edge rail"))
+                })
+        {
+            return Err("a guide rail of topological edges is not mapped yet".into());
+        }
         if selection.get("at").and_then(kind) != Some("input") || selection.get("native").is_some()
         {
             return Err("a loft section or path has no resolved input selection".into());

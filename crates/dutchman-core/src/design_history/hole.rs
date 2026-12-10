@@ -710,17 +710,23 @@ fn extent(
         Some("to_geometry") => {
             let body = payload(limit);
             let selection = body.get("target").unwrap_or(&Value::Null);
-            let plain = ["offset", "extend", "far"]
-                .iter()
-                .all(|key| body.get(*key).is_none());
-            match resolved_faces(selection).filter(|faces| plain && faces.len() == 1) {
-                Some(faces) => {
-                    let face = json!({"kind": "resolved", "value": {
-                        "faces": faces, "native": "design limit face"}});
-                    Ok((Some(json!({"kind": "to_face", "face": face})), Some(face)))
-                }
-                None => Ok(ends("to_shape")),
+            if body.get("extend").is_some() || body.get("far").is_some() {
+                return Ok(ends("to_shape"));
             }
+            let face = match resolved_faces(selection).filter(|faces| faces.len() == 1) {
+                Some(faces) => {
+                    json!({"kind":"resolved","value":{"faces":faces,"native":"design limit face"}})
+                }
+                None => json!({"kind":"native","value":"design limit face"}),
+            };
+            let mut end = json!({"kind":"to_face","face":face});
+            if let Some(offset) = body.get("offset") {
+                if kind(offset) != Some("translated") {
+                    return Err("its face offset is not supported yet".into());
+                }
+                end["offset"] = json!(binder.number(payload(offset))?);
+            }
+            Ok((Some(end), Some(face)))
         }
         Some("native") if payload(limit).as_str() == Some("through_next") => {
             Ok(ends("through_next"))
@@ -750,6 +756,9 @@ fn specification(operation: &Value, binder: &Binder<'_>) -> Result<Option<Value>
         ],
         &[],
     )?;
+    if thread.get("standard").is_none() && thread.get("major_diameter").is_some() {
+        return Err("a hole with native thread geometry is not mapped yet".into());
+    }
     let standard = thread.get("standard").or_else(|| operation.get("standard"));
     let mut spec = Map::new();
     spec.insert("kind".to_owned(), json!("threaded"));

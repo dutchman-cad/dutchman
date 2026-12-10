@@ -306,8 +306,10 @@ fn named(value: Option<&Value>, expected: &str) -> Result<Vec<String>, String> {
     for pick in picks {
         super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
         let target = pick.get("target").ok_or("its body target is missing")?;
-        if expected == "body" && kind(target) == Some("native") {
-            return Err("a native body reference is not supported yet".into());
+        if kind(target) == Some("native") {
+            return Err(format!(
+                "a native {expected} reference is not supported yet"
+            ));
         }
         let id = if let Some(resolved) = pick.get("resolved") {
             let [resolved] = resolved
