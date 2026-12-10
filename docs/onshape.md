@@ -25,6 +25,16 @@ Sketch midpoint admission reserves one carrier and three relations per midpoint
 before construction, including when several midpoints share a sketch.
 
 
+Assembly bundles also convert offline. Cadmpeg supplies the product identities and saved
+occurrence transforms; Dutchman converts each captured Part Studio through the same
+history path as a standalone studio and reuses its parts for repeated instances.
+Rotations and translations are retained (cadmpeg normalizes meters to millimeters).
+Subassembly placements compose through their parents. Mates are not converted yet;
+instances keep their stored positions. Missing studios, unavailable external documents,
+and parts that cannot be matched are reported as losses while the remaining instances
+convert. Captured external parts use cadmpeg's decoded geometry and supported history.
+Single-Part-Studio bundles retain their existing conversion behavior.
+
 Dutchman reads a local `.onshape-bundle` containing a root Part Studio at one pinned
 microversion, plus any captured Derived studios at their own pinned versions. Conversion is offline. No account, API keys, network connection, or
 Onshape installation is used by this reader.
