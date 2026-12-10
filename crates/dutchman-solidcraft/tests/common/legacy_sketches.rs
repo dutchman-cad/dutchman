@@ -136,9 +136,27 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
         let Some(outputs) = feature["outputs"].as_array().filter(|v| !v.is_empty()) else {
             continue;
         };
-        let scope = wire
-            .pointer("/design/scopes/0/definition")
-            .cloned()
+        let container = wire["design"]["containers"].as_array().and_then(|rows| {
+            rows.iter().find(|c| {
+                c["value"]["members"].as_array().is_some_and(|members| {
+                    members
+                        .iter()
+                        .any(|m| m["kind"] == "feature" && m["value"] == feature["id"])
+                })
+            })
+        });
+        let scope = wire["design"]["scopes"]
+            .as_array()
+            .and_then(|rows| {
+                rows.iter().find(|s| {
+                    container.is_some_and(|c| {
+                        s["roots"]
+                            .as_array()
+                            .is_some_and(|roots| roots.contains(&c["value"]["id"]))
+                    })
+                })
+            })
+            .map(|s| s["definition"].clone())
             .unwrap_or_else(|| json!(super::SCOPE));
         let mut records = source["geometry"].clone();
         let history = source
@@ -169,6 +187,12 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
         {
             for key in geometry.keys() {
                 fields.entry(key.clone()).or_insert_with(|| json!([]));
+            }
+        }
+        // Ownership belongs to each stored state as well as to the final model view.
+        for body in records["bodies"].as_array().into_iter().flatten() {
+            if let Some(id) = body["id"].as_str() {
+                delta["owners"][id] = scope.clone();
             }
         }
         delta["records"] = records;

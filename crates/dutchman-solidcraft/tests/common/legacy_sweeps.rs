@@ -248,7 +248,7 @@ pub(super) fn spatial_arenas(wire: &mut Value) {
             continue;
         };
         if arena == "feature_input_topologies" {
-            wire["design"]["input_topologies"] = rows;
+            super::states::translate(wire, rows);
             continue;
         }
         let rows:Vec<_>=rows.as_array().into_iter().flatten().filter_map(|row| {
