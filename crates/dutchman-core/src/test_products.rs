@@ -131,12 +131,13 @@ fn design_connector(connector: &Value) -> Value {
     // A connector in another design is stated as a native occurrence the design cannot place.
     let occurrence = match connector.pointer("/operand/container/occurrence") {
         Some(occurrence) => json!({"kind": "occurrence", "value": occurrence}),
-        None => json!({"kind": "native", "value": "external"}),
+        None => json!({"kind": "native", "value": {"codec": "f3d",
+            "value": {"kind": "text", "value": "external"}}}),
     };
     json!({"kind": "frame", "after": [], "resolved_in": {},
         "resolved": {"x_axis": column(0), "y_axis": column(1), "z_axis": column(2), "origin": column(3)},
         "inputs": [{"reference": {"kind": "picks", "value": {"at": {"kind": "current"},
-            "picks": {"kind": "named", "value": [{"target": {"kind": "origin", "value": "frame"},
+            "picks": {"kind": "named", "value": [{"target": {"kind": "principal", "value": "frame"},
                 "context": {"kind": "occurrence", "value": [
                     {"occurrence": occurrence}]}}]}}}}]})
 }
