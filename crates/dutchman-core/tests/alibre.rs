@@ -79,3 +79,33 @@ fn alibre_without_required_streams_explains_next_step() {
     assert!(message.contains("ACIS body"), "{error}");
     assert!(message.contains("export a STEP file"), "{error}");
 }
+
+/// The public CC0 Alibre part P01a (see `fixtures/README.md`): its design-layer history keeps
+/// the origin datums and the parameter-driven extrusion as rows, not as a stop at the first
+/// feature.
+#[test]
+fn p01a_history_keeps_its_datums_and_parameter_driven_extrusion() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/alibre-cc0/P01a.AD_PRT");
+    let bytes = std::fs::read(&path).unwrap();
+    let mut report = Report::default();
+    let model = read_bytes(Format::AlibrePart, &path, &bytes, &mut report).unwrap();
+    let rows = serde_json::to_value(&model.ir.model.features).unwrap();
+    let kinds: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row.pointer("/definition/value/kind")?.as_str())
+        .collect();
+    assert!(
+        kinds.iter().any(|kind| kind.starts_with("datum")),
+        "{kinds:?}"
+    );
+    assert!(kinds.contains(&"extrude"), "{kinds:?}");
+    let stopped: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some("design-history/feature-not-projected"))
+        .map(|loss| loss.detail.as_str())
+        .collect();
+    assert!(stopped.is_empty(), "{stopped:?}");
+}

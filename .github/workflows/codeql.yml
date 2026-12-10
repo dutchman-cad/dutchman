@@ -33,7 +33,6 @@ jobs:
         with:
           languages: ${{ matrix.language }}
           build-mode: none
-          queries: default
       - uses: github/codeql-action/analyze@v3
         with:
           category: /language:${{ matrix.language }}
