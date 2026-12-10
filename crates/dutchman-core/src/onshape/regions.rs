@@ -544,9 +544,12 @@ fn circle_interval_in_model(
             }
             _ => return Err("the circle trim vertex has no unique crossing or pair of crossings; this intersection is not supported yet".into()),
         };
+        // Vertex side describes the end of the retained interval: -1 is
+        // its start and +1 its end in the circle's native direction. These
+        // are not the face boundary's independent traversal-side tags.
         let target = match (side.as_i64(), clockwise) {
-            (Some(1), false) | (Some(-1), true) => &mut start,
-            (Some(-1), false) | (Some(1), true) => &mut end,
+            (Some(-1), false) | (Some(1), true) => &mut start,
+            (Some(1), false) | (Some(-1), true) => &mut end,
             _ => return Err(refused.into()),
         };
         if target.replace(angle).is_some() {
@@ -2351,11 +2354,11 @@ mod circle_trim_tests {
             )
         };
         let range = resolve(&edge, &model, false).unwrap();
-        assert!(range[0].abs() < 1e-12);
-        assert!((range[1] - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        assert!((range[0] - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        assert!((range[1] - std::f64::consts::TAU).abs() < 1e-12);
         let reversed = resolve(&edge, &model, true).unwrap();
-        assert!((reversed[0] - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
-        assert!((reversed[1] - std::f64::consts::TAU).abs() < 1e-12);
+        assert!(reversed[0].abs() < 1e-12);
+        assert!((reversed[1] - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
         let mut equal = edge.clone();
         equal["disambiguationData"][0]["entities"][1][1] = json!(1);
         assert!(resolve(&equal, &model, false).is_err());
@@ -2370,7 +2373,8 @@ mod circle_trim_tests {
         let range =
             circle_interval_in_model(&edge, native, "round", &model, false, &mut recovery.budget)
                 .unwrap();
-        assert!((range[1] - 3.0 * std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        assert!((range[0] - 3.0 * std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        assert!((range[1] - std::f64::consts::TAU).abs() < 1e-12);
         assert_eq!(recovery.take_crossing_assumptions(), 1);
         assert_eq!(recovery.take_crossing_assumptions(), 0);
         // A diameter crosses the circle twice. Opposite vertex sides retain
@@ -2380,8 +2384,8 @@ mod circle_trim_tests {
         let range =
             circle_interval_in_model(&twice, native, "round", &model, false, &mut recovery.budget)
                 .unwrap();
-        assert!((range[0] - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
-        assert!((range[1] - 3.0 * std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        assert!((range[0] - 3.0 * std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        assert!((range[1] - 5.0 * std::f64::consts::FRAC_PI_2).abs() < 1e-12);
         assert_eq!(recovery.take_crossing_assumptions(), 2);
     }
 }
@@ -2544,5 +2548,64 @@ mod same_circle_profile_tests {
             edges: vec![(arc("second", pi / 2.0, pi), false)],
         };
         assert!(admit_separate_rings(&a, &b).is_err());
+    }
+}
+
+#[cfg(test)]
+mod split_circle_sense_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+    #[test]
+    fn tagged_trim_vertices_partition_one_circle_once_with_a_hole() {
+        let native = "split-circle";
+        let entity = |name: &str, geometry: Value| json!({"id":id("entity", &format!("{native}/{name}")),"geometry":geometry});
+        let mut model = History::default();
+        model.sketch_entities = vec![
+            entity(
+                "round",
+                json!({"kind":"circle","center":{"u":0.0,"v":0.0},"radius":2.0}),
+            ),
+            entity(
+                "east",
+                json!({"kind":"line","start":{"u":1.0,"v":0.0},"end":{"u":3.0,"v":0.0}}),
+            ),
+            entity(
+                "north",
+                json!({"kind":"line","start":{"u":0.0,"v":1.0},"end":{"u":0.0,"v":3.0}}),
+            ),
+            entity(
+                "west",
+                json!({"kind":"line","start":{"u":-1.0,"v":0.0},"end":{"u":-3.0,"v":0.0}}),
+            ),
+        ];
+        let source = |name| json!({"entityType":"EDGE","historyType":"CREATION","queryType":"SKETCH_ENTITY","operationId":[format!("{native}.wireOp")],"sketchEntityId":name});
+        let vertex = |partner, side| json!([{"entityType":"VERTEX","historyType":"CREATION","queryType":"INTERSECT","operationId":[format!("{native}.imprint")],"derivedFrom":[source("round"),source(partner)]},side]);
+        let mut edges = Vec::new();
+        let mut sweep = 0.0;
+        for (start, end) in [("east", "north"), ("north", "west"), ("west", "east")] {
+            let query = json!({"disambiguationData":[{"disambiguationType":"TOPOLOGY","entities":[vertex(start,-1),vertex(end,1)]}]});
+            let range = circle_interval_in_model(
+                &query,
+                native,
+                "round",
+                &model,
+                false,
+                &mut Recovery::default().budget,
+            )
+            .unwrap();
+            sweep += range[1] - range[0];
+            edges.push(Edge::new("round".into(),&json!({"geometry":{"kind":"arc","center":{"u":0.0,"v":0.0},"radius":2.0,"start_angle":range[0],"end_angle":range[1]}})).unwrap());
+        }
+        assert!((sweep - std::f64::consts::TAU).abs() < 1e-12);
+        let mut hole = Edge::new(
+            "hole".into(),
+            &json!({"geometry":{"kind":"circle","center":{"u":0.0,"v":0.0},"radius":0.5}}),
+        )
+        .unwrap();
+        hole.side = -1;
+        edges.push(hole);
+        let profile = region(edges).unwrap();
+        assert_eq!(profile["outer_boundary"].as_array().unwrap().len(), 3);
+        assert_eq!(profile["hole_boundaries"].as_array().unwrap().len(), 1);
     }
 }
