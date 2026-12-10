@@ -301,10 +301,13 @@ fn extents_and_what_the_row_cannot_state() {
         |_| {},
     ));
     assert_eq!(tapered["value"]["taper_angle"], 0.1);
-    let why = refusal(hole(bore(4.0), |hole| {
+    let negative = hole_row(hole(bore(4.0), |hole| {
         hole["extent"] = json!({"kind": "amount", "value": lit(json!(-3.0))});
     }));
-    assert!(why.contains("against its drilling direction"), "{why}");
+    assert_eq!(
+        negative["value"]["extent"],
+        json!({"kind": "blind", "length": -3.0})
+    );
     let why = refusal(hole(
         json!({"kind": "bore", "diameter": lit(json!(4.0)),
             "head": {"kind": "spotface", "value": {"diameter": lit(json!(8.0))}}}),
