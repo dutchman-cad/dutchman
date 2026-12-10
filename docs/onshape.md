@@ -327,7 +327,7 @@ In the app's Onshape panel, set **Minimum seconds between API calls (queued link
 from 0 to 600 (default 0). The setting is saved and applies across queued links using
 the same pacing as the CLI. Before fetching multiple queued links, the app asks you
 to confirm their approximate total call count once for the batch and shows the pacing
-time; network, processing, retries and polling can add time. Listing documents to
+time; network, processing, retries, and polling can add time. Listing documents to
 estimate them uses up to three calls per link. After a batch finishes or you stop
 it, the next batch of more than one link asks again; a single link asks only above the usual call threshold. MCP's `onshape_fetch` accepts `min_interval` in seconds
 with the same range and default.

@@ -44,7 +44,7 @@ with the **Stop**, **Open**, and **Download CAD Lifeboat** buttons. The message 
 itself and the errors when the export job can't be written stay English for now.
 
 The saved Onshape API pacing control and queued-batch confirmation, including the call
-and pacing estimate and confirmation buttons, use English and German catalog text.
+and pacing estimate, and the confirmation buttons use English and German catalog text.
 The pacing value uses a decimal comma in German and accepts comma input. Batch estimates
 show whole seconds or whole minutes, with separate counts for queued links and API calls.
 
