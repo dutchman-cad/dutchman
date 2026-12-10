@@ -28815,7 +28815,8 @@ fn a_hole_pointing_out_of_the_part_keeps_its_direction_in_the_design() {
     let points = [[5.0, 5.0]];
     let outward = hole_features(&drilled_cube(&points, [0.0, 0.0, 1.0]));
     assert_eq!(outward.len(), 1);
-    assert_eq!(outward[0]["points"]["single"], json!(true));
+    assert_eq!(outward[0]["points"]["flip"], json!(true));
+    assert!(outward[0]["points"].get("single").is_none());
     let inward = hole_features(&drilled_cube(&points, [0.0, 0.0, -1.0]));
     assert_eq!(inward.len(), 1);
     assert!(inward[0]["points"].get("single").is_none());
@@ -28842,8 +28843,14 @@ fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
         eprintln!("skipped: a hole kept pointing out of the part needs SolidCraft 0.54 or newer");
         return;
     }
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(version));
     let cut = |points: &[[f64; 2]], direction: [f64; 3]| {
-        let volume = volumes(&cli, &written(&drilled_cube(points, direction)).0);
+        let volume = volumes(
+            &cli,
+            &written_with(&drilled_cube(points, direction), &writer).0,
+        );
         assert_eq!(volume.len(), 1);
         volume[0]
     };

@@ -207,8 +207,7 @@ Older targets report `multiple spatial hole locations need SolidCraft 0.44 patch
 A hole placed at sketch points drills the way the source states. SolidCraft drills such a
 hole into the material on its side of the sketch plane, so when the sketch lies on or beyond
 a cap of the only earlier body (a box or a one-sided blind extrude) and the hole points away
-from that body, Dutchman writes the hole as a single hole (one point) or a flipped one (several
-points). SolidCraft then keeps it and removes nothing, as Inventor does. When the material side
+from that body, Dutchman writes the hole flipped to the open side. SolidCraft then keeps it and removes nothing, as Inventor does. When the material side
 is not proven, the hole is written as before.
 
 A single solid body may contain disconnected lumps. The STEP encoder writes one

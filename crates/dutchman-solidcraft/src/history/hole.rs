@@ -795,9 +795,10 @@ fn sketch_locations(
     let ids: Vec<String> = locations.into_iter().map(|(id, _)| id).collect();
     let mut points = json!({"sketch": sketch.feature, "ids": ids});
     // SolidCraft drills every sketch point into the material on its side of the sketch plane
-    // and drops the stated direction. A direction that leaves the one body there is kept by
-    // a single hole, or by a flip of the side it would pick; either then removes nothing,
-    // as in the source.
+    // and drops the stated direction. A direction that leaves the one body there is kept by a
+    // flip of the side it would pick, which then removes nothing, as in the source. A Single
+    // hole is not used for one point: design format 23 opens it with the legacy outward
+    // mirroring, so it would cut into the material.
     let keeps_side = crate::VersionGate::HoleSketchPointSide.supported(ctx.target_version);
     if let (true, Some(toward), Some(fields)) = (
         keeps_side,
@@ -805,12 +806,7 @@ fn sketch_locations(
         points.as_object_mut(),
     ) {
         if dot(direction, toward) < -1e-9 {
-            let key = if fields.get("ids").and_then(Value::as_array).map(Vec::len) == Some(1) {
-                "single"
-            } else {
-                "flip"
-            };
-            fields.insert(key.to_owned(), json!(true));
+            fields.insert("flip".to_owned(), json!(true));
         }
     }
     Ok((position, direction, Some(points), worlds))
@@ -1612,13 +1608,13 @@ mod tests {
     }
 
     #[test]
-    fn a_hole_pointing_out_of_the_part_is_kept_by_a_single_hole() {
+    fn a_hole_pointing_out_of_the_part_flips_to_the_open_side() {
         let outward = hole(json!({"direction": {"x": 0.0, "y": 0.0, "z": 1.0}}));
         let out = mapped_on_box(&outward);
         assert_eq!(out["direction"], json!([0.0, 0.0, 1.0]));
         assert_eq!(
             out["points"],
-            json!({"sketch": 7, "ids": ["p1"], "single": true})
+            json!({"sketch": 7, "ids": ["p1"], "flip": true})
         );
     }
 
