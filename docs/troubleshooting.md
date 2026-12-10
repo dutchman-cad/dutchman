@@ -260,7 +260,7 @@ the time.
 During `archive_classify`, `member_classified` records identify each classified F3D member
 by the same anonymous id as member decode rows, including unreachable members. `ms` is its
 total preparation time; `nested_scan_ms`, `layers_ms`, and `metadata_ms` show time spent
-expanding and scanning the nested container, both classifying and merging layers, and extracting
+expanding and scanning the nested container, classifying and merging layers, and extracting
 reference metadata. These records arrive before the first member decode starts, so a slow
 preparation can be traced to a member and stage without exposing its path. Records are
 capped at 100,000 per conversion and include completed work before a refusal.

@@ -13,7 +13,7 @@ through-all bosses, taper, offsets, and up-to-face ends remain not supported yet
 of all closed sketch regions may make the first solid, join, or cut, through a full turn or
 symmetric about the sketch plane, about a line that lies in the sketch plane (a model-space
 line or a line of the sketch) and that the profile does not cross. One-sided partial turns,
-two-sided revolves, both surface and thin revolves and revolves of open curves or faces remain
+two-sided revolves, surface and thin revolves and revolves of open curves or faces remain
 not supported yet. Other feature families and partial-history body fallback remain future
 work.
 

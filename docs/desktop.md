@@ -240,7 +240,7 @@ When Standard leaves history out to fit in memory, its result card shows the
 history Info message even with the full loss log collapsed. The original geometry is kept.
 
 When a Fusion Base Feature holds its body as the design ends and later joins or cuts re-apply to it,
-the card counts those features apart ("43 of 235 features rebuilt, both 76 kept and re-applied to the
+the card counts those features apart ("43 of 235 features rebuilt, 76 kept and re-applied to the
 final body") and says "Base Feature 1 holds the body as the design ends. The features after it are
 kept but re-apply to that body, so editing them may not change the shape."
 
@@ -258,7 +258,7 @@ the loss `history/body-mismatch`.
 Each note on a result card leads with one plain sentence: what is missing or different and, when
 there is something to do, what to do. Notes that change nothing you see (records STEP has no place
 for or keeps as they are, an edge tolerance, a timeline folder, a placement statistic of nothing) are left out and not counted, and so is a note that is only
-a count of nothing. **Details**, under the notes, holds the code, and message Dutchman wrote for
+a count of nothing. **Details**, under the notes, holds the code and message Dutchman wrote for
 each note listed above it, for a bug report. **Save the full log…** saves every note, including
 those the card leaves out. A note Dutchman has no plain sentence for yet keeps its own words. When an
 editable history was written without being checked, the card says what "unverified" means: SolidCraft
@@ -390,7 +390,7 @@ file's message is that details line, with its error code, then "Anything else we
 Before any file has finished, or while one is still converting, the message names only the
 version and how long it has been running.
 
-A row starting with the small label **Not on Discord?** and holding **File a GitHub issue ↗** and, last, **Review, and send report** sits directly below the three steps.
+A row starting with the small label **Not on Discord?** and holding **File a GitHub issue ↗** and, last, **Review and send report** sits directly below the three steps.
 While the file is still converting the cloud button is greyed out and says "Available when this
 file finishes". **Review and send report** opens the review for a direct upload to the cloud inbox; nothing is sent
 until you review it and click Send. **File a GitHub issue ↗** is the public backup. It opens the
@@ -497,7 +497,7 @@ version separately. A newer version is eligible again.
 Closing the update prompt or pressing Escape dismisses it without skipping versions or
 setting a reminder. The offers remain available in Settings.
 
-**Settings > Updates** shows the same results, both skipped versions and errors. **Check now**
+**Settings > Updates** shows the same results, skipped versions and errors. **Check now**
 requests a combined pass. A source that cannot be reached does not hide other updates.
 
 The **CAD Lifeboat** row (with the gray note "Fusion and Onshape export") is the CAD Lifeboat
@@ -509,7 +509,7 @@ app's `Info.plist` on macOS, the package list for the `.deb` on Linux, or, for a
 version in its file name (in `~/Applications`, `~/.local/bin`, `~/AppImages` or `~/Downloads`).
 If the app is installed but records no readable version, the row says "Installed" and offers
 nothing, because there is nothing to compare. **Update** downloads the installer for how the
-app was installed (`.msi` or `-setup.exe` on Windows, `.dmg` on macOS, `.deb`, or `.AppImage`
+app was installed (`.msi` or `-setup.exe` on Windows, `.dmg` on macOS, `.deb` or `.AppImage`
 on Linux), checks it against the release's `SHA256SUMS`, and runs it: the Windows installers
 run on their own, the AppImage is replaced beside the old file, and the macOS disk image and
 the Linux package open in Finder or your software installer for you to finish.
@@ -588,7 +588,7 @@ Dutchman can be closed while a download is still running.
   release programs beside the Windows executable identify a portable folder. Dutchman
   downloads and verifies the ZIP, stages all three programs and bundled guidance on the
   install volume, renames each file the package lists (the three programs and the files under
-  `docs`, `skills`, and `AGENTS.md`) to `<name>.dutchman-old`, and puts the new files beside
+  `docs`, `skills`, and `AGENTS.md`) to `<name>.dutchman-old` and puts the new files beside
   them. Your own files, including other files inside `docs` or `skills`, are never moved.
   If replacement fails, it attempts to restore the originals and explains any recovery
   needed. The running app keeps working; **Restart now** becomes available once conversions

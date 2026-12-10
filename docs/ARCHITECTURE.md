@@ -295,7 +295,7 @@ body-building prefix exists, the import keeps resolved sketches for reference as
 Suppressed source features are left out and
 reported. Mapped today: principal datum planes; planar sketches (points, lines, circles, arcs,
 whole ellipses, elliptical arcs up to one turn (multi-piece curves require whole-sketch
-selection), bounded parabolas, and hyperbolas, rational quadratic Béziers, clamped B-splines
+selection), bounded parabolas and hyperbolas, rational quadratic Béziers, clamped B-splines
 (including equal-weight rational curves and periodic curves clamped by exact knot insertion),
 reference lines, at their solved positions) with their constraints and dimensions, each
 dimension linked to its parameter (a constraint that does not map is dropped and reported,
@@ -303,7 +303,7 @@ since the geometry is already exact). A clamped uniform spline stays one spline;
 spacing becomes a chain of exact Bézier spline pieces, up to 200, with shared endpoints.
 Also mapped: extrudes of a whole sketch, of selected sketch
 profiles, of profile regions (whole loops with their holes, or regions bounded by pieces of
-curves) or of selected curves, one-sided, symmetric, or two-sided, either blind or through all, from the sketch plane or an
+curves) or of selected curves, one-sided, symmetric, or two-sided, blind or through all, from the sketch plane or an
 offset, or a resolved parallel planar face on an earlier named body. A face of the
 feature's own input topology (a face of an earlier history state) is rebuilt as its plane and
 an interior point from that state's boundary samples. A flat face at a slant to the sketch
@@ -320,7 +320,7 @@ table cannot establish how many regions the written sketch contains. Every admit
 neither is confirmed, measured inference (`history/infer.rs`) maps every region of the sketch the
 pick can name by explicit loop boundaries (bounded, see fusion.md) and asks the same callback to
 measure each; discovery with only centroid selectors is refused. One 120 s feature deadline covers
-discovery, mapping, and evaluation, including `sketch.inspect`, and discards late results. Exactly one
+discovery, mapping, and evaluation, including `sketch.inspect` and discards late results. Exactly one
 match is kept and the feature's outcome carries `Inferred`. The callback loads the source's solid
 beside a one-body replay at the last body-building feature for `inspect.compare`'s surface
 distance. The last blend whose input edges fail their proof is measured the same way over nearby
@@ -358,16 +358,16 @@ the writer signs the angle to preserve the source's right-hand sweep. Unproven s
 unequal partial two-sided revolves remain blockers;
 lofts through two to fifty profile or terminal point sections (a section may be one face of
 the model as it was earlier, rebuilt as a sketch of its boundary and proven on the replay),
-open, smooth (or ruled through two sections without rails), either solid or surface (a surface loft
+open, smooth (or ruled through two sections without rails), solid or surface (a surface loft
 becomes a new surface body, without point ends), guided by up to two rails of sketch curves or
 one-curve whole sketches (sections can select separate regions of one sketch; resolved point and
-vertex ends become sketch points; closed, centerline, and degree-limited lofts, and rails of
+vertex ends become sketch points; closed, centerline, and degree-limited lofts and rails of
 edges or model-space curves, are not mapped); sweeps of one sketch profile along
-sketch curves (whole path, either solid or surface, square to it, held as drawn or with a fixed
+sketch curves (whole path, solid or surface, square to it, held as drawn or with a fixed
 binormal, optionally twisted up to four turns and scaled at the end by 0.01–100, or guided by
 one rail without other orientation, twist, or scale options; a whole-sketch path or rail maps
 when it has a single non-construction curve; taper, explicit corner transitions, changing
-sections, tangent-path extension, and post-sweep simplification are not mapped); spheres, tori about the Z axis, and whole cylinders and cones placed by their feature frame (cones on SolidCraft 0.24.1 and newer; boxes whose frame lies along the model axes, placed by their minimum corner as cadmpeg gives it (SolidCraft's box is axis-aligned, so a box turned off the axes stays a blocker)); coils along any axis, either traveling up or down it, either of round or square section,
+sections, tangent-path extension, and post-sweep simplification are not mapped); spheres, tori about the Z axis, and whole cylinders and cones placed by their feature frame (cones on SolidCraft 0.24.1 and newer; boxes whose frame lies along the model axes, placed by their minimum corner as cadmpeg gives it (SolidCraft's box is axis-aligned, so a box turned off the axes stays a blocker)); coils along any axis, traveling up or down it, of round or square section,
 turning either way (tapered coils, flat spirals, and triangular sections are not mapped);
 simple, counterbore, and countersink
 holes drilled at the circle centers, arc centers, or points of a sketch (including explicit
@@ -466,7 +466,7 @@ the lines solid; a boundary needed by another region consumer stays solid too.
 
 A written history is checked in SolidCraft itself, since Dutchman has no kernel. The writer
 runs `solidcraft-cli eval` on the design as written and on a copy with the history suppressed
-and the original live, and compares body count, volumes, and areas. SolidCraft measures from
+and the original live and compares body count, volumes, and areas. SolidCraft measures from
 a mesh whose chords keep within 5e-5 of a body's size of its faces, so two meshes of one shape
 may differ in volume by both their areas times that chord, and never less than 1e-4 of the
 volume is allowed; areas must agree within 1e-3. A mismatch retains the editable
@@ -528,7 +528,7 @@ form from an already anonymous report. No UI types or I/O enter this module.
 ## Errors and losses
 
 - **`Error`** stops a conversion: I/O, input over the size cap, unknown, or not-yet-supported
-  format, wrong output extension, a decode, or encode failure. Nothing is written when the
+  format, wrong output extension, a decode or encode failure. Nothing is written when the
   input cannot be read.
 - **`Report`** lists what a successful conversion could not carry across, each `Loss`
   tagged `Info` (no effect on geometry), `Degraded` (carried in weaker form, such as history
@@ -543,7 +543,7 @@ form from an already anonymous report. No UI types or I/O enter this module.
   reached. A journal of finished files lets a stopped run carry on, and `anon` turns the
   batch's reports into one with no names in it.
 - The CLI prints losses to stderr and exits 0 on success, 1 on a conversion error, 2 on a
-  usage error. With `--json`, both `convert` and `inspect` print one report on stdout instead, with
+  usage error. With `--json`, `convert` and `inspect` print one report on stdout instead, with
   stable field names (`docs/json.md`). The writer records a structured outcome in the `Report`
   (mode written, the history's check, each feature's status) that the JSON is built from.
 

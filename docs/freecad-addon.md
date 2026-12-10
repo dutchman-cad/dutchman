@@ -13,7 +13,7 @@ The add-on is not yet in FreeCAD's own add-on index, so the custom repository st
 ## Use
 
 - **File > Open**, choose a `Dutchman: …` file type, or **File > Import** to add a file to the current document.
-- If Dutchman is not installed, the first import offers to download it (checksum-verified). If you already have it, both cancel and set its path in **Edit > Preferences > Dutchman**.
+- If Dutchman is not installed, the first import offers to download it (checksum-verified). If you already have it, cancel and set its path in **Edit > Preferences > Dutchman**.
 - The **Dutchman import report** panel opens on the right: what was imported, what was lost, and where to get help.
 
 Problems with the add-on itself go to [its issues](https://github.com/dutchman-cad/freecad-addon/issues); a file that converts wrong is a Dutchman problem ([report a file](../README.md#report-a-file-that-fails-or-converts-wrong)).

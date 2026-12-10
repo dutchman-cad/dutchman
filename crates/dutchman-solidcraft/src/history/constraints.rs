@@ -310,7 +310,7 @@ impl Mapper<'_, '_> {
                 "text_frame" | "text_path" | "text" => "the source text has no mapped SolidCraft text link",
                 "group" => "SolidCraft has no source construction handle constraint",
                 "native" => "its native operands have no resolved neutral relation",
-                "distance" => "requires a resolved line length, point pair, both point and line, or parallel line pair; nonparallel line spacing and unresolved external entities have no unambiguous distance; its value must match the solved line or endpoint measurement",
+                "distance" => "requires a resolved line length, point pair, point and line, or parallel line pair; nonparallel line spacing and unresolved external entities have no unambiguous distance; its value must match the solved line or endpoint measurement",
                 "coincident" => "requires resolved points or a point and curve; curve-only entity loci do not identify which points must coincide",
                 _ => "its operands or dimension value cannot be expressed by this SolidCraft constraint",
             };

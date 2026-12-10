@@ -124,7 +124,7 @@ Findings are advisory, and [Doctor calibration](doctor-calibration.md) gives the
 
 `report-anon.json` is plain JSON; any text editor shows it. The parts that matter most:
 
-- `totals` and `formats`: how many files converted, how (editable history, either checked or not, or
+- `totals` and `formats`: how many files converted, how (editable history, checked or not, or
   geometry only), how many converted incomplete (assemblies with parts left out), how many
   failed.
 - `stages`: where the trouble was. `decode` and `project` are cadmpeg reading the file, `map`
@@ -152,7 +152,7 @@ see which of your files it is. [The report's fields](report-anon.md) are all des
 
 **One failed or wrongly converted file, from the app.** Every finished card has
 **Report this file…**, which chooses the file in **Is there a problem? Is something
-missing?** at the bottom left. There, join the Discord server, and DM Dutchy, or click
+missing?** at the bottom left. There, join the Discord server and DM Dutchy, or click
 **Review and send report**.
 The review shows the exact anonymous metadata. There is no free-text description in
 this envelope yet; describe the problem in the private DM or GitHub form instead. You see what the
@@ -310,7 +310,7 @@ in the pull request description for a squash merge. Use your own identity and ce
 only contributions you have the right to submit; an agent must not sign for you.
 Decoder or format-specification pull requests also need this exact, truthful sentence:
 
-> I derived this contribution solely by analyzing CAD files I am legally entitled to possess and from publicly available information. I did not use vendor SDKs, decompiled binaries, confidential, or NDA-covered material, or any source listed as forbidden in LEGAL.md.
+> I derived this contribution solely by analyzing CAD files I am legally entitled to possess and from publicly available information. I did not use vendor SDKs, decompiled binaries, confidential or NDA-covered material, or any source listed as forbidden in LEGAL.md.
 
 Open a cadmpeg pull request with the code, synthetic regression test, measured result,
 check results, sign-off, and declaration where required. Link it from the Dutchman issue.
@@ -362,7 +362,7 @@ reported by Dutchman; ask me once if missing. If exact builds are unknown, recor
 desktop or web, and the years the files are from.
 Do not read my design files, the converted designs, local-key.json, or private-checkpoints/.
 Read only the anonymous report.json. List each distinct problem, most files first, and narrow the
-biggest ones with diagnose_narrow. For a report I might send, both call report_preview and show me
+biggest ones with diagnose_narrow. For a report I might send, call report_preview and show me
 the choices, the part roles, and the sizes. Offer only an anonymous summary from my own files,
 never a bundle containing their geometry. Call report_submit only after I say yes to that report,
 that summary choice and the public-test box. Never send anything else, anywhere. For a GitHub issue,

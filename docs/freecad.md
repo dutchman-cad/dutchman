@@ -11,7 +11,7 @@ Their actual boundary edges still determine shell closure; native face associati
 cannot be carried are reported.
 
 When a feature blocks SolidCraft history conversion, earlier editable features and resolved
-sketches are kept live in the part's own timeline, followed by a **Remove** feature that takes away the bodies they make and one **Import** named "Rest of the design (from <first feature not converted>)" that holds the source's final shape. The visible result is exactly the original shape, with one body per source body. Roll the timeline marker back before **Remove** to see and edit the body the converted features build; to keep modeling from them, either delete or suppress the last two features. SolidCraft needs the CLI to name the bodies the features make; without it the kept features stay in a hidden **Editable history (partial)** component beside the visible Import, as before. The report names the blocker and counts retained source features;
+sketches are kept live in the part's own timeline, followed by a **Remove** feature that takes away the bodies they make and one **Import** named "Rest of the design (from <first feature not converted>)" that holds the source's final shape. The visible result is exactly the original shape, with one body per source body. Roll the timeline marker back before **Remove** to see and edit the body the converted features build; to keep modeling from them, delete or suppress the last two features. SolidCraft needs the CLI to name the bodies the features make; without it the kept features stay in a hidden **Editable history (partial)** component beside the visible Import, as before. The report names the blocker and counts retained source features;
 `mode: partial_history` and verification `partial` distinguish this from full verified
 history. The reason says whether retained features replayed or remain unverified. Later
 sketches with unresolved planes or external geometry are reported and left out. A sketch
@@ -372,7 +372,7 @@ This output works independently of the `freecad` feature used to read `.FCStd` i
 The macro makes a Body for each placed part, preserving nested assembly placements. It
 uses Dutchman's existing history mapping and timeline order to rebuild planar sketches
 (lines, circles, arcs, ellipses, and supported B-splines), constraints, pads, and pockets,
-full-turn or symmetric revolves, unguided lofts, sweeps, simple holes, both linear and circular
+full-turn or symmetric revolves, unguided lofts, sweeps, simple holes, linear and circular
 feature patterns, spheres, tori, and coils. Numeric feature values are retained; a dimension
 driven by a parameter is built with that parameter's solved value. A parameter object keeps
 evaluated scalar values and source expressions as text; source expressions are never executed. Coils are rebuilt with Part geometry and stored as a feature, with
@@ -426,7 +426,7 @@ part outside it to a part inside it turns the whole sub-assembly, with a note. E
 grounding is retained. In each assembly, a joint chain nothing grounds gets one inferred
 grounded part (the second side of its first joint, as in the SolidCraft output), named in
 the report. Suppressed joints remain suppressed. External CADIR operands, subelement
-operands, joints between a sub-assembly, and a part inside it, suppressed grounding, limits
+operands, joints between a sub-assembly and a part inside it, suppressed grounding, limits
 on fixed joints, driving parameter expressions, rack/pinion, screw, gear, and belt
 couplings, plane coincidence, point-on-axis, tangent, and native joint families get
 specific report notes. Their stored placements are kept.

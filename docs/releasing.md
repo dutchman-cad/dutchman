@@ -214,7 +214,7 @@ desktop app by default; `--run <program>`, a link's name, or `DUTCHMAN_APPIMAGE_
 command line program), and the desktop entry and icon in `packaging/arch/`, shared with the Arch
 package. `appimagetool` (1.9.1) and the type 2 runtime (20251108) are downloaded from their
 official releases and checked against SHA-256 values pinned in the script; to move to a newer
-tool, change the version, and both checksums for each architecture together. The AppImage embeds
+tool, change the version and both checksums for each architecture together. The AppImage embeds
 `gh-releases-zsync|dutchman-cad|dutchman|latest|dutchman-*-<arch>.AppImage.zsync`, so the
 `.zsync` must stay attached to every release. `release.yml` requires the four AppImage files
 (and their checksums) and adds version-less copies like the other assets. Changes under
@@ -285,7 +285,7 @@ counts: the release tag goes on the candidate's own commit. A dry run
 delete them with `git push origin :refs/tags/<name>`) does all of it but creating the release.
 
 Programs between releases: `scripts/fetch-ci-binary.sh main <target> <dir>` takes the newest
-nightly build of `main`, `rc`, or a tag such as `v0.2.8-rc.1` takes a candidate's, and a pull
+nightly build of `main`, `rc`, or a tag such as `v0.2.8-rc.1` takes a candidate's and a pull
 request number takes its full build when it has one (CONTRIBUTING.md).
 
 ## Packaging
@@ -320,7 +320,7 @@ unavailable or automation access is denied, the script discards that image and b
 the plain app, Applications link, and read-me image from the untouched staging folder.
 Image creation, signing, detaching, and final `hdiutil verify` errors still stop packaging.
 
-On macOS, mount the finished image afresh, check the icon positions, and background in
+On macOS, mount the finished image afresh, check the icon positions and background in
 both appearances and on Retina and standard-density displays, open the read-me, then
 drag the app into Applications and launch it. Eject and remount to check persistence.
 Also build with a failing `osascript` earlier on `PATH` to check that the plain fallback
@@ -331,7 +331,7 @@ still mounts, retains all three items and passes `hdiutil verify`.
 Every binary that is published (release archives, the AppImage, the Windows installer, the
 plugin zip, the container image) is built on GitHub's hosted runners, which start clean for
 each job. The self-hosted `flyer` runners run CI checks only (`ci.yml`: clippy,
-docs, the SolidCraft round-trip, the `wasm`, and `msrv` checks and the plugin
+docs, the SolidCraft round-trip, the `wasm` and `msrv` checks and the plugin
 size and host jobs; `placements.yml`: the two small placement checks), never anything that ships.
 The Linux `test` job runs on GitHub's hosted runners for every event: on the shared `flyer` box it
 took about twice as long and kept reaching its time limit.
@@ -364,7 +364,7 @@ Thread input-face commits reverted: in a public assembly they marked a Thread pi
 a state the document no longer stores, which stopped its history at that Thread. The
 `dutchman-pin-2026-12-08d` tag was `dutchman-pin-2026-12-02k2` plus two-sided through-all extent and Thread
 input-face fixes, the Onshape bundle check from cadmpeg PR https://github.com/cadmpeg/cadmpeg/pull/2922,
-FreeCAD Group and Body member states, Solid Edge assembly occurrences, and relations, Inventor revolve
+FreeCAD Group and Body member states, Solid Edge assembly occurrences and relations, Inventor revolve
 directions, SolidWorks sketch block placement (https://github.com/cadmpeg/cadmpeg/pull/2666), the Fusion
 Sweep section orientation (https://github.com/cadmpeg/cadmpeg/pull/2735) and Onshape face edits
 (https://github.com/cadmpeg/cadmpeg/pull/2858). It leaves out the Fusion archive timeline-state backport

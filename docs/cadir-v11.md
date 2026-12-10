@@ -75,7 +75,7 @@ wrap an `operation` and that operation's `value`; extrusions additionally wrap
 planar profiles. Revolve and hole construction payloads, sketch loci, NURBS poles,
 and trimmed-region discriminators follow the pinned types. Equal-offset chamfers
 state the former default `flip_direction: false` explicitly. Required empty feature
-metadata, parameter dependencies, and properties, sketch endpoint references, and
+metadata, parameter dependencies and properties, sketch endpoint references, and
 historical vertex membership are explicit. Final bodies and their solved carriers
 come from the STEP decoder in `geometry`; the reader never rebuilds them from
 rollback selections. Parameter ordinals remain local to each owning feature.
@@ -289,7 +289,7 @@ ends independently; profile sampling and intersections use the same source arc.
 
 Spatial sketch arcs also carry a `normal` defining positive angular travel and
 a `reference_direction` defining parameter zero. Negative sweeps keep their
-source start, both midpoint and end samples and reverse the written arc normal.
+source start, midpoint, and end samples and reverse the written arc normal.
 Projection onto a planar profile accounts for opposing curve and plane normals.
 Multi-turn 3D sketch arcs are not supported yet and leave history reported.
 

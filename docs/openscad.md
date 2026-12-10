@@ -23,7 +23,7 @@ feature must build, and the design must hold a body. The report says whether it 
 | `cylinder` | A Cylinder, or a Cone when the two radii differ (SolidCraft 0.24 patch 1 or newer). A cone that ends in a point stands on its wide end. |
 | `sphere` | A Sphere. |
 | `linear_extrude` with no twist and no scale | A Box or Cylinder for a `square` or `circle`; a sketch and an Extrude for a `polygon`. `center` is kept. |
-| `rotate_extrude` | A sketch and a Revolve about the Z axis, the full turn, or `angle`. |
+| `rotate_extrude` | A sketch and a Revolve about the Z axis, the full turn or `angle`. |
 | `union`, `difference`, `intersection`, and the implicit top-level union | Join, Cut and Intersect. One solid on its own body applies its operation directly; a nested boolean is built as its own body and joined with a Combine. |
 | `for` loops the reader recognizes as a pattern | A linear or circular Pattern. Anything else is written out copy by copy. |
 | `translate`, `rotate`, `mirror`, `scale`, `multmatrix` | The solid's placement. A scale that stretches a box is exact; a scale or skew that stretches a cylinder, cone, or sphere unevenly keeps the closest round shape and says so. |
@@ -48,9 +48,9 @@ box(width);            // a Box: length `width`, width `width / 2`, height 3 mm
 
 | Argument | Written as an expression |
 |---|---|
-| `cube`, `sphere`, `cylinder`, `square`, both `circle` sizes and radii (also `d`, `d1`, `d2`) | The Box, Sphere, Cylinder, or Cone dimensions. A scale multiplies the expression (`scale([2, 2, 1])` of `r` is `2 * r`); `center = true` is half of it. |
+| `cube`, `sphere`, `cylinder`, `square`, and `circle` sizes and radii (also `d`, `d1`, `d2`) | The Box, Sphere, Cylinder, or Cone dimensions. A scale multiplies the expression (`scale([2, 2, 1])` of `r` is `2 * r`); `center = true` is half of it. |
 | `linear_extrude` height | The Extrude distance (or the Box or Cylinder height). |
-| `translate` | The position of the Box, Cylinder, Cone, and Sphere, and the Place move of a turned box, as in `shift + 4`. A translate carried through other transforms keeps its terms. |
+| `translate` | The position of the Box, Cylinder, Cone, and Sphere and the Place move of a turned box, as in `shift + 4`. A translate carried through other transforms keeps its terms. |
 | `polygon` points | The sketch points of the Extrude or Revolve: a point whose coordinates depend on parameters is a fixed point with `exprs`, put where they come to. A `translate` in the plane of the profile moves the points the same way. |
 | `rotate_extrude` profile points | The sketch points of the Revolve. |
 | `for` loops the reader recognizes as a pattern | The Pattern's count, from the loop's range (`[0:n-1]` is `n`). Around a full turn the count follows its parameter; along an arc it does not, because the arc's angle depends on it. |

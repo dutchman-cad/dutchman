@@ -183,7 +183,7 @@ link-local, CGNAT, reserved, and cloud metadata destinations are refused, includ
 IPv4-mapped IPv6 forms. Each connection uses the screened DNS answer without a second
 lookup. Drive downloads stay on `drive.google.com`,
 `drive.usercontent.google.com`, or `googleusercontent.com` and its subdomains; Fusion
-stays on `a360.co`, both `autodesk360.com` and its subdomains, or `autodesk.com` and its subdomains. Other download hosts require a manual download.
+stays on `a360.co`, `autodesk360.com` and its subdomains, or `autodesk.com` and its subdomains. Other download hosts require a manual download.
 
 The original share link is never included in reports or sent to another service as a
 referrer. Dutchman uses no browser login or credentials and does not load the page's
@@ -1365,7 +1365,7 @@ See [the plugin guide](plugin.md).
 ### Batch report
 
 After a folder run finishes in the desktop app, choose **Batch report** in the
-bottom bar, after the converted, and failed counts. The button is hidden before
+bottom bar, after the converted and failed counts. The button is hidden before
 a run and while conversion is running. Writing runs in the background; the
 status then says `<converted> converted, <failed> failed · Report saved to <output folder name>/` or shows a folder
 permission error.
@@ -1412,7 +1412,7 @@ The desktop app's **Keep this folder up to date** switch appears when Dutchman S
 is installed beside the app (or available on PATH). It shares folder settings with
 the helper and reflects helper Quit within a second while the app is open.
 Without the helper, use the on-demand changed-source list or the CLI.
-On desktop windows, the changed-source list, and report actions scroll with the
+On desktop windows, the changed-source list and report actions scroll with the
 left column, keeping them above the conversion footer even with larger fonts.
 See [Keep designs up to date](keep-up-to-date.md) for the commands and shared settings.
 

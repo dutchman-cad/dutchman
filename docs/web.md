@@ -120,7 +120,7 @@ file's `output`, relative to the folder. A design that could not be saved, for i
 the share is not mounted, still downloads; its card says why, as `save_error` does. The folder
 counts towards neither `--max-data` nor the expiry.
 
-In Docker, mount the share, and run as a user who may write to it:
+In Docker, mount the share and run as a user who may write to it:
 
 ```sh
 docker run -d -p 8080:8080 -e DUTCHMAN_WEB_PASSWORD=choose-one \
@@ -209,7 +209,7 @@ Scripts can use the same server. Paths are relative to the server's address, und
 
 | Request | Returns |
 |---|---|
-| `POST /api/convert`, a `multipart/form-data` body: `files` (one or more), and optionally `to` (`solidcraft` or `freecad`) and `import_only` (`true`) | The [`dutchman.convert-all/1`](json.md#dutchmanconvert-all1) report, with `job` and `designs_zip` added, a `private_report` (`id`, `size_bytes`) added to each failed file, and a `download` path added to each converted file's `output` (with `--output-dir`, `saved`, or `save_error`; with `--solidcraft`, `open` for SolidCraft designs). Paths in it are relative to the upload. A refused upload is `{"error": "…"}` with status 400, 403, 413, or 503 |
+| `POST /api/convert`, a `multipart/form-data` body: `files` (one or more) and optionally `to` (`solidcraft` or `freecad`) and `import_only` (`true`) | The [`dutchman.convert-all/1`](json.md#dutchmanconvert-all1) report, with `job` and `designs_zip` added, a `private_report` (`id`, `size_bytes`) added to each failed file, and a `download` path added to each converted file's `output` (with `--output-dir`, `saved`, or `save_error`; with `--solidcraft`, `open` for SolidCraft designs). Paths in it are relative to the upload. A refused upload is `{"error": "…"}` with status 400, 403, 413, or 503 |
 | `GET /jobs/<job>/report.json` | The same report again, while the job is kept |
 | `GET /jobs/<job>/files/<path>` | One design |
 | `GET /jobs/<job>/designs.zip` | Every design of the job, in one zip |

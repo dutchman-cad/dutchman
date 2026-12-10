@@ -328,7 +328,7 @@ fn manifest_tells_people_where_to_open_files() {
     assert!(manifest["description"].as_str().unwrap().chars().count() <= 240);
     assert_eq!(
         manifest["description"],
-        "Open Fusion, Inventor, SolidWorks, Solid Edge, and FreeCAD files, and designs exported from Onshape with the Dutchman app or CAD Lifeboat, with File > Open. In active development, provided as is: keep a copy of your designs."
+        "Open Fusion, Inventor, SolidWorks, Solid Edge, and FreeCAD files and designs exported from Onshape with the Dutchman app or CAD Lifeboat, with File > Open. In active development, provided as is: keep a copy of your designs."
     );
 }
 

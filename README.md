@@ -26,7 +26,7 @@ button; see [Smart App Control](docs/install.md#smart-app-control).
 Release packages include local `skills/`, Markdown `docs/`, and an `AGENTS.md` explaining
 commands and saved reports ([locations and omitted images](docs/install.md#included-guidance)).
 
-The desktop packages (Mac disk image, Windows installer, and ZIP, Linux archives, AppImage, and Arch package) hold the desktop app (`dutchman-gui`), the `dutchman` command, and the `dutchman-mcp` server; the Mac command-line archive and Homebrew formula hold the command line only. The [SolidCraft plugin ZIP](docs/solidcraft-plugin.md) is separate and needs SolidCraft 0.52 or newer. On macOS, the app needs a [one-time approval](docs/install.md#opening-the-app-the-first-time). [Install](docs/install.md) has Docker, nightly builds, and building from source.
+The desktop packages (Mac disk image, Windows installer and ZIP, Linux archives, AppImage, and Arch package) hold the desktop app (`dutchman-gui`), the `dutchman` command, and the `dutchman-mcp` server; the Mac command-line archive and Homebrew formula hold the command line only. The [SolidCraft plugin ZIP](docs/solidcraft-plugin.md) is separate and needs SolidCraft 0.52 or newer. On macOS, the app needs a [one-time approval](docs/install.md#opening-the-app-the-first-time). [Install](docs/install.md) has Docker, nightly builds, and building from source.
 
 <details>
 <summary>All downloads, with checksums</summary>
@@ -229,14 +229,14 @@ For other clients:
 **Using Dutchman**
 
 - [Getting started](docs/guide.md): install, a first conversion, the loss report, and opening the result.
-- [Install](docs/install.md): Homebrew, Scoop, release archives, and checksums, Docker, nightly, and source.
+- [Install](docs/install.md): Homebrew, Scoop, release archives and checksums, Docker, nightly, and source.
 - [The FreeCAD add-on](docs/freecad-addon.md): open other CAD formats in FreeCAD through Dutchman.
 - [The desktop app](docs/desktop.md): presets, estimates, the SolidCraft version pill, and updates.
 - [The command line](docs/command-line.md): options, `inspect`, `contents`, whole folders, and watching a folder.
 - [Keep a converted design up to date](docs/keep-up-to-date.md): `dutchman sync` converts a design again when its source file changes.
 - [Choosing what to keep](docs/presets.md): Fast, Standard, Full, and the memory and time estimate.
 - [Troubleshooting](docs/troubleshooting.md): common problems and diagnostic logs.
-- [Find what breaks in a large private file](docs/diagnose.md): `dutchman diagnose` ranks the failing, slow, and large parts by number, and `--part` converts one.
+- [Find what breaks in a large private file](docs/diagnose.md): `dutchman diagnose` ranks the failing, slow, and large parts by number and `--part` converts one.
 - [Make a minimum reproduction](docs/minimum-reproduction.md): isolate a failure locally and rebuild a small file you are free to share.
 
 **Formats and results**
@@ -274,7 +274,7 @@ For other clients:
 
 Dutchman is pure Rust, licensed under the [Apache License, Version 2.0](LICENSE). Native files are read by [cadmpeg](https://github.com/cadmpeg/cadmpeg); Dutchman maps them onto [SolidCraft](https://github.com/tangency-labs/solidcraft).
 
-[Dutchman in SolidCraft](docs/solidcraft-plugin.md): a plugin that opens Fusion, Inventor, SolidWorks, Solid Edge, and FreeCAD files, and downloaded Onshape `.onshape-bundle` files, in SolidCraft (SolidCraft 0.52 or newer, desktop only for now), keeping editable history where it maps; [how it is built](docs/plugin.md).
+[Dutchman in SolidCraft](docs/solidcraft-plugin.md): a plugin that opens Fusion, Inventor, SolidWorks, Solid Edge, and FreeCAD files and downloaded Onshape `.onshape-bundle` files, in SolidCraft (SolidCraft 0.52 or newer, desktop only for now), keeping editable history where it maps; [how it is built](docs/plugin.md).
 
 Install from the SolidCraft Workshop or download the [current plugin ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip). Solid Edge `.par` and `.psm` files open as geometry without part history; `.asm` files open the stored bodies without component placements.
 

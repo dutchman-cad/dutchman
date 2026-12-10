@@ -224,7 +224,7 @@ does not run SolidCraft.
 dutchman contents design_sketch_constraints.f3d
 ```
 
-The first line counts the bodies, features, and parameters, and names the SolidCraft release
+The first line counts the bodies, features, and parameters and names the SolidCraft release
 the verdicts are for (the newest Dutchman knows). Then come the bodies (kind and name, marked
 hidden when the source hides them), each feature with its verdict, kind, and name (marked
 suppressed when the source suppresses it), and each parameter with its value, unit,
@@ -247,7 +247,7 @@ assembly's own file, its component name), and a part repeated in the assembly is
 
 `convert`, `convert-all`, `inspect`, and `watch` show the current stage, designs read, and
 elapsed time, including the running part or stage and its own elapsed time, on stderr.
-Durations use seconds below a minute, both minutes and seconds below an hour, and hours and
+Durations use seconds below a minute, minutes and seconds below an hour, and hours and
 minutes thereafter, omitting zero units: `45 s`, `1 min 1 s`, `2 min`, `1 h 5 min`, or `1 h`.
 The desktop app shows the same. A terminal gets one updating line.
 When stderr is redirected or piped, text mode prints no
@@ -263,7 +263,7 @@ the stage and elapsed time. The bar measures reading designs, not the remaining 
 Stage ids are `input` (opening the input and finding part files), `decode` (reading geometry and history), `project`
 (checking the decoded model), `map` (building and checking the output design), and `write`
 (saving the output). A model-check fallback can return to `decode` to read geometry alone.
-The fallback keeps geometry and assembly structure, and drops history, sketches, parameters, and what named them.
+The fallback keeps geometry and assembly structure and drops history, sketches, parameters, and what named them.
 A heartbeat confirms the worker is running; it does not measure decoder activity.
 
 A running step reads **Checking Bracket: 12 s**. Once it takes longer than its usual

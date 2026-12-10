@@ -25,7 +25,7 @@ Other people's comments do not extend your claim. A review requesting changes st
 the later of that review and your latest activity.
 
 Claims stay active while an open, ready (non-draft) linked PR waits on maintainers:
-your commit, ready-for-review event, either reopening or reply is the last action, including
+your commit, ready-for-review event, reopening, or reply is the last action, including
 after a review. Claims also stay active while the issue or an open linked PR body says `Depends on #N`,
 `Depends on owner/repo#N`, or `Stacked on #N` and that dependency is open. A dependency
 returning 404 is treated as not open. Other lookup errors leave that issue alone, log a
@@ -84,8 +84,8 @@ A failure while recording a new claim rolls back its assignment and newly added 
 The sweep reads only open issues labeled `claimed`, then fetches details for those
 issues. Linked PR candidates come from each issue's timeline; the bot verifies their
 current title, body, repository, and author. Activity comes only from API reads: PR
-creation, both author and committer dates of commits whose author login matches the claimant,
-reviews, review comments, issue, and PR comments, and ready-for-review or reopened events.
+creation, author and committer dates of commits whose author login matches the claimant,
+reviews, review comments, issue and PR comments, and ready-for-review or reopened events.
 PR title/body edits alone do not reset inactivity. The bot never posts activity records
 or conflict notices on PRs. Warning markers contain the claim date, deadline phase
 and quiet-period start. Bot comments never count as claimant activity.
@@ -105,7 +105,7 @@ persisted. PR code is never checked out or executed. PR event fields arrive thro
 environment variables, never shell interpolation. The implementation uses Python's
 standard library and GitHub's REST API; user text cannot choose a command or API host.
 
-Top-level permissions are empty. Jobs grant contents read, both issues write and pull requests
+Top-level permissions are empty. Jobs grant contents read, issues write and pull requests
 read for current-state reconciliation. Comment and issue assignment/close/reopen handling retain
 per-issue concurrency; PR handling retains per-PR concurrency, with a separate hourly
 sweep group. There is no repository-wide group that could discard unrelated commands.

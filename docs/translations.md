@@ -18,7 +18,7 @@ The **Export from Fusion** window's **Stop waiting** lines, the notices it leave
 closed as an export stops or ends, and the errors when an export request can't be written or the
 design list the exporter wrote can't be read use the catalogs too. So do the reasons the
 exporter's agent file can't be used (a jobs folder outside the `.cad-export` folder, or a file
-that is a link, either too large or unreadable), the note that the exporter is not running, and the
+that is a link, too large or unreadable), the note that the exporter is not running, and the
 names the design list gives a hub, project, or design that has none. The system's reason inside
 such an error stays English for now.
 
@@ -31,7 +31,7 @@ button.
 The reasons an Electronics module update can't be offered or installed use the catalogs too,
 such as a release that needs another version of Dutchman, a module that is already up to date,
 a download that ended early or a modules folder that can't be created. The system's reason
-inside such an error, a failed download, or checksum and "no update for this platform" stay
+inside such an error, a failed download or checksum and "no update for this platform" stay
 English for now.
 
 The errors shown when a pasted or dropped download link can't be fetched, such as a host that
@@ -39,12 +39,12 @@ can't be reached or a file over the 2 GB limit, use the catalogs too. Errors fro
 stay English for now.
 
 The Onshape window's CAD Lifeboat export lines use the catalogs too: waiting for CAD Lifeboat,
-progress, the pause, and how long it lasts, either done or stopped, and the reason an export stopped,
+progress, the pause, and how long it lasts, done or stopped, and the reason an export stopped,
 with the **Stop**, **Open**, and **Download CAD Lifeboat** buttons. The message CAD Lifeboat adds
 itself and the errors when the export job can't be written stay English for now.
 
 The saved Onshape API pacing control and queued-batch confirmation, including the call
-and pacing estimate, and the confirmation buttons use English and German catalog text.
+and pacing estimate and the confirmation buttons use English and German catalog text.
 The pacing value uses a decimal comma in German and accepts comma input. Batch estimates
 show whole seconds or whole minutes, with separate counts for queued links and API calls.
 
@@ -82,7 +82,7 @@ catalogs for its title, status, the line with the save and conversion dates, and
 The dates themselves, the Onshape status, and errors from the sync engine or the system, such as
 a failed update, stay English for now.
 
-The reasons the update check gives when it can't finish, either times out or can't save its state, and
+The reasons the update check gives when it can't finish, times out or can't save its state, and
 the reasons a CAD Lifeboat update can't be installed, use the catalogs too. They are written in
 the app's language when they happen, so a reason kept from an earlier start shows in the language
 it was made in. The system's reason inside such an error and the errors when a download fails or

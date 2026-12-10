@@ -36,7 +36,7 @@ no answer, nothing is counted.
 | `counts` | Rows by source format, entry point (`app`, `cli`, `sync`, `fusion_export`, `onshape`) and outcome (`full_history`, `partial`, `geometry_only`, `refused`, `failed`): the number of conversions, how many contained each [loss code](json.md), and how many fell in each file-size and conversion-time range. |
 
 Sizes and times are ranges (for example `1MiB-10MiB` and `1s-10s`), never exact values. File
-names, paths, design contents, user, and machine names, error text, and IP addresses are never
+names, paths, design contents, user and machine names, error text, and IP addresses are never
 in a report. Settings > Privacy > **Show the pending report** shows the exact JSON, one text
 per day, that would be sent next. A send posts that same text.
 

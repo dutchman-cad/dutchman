@@ -39,7 +39,7 @@ names, paths, or geometry.
 Parts are numbered from 1 in the order of the design's structure (a sub-assembly, then the
 parts inside it, then the next part). The numbers depend only on the structure, so they are the
 same on every machine. They are ranked failures first (slowest first), then the parts that
-converted, both slowest first and biggest first among equals.
+converted, slowest first and biggest first among equals.
 
 ## Step 2: convert one part
 

@@ -1118,7 +1118,7 @@ fn megabytes(mb: u64) -> String {
 /// `report.txt`: the ranked summary, with part numbers only.
 pub fn text(report: &Value) -> String {
     let mut out = String::from(
-        "Dutchman diagnose report. Safe to share: it has part numbers, outcomes, and sizes, and no\n\
+        "Dutchman diagnose report. Safe to share: it has part numbers, outcomes, and sizes and no\n\
          names, paths, or geometry. Do not share local-key.json or the design itself.\n\n",
     );
     out.insert_str(0, &format!("{}\n", crate::identity::header(report)));
@@ -1535,7 +1535,7 @@ pub fn parse_duration(text: &str) -> Result<Duration, String> {
     let value: f64 = number
         .trim()
         .parse()
-        .map_err(|_| format!("`{text}` is not a time: use seconds, or a number with s, m, or h"))?;
+        .map_err(|_| format!("`{text}` is not a time: use seconds or a number with s, m, or h"))?;
     if !value.is_finite() || value <= 0.0 {
         return Err(format!("`{text}` is not a time above zero"));
     }

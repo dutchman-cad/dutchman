@@ -312,7 +312,7 @@ available only as final geometry also require a captured pre-move body. Older
 targets keep the original final geometry with a named version refusal.
 
 When a feature blocks SolidCraft history conversion, earlier editable features and
-resolved sketches are kept live in the part's own timeline, followed by a **Remove** feature that takes away the bodies they make and one **Import** named "Rest of the design (from <first feature not converted>)" that holds the source's final shape. The visible result is exactly the original shape, with one body per source body. Roll the timeline marker back before **Remove** to see and edit the body the converted features build; to keep modeling from them, either delete or suppress the last two features. SolidCraft needs the CLI to name the bodies the features make; without it the kept features stay in a hidden **Editable history (partial)** component beside the visible Import, as before. The report names the blocker and counts
+resolved sketches are kept live in the part's own timeline, followed by a **Remove** feature that takes away the bodies they make and one **Import** named "Rest of the design (from <first feature not converted>)" that holds the source's final shape. The visible result is exactly the original shape, with one body per source body. Roll the timeline marker back before **Remove** to see and edit the body the converted features build; to keep modeling from them, delete or suppress the last two features. SolidCraft needs the CLI to name the bodies the features make; without it the kept features stay in a hidden **Editable history (partial)** component beside the visible Import, as before. The report names the blocker and counts
 retained source features; `mode: partial_history` and verification `partial` distinguish
 this from full verified history. The reason says whether retained features replayed or
 remain unverified. Later sketches with unresolved planes or external geometry are
@@ -502,7 +502,7 @@ Most clients (Claude Desktop, Cursor, Windsurf, and others) take an `mcpServers`
 
 If needed, add an optional `"env": {"SOLIDCRAFT_CLI": "/path/to/solidcraft-cli"}` member beside
 `command`, with a comma between them. Replace the placeholder with the installed executable's
-absolute path; on Windows, both use `.exe` and escape backslashes as `\\` in JSON.
+absolute path; on Windows, use `.exe` and escape backslashes as `\\` in JSON.
 
 If the client cannot find `dutchman-mcp`, give its full path as `command` (on Windows,
 including `.exe`). `SOLIDCRAFT_CLI` is optional: without it, Dutchman looks on the server's
@@ -1126,7 +1126,7 @@ CLI locally for detailed errors. Paths supplied as arguments stay on the local m
 | `same_failure` | `input`, `out` | Check a small rebuild against the original signature in out. |
 | `make_report` | `input`, `out` | Write the checked small file and anonymous facts to a local ZIP; send nothing. |
 
-All except `make_report` accept `time_limit` (whole seconds or, for example, either `30s` or `5m`) and a positive
+All except `make_report` accept `time_limit` (whole seconds or, for example, `30s` or `5m`) and a positive
 `memory_limit_mb`. The two part-trial tools also accept `neighbors: true`; the older spelling `neighbours` is still accepted. They return
 `dutchman.part-trial/1`: `converted` records the trial outcome; `ok` says the tool ran.
 The other tools use the existing diagnose, narrow, same-failure, and made-report schemas,
@@ -1162,7 +1162,7 @@ by signature. Checkpoints, converted designs, and the local key stay in `out`.
 `report` includes the STEP comparison; `narrow: true` returns the same recipe and
 known-problem results as `diagnose_narrow`. Both ranking tools and `compare_step` accept
 `memory_mb` (at least 256) as an alternative to `memory_limit_mb`; supply only one.
-`compare_step` takes `input`, optional `step_path`, `part`, both `time_limit` and either
+`compare_step` takes `input`, optional `step_path`, `part`, `time_limit`, and either
 memory limit, and returns `dutchman.compare-step/1`. Without `step_path`, an unambiguous
 same-name adjacent STEP is used. Comparisons return anonymous evaluated body numbers
 and measurements, worst first. Body numbers are not assembly diagnose part numbers.
@@ -1305,7 +1305,7 @@ containment and closed-form line/conic intersections, never area or finite sampl
 local OAuth token file path), `min_interval` (optional least seconds between Onshape API calls, and before the next fetch starts, from 0 to 600; default 0 adds no wait and a 429 still waits for `Retry-After`), and `max_calls` (optional hard ceiling on real HTTP calls, which also allows the fetch; cached replies cost none). The tool never prompts. Omit `max_calls` and it first lists the document and estimates the calls the fetch needs; at 50 or fewer it fetches (the limit grows with the document up to 2000), and above 50 it stops before fetching with error `onshape/approval` and `estimated_calls` in the result. Onshape's Free plan allows 2,500 calls a year, so the calling agent should ask its user, then call again with `max_calls` set. It advertises input and output JSON schemas and returns
 `dutchman.onshape-fetch/1` in text and structured content, with `isError` on failure.
 API keys remain the default and come from the server's local environment or saved
-connection. Alternatively, either use `bearer_token_file` or the server process environment's
+connection. Alternatively, use `bearer_token_file` or the server process environment's
 `DUTCHMAN_ONSHAPE_BEARER_TOKEN`; the file takes precedence. The token file contains only
 the token and must be private (mode 600 on Unix), regular, UTF-8, and at most 16 KiB.
 Unix checks ownership and permissions on the same open handle used to read the token,

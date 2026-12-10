@@ -83,7 +83,7 @@ allow the larger of 0.01 mm and 0.02% of the larger box diagonal, for the center
 each minimum/maximum coordinate. The size term is four times the measuring mesh chord
 allowance, with margin above the measured 0.0022 mm difference on a 38 mm curved body.
 Volume and area keep their measuring mesh tolerances ([every number](#verification-tolerances)). Bodies are paired by nearest box
-center, with volume breaking ties. When the evaluator gives no box for a pair, the position, and box checks are unavailable. The result is in the
+center, with volume breaking ties. When the evaluator gives no box for a pair, the position and box checks are unavailable. The result is in the
 `history:` line of the report and in `verification.status` in `--json`:
 
 | Status | Meaning |
@@ -538,7 +538,7 @@ You don't need to mark sheet-metal parts: Dutchman reads from the Inventor file 
 Sheet-metal history includes base flanges (not of symmetric thickness) and full-edge flanges
 on an unchanged rectangular base sheet. An edge flange needs its own CADIR input topology
 with edge midpoint, tangent, and end vertices; each midpoint must identify exactly one edge
-of the rebuilt base sheet. Fixed outer-face heights, both angles between zero and 180 degrees,
+of the rebuilt base sheet. Fixed outer-face heights, angles between zero and 180 degrees,
 inside/outside bend placement, and positive bend radii map. Inner-face heights, partial widths,
 object-ended heights, adjacent/tangent bend placement, and picks on already modified sheets
 keep the geometry and report the reason. Final-body edges alone never select a flange.
@@ -572,7 +572,7 @@ is still converted.
 Roll the timeline marker back before **Remove** to see and edit the body the converted features build.
 
 When a feature blocks SolidCraft history conversion, earlier editable features and
-resolved sketches are kept live in the part's own timeline, followed by a **Remove** feature that takes away the bodies they make and one **Import** named "Rest of the design (from <first feature not converted>)" that holds the source's final shape. The visible result is exactly the original shape, with one body per source body. Roll the timeline marker back before **Remove** to see and edit the body the converted features build; to keep modeling from them, either delete or suppress the last two features. SolidCraft needs the CLI to name the bodies the features make; without it the kept features stay in a hidden **Editable history (partial)** component beside the visible Import, as before, with their body-building features suppressed so an export holds each part once. The report names the blocker and counts
+resolved sketches are kept live in the part's own timeline, followed by a **Remove** feature that takes away the bodies they make and one **Import** named "Rest of the design (from <first feature not converted>)" that holds the source's final shape. The visible result is exactly the original shape, with one body per source body. Roll the timeline marker back before **Remove** to see and edit the body the converted features build; to keep modeling from them, delete or suppress the last two features. SolidCraft needs the CLI to name the bodies the features make; without it the kept features stay in a hidden **Editable history (partial)** component beside the visible Import, as before, with their body-building features suppressed so an export holds each part once. The report names the blocker and counts
 retained source features; `mode: partial_history` and verification `partial` distinguish
 this from full verified history. The reason says whether retained features replayed or
 remain unverified. Later sketches with unresolved planes or external geometry are

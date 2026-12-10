@@ -105,7 +105,7 @@ When a maintainer asks about `f3a9c0e1d2b4f5a6`, look it up in your key.
 
 | Field | Meaning |
 |---|---|
-| `versions` | Dutchman's version, the cadmpeg it was built with (its version and the commit Dutchman pins), the SolidCraft CLI that checked the designs (`null` when none did), `solidcraft_search` (when none did: how the search for `solidcraft-cli` went, as `{"outcome", "places"}` with only generic place names such as `SOLIDCRAFT_CLI`, `PATH`, both `Flatpak` and `Program Files` and an outcome for each, never a path; `null` otherwise), and the operating system and processor. |
+| `versions` | Dutchman's version, the cadmpeg it was built with (its version and the commit Dutchman pins), the SolidCraft CLI that checked the designs (`null` when none did), `solidcraft_search` (when none did: how the search for `solidcraft-cli` went, as `{"outcome", "places"}` with only generic place names such as `SOLIDCRAFT_CLI`, `PATH`, `Flatpak`, and `Program Files` and an outcome for each, never a path; `null` otherwise), and the operating system and processor. |
 | `run` | How the batch ran: whether designs were checked in SolidCraft, `--import-only`, files at once, one file's time and memory limits, and how many results came from `--journal`. |
 | `totals` | Every file: `converted`, then how: `history_verified` (editable history, checked against the original in SolidCraft), `history_unverified`, `geometry_only`; `degraded` counts converted files with at least one `Degraded` or `Dropped` loss; `incomplete` counts converted assemblies with placements left out; `failed`; `skipped` (not in a format Dutchman knows). |
 | `formats` | The same counts per input format (`fusion_archive`, `fusion_multi_document`, `inventor_part`, `inventor_assembly`, `solidworks_part`, `solidworks_assembly`, `freecad_document`, `unknown`), each with its `timing`. |
@@ -140,7 +140,7 @@ id, binding id, color name, or component name. Anonymous appearance entries have
 | `dutchman/appearance.other` | Another appearance mapping gap, such as a missing color, conflicting assignments, or no placed component geometry. |
 
 The exact codes above are allow-listed; arbitrary `dutchman/appearance.*` strings are not
-accepted as categories. Assignments kept as body colors, either uniform face colors or individual
+accepted as categories. Assignments kept as body colors, uniform face colors or individual
 face colors are not counted as dropped. Multiple dropped assignments count individually,
 even when they share a target. Ordinary conversion reports retain their human explanations.
 
