@@ -4232,7 +4232,8 @@ mod tests {
         );
 
         // A display name alone must never exempt an unknown geometry operation.
-        let mut ctx = Context::testing(&model);
+        let empty = Value::Null;
+        let mut ctx = Context::testing(&empty);
         let impostor = native_named(4, 3, "Canvas", "UnknownSolidOperation");
         assert!(map_feature(&impostor, &mut ctx, &mut Report::default(), &mut Vec::new()).is_err());
     }
