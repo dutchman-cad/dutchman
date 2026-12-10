@@ -752,6 +752,9 @@ A planar face profile is matched to a rebuilt face by its outline, not by how it
 edges are split: consecutive collinear straight pieces are joined on both sides
 before comparing, so a source edge split where another feature once touched it
 matches the same edge rebuilt whole. A real turn, a gap or an overlap still fails.
+A straight rebuilt edge that a later feature renamed still counts as a side of the face when
+it lies wholly inside a joined straight run of the source outline; straight edges elsewhere
+on the plane are ignored.
 
 For a final new-body blind extrude starting from a circular planar face, a decoded
 start reference can disagree with the source checkpoint. Dutchman then measures

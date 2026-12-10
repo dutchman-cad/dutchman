@@ -85,6 +85,22 @@ jobs:
                 ...context.repo, basehead: `${group.base_sha}...${group.head_sha}`, per_page: 100
               }, response => response.data.commits);
               const prs = new Map();
+              // A queued pull request's commit is a new squash commit that no pull request lists as
+              // its own, so read the numbers from the queue branch and the "(#N)" commit titles too.
+              const numbers = new Set();
+              const queued = /\/pr-(\d+)-/.exec(group.head_ref || '');
+              if (queued) numbers.add(Number(queued[1]));
+              for (const commit of commits) {
+                for (const match of (commit.commit.message.split('\n')[0].matchAll(/\(#(\d+)\)/g))) numbers.add(Number(match[1]));
+              }
+              for (const number of numbers) {
+                try {
+                  const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: number });
+                  if (pr.base.ref === group.base_ref.replace('refs/heads/', '')) prs.set(pr.number, pr);
+                } catch (error) {
+                  core.warning(`Could not read pull request #${number}: ${error.message}`);
+                }
+              }
               for (const commit of commits) {
                 const associated = await github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit, {
                   ...context.repo, commit_sha: commit.sha, per_page: 100
