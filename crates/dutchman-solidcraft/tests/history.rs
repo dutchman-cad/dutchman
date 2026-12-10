@@ -3450,7 +3450,8 @@ fn revolve_axis_sources_use_the_resolved_line_placement() {
                 construction["value"]["axis"]["reference"] = reference;
             }
             construction["value"]["axis"]["origin"]["z"] = json!(3.0);
-            construction["value"]["axis"]["direction"]["z"] = json!(-2.0);
+            // Typed design axes carry a unit direction; the line and its sign are unchanged.
+            construction["value"]["axis"]["direction"]["z"] = json!(-1.0);
         });
         let (document, report) = convert(
             &model,
@@ -8077,7 +8078,7 @@ fn solidcraft_replays_feature_patterns() {
 fn partial_circular_patterns_include_both_ends() {
     let model = patterned(json!({"kind": "circular",
         "axis_origin": {"x": -20.0, "y": 0.0, "z": 0.0},
-        "axis_dir": {"x": 0.0, "y": 0.0, "z": 2.0},
+        "axis_dir": {"x": 0.0, "y": 0.0, "z": 1.0},
         "angle": std::f64::consts::FRAC_PI_2, "count": 3}));
     let (document, report) = convert(
         &model,
@@ -11497,7 +11498,7 @@ fn a_design_cadmpeg_decodes_no_feature_of_is_a_stop_not_a_design_without_history
     // An Inventor part made of a base solid: its one feature is kept in its native form. The
     // source has a history and nothing of it is rebuilt, so the report names that stop.
     let native =
-        json!({"kind": "native", "value": {"kind": "InventorClass:0843c7c2", "parameters": {}}});
+        json!({"kind": "native", "value": {"kind": "inventor:class-0843c7c2", "parameters": {}}});
     let model = cube_under(&[("Base1", native.clone())]);
     let mut report = Report::default();
     let outcome = SolidCraftWriter::new().plan(&model, &mut report);
