@@ -206,6 +206,25 @@ target/debug/dutchman convert path/to/design.f3d --no-verify
 
 Use `--release` for timings and for anything you report as a speed.
 
+### GUI screenshots from CI
+
+A pull request that changes how the desktop app looks needs screenshots, and they come from
+GitHub CI, not from your machine. Add the `needs-screenshots` label to the pull request (the
+GUI screenshots workflow then runs on every push while the label stays), or start it by hand
+with `gh workflow run screenshots.yml --ref <branch>`; `-f filter=<test name>` renders one test.
+When the run finishes, download its `screenshots-<number or ref>` artifact from the run's page
+(or `gh run download <run id>`), then attach the images to the pull request yourself. The
+workflow posts nothing.
+
+### Flaky and known-failing tests
+
+CI runs the workspace tests with cargo-nextest and retries a failed test once. A test that
+passed only on the retry does not fail the run, but it is listed in the job summary under
+"Flaky (passed on retry)" and in the `flaky-tests-<job>` artifact, and it must be fixed that
+week. `scripts/known-failing.txt` lists tests that are red on main (one `crate::module::tests::name`
+per line, with the reason in a comment); they do not eject a pull request from the merge queue,
+though pull request runs still fail on them. Remove the line when the test is fixed.
+
 ### Use CI-built binaries instead of building locally
 
 Pull requests and pushes to main build the debug profile and run the tests, which is what

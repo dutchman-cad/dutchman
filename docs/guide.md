@@ -245,7 +245,7 @@ A design stores its geometry compressed, so a large assembly stays small: SolidC
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. v0.5.1 targets SolidCraft 0.52 by default and supports 0.54 and 0.55 (0.53 stays supported); support for newer releases up to 0.58 is in development and not part of v0.5.1. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
+converted history. v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54 and 0.55; support for newer releases up to 0.60 is in development and not part of v0.5.1. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
 
 ## Your first conversion
 
@@ -502,7 +502,8 @@ with the solved sketch. A disagreement keeps the measured literal and adds an in
 note naming the parameter and both values.
 
 Sketch dimensions keep parameter expressions when their operands map, including
-point-to-line distances and parallel-line spacing. A loss saying a historical thread face
+point-to-line distances and parallel-line spacing. An equation that names a variable in
+double quotes, as SolidWorks writes `"Port1 C"`, keeps that reference. A loss saying a historical thread face
 has no input surface geometry means the thread annotation could not be placed safely;
 see [Feature history](history.md#feature-by-feature). Check size edits on the editable body
 when the result also contains the original imported shape.

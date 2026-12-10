@@ -1429,12 +1429,12 @@ fn screenshots() {
         );
         for (found, case, update, width) in [
             (Some("0.50.9"), "current", false, 1120.0),
-            (Some("0.59.0"), "newer", false, 1120.0),
-            (Some("0.59.0"), "newer-update", true, 1120.0),
+            (Some("0.61.0"), "newer", false, 1120.0),
+            (Some("0.61.0"), "newer-update", true, 1120.0),
             (Some("0.17.9"), "too-old", false, 1120.0),
             (Some("0.24.0"), "older-history", false, 1120.0),
             (None, "none-found", false, 1120.0),
-            (Some("0.59.0"), "narrow", true, 760.0),
+            (Some("0.61.0"), "narrow", true, 760.0),
         ] {
             let mut preview = Harness::builder()
                 .with_size(egui::vec2(width, 680.0))
@@ -1888,7 +1888,7 @@ fn solidcraft_status_panel_waits_for_a_click_and_shares_version_notices() {
         return;
     }
     for (found, expected) in [
-        (Some("0.59.0"), "is newer than this Dutchman knows"),
+        (Some("0.61.0"), "is newer than this Dutchman knows"),
         (Some("0.17.9"), "is too old to open Dutchman's designs"),
         (
             Some("0.24.0"),
@@ -5326,6 +5326,20 @@ mod paste_inputs {
         h
     }
 
+    /// Steps until the pasted link has become a row; a busy machine can take more than one
+    /// frame to hand the link to the queue.
+    fn wait_for_row(h: &mut Harness<'static, App>, what: &str) {
+        let started = Instant::now();
+        while h.state().rows().is_empty() {
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "waited 30 s for a row, but {what} never added one"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+            h.step();
+        }
+    }
+
     fn accept_onshape_fetch(h: &mut Harness<'static, App>) {
         // The output picker may deliver its answer on the frame after paste.
         for _ in 0..4 {
@@ -5501,6 +5515,7 @@ mod paste_inputs {
         output_picker(&mut h, output.path());
         paste(&mut h, LINK);
         h.step();
+        wait_for_row(&mut h, "the pasted Onshape link");
         assert!(h.state().running());
         assert_eq!(h.state().rows().len(), 1);
         // A busy machine can leave the row waiting for its worker for a few frames.
@@ -6276,6 +6291,7 @@ mod paste_inputs {
         assert!(h.state().rows().is_empty());
         h.state_mut().preview_onshape_saved("Test designer");
         h.step();
+        wait_for_row(&mut h, "saving the Onshape connection");
         assert_eq!(h.state().rows().len(), 1);
         assert!(h.state().running());
         h.run_steps(2);
@@ -6309,6 +6325,7 @@ mod paste_inputs {
         assert!(h
             .query_by_label("Connected to Onshape as Test designer")
             .is_none());
+        wait_for_row(&mut h, "opening from the connected dialog");
         assert_eq!(h.state().rows().len(), 1);
         wait_for_conversion(&mut h);
         assert_bundle_survives_exit(h, output.path());

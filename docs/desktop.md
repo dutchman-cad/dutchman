@@ -163,8 +163,13 @@ in this order:
    and your per-user programs folder (`%LOCALAPPDATA%`), then the install folder the
    installer recorded in the registry; on macOS `SolidCraft*.app` in `/Applications` and
    `~/Applications`.
+4. On Linux, a Flatpak install of SolidCraft (`io.tangencylabs.solidcraft`, or the older
+   `ai.storyteller.solidcraft`), only when nothing above was found. A Flatpak puts no program
+   on `PATH`, so Dutchman runs `flatpak run --command=solidcraft-cli` for you through a small
+   launcher script it keeps in `~/.cache/dutchman/solidcraft-flatpak`, and shares the folders
+   of the files it hands over with the app. The search list shows this place as `Flatpak`.
 
-Setting `DUTCHMAN_SOLIDCRAFT_SEARCH=none` turns off steps 2 and 3: only `SOLIDCRAFT_CLI` is used.
+Setting `DUTCHMAN_SOLIDCRAFT_SEARCH=none` turns off steps 2 to 4: only `SOLIDCRAFT_CLI` is used.
 Scripts and tests use it to behave the same on every machine, whatever SolidCraft is installed.
 
 A file you chose with **Choose solidcraft-cli…** in the SolidCraft version window is used
@@ -279,7 +284,7 @@ Day or Night, and its **Output format** choice also offers a FreeCAD macro.
 The header’s SolidCraft status pill opens a small panel with **Target SolidCraft** and a
 notice explaining when the installed SolidCraft is newer than Dutchman knows, too old
 (before minor 0.18), or older and the selected target loses editable history. Only the last case suggests newer SolidCraft for more history;
-0.44 patch 1 through 0.58 currently need no such notice. The notice never blocks conversion.
+0.44 patch 1 through 0.60 currently need no such notice. The notice never blocks conversion.
 The pill shows the detected release, or **SolidCraft not found** with a download link in its
 panel. **Advanced > SolidCraft version…** opens the same panel. Narrow windows show only
 the version or **not found**, shorten **Update**, and put theme choices in a menu.
@@ -481,7 +486,7 @@ is offered the final `X.Y.Z`; a nightly (`X.Y.Z-nightly.<commit>`) is too. Only 
 are ever offered, to anyone: the app, the Electronics module and CAD Lifeboat have no channel
 for candidates.
 SolidCraft opens its releases page. While Dutchman's default SolidCraft (currently 0.52) is
-older than the newest supported release (0.58), the default is the recommended version: a
+older than the newest supported release (0.60), the default is the recommended version: a
 SolidCraft on it, at any patch, shows **Up to date (0.52 is the recommended version)** in
 Settings and gets no update offer, and an older SolidCraft is offered 0.52, not 0.53. A
 SolidCraft already on the newest release is supported and shows **Up to date**. When the

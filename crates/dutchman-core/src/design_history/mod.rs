@@ -13,7 +13,16 @@
 //! it as an unmapped feature and the history stops there. Every projected row carries
 //! `source_properties.projected_from = "design"`, and the report says the history came from the
 //! design layer.
+//!
+//! A datum feature (a plane, an axis or a point) is projected from what the design resolved, so
+//! the mapper reads its placement and a later feature can use it. A dimension bound to a
+//! parameter is projected as the value the design resolved the parameter to, and the row names
+//! the parameter in source property `bound_parameter`; a parameter with no resolved value
+//! declines the feature, naming the parameter.
 
+// `datum::read`, the scoped reader, has no converter caller yet; the projection uses `project`.
+#[allow(dead_code)]
+mod blend;
 #[allow(dead_code)]
 mod datum;
 #[allow(dead_code)]
@@ -32,7 +41,10 @@ mod json;
 mod loft;
 #[allow(dead_code)]
 mod move_body;
+#[allow(dead_code)]
+mod move_face;
 mod ops;
+// `parameters::read`, the scoped reader, has no converter caller yet; the projection uses `Binder`.
 #[allow(dead_code)]
 mod parameters;
 #[allow(dead_code)]
@@ -126,8 +138,9 @@ pub fn project(ir: &mut CadIr, report: &mut Report) -> Option<Projected> {
         .collect();
     let mut out = Rows::default();
     let sketches = sketch::Sketches::new(&design);
+    let binder = parameters::Binder::new(&design);
     for id in &plan.order.members {
-        plan.feature(id, &sketches, &mut out, report);
+        plan.feature(id, &sketches, &binder, &mut out, report);
     }
     out.finish(ir, report, &plan)
 }
@@ -200,6 +213,7 @@ impl Plan {
         &self,
         id: &str,
         sketches: &sketch::Sketches<'_>,
+        binder: &parameters::Binder<'_>,
         out: &mut Rows,
         report: &mut Report,
     ) {
@@ -227,6 +241,7 @@ impl Plan {
                     suppressed: Some(owner_state),
                     rolled_back,
                     native_ref: None,
+                    bound: Vec::new(),
                 },
                 built,
                 report,
@@ -239,12 +254,13 @@ impl Plan {
             (Err(reason), _) => (None, Some(reason.clone())),
             (Ok(state), refusal) => (*state, refusal),
         };
-        let header = Header {
+        let mut header = Header {
             id: id.to_owned(),
             name,
             suppressed,
             rolled_back,
             native_ref: text(feature, "native_ref").map(str::to_owned),
+            bound: Vec::new(),
         };
         if let Some(sketch) = sketch_of(feature) {
             let built = match refusal {
@@ -258,8 +274,17 @@ impl Plan {
         }
         let built = match refusal {
             Some(reason) => Err(reason),
-            None => ops::project(operation, id, self, sketches),
+            None if kind(operation) == Some("datum") => {
+                datum::project(feature).map(|operation| (operation, Vec::new()))
+            }
+            None => ops::project(operation, id, self, sketches, binder),
         };
+        // The parameters a projected row's dimensions bound are named on it, so the source's
+        // names survive beside the resolved values.
+        let bound = binder.take();
+        if built.is_ok() {
+            header.bound = bound;
+        }
         out.operation_feature(header, operation, built, report);
     }
 }
@@ -323,6 +348,8 @@ struct Header {
     suppressed: Option<bool>,
     rolled_back: bool,
     native_ref: Option<String>,
+    /// The names of the parameters the feature's dimensions are bound to.
+    bound: Vec<String>,
 }
 
 type BuiltSketch = Result<(Value, Value, Vec<Value>, bool), String>;
@@ -334,6 +361,9 @@ impl Rows {
         properties.insert("projected_from".to_owned(), json!("design"));
         if header.rolled_back {
             properties.insert("rolled_back".to_owned(), json!("true"));
+        }
+        if !header.bound.is_empty() {
+            properties.insert("bound_parameter".to_owned(), json!(header.bound.join(", ")));
         }
         let mut row = json!({
             "id": header.id,
@@ -572,6 +602,7 @@ fn set_operation(row: &mut Value, operation: Value) {
 #[cfg(feature = "design-port-tests")]
 #[doc(hidden)]
 pub mod design_port {
+    pub use super::blend::{read as read_blends, Blend};
     pub use super::datum::{read as read_datums, Datum};
     pub use super::dress_up::{read_drafts, read_offset_faces, read_shells, DressUp};
     pub use super::extrude::{read as read_extrudes, Extrude};
@@ -580,6 +611,7 @@ pub mod design_port {
     pub use super::hole::{read as read_holes, Hole};
     pub use super::loft::{read as read_lofts, Loft};
     pub use super::move_body::{read as read_move_bodies, MoveBody};
+    pub use super::move_face::{read as read_move_faces, MoveFace};
     pub use super::parameters::Parameter;
     pub use super::pattern::{read as read_patterns, Pattern};
     pub use super::retention::{read as read_retention, Retained};
@@ -591,6 +623,7 @@ pub mod design_port {
     pub use super::split::{read as read_splits, Split};
     pub use super::sweep::{read as read_sweeps, Sweep};
     pub use crate::ir_read::{Fallback, ReadView, Scope, ScopeRead, Source};
+    pub use crate::joints::read as read_joints;
 
     /// Exercise the legacy typed retention boundary in cross-crate proofs.
     pub fn legacy_retained_ids(

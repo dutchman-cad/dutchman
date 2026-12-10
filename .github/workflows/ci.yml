@@ -115,6 +115,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
+          FLYER_ONLINE: ${{ vars.FLYER_ONLINE }}
         run: bash scripts/pick-runners.sh
       - id: diff
         env:
@@ -550,7 +551,36 @@ jobs:
       # its test-support feature. Turning it on in the workspace run tests them on every platform
       # in one build; a separate `-p dutchman-gui` run resolves its dependencies' features apart
       # from the workspace and so compiled every crate a second time.
-      - run: cargo test --workspace --locked --features dutchman-gui/test-support
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      # A failed test is retried once (.config/nextest.toml). Doc tests are not run by nextest.
+      # Both statuses go to the report, which decides the job's result.
+      - name: Run the tests
+        id: tests
+        shell: bash
+        run: |
+          set +e
+          rm -f "${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml"
+          cargo nextest run --workspace --locked --features dutchman-gui/test-support --profile ci
+          echo "nextest=$?" >> "$GITHUB_OUTPUT"
+          cargo test --doc --workspace --locked --features dutchman-gui/test-support
+          echo "doc=$?" >> "$GITHUB_OUTPUT"
+          exit 0
+      - name: Report the test results
+        if: always() && steps.tests.outcome != 'skipped'
+        shell: bash
+        env:
+          NEXTEST_STATUS: ${{ steps.tests.outputs.nextest }}
+          DOC_STATUS: ${{ steps.tests.outputs.doc }}
+        run: python3 scripts/ci-test-report.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: flaky-tests-${{ github.job }}-${{ matrix.os }}
+          path: flaky.txt
+          if-no-files-found: ignore
+          retention-days: 14
       # Releases convert the smoke board through the packaged module; do it here too with the
       # locked module in the per-user modules folder, so a release is never the first place a
       # module change or a fixture change shows up.
@@ -603,7 +633,36 @@ jobs:
           shared-key: test-ubuntu-24.04-arm-debug
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --workspace --locked --features dutchman-gui/test-support
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      # A failed test is retried once (.config/nextest.toml). Doc tests are not run by nextest.
+      # Both statuses go to the report, which decides the job's result.
+      - name: Run the tests
+        id: tests
+        shell: bash
+        run: |
+          set +e
+          rm -f "${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml"
+          cargo nextest run --workspace --locked --features dutchman-gui/test-support --profile ci
+          echo "nextest=$?" >> "$GITHUB_OUTPUT"
+          cargo test --doc --workspace --locked --features dutchman-gui/test-support
+          echo "doc=$?" >> "$GITHUB_OUTPUT"
+          exit 0
+      - name: Report the test results
+        if: always() && steps.tests.outcome != 'skipped'
+        shell: bash
+        env:
+          NEXTEST_STATUS: ${{ steps.tests.outputs.nextest }}
+          DOC_STATUS: ${{ steps.tests.outputs.doc }}
+        run: python3 scripts/ci-test-report.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: flaky-tests-${{ github.job }}
+          path: flaky.txt
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Record link durations
         if: always()
         run: python3 scripts/ci-linker.py --summary "$DUTCHMAN_LINK_TIMES" >> "$GITHUB_STEP_SUMMARY"
@@ -672,7 +731,36 @@ jobs:
         with:
           shared-key: test-ubuntu-24.04-arm-debug
           save-if: false
-      - run: cargo test --workspace --locked --features dutchman-gui/test-support
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      # A failed test is retried once (.config/nextest.toml). Doc tests are not run by nextest.
+      # Both statuses go to the report, which decides the job's result.
+      - name: Run the tests
+        id: tests
+        shell: bash
+        run: |
+          set +e
+          rm -f "${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml"
+          cargo nextest run --workspace --locked --features dutchman-gui/test-support --profile ci
+          echo "nextest=$?" >> "$GITHUB_OUTPUT"
+          cargo test --doc --workspace --locked --features dutchman-gui/test-support
+          echo "doc=$?" >> "$GITHUB_OUTPUT"
+          exit 0
+      - name: Report the test results
+        if: always() && steps.tests.outcome != 'skipped'
+        shell: bash
+        env:
+          NEXTEST_STATUS: ${{ steps.tests.outputs.nextest }}
+          DOC_STATUS: ${{ steps.tests.outputs.doc }}
+        run: python3 scripts/ci-test-report.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: flaky-tests-${{ github.job }}
+          path: flaky.txt
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Record link durations
         if: always()
         run: python3 scripts/ci-linker.py --summary "$DUTCHMAN_LINK_TIMES" >> "$GITHUB_STEP_SUMMARY"
@@ -739,7 +827,10 @@ jobs:
   test-macos:
     name: test (macos-latest)
     needs: changes
-    if: ((needs.changes.outputs.full == 'true' || github.event_name == 'merge_group') && needs.changes.outputs.rust == 'true') || (github.event_name == 'pull_request' && needs.changes.outputs.macos == 'true')
+    # Not in the merge queue: GitHub rarely has a hosted macOS runner free, and a queue batch would
+    # wait for one. It runs on every push to main (a red run updates the main CI issue), nightly,
+    # and on pull requests that touch macOS paths.
+    if: (needs.changes.outputs.full == 'true' && needs.changes.outputs.rust == 'true') || (github.event_name == 'pull_request' && needs.changes.outputs.macos == 'true')
     runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || needs.changes.outputs.mac != 'true') && 'macos-latest' || fromJSON('["self-hosted","macOS","ARM64","mini256"]') }}
     timeout-minutes: 95
     env:
@@ -982,7 +1073,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SOLIDCRAFT_CACHE: solidcraft-cache
         run: |
-          # "newest" follows NEWEST_SOLIDCRAFT (0.58); retain the separate 0.18.2 floor job.
+          # "newest" follows NEWEST_SOLIDCRAFT (0.60); retain the separate 0.18.2 floor job.
           if [ "$SOLIDCRAFT_VERSION" = newest ]; then
             SOLIDCRAFT_VERSION=$(sed -n 's/^pub const NEWEST_SOLIDCRAFT: \[u64; 2\] = \[0, \([0-9]*\)\];$/0.\1/p' crates/dutchman-solidcraft/src/verify.rs)
             [[ $SOLIDCRAFT_VERSION =~ ^0\.[0-9]+$ ]] || { echo "NEWEST_SOLIDCRAFT not found" >&2; exit 1; }
@@ -1080,7 +1171,7 @@ jobs:
               "test": code or (event == "pull_request" and outputs.get("platform") == "true"), "docs": not code,
               "wasm": native, "msrv": native or outputs.get("lockfile") == "true",
               "solidcraft-roundtrip": native or (event == "merge_group" and code) or (event == "pull_request" and outputs.get("floor") == "true"),
-              "test-macos": ((full or event == "merge_group") and outputs.get("rust") == "true") or (event == "pull_request" and outputs.get("macos") == "true"),
+              "test-macos": (full and outputs.get("rust") == "true") or (event == "pull_request" and outputs.get("macos") == "true"),
               "placements": full or (event == "merge_group" and code) or (event == "pull_request" and outputs.get("placements") == "true"),
               "release-build": event == "workflow_dispatch" and os.environ["RELEASE_BUILDS"] == "true",
           }
