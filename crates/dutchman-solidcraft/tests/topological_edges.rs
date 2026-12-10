@@ -458,11 +458,11 @@ fn topological_paths_prove_every_edge_and_refuse_ambiguous_or_split_bodies() {
 fn topological_closed_sweep_paths_keep_the_traversal_refusal() {
     let mut wire = path_wire();
     wire["model"]["features"][2]["definition"]["value"]["value"]["path"]["value"]["edges"] =
-        json!(["ring"]);
+        json!(["test:historical:edge#ring"]);
     let state = &mut wire["model"]["feature_input_topologies"][0];
-    state["edges"] = json!(["ring"]);
+    state["edges"] = json!(["test:historical:edge#ring"]);
     state["edge_geometry"] = json!([sample(
-        "ring",
+        "test:historical:edge#ring",
         [5.0, 0.0, 0.0],
         [-5.0, 0.0, 0.0],
         [5.0, 0.0, 0.0],
@@ -824,7 +824,7 @@ fn topological_closed_chains_refuse_unproven_traversal_with_twist_and_scale() {
             [-1.0, 0.0, 0.0],
         ),
         sample(
-            "second",
+            "test:historical:edge#second",
             [-5.0, 0.0, 0.0],
             [0.0, -5.0, 0.0],
             [5.0, 0.0, 0.0],
@@ -840,7 +840,7 @@ fn topological_closed_chains_refuse_unproven_traversal_with_twist_and_scale() {
             [1.0, 0.0, 0.0],
         ),
         sample(
-            "second",
+            "test:historical:edge#second",
             [10.0, 0.0, 0.0],
             [10.0, 5.0, 0.0],
             [10.0, 10.0, 0.0],
