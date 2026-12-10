@@ -8815,7 +8815,7 @@ mod tests {
         ];
         assert_eq!(
             running_file_line(&rows).unwrap(),
-            "Assembly.iam: building history (1 other file running)\nStill checking Bracket (rebuilt history): 1 min 1 s"
+            "Assembly.iam: building history (1 other file running)\nStill checking Bracket (rebuilt history) in SolidCraft: 1 min 1 s (--no-verify skips this step)"
         );
         rows.push(row("another.iam", Status::Converting, 10_000, 10_000));
         assert!(running_file_line(&rows)

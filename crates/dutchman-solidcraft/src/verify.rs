@@ -4661,8 +4661,14 @@ mod cli_tests {
         assert!(!beats.is_empty());
         for event in beats {
             let line = event.running_line();
-            assert!(line.contains("checking the design in SolidCraft"));
-            assert!(line.contains("--no-verify"));
+            let step = event.running.as_ref().unwrap();
+            if step.limit_ms.is_some_and(|limit| step.elapsed_ms >= limit) {
+                assert!(line.contains("limit and stopped;"));
+                assert!(!line.contains("--no-verify"));
+            } else {
+                assert!(line.contains("in SolidCraft:"));
+                assert!(line.ends_with("(--no-verify skips this step)"));
+            }
             assert!(event.running.as_ref().unwrap().elapsed_ms >= 1000);
         }
     }
@@ -4694,7 +4700,7 @@ mod cli_tests {
                 && s.kind == dutchman_core::StepKind::CheckingOriginal
                 && s.elapsed_ms >= 20)
             && e.running_line().contains(
-                "the history is kept unverified and hidden beside the imported geometry."
+                "the history is kept, unverified and hidden, beside the imported geometry."
             )));
         assert!(events
             .last()
