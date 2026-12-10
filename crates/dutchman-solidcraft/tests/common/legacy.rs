@@ -273,6 +273,8 @@ fn operation(op: &Value) -> Value {
         "datum_principal_plane" => Some(principal(value["plane"].as_str().unwrap_or("top"))),
         "extrude" => extrude(value),
         "revolve" => revolve(value),
+        "hole" => hole(value),
+        "cosmetic_thread" => cosmetic_thread(value),
         _ => None,
     };
     converted.unwrap_or_else(|| native(kind))
@@ -517,6 +519,388 @@ fn parameter(row: &Value, scope: &str, members: &[String]) -> Value {
         out["owner"] = json!({"kind": "feature", "value": owner});
     }
     out
+}
+
+/// Faces of the final geometry, picked in the input state and resolved to those faces.
+fn face_pick(ids: &[Value]) -> Option<Value> {
+    let picks: Option<Vec<Value>> = ids
+        .iter()
+        .map(|id| {
+            Some(
+                json!({"target": {"kind": "feature_result", "value": feature_id(1)},
+                "resolved": [{"kind": "face", "value": id.as_str()?}]}),
+            )
+        })
+        .collect();
+    let picks = picks.filter(|picks| !picks.is_empty())?;
+    Some(json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": picks}}))
+}
+
+/// The faces a legacy face selection names, when it names final faces.
+fn face_ids(selection: &Value) -> Option<&Vec<Value>> {
+    match selection["kind"].as_str()? {
+        "faces" => selection["value"].as_array(),
+        "resolved" => selection["value"]["faces"].as_array(),
+        _ => None,
+    }
+}
+
+fn unit3(v: &Value) -> Option<Value> {
+    let (x, y, z) = (v["x"].as_f64()?, v["y"].as_f64()?, v["z"].as_f64()?);
+    let length = (x * x + y * y + z * z).sqrt();
+    (length.is_finite() && length > 0.0).then(|| xyz([x / length, y / length, z / length]))
+}
+
+fn resolved(value: Value) -> Value {
+    json!({"inputs": [], "after": [], "resolved_in": {}, "resolved": value})
+}
+
+/// A positive literal length, or `None` for what a design dimension cannot state.
+fn length(value: &Value) -> Option<Value> {
+    value
+        .as_f64()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| lit(json!(v)))
+}
+
+fn angle(value: &Value) -> Option<Value> {
+    value
+        .as_f64()
+        .filter(|v| *v > 0.0 && *v < std::f64::consts::PI)
+        .map(|v| lit(json!(v)))
+}
+
+fn hole(value: &Value) -> Option<Value> {
+    let known = [
+        "profile",
+        "profile_filter",
+        "direction",
+        "placements",
+        "face",
+        "shape",
+        "extent",
+        "bottom",
+        "taper_angle",
+    ];
+    if value
+        .as_object()?
+        .keys()
+        .any(|key| !known.contains(&key.as_str()))
+    {
+        return None;
+    }
+    let mut out = Map::new();
+    let mut direction = unit3(&value["direction"]);
+    if value.get("direction").is_some_and(|d| !d.is_null()) && direction.is_none() {
+        return None;
+    }
+    match value.get("placements").and_then(Value::as_array) {
+        Some(placements) if value.get("profile").is_none_or(Value::is_null) => {
+            let mut points = Vec::new();
+            for placement in placements {
+                if placement["kind"] != "directed" {
+                    return None;
+                }
+                let along = unit3(&placement["direction"])?;
+                if direction.get_or_insert_with(|| along.clone()) != &along {
+                    return None;
+                }
+                points.push(resolved(placement["position"].clone()));
+            }
+            out.insert(
+                "positions".to_owned(),
+                json!({"kind": "placed", "value": points}),
+            );
+        }
+        Some(_) => return None,
+        None => {
+            let profile = &value["profile"];
+            let centers = match value["profile_filter"].as_str().unwrap_or("all") {
+                "points" => json!(["points"]),
+                "circles" => json!(["circles"]),
+                "points_and_circles" => json!(["points", "circles"]),
+                "arcs" => json!(["arcs"]),
+                "points_and_arcs" => json!(["points", "arcs"]),
+                "circles_and_arcs" => json!(["circles", "arcs"]),
+                "all" => json!(["points", "circles", "arcs"]),
+                _ => return None,
+            };
+            let positions = match profile["kind"].as_str()? {
+                "sketch" => json!({"kind": "points", "value": {
+                    "points": whole_sketch_pick(profile["value"].as_str()?), "centers": centers}}),
+                "sketch_entities" => {
+                    let picks: Option<Vec<Value>> = profile["value"]["entities"]
+                        .as_array()?
+                        .iter()
+                        .map(|id| {
+                            Some(
+                                json!({"target": {"kind": "sketch_entity", "value": id.as_str()?}}),
+                            )
+                        })
+                        .collect();
+                    json!({"kind": "points", "value": {"points": {"at": {"kind": "input"},
+                        "picks": {"kind": "named", "value": picks?}}, "centers": centers}})
+                }
+                _ => return None,
+            };
+            out.insert("positions".to_owned(), positions);
+        }
+    }
+    if let Some(direction) = direction {
+        out.insert("direction".to_owned(), resolved(direction));
+    }
+    if let Some(face) = value.get("face").filter(|face| !face.is_null()) {
+        out.insert("start".to_owned(), face_pick(face_ids(face)?)?);
+    }
+    let shape = &value["shape"];
+    if shape.get("exit_kind").is_some_and(|kind| !kind.is_null()) {
+        return None;
+    }
+    let construction = &shape["construction"];
+    if construction["kind"] != "form" {
+        return None;
+    }
+    let form = &construction["value"]["kind"];
+    let mut bore = Map::new();
+    bore.insert("kind".to_owned(), json!("bore"));
+    if !shape["diameter"].is_null() {
+        bore.insert("diameter".to_owned(), length(&shape["diameter"])?);
+    }
+    let bottom = &value["bottom"];
+    let drill = |angle_value: &Value| -> Option<Value> {
+        let to_tip = bottom["depth_to_tip"].as_bool() == Some(true);
+        Some(
+            json!({"kind": "drill_point", "value": {"angle": angle(angle_value)?,
+            "depth_to": if to_tip { "tip" } else { "shoulder" }}}),
+        )
+    };
+    match form["kind"].as_str()? {
+        "simple" => {}
+        "simple_drilled" => {
+            bore.insert("bottom".to_owned(), drill(&form["drill_point_angle"])?);
+        }
+        "counterbore" | "counterbore_drilled" => {
+            bore.insert(
+                "head".to_owned(),
+                json!({"kind": "counterbore", "value": {
+                    "diameter": length(&form["diameter"])?, "depth": length(&form["depth"])?}}),
+            );
+            if form["kind"] == "counterbore_drilled" {
+                bore.insert("bottom".to_owned(), drill(&form["drill_point_angle"])?);
+            }
+        }
+        "countersink" => {
+            bore.insert(
+                "head".to_owned(),
+                json!({"kind": "countersink", "value": {
+                    "diameter": length(&form["diameter"])?, "angle": angle(&form["angle"])?}}),
+            );
+        }
+        "chamfer" => {
+            bore.insert(
+                "near_chamfer".to_owned(),
+                json!({"diameter": length(&form["diameter"])?, "angle": angle(&form["angle"])?}),
+            );
+        }
+        "counterdrill" => {
+            bore.insert(
+                "head".to_owned(),
+                json!({"kind": "counterdrill", "value": {}}),
+            );
+        }
+        "partial_counterbore" => {
+            let mut cone = Map::new();
+            match form["dimension"]["kind"].as_str()? {
+                "diameter" => cone.insert(
+                    "diameter".to_owned(),
+                    length(&form["dimension"]["diameter"])?,
+                ),
+                "depth" => cone.insert("depth".to_owned(), length(&form["dimension"]["depth"])?),
+                _ => return None,
+            };
+            bore.insert(
+                "head".to_owned(),
+                json!({"kind": "counterbore", "value": cone}),
+            );
+        }
+        "partial_countersink" => {
+            let mut cone = Map::new();
+            match form["dimension"]["kind"].as_str()? {
+                "diameter" => cone.insert(
+                    "diameter".to_owned(),
+                    length(&form["dimension"]["diameter"])?,
+                ),
+                "angle" => cone.insert("angle".to_owned(), angle(&form["dimension"]["angle"])?),
+                _ => return None,
+            };
+            bore.insert(
+                "head".to_owned(),
+                json!({"kind": "countersink", "value": cone}),
+            );
+        }
+        _ => return None,
+    }
+    match bottom["kind"].as_str() {
+        None => {}
+        Some("flat") => {
+            if form["kind"] == "simple_drilled" {
+                bore.remove("bottom");
+            }
+            bore.entry("bottom".to_owned())
+                .or_insert(json!({"kind": "flat"}));
+        }
+        Some("angled") => {
+            bore.insert("bottom".to_owned(), drill(&bottom["included_angle"])?);
+        }
+        Some(_) => return None,
+    }
+    if !value["taper_angle"].is_null() {
+        bore.insert("taper".to_owned(), angle(&value["taper_angle"])?);
+    }
+    out.insert("shape".to_owned(), Value::Object(bore));
+    let extent = &value["extent"];
+    let limit = match extent["kind"].as_str() {
+        None => None,
+        Some("through_all") => Some(json!({"kind": "through_all"})),
+        Some("blind") => Some(json!({"kind": "amount", "value": length(&extent["length"])?})),
+        Some("to_first") => Some(json!({"kind": "next"})),
+        Some("to_last") => Some(json!({"kind": "last"})),
+        Some("to_face") => {
+            if extent.get("offset").is_some_and(|offset| !offset.is_null()) {
+                return None;
+            }
+            Some(
+                json!({"kind": "to_geometry", "value": {"target": face_pick(face_ids(&extent["face"])?)?}}),
+            )
+        }
+        Some("unresolved") => Some(json!({"kind": "native", "value": "unresolved"})),
+        Some(_) => return None,
+    };
+    if let Some(limit) = limit {
+        out.insert("extent".to_owned(), limit);
+    }
+    let ends_at_face = out
+        .get("extent")
+        .is_some_and(|e| e["kind"] == "to_geometry");
+    if let (true, Some(Value::Object(bore))) = (ends_at_face, out.get_mut("shape")) {
+        if bore.get("bottom").is_some_and(|b| b["kind"] == "flat") {
+            bore.insert("bottom".to_owned(), json!({"kind": "trimmed"}));
+        }
+    }
+    let specification = &construction["value"]["specification"];
+    if specification["kind"] == "threaded" {
+        let mut standard = Map::new();
+        standard.insert(
+            "standard".to_owned(),
+            json!(specification["standard"]
+                .as_str()
+                .unwrap_or("ISO Metric profile")),
+        );
+        if let Some(size) = specification["designation"].as_str() {
+            standard.insert("size".to_owned(), lit(json!(size)));
+        }
+        if let Some(class) = specification["class"].as_str() {
+            standard.insert("class".to_owned(), json!(class));
+        }
+        let mut spec = Map::new();
+        spec.insert("standard".to_owned(), Value::Object(standard));
+        if let Some(pitch) = specification["pitch"].as_f64() {
+            spec.insert("pitch".to_owned(), length(&json!(pitch))?);
+        }
+        match specification["hand"].as_str() {
+            Some(hand @ ("left" | "right")) => {
+                spec.insert("hand".to_owned(), json!(hand));
+            }
+            _ => {}
+        }
+        if let Some(modeled) = specification["modeled"].as_bool() {
+            spec.insert("modeled".to_owned(), lit(json!(modeled)));
+        }
+        match specification["depth"]["kind"].as_str() {
+            Some("blind") => {
+                if let Some(depth) = length(&specification["depth"]["depth"]) {
+                    spec.insert(
+                        "length".to_owned(),
+                        json!({"kind": "blind", "value": depth}),
+                    );
+                } else {
+                    return None;
+                }
+            }
+            Some("tapped_standard") => {
+                spec.insert("length".to_owned(), json!({"kind": "standard"}));
+            }
+            _ => {}
+        }
+        out.insert("thread".to_owned(), Value::Object(spec));
+    }
+    out.insert("series".to_owned(), json!([]));
+    out.insert("native_options".to_owned(), json!({}));
+    out.insert("source_settings".to_owned(), json!({}));
+    Some(json!({"kind": "hole", "value": out}))
+}
+
+fn whole_sketch_pick(sketch: &str) -> Value {
+    profile(sketch)
+}
+
+fn cosmetic_thread(value: &Value) -> Option<Value> {
+    let known = [
+        "face",
+        "standard",
+        "designation",
+        "diameter",
+        "pitch",
+        "modeled",
+        "extent",
+    ];
+    if value
+        .as_object()?
+        .keys()
+        .any(|key| !known.contains(&key.as_str()))
+    {
+        return None;
+    }
+    let face = face_pick(face_ids(&value["face"])?)?;
+    let mut standard = Map::new();
+    standard.insert(
+        "standard".to_owned(),
+        json!(value["standard"].as_str().unwrap_or("ISO Metric profile")),
+    );
+    let mut spec = Map::new();
+    match value["designation"].as_str() {
+        Some(size) => {
+            standard.insert("size".to_owned(), lit(json!(size)));
+        }
+        None => {
+            if let Some(diameter) = value["diameter"].as_f64() {
+                spec.insert("major_diameter".to_owned(), length(&json!(diameter))?);
+            }
+        }
+    }
+    spec.insert("standard".to_owned(), Value::Object(standard));
+    if let Some(pitch) = value["pitch"].as_f64() {
+        spec.insert("pitch".to_owned(), length(&json!(pitch))?);
+    }
+    if let Some(modeled) = value["modeled"].as_bool() {
+        spec.insert("modeled".to_owned(), lit(json!(modeled)));
+    }
+    match value["extent"]["kind"].as_str() {
+        Some("through") => {
+            spec.insert("length".to_owned(), json!({"kind": "full"}));
+        }
+        Some("blind") => {
+            spec.insert(
+                "length".to_owned(),
+                json!({"kind": "blind", "value": length(&value["extent"]["length"])?}),
+            );
+        }
+        _ => {}
+    }
+    Some(
+        json!({"kind": "thread", "value": {"face": face, "spec": spec,
+        "native_options": {}, "source_settings": {}}}),
+    )
 }
 
 #[allow(dead_code)]

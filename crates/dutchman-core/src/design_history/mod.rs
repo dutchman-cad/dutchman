@@ -31,6 +31,7 @@
 pub(crate) mod configuration;
 mod datum;
 mod extent;
+mod hole;
 mod json;
 mod ops;
 mod parameters;
