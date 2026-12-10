@@ -821,6 +821,19 @@ fn read_studio(
                 Ok(definition)
             })
         };
+        let assumed_crossings = inputs
+            .regions
+            .try_borrow_mut()
+            .map_err(|_| {
+                Error::Decode("the sketch-region recovery state is already in use".into())
+            })?
+            .take_crossing_assumptions();
+        if assumed_crossings != 0 {
+            report.push_coded(crate::Severity::Degraded,
+                feature.get("name").and_then(Value::as_str).unwrap_or("Sketch region"),
+                "onshape/sketch-region.crossing-order-assumed",
+                format!("Assumed canonical circle-angle crossing order for {assumed_crossings} trim vertices: side +1 selects the lower angle and side -1 the higher angle; the stored query has no explicit crossing order"));
+        }
         // A referenced studio shares the caller's resource session. Record losses
         // remain local, but an exhausted caller budget must still stop conversion.
         if let Some(resource) = ctx.resource_refusal() {

@@ -16,6 +16,7 @@ const OUTPUT_BYTES: usize = 8 << 20;
 const BUDGET_LOSS: &str = "the sketch region recovery work or boundary output budget is exhausted; simplify the sketch or split the bundle";
 
 struct Budget {
+    assumed_crossings: usize,
     work: usize,
     output: usize,
     bytes: usize,
@@ -91,6 +92,10 @@ pub(super) struct Recovery {
 }
 
 impl Recovery {
+    pub(super) fn take_crossing_assumptions(&mut self) -> usize {
+        std::mem::take(&mut self.budget.assumed_crossings)
+    }
+
     pub(super) fn exhausted(&self) -> bool {
         self.budget.exhausted
     }
@@ -108,6 +113,7 @@ impl Default for Recovery {
     fn default() -> Self {
         Self {
             budget: Budget {
+                assumed_crossings: 0,
                 work: WORK_LIMIT,
                 output: OUTPUT_LIMIT,
                 bytes: OUTPUT_BYTES,
@@ -427,7 +433,7 @@ fn line_crossing(line: &Edge, other: &Edge) -> Mapping<f64> {
     Ok(parameters[0])
 }
 
-/// A full circle becomes an arc only when each stored vertex proves one crossing.
+/// Resolve circle trim vertices, recording the fallback when side tags order two crossings.
 fn circle_interval(
     edge: &Value,
     native: &str,
@@ -514,13 +520,30 @@ fn circle_interval_in_model(
             return Err(refused.into());
         }
         let points = intersections(circle, other)?;
-        let [point] = points.as_slice() else {
-            return Err("the circle trim vertex has zero or multiple solved crossings; an explicit crossing order is not supported yet".into());
-        };
         let center = circle.geometry.get("center").ok_or(refused)?;
-        let angle = (point[1] - super::number(center, "v")?)
-            .atan2(point[0] - super::number(center, "u")?)
-            .rem_euclid(std::f64::consts::TAU);
+        let cx = super::number(center, "u")?;
+        let cy = super::number(center, "v")?;
+        let mut angles: Vec<_> = points
+            .iter()
+            .map(|point| {
+                (point[1] - cy)
+                    .atan2(point[0] - cx)
+                    .rem_euclid(std::f64::consts::TAU)
+            })
+            .collect();
+        angles.sort_by(f64::total_cmp);
+        let angle = match angles.as_slice() {
+            [angle] => *angle,
+            [low, high] if low != high => {
+                budget.assumed_crossings = budget.assumed_crossings.checked_add(1).ok_or(BUDGET_LOSS)?;
+                match side.as_i64() {
+                    Some(1) => *low,
+                    Some(-1) => *high,
+                    _ => return Err(refused.into()),
+                }
+            }
+            _ => return Err("the circle trim vertex has no unique crossing or pair of crossings; this intersection is not supported yet".into()),
+        };
         let target = match (side.as_i64(), clockwise) {
             (Some(1), false) | (Some(-1), true) => &mut start,
             (Some(-1), false) | (Some(1), true) => &mut end,
@@ -2229,8 +2252,22 @@ mod circle_trim_tests {
             .pop();
         assert!(resolve(&one, &model, false).is_err());
         model.sketch_entities[2]["geometry"]["start"]["v"] = json!(-3.0);
-        assert!(resolve(&edge, &model, false)
-            .unwrap_err()
-            .contains("multiple solved crossings"));
+        let mut recovery = Recovery::default();
+        let range =
+            circle_interval_in_model(&edge, native, "round", &model, false, &mut recovery.budget)
+                .unwrap();
+        assert!((range[1] - 3.0 * std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        assert_eq!(recovery.take_crossing_assumptions(), 1);
+        assert_eq!(recovery.take_crossing_assumptions(), 0);
+        // A diameter crosses the circle twice. Opposite vertex sides retain
+        // the canonical interval between the two crossings, with a named assumption.
+        let twice = json!({"disambiguationData":[{"disambiguationType":"TOPOLOGY",
+            "entities":[vertex("cut",1), vertex("cut",-1)]}]});
+        let range =
+            circle_interval_in_model(&twice, native, "round", &model, false, &mut recovery.budget)
+                .unwrap();
+        assert!((range[0] - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        assert!((range[1] - 3.0 * std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        assert_eq!(recovery.take_crossing_assumptions(), 2);
     }
 }
