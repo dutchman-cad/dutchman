@@ -52,11 +52,13 @@ pub(crate) struct DesignParameter {
     /// The name of the owning feature, when it has one.
     pub(crate) owner_name: Option<String>,
     pub(crate) ordinal: u32,
+    /// The A1 address of the spreadsheet cell the parameter holds, when it is one.
+    pub(crate) cell: Option<String>,
     pub(crate) name: String,
     pub(crate) expression: String,
     pub(crate) value: Option<ParameterValue>,
-    /// The parameters its expression names, by identity. The design layer states none in the
-    /// source text it keeps, so names alone tie an expression to its parameters.
+    /// The parameters its expression names, by identity. The design layer keeps the resolved
+    /// reference, not the spelling, so the expression is spelled by the name of what it names.
     pub(crate) dependencies: Vec<Id>,
     pub(crate) properties: BTreeMap<String, String>,
 }
@@ -143,10 +145,11 @@ fn design(model: &Model) -> Vec<DesignParameter> {
                 owner: parameter.owner.map(Id),
                 owner_name: entry.feature,
                 ordinal: u32::try_from(ordinal).unwrap_or(u32::MAX),
+                cell: parameter.cell,
                 name: entry.name,
                 expression: entry.expression,
                 value,
-                dependencies: Vec::new(),
+                dependencies: parameter.dependencies.into_iter().map(Id).collect(),
                 properties: BTreeMap::new(),
             }
         })
