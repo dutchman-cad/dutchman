@@ -1,4 +1,5 @@
 {
+  "onshape.min_interval": {"source": "Minimum seconds between API calls (queued links too)", "text": "Mindestabstand zwischen API-Aufrufen in Sekunden (auch für Links in der Warteschlange)"},
   "replace_window.late_explain_many": {"source": "These designs appeared while converting. Replace them, or keep both?", "text": "Während der Konvertierung sind diese Konstruktionen hinzugekommen. Ersetzen oder beide behalten?"},
   "replace_window.continue": {"source": "Continue", "text": "Weiter"},
   "replace_window.late_explain": {"source": "A design appeared while converting. Replace it, or keep both?", "text": "Während der Konvertierung ist eine Konstruktion hinzugekommen. Ersetzen oder beide behalten?"},

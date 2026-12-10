@@ -1032,14 +1032,14 @@ impl App {
         self.intake.fetch = fetch;
         self.intake.continue_fetch = fetch;
         // No estimate, so no question: the fetch runs as before.
-        self.intake.estimate = |_, _| Ok(0);
+        self.intake.estimate = |_, _, _| Ok(0);
     }
 
     /// Replaces the call estimate for headless UI tests.
     #[doc(hidden)]
     pub fn set_estimate_for_test(
         &mut self,
-        estimate: fn(String, Option<PathBuf>) -> Result<u32, String>,
+        estimate: fn(String, Option<PathBuf>, f64) -> Result<u32, String>,
     ) {
         self.intake.estimate = estimate;
     }
@@ -1136,6 +1136,7 @@ impl App {
 
     fn open_source(&mut self, source: crate::paste::Source, ctx: &egui::Context) {
         self.intake.assembly_step = self.onshape.assembly_step;
+        self.intake.min_interval = self.onshape.min_interval;
         if self.out_dir.is_none() {
             // Local inputs already supply their normal default. Online inputs have no
             // source folder, so use the existing output picker before starting work.
@@ -1319,6 +1320,7 @@ impl App {
             .show(ctx, |ui| {
                 let (before, number, after) =
                     crate::onshape::approval_parts(approval.estimate, approval.resume);
+                let before = if !self.intake.queue.is_empty() { "The remaining queued documents need about ".to_owned() } else { before };
                 let mut text = egui::text::LayoutJob::default();
                 let plain = egui::TextStyle::Body.resolve(ui.style());
                 let bold =
@@ -1328,6 +1330,9 @@ impl App {
                     text.append(&part, 0.0, egui::TextFormat::simple(font.clone(), colour));
                 }
                 ui.label(text);
+                if let Some(calls) = approval.estimate {
+                    ui.label(format!("Remaining queued fetches: about {calls} calls; about {:.1} seconds of pacing, plus network and processing time. Listing documents for this estimate uses up to three calls per link.", f64::from(calls.saturating_sub(1)) * self.intake.min_interval));
+                }
                 ui.horizontal(|ui| {
                     go = ui.button("Continue").clicked();
                     cancel = ui.button("Cancel").clicked();
@@ -5520,6 +5525,10 @@ impl eframe::App for App {
         let mut settings = saved_choices(&self.options, self.custom);
         if let Some(object) = settings.as_object_mut() {
             object.insert(
+                "onshape_min_interval".into(),
+                serde_json::json!(self.onshape.min_interval),
+            );
+            object.insert(
                 "onshape_assembly_step".into(),
                 serde_json::json!(self.onshape.assembly_step),
             );
@@ -6929,6 +6938,7 @@ mod tests {
         assert_eq!(stored[crate::onshape::KEYS_SAVED_KEY], Value::Bool(false));
         // Saved keys: the marker is on, and the next start shows connected without a read.
         harness.state_mut().preview_onshape(Some("Test designer"));
+        harness.state_mut().onshape.min_interval = 1.25;
         let mut storage = Storage::default();
         eframe::App::save(harness.state_mut(), &mut storage);
         let stored: Value =
@@ -6937,6 +6947,7 @@ mod tests {
         assert_eq!(stored[crate::onshape::KEYS_SAVED_KEY], Value::Bool(true));
         let restored = crate::onshape::Panel::new(&harness.ctx).restore_settings(Some(&stored));
         assert!(restored.connected());
+        assert_eq!(restored.min_interval, 1.25);
         assert_eq!(count.load(Ordering::SeqCst), 0);
     }
 

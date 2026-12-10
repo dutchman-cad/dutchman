@@ -43,6 +43,8 @@ progress, the pause and how long it lasts, done or stopped, and the reason an ex
 with the **Stop**, **Open** and **Download CAD Lifeboat** buttons. The message CAD Lifeboat adds
 itself and the errors when the export job can't be written stay English for now.
 
+The saved Onshape API pacing control uses English and German catalog text.
+
 The **Connect Onshape** window uses the catalogs too: its title, the Keychain note, the link
 field's label and hint, the API keys form with its **Test connection** and **Save** buttons,
 the connected line with **Change keys** and **Disconnect**, the saved keys' host, the API
