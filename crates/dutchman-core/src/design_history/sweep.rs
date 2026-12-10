@@ -1,22 +1,53 @@
 //! Design operands projected for the existing history mapper.
-use std::collections::BTreeMap;
-use serde_json::{json, Value};
 use super::json::{kind, number, payload, text, vector, xyz};
-use super::{Plan, sketch::Sketches, parameters::Binder};
-pub(super) fn project(operation: &Value, feature: &str, plan: &Plan, _sketches: &Sketches<'_>, _binder: &Binder<'_>) -> Result<(Value, Vec<String>), String> {
- let _: cadmpeg_ir::design::ops::swept::Sweep = serde_json::from_value(operation.clone()).map_err(|e| format!("the sweep is not completely readable: {e}"))?;
- let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches").chain(super::json::rows(&plan.design, "spatial_sketches")).cloned().collect();
- let entity_rows: Vec<Value> = super::json::rows(&plan.design, "sketch_entities").chain(super::json::rows(&plan.design, "spatial_sketch_entities")).cloned().collect();
- let sketches = index(&sketches_rows)?;
- let entities = index(&entity_rows)?;
- let positions = plan.positions.iter().map(|(k,v)| (k.as_str(), *v)).collect();
- let selections = Selections { sketches: &sketches, entities: &entities, positions: &positions, consumer: feature };
- for field in ["native_options", "source_settings"] {
- if operation.get(field).and_then(Value::as_object).is_none_or(|m| !m.is_empty()) { return Err(format!("sweep {field} are not supported yet")); }
- }
- let row = normalize(operation, &selections)?;
- let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
- Ok((json!({"kind":"sweep","value":row.get("kind").map_or_else(|| row.clone(), |_| { let mut r = row.clone(); if let Some(o) = r.as_object_mut() { o.remove("kind"); } r })}), dependencies))
+use super::{parameters::Binder, sketch::Sketches, Plan};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+pub(super) fn project(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+    _sketches: &Sketches<'_>,
+    _binder: &Binder<'_>,
+) -> Result<(Value, Vec<String>), String> {
+    let _: cadmpeg_ir::design::ops::swept::Sweep = serde_json::from_value(operation.clone())
+        .map_err(|e| format!("the sweep is not completely readable: {e}"))?;
+    let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches")
+        .chain(super::json::rows(&plan.design, "spatial_sketches"))
+        .cloned()
+        .collect();
+    let entity_rows: Vec<Value> = super::json::rows(&plan.design, "sketch_entities")
+        .chain(super::json::rows(&plan.design, "spatial_sketch_entities"))
+        .cloned()
+        .collect();
+    let sketches = index(&sketches_rows)?;
+    let entities = index(&entity_rows)?;
+    let positions = plan
+        .positions
+        .iter()
+        .map(|(k, v)| (k.as_str(), *v))
+        .collect();
+    let selections = Selections {
+        sketches: &sketches,
+        entities: &entities,
+        positions: &positions,
+        consumer: feature,
+    };
+    for field in ["native_options", "source_settings"] {
+        if operation
+            .get(field)
+            .and_then(Value::as_object)
+            .is_none_or(|m| !m.is_empty())
+        {
+            return Err(format!("sweep {field} are not supported yet"));
+        }
+    }
+    let row = normalize(operation, &selections)?;
+    let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
+    Ok((
+        json!({"kind":"sweep","value":row.get("kind").map_or_else(|| row.clone(), |_| { let mut r = row.clone(); if let Some(o) = r.as_object_mut() { o.remove("kind"); } r })}),
+        dependencies,
+    ))
 }
 fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
     let mut out = BTreeMap::new();
@@ -256,12 +287,16 @@ fn extent_row(extent: &Value) -> Result<Value, String> {
     Ok(Value::Object(row))
 }
 
-
 #[cfg(test)]
 mod tests;
 
 /// Name every sketch carrier read by the normalized operand and verify its rows.
-pub(super) fn dependencies(row: &Value, feature: &str, plan: &Plan, sketches: &Sketches<'_>) -> Result<Vec<String>, String> {
+pub(super) fn dependencies(
+    row: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+) -> Result<Vec<String>, String> {
     let mut refs = Vec::new();
     crate::assembly::strings(row, &mut refs);
     let mut dependencies = std::collections::BTreeSet::new();
@@ -269,11 +304,21 @@ pub(super) fn dependencies(row: &Value, feature: &str, plan: &Plan, sketches: &S
         if let Some(carrier) = plan.sketch_features.get(id) {
             sketches.build(id)?;
             dependencies.insert(carrier.clone());
-        } else if let Some(record) = super::json::rows(&plan.design, "spatial_sketches").find(|r| text(r, "id") == Some(id)) {
+        } else if let Some(record) =
+            super::json::rows(&plan.design, "spatial_sketches").find(|r| text(r, "id") == Some(id))
+        {
             let owner = text(record, "owner").ok_or("a spatial sketch has no owner")?;
-            let producer = plan.positions.get(owner).ok_or("a spatial sketch owner is outside the scope")?;
-            let consumer = plan.positions.get(feature).ok_or("its feature is not in the timeline")?;
-            if producer >= consumer { return Err("its path sketch is not available at input".into()); }
+            let producer = plan
+                .positions
+                .get(owner)
+                .ok_or("a spatial sketch owner is outside the scope")?;
+            let consumer = plan
+                .positions
+                .get(feature)
+                .ok_or("its feature is not in the timeline")?;
+            if producer >= consumer {
+                return Err("its path sketch is not available at input".into());
+            }
             super::spatial::project(&plan.design, id)?;
             dependencies.insert(owner.to_owned());
         }

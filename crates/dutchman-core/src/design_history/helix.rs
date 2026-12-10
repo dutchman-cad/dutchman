@@ -1,17 +1,40 @@
 //! Design operands projected for the existing history mapper.
-use std::collections::BTreeMap;
-use serde_json::{json, Value};
 use super::json::{kind, number, payload, text, vector, xyz};
-use super::{Plan, sketch::Sketches, parameters::Binder};
-pub(super) fn project(operation: &Value, feature: &str, plan: &Plan, _sketches: &Sketches<'_>, _binder: &Binder<'_>) -> Result<(Value, Vec<String>), String> {
- let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches").chain(super::json::rows(&plan.design, "spatial_sketches")).cloned().collect();
- let _entity_rows: Vec<Value> = super::json::rows(&plan.design, "sketch_entities").chain(super::json::rows(&plan.design, "spatial_sketch_entities")).cloned().collect();
- let sketches = sketches_rows.iter().filter_map(|r| Some((text(r,"id")?,r))).collect();
- let current = plan.positions.get(feature).ok_or("a helix has no timeline position")?;
- let earlier = plan.features.iter().filter(|(id,_)| plan.positions.get(*id).is_some_and(|p| p < current)).map(|(id,row)| (id.as_str(),row)).collect();
- let row = normalize(operation, &sketches, &earlier)?;
- let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
- Ok((json!({"kind":"helical_sweep","value":row}), dependencies))
+use super::{parameters::Binder, sketch::Sketches, Plan};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+pub(super) fn project(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+    _sketches: &Sketches<'_>,
+    _binder: &Binder<'_>,
+) -> Result<(Value, Vec<String>), String> {
+    let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches")
+        .chain(super::json::rows(&plan.design, "spatial_sketches"))
+        .cloned()
+        .collect();
+    let _entity_rows: Vec<Value> = super::json::rows(&plan.design, "sketch_entities")
+        .chain(super::json::rows(&plan.design, "spatial_sketch_entities"))
+        .cloned()
+        .collect();
+    let sketches = sketches_rows
+        .iter()
+        .filter_map(|r| Some((text(r, "id")?, r)))
+        .collect();
+    let current = plan
+        .positions
+        .get(feature)
+        .ok_or("a helix has no timeline position")?;
+    let earlier = plan
+        .features
+        .iter()
+        .filter(|(id, _)| plan.positions.get(*id).is_some_and(|p| p < current))
+        .map(|(id, row)| (id.as_str(), row))
+        .collect();
+    let row = normalize(operation, &sketches, &earlier)?;
+    let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
+    Ok((json!({"kind":"helical_sweep","value":row}), dependencies))
 }
 fn normalize(
     operation: &Value,
@@ -173,7 +196,6 @@ fn normalize(
         "left_handed":hand == "left","reversed":false}}),
     )
 }
-
 
 #[cfg(test)]
 mod tests;

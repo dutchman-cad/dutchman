@@ -1,19 +1,44 @@
 //! Design operands projected for the existing history mapper.
-use std::collections::BTreeMap;
-use serde_json::{json, Value};
 use super::json::{kind, literal, payload, text};
-use super::{Plan, sketch::Sketches, parameters::Binder};
-pub(super) fn project(operation: &Value, feature: &str, plan: &Plan, _sketches: &Sketches<'_>, _binder: &Binder<'_>) -> Result<(Value, Vec<String>), String> {
- let _: cadmpeg_ir::design::ops::swept::Loft = serde_json::from_value(operation.clone()).map_err(|e| format!("the loft is not completely readable: {e}"))?;
- let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches").chain(super::json::rows(&plan.design, "spatial_sketches")).cloned().collect();
- let entity_rows: Vec<Value> = super::json::rows(&plan.design, "sketch_entities").chain(super::json::rows(&plan.design, "spatial_sketch_entities")).cloned().collect();
- let sketches = index(&sketches_rows)?;
- let entities = index(&entity_rows)?;
- let positions = plan.positions.iter().map(|(k,v)| (k.as_str(), *v)).collect();
- let selections = Selections { sketches: &sketches, entities: &entities, positions: &positions, consumer: *plan.positions.get(feature).ok_or("a loft has no timeline position")? };
- let row = normalize(operation, &selections)?;
- let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
- Ok((json!({"kind":"loft","value":row}), dependencies))
+use super::{parameters::Binder, sketch::Sketches, Plan};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+pub(super) fn project(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+    _sketches: &Sketches<'_>,
+    _binder: &Binder<'_>,
+) -> Result<(Value, Vec<String>), String> {
+    let _: cadmpeg_ir::design::ops::swept::Loft = serde_json::from_value(operation.clone())
+        .map_err(|e| format!("the loft is not completely readable: {e}"))?;
+    let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches")
+        .chain(super::json::rows(&plan.design, "spatial_sketches"))
+        .cloned()
+        .collect();
+    let entity_rows: Vec<Value> = super::json::rows(&plan.design, "sketch_entities")
+        .chain(super::json::rows(&plan.design, "spatial_sketch_entities"))
+        .cloned()
+        .collect();
+    let sketches = index(&sketches_rows)?;
+    let entities = index(&entity_rows)?;
+    let positions = plan
+        .positions
+        .iter()
+        .map(|(k, v)| (k.as_str(), *v))
+        .collect();
+    let selections = Selections {
+        sketches: &sketches,
+        entities: &entities,
+        positions: &positions,
+        consumer: *plan
+            .positions
+            .get(feature)
+            .ok_or("a loft has no timeline position")?,
+    };
+    let row = normalize(operation, &selections)?;
+    let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
+    Ok((json!({"kind":"loft","value":row}), dependencies))
 }
 fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
     let mut out = BTreeMap::new();
@@ -223,7 +248,6 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
     }
     Ok(out)
 }
-
 
 #[cfg(test)]
 mod tests;

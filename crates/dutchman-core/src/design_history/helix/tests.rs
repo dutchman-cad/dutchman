@@ -1,5 +1,7 @@
 use super::*;
-fn position(id: &str, side: &str) -> Value { json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":id}}}) }
+fn position(id: &str, side: &str) -> Value {
+    json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":id}}})
+}
 fn document(law: &str, hand: &str) -> Value {
     let delta = json!({"records":{},"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]});
     json!({"design":{
@@ -18,18 +20,28 @@ fn document(law: &str, hand: &str) -> Value {
 }
 
 fn operand(doc: &Value) -> Result<Value, String> {
- let design = &doc["design"];
- let sketches_rows: Vec<Value> = super::super::json::rows(design,"sketches").cloned().collect();
- let sketches = sketches_rows.iter().filter_map(|r| Some((text(r,"id")?,r))).collect();
- let earlier = BTreeMap::from([("sketch-owner", &design["features"][0])]);
- normalize(&design["features"][1]["definition"]["operation"]["value"],&sketches,&earlier)
+    let design = &doc["design"];
+    let sketches_rows: Vec<Value> = super::super::json::rows(design, "sketches")
+        .cloned()
+        .collect();
+    let sketches = sketches_rows
+        .iter()
+        .filter_map(|r| Some((text(r, "id")?, r)))
+        .collect();
+    let earlier = BTreeMap::from([("sketch-owner", &design["features"][0])]);
+    normalize(
+        &design["features"][1]["definition"]["operation"]["value"],
+        &sketches,
+        &earlier,
+    )
 }
 #[test]
 fn projects_source_operands_and_refuses_unknown_options() {
- let doc = document("pitch_height", "left");
- let row = operand(&doc).unwrap();
- assert!(row.is_object());
- let mut doc = doc;
- doc["design"]["features"][1]["definition"]["operation"]["value"]["native_options"] = json!({"unknown":true});
- assert!(operand(&doc).is_err());
+    let doc = document("pitch_height", "left");
+    let row = operand(&doc).unwrap();
+    assert!(row.is_object());
+    let mut doc = doc;
+    doc["design"]["features"][1]["definition"]["operation"]["value"]["native_options"] =
+        json!({"unknown":true});
+    assert!(operand(&doc).is_err());
 }
