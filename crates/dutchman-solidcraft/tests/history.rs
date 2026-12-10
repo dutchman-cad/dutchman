@@ -19516,6 +19516,47 @@ fn face_extrude(up: bool, change: impl FnOnce(&mut Value)) -> Model {
     }
 }
 
+#[test]
+fn historical_face_extrude_profiles_survive_fixture_edits() {
+    for up in [false, true] {
+        let model = face_extrude(up, |_| {});
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        for name in ["Edited face extrude", "Edited again"] {
+            let feature = wire["model"]["features"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|f| f["id"] == "f3d:model:feature#3")
+                .unwrap();
+            // Force translation of the projected rows instead of retaining the design.
+            feature["name"] = json!(name);
+            let ir = common::legacy::from_value(wire).unwrap();
+            wire = dutchman_core::ir_wire::to_value(&ir).unwrap();
+            let feature = wire["model"]["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["id"] == "f3d:model:feature#3")
+                .unwrap();
+            let operation = &feature["definition"]["value"];
+            assert_eq!(operation["kind"], "extrude");
+            let profile = &operation["value"]["profile"]["value"];
+            assert_eq!(profile["kind"], "historical");
+            assert_eq!(
+                profile["value"]["faces"],
+                json!(["test:face:historical-face#target"])
+            );
+            assert_eq!(
+                wire["model"]["feature_input_topologies"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn face_extrudes_start_on_their_own_proven_profile_face() {
