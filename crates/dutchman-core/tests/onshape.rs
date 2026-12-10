@@ -24,6 +24,20 @@ fn arena(model: &Model, name: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// The kinds of the history rows, in timeline order.
+fn kinds(model: &Model) -> Vec<String> {
+    let mut rows = arena(model, "features");
+    rows.sort_by_key(|f| f["ordinal"].as_u64());
+    rows.iter()
+        .map(|f| {
+            f["definition"]["value"]["kind"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
 fn read(bytes: &[u8]) -> Result<(Model, Report), dutchman_core::Error> {
     let mut report = Report::default();
     let model = read_bytes(
