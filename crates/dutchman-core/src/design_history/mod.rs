@@ -39,6 +39,7 @@ mod loft;
 mod ops;
 mod parameters;
 mod pattern;
+mod sheet;
 mod sketch;
 mod spatial;
 pub mod states;
@@ -313,7 +314,7 @@ impl Plan {
             .get(id)
             .and_then(|feature| feature.pointer("/definition/operation"))
             .and_then(kind)
-            .is_some_and(|kind| matches!(kind, "hole" | "fillet" | "chamfer" | "shell" | "draft" | "offset"))
+            .is_some_and(|kind| matches!(kind, "hole" | "fillet" | "chamfer" | "shell" | "draft" | "offset" | "sheet_metal"))
     }
 
     /// Writes the rows of one timeline feature: the sketches it owns, then itself.

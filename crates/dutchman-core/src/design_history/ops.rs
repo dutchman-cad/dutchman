@@ -44,6 +44,7 @@ pub(super) fn project(
             super::pattern::project(payload(operation), feature, plan, sketches, binder)
         }
         Some(family @ ("shell" | "draft" | "offset")) => super::dress_up::project(family, payload(operation), feature, &plan.input_topologies, binder),
+        Some("sheet_metal") => super::sheet::project(payload(operation), feature, plan, sketches, binder),
         Some("unresolved") => Err("the source states only its family".to_owned()),
         Some("native") => Err("the source states only its own kind".to_owned()),
         Some(other) => Err(format!("a {other} is not projected yet")),
