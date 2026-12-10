@@ -11554,6 +11554,26 @@ fn a_design_cadmpeg_decodes_no_feature_of_is_a_stop_not_a_design_without_history
     );
 }
 
+/// A synthetic, unowned design parameter; the second expression explicitly binds W1.
+fn design_user_parameter(id: u32, name: &str, expression: &str, value: f64, angle: bool) -> Value {
+    let refs = if id == 2 {
+        json!([{"target": {"kind": "parameter", "value": "synthetic:parameter#1"}}])
+    } else {
+        json!([])
+    };
+    json!({
+        "id": format!("synthetic:parameter#{id}"), "scope": "synthetic:parameters",
+        "position": id, "name": name,
+        "kind": {"kind": "quantity", "value": {
+            "length": u32::from(!angle), "mass": 0, "angle": u32::from(angle), "time": 0}},
+        "unit": [{"symbol": if angle { "rad" } else { "mm" }, "power": 1}],
+        "definition": {"kind": "expression", "value": {"kind": "neutral", "value": {
+            "text": expression, "refs": refs, "measures": []}}},
+        "value": {"kind": "number", "value": value},
+        "native_options": {}, "source_settings": {},
+    })
+}
+
 /// A design of user parameters and no geometry, as a Fusion design other designs take their
 /// parameters from: `W1` = 20 mm, `half` = W1 / 2 and an angle.
 fn parameters_alone() -> Model {
@@ -11568,13 +11588,19 @@ fn parameters_alone() -> Model {
             }
         }
     }
-    wire["model"]["parameters"] = json!([
-        {"id": "f3d:model:parameter#1", "ordinal": 0, "name": "W1", "expression": "20 mm", "value": {"kind": "length", "value": 20.0}, "dependencies": [], "properties": {}},
-        {"id": "f3d:model:parameter#2", "ordinal": 1, "name": "half", "expression": "W1 / 2", "value": {"kind": "length", "value": 10.0}, "dependencies": ["f3d:model:parameter#1"], "properties": {}},
-        {"id": "f3d:model:parameter#3", "ordinal": 2, "name": "tilt", "expression": "15 deg", "value": {"kind": "angle", "value": 15.0_f64.to_radians()}, "dependencies": [], "properties": {}},
-    ]);
+    // State this fixture in the design layer itself. A parameter-only document has
+    // no feature timeline to carry ownership through the legacy history adapter.
+    wire["design"] = json!({
+        "scopes": [{"definition": "synthetic:parameters", "roots": [],
+            "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []}],
+        "parameters": [
+            design_user_parameter(1, "W1", "20 mm", 20.0, false),
+            design_user_parameter(2, "half", "$0 / 2", 10.0, false),
+            design_user_parameter(3, "tilt", "15 deg", 15.0_f64.to_radians(), true),
+        ],
+    });
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
         fidelity: None,
         name: "Parameters".to_owned(),
         source_file: Some("Parameters.f3d".to_owned()),
@@ -11614,8 +11640,8 @@ fn a_design_of_parameters_alone_is_written_with_its_parameters() {
     // A design with neither geometry nor parameters still has nothing to write.
     let mut empty = parameters_alone();
     let mut wire = dutchman_core::ir_wire::to_value(&empty.ir).unwrap();
-    wire["model"]["parameters"] = json!([]);
-    empty.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    wire["design"]["parameters"] = json!([]);
+    empty.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     assert!(writer.convertible(&empty).is_err());
 }
 
