@@ -967,6 +967,32 @@ impl App {
         self.onshape.preview(user);
     }
 
+    /// Holds synthetic Onshape pacing or batch approval state without fetching (UI screenshots).
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn preview_onshape_pacing_for_test(&mut self, batch: bool) {
+        let locale = crate::i18n::current_locale();
+        self.sync_state_path = None;
+        self.preview_onshape(Some("Synthetic designer"));
+        self.onshape_locale = locale;
+        self.onshape.locale = locale;
+        self.onshape.min_interval = 2.5;
+        self.onshape.link = "Synthetic bracket".into();
+        self.onshape.open = !batch;
+        if batch {
+            self.intake.active = true; // Hold the queue; never fetch synthetic links.
+            self.intake.min_interval = 2.5;
+            self.intake
+                .queue
+                .push_back(crate::paste::Source::Onshape("Synthetic plate".into()));
+            self.intake.approval = Some(crate::paste::Approval {
+                link: "Synthetic bracket".into(),
+                estimate: Some(24),
+                resume: false,
+            });
+        }
+    }
+
     /// Shows Enterprise link and API key states without using saved credentials.
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
@@ -9168,63 +9194,6 @@ mod result_file_tests {
 #[cfg(all(test, feature = "test-support"))]
 mod replace_screenshots {
     use super::*;
-
-    #[test]
-    #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
-    fn onshape_pacing_screenshots() {
-        use crate::i18n::{self, Locale, Text};
-        use egui_kittest::kittest::Queryable;
-        let directory = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
-        std::fs::create_dir_all(&directory).unwrap();
-        for (locale, tag) in [(Locale::En, "en"), (Locale::De, "de")] {
-            for batch in [false, true] {
-                let mut h = egui_kittest::Harness::builder()
-                    .with_size(egui::vec2(1280.0, 800.0))
-                    .build_eframe(move |cc| {
-                        let mut app = App::new(cc);
-                        app.sync_state_path = None;
-                        app.preview_solidcraft(Some("0.57.0"));
-                        app.preview_onshape(Some("Synthetic designer"));
-                        app.onshape_locale = locale;
-                        app.onshape.locale = locale;
-                        app.onshape.min_interval = 2.5;
-                        app.onshape.link = "Synthetic bracket".into();
-                        app.onshape.open = !batch;
-                        if batch {
-                            app.intake.active = true; // Hold the synthetic queue; never fetch.
-                            app.intake.min_interval = 2.5;
-                            app.intake.queue.push_back(crate::paste::Source::Onshape(
-                                "Synthetic plate".into(),
-                            ));
-                            app.intake.approval = Some(crate::paste::Approval {
-                                link: "Synthetic bracket".into(),
-                                estimate: Some(24),
-                                resume: false,
-                            });
-                        }
-                        app
-                    });
-                h.ctx.set_theme(egui::Theme::Light);
-                h.run_steps(16);
-                h.get_by_label(i18n::text(
-                    locale,
-                    if batch {
-                        Text::OnshapeBatchContinue
-                    } else {
-                        Text::OnshapeMinInterval
-                    },
-                ));
-                let image = h.render().unwrap();
-                assert_eq!(image.dimensions(), (1280, 800));
-                image
-                    .save(directory.join(format!(
-                        "onshape-{}-{tag}.png",
-                        if batch { "batch" } else { "pacing" }
-                    )))
-                    .unwrap();
-            }
-        }
-    }
 
     #[test]
     #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]

@@ -9226,3 +9226,78 @@ fn dropzone_screenshots() {
             .unwrap();
     }
 }
+
+/// CI's screenshots workflow runs this integration target with test-support enabled.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn onshape_pacing_screenshots() {
+    let directory = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&directory).unwrap();
+    let directory = std::fs::canonicalize(directory).unwrap();
+    let Some(language) = std::env::var_os("DUTCHMAN_ONSHAPE_SHOT_LANGUAGE") else {
+        for language in ["en", "de"] {
+            // Keep all child settings and scratch beside the requested screenshots.
+            let state = tempfile::Builder::new()
+                .prefix(".onshape-state-")
+                .tempdir_in(&directory)
+                .unwrap();
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--ignored", "--exact", "onshape_pacing_screenshots"])
+                .env("DUTCHMAN_ONSHAPE_SHOT_LANGUAGE", language)
+                .env("DUTCHMAN_LANGUAGE", language)
+                .env("DUTCHMAN_GUI_SCREENSHOTS", &directory)
+                .current_dir(state.path());
+            for name in [
+                "HOME",
+                "TMPDIR",
+                "XDG_CONFIG_HOME",
+                "XDG_CACHE_HOME",
+                "XDG_DATA_HOME",
+                "XDG_STATE_HOME",
+                "LOCALAPPDATA",
+                "APPDATA",
+                "DUTCHMAN_USER_DIR",
+            ] {
+                let path = state.path().join(name);
+                std::fs::create_dir_all(&path).unwrap();
+                command.env(name, path);
+            }
+            command.env("DUTCHMAN_SYNC_STATE", state.path().join("sync-state.json"));
+            assert!(command.status().unwrap().success());
+        }
+        return;
+    };
+    let language = language.to_string_lossy();
+    assert!(matches!(language.as_ref(), "en" | "de"));
+    for batch in [false, true] {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1180.0, 800.0))
+            .build_eframe(move |cc| {
+                let mut app = test_app(cc);
+                app.preview_solidcraft(Some("0.57.0"));
+                app.preview_onshape_pacing_for_test(batch);
+                app
+            });
+        h.ctx.set_theme(ThemePreference::Light);
+        h.run_steps(16);
+        let label = match (batch, language.as_ref()) {
+            (true, "de") => "Weiter",
+            (true, _) => "Continue",
+            (false, "de") => {
+                "Mindestabstand zwischen API-Aufrufen in Sekunden (auch für Links in der Warteschlange)"
+            }
+            (false, _) => "Minimum seconds between API calls (queued links too)",
+        };
+        h.get_by_label(label);
+        let image = h.render().unwrap();
+        assert_eq!(image.dimensions(), (1180, 800));
+        image
+            .save(directory.join(format!(
+                "onshape-{}-{language}.png",
+                if batch { "batch" } else { "pacing" }
+            )))
+            .unwrap();
+    }
+}
