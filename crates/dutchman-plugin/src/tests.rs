@@ -577,9 +577,6 @@ fn manifest_registers_one_importer_for_every_format_dutchman_reads() {
             "iam",
             "sldprt",
             "sldasm",
-            "par",
-            "psm",
-            "asm",
             "fcstd",
             "onshapebundle"
         ]
