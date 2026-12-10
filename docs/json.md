@@ -2517,3 +2517,6 @@ label), and `body` (the reply's kind from its Content-Type header: `JSON`, `HTML
 request identifiers or response body text.
 
 Fetch reports also include `notes` (an array of strings) for non-fatal capture gaps, including the number of references to other documents whose geometry was not fetched. Versioned external Part Studios successfully stored in the bundle are excluded from this count; the report schema and fields are unchanged.
+
+The loss code `onshape/sketch.text-not-supported` reports skipped Onshape sketch
+text entities. Other solved entities in the sketch remain available for history.

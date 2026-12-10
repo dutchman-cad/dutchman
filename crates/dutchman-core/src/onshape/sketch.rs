@@ -384,6 +384,15 @@ pub(super) fn map(
     )?;
     let mut loci = BTreeMap::new();
     for entity in rows(feature, "entities")? {
+        if entity.get("btType").and_then(Value::as_str) == Some("BTMSketchTextEntity-1761") {
+            report.push_coded(
+                crate::Severity::Degraded,
+                native,
+                "onshape/sketch.text-not-supported",
+                "Sketch text is not supported yet; kept the other solved sketch entities",
+            );
+            continue;
+        }
         let native_entity = text(entity, "entityId")?;
         let entity_id = id("entity", &format!("{native}/{native_entity}"));
         if loci

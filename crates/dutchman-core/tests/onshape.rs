@@ -2210,3 +2210,193 @@ fn assembly_subassembly_placements_keep_saved_world_positions() {
         assert!((actual - expected).abs() < 1e-9);
     }
 }
+
+#[test]
+fn fillet_edge_overflow_default_maps_but_false_refuses() {
+    for allowed in [true, false] {
+        let bytes = changed(&fixture("plate-fillet"), |path, value| {
+            if path.ends_with("features.json") {
+                value["features"][2]["parameters"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({
+                    "parameterId":"allowEdgeOverflow", "value":allowed}));
+            }
+        });
+        let (model, report) = read(&bytes).unwrap();
+        assert_eq!(
+            kinds(&model).last().unwrap(),
+            if allowed { "fillet" } else { "native" },
+            "{:?}",
+            report.losses()
+        );
+    }
+}
+
+#[test]
+fn sketch_text_keeps_rectangle_and_unknown_geometry_still_refuses() {
+    for text in [true, false] {
+        let bytes = changed(&fixture("plate-fillet"), |path, value| {
+            if path.ends_with("features.json") {
+                value["features"][0]["entities"].as_array_mut().unwrap().push(json!({
+                    "btType":if text { "BTMSketchTextEntity-1761" } else { "UnknownEntity" },
+                    "entityId":"label", "text":"Synthetic", "fontName":"sans-serif",
+                    "baselineStartX":0.0,"baselineStartY":0.0,"baselineDirectionX":1.0,
+                    "baselineDirectionY":0.0,"ascent":0.002,"isConstruction":false,"parameters":[]}));
+            }
+        });
+        let (model, report) = read(&bytes).unwrap();
+        assert_eq!(kinds(&model)[0], if text { "sketch" } else { "native" });
+        if text {
+            let (original, _) = read(&fixture("plate-fillet")).unwrap();
+            assert_eq!(
+                arena(&model, "sketch_entities").len(),
+                arena(&original, "sketch_entities").len()
+            );
+            assert!(report
+                .losses()
+                .iter()
+                .any(|l| l.code.as_deref() == Some("onshape/sketch.text-not-supported")));
+        }
+    }
+}
+#[allow(clippy::panic)]
+fn stop_compact(value: &Value) -> String {
+    match value {
+        Value::String(s) => format!("S{:x}${s}", s.len()),
+        Value::Number(n) => {
+            let n = n.as_i64().unwrap();
+            if n < 0 {
+                format!("D-{:x}", n.unsigned_abs())
+            } else {
+                format!("D{n:x}")
+            }
+        }
+        Value::Array(a) => format!(
+            "A{:x}{}",
+            a.len(),
+            a.iter().map(stop_compact).collect::<String>()
+        ),
+        Value::Object(o) => format!(
+            "M{:x}{}",
+            o.len(),
+            o.iter()
+                .map(|(k, v)| stop_compact(&json!(k)) + &stop_compact(v))
+                .collect::<String>()
+        ),
+        Value::Bool(b) => if *b { "T" } else { "F" }.to_owned(),
+        Value::Null => panic!("synthetic region queries cannot contain null"),
+    }
+}
+
+fn overlap_faces(response: &mut Value, reach: f64) -> [Value; 2] {
+    let line = |name: &str, point: [f64; 2], direction: [f64; 2], length: f64| {
+        json!({"btType":"BTMSketchCurveSegment-155","entityId":name,"startParam":0.0,"endParam":length,
+        "geometry":{"btType":"BTCurveGeometryLine-117","pntX":point[0],"pntY":point[1],
+        "dirX":direction[0],"dirY":direction[1]}})
+    };
+    response["features"][0]["constraints"] = json!([]);
+    response["features"][0]["entities"] = json!([
+        line("a_bottom", [0.0, 0.0], [1.0, 0.0], 0.004),
+        line("a_right", [0.004, 0.0], [0.0, 1.0], reach),
+        line("a_top", [0.004, 0.004], [-1.0, 0.0], 0.004),
+        line("a_left", [0.0, 0.004], [0.0, -1.0], 0.004),
+        line("b_bottom", [0.002, 0.002], [1.0, 0.0], 0.004),
+        line("b_right", [0.006, 0.002], [0.0, 1.0], 0.004),
+        line("b_top", [0.006, 0.006], [-1.0, 0.0], 0.004),
+        line("b_left", [0.002, 0.006], [0.0, -1.0], 0.004),
+    ]);
+    let operation = response["features"][0]["featureId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let template = json!({"entityType":"FACE","historyType":"CREATION","queryType":"IMPRINT",
+        "operationId":[format!("{operation}.imprint")],"disambiguationData":[{"disambiguationType":"TOPOLOGY","entities":[]}]});
+    let source = |name: &str| {
+        json!({"entityType":"EDGE","historyType":"CREATION","queryType":"SKETCH_ENTITY",
+        "operationId":[format!("{operation}.wireOp")],"sketchEntityId":name})
+    };
+    let vertex = |own: &str, other: &str, side: i64| {
+        json!([{"entityType":"VERTEX","historyType":"CREATION","queryType":"INTERSECT",
+        "operationId":[format!("{operation}.imprint")],
+        "derivedFrom":[source(own),source(other)]},side])
+    };
+    let edge = |own: &str, ends: Option<[&str; 2]>, side: i64| {
+        let mut edge = json!({"entityType":"EDGE","historyType":"CREATION","queryType":"IMPRINT",
+        "operationId":[format!("{operation}.imprint")],"derivedFrom":source(own)});
+        if let Some([first, second]) = ends {
+            edge["disambiguationData"] = json!([{"disambiguationType":"TOPOLOGY",
+            "entities":[vertex(own, first, -1), vertex(own, second, 1)]}]);
+        }
+        json!([edge, side])
+    };
+    let face = |edges: Vec<Value>| {
+        let mut face = template.clone();
+        face["disambiguationData"][0]["entities"] = json!(edges);
+        face
+    };
+    [
+        face(vec![
+            edge("b_bottom", Some(["b_left", "a_right"]), 1),
+            edge("a_right", Some(["b_bottom", "a_top"]), 1),
+            edge("a_top", Some(["a_right", "b_left"]), 1),
+            edge("b_left", Some(["a_top", "b_bottom"]), 1),
+        ]),
+        face(vec![
+            edge("a_bottom", None, 1),
+            edge("a_right", Some(["a_bottom", "b_bottom"]), 1),
+            edge("b_bottom", Some(["b_left", "a_right"]), -1),
+            edge("b_left", Some(["a_top", "b_bottom"]), -1),
+            edge("a_top", Some(["b_left", "a_left"]), 1),
+            edge("a_left", None, 1),
+        ]),
+    ]
+}
+
+#[test]
+fn trimmed_line_regions_and_unions_resolve_with_conservative_refusals() {
+    for case in [
+        "overlap", "union", "short", "parallel", "nonline", "equal", "few_ids",
+    ] {
+        let bytes = changed(&fixture("default-plane-regions"), |path, value| {
+            if !path.ends_with("features.json") {
+                return;
+            }
+            let faces = overlap_faces(value, if case == "short" { 0.001 } else { 0.004 });
+            let mut face = faces[0].clone();
+            if case == "parallel" {
+                value["features"][0]["entities"][1]["geometry"]["dirX"] = json!(1.0);
+                value["features"][0]["entities"][1]["geometry"]["dirY"] = json!(0.0);
+            }
+            if case == "nonline" {
+                value["features"][0]["entities"][1]["geometry"] = json!({"btType":"BTCurveGeometryCircle-115","xCenter":0.0,"yCenter":0.0,"radius":0.002,"xDir":1.0,"yDir":0.0});
+            }
+            if case == "equal" {
+                face["disambiguationData"][0]["entities"][0][0]["disambiguationData"][0]
+                    ["entities"][0][1] = json!(1);
+            }
+            let union = matches!(case, "union" | "few_ids");
+            if union {
+                face = json!({"queryType":"UNION","subqueries":faces});
+            }
+            let query = &mut value["features"][1]["parameters"][2]["queries"][0];
+            query["deterministicIds"] = if case == "union" {
+                json!(["one", "two"])
+            } else {
+                json!(["one"])
+            };
+            query["queryString"] = json!(format!(
+                "query=qCompressed(1.0,{},id);",
+                serde_json::to_string(&format!("%{}", stop_compact(&face))).unwrap()
+            ));
+        });
+        let (model, report) = read(&bytes).unwrap();
+        let success = matches!(case, "overlap" | "union");
+        assert_eq!(
+            kinds(&model)[1],
+            if success { "extrude" } else { "native" },
+            "{case}: {:?}",
+            report.losses()
+        );
+    }
+}
