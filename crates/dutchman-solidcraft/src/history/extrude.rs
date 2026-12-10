@@ -1166,7 +1166,7 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     else {
         return generated_body_name(feature, ctx);
     };
-    let rows: Vec<Option<&Value>> = outputs
+    let rows: Vec<Option<Value>> = outputs
         .iter()
         .map(|id| Some(ctx.output_body(feature, id.as_str()?)))
         .collect::<Option<_>>()?;
@@ -1179,10 +1179,12 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
         if !crate::VersionGate::ScopedBodies.supported(ctx.target_version) || outputs.len() != 1 {
             return None;
         }
-        // The design layer states no history body that produced the output, so nothing
-        // proves the unconfirmed names.
         if !ctx.confirming_consumed_bodies {
-            return None;
+            let producer = feature.get("id")?.as_str()?;
+            let made = dutchman_core::design_history::states::made_by(&ctx.source?.ir, producer);
+            if made.len() != 1 {
+                return None;
+            }
         }
     }
     let mut taken: std::collections::BTreeSet<String> = ctx
@@ -1195,7 +1197,8 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     let given: Vec<Option<String>> = rows
         .iter()
         .map(|row| {
-            row.and_then(|row| row.get("name"))
+            row.as_ref()
+                .and_then(|row| row.get("name"))
                 .and_then(Value::as_str)
                 .filter(|name| !name.trim().is_empty())
                 .map(str::to_owned)
@@ -1216,7 +1219,7 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
         })
         .collect();
     for ((row, output), name) in rows.iter().zip(outputs).zip(&names) {
-        if let Some(look) = row.and_then(|row| row.get("color")).and_then(look) {
+        if let Some(look) = row.as_ref().and_then(|row| row.get("color")).and_then(look) {
             ctx.looks.insert(name.clone(), look);
         }
         if let Some(id) = output.as_str() {

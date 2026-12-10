@@ -20,6 +20,9 @@ use super::{describe, name, Context, History};
 use crate::container::Container;
 use crate::step;
 
+/// A body only a stored state of the source's history holds.
+type Nest = dutchman_core::design_history::states::HistoryBody;
+
 /// Stored solids have no construction recipe to lose.
 pub(crate) const STORED_SOLID: &str =
     "This part holds an imported solid; there is no feature history to bring over";
@@ -45,6 +48,11 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let bodies = definition.get("bodies").unwrap_or(&Value::Null);
     let found = bodies.get("kind").and_then(Value::as_str);
     if found != Some("resolved") {
+        // A body stored only earlier in the timeline has no body in the final model for the
+        // selection to resolve to; the source still keeps it as this feature's history body.
+        if let Some(nest) = produced(feature, ctx) {
+            return import_produced(feature, &nest, ctx);
+        }
         return Err(super::unsupported_selection("body", found));
     }
     let ids: Vec<&str> = bodies
@@ -52,6 +60,9 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         .and_then(Value::as_array)
         .map(|ids| ids.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
+    if let (Some(nest), [body]) = (history_body(feature, &ids, ctx), ids.as_slice()) {
+        return import_history_body(feature, body, &nest, ctx);
+    }
     place(feature, &ids, ctx)
 }
 
@@ -299,7 +310,15 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
     if ctx.named_bodies.iter().any(|(id, _)| id.as_str() == *body) {
         return Err("its output already has body history".to_owned());
     }
-    if feature.get("ordinal").and_then(Value::as_u64).is_none() {
+    if let Some(nest) = history_body(feature, &ids, ctx) {
+        return import_history_body(feature, body, &nest, ctx);
+    }
+    // Ambiguous history bodies cannot establish which result belongs here.
+    if feature.get("id").and_then(Value::as_str).is_some_and(|id| {
+        ctx.source
+            .is_some_and(|model| !made_by(model, id).is_empty())
+    }) || feature.get("ordinal").and_then(Value::as_u64).is_none()
+    {
         return Err("its unchanged result body is not available".to_owned());
     }
     // The source stores the body only as the design ends, so a later feature that changes it
@@ -314,14 +333,227 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
     import(feature, &ids, ctx)
 }
 
-/// The consumed state of a history body is not read through the design layer yet, so a split
-/// never has one to import.
+/// The history bodies of the source that `feature` made, from the stored states of its design
+/// layer.
+fn made_by(model: &Model, feature: &str) -> Vec<Nest> {
+    dutchman_core::design_history::states::made_by(&model.ir, feature)
+}
+
+/// The body a base feature of one body made, as it stood when the base feature ended: the
+/// history body the source keeps for it, from the stored state after the feature. The design
+/// layer keeps one only when a later feature changes the body. None for a base feature of
+/// several bodies, or when the source keeps none or more than one.
+fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<Nest> {
+    let [_] = ids else {
+        return None;
+    };
+    produced(feature, ctx)
+}
+
+fn produced(feature: &Value, ctx: &Context) -> Option<Nest> {
+    let id = feature.get("id").and_then(Value::as_str)?;
+    let mut nests = made_by(ctx.source?, id).into_iter();
+    match (nests.next(), nests.next()) {
+        (Some(nest), None) => Some(nest),
+        _ => None,
+    }
+}
+
+/// Imports a base feature's own body, `nest`, in place of the design's final body `body`.
+/// Later features then rebuild on it as they did in the source, so none is re-applied, and
+/// the replay right after it is compared with the bodies the source stores at that point.
+/// The body keeps the name later features select it by.
+fn import_history_body(
+    feature: &Value,
+    body: &str,
+    nest: &Nest,
+    ctx: &mut Context,
+) -> Result<Value, String> {
+    let id = ctx.id();
+    ctx.builds = true;
+    let name = name(feature)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("Base Feature{id}"));
+    let model = ctx.source.ok_or("its source geometry is not available")?;
+    let part = nested_model(model, nest, &name)?;
+    let part = dutchman_core::with_bodies(&part, &[nest.id.as_str()], name.clone())
+        .map_err(|why| format!("base feature \"{name}\": its own body {why}"))?;
+    let text = step::restate(&part, &mut Report::default())
+        .map_err(|err| format!("base feature \"{name}\": {err}"))?;
+    let names = super::faces::import_names(ctx, &[body], Some(&text));
+    if let [name] = names.as_slice() {
+        // The nest's id is a second id for the body `import_names` just named, unless the
+        // stored state names the body by the id the final model does.
+        if nest.id != body {
+            let alias = nest.id.clone();
+            ctx.body_aliases.insert(alias.clone());
+            ctx.named_bodies.push((alias, name.clone()));
+        }
+    }
+    let mut mapped = json!({
+        "id": id,
+        "name": name,
+        "type": "import",
+        "suppressed": false,
+        "file": format!("{name}.step"),
+        "step": "",
+        STEP: text,
+    });
+    if let (false, Some(fields)) = (names.is_empty(), mapped.as_object_mut()) {
+        fields.insert("body_names".to_owned(), json!(names));
+    }
+    Ok(mapped)
+}
+
+/// A model holding only the records of the stored state that holds `nest`, with `model`'s source
+/// and tolerances. The state's references resolve among its own records.
+fn nested_model(model: &Model, nest: &Nest, name: &str) -> Result<Model, String> {
+    let records = dutchman_core::design_history::states::topology(&model.ir, nest)
+        .ok_or("its stored state does not resolve")?;
+    let mut ir = cadmpeg_ir::CadIr::empty();
+    ir.source.clone_from(&model.ir.source);
+    ir.tolerances.clone_from(&model.ir.tolerances);
+    ir.geometry = records;
+    Ok(Model {
+        ir,
+        fidelity: None,
+        name: name.to_owned(),
+        source_file: None,
+        assembly: None,
+        source_step: None,
+        configuration_geometry: Default::default(),
+        merge_bodies: false,
+        openscad: None,
+    })
+}
+
+/// The name a history body is imported under: its own, or `Body`, made unique among the bodies
+/// already named.
+fn unique_name(nest: &Nest, ctx: &Context) -> String {
+    let base = nest
+        .name
+        .as_deref()
+        .filter(|body| !body.trim().is_empty())
+        .unwrap_or("Body")
+        .to_owned();
+    let mut body = base.clone();
+    let mut n = 2;
+    while ctx.named_bodies.iter().any(|(_, known)| *known == body) {
+        body = format!("{base} ({n})");
+        n += 1;
+    }
+    body
+}
+
+fn import_produced(feature: &Value, nest: &Nest, ctx: &mut Context) -> Result<Value, String> {
+    let id = ctx.id();
+    let name = name(feature)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("Base Feature{id}"));
+    let text = nest_step("base feature", &name, nest, ctx)?;
+    let body = unique_name(nest, ctx);
+    ctx.named_bodies.push((nest.id.clone(), body.clone()));
+    ctx.builds = true;
+    Ok(json!({
+        "id": id,
+        "name": name,
+        "type": "import",
+        "suppressed": false,
+        "file": format!("{name}.step"),
+        "step": "",
+        STEP: text,
+        "body_names": [body],
+    }))
+}
+
+fn require_history_version(ctx: &Context) -> Result<(), String> {
+    if !crate::VersionGate::HistoryBody.supported(ctx.target_version) {
+        return Err(format!(
+            "history bodies need SolidCraft 0.40 or newer (target {})",
+            ctx.target_version.minor()
+        ));
+    }
+    Ok(())
+}
+
+/// The STEP text of the body of a history body `nest`, as `label` feature `name` imports it.
+fn nest_step(label: &str, name: &str, nest: &Nest, ctx: &Context) -> Result<String, String> {
+    require_history_version(ctx)?;
+    let model = ctx.source.ok_or("its source geometry is not available")?;
+    let part = nested_model(model, nest, name)?;
+    let part = dutchman_core::with_bodies(&part, &[nest.id.as_str()], name.to_owned())
+        .map_err(|why| format!("{label} \"{name}\": {why}"))?;
+    let text = step::restate(&part, &mut Report::default())
+        .map_err(|err| format!("{label} \"{name}\": {err}"))?;
+    if super::faces::shape_count(&text) != 1 {
+        return Err(format!(
+            "{label} \"{name}\": its history body does not restate as exactly one solid or sheet"
+        ));
+    }
+    Ok(text)
+}
+
+/// Imports the body a split feature works on, when it exists only earlier in the timeline:
+/// the body the source's stored state before `feature` holds and the one after it does not, as
+/// it stood before the split. The import goes in just before the split, and `target`, the body
+/// the split selects, is named by it. None when the source keeps no such body; several are
+/// refused.
 pub(super) fn import_consumed(
-    _feature: &Value,
-    _target: &str,
-    _ctx: &mut Context,
+    feature: &Value,
+    target: &str,
+    ctx: &mut Context,
 ) -> Result<Option<String>, String> {
-    Ok(None)
+    let id = feature.get("id").and_then(Value::as_str);
+    let mut nests = id
+        .and_then(|id| {
+            ctx.source
+                .map(|model| dutchman_core::design_history::states::consumed_by(&model.ir, id))
+        })
+        .unwrap_or_default()
+        .into_iter();
+    let nest = match (nests.next(), nests.next()) {
+        (Some(nest), None) => nest,
+        (None, _) => return Ok(None),
+        _ => {
+            return Err(
+                "splitting several consumed history bodies at once is not supported yet".to_owned(),
+            )
+        }
+    };
+    require_history_version(ctx)?;
+    // A body an earlier feature (a Base Feature) made and this split consumes was imported when
+    // that feature mapped: the split works on that body, which is not imported a second time.
+    let made = ctx
+        .named_bodies
+        .iter()
+        .find(|(known, _)| *known == nest.id)
+        .map(|(_, body)| body.clone());
+    if let Some(body) = made {
+        if !target.is_empty() {
+            ctx.named_bodies.push((target.to_owned(), body.clone()));
+        }
+        return Ok(Some(body));
+    }
+    let feature_id = ctx.id();
+    let label = format!("{} import", name(feature).unwrap_or("Split"));
+    let text = nest_step("split", &label, &nest, ctx)?;
+    let body = unique_name(&nest, ctx);
+    ctx.builds = true;
+    ctx.extra.push(json!({
+        "id": feature_id,
+        "name": label,
+        "type": "import",
+        "suppressed": false,
+        "file": format!("{label}.step"),
+        "step": "",
+        STEP: text,
+        "body_names": [body],
+    }));
+    // An empty `target` is a native selection: nothing later names the body by that id.
+    if !target.is_empty() {
+        ctx.named_bodies.push((target.to_owned(), body.clone()));
+    }
+    Ok(Some(body))
 }
 
 /// Whether a later feature re-applies to a body that already holds its result without

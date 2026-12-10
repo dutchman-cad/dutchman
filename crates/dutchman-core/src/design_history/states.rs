@@ -1,0 +1,235 @@
+//! The bodies the stored states of the design layer hold that the final geometry does not: the
+//! body a feature made and a later feature consumed, and the earlier state of a body a later
+//! feature changed.
+//!
+//! The design layer states each stored state as an evaluation of a position of the history: the
+//! model after a member, or at the start of a container. The bodies a feature's input state
+//! holds and its own state does not are the bodies it consumed; the bodies its own state holds
+//! and its input state does not are the bodies it made. A body the final geometry does not hold,
+//! or holds with other faces, exists only in these states, so a conversion that wants it reads
+//! the state again through [`topology`].
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use cadmpeg_core::decode::ResourceLimits;
+use cadmpeg_ir::design::container::Container;
+use cadmpeg_ir::design::evaluation::Evaluation;
+use cadmpeg_ir::design::ids::{ContainerId, FeatureId};
+use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+use cadmpeg_ir::design::scope::DesignScope;
+use cadmpeg_ir::document::Topology;
+use cadmpeg_ir::CadIr;
+
+/// A body only a stored state of the history holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryBody {
+    /// The body's id in the state that holds it.
+    pub id: String,
+    /// The body's name, when the state gives it one.
+    pub name: Option<String>,
+    /// The evaluation that holds the state.
+    pub evaluation: String,
+    /// The body of the final geometry this is an earlier state of, when the final geometry holds
+    /// a body of the same id with other faces.
+    pub state_of: Option<String>,
+}
+
+/// Where a feature stands: its scope, the position before it and the position after it.
+struct Place<'a> {
+    scope: &'a DesignScope,
+    before: Position,
+    after: Position,
+}
+
+/// The members of `container` in order, nested containers flattened, as `(feature, the position
+/// before it, the position after it)`.
+fn walk(
+    containers: &BTreeMap<&str, &Container>,
+    id: &ContainerId,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<(FeatureId, Position, Position)>,
+) {
+    if !seen.insert(id.as_str().to_owned()) {
+        return;
+    }
+    let Some(container) = containers.get(id.as_str()) else {
+        return;
+    };
+    let members: Vec<&Member> = match container {
+        Container::Ordered { members, .. } => members.iter().collect(),
+        // No order is stated in a container of another kind, so no position before a member of
+        // it is.
+        Container::Unordered { .. } | Container::Unstated { .. } => return,
+    };
+    let mut before = Position::Start(id.clone());
+    for member in members {
+        let after = Position::After(member.clone());
+        match member {
+            Member::Feature(feature) => out.push((feature.clone(), before.clone(), after.clone())),
+            Member::Container(inner) => walk(containers, inner, seen, out),
+        }
+        before = after;
+    }
+}
+
+fn place<'a>(ir: &'a CadIr, feature: &str) -> Option<Place<'a>> {
+    let containers: BTreeMap<&str, &Container> = ir
+        .design
+        .containers
+        .iter()
+        .map(|container| (container.id().as_str(), container))
+        .collect();
+    for scope in &ir.design.scopes {
+        let mut order = Vec::new();
+        let mut seen = BTreeSet::new();
+        for root in &scope.roots {
+            walk(&containers, root, &mut seen, &mut order);
+        }
+        if let Some((_, before, after)) =
+            order.into_iter().find(|(id, _, _)| id.as_str() == feature)
+        {
+            return Some(Place {
+                scope,
+                before,
+                after,
+            });
+        }
+    }
+    None
+}
+
+/// The evaluation of the state of `scope` at `position`, when the design layer stores one.
+fn evaluation<'a>(
+    ir: &'a CadIr,
+    scope: &DesignScope,
+    position: &Position,
+) -> Option<&'a Evaluation> {
+    let of = Evaluated::State(position.clone());
+    ir.design.evaluations.iter().find(|evaluation| {
+        evaluation.scope == scope.definition
+            && evaluation.configuration == scope.active_configuration
+            && evaluation.content.is_some()
+            && evaluation.of == of
+    })
+}
+
+/// The bodies of the state of `scope` at `position`, with their names, when it is stored and
+/// resolves.
+fn bodies(
+    ir: &CadIr,
+    scope: &DesignScope,
+    position: &Position,
+) -> Option<(String, BTreeMap<String, Option<String>>, Topology)> {
+    let evaluation = evaluation(ir, scope, position)?;
+    let state = ir
+        .resolved_evaluation_state(&evaluation.id, &ResourceLimits::default())
+        .ok()?;
+    let records = state.records().clone();
+    let named = records
+        .bodies
+        .iter()
+        .map(|body| (body.id.as_str().to_owned(), body.name.clone()))
+        .collect();
+    Some((evaluation.id.as_str().to_owned(), named, records))
+}
+
+/// The ids of the faces of `body` in `topology`.
+fn faces(topology: &Topology, body: &str) -> BTreeSet<String> {
+    let regions: BTreeSet<&str> = topology
+        .regions
+        .iter()
+        .filter(|region| region.body.as_str() == body)
+        .map(|region| region.id.as_str())
+        .collect();
+    let shells: BTreeSet<&str> = topology
+        .shells
+        .iter()
+        .filter(|shell| regions.contains(shell.region.as_str()))
+        .map(|shell| shell.id.as_str())
+        .collect();
+    topology
+        .faces
+        .iter()
+        .filter(|face| shells.contains(face.shell.as_str()))
+        .map(|face| face.id.as_str().to_owned())
+        .collect()
+}
+
+/// The bodies the state after `feature` holds that the state before it does not, and the final
+/// geometry does not hold either (or holds with other faces): the bodies the feature made that
+/// only the history keeps. Empty when the design layer stores no state on either side of it.
+pub fn made_by(ir: &CadIr, feature: &str) -> Vec<HistoryBody> {
+    let Some(place) = place(ir, feature) else {
+        return Vec::new();
+    };
+    let Some((evaluation, after, records)) = bodies(ir, place.scope, &place.after) else {
+        return Vec::new();
+    };
+    let before = bodies(ir, place.scope, &place.before)
+        .map(|(_, bodies, _)| bodies)
+        .unwrap_or_default();
+    let mut found = Vec::new();
+    for (id, name) in after {
+        if before.contains_key(&id) {
+            continue;
+        }
+        let state_of = if ir.geometry.bodies.iter().any(|body| body.id.as_str() == id) {
+            // The final geometry holds this body: the state is only of use when a later feature
+            // has changed it.
+            if faces(&ir.geometry, &id) == faces(&records, &id) {
+                continue;
+            }
+            Some(id.clone())
+        } else {
+            None
+        };
+        found.push(HistoryBody {
+            id,
+            name,
+            evaluation: evaluation.clone(),
+            state_of,
+        });
+    }
+    found
+}
+
+/// The bodies the state before `feature` holds that the state after it does not: the bodies the
+/// feature consumed. Empty when the design layer stores no state on either side of it.
+pub fn consumed_by(ir: &CadIr, feature: &str) -> Vec<HistoryBody> {
+    let Some(place) = place(ir, feature) else {
+        return Vec::new();
+    };
+    let Some((_, after, _)) = bodies(ir, place.scope, &place.after) else {
+        return Vec::new();
+    };
+    let Some((evaluation, before, _)) = bodies(ir, place.scope, &place.before) else {
+        return Vec::new();
+    };
+    before
+        .into_iter()
+        .filter(|(id, _)| !after.contains_key(id))
+        .map(|(id, name)| HistoryBody {
+            id,
+            name,
+            evaluation: evaluation.clone(),
+            state_of: None,
+        })
+        .collect()
+}
+
+/// The records of the stored state that holds `body`.
+pub fn topology(ir: &CadIr, body: &HistoryBody) -> Option<Topology> {
+    let id = ir
+        .design
+        .evaluations
+        .iter()
+        .find(|evaluation| evaluation.id.as_str() == body.evaluation)?
+        .id
+        .clone();
+    ir.resolved_evaluation_state(&id, &ResourceLimits::default())
+        .ok()
+        .map(|state| state.records().clone())
+}
+
+#[cfg(test)]
+mod tests;
