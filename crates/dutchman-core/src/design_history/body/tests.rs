@@ -69,3 +69,14 @@ fn resolved_face_profiles_require_input_membership() {
     plan.input_topologies[0]["faces"] = json!([]);
     assert!(historical(Some(&selection), "consumer", &plan).is_err());
 }
+
+#[test]
+fn unresolved_native_body_picks_keep_the_named_refusal() {
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}}}]}});
+    assert!(moved_bodies(Some(&selection))
+        .unwrap_err()
+        .contains("native body reference"));
+    assert!(named(Some(&selection), "body")
+        .unwrap_err()
+        .contains("native body reference"));
+}

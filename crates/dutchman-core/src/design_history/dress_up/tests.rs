@@ -136,3 +136,29 @@ fn thin_curve_profile_uses_the_existing_extrusion_projection() {
         super::super::ops::project(&operation, &feature_id(1), &plan, &sketches, &binder).is_err()
     );
 }
+
+#[test]
+fn independently_stated_pull_is_not_an_implicit_neutral_normal() {
+    let mut op = operands("draft");
+    op["pull"] =
+        json!({"inputs":[],"after":[],"resolved_in":{},"resolved":{"x":0.0,"y":0.0,"z":1.0}});
+    assert!(
+        project("draft", &op, "f", &[state()], &Binder::new(&json!({})))
+            .unwrap_err()
+            .contains("a pull direction of its own")
+    );
+}
+
+#[test]
+fn resolved_draft_faces_keep_input_membership_checks() {
+    let mut op = operands("draft");
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"feature_result","value":"test:design:feature#1"},
+        "resolved":[{"kind":"face","value":"face"}]}]}});
+    op["sets"][0]["faces"] = selection.clone();
+    op["neutral"]["inputs"][0]["reference"]["value"] = selection;
+    assert!(project("draft", &op, "f", &[state()], &Binder::new(&json!({}))).is_ok());
+    let mut state = state();
+    state["faces"] = json!([]);
+    assert!(project("draft", &op, "f", &[state], &Binder::new(&json!({}))).is_err());
+}

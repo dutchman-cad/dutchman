@@ -140,3 +140,35 @@ fn flange_uses_only_its_own_input_edges() {
     .unwrap_err()
     .contains("input state"));
 }
+
+#[test]
+fn resolved_flange_edges_still_require_historical_membership() {
+    let d = design();
+    let mut plan = Plan::new(&d).unwrap();
+    plan.input_topologies
+        .push(json!({"id":"before","input_of":feature_id(2),"edges":["edge"]}));
+    let mut value = sheet(
+        "flange",
+        json!({"edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"feature_result","value":feature_id(1)},
+        "resolved":[{"kind":"edge","value":"edge"}]}]}},"bend":{"radius_side":"inside"}}),
+    );
+    let project_row = |value: &Value| {
+        project(
+            value,
+            &feature_id(2),
+            &plan,
+            &Sketches::new(&d),
+            &Binder::new(&Value::Null),
+        )
+    };
+    assert_eq!(
+        project_row(&value).unwrap().0["value"]["edges"]["value"]["edges"],
+        json!(["edge"])
+    );
+    value["kind"]["value"]["edges"]["picks"]["value"][0]["resolved"][0]["value"] =
+        json!("final-edge");
+    assert!(project_row(&value).unwrap_err().contains("do not belong"));
+    value["kind"]["value"]["edges"]["picks"]["value"][0]["resolved"][0]["kind"] = json!("face");
+    assert!(project_row(&value).is_err());
+}

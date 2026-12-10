@@ -14,13 +14,23 @@ fn pick(kind: &str, ids: &[Value]) -> Value {
     json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}})
 }
 pub(super) fn selection(v: &Value, kind: &str) -> Option<Value> {
+    if v.get("kind")?.as_str()? == "native" {
+        return Some(
+            json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"native","value":{}}
+            }]}}),
+        );
+    }
     let ids = match v.get("kind")?.as_str()? {
         "bodies" | "faces" => v.get("value")?.as_array()?,
         "resolved" => v
             .get("value")?
             .get(if kind == "body" { "bodies" } else { "faces" })?
             .as_array()?,
-        "historical" => v.get("value")?.get("faces")?.as_array()?,
+        "historical" => v
+            .get("value")?
+            .get(if kind == "body" { "bodies" } else { "faces" })?
+            .as_array()?,
         _ => return None,
     };
     Some(pick(kind, ids))

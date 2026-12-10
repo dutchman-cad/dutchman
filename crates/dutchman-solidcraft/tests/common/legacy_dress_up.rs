@@ -75,10 +75,18 @@ pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {
         "draft" => {
             let plane = selection(value.pointer("/anchor/plane")?, "face")?;
             let outward = value.get("outward")?.as_bool()?;
-            let angle = value.get("angle")?.as_f64()?;
+            let angle = value.get("angle")?.as_f64()?.abs();
             let neutral = json!({"inputs":[{"reference":{"kind":"picks","value":plane}}],"after":[],"resolved_in":{}});
-            let pull = json!({"inputs":[{"role":{"subject":"whole","relation":{"kind":"perpendicular"}},"reference":{"kind":"built","value":{"kind":"plane","inputs":neutral["inputs"],"after":[],"resolved_in":{}}},"reversed":outward}],"after":[],"resolved_in":{}});
-            json!({"sets":[{"faces":selection(value.get("faces")?,"face")?,"angle":{"kind":"one","value":lit(json!(angle))}}],"neutral":neutral,"pull":pull})
+            let mut pull = json!({"inputs":[{"role":{"subject":"whole","relation":{"kind":"perpendicular"}},"reference":{"kind":"built","value":{"kind":"plane","inputs":neutral["inputs"],"after":[],"resolved_in":{}}},"reversed":outward}],"after":[],"resolved_in":{}});
+            if let Some(direction) = value.pointer("/anchor/pull/direction") {
+                pull = resolved(direction.clone());
+            }
+            let angle_kind = if value.get("second_side").is_some() {
+                "symmetric"
+            } else {
+                "one"
+            };
+            json!({"sets":[{"faces":selection(value.get("faces")?,"face")?,"angle":{"kind":angle_kind,"value":lit(json!(angle))}}],"neutral":neutral,"pull":pull})
         }
         "shell" => {
             json!({"removed":selection(value.get("removed_faces")?,"face")?,"faces":[],"thickness":{"kind":"one_side","value":{"value":lit(value.get("thickness")?.clone()),"side":{"kind":if value.get("outward")?.as_bool()? {"outside"} else {"inside"}}}}})
@@ -239,5 +247,27 @@ mod tests {
         let draft = operation("draft", &json!({"faces":faces,"anchor":{"kind":"neutral_plane","plane":faces},"angle":0.1,"outward":true})).unwrap();
         let _: cadmpeg_ir::design::ops::dressup::Draft =
             serde_json::from_value(draft["value"].clone()).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod draft_regressions {
+    use super::*;
+
+    #[test]
+    fn draft_refusal_operands_survive_the_adapter() {
+        let faces = json!({"kind":"historical","value":{"faces":["test:geometry:face#1"]}});
+        let mut value = json!({"faces":faces,"anchor":{"plane":faces},"angle":-0.1,"outward":true});
+        let row = operation("draft", &value).unwrap();
+        let _: cadmpeg_ir::design::feature::FeatureOperation =
+            serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(row["value"]["sets"][0]["angle"]["value"], lit(json!(0.1)));
+        value["second_side"] = json!({"kind":"symmetric"});
+        value["anchor"]["pull"] = json!({"direction":{"x":0.0,"y":0.0,"z":1.0}});
+        let row = operation("draft", &value).unwrap();
+        let _: cadmpeg_ir::design::feature::FeatureOperation =
+            serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(row["value"]["sets"][0]["angle"]["kind"], "symmetric");
+        assert_eq!(row["value"]["pull"]["inputs"], json!([]));
     }
 }
