@@ -12,47 +12,75 @@ const MAX_DEPTH: usize = 16;
 
 /// The features of the history in order.
 pub(super) struct Order {
+    /// Every scope's members, scope after scope in the order the design states the scopes.
     pub members: Vec<String>,
     /// The members the source rolled back: the one the rollback names and every later one.
     pub rolled_back: BTreeSet<String>,
+    /// Each scope's own history, in the order the design states the scopes.
+    pub scopes: Vec<ScopeOrder>,
 }
 
+/// The history of one scope.
+pub(super) struct ScopeOrder {
+    /// The product definition whose design the scope is.
+    pub definition: String,
+    pub members: Vec<String>,
+    pub rolled_back: BTreeSet<String>,
+}
+
+/// The order of every scope's history. A design of several scopes, one per product
+/// definition, states each component's own history; a scope with no root container has none.
 pub(super) fn order(design: &Value) -> Result<Order, String> {
     let scopes: Vec<&Value> = rows(design, "scopes").collect();
-    let [scope] = scopes.as_slice() else {
-        return Err(format!(
-            "the design states {} scopes and only one is projected",
-            scopes.len()
-        ));
-    };
-    let configurations: Vec<&Value> = rows(design, "configurations").collect();
-    if let Some(reason) = super::configuration::overridden(&configurations, scope) {
-        return Err(reason);
+    if scopes.is_empty() {
+        return Err("the design states no scope".to_owned());
     }
-    let roots = scope
-        .get("roots")
-        .and_then(Value::as_array)
-        .map_or(&[][..], Vec::as_slice);
-    let [root] = roots else {
-        return Err(format!(
-            "the scope has {} root containers and only one timeline is projected",
-            roots.len()
-        ));
-    };
+    let configurations: Vec<&Value> = rows(design, "configurations").collect();
     let containers: BTreeMap<&str, &Value> = rows(design, "containers")
         .filter_map(|container| Some((text(payload(container), "id")?, container)))
         .collect();
-    let root_id = root.as_str().ok_or("the scope's root is not an id")?;
+    let several = scopes.len() > 1;
     let mut flat = Flat::default();
-    let rollback = timeline(&containers, root_id, 0, &mut flat)?;
-    let mut rolled_back = BTreeSet::new();
-    if let Some(start) = rollback {
-        rolled_back.extend(flat.members.iter().skip(start).cloned());
+    let mut order = Order {
+        members: Vec::new(),
+        rolled_back: BTreeSet::new(),
+        scopes: Vec::new(),
+    };
+    for scope in scopes {
+        if let Some(reason) = super::configuration::overridden(&configurations, scope) {
+            return Err(reason);
+        }
+        let definition = text(scope, "definition").unwrap_or_default().to_owned();
+        let roots = scope
+            .get("roots")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        let first = flat.members.len();
+        let mut rolled_back = BTreeSet::new();
+        match roots {
+            [] if several => {}
+            [root] => {
+                let root_id = root.as_str().ok_or("the scope's root is not an id")?;
+                if let Some(start) = timeline(&containers, root_id, 0, &mut flat)? {
+                    rolled_back.extend(flat.members.iter().skip(first + start).cloned());
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "the scope has {} root containers and only one timeline is projected",
+                    roots.len()
+                ));
+            }
+        }
+        order.rolled_back.extend(rolled_back.iter().cloned());
+        order.scopes.push(ScopeOrder {
+            definition,
+            members: flat.members[first..].to_vec(),
+            rolled_back,
+        });
     }
-    Ok(Order {
-        members: flat.members,
-        rolled_back,
-    })
+    order.members = flat.members;
+    Ok(order)
 }
 
 #[derive(Default)]

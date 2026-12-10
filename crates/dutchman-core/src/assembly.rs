@@ -8,6 +8,7 @@
 
 mod export;
 mod freecad;
+mod history_slice;
 mod poses;
 mod position_bounds;
 mod position_skeleton;
@@ -4419,13 +4420,14 @@ fn typed_part(
     ir.design = crate::ir_retain::design(&source.design, &kept);
     ir.geometry = crate::ir_retain::geometry(&source.geometry, &kept);
     ir.model = crate::ir_retain::model(&source.model, &kept)?;
-    if !carried.is_empty() || !carried_features.is_empty() {
-        return Err(
-            "a sketch carried in from another component is not read through the design layer yet"
-                .to_owned(),
-        );
-    }
-    let _ = (slices, definition);
+    history_slice::retain(
+        &mut ir.design,
+        &source.design,
+        carried,
+        carried_features,
+        definition,
+    )?;
+    let _ = slices;
     ir.set_scope(source.scope());
     Ok(ir)
 }
@@ -5817,49 +5819,91 @@ mod tests {
         );
     }
 
-    /// A Fusion fixture's sketch, its sketch feature and its body, split between component
-    /// `Block` (the body, and the sketch when `owns_sketch`) and `Other` (a copy of the body),
-    /// with a feature on that sketch that makes only the copy.
-    fn with_history(owns_sketch: bool) -> Model {
-        let part = crate::read(
-            Format::FusionArchive,
-            &fixture("design_sketch_constraints.f3d"),
-            &mut Report::default(),
-        )
-        .unwrap();
-        let mut wire = crate::ir_wire::to_value(&part.ir).unwrap();
+    /// A cube whose history is two components' own: component `Block` owns the body and the
+    /// history of feature 1, and `Other` a copy of the body and the history of the features
+    /// numbered in `second`, as the design layer states it, one scope for each. `second_body`
+    /// says whether `Other` holds its copy, and `extra` how many more instances of it stand at
+    /// x = 60.
+    fn component_histories(
+        ir: cadmpeg_ir::CadIr,
+        second_name: &str,
+        second_body: bool,
+        extra: usize,
+    ) -> Model {
+        use crate::design_history::tests as design;
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        let first = "f3d:model:component#block";
+        let other = format!("f3d:model:component#{second_name}");
+        // The third scope, when there is one, is the document root's.
+        for scope in wire["design"]["scopes"].as_array_mut().unwrap() {
+            let definition = match scope["roots"][0].as_str() {
+                Some(design::FIRST_TIMELINE) => first,
+                Some("test:design:container#2") => other.as_str(),
+                _ => "synthetic:fixture:definition#file",
+            };
+            scope["definition"] = json!(definition);
+        }
         let body = wire["geometry"]["bodies"][0]["id"].clone();
-        let sketch = wire["model"]["sketches"][0]["id"].clone();
         let mut copy = wire["geometry"]["bodies"][0].clone();
         copy["id"] = json!("synthetic:copy:body#copy");
         wire["geometry"]["bodies"]
             .as_array_mut()
             .unwrap()
             .push(copy);
-        let mut other = wire["model"]["features"][0].clone();
-        other["id"] = json!("synthetic:copy:feature#other");
-        other["outputs"] = json!(["synthetic:copy:body#copy"]);
-        wire["model"]["features"]
-            .as_array_mut()
-            .unwrap()
-            .push(other);
-        let sketches = if owns_sketch {
-            json!([sketch])
+        let copies = if second_body {
+            json!(["synthetic:copy:body#copy"])
         } else {
             json!([])
         };
         wire["model"]["product_definitions"] = json!([
-            {"id": "f3d:model:component#block", "kind": "part", "label": "Block", "bodies": [body], "sketches": sketches, "bom_properties": {}},
-            {"id": "f3d:model:component#other", "kind": "part", "label": "Other", "bodies": ["synthetic:copy:body#copy"], "bom_properties": {}},
+            {"id": first, "kind": "part", "label": "Block", "bodies": [body], "bom_properties": {}},
+            {"id": other, "kind": "part", "label": "Other", "bodies": copies, "bom_properties": {}},
         ]);
-        wire["model"]["occurrences"] = json!([
+        let mut occurrences = vec![
             placed(0, "block", root(), 0.0),
-            placed(1, "other", root(), 30.0),
-        ]);
+            placed(1, second_name, root(), 30.0),
+        ];
+        for key in 0..extra {
+            occurrences.push(placed(2 + key as u32, second_name, root(), 60.0));
+        }
+        wire["model"]["occurrences"] = json!(occurrences);
         Model {
             ir: crate::test_products::read(&wire),
-            ..part
+            fidelity: None,
+            name: "Components".to_owned(),
+            source_file: None,
+            assembly: None,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            merge_bodies: false,
+            openscad: None,
         }
+    }
+
+    /// Two components that each build and extrude a sketch of their own.
+    fn with_history() -> Model {
+        use crate::design_history::tests as design;
+        component_histories(
+            design::two_scopes(
+                vec![
+                    design::feature(
+                        1,
+                        "Block",
+                        design::extrude(1, Some(design::blind(5.0)), design::new_body()),
+                    ),
+                    design::feature(
+                        2,
+                        "Other",
+                        design::extrude(2, Some(design::blind(6.0)), design::new_body()),
+                    ),
+                ],
+                vec![design::square_sketch(1, 1), design::square_sketch(2, 2)],
+                &[2],
+            ),
+            "other",
+            true,
+            0,
+        )
     }
 
     fn feature_ids(part: &Model) -> Vec<String> {
@@ -5872,53 +5916,35 @@ mod tests {
             .collect()
     }
 
-    /// The fixture's history split between component `Layout`, which builds the sketch, and
-    /// `Block`, which owns the body and every other feature (designing in the context of an
-    /// assembly). Block is at the origin; Layout is placed at x = 30, then at x = 60 for each
-    /// of its `extra` further instances.
+    /// Component `Layout` builds a sketch and extrudes it; component `Block`, which owns the
+    /// body, extrudes the same sketch (designing in the context of an assembly). Block is at
+    /// the origin; Layout is placed at x = 30, then at x = 60 for each of its `extra` further
+    /// instances. Returns the model and the id of the feature that carries Layout's sketch.
     fn with_layout_sketch(extra: usize) -> (Model, String) {
-        let part = crate::read(
-            Format::FusionArchive,
-            &fixture("design_sketch_constraints.f3d"),
-            &mut Report::default(),
-        )
-        .unwrap();
-        let mut wire = crate::ir_wire::to_value(&part.ir).unwrap();
-        let body = wire["geometry"]["bodies"][0]["id"].clone();
-        let mut builder = String::new();
-        for feature in wire["model"]["features"].as_array_mut().unwrap() {
-            let sketch = feature["definition"]["value"]["kind"] == "sketch";
-            if sketch {
-                builder = feature["id"].as_str().unwrap().to_owned();
-            }
-            let owner = if sketch { "layout" } else { "block" };
-            feature["product_definition"] = json!(format!("f3d:model:component#{owner}"));
-            feature["outputs"] = json!([]);
-        }
-        assert!(!builder.is_empty());
-        // Block's feature that uses Layout's sketch.
-        let sketch = wire["model"]["sketches"][0]["id"].clone();
-        wire["model"]["features"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"id": "synthetic:block:feature#extrude", "ordinal": 100, "name": "Extrude", "suppressed": false, "product_definition": "f3d:model:component#block", "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {"profile": {"kind":"planar", "value": {"kind": "sketch", "value": sketch}}, "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"}, "extent": {"kind": "one_sided",
-                        "side": {"termination": {"kind": "blind", "length": 5.0}}}, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-        wire["model"]["product_definitions"] = json!([
-            {"id": "f3d:model:component#block", "kind": "part", "label": "Block", "bodies": [body], "bom_properties": {}},
-            {"id": "f3d:model:component#layout", "kind": "part", "label": "Layout", "bodies": [], "bom_properties": {}},
-        ]);
-        let mut occurrences = vec![
-            placed(0, "block", root(), 0.0),
-            placed(1, "layout", root(), 30.0),
-        ];
-        for key in 0..extra {
-            occurrences.push(placed(2 + key as u32, "layout", root(), 60.0));
-        }
-        wire["model"]["occurrences"] = json!(occurrences);
-        let model = Model {
-            ir: crate::test_products::read(&wire),
-            ..part
-        };
+        use crate::design_history::tests as design;
+        let model = component_histories(
+            design::two_scopes(
+                vec![
+                    design::feature(
+                        1,
+                        "Block",
+                        design::extrude(2, Some(design::blind(5.0)), design::new_body()),
+                    ),
+                    design::feature(
+                        2,
+                        "Layout",
+                        design::extrude(2, Some(design::blind(1.0)), design::new_body()),
+                    ),
+                ],
+                vec![design::square_sketch(2, 2)],
+                &[2],
+            ),
+            "layout",
+            false,
+            extra,
+        );
+        let builder =
+            crate::design_history::synthetic(&design::feature_id(2), &design::sketch_id(2));
         (model, builder)
     }
 
@@ -6287,26 +6313,20 @@ mod tests {
         assert!(feature_ids(&part).contains(&"synthetic:model:feature#sketch".to_owned()));
     }
 
-    fn with_owned_history() -> Model {
-        let model = with_history(false);
-        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-        wire["model"]["features"][0]["product_definition"] = json!("f3d:model:component#block");
-        wire["model"]["features"][0]["outputs"] = json!([]);
-        wire["model"]["features"][1]["product_definition"] = json!("f3d:model:component#other");
-        wire["model"]["parameters"] = json!([
-            {"id": "synthetic:model:parameter#block", "name": "block_length", "expression": "5 mm", "product_definition": "f3d:model:component#block", "ordinal": 0, "dependencies": [], "properties": {}},
-            {"id": "synthetic:model:parameter#other", "name": "other_length", "expression": "6 mm", "product_definition": "f3d:model:component#other", "ordinal": 0, "dependencies": [], "properties": {}},
-            {"id": "synthetic:model:parameter#root", "name": "root_length", "expression": "7 mm", "ordinal": 0, "dependencies": [], "properties": {}},
-        ]);
-        Model {
-            ir: crate::test_products::read(&wire),
-            ..model
-        }
+    /// The ids of the rows a feature numbered `n` of the design fixtures writes: the sketch row
+    /// it owns, then its own.
+    fn rows_of(n: u32, sketch: u32) -> Vec<String> {
+        use crate::design_history::tests as design;
+        vec![
+            crate::design_history::synthetic(&design::feature_id(n), &design::sketch_id(sketch)),
+            design::feature_id(n),
+        ]
     }
 
     #[test]
-    fn an_owned_feature_without_outputs_and_parameters_come_with_the_component() {
-        let model = with_owned_history();
+    fn each_components_own_history_comes_with_the_component() {
+        use crate::design_history::tests as design;
+        let model = with_history();
         for threads in [1, 4] {
             let (assembly, _) = local_components_with_threads(
                 &model,
@@ -6317,129 +6337,80 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-            let block = &assembly.parts[0];
-            assert_eq!(feature_ids(block), [feature_ids(&model)[0].clone()]);
-            let wire = crate::ir_wire::to_value(&block.ir).unwrap();
-            assert_eq!(wire["model"]["parameters"].as_array().unwrap().len(), 1);
-            assert_eq!(wire["model"]["parameters"][0]["name"], "block_length");
-            // Other consumes Block's sketch, but cannot pull in its owned sketch feature.
-            assert_eq!(
-                feature_ids(&assembly.parts[1]),
-                ["synthetic:copy:feature#other"]
-            );
+            let named = |name: &str| {
+                assembly
+                    .parts
+                    .iter()
+                    .find(|part| part.name == name)
+                    .unwrap_or_else(|| panic!("no part {name}"))
+            };
+            assert_eq!(feature_ids(named("Block")), rows_of(1, 1));
+            // Other consumes its own sketch, and cannot pull in Block's history.
+            assert_eq!(feature_ids(named("Other")), rows_of(2, 2));
+            // Each part's own sketch keeps its own plane and entities.
+            for (name, sketch) in [("Block", 1), ("Other", 2)] {
+                let wire = crate::ir_wire::to_value(&named(name).ir).unwrap();
+                assert_eq!(wire["model"]["sketches"].as_array().unwrap().len(), 1);
+                assert_eq!(
+                    wire["model"]["sketches"][0]["id"],
+                    design::sketch_id(sketch)
+                );
+                assert_eq!(
+                    wire["model"]["sketch_entities"].as_array().unwrap().len(),
+                    4
+                );
+            }
         }
-    }
-
-    #[test]
-    fn a_body_centers_list_two_components_share_is_left_out_of_both() {
-        let model = with_owned_history();
-        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-        let shared = "1:0,0,1;2:0,0,2";
-        wire["model"]["features"][0]["source_properties"] = json!({"body_centers": shared});
-        wire["model"]["features"][1]["source_properties"] = json!({"body_centers": shared});
-        let model = Model {
-            ir: crate::test_products::read(&wire),
-            ..model
-        };
-        let centers = |model: &Model| -> Vec<Value> {
-            let wire = crate::ir_wire::to_value(&model.ir).unwrap();
-            wire["model"]["features"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|f| {
-                    f.pointer("/source_properties/body_centers")
-                        .cloned()
-                        .unwrap_or(Value::Null)
-                })
-                .collect()
-        };
-        let (assembly, _) = local_components_with_threads(
-            &model,
-            &BTreeMap::new(),
-            1,
-            crate::PartPositions::LastShown,
-            &mut Report::default(),
-        )
-        .unwrap()
-        .unwrap();
-        for part in &assembly.parts {
-            assert!(
-                centers(part).iter().all(Value::is_null),
-                "{:?}",
-                centers(part)
-            );
-        }
-
-        // A list only one component carries is that component's, and stays.
-        wire["model"]["features"][1]["source_properties"] = json!({"body_centers": "1:0,0,3"});
-        let model = Model {
-            ir: crate::test_products::read(&wire),
-            ..model
-        };
-        let (assembly, _) = local_components_with_threads(
-            &model,
-            &BTreeMap::new(),
-            1,
-            crate::PartPositions::LastShown,
-            &mut Report::default(),
-        )
-        .unwrap()
-        .unwrap();
-        let kept: Vec<Value> = assembly.parts.iter().flat_map(centers).collect();
-        assert!(kept.contains(&json!("1:0,0,1;2:0,0,2")), "{kept:?}");
-        assert!(kept.contains(&json!("1:0,0,3")), "{kept:?}");
-    }
-
-    fn history_sphere() -> Value {
-        json!({"id": "synthetic:model:feature#sphere", "ordinal": 100, "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sphere", "value": {"center": {"x": 0.0, "y": 0.0, "z": 0.0}, "radius": 1.0, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []})
-    }
-
-    #[test]
-    fn timeline_predecessors_do_not_bring_another_parts_history() {
-        let model = with_owned_history();
-        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-        let mut predecessor = history_sphere();
-        predecessor["ordinal"] = json!(0);
-        wire["model"]["features"][0]["ordinal"] = json!(101);
-        wire["model"]["features"][0]["dependencies"] = json!([predecessor["id"]]);
-        wire["model"]["features"][0]["regeneration_parent"] = predecessor["id"].clone();
-        wire["model"]["features"]
-            .as_array_mut()
-            .unwrap()
-            .push(predecessor);
-        let model = Model {
-            ir: crate::test_products::read(&wire),
-            ..model
-        };
-        let assembly = local_assembly(&model).unwrap().unwrap();
-        assert_eq!(
-            feature_ids(&assembly.parts[0]),
-            [feature_ids(&model)[0].clone()]
-        );
     }
 
     #[test]
     fn root_owned_history_goes_only_to_the_loose_body_part_when_it_exists() {
+        use crate::design_history::tests as design;
         for loose in [false, true] {
-            let model = with_owned_history();
-            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-            let feature = history_sphere();
-            wire["model"]["features"]
-                .as_array_mut()
-                .unwrap()
-                .push(feature.clone());
-            if loose {
+            let model = component_histories(
+                design::scopes(
+                    vec![
+                        design::feature(
+                            1,
+                            "Block",
+                            design::extrude(1, Some(design::blind(5.0)), design::new_body()),
+                        ),
+                        design::feature(
+                            2,
+                            "Other",
+                            design::extrude(2, Some(design::blind(6.0)), design::new_body()),
+                        ),
+                        design::feature(
+                            3,
+                            "Root",
+                            design::extrude(3, Some(design::blind(7.0)), design::new_body()),
+                        ),
+                    ],
+                    vec![
+                        design::square_sketch(1, 1),
+                        design::square_sketch(2, 2),
+                        design::square_sketch(3, 3),
+                    ],
+                    &[&[2], &[3]],
+                ),
+                "other",
+                true,
+                0,
+            );
+            let model = if loose {
+                let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
                 let mut body = wire["geometry"]["bodies"][0].clone();
                 body["id"] = json!("synthetic:model:body#loose");
                 wire["geometry"]["bodies"]
                     .as_array_mut()
                     .unwrap()
                     .push(body);
-            }
-            let model = Model {
-                ir: crate::test_products::read(&wire),
-                ..model
+                Model {
+                    ir: crate::test_products::read(&wire),
+                    ..model
+                }
+            } else {
+                model
             };
             for threads in [1, 4] {
                 let (assembly, _) = local_components_with_threads(
@@ -6451,21 +6422,15 @@ mod tests {
                 )
                 .unwrap()
                 .unwrap();
+                let root = rows_of(3, 3);
                 assert!(assembly
                     .parts
                     .iter()
                     .take(2)
-                    .all(|part| !feature_ids(part)
-                        .contains(&feature["id"].as_str().unwrap().to_owned())));
+                    .all(|part| root.iter().all(|id| !feature_ids(part).contains(id))));
                 assert_eq!(assembly.own_part.is_some(), loose);
                 if let Some(own) = assembly.own_part {
-                    assert_eq!(
-                        feature_ids(&assembly.parts[own]),
-                        [feature["id"].as_str().unwrap()]
-                    );
-                    let wire = crate::ir_wire::to_value(&assembly.parts[own].ir).unwrap();
-                    assert_eq!(wire["model"]["parameters"].as_array().unwrap().len(), 1);
-                    assert_eq!(wire["model"]["parameters"][0]["name"], "root_length");
+                    assert_eq!(feature_ids(&assembly.parts[own]), root);
                 }
             }
         }
@@ -6473,11 +6438,21 @@ mod tests {
 
     #[test]
     fn a_sub_assemblys_own_bodies_keep_its_owned_history() {
+        use crate::design_history::tests as design;
         let model = nested(true, None);
+        // One scope that spans components: the feature states the one that owns it.
+        let source = design::design_only(
+            vec![design::feature(
+                1,
+                "Frame block",
+                design::extrude(1, Some(design::blind(5.0)), design::new_body()),
+            )],
+            vec![design::square_sketch(1, 1)],
+            None,
+        );
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-        let mut feature = history_sphere();
-        feature["product_definition"] = json!("f3d:model:component#frame");
-        wire["model"]["features"] = json!([feature]);
+        wire["design"] = crate::ir_wire::to_value(&source).unwrap()["design"].clone();
+        wire["design"]["features"][0]["component"] = json!("f3d:model:component#frame");
         let model = Model {
             ir: crate::test_products::read(&wire),
             ..model
@@ -6496,14 +6471,14 @@ mod tests {
             assert!(feature_ids(&inner.parts[0]).is_empty());
             assert_eq!(
                 feature_ids(&inner.parts[inner.own_part.unwrap()]),
-                ["synthetic:model:feature#sphere"]
+                rows_of(1, 1)
             );
         }
     }
 
     #[test]
     fn an_unknown_scope_does_not_seed_root_owned_history() {
-        let model = with_history(false);
+        let model = with_history();
         let document = crate::ir_wire::to_value(&model.ir).unwrap();
         let body = model.ir.geometry.bodies[0].id.to_string();
         let part = only(
@@ -9674,8 +9649,7 @@ mod tests {
         for model in [
             nested(true, None),
             unnamed,
-            with_history(true),
-            with_history(false),
+            with_history(),
             with_components(true),
         ] {
             let serial = local_components_with_threads(
@@ -9700,8 +9674,7 @@ mod tests {
     fn compact_component_rows_keep_headers_history_placements_and_arena_order() {
         for mut model in [
             nested(true, None),
-            with_history(true),
-            with_history(false),
+            with_history(),
             with_components(true),
             with_inserted_design(json!([])),
         ] {

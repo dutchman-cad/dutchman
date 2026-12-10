@@ -18,6 +18,8 @@ fn project(ir: &mut CadIr, report: &mut Report) -> Option<Projected> {
 
 const SCOPE: &str = "test:design:product-definition#1";
 const TIMELINE: &str = "test:design:container#1";
+/// The timeline of the first scope of [`two_scopes`].
+pub(crate) const FIRST_TIMELINE: &str = TIMELINE;
 
 pub(crate) fn feature_id(n: u32) -> String {
     format!("test:design:feature#{n}")
@@ -577,21 +579,6 @@ fn it_projects_without_touching_the_model_and_does_nothing_when_design_has_none(
 }
 
 #[test]
-fn several_scopes_are_declined_by_name() {
-    let ir = block(Some(blind(5.0)));
-    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
-    let scope = wire["design"]["scopes"][0].clone();
-    let mut other = scope;
-    other["definition"] = json!("test:design:product-definition#2");
-    other["roots"] = json!([]);
-    wire["design"]["scopes"].as_array_mut().unwrap().push(other);
-    let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
-    let mut report = Report::default();
-    assert!(project(&mut ir, &mut report).is_none());
-    assert_eq!(codes(&report), [CODE_DECLINED]);
-}
-
-#[test]
 fn a_sketch_whose_construction_is_silent_is_reported_once_and_marked() {
     let mut ir = block(Some(blind(5.0)));
     let mut report = Report::default();
@@ -895,4 +882,180 @@ fn an_unordered_group_that_is_not_the_root_is_still_declined() {
     let mut report = Report::default();
     assert!(project(&mut ir, &mut report).is_none());
     assert!(codes(&report).contains(&CODE_DECLINED.to_owned()));
+}
+const OTHER_SCOPE: &str = "test:design:product-definition#2";
+
+/// `design_only`, with the features numbered in `second` moved into the timeline of a second
+/// scope, the history of a second product definition.
+pub(crate) fn two_scopes(
+    features: Vec<Value>,
+    sketches: Vec<(Value, Vec<Value>)>,
+    second: &[u32],
+) -> CadIr {
+    scopes(features, sketches, &[second])
+}
+
+/// `design_only`, with the features numbered in each of `others` moved into the timeline of a
+/// scope of its own: scope `k + 2` holds `others[k]`, and the first scope keeps the rest.
+pub(crate) fn scopes(
+    features: Vec<Value>,
+    sketches: Vec<(Value, Vec<Value>)>,
+    others: &[&[u32]],
+) -> CadIr {
+    let ir = design_only(features, sketches, None);
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let design = &mut wire["design"];
+    for (k, numbers) in others.iter().enumerate() {
+        let moved: Vec<Value> = numbers
+            .iter()
+            .map(|n| json!({"kind": "feature", "value": feature_id(*n)}))
+            .collect();
+        let members = design["containers"][0]["value"]["members"]
+            .as_array_mut()
+            .unwrap();
+        members.retain(|member| !moved.contains(member));
+        let timeline = format!("test:design:container#{}", k + 2);
+        let mut container = design["containers"][0].clone();
+        container["value"]["id"] = json!(timeline);
+        container["value"]["members"] = json!(moved);
+        design["containers"].as_array_mut().unwrap().push(container);
+        let mut scope = design["scopes"][0].clone();
+        scope["definition"] = json!(format!("test:design:product-definition#{}", k + 2));
+        scope["roots"] = json!([timeline]);
+        design["scopes"].as_array_mut().unwrap().push(scope);
+    }
+    crate::ir_wire::from_str(&wire.to_string()).unwrap()
+}
+
+fn owner(row: &Value) -> Option<&str> {
+    row["product_definition"].as_str()
+}
+
+#[test]
+fn each_component_projects_its_own_history_under_its_definition() {
+    let mut ir = two_scopes(
+        vec![
+            feature(1, "First block", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Second block", extrude(2, Some(blind(6.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        &[2],
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(
+        (written.features, written.sketches, written.unprojected),
+        (4, 2, 0)
+    );
+    let rows = rows(&ir);
+    let owned = |scope: &str| -> Vec<&str> {
+        rows.iter()
+            .filter(|row| owner(row) == Some(scope))
+            .map(|row| row["name"].as_str().unwrap())
+            .collect()
+    };
+    assert_eq!(owned(SCOPE), ["Sketch 1", "First block"]);
+    assert_eq!(owned(OTHER_SCOPE), ["Sketch 2", "Second block"]);
+    assert!(rows.iter().all(|row| operation(row)["kind"] != "native"));
+}
+
+#[test]
+fn a_design_of_one_scope_leaves_its_rows_unowned() {
+    let mut ir = block(Some(blind(5.0)));
+    project(&mut ir, &mut Report::default()).unwrap();
+    assert!(rows(&ir).iter().all(|row| owner(row).is_none()));
+}
+
+#[test]
+fn a_scope_that_spans_components_gives_each_feature_the_component_it_states() {
+    let ir = design_only(
+        vec![
+            feature(1, "Root block", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Part block", extrude(2, Some(blind(6.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["features"][1]["component"] = json!("test:design:product-definition#3");
+    let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    let rows = rows(&ir);
+    let by_name = |name: &str| rows.iter().find(|row| row["name"] == name).unwrap();
+    assert_eq!(owner(by_name("Root block")), None);
+    assert_eq!(
+        owner(by_name("Part block")),
+        Some("test:design:product-definition#3")
+    );
+    // The sketch the part's feature owns is the part's too.
+    assert_eq!(
+        owner(by_name("Sketch 2")),
+        Some("test:design:product-definition#3")
+    );
+    assert!(!codes(&report).contains(&CODE_FEATURE.to_owned()));
+}
+
+#[test]
+fn a_sketch_another_component_builds_is_read_where_it_is_built() {
+    // The first scope's extrude uses the sketch of the second scope's feature, so the second
+    // scope's rows come first.
+    let mut ir = two_scopes(
+        vec![
+            feature(1, "Block", extrude(2, Some(blind(5.0)), new_body())),
+            feature(2, "Layout", extrude(2, Some(blind(1.0)), new_body())),
+        ],
+        vec![square_sketch(2, 2)],
+        &[2],
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0);
+    let rows = rows(&ir);
+    let names: Vec<&str> = rows
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Sketch 2", "Layout", "Block"]);
+    assert_eq!(owner(&rows[2]), Some(SCOPE));
+    assert_eq!(owner(&rows[0]), Some(OTHER_SCOPE));
+    assert_eq!(operation(&rows[2])["kind"], "extrude");
+    assert_eq!(
+        operation(&rows[2])["value"]["profile"]["value"],
+        json!({"kind": "sketch", "value": sketch_id(2)})
+    );
+    assert_eq!(rows[2]["dependencies"], json!([rows[0]["id"]]));
+}
+
+#[test]
+fn components_that_use_each_others_sketches_are_declined_by_name() {
+    let mut ir = two_scopes(
+        vec![
+            feature(1, "Block", extrude(2, Some(blind(5.0)), new_body())),
+            feature(2, "Layout", extrude(1, Some(blind(1.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        &[2],
+    );
+    let mut report = Report::default();
+    assert!(project(&mut ir, &mut report).is_none());
+    assert_eq!(codes(&report), [CODE_DECLINED]);
+    assert!(report.losses()[0]
+        .detail
+        .contains("use each other's sketches"));
+}
+
+#[test]
+fn a_component_that_has_no_history_of_its_own_does_not_stop_the_others() {
+    let ir = block(Some(blind(5.0)));
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let mut empty = wire["design"]["scopes"][0].clone();
+    empty["definition"] = json!(OTHER_SCOPE);
+    empty["roots"] = json!([]);
+    wire["design"]["scopes"].as_array_mut().unwrap().push(empty);
+    let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.features, 2);
+    assert!(rows(&ir).iter().all(|row| owner(row) == Some(SCOPE)));
 }
