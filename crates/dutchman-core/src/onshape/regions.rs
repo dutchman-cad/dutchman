@@ -1012,7 +1012,57 @@ fn trig_bounds(c: f64, s: f64, [from, to]: [f64; 2]) -> [f64; 2] {
     [low, high]
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CircleIntervals {
+    Separate,
+    Endpoints,
+    Overlap,
+}
+
+/// Compare circular carriers before asking for a finite set of intersections.
+/// Work in one canonical angular chart and its neighbours to include the seam.
+fn circle_intervals(a: &Edge, b: &Edge) -> Mapping<Option<CircleIntervals>> {
+    let (Some(ca), Some(cb)) = (a.conic()?, b.conic()?) else {
+        return Ok(None);
+    };
+    if ca.radii[0] != ca.radii[1] || cb.radii[0] != cb.radii[1] {
+        return Ok(None);
+    }
+    let length_tolerance = contact_tolerance(a, b)?;
+    if distance(ca.center, cb.center) > length_tolerance
+        || (ca.radii[0] - cb.radii[0]).abs() > length_tolerance
+    {
+        return Ok(None);
+    }
+    if a.closed || b.closed {
+        return Ok(Some(CircleIntervals::Overlap));
+    }
+    let tau = std::f64::consts::TAU;
+    let tolerance = BOUNDARY_ROUNDOFF_FACTOR * f64::EPSILON * tau;
+    let a_start = a.range[0].rem_euclid(tau);
+    let b_start = b.range[0].rem_euclid(tau);
+    let a_end = a_start + (a.range[1] - a.range[0]);
+    let b_span = b.range[1] - b.range[0];
+    let mut contact = false;
+    for shift in [-tau, 0.0, tau] {
+        let start = b_start + shift;
+        let overlap = a_end.min(start + b_span) - a_start.max(start);
+        if overlap > tolerance {
+            return Ok(Some(CircleIntervals::Overlap));
+        }
+        contact |= overlap >= -tolerance;
+    }
+    Ok(Some(if contact {
+        CircleIntervals::Endpoints
+    } else {
+        CircleIntervals::Separate
+    }))
+}
+
 fn separated(a: &Edge, b: &Edge) -> Mapping<bool> {
+    if let Some(relation) = circle_intervals(a, b)? {
+        return Ok(relation == CircleIntervals::Separate);
+    }
     let ca = a.conic()?;
     let cb = b.conic()?;
     let scale =
@@ -1450,6 +1500,11 @@ fn region(mut edges: Vec<Edge>) -> Mapping<Value> {
 fn admit_separate_rings(a: &Ring, b: &Ring) -> Mapping<()> {
     for (first, _) in &a.edges {
         for (second, _) in &b.edges {
+            if circle_intervals(first, second)?
+                .is_some_and(|relation| relation != CircleIntervals::Separate)
+            {
+                return Err("same-circle boundaries of separate sketch-region loops touch or overlap; separate loops need disjoint boundaries".into());
+            }
             if !separated(first, second)? {
                 return Err(
                     "the sketch-region loops intersect or their separation is unresolved".into(),
@@ -1466,6 +1521,9 @@ fn admit_ring(ring: &Ring, roundoff: f64) -> Mapping<()> {
         }
         for (j, (other, _)) in ring.edges.iter().take(i).enumerate() {
             let adjacent = i == j + 1 || j == 0 && i + 1 == ring.edges.len();
+            if circle_intervals(edge, other)? == Some(CircleIntervals::Overlap) {
+                return Err("the sketch-region boundary contains same-circle arcs with overlapping angular interiors; only shared endpoints are supported".into());
+            }
             if separated(edge, other)? {
                 continue;
             }
@@ -1482,6 +1540,9 @@ fn admit_ring(ring: &Ring, roundoff: f64) -> Mapping<()> {
 }
 fn endpoint_contact(first: &Edge, second: &Edge, roundoff: f64) -> Mapping<bool> {
     let roundoff = roundoff.max(contact_tolerance(first, second)?);
+    if let Some(relation) = circle_intervals(first, second)? {
+        return Ok(relation != CircleIntervals::Overlap);
+    }
     let endpoint = |point| {
         [first.a, first.b]
             .iter()
@@ -2418,5 +2479,70 @@ mod tangent_profile_tests {
         assert_eq!(points.len(), 1);
         let profile = region(vec![outer, line("join", [0.0, 3.0], [1.0, 2.0]), inner]).unwrap();
         assert_eq!(profile["outer_boundary"].as_array().unwrap().len(), 3);
+    }
+}
+
+#[cfg(test)]
+mod same_circle_profile_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+    fn arc(name: &str, from: f64, to: f64) -> Edge {
+        Edge::new(
+            name.into(),
+            &json!({"geometry":{"kind":"arc",
+            "center":{"u":0.0,"v":0.0},"radius":2.0,
+            "start_angle":from,"end_angle":to}}),
+        )
+        .unwrap()
+    }
+    #[test]
+    fn two_same_circle_arcs_and_a_chord_resolve_as_a_region_profile() {
+        let pi = std::f64::consts::PI;
+        for (a, b, start, end) in [
+            ([0.0, pi / 2.0], [pi / 2.0, pi], [-2.0, 0.0], [2.0, 0.0]),
+            (
+                [3.0 * pi / 2.0, 2.0 * pi],
+                [0.0, pi / 2.0],
+                [0.0, 2.0],
+                [0.0, -2.0],
+            ),
+        ] {
+            let chord = Edge::new(
+                "chord".into(),
+                &json!({"geometry":{"kind":"line",
+                "start":{"u":start[0],"v":start[1]},"end":{"u":end[0],"v":end[1]}}}),
+            )
+            .unwrap();
+            let profile = region(vec![
+                arc("first", a[0], a[1]),
+                arc("second", b[0], b[1]),
+                chord,
+            ])
+            .unwrap();
+            assert_eq!(profile["outer_boundary"].as_array().unwrap().len(), 3);
+        }
+    }
+    #[test]
+    fn same_circle_angular_overlap_stays_refused_in_both_pair_orders() {
+        let pi = std::f64::consts::PI;
+        for reverse in [false, true] {
+            let mut edges = vec![
+                (arc("first", 0.0, pi), false),
+                (arc("second", pi / 2.0, 3.0 * pi / 2.0), false),
+            ];
+            if reverse {
+                edges.reverse();
+            }
+            assert!(admit_ring(&Ring { edges }, 1e-12)
+                .unwrap_err()
+                .contains("overlapping angular interiors"));
+        }
+        let a = Ring {
+            edges: vec![(arc("first", 0.0, pi / 2.0), false)],
+        };
+        let b = Ring {
+            edges: vec![(arc("second", pi / 2.0, pi), false)],
+        };
+        assert!(admit_separate_rings(&a, &b).is_err());
     }
 }
