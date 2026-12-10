@@ -749,5 +749,9 @@ assumes canonical circle-angle order (side +1 lower, side -1 higher) and records
 `onshape/sketch-region.crossing-order-assumed`. The resulting boundary must still
 pass region closure and geometry checks.
 Circular trim crossings at finite line endpoints are snapped to the stored
-endpoint within a scale-aware arithmetic roundoff bound. Crossings farther
-outside the segment remain excluded; this does not extend the stored line.
+endpoint within the scaled sketch length tolerance described below. Crossings
+farther outside the segment remain excluded.
+Tangent region contacts use a length tolerance of 1e-6 times the local curve
+size (with the sketch point tolerance as a floor). Close analytic crossings
+merge before segment filtering; constrained tangencies resolve to one contact.
+Segment endpoint and adjacent boundary checks use the same contact tolerance.

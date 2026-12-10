@@ -567,72 +567,25 @@ fn circle_interval_in_model(
 /// This tolerance scales with coordinate magnitude and segment length, not a CAD
 /// modelling tolerance; crossings farther outside the stored segment stay absent.
 fn circle_trim_intersections(circle: &Edge, other: &Edge) -> Mapping<Vec<[f64; 2]>> {
-    if text(&other.geometry, "kind")? != "line" {
-        return intersections(circle, other);
-    }
-    let conic = circle
-        .conic()?
-        .ok_or("the circle trim has no conic carrier")?;
-    let offset = conic.normalize([other.a[0] - conic.center[0], other.a[1] - conic.center[1]]);
-    let delta = conic.normalize([other.b[0] - other.a[0], other.b[1] - other.a[1]]);
-    let length = distance(other.a, other.b);
-    if !length.is_finite() || length == 0.0 {
-        return Err("the circle trimming line has no finite direction".into());
-    }
-    let scale = circle
-        .a
-        .into_iter()
-        .chain(circle.b)
-        .chain(other.a)
-        .chain(other.b)
-        .map(f64::abs)
-        .fold(1.0_f64, f64::max);
-    let slack = BOUNDARY_ROUNDOFF_FACTOR
-        * f64::EPSILON
-        * (1.0 + scale / length + scale / conic.radii[0].min(conic.radii[1]));
-    if !slack.is_finite() || slack >= 0.5 {
-        return Err(
-            "the circle trimming segment is too short to resolve its endpoint crossing".into(),
-        );
-    }
-    let mut result = Vec::new();
-    let roots =
-        if circle.tangent_peers.contains(&other.id) || other.tangent_peers.contains(&circle.id) {
-            if let Some(point) = tangent_contact(circle, other)? {
-                let direction = [other.b[0] - other.a[0], other.b[1] - other.a[1]];
-                vec![
-                    dot([point[0] - other.a[0], point[1] - other.a[1]], direction)
-                        / dot(direction, direction),
-                ]
-            } else {
-                return intersections(circle, other);
-            }
-        } else {
-            super::intersection::roots(&[
-                dot(offset, offset) - 1.0,
-                2.0 * dot(offset, delta),
-                dot(delta, delta),
-            ])?
-        };
-    for t in roots {
-        if !t.is_finite() || t < -slack || t > 1.0 + slack {
-            continue;
-        }
-        let point = if t.abs() <= slack {
-            other.a
-        } else if (t - 1.0).abs() <= slack {
-            other.b
-        } else {
-            [
-                other.a[0] + t * (other.b[0] - other.a[0]),
-                other.a[1] + t * (other.b[1] - other.a[1]),
-            ]
-        };
-        if on_curve(circle, point)? {
-            result.push(point);
+    intersections(circle, other)
+}
+
+/// The sketch's point tolerance is 1e-6 mm. Scale it for the local carriers,
+/// using lengths rather than world-coordinate offsets so translation is neutral.
+fn contact_tolerance(a: &Edge, b: &Edge) -> Mapping<f64> {
+    let mut radii = Vec::new();
+    for edge in [a, b] {
+        if let Some(conic) = edge.conic()? {
+            radii.extend(conic.radii);
         }
     }
-    Ok(result)
+    // A very long tangent line must not hide a normal gap to a small circle.
+    let size = if radii.is_empty() {
+        distance(a.a, a.b).max(distance(b.a, b.b)).max(1.0)
+    } else {
+        radii.into_iter().fold(1.0_f64, f64::max)
+    };
+    Ok(1e-6 * size)
 }
 
 fn ellipse_interval(
@@ -1168,14 +1121,15 @@ fn on_curve(edge: &Edge, point: [f64; 2]) -> Mapping<bool> {
             return Err("a boundary line has no direction".into());
         }
         let t = dot([point[0] - edge.a[0], point[1] - edge.a[1]], delta) / length;
-        return Ok((0.0..=1.0).contains(&t));
+        let slack = contact_tolerance(edge, edge)? / length.sqrt();
+        return Ok(t >= -slack && t <= 1.0 + slack);
     };
     if edge.closed {
         return Ok(true);
     }
     let [u, v] = conic.normalize([point[0] - conic.center[0], point[1] - conic.center[1]]);
     let offset = (v.atan2(u) - edge.range[0]).rem_euclid(std::f64::consts::TAU);
-    let roundoff = BOUNDARY_ROUNDOFF_FACTOR * f64::EPSILON * std::f64::consts::TAU;
+    let roundoff = contact_tolerance(edge, edge)? / conic.radii[0].min(conic.radii[1]);
     Ok(offset <= edge.range[1] - edge.range[0] + roundoff
         || std::f64::consts::TAU - offset <= roundoff)
 }
@@ -1217,9 +1171,30 @@ fn intersections(a: &Edge, b: &Edge) -> Mapping<Vec<[f64; 2]>> {
     if candidates.iter().flatten().any(|n| !n.is_finite()) {
         return Err("the analytic boundary intersection exceeds the finite range".into());
     }
-    candidates
+    let tolerance = contact_tolerance(a, b)?;
+    let mut merged: Vec<[f64; 2]> = Vec::new();
+    for point in candidates {
+        if let Some(known) = merged
+            .iter_mut()
+            .find(|known| distance(**known, point) <= tolerance)
+        {
+            *known = [(known[0] + point[0]) * 0.5, (known[1] + point[1]) * 0.5];
+        } else {
+            merged.push(point);
+        }
+    }
+    merged
         .into_iter()
-        .filter_map(|point| {
+        .filter_map(|mut point| {
+            for edge in [a, b] {
+                if edge.conic().is_ok_and(|c| c.is_none()) {
+                    if distance(point, edge.a) <= tolerance {
+                        point = edge.a;
+                    } else if distance(point, edge.b) <= tolerance {
+                        point = edge.b;
+                    }
+                }
+            }
             match on_curve(a, point).and_then(|x| on_curve(b, point).map(|y| x && y)) {
                 Ok(true) => Some(Ok(point)),
                 Ok(false) => None,
@@ -1244,7 +1219,8 @@ fn tangent_contact(a: &Edge, b: &Edge) -> Mapping<Option<[f64; 2]>> {
             let normal_distance = cross(offset, delta).abs() / length.sqrt();
             if !t.is_finite()
                 || !normal_distance.is_finite()
-                || (normal_distance - 1.0).abs() > roundoff * (normal_distance + 1.0)
+                || (normal_distance - 1.0).abs()
+                    > contact_tolerance(a, b)? / conic.radii[0].min(conic.radii[1])
             {
                 return Err(
                     "the stored tangent constraint contradicts its line and conic carriers".into(),
@@ -1263,7 +1239,7 @@ fn tangent_contact(a: &Edge, b: &Edge) -> Mapping<Option<[f64; 2]>> {
             if d == 0.0 || !d.is_finite() {
                 return Err("the stored tangent circles have no distinct finite centers".into());
             }
-            let tolerance = roundoff * (d + r + s).max(1.0);
+            let tolerance = contact_tolerance(a, b)?.max(roundoff * (d + r + s).max(1.0));
             let external = (d - r - s).abs() <= tolerance;
             let internal = (d - (r - s).abs()).abs() <= tolerance;
             if external == internal {
@@ -1324,7 +1300,10 @@ fn carrier_intersections(a: &Edge, b: &Edge) -> Mapping<Vec<[f64; 2]>> {
                 dot(delta, delta),
             ])?
             .into_iter()
-            .filter(|t| (0.0..=1.0).contains(t))
+            .filter(|t| {
+                let slack = contact_tolerance(a, b).unwrap_or(0.0) / distance(line.a, line.b);
+                t.is_finite() && *t >= -slack && *t <= 1.0 + slack
+            })
             .map(|t| {
                 [
                     line.a[0] + t * (line.b[0] - line.a[0]),
@@ -1491,16 +1470,18 @@ fn admit_ring(ring: &Ring, roundoff: f64) -> Mapping<()> {
                 continue;
             }
             if !adjacent || !endpoint_contact(edge, other, roundoff)? {
-                return Err(
-                    "the sketch-region boundary intersects or its intersection is unresolved"
-                        .into(),
-                );
+                return Err(format!(
+                    "the sketch-region boundary intersects or its intersection is unresolved: {} / {}, adjacent={adjacent}, stored tangent={}",
+                    text(&edge.geometry, "kind")?, text(&other.geometry, "kind")?,
+                    edge.tangent_peers.contains(&other.id) || other.tangent_peers.contains(&edge.id)
+                ));
             }
         }
     }
     Ok(())
 }
 fn endpoint_contact(first: &Edge, second: &Edge, roundoff: f64) -> Mapping<bool> {
+    let roundoff = roundoff.max(contact_tolerance(first, second)?);
     let endpoint = |point| {
         [first.a, first.b]
             .iter()
@@ -1556,7 +1537,7 @@ fn endpoint_contact(first: &Edge, second: &Edge, roundoff: f64) -> Mapping<bool>
             let a_span = first.range[1] - first.range[0];
             let b_span = second.range[1] - second.range[0];
             let offset = (second.range[0] - first.range[0]).rem_euclid(tau);
-            let tolerance = BOUNDARY_ROUNDOFF_FACTOR * f64::EPSILON * tau;
+            let tolerance = roundoff / ca.radii[0].min(ca.radii[1]);
             Ok(offset >= a_span - tolerance && offset + b_span <= tau + tolerance)
         }
     }
@@ -2382,5 +2363,60 @@ mod circle_endpoint_tests {
                 expected
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tangent_profile_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+    fn edge(name: &str, geometry: Value) -> Edge {
+        Edge::new(name.into(), &json!({"geometry":geometry})).unwrap()
+    }
+    fn arc(name: &str, x: f64, radius: f64, from: f64, to: f64) -> Edge {
+        edge(
+            name,
+            json!({"kind":"arc","center":{"u":x,"v":0.0},"radius":radius,"start_angle":from,"end_angle":to}),
+        )
+    }
+    fn line(name: &str, a: [f64; 2], b: [f64; 2]) -> Edge {
+        edge(
+            name,
+            json!({"kind":"line","start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}),
+        )
+    }
+    #[test]
+    fn tangent_line_circle_contacts_close_a_region_profile() {
+        let pi = std::f64::consts::PI;
+        let mut left = arc("left", 0.0, 1.0, pi / 2.0, 3.0 * pi / 2.0);
+        let mut right = arc("right", 4.0, 1.0, -pi / 2.0, pi / 2.0);
+        let top = line("top", [4.0, 1.0], [0.0, 1.0]);
+        let bottom = line("bottom", [0.0, -1.0], [4.0, -1.0]);
+        for curve in [&mut left, &mut right] {
+            curve.tangent_peers.extend(["top".into(), "bottom".into()]);
+        }
+        let profile = region(vec![left, bottom, right, top]).unwrap();
+        assert_eq!(profile["outer_boundary"].as_array().unwrap().len(), 4);
+        // A constrained contact just outside a finite segment remains one point.
+        let mut circle = edge(
+            "circle",
+            json!({"kind":"circle","center":{"u":0.0,"v":0.0},"radius":1.0}),
+        );
+        let near = line("near", [1.0 + 1e-10, 1e-8], [1.0 + 1e-10, 2.0]);
+        circle.tangent_peers.insert("near".into());
+        assert_eq!(intersections(&circle, &near).unwrap().len(), 1);
+    }
+    #[test]
+    fn internally_tangent_circles_close_a_region_profile() {
+        let pi = std::f64::consts::PI;
+        let mut outer = arc("outer", 0.0, 3.0, 0.0, pi / 2.0);
+        let mut inner = arc("inner", 1.0, 2.0, 0.0, pi / 2.0);
+        inner.side = -1;
+        outer.tangent_peers.insert("inner".into());
+        inner.tangent_peers.insert("outer".into());
+        let points = intersections(&outer, &inner).unwrap();
+        assert_eq!(points.len(), 1);
+        let profile = region(vec![outer, line("join", [0.0, 3.0], [1.0, 2.0]), inner]).unwrap();
+        assert_eq!(profile["outer_boundary"].as_array().unwrap().len(), 3);
     }
 }
