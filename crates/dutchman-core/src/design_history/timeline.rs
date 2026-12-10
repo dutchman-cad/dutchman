@@ -80,6 +80,27 @@ fn timeline(
         .get(id)
         .ok_or_else(|| format!("the container {id} is not stated"))?;
     let body = payload(container);
+    // A source that states no order among its features (Fusion's sketch-only designs keep their
+    // sketches in a group) is read in the order the group lists them. Only a root group is: a
+    // group nested in a timeline would put its members at an order the source does not state.
+    if depth == 0 && kind(container) == Some("unordered") && text(body, "kind") == Some("group") {
+        for entry in body
+            .get("members")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+        {
+            match member(entry) {
+                Some(("feature", target)) => {
+                    if !flat.seen.insert(target.to_owned()) {
+                        return Err(format!("the feature {target} appears twice in the history"));
+                    }
+                    flat.members.push(target.to_owned());
+                }
+                _ => return Err(format!("a member of the group {id} is not a feature")),
+            }
+        }
+        return Ok(None);
+    }
     if kind(container) != Some("ordered") || text(body, "kind") != Some("timeline") {
         return Err(format!(
             "the container {id} is not a timeline, and only timelines are projected"

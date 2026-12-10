@@ -854,3 +854,45 @@ fn a_dimension_naming_no_parameter_declines() {
     project(&mut ir, &mut report).unwrap();
     assert_eq!(operation_kind(&ir), "native");
 }
+
+#[test]
+fn an_unordered_group_at_the_root_projects_its_features_in_listed_order() {
+    let mut ir = design_only(
+        vec![
+            feature(1, "First", native("test:a")),
+            feature(2, "Second", native("test:b")),
+        ],
+        vec![],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["containers"] = json!([{"kind": "unordered", "value": {"id": TIMELINE,
+        "kind": "group", "members": [
+            {"kind": "feature", "value": feature_id(1)},
+            {"kind": "feature", "value": feature_id(2)}]}}]);
+    ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    let names: Vec<String> = rows(&ir)
+        .iter()
+        .map(|row| row["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, ["First", "Second"]);
+    assert!(!codes(&report).contains(&CODE_DECLINED.to_owned()));
+}
+
+#[test]
+fn an_unordered_group_that_is_not_the_root_is_still_declined() {
+    let ir = design_only(vec![feature(1, "First", native("test:a"))], vec![], None);
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["containers"] = json!([
+        {"kind": "ordered", "value": {"id": TIMELINE, "kind": "timeline",
+            "members": [{"kind": "container", "value": "test:design:container#2"}],
+            "folders": [], "rollback": {"kind": "end"}}},
+        {"kind": "unordered", "value": {"id": "test:design:container#2", "kind": "group",
+            "members": [{"kind": "feature", "value": feature_id(1)}]}}]);
+    let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut report = Report::default();
+    assert!(project(&mut ir, &mut report).is_none());
+    assert!(codes(&report).contains(&CODE_DECLINED.to_owned()));
+}
